@@ -26,7 +26,8 @@ does an account that another profile uses.
 ## Connect
 
 When someone picks the profile, the app asks for the account's password. The Apple, Android, Linux and
-Windows apps can ask for it, also on a TV or with a controller. So can the
+Windows apps can ask for it, also on a TV or with a controller. On Linux, `punktfunk launch` and
+`punktfunk-session` ask on a terminal with echo off. So can the
 [browser client](/docs/browser-client), when the browser
 [connects straight to the host](#who-can-open-it).
 
@@ -104,7 +105,7 @@ You can still [hide games](/docs/profile-library) for the profile and set an age
 ### The app says `This profile needs its account password, and this version of Punktfunk can't send it. Update Punktfunk on this device.`
 
 That app can't ask for a password. [Update it](/docs/update-client), or connect from the Apple,
-Android, Linux or Windows app, or from a browser.
+Android, Linux or Windows app, from the Linux command line on a terminal, or from a browser.
 
 ### `This profile opens only over a direct connection to the host, or in the Punktfunk app.`
 

@@ -183,6 +183,8 @@ punktfunk network-check <host-ref>            # the speed test, then what slows 
 - `join` takes the invite link from stdin with `-`, or from a file with `--link-file`. It prints this
   device's code, waits for the approval and saves the host. After that, use `launch`.
 - `open` asks before it connects, unless the link names the host by its id. `--yes` answers for you.
+- `launch` and `punktfunk-session` ask for a locked profile's account password or PIN with echo off
+  on a Linux terminal (cancelling exits 0).
 
 A script can read the exit code:
 

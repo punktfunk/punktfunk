@@ -309,7 +309,9 @@ host (`punktfunk default-host`), and exits 5 when there is none.
                  without it the host's own binding applies
   --as PROFILE   play as this profile (id or name) for this connect only;
                  without it the profile saved for this host applies
-                 (`punktfunk profiles`), else the host's default
+                 (`punktfunk profiles`), else the host's default. On a Linux
+                 terminal, asks for a locked profile's account password or PIN
+                 with echo off (cancel exits 0)
   --take-over    move the profile to this device while another one plays
                  as it; the host refuses it where that isn't allowed
   --fullscreen   start the stream window fullscreen
@@ -2077,44 +2079,97 @@ from the config directory for a true factory reset."
             eprintln!("couldn't exec the session binary: {e}");
             return RENDERER_FAILED;
         }
+        run_plan_session(
+            plan,
+            &fp,
+            persist_paired,
+            resolve_terminal_unlock,
+            |plan, unlock, on_ev| {
+                let (mut cmd, spec) = orchestrate::session_command(plan);
+                if take_over {
+                    cmd.arg(profiles::TAKE_OVER_ARG);
+                }
+                let secrets = orchestrate::Secrets::of(plan, unlock);
+                orchestrate::spawn_child_with(cmd, spec, None, std::io::stderr(), secrets, on_ev)
+            },
+            |line| eprintln!("{line}"),
+        )
+    }
+
+    fn run_plan_session(
+        mut plan: ConnectPlan,
+        fp: &str,
+        persist_paired: bool,
+        resolve_unlock: impl FnOnce(&mut ConnectPlan, &str) -> TerminalUnlock,
+        spawn: impl FnOnce(
+            &ConnectPlan,
+            Option<punktfunk_core::quic::v2::msg::ProfileUnlock>,
+            Box<dyn FnMut(SessionEvent) + Send + 'static>,
+        ) -> Result<orchestrate::CancelHandle, String>,
+        mut say: impl FnMut(&str),
+    ) -> u8 {
+        let unlock = match resolve_unlock(&mut plan, fp) {
+            TerminalUnlock::Use(u) => u,
+            TerminalUnlock::Cancelled => {
+                say("cancelled");
+                return OK;
+            }
+            TerminalUnlock::Exhausted => return CONNECT_FAILED,
+        };
+        let carries_unlock = unlock.is_some();
+        let host_label = if plan.host.name.is_empty() {
+            plan.host.addr.clone()
+        } else {
+            plan.host.name.clone()
+        };
         let (tx, rx) = std::sync::mpsc::channel();
-        let (mut cmd, spec) = orchestrate::session_command(&plan);
-        if take_over {
-            cmd.arg(profiles::TAKE_OVER_ARG);
-        }
-        let secrets = orchestrate::Secrets::of(&plan, None);
-        let stderr = std::io::stderr();
-        let spawned = orchestrate::spawn_child_with(cmd, spec, None, stderr, secrets, move |ev| {
-            let _ = tx.send(ev);
-        });
+        let spawned = spawn(
+            &plan,
+            unlock,
+            Box::new(move |ev| {
+                let _ = tx.send(ev);
+            }),
+        );
         if let Err(e) = spawned {
-            eprintln!("{e}");
+            say(&e);
             return RENDERER_FAILED;
         }
+        let mut ready = false;
         let mut failure: Option<orchestrate::SessionError> = None;
         while let Ok(ev) = rx.recv() {
             match ev {
                 SessionEvent::AwaitingApproval(code) => {
-                    eprintln!("waiting for approval — device code: {}", shown(&code))
+                    match pf_client_core::unlock::pending(carries_unlock && !ready) {
+                        pf_client_core::unlock::Pending::Starting => {
+                            say(&shown(&pf_client_core::unlock::starting_line(&host_label)));
+                        }
+                        pf_client_core::unlock::Pending::Approval => {
+                            say(&format!(
+                                "waiting for approval — device code: {}",
+                                shown(&code)
+                            ));
+                        }
+                    }
                 }
                 SessionEvent::Start(status) => {
                     if let Some(line) = pf_client_core::connect::start_line(status) {
-                        eprintln!("{line}");
+                        say(&line);
                     }
                 }
                 SessionEvent::Ready => {
-                    eprintln!("streaming");
+                    ready = true;
+                    say("streaming");
                     // The pin we connected WITH, not one re-derived from the store: the record
                     // is what we are about to rewrite, and the session proved the host holds
                     // exactly this identity by completing a pinned handshake against it.
                     if persist_paired {
-                        if let Err(e) = orchestrate::persist_on_ready(&plan.host, &fp, true) {
-                            eprintln!("couldn't save the host: {e:#}");
+                        if let Err(e) = orchestrate::persist_on_ready(&plan.host, fp, true) {
+                            say(&format!("couldn't save the host: {e:#}"));
                         }
                     }
                 }
                 SessionEvent::Error(e) => failure = Some(e),
-                SessionEvent::Ended(reason) => eprintln!("{}", shown(&reason)),
+                SessionEvent::Ended(reason) => say(&shown(&reason)),
                 // The window size is persisted by the brain on the way past.
                 SessionEvent::Window { .. }
                 | SessionEvent::Joined(_)
@@ -2124,13 +2179,13 @@ from the config directory for a true factory reset."
                 SessionEvent::Exited(code) => {
                     return match ConnectOutcome::from_exit(code, failure.take(), None, false) {
                         ConnectOutcome::TrustRejected(msg) => {
-                            eprintln!("{}", shown(&msg));
+                            say(&shown(&msg));
                             TRUST_REJECTED
                         }
                         ConnectOutcome::ConnectFailed(msg)
                         | ConnectOutcome::JoinFailed { msg, .. }
                         | ConnectOutcome::Refused { msg, .. } => {
-                            eprintln!("{}", shown(&msg));
+                            say(&shown(&msg));
                             CONNECT_FAILED
                         }
                         ConnectOutcome::RendererFailed { .. } => RENDERER_FAILED,
@@ -2140,6 +2195,91 @@ from the config directory for a true factory reset."
             }
         }
         OK
+    }
+
+    enum TerminalUnlock {
+        Use(Option<punktfunk_core::quic::v2::msg::ProfileUnlock>),
+        Cancelled,
+        Exhausted,
+    }
+
+    /// Prompts on the CLI's own terminal when `plan` names a profile that needs an account
+    /// password or PIN (Linux interactive terminals only), so `punktfunk launch` (and `open`)
+    /// pass the unlock through `spawn_session_with_unlock` (via `spawn_child_with`) instead of
+    /// spawning with `/dev/null` stdin.
+    fn resolve_terminal_unlock(plan: &mut ConnectPlan, fp: &str) -> TerminalUnlock {
+        use pf_client_core::unlock_prompt::{ask_terminal, terminal_ready};
+        if !terminal_ready() {
+            return TerminalUnlock::Use(None);
+        }
+        resolve_terminal_unlock_with(
+            plan,
+            fp,
+            |addr, mgmt, port, pin| {
+                let identity = trust::load_or_create_identity().ok()?;
+                pf_client_core::profiles::fetch_within(
+                    addr,
+                    mgmt,
+                    port,
+                    &identity,
+                    Some(pin),
+                    pf_client_core::profiles::ASK_BUDGET,
+                )?
+            },
+            ask_terminal,
+        )
+    }
+
+    fn resolve_terminal_unlock_with(
+        plan: &mut ConnectPlan,
+        fp: &str,
+        fetch: impl FnOnce(
+            &str,
+            u16,
+            u16,
+            [u8; 32],
+        ) -> Option<Vec<pf_client_core::profiles::ListedProfile>>,
+        ask: impl FnOnce(
+            pf_client_core::profiles::UnlockNeed,
+            &str,
+            &str,
+        ) -> pf_client_core::unlock_prompt::PromptOutcome,
+    ) -> TerminalUnlock {
+        use pf_client_core::unlock_prompt::{asks, PromptOutcome};
+        let Some(wanted) = plan.profile.clone() else {
+            return TerminalUnlock::Use(None);
+        };
+        if plan.host.addr.is_empty() || plan.host.invite.is_some() {
+            return TerminalUnlock::Use(None);
+        }
+        let Some(pin) = trust::parse_hex32(fp) else {
+            return TerminalUnlock::Use(None);
+        };
+        let mgmt = plan
+            .host
+            .mgmt_port
+            .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
+        let Some(listed) = fetch(&plan.host.addr, mgmt, plan.host.port, pin) else {
+            return TerminalUnlock::Use(None);
+        };
+        let Some(profile) = pf_client_core::profiles::find(&listed, &wanted) else {
+            return TerminalUnlock::Use(None);
+        };
+        plan.play_as(Some(profile.id.clone()));
+        if !asks(profile.unlock) {
+            return TerminalUnlock::Use(None);
+        }
+        let host_label = if plan.host.name.is_empty() {
+            &plan.host.addr
+        } else {
+            &plan.host.name
+        };
+        match ask(profile.unlock, &profile.display_name, host_label) {
+            PromptOutcome::Unlocked(u) => TerminalUnlock::Use(Some(u)),
+            PromptOutcome::Cancelled => TerminalUnlock::Cancelled,
+            PromptOutcome::Exhausted => TerminalUnlock::Exhausted,
+            PromptOutcome::NoTerminal => TerminalUnlock::Use(None),
+        }
     }
 
     /// [`orchestrate::exec_session`] with [`profiles::TAKE_OVER_ARG`] on the session's line.
@@ -3242,6 +3382,229 @@ from the config directory for a true factory reset."
                     "Only the host's owner can change the screen for this device.",
                 ]
             );
+        }
+
+        /// Terminal unlock skips invite and address-less hosts, normalizes profile names to ids,
+        /// falls back to host address when the label is empty, and propagates cancel.
+        #[test]
+        fn terminal_unlock_skips_invites_normalizes_id_and_handles_cancel() {
+            use pf_client_core::profiles::{ListedProfile, UnlockNeed};
+            use pf_client_core::unlock_prompt::PromptOutcome;
+
+            let fp = "ab".repeat(32);
+            let mut host = KnownHost {
+                name: String::new(),
+                addr: "192.168.1.50".into(),
+                port: 9777,
+                fp_hex: fp.clone(),
+                paired: true,
+                ..Default::default()
+            };
+            let make_plan = |h: &KnownHost, profile: Option<&str>| {
+                let mut plan = orchestrate::ConnectPlan::resolve(
+                    h,
+                    None,
+                    None,
+                    &PresetsFile::default(),
+                    &Settings::default(),
+                );
+                plan.play_as(profile.map(str::to_string));
+                plan
+            };
+            let listed = |unlock: UnlockNeed| {
+                vec![ListedProfile {
+                    id: "0123456789ab".into(),
+                    display_name: "Alice".into(),
+                    accent: None,
+                    avatar: None,
+                    owner: false,
+                    seat: None,
+                    legacy_seat: false,
+                    unlock,
+                    person: true,
+                }]
+            };
+
+            // Invite hosts skip enumeration completely.
+            host.invite = Some(Box::new(trust::HostInvite {
+                server: "invite.example:443".into(),
+                code: [1; 20],
+                pq: [2; 32],
+                rejoin: None,
+                ended: false,
+            }));
+            let mut inv_plan = make_plan(&host, Some("Alice"));
+            let out = resolve_terminal_unlock_with(
+                &mut inv_plan,
+                &fp,
+                |_, _, _, _| panic!("invite host must not fetch_enumerate"),
+                |_, _, _| panic!("invite host must not prompt"),
+            );
+            assert!(matches!(out, TerminalUnlock::Use(None)));
+
+            // Address-only host normalizes display name -> id and passes profile + addr labels.
+            host.invite = None;
+            let mut plan = make_plan(&host, Some("Alice"));
+            let out = resolve_terminal_unlock_with(
+                &mut plan,
+                &fp,
+                |_, _, _, _| Some(listed(UnlockNeed::Password)),
+                |need, profile, label| {
+                    assert_eq!(need, UnlockNeed::Password);
+                    assert_eq!(profile, "Alice");
+                    assert_eq!(label, "192.168.1.50");
+                    PromptOutcome::Unlocked(
+                        pf_client_core::unlock::prompt_unlock(
+                            punktfunk_core::quic::v2::msg::Zeroizing::new(b"secret".to_vec()),
+                            false,
+                            None,
+                        )
+                        .unwrap(),
+                    )
+                },
+            );
+            assert_eq!(plan.profile.as_deref(), Some("0123456789ab"));
+            let TerminalUnlock::Use(Some(unlock)) = out else {
+                panic!("expected Unlocked");
+            };
+            assert_eq!(&unlock.secret[..], b"secret");
+
+            // Unlocked profile normalizes id without prompting.
+            let mut open_plan = make_plan(&host, Some("Alice"));
+            let out = resolve_terminal_unlock_with(
+                &mut open_plan,
+                &fp,
+                |_, _, _, _| Some(listed(UnlockNeed::None)),
+                |_, _, _| panic!("unlocked profile must not prompt"),
+            );
+            assert_eq!(open_plan.profile.as_deref(), Some("0123456789ab"));
+            assert!(matches!(out, TerminalUnlock::Use(None)));
+
+            // Cancel and Exhausted propagate distinctly.
+            let mut cancel_plan = make_plan(&host, Some("Alice"));
+            let out = resolve_terminal_unlock_with(
+                &mut cancel_plan,
+                &fp,
+                |_, _, _, _| Some(listed(UnlockNeed::Pin)),
+                |_, _, _| PromptOutcome::Cancelled,
+            );
+            assert!(matches!(out, TerminalUnlock::Cancelled));
+
+            let mut exhausted_plan = make_plan(&host, Some("Alice"));
+            let out = resolve_terminal_unlock_with(
+                &mut exhausted_plan,
+                &fp,
+                |_, _, _, _| Some(listed(UnlockNeed::Pin)),
+                |_, _, _| PromptOutcome::Exhausted,
+            );
+            assert!(matches!(out, TerminalUnlock::Exhausted));
+        }
+
+        /// `run_plan_session` calls the unlock prompt before spawning, uses
+        /// `unlock::starting_line` for `AwaitingApproval` when carrying an unlock (and the
+        /// operator-approval line otherwise), exits 0 on cancel, and exits non-zero when invalid
+        /// entries are exhausted.
+        #[test]
+        fn run_plan_session_routes_unlock_pending_cancel_and_exhausted() {
+            let fp = "ab".repeat(32);
+            let host = KnownHost {
+                id: Some("1".into()),
+                name: "Living Room".into(),
+                addr: "192.168.1.50".into(),
+                port: 9777,
+                fp_hex: fp.clone(),
+                paired: true,
+                ..Default::default()
+            };
+            let make_plan = || {
+                orchestrate::ConnectPlan::resolve(
+                    &host,
+                    None,
+                    None,
+                    &PresetsFile::default(),
+                    &Settings::default(),
+                )
+            };
+            let unlock = || {
+                pf_client_core::unlock::prompt_unlock(
+                    punktfunk_core::quic::v2::msg::Zeroizing::new(b"pw".to_vec()),
+                    false,
+                    None,
+                )
+                .unwrap()
+            };
+
+            // With an unlock: AwaitingApproval says "Starting your desktop on …", not approval.
+            let mut lines = Vec::new();
+            let mut got_unlock = false;
+            let code = run_plan_session(
+                make_plan(),
+                &fp,
+                false,
+                |_, _| TerminalUnlock::Use(Some(unlock())),
+                |_, u, mut on_ev| {
+                    got_unlock = u.is_some();
+                    on_ev(SessionEvent::AwaitingApproval("1234".into()));
+                    on_ev(SessionEvent::Ready);
+                    on_ev(SessionEvent::Exited(0));
+                    Ok(orchestrate::CancelHandle::default())
+                },
+                |line| lines.push(line.to_string()),
+            );
+            assert_eq!(code, OK);
+            assert!(got_unlock);
+            assert_eq!(
+                lines[0],
+                pf_client_core::unlock::starting_line("Living Room")
+            );
+            assert!(
+                !lines.iter().any(|l| l.contains("approval")),
+                "must not claim operator approval when unlocking: {lines:?}"
+            );
+
+            // Without an unlock: AwaitingApproval still prints the operator-approval line.
+            let mut lines = Vec::new();
+            let code = run_plan_session(
+                make_plan(),
+                &fp,
+                false,
+                |_, _| TerminalUnlock::Use(None),
+                |_, u, mut on_ev| {
+                    assert!(u.is_none());
+                    on_ev(SessionEvent::AwaitingApproval("1234".into()));
+                    on_ev(SessionEvent::Exited(0));
+                    Ok(orchestrate::CancelHandle::default())
+                },
+                |line| lines.push(line.to_string()),
+            );
+            assert_eq!(code, OK);
+            assert_eq!(lines[0], "waiting for approval — device code: 1234");
+
+            // Cancel exits 0 without spawning.
+            let mut lines = Vec::new();
+            let code = run_plan_session(
+                make_plan(),
+                &fp,
+                false,
+                |_, _| TerminalUnlock::Cancelled,
+                |_, _, _| panic!("cancel must not spawn session"),
+                |line| lines.push(line.to_string()),
+            );
+            assert_eq!(code, OK);
+            assert_eq!(lines, ["cancelled"]);
+
+            // Three invalid entries exit non-zero without spawning.
+            let mut lines = Vec::new();
+            let code = run_plan_session(
+                make_plan(),
+                &fp,
+                false,
+                |_, _| TerminalUnlock::Exhausted,
+                |_, _, _| panic!("exhausted must not spawn session"),
+                |line| lines.push(line.to_string()),
+            );
+            assert_eq!(code, CONNECT_FAILED);
+            assert!(lines.is_empty());
         }
     }
 }
