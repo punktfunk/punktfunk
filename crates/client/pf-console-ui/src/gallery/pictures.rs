@@ -401,16 +401,18 @@ fn Titles(behind: Behind, grid: bool, on: usize, narrow: bool) -> Element {
                 if room {
                     column { edge: true, height: 40.0, Facts { facts, tone: Tone::TEXT } }
                 }
-                Shelf {
-                    id: "first", titles: list.clone(), covers: covers.clone(), on, height: first, gap,
-                    wide: if room { Vec::new() } else { opens },
-                    onpick: nothing, onfocus: nothing,
-                    {heading("Played last")}
-                }
-                Shelf {
-                    id: "second", titles: list, covers, words: Words::Always, gap,
-                    onpick: nothing, onfocus: nothing,
-                    {heading("All titles")}
+                column { edge: true, fill: true,
+                    Shelf {
+                        id: "first", titles: list.clone(), covers: covers.clone(), on, height: first, gap,
+                        wide: if room { Vec::new() } else { opens },
+                        onpick: nothing, onfocus: nothing,
+                        {heading("Played last")}
+                    }
+                    Shelf {
+                        id: "second", titles: list, covers, words: Words::Always, gap,
+                        onpick: nothing, onfocus: nothing,
+                        {heading("All titles")}
+                    }
                 }
             }
         }

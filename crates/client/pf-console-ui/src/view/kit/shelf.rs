@@ -4,11 +4,14 @@
 //! The covers near the one in focus are built, and the ends of the row are kept free by two spacers as
 //! wide as the covers that are not: a row of thousands costs what a row of [`NEAR`] does.
 
+use super::page::{take, Area};
 use super::{Cover, Title};
 use crate::art::pictures::Wide;
 use crate::art::Shown;
 use crate::render::{Follow, Look, Painted, Painter};
-use crate::theme::{size, space, Fonts, Frame, EDGE_INSET};
+use crate::theme::{
+    size, space, Fonts, Frame, Tone, Type, EDGE_INSET, EDGE_INSET_NARROW, NARROW_UNDER,
+};
 use crate::view::prelude::*;
 use crate::widgets::framed::{waits, Words, TALL};
 use skia_safe::{Canvas, Rect};
@@ -18,8 +21,21 @@ use std::rc::Rc;
 
 /// Covers built on either side of the one in focus: more than fit on half of the widest screen.
 const NEAR: usize = 24;
+/// How high a cover is on a narrow screen, design units: where covers open ([`size::SHELF_OPEN_H`]), on
+/// any other shelf ([`size::SHELF_H`]), and on a lower one.
+const NARROW_H: [f64; 3] = [169.0, 186.0, 162.0];
+/// The heading, with the air down to the covers, design units.
+const HEADING_H: f64 = 30.0;
 /// What is built changes once focus has gone this many covers, not with every one.
 const STEP: usize = 8;
+
+/// [`NARROW_H`] for a shelf that is `height` high elsewhere.
+fn narrow_height(height: f64) -> f64 {
+    let kind = [size::SHELF_OPEN_H, size::SHELF_H]
+        .iter()
+        .position(|h| height >= *h);
+    height.min(NARROW_H[kind.unwrap_or(2)])
+}
 
 /// The covers a row of `len` builds while it stands at `at`.
 fn near(at: usize, len: usize) -> Range<usize> {
@@ -32,7 +48,9 @@ pub(crate) fn on_shelf(id: &str, title: &str) -> String {
     format!("{id} {title}")
 }
 
-/// A row of covers. `children` is its heading.
+/// A row of covers under its `heading`, or under what `children` has in place of one. It fills the width
+/// that its page gives it, and its covers go on past that to the screen's own edge. On a narrow screen
+/// they are smaller and stand closer.
 ///
 /// The screen says which of its titles has focus, by `on`, as it heard it from `onfocus`. Focus on
 /// another shelf, or on nothing here, is `None`: an open cover then closes.
@@ -40,6 +58,7 @@ pub(crate) fn on_shelf(id: &str, title: &str) -> String {
 pub(crate) fn Shelf(
     /// Names the row among the others of its screen, and with a title's id a cover ([`on_shelf`]).
     id: String,
+    heading: Option<String>,
     titles: Rc<[Title]>,
     covers: Shown,
     on: Option<usize>,
@@ -59,6 +78,12 @@ pub(crate) fn Shelf(
     onblur: Option<EventHandler<usize>>,
     children: Element,
 ) -> Element {
+    let mut area = use_signal(Area::default);
+    let narrow = area().known() && area().w < NARROW_UNDER - 2.0 * EDGE_INSET_NARROW;
+    let (height, gap) = match narrow {
+        true => (narrow_height(height), gap.min(space::GRID_GAP_NARROW)),
+        false => (height, gap),
+    };
     // Where the row stands while focus is elsewhere.
     let stands = use_hook(|| Rc::new(Cell::new(0)));
     if let Some(on) = on {
@@ -95,7 +120,12 @@ pub(crate) fn Shelf(
         _ => size::COVER_FOOT,
     };
     rsx! {
-        column { whole: 0.0, edge: true,
+        column { whole: 0.0, fill: true, onroom: move |e| take(&mut area, &e),
+            if let Some(heading) = heading {
+                column { height: HEADING_H,
+                    text { style: Type::ROW, tone: Tone::TEXT, "{heading}" }
+                }
+            }
             {children}
             scroll {
                 sideways: true,
