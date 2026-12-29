@@ -21,7 +21,7 @@ fn in_use(port: u16) -> (plane_fake::ArmedPlane, Arc<AtomicU32>) {
 }
 
 /// [`in_use`] for the seat with id `seat`.
-fn in_use_on(seat: &str) -> (plane_fake::ArmedPlane, Arc<AtomicU32>) {
+pub(super) fn in_use_on(seat: &str) -> (plane_fake::ArmedPlane, Arc<AtomicU32>) {
     let asks = Arc::new(AtomicU32::new(0));
     let ended = asks.clone();
     let armed = plane_fake::arm_host(seat, move |call| {
@@ -52,12 +52,12 @@ fn through_the_box(port: u16, locks: serde_json::Value, sends: Sends) -> (Heard,
     (heard, asks.load(Ordering::SeqCst))
 }
 
-fn asking(sends: Sends) -> Sends {
+pub(super) fn asking(sends: Sends) -> Sends {
     Sends::TakingOver(Box::new(sends))
 }
 
 /// Sets the box's **A second device connects**.
-fn box_rule(rule: ModeConflict) {
+pub(super) fn box_rule(rule: ModeConflict) {
     let policy = DisplayPolicy {
         mode_conflict: rule,
         ..DisplayPolicy::default()
@@ -65,14 +65,14 @@ fn box_rule(rule: ModeConflict) {
     crate::vdisplay::policy::prefs().set(policy).unwrap();
 }
 
-fn occupied() -> Heard {
+pub(super) fn occupied() -> Heard {
     Heard::Closed(SeatOccupied, SeatOccupied.to_string(), None)
 }
 
 /// The box ends the other device's stream for one that asked, once, with a controller still on
 /// the seat. A locked profile's PIN comes first: without it, or with a wrong one, nobody's
 /// stream ends. An app that can't ask is refused, unless its device's rule takes over unasked.
-/// A device that shares the screen, as every guest by invite does, joins whatever it asks.
+/// A device that shares the screen joins whatever it asks.
 #[test]
 fn the_box_ends_a_stream_only_for_a_device_that_asked_and_proved() {
     const TEST: &str = "the_box_ends_a_stream_only_for_a_device_that_asked_and_proved";
@@ -314,7 +314,8 @@ async fn listed_streams(n: usize) {
 }
 
 /// A device that dials the seat's own host gets what the box would answer it. A device the
-/// locked profile doesn't know takes nothing over, and no takeover ends a controller's session.
+/// locked profile doesn't know takes nothing over, nor does one that a friend invite let in, and no
+/// takeover ends a controller's session.
 /// The device that loses its stream reads who took the profile over, or, on an app without
 /// [`FEATURE_TAKEN_OVER`], the plain end of a stream.
 #[test]
@@ -340,6 +341,9 @@ fn a_seat_s_host_answers_a_direct_dial_as_the_box_does() {
     let desk = paired(&np, "Desk PC");
     let phone = paired(&np, "Phone");
     let stranger = paired(&np, "Stranger");
+    let (friend, guest) = (paired(&np, "Friend"), paired(&np, "Guest"));
+    np.admit_a_friend(&friend.fp);
+    np.admit_a_friend(&guest.fp);
 
     let seat = "5ea7".repeat(8);
     write(
@@ -349,7 +353,7 @@ fn a_seat_s_host_answers_a_direct_dial_as_the_box_does() {
             {"id": KID_PROFILE, "display_name": "Kid", "os_account": {"kind": "seat", "seat": seat}},
         ]}),
     );
-    let known = [&tv, &tablet, &desk, &phone].map(|d| listed(&d.fp));
+    let known = [&tv, &tablet, &desk, &phone, &friend, &guest].map(|d| listed(&d.fp));
     write(
         pf_seats::profile_locks::FILE,
         json!({"version": 1, "profiles": {KID_PROFILE: {"locked": true, "devices": known}}}),
@@ -357,14 +361,15 @@ fn a_seat_s_host_answers_a_direct_dial_as_the_box_does() {
     let mut boxed = DisplayPolicy::default();
     let mut steals = ClientOverlay::default();
     steals.mode_conflict = Some(ModeConflict::Steal);
-    boxed.clients.insert(desk.fp.clone(), steals);
+    boxed.clients.insert(desk.fp.clone(), steals.clone());
+    boxed.clients.insert(guest.fp.clone(), steals);
     write(
         "display-settings.json",
         serde_json::to_value(boxed).unwrap(),
     );
     write("seat-defaults.json", json!({"takeover": false}));
     let profiles = crate::profiles::Profiles::load_box(trust.join("profiles.json"), Some(seat));
-    let host = serving(PORT, 8, np, profiles);
+    let host = serving(PORT, 11, np, profiles);
     let old = FeatureSet::default();
     let busy = (REJECT_BUSY_CODE, String::new());
 
@@ -382,7 +387,11 @@ fn a_seat_s_host_answers_a_direct_dial_as_the_box_does() {
 
         write("seat-defaults.json", json!({"takeover": true}));
         let refused = dial(PORT, &tablet, old, false).await.err();
-        assert_eq!(refused, Some(busy), "an app that can't ask");
+        assert_eq!(refused, Some(busy.clone()), "an app that can't ask");
+        for (by_invite, asks) in [(&friend, true), (&guest, false), (&guest, true)] {
+            let refused = dial(PORT, by_invite, old, asks).await.err();
+            assert_eq!(refused, Some(busy.clone()), "by invite, asks: {asks}");
+        }
         let refused = dial(PORT, &stranger, old, true).await.err();
         let locked = punktfunk_core::reject::RejectReason::SeatUnavailable;
         assert_eq!(refused.map(|(code, _)| code), Some(locked.close_code()));

@@ -82,7 +82,10 @@ Click **Change** while you make the invite:
 
 With **A screen of their own**, the host's [display settings](/docs/virtual-displays) decide what
 your friend sees, as for any device. Under the **Default** preset that can turn your monitors off.
-On a host with seats, a seat that somebody already uses tells your friend it is busy.
+A [seat](/docs/profiles#what-a-seat-can-do) has only one screen. When somebody already plays there,
+your friend joins if **A second device connects** is **Shares the screen**, and otherwise is told that
+someone is already playing. A friend never takes a profile over
+([When another device is playing](/docs/profiles#when-another-device-is-playing)).
 
 **My screen** is saved in the device's **Display settings…** when you first let it in, and stays for
 later visits until you change it there. A device that already has display settings keeps them.

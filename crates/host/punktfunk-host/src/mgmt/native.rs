@@ -581,6 +581,7 @@ pub(crate) async fn update_native_client_access(
                     until_disconnect: access.until_disconnect,
                     invite: current.invite,
                     invite_over: current.invite_over,
+                    invited: current.invited,
                     preferred_pad_slot: current.preferred_pad_slot,
                     origin: current.origin,
                     last_seen_unix: current.last_seen_unix,
