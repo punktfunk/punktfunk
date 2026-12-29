@@ -52,6 +52,8 @@ mod resources;
 mod safe_open;
 mod session;
 mod shortcuts;
+#[cfg(test)]
+mod silent_host_tests;
 pub mod socket;
 mod start;
 #[cfg(test)]
