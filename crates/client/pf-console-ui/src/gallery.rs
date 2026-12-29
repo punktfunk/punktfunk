@@ -24,6 +24,8 @@ use crate::widgets::{heading, notice, sheet, Lead, Mark, Pill, Trail};
 use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Canvas, Color4f, Rect};
 
+mod surfaces;
+
 /// Draws one sheet at `k` and returns the right and bottom edge it reached, px.
 type Sheet = fn(&Canvas, &Frame, &Fonts, f64) -> (f64, f64);
 
@@ -226,20 +228,27 @@ fn weight(w: W) -> &'static str {
     }
 }
 
-/// The fifteen text styles, each with its name, size and weight.
+/// The text styles, each with its name, size and weight.
 fn type_styles(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
-    const STYLES: [(&str, Type); 15] = [
+    const STYLES: [(&str, Type); 22] = [
+        ("DISPLAY", Type::DISPLAY),
+        ("PIN", Type::PIN),
         ("HERO", Type::HERO),
         ("TITLE", Type::TITLE),
         ("SECTION", Type::SECTION),
+        ("FIELD", Type::FIELD),
         ("NAME", Type::NAME),
+        ("KEY", Type::KEY),
+        ("LEAD", Type::LEAD),
         ("TILE", Type::TILE),
         ("ROW", Type::ROW),
         ("CONTROL", Type::CONTROL),
         ("VALUE", Type::VALUE),
+        ("GUIDE", Type::GUIDE),
         ("BODY", Type::BODY),
         ("STRONG", Type::STRONG),
         ("NOTE", Type::NOTE),
+        ("HEAD", Type::HEAD),
         ("CAPTION", Type::CAPTION),
         ("LEGEND", Type::LEGEND),
         ("FINE", Type::FINE),
@@ -327,12 +336,17 @@ fn tones(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
 
 /// The corners, each on a square, then the nesting rule twice.
 fn corners(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
-    const CORNERS: [(&str, f64); 5] = [
+    const CORNERS: [(&str, f64); 10] = [
         ("KEY", corner::KEY),
         ("COVER", corner::COVER),
+        ("ICON_CHIP", corner::ICON_CHIP),
+        ("CONTROL", corner::CONTROL),
         ("BLOCK", corner::BLOCK),
+        ("TILE", corner::TILE),
+        ("SHEET_ROW", corner::SHEET_ROW),
         ("COVER_LARGE", corner::COVER_LARGE),
         ("CARD", corner::CARD),
+        ("SHEET", corner::SHEET),
     ];
     const SIDE: f64 = 80.0;
     const PITCH: f64 = 124.0;
@@ -432,6 +446,7 @@ fn as_component(pill: &Pill) -> Option<PillProps> {
         Trail::Battery(charge) => Some(Trail_::Battery(charge)),
         Trail::Switch(knob) => Some(Trail_::Switch(knob > 0.5)),
         Trail::Tags(tags) => Some(Trail_::Tags(tags.to_vec())),
+        Trail::Count(n) => Some(Trail_::Count(n.into())),
     };
     Some(PillProps {
         size: pill.size,
@@ -445,6 +460,8 @@ fn as_component(pill: &Pill) -> Option<PillProps> {
         autofocus: false,
         onpress: None,
         chosen: None,
+        slides: false,
+        off: false,
         aims: None,
         onfocus: None,
     })
@@ -453,8 +470,8 @@ fn as_component(pill: &Pill) -> Option<PillProps> {
 fn pills_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     use crate::icons::{self, Icon};
     use crate::widgets::{
-        dashed_tag, keyboard_tag, open_tag, switch, tag, tag_ring, Look, Size, Tag, SWITCH_W,
-        TAG_IN_TEXT, TAG_ON_CARD, TAG_ON_STREAM,
+        dashed_tag, keyboard_tag, open_tag, switch, tag, tag_ring, Look, Size, Tag, TAG_IN_TEXT,
+        TAG_ON_CARD, TAG_ON_STREAM,
     };
     use pf_client_core::lucide;
     use pf_client_core::menu_nav::PadBattery;
@@ -694,7 +711,7 @@ fn pills_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f6
     label(c, ui, fonts, "Switch", 0.0, cy, k);
     let mut x = NAME_W * k;
     for (glide, enabled) in [(0.0, true), (0.5, true), (1.0, true), (1.0, false)] {
-        x += SWITCH_W * k;
+        x += crate::theme::size::SWITCH_W * k;
         switch(c, ui, (x, cy), glide, enabled, k);
         x += GAP * k;
     }
@@ -750,6 +767,7 @@ fn OnSheet(
 ) -> Element {
     rsx! {
         kit::Sheet { title, hints, shape, video, width, height, onclose: |()| (),
+            place: if video { kit::Place::Foot } else { kit::Place::Middle },
             paint { grow: true, painter: Painted::new(row) }
         }
     }
@@ -814,7 +832,13 @@ fn on_notice(
 
 /// The pieces that their painter stands between two pixels: a notice, for what its words take, and a
 /// sheet, for what its title takes.
-const BETWEEN: [&str; 4] = ["Notice", "Low notice", "One line", "Two lines"];
+const BETWEEN: [&str; 5] = [
+    "Notice",
+    "Low notice",
+    "Narrow, titled",
+    "One line",
+    "Two lines",
+];
 
 /// Sheets where something other than their own size says how large they are: a narrow screen, a low
 /// one, and a title. And a notice in a region too low for it.
@@ -875,7 +899,7 @@ fn sheets_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f
             hints: &hints,
             width,
             // Even in all, so that the card's middle is on a whole pixel.
-            height: 61.0,
+            height: 62.0,
             look,
             shape: sheet::Shape::Rows,
         };
