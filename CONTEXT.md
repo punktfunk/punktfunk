@@ -613,6 +613,15 @@ Sections, List, Columns, Picture, Typing, Statement and Sheet. A screen picks on
 parts. The shape sets the margins, where each part stands and what goes on a smaller screen. The page
 in its name is all that stands between the bar and the legend, not a scroll.
 
+**Bar**: what stands over a page: the console's tabs or a title line at the left, the chips and the
+person's face at the right.
+
+**Chip**: a mark and a name on a small piece of glass, as for the controllers in use and for the host.
+It can carry players' numbers, a battery and a dot for whether the host answers.
+
+**Title line**: what stands in the place of the tabs on a page that was opened from another one: a
+mark, the name of what the page is about, and one line of its state.
+
 **Foot**: the line under a list that explains the row with focus, or the whole screen. The shell
 draws its words over the tray at the bottom, and the screen leaves room for them.
 

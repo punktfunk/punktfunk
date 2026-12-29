@@ -4,9 +4,11 @@
 //! motion are the tree's. It sends no message of its own: it hands what the player did to the
 //! handler it was given, and the screen's handler [`send`](super::prelude::send)s.
 
+#[allow(dead_code)] // No screen draws it yet, nor any below that says so.
+mod bar;
 mod blurb;
 mod button;
-#[allow(dead_code)] // No screen draws it yet, nor any below that says so.
+#[allow(dead_code)]
 mod card;
 #[cfg_attr(not(test), allow(dead_code))] // No screen draws one yet.
 mod cover;
@@ -111,6 +113,7 @@ pub(crate) use shelf::{on_shelf, Shelf, ShelfProps};
 pub(crate) use swatch::{Swatch, SwatchProps};
 #[allow(unused_imports)]
 pub(crate) use {
+    bar::{Bar, Chip, Mark, OnHost, Pads, Person, TitleLine},
     explainer::ExplainerProps,
     page::{
         Blocks, BrowsePage, ColumnsPage, Index, ListPage, PicturePage, Query, Root, SectionsPage,
