@@ -436,6 +436,38 @@ fn a_device_let_on_at_the_desk_restarts_a_silent_host() {
     rig.stop();
 }
 
+/// The desktop turns the monitors on as soon as its host is killed. So the login that the host's
+/// mark names is seen locked first, and only that one. A desktop that hangs keeps no host.
+#[test]
+#[ignore = "needs root: writes the host's mark under /run/user"]
+fn a_silent_host_is_killed_behind_the_lock_screen() {
+    let _alone = DESK.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = at_the_desk(true);
+    let end = |mark: &str, hangs| {
+        rig.login(false, false);
+        rig.machine.hangs.store(hangs, Ordering::SeqCst);
+        rig.mark(mark);
+        let from = fake::calls().len();
+        silent_host::end_desk_host(&rig.seat, &desk::unit(&rig.seat.id)).unwrap();
+        let calls = fake::calls().split_off(from);
+        let kill = calls.iter().position(|c| c.contains("--signal=KILL"));
+        assert_eq!(kill, Some(calls.len() - 1), "{calls:?}");
+        // What was asked of logind to lock, and how often the login was looked at from then on.
+        let asked = calls.iter().position(|c| c.contains("lock-session"))?;
+        let looks = calls[asked..].iter().filter(|c| c.contains("show-session"));
+        let locked = rig.machine.locked.load(Ordering::SeqCst);
+        Some((calls[asked].clone(), looks.count(), locked))
+    };
+    let seven = "loginctl lock-session 7".to_owned();
+    assert_eq!(end("7\n", false), Some((seven.clone(), 1, true)));
+    let (asked, looks, locked) = end("7\n", true).unwrap();
+    assert!(asked == seven && looks > 1 && !locked, "{looks} looks");
+    for other in ["8", "--host=elsewhere", ""] {
+        assert_eq!(end(other, false), None, "{other:?}");
+    }
+    std::fs::remove_dir_all(rig.runtime()).unwrap();
+}
+
 /// A silent host of the person's own session is restarted for a device that is admitted or just
 /// proved itself, once for each. Any other device ends nothing.
 #[test]
