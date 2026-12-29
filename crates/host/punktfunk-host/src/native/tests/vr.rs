@@ -1551,6 +1551,7 @@ fn a_dropped_session_keeps_steamvr_for_its_redial() {
     let first = dial(19902, Some(headset()));
     trailed(&first, |n| n >= 10);
     drop(first);
+    vacated();
     let left = Instant::now();
     std::thread::sleep(Duration::from_millis(500));
     assert!(fake.running(), "steamvr stopped while a redial may come");
@@ -2765,6 +2766,7 @@ fn a_redial_that_ended_keeps_steamvr_for_its_own_window() {
     let first = dial(19917, Some(headset()));
     trailed(&first, |n| n >= 10);
     drop(first);
+    vacated();
     let first_end = std::time::Instant::now();
     let again = dial(19917, Some(headset()));
     trailed(&again, |n| n >= 10);
