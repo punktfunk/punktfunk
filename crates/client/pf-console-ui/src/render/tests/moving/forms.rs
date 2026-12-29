@@ -4,8 +4,10 @@
 use super::*;
 use crate::render::focus::RIM;
 use crate::render::PLATE_OUTSET;
+use crate::theme::Ink;
 use crate::view::prelude::{component, dioxus_elements, rsx, Element};
 use crate::view::Host;
+use skia_safe::Color4f;
 
 /// The corner of every target here.
 const CORNER: f32 = 14.0;
@@ -89,6 +91,39 @@ fn a_line_has_no_glass_and_no_shadow() {
         assert_eq!(alpha(on.center_y()) == 0, line, "the glass of {name}");
         assert_eq!(alpha(on.bottom + 14.0) == 0, line, "the shadow of {name}");
         assert!(!line || alpha(on.top) > 200, "the line of {name}");
+    }
+}
+
+/// The glass has the field's ink and none of its accent. It is stronger at its top than at its foot,
+/// and no shadow darkens it from under it.
+#[test]
+fn the_glass_is_neutral() {
+    let falls = [("violet", [0.22, 0.10]), ("paper", [0.17, 0.11])];
+    for ((palette, [top, foot]), (name, ..)) in falls.into_iter().zip([FORMS[0], FORMS[2]]) {
+        let ui = Frame::new(Ink::of(crate::palette::palette(palette)), false, false, 0.0);
+        let mut tree = forms();
+        settle(&mut tree);
+        assert!(tree.focus_on(name, &mut |_, _| false));
+        settle(&mut tree);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+        let rect = Rect::from_wh(400.0, 300.0);
+        FONTS.with(|fonts| {
+            let canvas = surface.canvas();
+            tree.frame(canvas, &ui, fonts, rect, 1.0, DT, &mut |_, _| false);
+        });
+        let on = tree.rect(name).unwrap();
+        let pixels = surface.peek_pixels().unwrap();
+        let glass = |y: f32| {
+            let at = (on.center_x() as i32, y as i32);
+            Color4f::from(pixels.get_color(at))
+        };
+        let [high, middle, low] = [on.top + 3.0, on.center_y(), on.bottom - 3.0].map(glass);
+        assert!((middle.a - (top + foot) / 2.0).abs() < 0.01, "{middle:?}");
+        assert!(top > high.a && high.a > middle.a && middle.a > low.a && low.a > foot);
+        let ink = ui.fg(1.0);
+        for (is, want) in [(middle.r, ink.r), (middle.g, ink.g), (middle.b, ink.b)] {
+            assert!((is - want).abs() < 0.03, "{palette}: {middle:?} of {ink:?}");
+        }
     }
 }
 

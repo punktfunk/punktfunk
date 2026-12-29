@@ -9,9 +9,6 @@ glyphs.rs accent 1
 glyphs.rs color 7
 glyphs.rs fg 22
 glyphs.rs text 2
-render/focus.rs accent 1
-render/focus.rs color 1
-render/focus.rs fg 2
 ring/view.rs color 3
 screens/add_controller.rs size 1
 screens/card_menu/view.rs size 5

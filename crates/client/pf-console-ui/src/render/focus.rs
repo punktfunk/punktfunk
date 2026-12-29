@@ -12,9 +12,9 @@
 
 use super::places::Id;
 use crate::anim::{Spring, SpringSpec};
-use crate::theme::{fade, fill, stroke, Frame};
+use crate::theme::{fade, shaded, shaded_stroke, soft_shadow, Frame};
 use pf_client_core::menu_nav::MenuDir;
-use skia_safe::{gradient, BlurStyle, Canvas, Color4f, MaskFilter, Point, RRect, Rect, TileMode};
+use skia_safe::{gradient, Canvas, ClipOp, Color4f, Point, RRect, Rect, Shader, TileMode};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -57,11 +57,10 @@ impl Form {
     /// How far past the target the middle of the plate's rim goes, design units, and how much of the
     /// plate is a line, 0 to 1.
     fn goals(self) -> [f64; 2] {
-        let inside = -f64::from(RIM) / 2.0;
         match self {
             Form::Free(outset) => [outset.into(), 0.0],
-            Form::Flush => [inside, 0.0],
-            Form::Outlined => [inside, 1.0],
+            Form::Flush => [-f64::from(RIM) / 2.0, 0.0],
+            Form::Outlined => [-f64::from(LINE) / 2.0, 1.0],
         }
     }
 }
@@ -124,11 +123,18 @@ pub(crate) const OUTSET: f32 = 7.0;
 const SHADOW_DROP: f32 = 10.0;
 const SHADOW_BLUR: f32 = 12.0;
 pub(crate) const SHADOW_REACH: f32 = SHADOW_DROP + 3.0 * SHADOW_BLUR;
+/// The plate's shadow on a dark field, a share of black.
+const SHADOW: f32 = 0.4;
 /// The plate's rim, design units: centred on the edge of a free plate, else inside the edge of the
-/// target.
+/// target. A [`Form::Outlined`] is all rim, a wider one, at full strength.
 pub(super) const RIM: f32 = 1.5;
-/// How strong the rim of a [`Form::Outlined`] is, all the way round.
-const LINE: f32 = 0.9;
+const LINE: f32 = 2.0;
+/// How strong the ink of the plate is, from its top to its foot, on a dark and on a pale field: its
+/// glass and its rim.
+const GLASS: [f32; 2] = [0.22, 0.10];
+const EDGE: [f32; 2] = [0.70, 0.16];
+const GLASS_PALE: [f32; 2] = [0.17, 0.11];
+const EDGE_PALE: [f32; 2] = [0.62, 0.26];
 /// Stretch and squash saturate toward these fractions of the plate's length.
 const STRETCH_MAX: f64 = 0.5;
 const SQUASH_MAX: f64 = 0.12;
@@ -583,12 +589,13 @@ impl Plate {
         ))
     }
 
-    /// A lifted glass plate with a brighter rim, drawn inside `clip`, its scroll's viewport.
+    /// A lifted plate of neutral glass with a brighter rim, drawn inside `clip`, its scroll's viewport.
     /// The rim glows as the plate squashes on arrival, and its bulge stops at the clip: at once in
     /// the scroll it is in, over a few frames in one it passed to on its way. The shadow falls past
     /// the clip on each side the plate stands whole ([`shadow_clip`]). In a [`Form::Outlined`] the glass
     /// and the shadow give way to one bright rim. `k` scales the outset; `cheap` skips the blurred
-    /// shadow. Under test, each draw is recorded for [`cut_plates`].
+    /// shadow, which falls only outside the plate. Under test, each draw is recorded for
+    /// [`cut_plates`].
     pub(crate) fn draw(
         &mut self,
         canvas: &Canvas,
@@ -617,8 +624,9 @@ impl Plate {
         let [out, line] = self.formed.map(|s| s.pos as f32);
         let line = line.clamp(0.0, 1.0);
         let glass = alpha * (1.0 - line);
-        let out = out.clamp(-RIM / 2.0, OUTSET) * k;
-        let (hold, before) = (held(canvas, r, bulge, out + RIM * k / 2.0), self.before.pos);
+        let out = out.clamp(-LINE / 2.0, OUTSET) * k;
+        let rim = (RIM + (LINE - RIM) * line) * k;
+        let (hold, before) = (held(canvas, r, bulge, out + rim / 2.0), self.before.pos);
         self.holds = std::array::from_fn(|i| {
             let was = self.held_before[i].min([bulge.0, bulge.1][i % 2]);
             hold[i] + (was - hold[i]) * before as f32
@@ -640,33 +648,38 @@ impl Plate {
                 (self.id, alpha * ui.opacity),
                 (r, corner),
                 (
-                    rr.rect().with_outset((RIM * k / 2.0, RIM * k / 2.0)),
-                    round + RIM * k / 2.0,
+                    rr.rect().with_outset((rim / 2.0, rim / 2.0)),
+                    round + rim / 2.0,
                 ),
             )),
         );
         if !cheap && glass > 0.0 {
-            let mut shadow = fill(Color4f::new(0.0, 0.0, 0.0, glass * ui.shadow(0.4)));
-            shadow.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, SHADOW_BLUR * k, None));
             canvas.restore();
             under(clip.map(|c| shadow_clip(c, *rr.rect(), k)));
+            canvas.clip_rrect(rr, ClipOp::Difference, true);
+            let shadow = soft_shadow(glass * ui.shadow(SHADOW), SHADOW_BLUR * k);
             canvas.draw_rrect(rr.with_offset((0.0, SHADOW_DROP * k)), &shadow);
             canvas.restore();
             under(clip);
         }
-        canvas.draw_rrect(rr, &fill(ui.fg(0.12 * glass)));
-        canvas.draw_rrect(rr, &fill(ui.accent(0.10 * glass)));
+        let (fill, edge) = match ui.ink.scrim.r > 0.5 {
+            true => (GLASS_PALE, EDGE_PALE),
+            false => (GLASS, EDGE),
+        };
+        let mut paint = shaded();
+        paint.set_shader(falls(rr.rect(), fill.map(|a| ui.fg(a * glass))));
+        canvas.draw_rrect(rr, &paint);
         let squash = self.edges.as_ref().map_or(0.0, |e| {
             let rx = ratio(e[0].pos, e[2].pos, self.size[0].pos);
             let ry = ratio(e[1].pos, e[3].pos, self.size[1].pos);
             (1.0 - rx.min(ry)).max(0.0)
         });
         let pulse = (squash / SQUASH_MAX * 0.35).min(0.35) as f32;
-        let lit = |glass: f32| (glass + (LINE - glass) * line) * alpha;
-        let rim = [ui.fg(lit(0.62 + pulse)), ui.fg(lit(0.14 + pulse / 2.0))];
-        let mut p = stroke(ui.fg(1.0), RIM * k);
-        p.set_shader(linear(rr.rect(), &rim, None));
-        canvas.draw_rrect(rr, &p);
+        let lit = |edge: f32| (edge + (1.0 - edge) * line).min(1.0) * alpha;
+        let edge = [edge[0] + pulse, edge[1] + pulse / 2.0].map(|a| ui.fg(lit(a)));
+        let mut paint = shaded_stroke(rim);
+        paint.set_shader(falls(rr.rect(), edge));
+        canvas.draw_rrect(rr, &paint);
         canvas.restore();
     }
 }
@@ -847,13 +860,12 @@ fn cross(ratio: f64) -> f64 {
     }
 }
 
-/// Top-left to bottom-right across `r`.
-fn linear(r: &Rect, colors: &[Color4f], pos: Option<&[f32]>) -> Option<skia_safe::Shader> {
-    let (a, b) = (Point::new(r.left, r.top), Point::new(r.right, r.bottom));
+/// From one colour at the top of `r` to the other at its foot.
+fn falls(r: &Rect, colours: [Color4f; 2]) -> Option<Shader> {
     gradient::shaders::linear_gradient(
-        (a, b),
+        (Point::new(0.0, r.top), Point::new(0.0, r.bottom)),
         &gradient::Gradient::new(
-            gradient::Colors::new(colors, pos, TileMode::Clamp, None),
+            gradient::Colors::new_evenly_spaced(&colours, TileMode::Clamp, None),
             gradient::Interpolation::default(),
         ),
         None,
