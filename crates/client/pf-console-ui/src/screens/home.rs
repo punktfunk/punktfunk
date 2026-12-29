@@ -12,6 +12,7 @@ use crate::model::HostRow;
 use crate::view::Hosted;
 
 mod cut;
+pub(crate) mod layout;
 mod rows;
 mod state;
 #[cfg(test)]

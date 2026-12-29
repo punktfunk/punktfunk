@@ -4,7 +4,7 @@
 //! are called by their names in the tree: the row's, a space, and the title's or the tile's own.
 
 use super::rows::{rows, Holds, Key, Of, Row};
-use crate::art::Covers;
+use crate::art::{ArtBudget, Covers};
 use crate::library::{favorites, store_label, LibraryGame, LibraryPhase};
 use crate::model::HostRow;
 use crate::screens::Ctx;
@@ -12,6 +12,7 @@ use crate::view::kit::{on_shelf, Title};
 use crate::widgets::framed::Badge;
 use pf_client_core::library::TileBadge;
 use pf_client_core::library_layout::{home_rows, played};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -77,6 +78,22 @@ pub(crate) struct Cut {
     pictured: Vec<bool>,
     /// The titles in the order in which their covers are decoded.
     pub(super) view: Vec<usize>,
+}
+
+/// The cut in `slot`, made anew where it was made from something else than `from`: a page asks several
+/// times a frame, of thousands of titles.
+pub(super) fn kept(
+    slot: &RefCell<Option<Rc<Cut>>>,
+    from: From,
+    ctx: &Ctx,
+    covers: &Covers,
+) -> Rc<Cut> {
+    if let Some(had) = slot.borrow().as_ref().filter(|c| c.from == from) {
+        return had.clone();
+    }
+    let made = Rc::new(Cut::new(from, ctx, covers));
+    *slot.borrow_mut() = Some(made.clone());
+    made
 }
 
 impl PartialEq for Cut {
@@ -153,6 +170,17 @@ impl Cut {
 
     pub(super) fn host(&self) -> &str {
         &self.from.host
+    }
+
+    /// Has `covers` take in those that are done and ask for the rest, first those of `shown`: what the
+    /// last frame drew, at `k` px a design unit.
+    pub(super) fn decode(&self, covers: &mut Covers, shown: &[usize], k: f64, ctx: &Ctx) {
+        (covers.art_k, covers.t, covers.art_budget) = (k, ctx.t, ArtBudget::of(ctx.device));
+        covers.place(&self.view, self.games.len());
+        covers.saw(&self.games, shown.to_vec());
+        covers.evict_art();
+        covers.sync(ctx.library, self.host(), &self.games, &self.view);
+        covers.frame = covers.frame.wrapping_add(1);
     }
 
     /// Continue is the first row. This device's own host has none until something was played.

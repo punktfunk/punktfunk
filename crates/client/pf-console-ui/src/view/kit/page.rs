@@ -466,6 +466,9 @@ pub(crate) fn ColumnsPage(
 const LOGO: [(f64, f64); 2] = [(380.0, 142.0), (288.0, 108.0)];
 /// From the logo or the name to the facts, and the same on a narrow screen.
 const NAME_FOOT: [f64; 2] = [18.0, 12.0];
+/// The first of those where the page has no actions: the logo is on the bright part of the picture,
+/// the facts on the dark one.
+const NAME_FOOT_HIGH: f64 = 112.0;
 /// From the facts to the actions, and from what stands over the children to them.
 const FACTS_FOOT: f64 = 20.0;
 const HEAD_FOOT: f64 = 64.0;
@@ -522,9 +525,14 @@ pub(crate) fn PicturePage(
         Some(_) => (flies_as, None),
         None => (None, flies_as),
     };
-    let (head_foot, foot) = match (&actions, &children) {
-        (None, Some(_)) => (HEAD_FOOT_LOW, 0.0),
-        _ => (HEAD_FOOT, WORDS_FOOT),
+    let low = actions.is_none() && children.is_some();
+    let (head_foot, foot) = match low {
+        true => (HEAD_FOOT_LOW, 0.0),
+        false => (HEAD_FOOT, WORDS_FOOT),
+    };
+    let name_foot = match low && !narrow && !area().short() {
+        true => NAME_FOOT_HIGH,
+        false => NAME_FOOT[step],
     };
     let actions = actions.map(|actions| {
         rsx! {
@@ -571,7 +579,7 @@ pub(crate) fn PicturePage(
                     }
                 }
                 if let Some(facts) = facts {
-                    column { height: NAME_FOOT[step] }
+                    column { height: name_foot }
                     {facts}
                 }
                 {actions}
@@ -604,10 +612,12 @@ pub(crate) fn PicturePage(
                     row { fill: true,
                         column { width: edge }
                         column { grow: true, least: 0.0, gap: SHELVES,
-                            // As high as the page, so that the rows start under it.
-                            column { fill: true, height: area().h, whole: -LEADS,
+                            // As high as the page and the screen's foot, so that the rows start
+                            // under all of it.
+                            column { fill: true, height: area().h + past[3], whole: -LEADS,
                                 column { grow: true, least: 0.0 }
                                 {head}
+                                column { height: past[3] }
                             }
                             {rows}
                         }

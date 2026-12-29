@@ -1,9 +1,11 @@
 //! Home on a testbed: where focus is, what each key does on each thing, and which page a host's
 //! state leads to.
 
+use super::layout::HOME_LAYOUT_KEY;
 use super::state::{Act, Page, ADD};
 use super::tile::host_status;
 use super::*;
+use crate::art::pictures::Behind;
 use crate::glyphs::HintKey;
 use crate::library::{LibraryGame, LibraryPhase, DESKTOP_ID};
 use crate::model::{AppUpdate, ConsoleCmd, PresetChip, RequestKey, UpdateHow, UpdateOffer};
@@ -232,6 +234,84 @@ fn the_cover_in_focus_opens() {
     wait(&mut bed);
     let on = bed.focus();
     assert!(wide(&mut bed, on) < 0.7);
+}
+
+/// Home in [`Layout::Picture`], over the titles of [`gallery`] of which `bare` have a cover alone.
+fn picture(size: (u32, u32), bare: &[usize]) -> Bed {
+    let mut bed = full();
+    bed.rect = skia_safe::Rect::from_wh(size.0 as f32, size.1 as f32);
+    let layout = serde_json::Value::from("picture");
+    bed.settings.extra.insert(HOME_LAYOUT_KEY.into(), layout);
+    listed(&mut bed, "aa", gallery::games(bare));
+    gallery::covers(&bed.library);
+    served(&mut bed);
+    bed
+}
+
+/// Frames until every picture that was asked for is here.
+fn served(bed: &mut Bed) {
+    let mut pictures = gallery::Pictures::default();
+    for _ in 0..200 {
+        pictures.serve(&bed.library);
+        bed.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// The page is about the title in focus: its picture lies behind, with its logo on it. One that has a
+/// cover alone has that, blurred, and its name in type. Under the desktop the console's own background
+/// shows.
+#[test]
+fn the_picture_in_focus_fills_the_page() {
+    let mut bed = picture((1280, 604), &[1]);
+    let head = |bed: &mut Bed| bed.with(|s, ctx, _| s.head(&s.last().unwrap(), ctx));
+    let first = head(&mut bed);
+    assert!(matches!(first.behind, Behind::Picture(..)));
+    assert_eq!(first.name, "Harbour Lights");
+    assert!(first.logo.is_some() && !first.below);
+
+    bed.go(MenuDir::Right);
+    served(&mut bed);
+    let bare = head(&mut bed);
+    assert!(matches!(bare.behind, Behind::Blurred(_)));
+    assert_eq!(bare.name, "Northwind Trader");
+    assert!(bare.logo.is_none());
+
+    bed.go(MenuDir::Left);
+    bed.go(MenuDir::Left);
+    bed.settle();
+    let desktop = head(&mut bed);
+    assert!(desktop.behind == Behind::Nothing && desktop.logo.is_none());
+    assert_eq!(desktop.name, "Desktop");
+    assert_eq!(desktop.facts, ["Living Room PC", "Online"]);
+}
+
+/// Down brings the further rows up over the picture of the title that focus left, which stays, and Up
+/// goes back to it.
+#[test]
+fn further_rows_come_up_over_the_picture() {
+    let mut bed = picture((1280, 604), &[]);
+    let head = |bed: &mut Bed| bed.with(|s, ctx, _| s.head(&s.last().unwrap(), ctx));
+    let was = head(&mut bed);
+    bed.go(MenuDir::Down);
+    bed.settle();
+    let on = bed.focus().unwrap();
+    assert!(on.starts_with("not_played "), "{on}");
+    let now = head(&mut bed);
+    assert!(now.below && now.behind == was.behind && now.name == was.name);
+    assert!(bed.place(&on).top < 60.0, "the row stands at the top");
+    bed.go(MenuDir::Up);
+    bed.settle();
+    assert_eq!(bed.focus(), at("continue", 0));
+    assert!(!head(&mut bed).below);
+}
+
+/// On a screen taller than it is wide the cover is the picture.
+#[test]
+fn a_tall_screen_has_the_cover_for_its_picture() {
+    let mut bed = picture((390, 700), &[0]);
+    let behind = bed.with(|s, _, _| s.room.clone());
+    assert!(matches!(behind, Behind::Picture(..)));
 }
 
 /// The titles of a host are fetched once while they are not here, and not again for a fetch that

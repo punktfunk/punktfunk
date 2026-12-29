@@ -5,11 +5,12 @@
 //! focus it stands where a person most likely wants it ([`Cut::seat`]), so it goes from the desktop
 //! to the first title once those are here.
 
-use super::cut::{Cut, From, Item};
+use super::cut::{kept, Cut, From, Item};
+use super::layout::Layout;
 use super::rows::Holds;
 use super::tile::{host_status, HostCard};
-use crate::art::pictures::{TitleArt, Wide};
-use crate::art::{ArtBudget, Covers};
+use crate::art::pictures::{Behind, TitleArt, Wide};
+use crate::art::{ArtBudget, Covers, Pic};
 use crate::glyphs::{Hint, HintKey};
 use crate::library::{LibraryGame, LibraryPhase, DESKTOP_ID};
 use crate::model::{ConsoleCmd, HostRow};
@@ -21,8 +22,9 @@ use crate::screens::{
     map, profiles, update, ConnectIntent, Ctx, Focus, Nav, Outbox, Screen, ScreenState,
 };
 use crate::shell::Tab;
-use crate::view::kit::{on_shelf, opened_size};
+use crate::view::kit::{logo_size, on_shelf, opened_size, room_size};
 use crate::view::Hosted;
+use pf_client_core::library::ArtKind;
 use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::trust::Settings;
 use pf_l10n::{client as c, common, console as m};
@@ -124,6 +126,21 @@ pub(crate) struct Seen {
     pub(super) shows: Vec<String>,
     /// How high those of Continue were, px.
     pub(super) cover: Option<f32>,
+    /// The size of the page, px.
+    pub(super) page: Option<(f32, f32)>,
+}
+
+/// What the page says over the low row of [`Layout::Picture`], and what is behind it.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Head {
+    pub(super) behind: Behind,
+    /// How far the screen goes on past the page.
+    pub(super) past: [f64; 4],
+    pub(super) name: String,
+    pub(super) logo: Option<Pic>,
+    pub(super) facts: Vec<String>,
+    /// Focus is in a row under that one.
+    pub(super) below: bool,
 }
 
 #[derive(Default)]
@@ -142,6 +159,12 @@ pub(crate) struct Home {
     art: Box<TitleArt>,
     /// The covers in focus and next to it that have opened, or can.
     pub(super) wide: Vec<(String, Wide)>,
+    /// What had focus last in the first row: the page is about that in [`Layout::Picture`].
+    big: Option<String>,
+    /// The picture behind the page, which stays while the next one is on its way.
+    pub(super) room: Behind,
+    /// The title's logo. `Some(None)`: it is on its way.
+    logo: Option<Option<Pic>>,
     /// Counts the covers that turned out not to load.
     failed: u64,
     /// The rows that the last frame showed.
@@ -481,16 +504,10 @@ impl Home {
         }
     }
 
-    /// The rows as they are now. They are cut anew only where something in them changed: the console
-    /// asks several times a frame, of thousands of titles.
+    /// The rows as they are now.
     fn cut(&self, host: &HostRow, ctx: &Ctx) -> Rc<Cut> {
         let from = From::of(host, self.failed, ctx);
-        if let Some(had) = self.cut.borrow().as_ref().filter(|c| c.from == from) {
-            return had.clone();
-        }
-        let made = Rc::new(Cut::new(from, ctx, &self.covers));
-        *self.cut.borrow_mut() = Some(made.clone());
-        made
+        kept(&self.cut, from, ctx, &self.covers)
     }
 
     /// The rows of the last frame, for who has no console's data at hand.
@@ -688,24 +705,30 @@ impl Home {
         }
         let Page::Rows(cut) = self.page(ctx) else {
             self.wide.clear();
+            self.room = Behind::Nothing;
             return;
         };
-        let budget = ArtBudget::of(ctx.device);
-        let covers = &mut self.covers;
-        (covers.art_k, covers.t, covers.art_budget) = (seen.k, ctx.t, budget);
-        covers.place(&cut.view, cut.games.len());
         let shown: Vec<usize> = seen.shows.iter().filter_map(|n| cut.drawn(n)).collect();
-        covers.saw(&cut.games, shown.clone());
-        covers.evict_art();
-        covers.sync(ctx.library, cut.host(), &cut.games, &cut.view);
-        covers.frame = covers.frame.wrapping_add(1);
+        cut.decode(&mut self.covers, &shown, seen.k, ctx);
+        let covers = &self.covers;
         if shown
             .iter()
             .any(|g| cut.pictured(*g) && !covers.pictured(&cut.games[*g]))
         {
             self.failed += 1;
         }
-        self.open_covers(&cut, seen, budget, ctx);
+        match Layout::of(ctx.settings) {
+            Layout::Rows => {
+                self.room = Behind::Nothing;
+                self.open_covers(&cut, seen, ctx);
+            }
+            Layout::Picture => {
+                self.wide.clear();
+                self.fill_room(&cut, seen, ctx);
+            }
+        }
+        let budget = ArtBudget::of(ctx.device);
+        self.art.sync(ctx.library, budget, ctx.t);
         self.shown = seen
             .shows
             .iter()
@@ -716,7 +739,7 @@ impl Home {
 
     /// Asks for the wide pictures of the cover in focus and of those beside it, and says which can
     /// open. Only the covers of Continue do.
-    fn open_covers(&mut self, cut: &Cut, seen: &Seen, budget: ArtBudget, ctx: &Ctx) {
+    fn open_covers(&mut self, cut: &Cut, seen: &Seen, ctx: &Ctx) {
         let on = self.at(ctx).and_then(|on| cut.find(&on, &[]));
         let mut near = Vec::new();
         if let Some((0, Item::Title(i))) = on.filter(|_| cut.leads()) {
@@ -738,9 +761,80 @@ impl Home {
                 self.art.want_opened(&cut.games[*g], size, logo);
             }
         }
-        self.art.sync(ctx.library, budget, ctx.t);
         let opened = |g: &usize| Some((cut.games[*g].id.clone(), self.art.opened(&cut.games[*g])?));
         self.wide = games.iter().filter_map(opened).collect();
+    }
+
+    /// Asks for the picture and the logo of the title that the page is about, and takes them once they
+    /// are here. A tile has the console's own background.
+    fn fill_room(&mut self, cut: &Cut, seen: &Seen, ctx: &Ctx) {
+        let leads = names(&leads(ctx));
+        let on = self
+            .at(ctx)
+            .filter(|on| matches!(cut.find(on, &leads), Some((0, _))));
+        let was = self.big.take().filter(|on| cut.find(on, &leads).is_some());
+        self.big = on.or(was);
+        let title = match self.big.as_ref().and_then(|on| cut.find(on, &leads)) {
+            Some((row, Item::Title(i))) => cut.game(row, i),
+            _ => None,
+        };
+        let (Some(g), Some((w, h))) = (title, seen.page) else {
+            (self.room, self.logo) = (Behind::Nothing, None);
+            return;
+        };
+        let (game, k, past) = (&cut.games[g], seen.k, ctx.ui.past.get());
+        let (w, h) = (f64::from(w), f64::from(h));
+        let screen = room_size(w + (past[0] + past[2]) * k, h + (past[1] + past[3]) * k);
+        match self.art.behind(game, screen) {
+            Behind::Waits => {}
+            behind => self.room = behind,
+        }
+        // The cover's blurred copy shows no picture that the logo belongs on.
+        let blurred = !self.art.can(game, ArtKind::Wide) && w >= h;
+        let has = self.art.can(game, ArtKind::Logo) && !blurred;
+        self.logo = has.then(|| {
+            self.art.want(&game.id, ArtKind::Logo, logo_size(w / k, k));
+            let logo = self.art.get(&game.id, ArtKind::Logo);
+            logo.map(|p| Pic(p.image.clone()))
+        });
+    }
+
+    /// What the page says of the title or the tile that it is about.
+    pub(super) fn head(&self, cut: &Cut, ctx: &Ctx) -> Head {
+        let tiles = leads(ctx);
+        let named = names(&tiles);
+        let on = |name: &Option<String>| cut.find(name.as_ref()?, &named);
+        let at = on(&self.at(ctx));
+        let about = at.filter(|at| at.0 == 0).or_else(|| on(&self.big));
+        let host = || in_use(ctx.hosts, ctx.settings).map(|h| h.name.clone());
+        let (name, facts) = match about {
+            Some((row, Item::Title(i))) => {
+                let title = &cut.titles[row][i];
+                (title.name.clone(), title.facts.clone())
+            }
+            Some((_, Item::Tile(i))) => {
+                let tile = &tiles[i];
+                let host = host().filter(|_| tile.id != UPDATE);
+                let facts = host.into_iter().chain([tile.line.clone()]);
+                (tile.name.clone(), facts.collect())
+            }
+            None => (host().unwrap_or_default(), Vec::new()),
+        };
+        // The name does not show for the moment that the logo is on its way.
+        let waits = self.logo == Some(None);
+        Head {
+            behind: self.room.clone(),
+            past: ctx.ui.past.get(),
+            name: if waits { String::new() } else { name },
+            logo: self.logo.clone().flatten(),
+            facts,
+            below: at.is_some_and(|at| at.0 > 0),
+        }
+    }
+
+    /// A title's picture is behind the page, so what lies over it is dark glass.
+    pub(crate) fn on_picture(&self) -> bool {
+        self.room != Behind::Nothing
     }
 
     /// Which rows are built: those that show, the one with what is `on`, and [`NEAR`] on either side.

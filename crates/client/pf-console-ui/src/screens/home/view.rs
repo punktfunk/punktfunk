@@ -5,19 +5,22 @@
 //! cover of their own.
 
 use super::cut::{Cut, Item};
+use super::layout::Layout;
 use super::rows::Key;
-use super::state::{leads, names, Home, Lead, Msg, Page, Says, Seen, ADD};
+use super::state::{leads, names, Head, Home, Lead, Msg, Page, Says, Seen, ADD};
 use super::tile::{HostCard, Mark, MarkTile, HOST_CORNER, HOST_H, HOST_W, MARK_LARGE};
-use crate::art::pictures::Wide;
+use crate::art::pictures::{Behind, Wide};
 use crate::art::Shown;
 use crate::library::{LibraryGame, LibraryPhase};
 use crate::render::{Painted, Tree};
 use crate::screens::{Ctx, Titles};
 use crate::theme::{size, space, Tone, Type};
 use crate::view::kit::{
-    cover_height, on_shelf, BrowsePage, Button, Leading, Shelf, Statement, StatementPage, Title,
+    cover_height, on_shelf, BrowsePage, Button, Facts, Leading, PicturePage, Shelf, Statement,
+    StatementPage, Title,
 };
 use crate::view::{prelude::*, Drawn};
+use crate::widgets::framed::Words;
 use skia_safe::{Image, Rect};
 use std::rc::Rc;
 
@@ -36,7 +39,11 @@ pub(crate) enum Shows {
     Rows(Rc<Cut>),
 }
 
-/// `on` is what has focus, by its name in the tree. From `leads` on all is for the rows alone.
+/// The page, by its name in the tree.
+const PAGE: &str = "home";
+
+/// `on` is what has focus, by its name in the tree. From `leads` on all is for the rows alone. With a
+/// `head` they are those of [`Layout::Picture`].
 #[component]
 pub(crate) fn View(
     shows: Shows,
@@ -46,9 +53,11 @@ pub(crate) fn View(
     wide: Vec<(String, Wide)>,
     built: Vec<bool>,
     loads: bool,
+    head: Option<Head>,
 ) -> Element {
     rsx! {
         column {
+            id: PAGE,
             fill: true,
             grow: true,
             least: 0.0,
@@ -57,7 +66,7 @@ pub(crate) fn View(
             {match shows {
                 Shows::Asks(cards) => rsx! { Asks { cards, on } },
                 Shows::Says(says) => rsx! { OneSentence { says, on } },
-                Shows::Rows(cut) => rsx! { Rows { cut, on, leads, covers, wide, built, loads } },
+                Shows::Rows(cut) => rsx! { Rows { cut, on, leads, covers, wide, built, loads, head } },
             }}
         }
     }
@@ -72,11 +81,18 @@ fn Rows(
     wide: Vec<(String, Wide)>,
     built: Vec<bool>,
     loads: bool,
+    head: Option<Head>,
 ) -> Element {
     let mut width = use_signal(|| 0.0);
     let on = on.and_then(|on| cut.find(&on, &names(&leads)));
-    let high = cover_height(size::SHELF_OPEN_H, width());
-    let shelves = cut.rows.iter().enumerate().map(|(r, row)| {
+    let first_h = match head {
+        Some(_) => size::SHELF_LOW_H,
+        None => size::SHELF_OPEN_H,
+    };
+    let high = cover_height(first_h, width());
+    let dark = head.as_ref().is_some_and(|h| h.behind != Behind::Nothing);
+    let picture = head.is_some();
+    let mut shelves = cut.rows.iter().enumerate().map(|(r, row)| {
         let (id, first) = (row.key.id(), row.key == Key::Continue);
         let titles = cut.titles[r].clone();
         let named = {
@@ -84,13 +100,17 @@ fn Rows(
             move |i: usize| titles.get(i).map(|t: &Title| on_shelf(&id, &t.id))
         };
         let here = on.filter(|(row, _)| *row == r).map(|(_, item)| item);
-        let tiles = first.then(|| rsx! { Leads { leads: leads.clone(), on: here, height: high } });
+        let tiles = first.then(|| {
+            rsx! { Leads { leads: leads.clone(), on: here, height: high, on_picture: dark } }
+        });
         let loading = (first && loads).then(|| pf_l10n::client::lib_loading().to_owned());
+        // The page's own words stand over this one, and say what they say of the title in focus.
+        let low = r == 0 && picture;
         rsx! {
             Leading { key: "{id}",
                 Shelf {
                     id: id.clone(),
-                    heading: row.name.clone(),
+                    heading: (!low).then(|| row.name.clone()),
                     note: loading.or(row.note.clone()),
                     titles,
                     covers: covers.clone(),
@@ -99,7 +119,13 @@ fn Rows(
                         _ => None,
                     },
                     wide: if first { wide.clone() } else { Vec::new() },
-                    height: if first { size::SHELF_OPEN_H } else { size::SHELF_H },
+                    height: match (low, first) {
+                        (true, _) => size::SHELF_LOW_H,
+                        (_, true) => size::SHELF_OPEN_H,
+                        _ => size::SHELF_H,
+                    },
+                    gap: if low { space::GRID_GAP } else { space::SHELF_GAP },
+                    words: if low { Words::Never } else { Words::default() },
                     lead: tiles,
                     built: built.get(r).copied().unwrap_or(true),
                     onpick: |_| send(Msg::Open),
@@ -108,17 +134,43 @@ fn Rows(
             }
         }
     });
+    let page = match head {
+        None => rsx! { BrowsePage { leads: true, {shelves} } },
+        Some(Head {
+            behind,
+            past,
+            name,
+            logo,
+            mut facts,
+            below,
+        }) => {
+            facts.extend(loads.then(|| pf_l10n::client::lib_loading().to_owned()));
+            let first = shelves.next();
+            rsx! {
+                PicturePage {
+                    behind,
+                    past,
+                    name,
+                    logo,
+                    facts: rsx! { Facts { facts, tone: Tone::FULL } },
+                    rows: rsx! { {shelves} },
+                    below,
+                    {first}
+                }
+            }
+        }
+    };
     rsx! {
         column { fill: true, grow: true, least: 0.0,
             onroom: move |e: Event<(f64, f64)>| width.set(e.data().0),
-            BrowsePage { leads: true, {shelves} }
+            {page}
         }
     }
 }
 
 /// The tiles before the titles of Continue.
 #[component]
-fn Leads(leads: Vec<Lead>, on: Option<Item>, height: f64) -> Element {
+fn Leads(leads: Vec<Lead>, on: Option<Item>, height: f64, on_picture: bool) -> Element {
     let row = Key::Continue.id();
     rsx! {
         for (i, lead) in leads.into_iter().enumerate() {
@@ -129,7 +181,7 @@ fn Leads(leads: Vec<Lead>, on: Option<Item>, height: f64) -> Element {
                 name: lead.name,
                 line: lead.line,
                 height,
-                on_picture: false,
+                on_picture,
                 on: on == Some(Item::Tile(i)),
                 onpick: |()| send(Msg::Open),
                 onfocus: {
@@ -234,6 +286,7 @@ impl Drawn for Home {
             wide: Vec::new(),
             built: Vec::new(),
             loads: false,
+            head: None,
             on,
         };
         props.shows = match self.page(ctx) {
@@ -248,6 +301,8 @@ impl Drawn for Home {
                 props.wide = self.wide.clone();
                 props.built = self.built(&cut, props.on.as_deref());
                 props.loads = *self.phase(&cut) == LibraryPhase::Loading;
+                let picture = Layout::of(ctx.settings) == Layout::Picture;
+                props.head = picture.then(|| self.head(&cut, ctx));
                 Shows::Rows(cut)
             }
         };
@@ -272,7 +327,13 @@ impl Drawn for Home {
             .iter()
             .filter(|n| n.split_once(' ').is_some_and(|n| n.0 == first));
         let cover = covers.find_map(|n| tree.drawn(n)).map(|rect| rect.height());
-        Some(Msg::Frame(Seen { k, cover, shows }))
+        let page = tree.room_from(PAGE).map(|r| (r.width(), r.height()));
+        Some(Msg::Frame(Seen {
+            k,
+            cover,
+            shows,
+            page,
+        }))
     }
 }
 

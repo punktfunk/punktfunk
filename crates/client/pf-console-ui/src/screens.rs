@@ -842,6 +842,11 @@ impl Screen {
         }
     }
 
+    /// A title's picture lies behind the page, so the bar and the legend over it are dark glass.
+    pub(crate) fn on_picture(&self) -> bool {
+        matches!(self, Screen::Home(home) if home.on_picture())
+    }
+
     /// Where [`Self::shelf`] drew title `id`, for a launch hold to grow out of. Empty where it did
     /// not.
     pub(crate) fn tile_rect(&self, id: &str) -> Rect {

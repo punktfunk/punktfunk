@@ -92,6 +92,8 @@ pub(crate) struct Top {
     pub(crate) tab: Tab,
     /// One of them is in front, and no screen that was pushed.
     pub(crate) at_root: bool,
+    /// The one in front has a title's picture behind it.
+    pub(crate) on_picture: bool,
     pub(crate) pads: Option<Pads>,
     /// The controllers' chip opens the map.
     pub(crate) maps: bool,
@@ -116,6 +118,8 @@ pub(crate) struct Shown {
     /// Without one it is a root, under the tabs.
     pub(crate) title: Option<Title>,
     pub(crate) hints: Vec<Hint>,
+    /// It has a title's picture behind it.
+    pub(crate) on_picture: bool,
     pub(crate) foot: Option<Foot>,
 }
 
@@ -215,7 +219,9 @@ fn ShellView(shows: Shows) -> Element {
             column { pin: ALL, Over { top, titles } }
             for s in screens {
                 column { key: "{s.key:?}", pin: ALL, fades_as: FadesAs(vec![s.key]),
-                    Keys { hints: s.hints, style, yields: true }
+                    column { pin: ALL, dark: s.on_picture,
+                        Keys { hints: s.hints, style, yields: true }
+                    }
                 }
             }
             if nobody {
@@ -286,6 +292,7 @@ fn Over(top: Top, titles: Vec<(ScopeKey, Title)>) -> Element {
             tabs,
             at: top.tab.index(),
             tabs_as: FadesAs(top.roots),
+            on_picture: top.on_picture,
             pads: top.pads,
             host: top.host,
             person: top.person,

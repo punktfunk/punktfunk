@@ -118,6 +118,9 @@ pub enum RowId {
     LibraryView,
     /// `trust::Settings::start_in`. The value line names where a launch will land.
     StartIn,
+    /// How Home shows the titles ([`home::layout`]). No other app has the setting, so the shared
+    /// catalogue does not name it.
+    HomeLayout,
     // Where the typed struct has no field, a row's value lives in `trust::Settings::extra`
     // (see `Extra`); `RowId::facts` names the platforms that offer each.
     /// The fast pipeline: low-latency decoder and audio, slice parts, DSCP, ALLM. Android-only.
@@ -647,6 +650,14 @@ impl RowId {
                 on: &[Desktop, Android, WebOS, Apple, Ps5],
                 ..action_row("info", RowAction::Open(Page::Licenses))
             },
+            RowId::HomeLayout => RowFacts {
+                store: Store::Extra(Extra::Choice(
+                    home::layout::HOME_LAYOUT_KEY,
+                    "rows",
+                    &home::layout::HOME_LAYOUTS,
+                )),
+                ..row("house")
+            },
             RowId::LibrarySections => RowFacts {
                 store: Store::Action(RowAction::Open(Page::Customize)),
                 ..setting("grip-vertical", "library_sections")
@@ -1014,6 +1025,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::MenuSounds,
             RowId::ReduceMotion,
             RowId::LibraryView,
+            RowId::HomeLayout,
             RowId::LibrarySections,
             RowId::HostSort,
             RowId::HostGrouping,
@@ -1956,6 +1968,7 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
             ),
         ),
         RowId::ExitHint => (None, m::player_exit_hint(), extra()),
+        RowId::HomeLayout => (None, console::console_home_layout(), extra()),
         RowId::HostSort => (None, m::player_host_sort(), extra()),
         RowId::Screen => (None, m::player_screen(), extra()),
         RowId::HostGrouping => (
@@ -2205,6 +2218,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::Controllers => console::console_prefs_controllers_hint().into(),
         RowId::Licenses => m::about_licenses_hint().into(),
         RowId::ResetSettings => m::prefs_reset_all_hint().into(),
+        RowId::HomeLayout => console::console_home_layout_hint().into(),
         RowId::LibrarySections => m::player_library_sections_hint().into(),
         RowId::Version => console::console_about_version_hint().into(),
         RowId::Update => console::console_about_update_hint().into(),
@@ -2601,6 +2615,7 @@ pub(super) fn stored_options(
         RowId::LibraryView => (crate::library::LibraryView::ALL.iter())
             .map(|v| v.id().into())
             .collect(),
+        RowId::HomeLayout => ids(&home::layout::HOME_LAYOUTS),
         RowId::HostSort => ids(&home::HOST_SORTS),
         RowId::HostGrouping => ids(&home::HOST_GROUPINGS),
         RowId::StatsPosition => HudCorner::ALL.iter().map(|c| c.as_name().into()).collect(),

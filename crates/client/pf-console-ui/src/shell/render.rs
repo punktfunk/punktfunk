@@ -552,6 +552,7 @@ impl Shell {
             roots: Vec::new(),
             tab: self.tab,
             at_root: true,
+            on_picture: self.stack.last().is_some_and(Screen::on_picture),
             pads,
             maps: self.split.is_some(),
             person: host.filter(|_| !asks).and_then(|h| self.person(h)),
@@ -644,6 +645,7 @@ impl Legends {
                 state: view.title_line(ctx),
             }),
             hints: self.hints(screen, root, ctx),
+            on_picture: screen.on_picture(),
             foot: screen.foot(ctx),
         }
     }
