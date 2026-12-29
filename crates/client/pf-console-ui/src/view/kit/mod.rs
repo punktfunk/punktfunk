@@ -12,18 +12,14 @@ mod button;
 mod card;
 #[cfg_attr(not(test), allow(dead_code))] // No screen draws one yet.
 mod cover;
-#[allow(dead_code)]
 mod explainer;
-#[cfg_attr(not(test), allow(dead_code))]
 mod face;
 #[allow(dead_code)]
 mod facts;
-#[allow(dead_code)]
 mod field;
 mod foot;
 #[cfg_attr(not(test), allow(dead_code))]
 mod grid;
-#[allow(dead_code)]
 mod heading;
 mod key_tray;
 mod keyboard;
@@ -42,9 +38,7 @@ mod room;
 mod row;
 #[allow(dead_code)]
 mod rows;
-#[allow(dead_code)]
 mod search;
-#[allow(dead_code)]
 mod sections;
 mod sheet;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -61,7 +55,6 @@ mod tabs;
 mod tag;
 #[cfg(test)]
 pub(crate) mod tests;
-#[allow(dead_code)]
 mod tile;
 mod typing;
 
