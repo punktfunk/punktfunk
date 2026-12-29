@@ -35,10 +35,11 @@ fn frames(s: &mut crate::shell::Shell, label: Option<&str>, pads: &[PadInfo]) ->
     crate::textprobe::end()
 }
 
-/// The chip's line on the title band, right of the middle.
-fn chip(runs: &[Run]) -> Vec<String> {
-    let band = |r: &&Run| r.y1 < 70.0 && r.x0 > 640.0;
-    runs.iter().filter(band).map(|r| r.text.clone()).collect()
+/// What the controllers' chip says.
+fn chip(s: &crate::shell::Shell, runs: &[Run]) -> Vec<String> {
+    let at = s.chip_rect().expect("a chip");
+    let on = |r: &&Run| r.y1 < 70.0 && r.x0 > at.left && r.x1 < at.right;
+    runs.iter().filter(on).map(|r| r.text.clone()).collect()
 }
 
 /// One controller in use: the chip names it, as it always has. Three: one tag each, by
@@ -49,10 +50,8 @@ fn the_chip_names_one_controller_and_tags_three() {
     s.fake_clock = Some((100.0, 0.5));
     let one = [player("Xbox Wireless Controller", 1)];
     let label = Some("Xbox Wireless Controller");
-    assert_eq!(
-        chip(&frames(&mut s, label, &one)),
-        ["Xbox Wireless Controller"]
-    );
+    let runs = frames(&mut s, label, &one);
+    assert_eq!(chip(&s, &runs), ["Xbox Wireless Controller"]);
     let mut three = [
         player("Xbox Wireless Controller", 1),
         player("DualSense", 3),
@@ -62,7 +61,8 @@ fn the_chip_names_one_controller_and_tags_three() {
         percent: 12,
         charging: false,
     });
-    assert_eq!(chip(&frames(&mut s, label, &three)), ["1", "2", "3"]);
+    let runs = frames(&mut s, label, &three);
+    assert_eq!(chip(&s, &runs), ["1", "2", "3"]);
     let tags = super::super::render::player_tags(&three);
     assert_eq!(
         tags.iter().map(|t| t.low).collect::<Vec<_>>(),
@@ -335,7 +335,14 @@ fn a_controllers_menu_leads_its_title_with_the_tag() {
         if let Some(tag) = tag {
             assert!(tag.x1 < title.x0, "the tag leads: {tag:?} {title:?}");
             let mid = |r: &Run| (r.y0 + r.y1) / 2.0;
-            assert!((mid(tag) - mid(title)).abs() < 3.0, "{tag:?} {title:?}");
+            // The title's block has a line of state under the name; the tag's middle is that block's.
+            let foot = (runs
+                .iter()
+                .filter(|r| r.x0 == title.x0 && r.y0 > title.y0 && r.y1 < 104.0))
+            .map(|r| r.y1)
+            .fold(title.y1, f32::max);
+            let block = (title.y0 + foot) / 2.0;
+            assert!((mid(tag) - block).abs() < 4.0, "{tag:?} {title:?} {foot}");
         }
     }
 }

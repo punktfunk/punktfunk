@@ -1315,29 +1315,22 @@ const LEAST: [Size; 3] = [
     ((640, 400), Some(0.9)),
 ];
 
-/// One scene drawn at a least size: its text, the scale it drew at, the chip's left edge, and the
-/// numbers of this side's own players.
+/// One scene drawn at a least size: its text, the scale it drew at, and where the controllers' chip
+/// stands.
 struct Least {
     scene: &'static str,
     k: f64,
     runs: Vec<crate::textprobe::Run>,
-    chip: Option<f32>,
-    own: Vec<u8>,
+    chip: Option<skia_safe::Rect>,
 }
 
 /// `s`'s frame as `scene`, from its text `runs`.
 fn least(scene: &'static str, s: &Shell, runs: Vec<crate::textprobe::Run>) -> Least {
-    let this = s.split.as_ref().map(|split| split.this);
-    let own = (s.pads.iter())
-        .filter(|p| this.is_some() && p.side == this)
-        .filter_map(|p| p.number)
-        .collect();
     Least {
         scene,
         k: s.last_k,
         runs,
-        chip: s.chip_rect().map(|r| r.left),
-        own,
+        chip: s.chip_rect(),
     }
 }
 
@@ -1476,10 +1469,9 @@ fn words(rig: &Rig, _lang: &str, l: &Least) -> String {
 }
 
 /// The tab row: each tab stands whole or is left out whole, and in English at these widths
-/// (475 dp and more) all four stand. Before a tab is left out the chip gives way to its least:
-/// no name, no mark and one tag, this side's own. A pushed screen draws no tab row.
+/// (475 dp and more) all four stand. No chip stands on one. A pushed screen draws no tab row.
 fn tab_row(_rig: &Rig, lang: &str, l: &Least) -> String {
-    let line = |r: &&crate::textprobe::Run| r.y1 < (70.0 * l.k) as f32;
+    let line = |r: &&crate::textprobe::Run| r.y1 < (crate::shell::TOP_BAND * l.k) as f32;
     let tabs: Vec<_> = l
         .runs
         .iter()
@@ -1489,10 +1481,11 @@ fn tab_row(_rig: &Rig, lang: &str, l: &Least) -> String {
     if tabs.is_empty() {
         return String::new();
     }
-    let chip = l.chip.unwrap_or(f32::INFINITY);
     let mut wrong = String::new();
     let mut whole = 0;
     for r in tabs {
+        let on_line = l.chip.filter(|chip| r.y0 < chip.bottom);
+        let chip = on_line.map_or(f32::INFINITY, |chip| chip.left);
         // A clip's bounds stand a pixel out for antialiasing.
         let (left, right) = (r.clip).map_or((0.0, chip), |c| (c.left + 1.0, c.right - 1.0));
         let shown = r.x0 >= left.max(0.0) && r.x1 <= right.min(chip);
@@ -1504,19 +1497,6 @@ fn tab_row(_rig: &Rig, lang: &str, l: &Least) -> String {
     }
     if lang == "en" && whole != crate::shell::TABS.len() {
         wrong += &format!("{whole} tabs stand whole\n");
-    }
-    let on_chip: Vec<_> = l
-        .runs
-        .iter()
-        .filter(line)
-        .filter(|r| r.x0 >= chip)
-        .collect();
-    let tags: Vec<u8> = on_chip.iter().filter_map(|r| r.text.parse().ok()).collect();
-    let named = on_chip.iter().any(|r| r.text.parse::<u8>().is_err());
-    let least =
-        !named && tags.len() <= 1 && tags.iter().all(|t| l.own.is_empty() || l.own.contains(t));
-    if whole < crate::shell::TABS.len() && !least {
-        wrong += &format!("a tab is left out while the chip shows {on_chip:?}\n");
     }
     wrong
 }

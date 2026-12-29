@@ -9,6 +9,7 @@ use crate::screens::library::LibraryScreen;
 use crate::screens::Screen;
 use crate::shell::{BOTTOM_BAND, TABS, TOP_BAND};
 use crate::textprobe::Run;
+use crate::theme::{Width, EDGE_INSET, EDGE_INSET_NARROW};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, PadInfo};
 
 /// A side `w` × `h` px shorter than its window: it draws at the side's least scale.
@@ -70,121 +71,6 @@ fn a_short_side_shows_the_focused_item_whole_and_no_band_over_it() {
     }
     frames(&mut s, &Viewport::plain(1280, 800), &[], 90);
     assert_ne!(s.reach.get(), (0.0, 0.0), "a whole Deck keeps the band");
-}
-
-/// The four root tabs' runs on the strip's line, and the chip's left edge: the side's right edge
-/// where no chip shows.
-fn strip(s: &crate::shell::Shell, runs: &[Run], k: f64) -> (Vec<Run>, f32) {
-    strip_named(s, runs, k, "en")
-}
-
-/// [`strip`], the tabs named in `lang`.
-fn strip_named(s: &crate::shell::Shell, runs: &[Run], k: f64, lang: &str) -> (Vec<Run>, f32) {
-    let names: Vec<&str> = pf_l10n::with_language(lang, || TABS.map(|t| t.name()).to_vec());
-    let line = |r: &&Run| r.y1 < (70.0 * k) as f32;
-    let tab = |r: &&Run| names.contains(&r.text.as_str());
-    let tabs = runs.iter().filter(line).filter(tab).cloned().collect();
-    (tabs, s.chip_rect().map_or(f32::MAX, |c| c.left))
-}
-
-/// Four players in the least quartered side (593 dp wide): the chip gives way, first its mark,
-/// and every tab stands whole left of it. In a side 475 dp wide the tabs' air tightens, and in
-/// English all four still stand whole. Where the tabs are wider still (German), the chip goes
-/// where that lets them fit, else the strip scrolls, and a tab it cannot show whole it leaves
-/// out, never cut.
-#[test]
-fn the_chip_gives_way_and_no_tab_loses_a_letter() {
-    let (mut s, _console, _library) =
-        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
-    s.fake_clock = Some((100.0, 1.0 / 60.0));
-    let pads: Vec<PadInfo> = (1..=4).map(|n| player(&format!("Pad {n}"), n)).collect();
-    let runs = frames(&mut s, &side(534, 450), &pads, 30);
-    let (tabs, chip) = strip(&s, &runs, crate::theme::SIDE_FLOOR);
-    assert_eq!(tabs.len(), TABS.len(), "every tab shows: {tabs:?}");
-    assert!(tabs.iter().all(|r| r.x1 <= chip), "a tab under the chip");
-
-    for lang in ["en", "de"] {
-        // Hosts first, then Settings: a scrolling strip goes one way, then the other.
-        for tab in [crate::shell::Tab::Hosts, crate::shell::Tab::Settings] {
-            let _ = s.switch_tab(tab);
-            let (runs, name) = pf_l10n::with_language(lang, || {
-                let runs = frames(&mut s, &Viewport::plain(534, 900), &pads, 60);
-                (runs, tab.name())
-            });
-            let (tabs, chip) = strip_named(&s, &runs, 1.125, lang);
-            assert!(tabs.iter().any(|r| r.text == name), "{lang}: {tab:?} shows");
-            let mut whole = 0;
-            // A clip's bounds stand a pixel out for antialiasing.
-            for r in &tabs {
-                let (left, right) = r
-                    .clip
-                    .map_or((0.0, chip), |c| (c.left + 1.0, c.right - 1.0));
-                let shown = r.x0 >= left.max(0.0) && r.x1 <= right.min(chip);
-                let hidden = r.x0 >= right - 1.0 || r.x1 <= left + 1.0;
-                assert!(
-                    shown || hidden,
-                    "{lang}: {} is cut: {}..{}",
-                    r.text,
-                    r.x0,
-                    r.x1
-                );
-                whole += usize::from(shown);
-            }
-            if lang == "en" {
-                assert_eq!(whole, TABS.len(), "every tab stands whole: {tabs:?}");
-            }
-        }
-    }
-}
-
-/// A pushed screen has no tab row, so its chip stays whole beside the title: a controller's
-/// menu with six players and Change order with eight, at 640 dp and at 593 dp. The chip is as
-/// wide as in a side twice as wide, and no line of the title runs under it or ends cut.
-#[test]
-fn beside_a_title_the_chip_stays_whole() {
-    use crate::screens::change_order::ChangeOrderScreen;
-    use crate::screens::pad_menu::{PadMenuScreen, Row};
-    let k = crate::theme::SIDE_FLOOR;
-    let sizes = [
-        (Viewport::plain(640, 800), Viewport::plain(1280, 800)),
-        (side(534, 450), side(1068, 450)),
-    ];
-    for players in [6, 8] {
-        let pads: Vec<PadInfo> = (1..=players)
-            .map(|n| player(&format!("Pro Controller {n}"), n))
-            .collect();
-        let screen = || match players {
-            6 => Screen::PadMenu(crate::view::Hosted::of(PadMenuScreen::new(
-                &pads[2],
-                vec![Row::Player, Row::Forget],
-            ))),
-            _ => Screen::ChangeOrder(crate::view::Hosted::of(ChangeOrderScreen)),
-        };
-        for (narrow, wide) in &sizes {
-            let home = Screen::Home(crate::screens::home::HomeScreen::new());
-            let (mut s, _console, _library) = shell(vec![home, screen()]);
-            s.fake_clock = Some((100.0, 1.0 / 60.0));
-            frames(&mut s, wide, &pads, 30);
-            let whole = s.chip_rect().expect("a chip").width();
-            let runs = frames(&mut s, narrow, &pads, 30);
-            let chip = s.chip_rect().expect("a chip");
-            let at = narrow.width;
-            assert_eq!(
-                chip.width(),
-                whole,
-                "{players} players at {at} px: the chip gave way"
-            );
-            for r in runs.iter().filter(|r| r.y1 < (TOP_BAND * k) as f32) {
-                assert!(!r.text.ends_with('\u{2026}'), "cut: {:?}", r.text);
-                let beside = r.y0 < chip.bottom && r.y1 > chip.top;
-                assert!(
-                    !beside || r.x0 >= chip.left || r.x1 <= chip.left,
-                    "{:?} runs under the chip",
-                    r.text
-                );
-            }
-        }
-    }
 }
 
 /// The hint bar and a toast in its band never show in one frame, from the toast's arrival
@@ -332,39 +218,6 @@ fn a_title_band_hides_what_scrolls_under_it() {
         differ, 0,
         "{differ} px of the band show what scrolled under it"
     );
-}
-
-/// A title longer than its room beside the chip takes the section size, and wraps where that
-/// too is longer: no line of it ends cut.
-#[test]
-fn a_long_title_beside_the_chip_is_never_cut() {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
-    let ui = crate::theme::Frame::default();
-    let title = "Couldn't start a second stream on this side";
-    for (tag, max_w) in [(None, 420.0), (None, 240.0), (Some(1), 240.0)] {
-        let tag = tag.map(crate::widgets::Tag::player);
-        crate::textprobe::begin();
-        let k = crate::theme::SIDE_FLOOR;
-        let drawn = crate::view::shell::Title {
-            words: title.into(),
-            tag,
-            line: None,
-            room: max_w / k,
-        };
-        let (all, still) = (
-            skia_safe::Rect::from_wh(640.0, 400.0),
-            crate::render::Look::STILL,
-        );
-        crate::render::Painter::paint(&drawn, surface.canvas(), &ui, &fonts, all, k, &still);
-        let runs = crate::textprobe::end();
-        let right = (ui.edge(k) + max_w) as f32;
-        assert!(!runs.is_empty());
-        for r in &runs {
-            assert!(!r.text.ends_with('\u{2026}'), "cut: {:?}", r.text);
-            assert!(r.x1 <= right + 1.0, "{:?} runs past the chip", r.text);
-        }
-    }
 }
 
 /// The side sizes where text meets a soft edge first: deck-quarter and least-quarter.
@@ -529,9 +382,19 @@ fn title_and_the_rest(s: &mut crate::shell::Shell, vp: &Viewport) -> (f32, usize
     let foot = lines.iter().map(|r| r.y1).fold(0.0, f32::max);
     let mut tops: Vec<i32> = lines.iter().map(|r| (r.y0 / 4.0) as i32).collect();
     tops.dedup();
+    let chips: Vec<_> = ["pads", "host", "person"]
+        .into_iter()
+        .filter_map(|id| s.picture.around().stands(id))
+        .collect();
+    let on_chip = |r: &Run| {
+        let mid = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+        chips
+            .iter()
+            .any(|c| skia_safe::Contains::contains(c, skia_safe::Point::from(mid)))
+    };
     let rest = runs
         .iter()
-        .filter(|r| !words(r) && !r.text.contains("Xbox"))
+        .filter(|r| !words(r) && !on_chip(r))
         .filter(|r| r.y0 < vp.height as f32 - (BOTTOM_BAND * k) as f32)
         .cloned()
         .collect();
@@ -619,8 +482,8 @@ fn nothing_stands_beside_a_title() {
 }
 
 /// One controller, its charge full and then low, two players and none, in a side 475 dp wide and
-/// in the short sides: the tab row starts on the page margin and every tab stands whole left
-/// of the chip. The chip gives way first.
+/// in the short sides: the tab row starts on the bar's margin and every tab stands whole, with no
+/// chip on it. A narrow side has the tabs in a row of their own.
 #[test]
 fn the_tab_row_starts_on_the_margin_beside_any_chip() {
     use pf_client_core::menu_nav::PadBattery;
@@ -658,24 +521,30 @@ fn the_tab_row_starts_on_the_margin_beside_any_chip() {
             let runs = named_frames(&mut s, &vp, &pads, 60);
             let at = format!("{}x{} at {:?}, {what}", vp.width, vp.height, vp.scale);
             let names = TABS.map(|t| t.name());
-            let line = |r: &&Run| r.y1 < (70.0 * k) as f32;
+            let line = |r: &&Run| r.y1 < (TOP_BAND * k) as f32;
             let tabs: Vec<&Run> = runs
                 .iter()
                 .filter(line)
                 .filter(|r| names.contains(&r.text.as_str()))
                 .collect();
-            let chip = s.chip_rect().map_or(vp.width as f32, |c| c.left);
+            let chip = s.chip_rect().expect("a chip");
             assert_eq!(tabs.len(), TABS.len(), "{at}: every tab shows: {tabs:?}");
             let first = tabs.iter().map(|r| r.x0).fold(f32::MAX, f32::min);
-            let margin = s.ui.edge(k) as f32;
+            let narrow = Width::of(f64::from(vp.width) / k) == Width::Narrow;
+            let margin = if narrow {
+                EDGE_INSET_NARROW
+            } else {
+                EDGE_INSET
+            };
+            let margin = (margin * k) as f32;
             assert!(
                 (first - margin).abs() < 1.5,
                 "{at}: the tabs start at {first}, the margin is {margin}"
             );
             for r in &tabs {
                 assert!(
-                    !r.cut && r.x1 <= chip,
-                    "{at}: {:?} ends at {} by the chip at {chip}",
+                    !r.cut && (r.x1 <= chip.left || r.y0 >= chip.bottom),
+                    "{at}: {:?} ends at {} by the chip at {chip:?}",
                     r.text,
                     r.x1
                 );
@@ -685,14 +554,11 @@ fn the_tab_row_starts_on_the_margin_beside_any_chip() {
 }
 
 /// A push draws the incoming title and the chip beside it in their settled shape from its
-/// first frame: into the pairing screen at 475x800 dp, the title's words and the chip's name
+/// first frame: into the pairing screen at 1280x800, the title's words and the chip's name
 /// stand in the same place on every frame of the push and on the first settled frame.
 #[test]
 fn a_push_keeps_the_title_and_the_chip_in_shape() {
-    let vp = Viewport {
-        scale: Some(1.125),
-        ..Viewport::plain(534, 900)
-    };
+    let vp = Viewport::plain(1280, 800);
     let (mut s, _console, _library) =
         shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
     s.fake_clock = Some((100.0, 1.0 / 60.0));
@@ -702,7 +568,7 @@ fn a_push_keeps_the_title_and_the_chip_in_shape() {
     let pair = crate::screens::pair::Pair::new(&host, "deck", offer);
     s.push_screen(Screen::Pair(crate::view::Hosted::of(pair)));
     let title = s.stack.last().unwrap().view().title();
-    let x = s.ui.edge(1.125) as f32;
+    let x = s.ui.edge(1.0) as f32;
     let mut shapes = Vec::new();
     loop {
         let moving = !matches!(s.motion, crate::shell::Motion::None);

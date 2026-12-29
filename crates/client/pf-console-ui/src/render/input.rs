@@ -568,6 +568,11 @@ impl Tree {
         self.targets().len()
     }
 
+    /// What the node that has focus is called.
+    pub(crate) fn on(&self) -> Option<&str> {
+        self.nodes.get_node_context(self.focus?)?.id.as_deref()
+    }
+
     /// What a screen reader says for what has focus. While the platform's keyboard types, the
     /// platform says what is typed.
     pub(crate) fn spoken(&self) -> Option<&str> {

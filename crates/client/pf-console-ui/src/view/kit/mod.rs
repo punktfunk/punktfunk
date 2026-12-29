@@ -4,11 +4,10 @@
 //! motion are the tree's. It sends no message of its own: it hands what the player did to the
 //! handler it was given, and the screen's handler [`send`](super::prelude::send)s.
 
-#[allow(dead_code)] // No screen draws it yet, nor any below that says so.
 mod bar;
 mod blurb;
 mod button;
-#[allow(dead_code)]
+#[allow(dead_code)] // No screen draws it yet, nor any below that says so.
 mod card;
 #[cfg_attr(not(test), allow(dead_code))] // No screen draws one yet.
 mod cover;

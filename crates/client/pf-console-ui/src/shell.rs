@@ -28,6 +28,7 @@ use crate::platform::Platform;
 #[cfg(test)]
 use crate::pointer::DRAG_TICK_DP;
 use crate::pointer::{Pointer, PointerKind, Touch};
+use crate::render::ScopeKey;
 use crate::screens::home::{self, HomeScreen};
 use crate::screens::players::PadAction;
 use crate::screens::{self, Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Raw, Screen};
@@ -72,8 +73,8 @@ const NAV_REVEAL_ALPHA: f64 = 0.4;
 /// Spring position at which non-Back input is accepted. Position, not elapsed time:
 /// the question is whether the screen under the cursor is the one being aimed at.
 const NAV_INPUT_OPENS: f64 = 0.85;
-/// Chrome bands, design units: pinned title above, hints below.
-pub(crate) const TOP_BAND: f64 = 88.0;
+/// Chrome bands, design units: the bar above, hints below.
+pub(crate) const TOP_BAND: f64 = crate::theme::size::BAR_BAND;
 pub(crate) const BOTTOM_BAND: f64 = 86.0;
 /// The hint bar's bottom over the window's foot, design units.
 pub(crate) const HINT_FOOT: f64 = 18.0;
@@ -92,6 +93,9 @@ const REPEAT_GAIN: f32 = 0.6;
 /// Cues kept for a host that has not drained them yet.
 const FEELS_KEPT: usize = 8;
 
+/// The parts of the bar beside its tabs that take focus, from the left ([`crate::view::kit::Bar`]).
+const CHIPS: [&str; 3] = ["pads", "host", "person"];
+
 /// Top-level tabs, in strip order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Tab {
@@ -104,7 +108,8 @@ pub(crate) enum Tab {
 pub(crate) const TABS: [Tab; 4] = [Tab::Hosts, Tab::Games, Tab::Players, Tab::Settings];
 
 impl Tab {
-    /// The id `console-vectors.json` pins; also the pill's element id.
+    /// The id `console-vectors.json` pins.
+    #[cfg(test)]
     pub(crate) fn id(self) -> &'static str {
         match self {
             Tab::Hosts => "hosts",
@@ -134,7 +139,7 @@ impl Tab {
         }
     }
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         self as usize
     }
 
@@ -308,8 +313,10 @@ pub(crate) struct Shell {
     /// The other tabs' roots, kept while another tab is up. Indexed by [`Tab::index`].
     parked: [Option<Screen>; TABS.len()],
     games: Games,
-    /// Focus is on the tab strip, not the screen.
+    /// Focus is in the bar over a root, not on the screen.
     strip_focus: bool,
+    /// The pushed screen that focus went up from, into the bar over it.
+    left_for_bar: Option<ScopeKey>,
     /// The shell moved focus to the strip because the root had nothing to focus. It goes
     /// back once the root has something, unless the strip is used meanwhile.
     strip_parked: bool,
@@ -474,6 +481,7 @@ impl Shell {
             parked: [None, None, None, None],
             games: Games::default(),
             strip_focus: false,
+            left_for_bar: None,
             strip_parked: false,
             root_targets: None,
             ok_down: None,
@@ -686,8 +694,11 @@ impl Shell {
         if self.in_stream || self.takeover().is_some() {
             return None;
         }
-        if self.strip_focus && self.stack.len() == 1 {
-            return Some(self.tab.announcement().into());
+        if self.on_bar() {
+            return match self.on_chip() {
+                true => self.picture.spoken(),
+                false => Some(self.tab.announcement().into()),
+            };
         }
         let (ctx, screen) = self.ctx_and_top();
         screen.view().announcement(&ctx)
@@ -1207,6 +1218,9 @@ impl Shell {
 
     fn settle_focus(&mut self) {
         if let Some(strip) = self.focus_goes() {
+            if strip {
+                self.enter_bar();
+            }
             (self.strip_focus, self.strip_parked) = (strip, strip);
         }
     }
@@ -1272,34 +1286,108 @@ impl Shell {
         paired.is_some() && start::default_host(&self.settings, &known) == paired
     }
 
-    /// The strip's share of a menu event: L1/R1 from anywhere but a text field, every
-    /// direction while the strip has focus. `None` leaves the event to the screen. Over a
-    /// root with nothing to focus, Down stays on the strip and OK is the screen's.
-    fn tab_menu(&mut self, ev: MenuEvent) -> Option<Option<MenuPulse>> {
+    /// Focus is in the bar.
+    fn on_bar(&self) -> bool {
+        let top = self.stack.last().map(|s| s.view().scope());
+        match self.stack.len() {
+            1 => self.strip_focus,
+            _ => self.left_for_bar.is_some() && self.left_for_bar == top,
+        }
+    }
+
+    /// Focus in the bar is on one of its chips and not on the tab.
+    fn on_chip(&self) -> bool {
+        let on = self.picture.on();
+        on.is_some_and(|on| CHIPS.contains(&on.as_str()))
+    }
+
+    /// Focus goes up into the bar: to the tab over a root, else to a chip. `false` where the bar has
+    /// nothing for it.
+    fn enter_bar(&mut self) -> bool {
+        if self.stack.len() == 1 {
+            self.picture.go_to(&format!("tab {}", self.tab.index()));
+            self.strip_focus = true;
+            return true;
+        }
+        let there = (CHIPS.iter()).any(|chip| self.picture.go_to(chip));
+        if there {
+            self.left_for_bar = self.stack.last().map(|s| s.view().scope());
+        }
+        there
+    }
+
+    /// Focus goes down from the bar into the screen.
+    fn leave_bar(&mut self) {
+        (self.strip_focus, self.left_for_bar) = (false, None);
+        if let Some(s) = self.stack.last_mut() {
+            s.enter_from_top();
+        }
+    }
+
+    /// The bar's share of a menu event: L1/R1 from anywhere but a text field, and all of them while it
+    /// has focus. `None` leaves the event to the screen. Over a root with nothing to focus, Down stays
+    /// in the bar and OK on the tab is the screen's. Back over a pushed screen is that screen's.
+    fn bar_menu(&mut self, ev: MenuEvent) -> Option<Option<MenuPulse>> {
         let editing = self.stack.last().is_some_and(|s| s.view().editing());
         match ev {
             MenuEvent::JumpBack if !editing => return Some(self.step_tab(-1)),
             MenuEvent::JumpForward if !editing => return Some(self.step_tab(1)),
-            _ if !self.strip_focus || self.stack.len() > 1 => return None,
+            _ if !self.on_bar() => return None,
             _ => {}
         }
         self.strip_parked = false;
-        let empty = self.root_targets == Some(0);
-        match ev {
-            MenuEvent::Move(MenuDir::Left) => Some(self.step_tab(-1)),
-            MenuEvent::Move(MenuDir::Right) => Some(self.step_tab(1)),
-            MenuEvent::Move(MenuDir::Down) if empty => Some(Some(MenuPulse::Boundary)),
-            MenuEvent::Confirm if empty => None,
-            MenuEvent::Move(MenuDir::Down) | MenuEvent::Confirm => {
-                self.strip_focus = false;
-                if let Some(s) = self.stack.last_mut() {
-                    s.enter_from_top();
+        let root = self.stack.len() == 1;
+        let empty = root && self.root_targets == Some(0);
+        if !self.on_chip() {
+            match ev {
+                MenuEvent::Move(MenuDir::Left) => return Some(self.step_tab(-1)),
+                // Past the last tab are the chips.
+                MenuEvent::Move(MenuDir::Right) => {
+                    let last = self.tab.index() + 1 == TABS.len();
+                    let chip = last && CHIPS.iter().any(|chip| self.picture.go_to(chip));
+                    return Some(match chip {
+                        true => Some(MenuPulse::Move),
+                        false => self.step_tab(1),
+                    });
                 }
-                Some(Some(MenuPulse::Move))
+                MenuEvent::Confirm if empty => return None,
+                MenuEvent::Confirm => {
+                    self.leave_bar();
+                    return Some(Some(MenuPulse::Move));
+                }
+                _ => {}
             }
-            MenuEvent::Move(MenuDir::Up) => Some(Some(MenuPulse::Boundary)),
-            MenuEvent::Back => Some(self.ask_exit()),
-            _ => Some(None),
+        }
+        match ev {
+            MenuEvent::Back if root => return Some(self.ask_exit()),
+            MenuEvent::Back => return None,
+            MenuEvent::Move(_) | MenuEvent::Confirm => {}
+            _ => return Some(None),
+        }
+        let (pulse, hit) = self.picture.menu(ev);
+        if let Some(hit) = hit {
+            return Some(self.bar_hit(hit));
+        }
+        if matches!(pulse, Some(MenuPulse::Move)) {
+            return Some(pulse);
+        }
+        match ev {
+            MenuEvent::Move(MenuDir::Down) if !empty => self.leave_bar(),
+            // Before the first chip are the tabs.
+            MenuEvent::Move(MenuDir::Left) if root && self.on_chip() => _ = self.enter_bar(),
+            _ => return Some(pulse),
+        }
+        Some(Some(MenuPulse::Move))
+    }
+
+    /// OK or a press on one of the bar's chips.
+    fn bar_hit(&mut self, hit: Hit) -> Option<MenuPulse> {
+        match hit {
+            Hit::Pads => {
+                self.map_asked = true;
+                Some(MenuPulse::Confirm)
+            }
+            Hit::Tab(_) | Hit::Key(_) => None,
         }
     }
 
@@ -1444,6 +1532,16 @@ impl Shell {
                 games.warm(poster);
             }
         }
+    }
+
+    /// The host that the console is on: the stored one ([`start::default_host`]) while it is paired,
+    /// else the first that is.
+    fn host_in_use(&self) -> Option<&HostRow> {
+        let paired = || crate::screens::profiles::paired_hosts(&self.hosts);
+        let stored = self.settings.default_host.as_deref();
+        let stored = stored.filter(|id| !id.is_empty());
+        let named = |h: &&HostRow| stored.is_some() && h.id.as_deref() == stored;
+        paired().find(named).or_else(|| paired().next())
     }
 
     /// The host Games shows: the one focused on Hosts when it lists its games, else the first
@@ -1607,7 +1705,7 @@ impl Shell {
         if self.takeover().is_some() {
             return;
         }
-        if self.strip_focus && self.stack.len() == 1 {
+        if self.on_bar() {
             self.picture.press();
         } else if let Some(s) = self.stack.last_mut() {
             s.view_mut().press();
@@ -1678,7 +1776,7 @@ impl Shell {
                 return None;
             }
         }
-        if let Some(pulse) = self.tab_menu(ev) {
+        if let Some(pulse) = self.bar_menu(ev) {
             return pulse;
         }
 
@@ -1688,16 +1786,14 @@ impl Shell {
             let (mut ctx, top) = self.ctx_and_top();
             top.view_mut().menu(ev, &mut ctx, &mut fx)
         };
-        // Up that a root screen bumps or leaves unanswered lands on its tab.
-        let to_strip = self.stack.len() == 1
-            && ev == MenuEvent::Move(MenuDir::Up)
+        // Up that a screen bumps or leaves unanswered lands in the bar over it.
+        let up = ev == MenuEvent::Move(MenuDir::Up)
             && matches!(pulse, Some(MenuPulse::Boundary) | None)
             && fx.nav.is_none()
-            && !self.stack[0].view().editing();
+            && !self.stack.last().is_some_and(|s| s.view().editing());
         fx.cue = pulse;
         let pulse = self.apply_felt(fx, was_editing, ev == MenuEvent::Back);
-        if to_strip {
-            self.strip_focus = true;
+        if up && self.enter_bar() {
             return Some(MenuPulse::Move);
         }
         pulse
@@ -1871,8 +1967,8 @@ impl Shell {
                 self.map_asked |= key == crate::glyphs::HintKey::Menu;
                 return true;
             }
-            Some(Hit::Chip) if self.split.is_some() => {
-                self.map_asked = true;
+            Some(Hit::Pads) => {
+                self.bar_hit(Hit::Pads);
                 return true;
             }
             Some(Hit::Tab(tab)) => {
@@ -1883,12 +1979,12 @@ impl Shell {
                 return true;
             }
             None if taken => return true,
-            _ => {}
+            None => {}
         }
         if !p.press() {
             return self.screen_pointer(p);
         }
-        self.strip_focus = false;
+        (self.strip_focus, self.left_for_bar) = (false, None);
         let depth = self.stack.len();
         let used = self.screen_pointer(p);
         // A tap dips what it landed on, unless it opened a screen over it.
@@ -2373,7 +2469,7 @@ impl Shell {
                     self.begin_nav(NavKind::Pop, Some(Box::new(leaving)));
                 } else if !self.strip_focus {
                     // A root screen's Back lifts focus to its tab; the tab's Back asks.
-                    self.strip_focus = true;
+                    self.enter_bar();
                 } else {
                     self.ask_exit();
                 }

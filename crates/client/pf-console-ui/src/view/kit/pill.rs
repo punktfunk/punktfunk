@@ -38,8 +38,10 @@ pub(crate) enum Lead {
 pub(crate) enum Trail {
     /// The pill opens a choice.
     Chevron,
+    #[cfg_attr(not(test), allow(dead_code))] // Only the gallery draws it, and the tags.
     Battery(PadBattery),
     Switch(bool),
+    #[cfg_attr(not(test), allow(dead_code))]
     Tags(Vec<Tag>),
     /// How many a choice holds.
     #[allow(dead_code)] // No screen counts yet.

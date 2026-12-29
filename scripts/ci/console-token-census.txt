@@ -41,7 +41,6 @@ theme/surface.rs accent 1
 theme/surface.rs color 3
 theme/surface.rs plain 1
 view/shell.rs size 1
-view/shell/band.rs size 8
 view/shell/hold.rs size 26
 view/shell/speed.rs size 18
 view/shell/toast.rs size 6

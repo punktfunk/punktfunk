@@ -8,6 +8,7 @@ use crate::render::{Absent, ScopeKey};
 use crate::render::{Tree, Work};
 use crate::theme::{Fonts, Frame};
 use crate::view::{Host, SharedTree};
+use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Rect};
 
 /// How a screen takes the place of another.
@@ -26,8 +27,8 @@ pub(crate) struct Picture {
     /// The screens that are drawn, the lowest first: the one in front, and those that still leave.
     standing: Vec<ScopeKey>,
     front: Option<ScopeKey>,
-    /// The tabs have the console's focus, and not the screen in front.
-    on_tabs: bool,
+    /// The bar has the console's focus, and not the screen in front.
+    on_bar: bool,
 }
 
 impl Default for Picture {
@@ -40,7 +41,7 @@ impl Default for Picture {
             host,
             standing: Vec::new(),
             front: None,
-            on_tabs: false,
+            on_bar: false,
         }
     }
 }
@@ -91,22 +92,45 @@ impl Picture {
         self.standing.retain(stands);
     }
 
-    /// The console's focus is on the tabs over the root in front, or in the screen there, and the plate
-    /// goes over between the two. `root`: that screen stands under the tabs. One that leaves keeps the
-    /// plate it has.
-    pub(crate) fn focus(&mut self, on_tabs: bool, root: bool) {
+    /// The console's focus is in the bar, or in the screen in front, and the plate goes over between the
+    /// two. A screen that leaves keeps the plate it has.
+    pub(crate) fn focus(&mut self, on_bar: bool) {
         let front = self.front.expect("a screen in front");
         let shell = self.host.scope();
         let mut tree = self.tree.borrow_mut();
-        if root && self.on_tabs != on_tabs {
-            match on_tabs {
+        if self.on_bar != on_bar {
+            match on_bar {
                 true => tree.pass_plate(front, shell),
                 false => tree.pass_plate(shell, front),
             }
         }
-        self.on_tabs = on_tabs;
-        tree.enter(shell).rests(!on_tabs);
-        tree.enter(front).rests(on_tabs && root);
+        self.on_bar = on_bar;
+        tree.enter(shell).rests(!on_bar);
+        tree.enter(front).rests(on_bar);
+    }
+
+    /// What in the bar has its focus, by the name that [`Bar`](crate::view::kit::Bar) gives its parts.
+    /// `None` before the first frame.
+    pub(crate) fn on(&self) -> Option<String> {
+        self.host.peek().on().map(str::to_owned)
+    }
+
+    /// What a screen reader says for that.
+    pub(crate) fn spoken(&self) -> Option<String> {
+        self.host.spoken()
+    }
+
+    /// Takes the bar's focus to its part called `id`. `false` where that takes none.
+    pub(crate) fn go_to(&mut self, id: &str) -> bool {
+        let to =
+            |tree: &mut crate::render::Tree, fire: crate::render::Fire| tree.focus_on(id, fire);
+        self.host.input::<_, Hit>(to).0
+    }
+
+    /// A menu event for what stands around the screens: what its tree did, and what it was for.
+    pub(crate) fn menu(&mut self, ev: MenuEvent) -> (Option<MenuPulse>, Option<Hit>) {
+        let (pulse, hits) = self.host.input(|tree, fire| tree.menu(ev, fire));
+        (pulse, hits.into_iter().next())
     }
 
     /// The first part of a frame: the shell is laid out on the whole surface, which starts `from` px
@@ -164,7 +188,7 @@ impl Picture {
         self.tree.borrow_mut().enter(front).stops()
     }
 
-    /// OK went down on the current tab.
+    /// OK went down on what has the bar's focus.
     pub(crate) fn press(&mut self) {
         self.host.tree().press();
     }
@@ -173,7 +197,7 @@ impl Picture {
     /// and what it hit.
     pub(crate) fn pointer(&mut self, p: Pointer) -> (bool, Option<Hit>) {
         let seen = match p.kind {
-            // A wheel over the tabs is for them, as a hover is.
+            // A wheel over the bar is for it, as a hover is.
             PointerKind::Scroll { .. } => Pointer {
                 kind: PointerKind::Move,
                 ..p

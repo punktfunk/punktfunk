@@ -181,8 +181,9 @@ impl RowSpec {
 pub const ROW_H: f64 = 50.0;
 /// Full blur under pinned text, design units: Glur's radius on the Apple gamepad trays.
 const TRAY_SIGMA: f64 = 14.0;
-/// How far a tray notionally runs past the glass, design units: Glur's 80 pt bleed.
-const TRAY_OVERHANG: f64 = 80.0;
+/// How far a tray notionally runs past the glass, design units. At more than this, words under the
+/// top bar lie on less than 40 % of the full blur.
+const TRAY_OVERHANG: f64 = 66.0;
 /// The field being typed into: its edge in the accent, and the accent's wash over its plate.
 const CARET_EDGE: f32 = 0.7;
 const CARET_WASH: f32 = 0.30;

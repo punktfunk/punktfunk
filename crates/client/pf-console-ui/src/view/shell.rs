@@ -5,9 +5,8 @@
 //! stands there for a screen, as its title and its hints, fades as the screen does ([`FadesAs`]).
 //!
 //! From the ground up: the field, the screens, the trays with what a screen has standing over them,
-//! the band over the screen, the hint bar, the chip of the controllers, a takeover, a toast.
+//! the bar over the screen, the hint bar, a takeover, a toast.
 
-mod band;
 mod field;
 pub(crate) mod hold;
 mod legend;
@@ -15,7 +14,6 @@ mod picture;
 pub(crate) mod speed;
 mod toast;
 
-pub(crate) use band::{title_shape, Chip, Strip, Title, TAB_GAP, TAB_PAD};
 #[cfg(any(
     test,
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
@@ -29,12 +27,12 @@ pub(crate) use toast::Toast;
 
 use crate::glyphs::{GlyphStyle, Hint, HintKey, HINT_PAD};
 use crate::render::{Look, Painted, Painter, ScopeKey};
-use crate::shell::{Tab, HINT_FOOT};
+use crate::shell::{Tab, HINT_FOOT, TABS, TOP_BAND};
 use crate::theme::{Fonts, Frame};
-use crate::view::kit::Notice;
+use crate::view::kit::{Bar, Mark, Notice, OnHost, Pads, Person, TitleLine};
 use crate::view::prelude::*;
 use crate::widgets::notice::{self, Lead, Stand};
-use crate::widgets::{self, Toward};
+use crate::widgets::{self, Tag, Toward};
 use skia_safe::{Canvas, Rect};
 
 /// All of the node around it.
@@ -51,7 +49,8 @@ const TAKEOVER_FOOT: f64 = 34.0;
 pub(crate) enum Hit {
     Key(HintKey),
     Tab(Tab),
-    Chip,
+    /// The chip of the controllers.
+    Pads,
 }
 
 /// What the shell shows. Lengths are design units.
@@ -65,9 +64,7 @@ pub(crate) struct Shows {
     pub(crate) style: GlyphStyle,
     /// The screens that are drawn, the lowest first.
     pub(crate) screens: Vec<Shown>,
-    pub(crate) strip: Option<Strip>,
-    /// Each shape of the chip with the screens that have it beside them.
-    pub(crate) chips: Vec<(usize, Chip, Vec<ScopeKey>)>,
+    pub(crate) top: Top,
     /// Nobody plays on this side of a split window.
     pub(crate) nobody: bool,
     pub(crate) card: Option<Card>,
@@ -77,25 +74,34 @@ pub(crate) struct Shows {
     pub(crate) still: bool,
 }
 
-impl Shows {
-    /// The screen `of` has the shape `at` of the chip beside it.
-    pub(crate) fn beside(&mut self, at: usize, shapes: &[Chip], of: ScopeKey) {
-        match self.chips.iter_mut().find(|chip| chip.0 == at) {
-            Some((_, _, screens)) => screens.push(of),
-            None => {
-                let shape = shapes.get(at).cloned();
-                self.chips.extend(shape.map(|chip| (at, chip, vec![of])));
-            }
-        }
-    }
+/// The bar over every screen ([`Bar`]).
+#[derive(Clone, PartialEq)]
+pub(crate) struct Top {
+    /// The screens under the tabs that are drawn, and the current tab.
+    pub(crate) roots: Vec<ScopeKey>,
+    pub(crate) tab: Tab,
+    /// One of them is in front, and no screen that was pushed.
+    pub(crate) at_root: bool,
+    pub(crate) pads: Option<Pads>,
+    /// The controllers' chip opens the map.
+    pub(crate) maps: bool,
+    pub(crate) host: Option<OnHost>,
+    pub(crate) person: Option<Person>,
+}
+
+/// What a pushed screen says in the place of the tabs ([`TitleLine`]).
+#[derive(Clone, PartialEq)]
+pub(crate) struct Title {
+    pub(crate) name: String,
+    pub(crate) tag: Option<Tag>,
+    pub(crate) state: Option<String>,
 }
 
 /// A screen, and what the shell shows for it.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Shown {
     pub(crate) key: ScopeKey,
-    /// What the shell keeps of the height over the screen and under it.
-    pub(crate) top: f64,
+    /// What the shell keeps of the height under the screen.
     pub(crate) bottom: f64,
     /// Without one it is a root, under the tabs.
     pub(crate) title: Option<Title>,
@@ -149,8 +155,7 @@ fn ShellView(shows: Shows) -> Element {
         room,
         style,
         screens,
-        strip,
-        chips,
+        top,
         nobody,
         card,
         hold,
@@ -158,8 +163,11 @@ fn ShellView(shows: Shows) -> Element {
         still,
     } = shows;
     let insets = scene.insets.map(|px| f64::from(px) / k);
-    let titled = screens.iter().filter(|s| s.title.is_some());
-    let titled: Vec<_> = titled.map(|s| s.key).collect();
+    let titles = screens
+        .iter()
+        .filter_map(|s| Some((s.key, s.title.clone()?)));
+    let titles: Vec<_> = titles.collect();
+    let titled: Vec<_> = titles.iter().map(|(key, _)| *key).collect();
     let corner = Pin {
         x: Align::Start,
         y: Align::End,
@@ -170,7 +178,7 @@ fn ShellView(shows: Shows) -> Element {
         {safe(insets, rsx! {
             for s in screens.iter() {
                 column { key: "{s.key:?}", pin: ALL,
-                    column { height: s.top }
+                    column { height: TOP_BAND }
                     mount { scope: Mounted::Whole(s.key), grow: true }
                     column { height: s.bottom }
                 }
@@ -198,14 +206,9 @@ fn ShellView(shows: Shows) -> Element {
             }
         }
         {safe(insets, rsx! {
-            if let Some(strip) = strip {
-                band::Tabs { strip }
-            }
+            column { pin: ALL, Over { top, titles } }
             for s in screens {
                 column { key: "{s.key:?}", pin: ALL, fades_as: FadesAs(vec![s.key]),
-                    if let Some(title) = s.title {
-                        paint { pin: ALL, painter: Painted::new(title) }
-                    }
                     column { pin: corner,
                         row {
                             column { width: edge - HINT_PAD }
@@ -214,9 +217,6 @@ fn ShellView(shows: Shows) -> Element {
                         column { height: HINT_FOOT }
                     }
                 }
-            }
-            for (at, chip, of) in chips {
-                band::PadChip { key: "{at}", of, chip, edge }
             }
             if nobody {
                 paint { pin: ALL, painter: Painted::new(Nobody) }
@@ -262,6 +262,33 @@ fn ShellView(shows: Shows) -> Element {
             {safe(insets, rsx! {
                 toast::ToastLine { toast, room, still }
             })}
+        }
+    }
+}
+
+/// The bar, with the title of each pushed screen that is drawn. The chips stay while one page takes the
+/// place of another.
+#[component]
+fn Over(top: Top, titles: Vec<(ScopeKey, Title)>) -> Element {
+    let tabs = match top.roots.is_empty() {
+        true => Vec::new(),
+        false => TABS.map(|tab| tab.name().to_owned()).to_vec(),
+    };
+    rsx! {
+        Bar {
+            tabs,
+            at: top.tab.index(),
+            tabs_as: FadesAs(top.roots),
+            pads: top.pads,
+            host: top.host,
+            person: top.person,
+            ontab: top.at_root.then(|| EventHandler::new(|i: usize| send(Hit::Tab(TABS[i])))),
+            onpads: top.maps.then(|| EventHandler::new(|()| send(Hit::Pads))),
+            for (key, Title { name, tag, state }) in titles {
+                column { key: "{key:?}", pin: ALL, fades_as: FadesAs(vec![key]),
+                    TitleLine { mark: tag.map(Mark::Player), name, state: Vec::from_iter(state) }
+                }
+            }
         }
     }
 }

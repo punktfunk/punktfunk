@@ -1,8 +1,9 @@
 //! What stands over a page: the [`Bar`], with the console's tabs or a [`TitleLine`] at its left and
 //! the [`Chip`]s at its right.
 //!
-//! The bar steps down with its own width. A medium one has the chips without their names. A narrow one
-//! has two rows: the chips, and under them the tabs, a size smaller. A title line stands there alone.
+//! The bar steps down with its own width. A medium one has the chips without their names, and over the
+//! tabs where those have no room beside them. A narrow one has two rows: the chips, and under them the
+//! tabs, a size smaller. A title line stands there alone.
 //!
 //! Every screen reader hears a chip's name, drawn or not.
 
@@ -29,7 +30,7 @@ use skia_safe::{Canvas, RRect, Rect};
 const MIDDLE: f64 = 42.0;
 /// Between two chips.
 const CHIP_GAP: f64 = 10.0;
-/// A narrow bar: over its chips, and between those and the row of the tabs.
+/// Two rows: over the chips, and between those and the row of the tabs.
 const NARROW_TOP: f64 = 14.0;
 const NARROW_GAP: f64 = 6.0;
 /// A tab takes a press this high. The plate behind it is less high.
@@ -48,6 +49,7 @@ const PILL_PAD: [f64; 2] = [20.0, 14.0];
 #[derive(Clone, PartialEq)]
 pub(crate) enum Mark {
     /// An icon in the ink of the words. In a title line it has a tile.
+    #[cfg_attr(not(test), allow(dead_code))] // Only the gallery has one yet.
     Icon(Icon),
     /// A controller by the outline of its kind.
     Pad(Icon),
@@ -106,10 +108,9 @@ fn dot(canvas: &Canvas, ui: &Frame, x: f64, cy: f64, on: bool, k: f64) {
 /// A chip's corner, and the strength of the wash under one that names no host.
 const CHIP_CORNER: f64 = 13.0;
 const CHIP_WASH: f32 = 0.03;
-/// From its side to its words, to the tile of a host, and to what is no word.
+/// From its side to its words, and to the tile of a host.
 const CHIP_PAD: f64 = 12.0;
 const CHIP_PAD_TILE: f64 = 6.0;
-const CHIP_PAD_MARK: f64 = 9.0;
 /// Between two of its parts, and in a chip with a host's tile.
 const PART_GAP: f64 = 7.0;
 const PART_GAP_HOST: f64 = 9.0;
@@ -118,6 +119,8 @@ const CHIP_TILE: f64 = 22.0;
 const CHIP_ICON: f64 = 15.0;
 const CHIP_TAG: f64 = 18.0;
 const CHIP_TAG_GAP: f64 = 4.0;
+/// From what is no word to the chip's end: as far as a player's number is from its top.
+const CHIP_PAD_MARK: f64 = (size::CHIP_H - CHIP_TAG) / 2.0;
 const CHEVRON: f64 = 14.0;
 const BATTERY: f64 = 22.0;
 /// The most a name takes. A longer one ends in an ellipsis.
@@ -358,7 +361,9 @@ pub(crate) fn Bar(
     /// The page's room is a title's picture: the tabs stand in a pill.
     #[props(default)]
     on_picture: bool,
-    /// Another tab, or a press on the current one.
+    /// The roots as whose strength the tabs show, while a page that was pushed comes or goes.
+    tabs_as: Option<FadesAs>,
+    /// Another tab, or a press on the current one. Without it the tabs take no focus.
     ontab: Option<EventHandler<usize>>,
     /// OK on the current tab, which leads into its page.
     onpick: Option<EventHandler<()>>,
@@ -373,6 +378,9 @@ pub(crate) fn Bar(
     let narrow = area().width() == Width::Narrow;
     let bare = area().width() != Width::Wide;
     let pushed = tabs.is_empty();
+    // How wide each tab and the chips are, for whether they have room beside each other.
+    let mut runs = use_signal(Vec::<f64>::new);
+    let mut chips = use_signal(|| 0.0);
     let pads = pads.map(|pads| {
         let numbers = bare || pads.players.len() > 1;
         rsx! {
@@ -415,11 +423,56 @@ pub(crate) fn Bar(
     let inset = area().edge();
     let step = usize::from(narrow);
     let strip = rsx! {
-        Strip { tabs, at, narrow, on_picture, ontab, onpick }
+        Strip {
+            tabs, at, narrow, on_picture, ontab, onpick,
+            onwide: move |(i, w): (usize, f64)| {
+                if runs.peek().get(i) != Some(&w) {
+                    let mut runs = runs.write();
+                    let n = runs.len().max(i + 1);
+                    runs.resize(n, 0.0);
+                    runs[i] = w;
+                }
+            },
+        }
     };
-    let lead = match on_picture {
-        true => PILL_LEFT[step],
-        false => inset - TAB_PAD[step],
+    let (lead, tail) = match on_picture {
+        true => (PILL_LEFT[step], 2.0 * (PILL_PAD[step] - TAB_PAD[step])),
+        false => (inset - TAB_PAD[step], 0.0),
+    };
+    let tabs_w: f64 = runs().iter().map(|w| w + TAB_GAP).sum::<f64>() + lead + tail;
+    let crowded = bare && !narrow && tabs_w + space::CARD_GAP + chips() + inset > area().w;
+    let tabs_at = |top: f64| {
+        rsx! {
+            column { fill: true, fades_as: tabs_as.clone(),
+                column { height: top }
+                row { fill: true, height: TAB_PRESS, center: true,
+                    column { width: lead }
+                    {strip.clone()}
+                }
+            }
+        }
+    };
+    let titled = pushed || tabs_as.is_some();
+    let all = Pin {
+        x: Align::Fill,
+        y: Align::Fill,
+        air: 0.0,
+    };
+    // The tabs and what stands in their place can be there at once, so neither moves the other.
+    let title = rsx! {
+        column { pin: all,
+            row { fill: true, height: 2.0 * MIDDLE,
+                column { width: inset }
+                column { grow: true, least: 0.0,
+                    if titled {
+                        {children}
+                    }
+                }
+                if narrow {
+                    column { width: inset }
+                }
+            }
+        }
     };
     rsx! {
         column {
@@ -428,31 +481,59 @@ pub(crate) fn Bar(
             dark: on_picture,
             onroom: move |e| take(&mut area, &e),
             if !area().known() {
-            } else if narrow && !pushed {
-                column { height: NARROW_TOP }
-                row { fill: true, height: size::CHIP_H,
-                    column { width: inset }
-                    {pads}
-                    column { grow: true, least: CHIP_GAP }
-                    row { least: 0.0, gap: CHIP_GAP, {host} {person} }
-                    column { width: inset }
-                }
-                column { height: NARROW_GAP }
-                row { fill: true, height: TAB_PRESS, center: true,
-                    column { width: lead }
-                    {strip}
-                }
-            } else {
-                row { fill: true, height: 2.0 * MIDDLE, center: true,
-                    column { width: if pushed { inset } else { lead } }
-                    if pushed {
-                        column { grow: true, least: 0.0, {children} }
-                    } else {
-                        {strip}
+            } else if narrow {
+                if !pushed {
+                    column { fill: true, fades_as: tabs_as,
+                        column { height: NARROW_TOP }
+                        row { fill: true, height: size::CHIP_H, line: true,
+                            column { width: inset }
+                            {pads}
+                            column { grow: true, least: CHIP_GAP }
+                            row { least: 0.0, gap: CHIP_GAP, {host} {person} }
+                            column { width: inset }
+                        }
+                        column { height: NARROW_GAP }
+                        row { fill: true, height: TAB_PRESS, center: true,
+                            column { width: lead }
+                            {strip}
+                        }
                     }
-                    if !narrow {
-                        column { grow: !pushed, width: pushed.then_some(space::CARD_GAP) }
-                        row { least: 0.0, gap: CHIP_GAP, center: true, {pads} {host} {person} }
+                }
+                {title}
+            } else {
+                if crowded && !pushed {
+                    column { pin: all, {tabs_at(NARROW_TOP + size::CHIP_H + NARROW_GAP)} }
+                }
+                row { fill: true, height: 2.0 * MIDDLE,
+                    // The names on the chips give way to the tabs, on a pushed page too: a push does
+                    // not move them.
+                    column {
+                        grow: true,
+                        least: if crowded { 0.0 } else { tabs_w },
+                        height: 2.0 * MIDDLE,
+                        if !crowded && !pushed {
+                            {tabs_at(MIDDLE - TAB_PRESS / 2.0)}
+                        }
+                        {title}
+                    }
+                    column { width: space::CARD_GAP }
+                    column { least: (!bare).then_some(0.0),
+                        column {
+                            height: if crowded { NARROW_TOP } else { MIDDLE - size::CHIP_H / 2.0 },
+                        }
+                        row {
+                            line: true,
+                            least: (!bare).then_some(0.0),
+                            gap: CHIP_GAP,
+                            onroom: move |e: Event<(f64, f64)>| {
+                                if *chips.peek() != e.data().0 {
+                                    chips.set(e.data().0);
+                                }
+                            },
+                            {pads}
+                            {host}
+                            {person}
+                        }
                     }
                     column { width: inset }
                 }
@@ -461,8 +542,8 @@ pub(crate) fn Bar(
     }
 }
 
-/// The tabs. Only the current one is a focus target: a step along them goes to the next one, and past
-/// the last one to the chips. A row that has no room for them scrolls.
+/// The tabs. Only the current one is a focus target: a step along them goes to the next one. A step
+/// past the last one, to the chips, is the console's. A row that has no room for them scrolls.
 #[component]
 fn Strip(
     tabs: Vec<String>,
@@ -471,6 +552,8 @@ fn Strip(
     on_picture: bool,
     ontab: Option<EventHandler<usize>>,
     onpick: Option<EventHandler<()>>,
+    /// How wide a tab is.
+    onwide: EventHandler<(usize, f64)>,
 ) -> Element {
     let step = usize::from(narrow);
     let last = tabs.len().saturating_sub(1);
@@ -508,7 +591,7 @@ fn Strip(
                 for (i, label) in tabs.into_iter().enumerate() {
                     column {
                         key: "{i}",
-                        id: "tab {i}",
+                        onroom: move |e: Event<(f64, f64)>| onwide.call((i, e.data().0)),
                         onpointer: move |e: Event<Touched>| match e.data().kind {
                             PointerKind::Press => to(i),
                             PointerKind::Move => e.prevent_default(),
@@ -516,8 +599,9 @@ fn Strip(
                         },
                         column { height: (TAB_PRESS - size::TAB_H) / 2.0 }
                         paint {
+                            id: "tab {i}",
                             height: size::TAB_H,
-                            focusable: (i == at).then_some(TAB_CORNER),
+                            focusable: ontab.filter(|_| i == at).map(|_| TAB_CORNER),
                             label: "{label}",
                             painter: Painted::new(Name { label, on: i == at, narrow }),
                             onmove: go,
@@ -585,7 +669,8 @@ const STATE_GAP: f64 = 7.0;
 const TITLE_ICON: f64 = 24.0;
 
 /// What a pushed page is about, in the place of the tabs: a mark, its name, and one line of state. It
-/// cuts what is wider than its room.
+/// cuts what is wider than its room; a name with no line under it breaks onto a second one first. It
+/// keeps its height under the top of the bar by itself.
 #[component]
 pub(crate) fn TitleLine(
     mark: Option<Mark>,
@@ -598,7 +683,7 @@ pub(crate) fn TitleLine(
 ) -> Element {
     rsx! {
         column { fill: true,
-            column { height: 2.0 * TITLE_DOWN }
+            column { height: MIDDLE + TITLE_DOWN - BADGE / 2.0 }
             paint {
                 fill: true,
                 height: BADGE,
@@ -640,6 +725,18 @@ impl Painter for Title {
         let (name, line) = (fonts.at(Type::TITLE, k), Type::CAPTION);
         let high = |style: Type| style.size * LEADING * k;
         let lined = !self.state.is_empty();
+        let room = end - x;
+        if !lined && f64::from(name.measure(&self.name)) > room {
+            let Type { size, weight } = Type::NAME;
+            let (size, ink) = (size * k, ui.ink(Tone::FULL));
+            let tall = |room| fonts.title_height(&self.name, weight, size, ink, room);
+            let (one, both) = (tall(f64::INFINITY), tall(room));
+            if both < 2.5 * one {
+                let top = cy - both / 2.0;
+                fonts.title(canvas, &self.name, weight, size, ink, x, top, room);
+                return;
+            }
+        }
         let both = high(Type::TITLE) + STATE_GAP * k + high(line);
         let mid = match lined {
             true => cy - both / 2.0 + high(Type::TITLE) / 2.0,

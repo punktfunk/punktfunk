@@ -34,6 +34,7 @@ use skia_safe::Rect;
 /// The `#[ignore]` screenshot harnesses and their art.
 mod shots;
 
+mod bar;
 mod board;
 mod consoles;
 mod corners;
@@ -2083,8 +2084,7 @@ impl Shell {
 
     /// Where the chip was drawn, px.
     fn chip_rect(&self) -> Option<Rect> {
-        let drawn = self.picture.around().heard("chip").pop();
-        drawn.map(|(rect, _)| rect)
+        self.picture.around().stands("pads")
     }
 
     /// The plate on the tabs is on its way.
@@ -3605,41 +3605,6 @@ fn the_cards_blur_before_they_reach_the_hint_line() {
     }
     let over = crate::widgets::FOOT_DETAIL_H + crate::widgets::TRAY_LEAD;
     assert_eq!(s.reach.get().1, over as f32);
-}
-
-/// On a phone the root tabs need the controller chip's room: the chip gives way to the pad's
-/// mark, and no tab's label reaches under it.
-#[test]
-fn the_controller_chip_gives_way_to_the_tabs() {
-    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    s.fake_clock = Some((100.0, 0.5));
-    let fonts = crate::theme::build_fonts().unwrap();
-    let viewport = crate::console::Viewport {
-        scale: Some(2.0),
-        ..crate::console::Viewport::plain(780, 1688)
-    };
-    let mut surface = skia_safe::surfaces::raster_n32_premul((780, 1688)).unwrap();
-    let pad = Some("Xbox Wireless Controller");
-    s.render_in(surface.canvas(), &viewport, &fonts, pad, None, &[]);
-    crate::textprobe::begin();
-    s.render_in(surface.canvas(), &viewport, &fonts, pad, None, &[]);
-    let runs = crate::textprobe::end();
-    assert!(
-        runs.iter().all(|r| r.text != "Xbox Wireless Controller"),
-        "the chip still names the pad: {runs:?}"
-    );
-    let chip_h = crate::widgets::Size::Chip.h() * 2.0;
-    let chip_left = (780.0 - s.ui.edge(2.0) - chip_h) as f32;
-    for tab in super::TABS {
-        let Some(r) = runs.iter().find(|r| r.text == tab.name()) else {
-            continue;
-        };
-        let shown = r.clip.map_or(r.x1, |c| r.x1.min(c.right));
-        assert!(
-            shown <= chip_left,
-            "{r:?} runs under the chip at {chip_left}"
-        );
-    }
 }
 
 /// A toast too long for a narrow window wraps inside the screen's margin, onto two lines at

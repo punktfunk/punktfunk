@@ -137,8 +137,11 @@ const DATA: &[&str] = &[
     "No answer",
 ];
 
+/// A name that a chip in the bar cuts for want of room is still the name.
 fn is_data(t: &str) -> bool {
+    let cut = t.strip_suffix('…').filter(|head| head.chars().count() > 5);
     DATA.contains(&t)
+        || cut.is_some_and(|head| DATA.iter().any(|d| d.starts_with(head)))
         || DATA.iter().any(|d| crate::library::initials(d) == t)
         || t.parse::<std::net::IpAddr>().is_ok()
         || is_usb_id(t)

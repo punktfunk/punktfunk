@@ -2,21 +2,20 @@
 
 use crate::anim::approach;
 use crate::glyphs::{hint_bar_size, GlyphStyle, Hint, HintKey};
-use crate::icons::Icon;
+use crate::model::HostRow;
 use crate::render::{Absent, ScopeKey, Speed};
 use crate::screens::{Bg, Ctx, Outbox, Screen};
 use crate::stream::OpenMap;
-use crate::theme::{fade, scale_for, sized, space, Fonts, Styled, Type, EDGE_INSET};
+use crate::theme::{fade, scale_for, sized, Fonts, EDGE_INSET};
+use crate::view::kit::{OnHost, Pads, Person};
 #[cfg(any(
     test,
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
 ))]
 use crate::view::shell::seam;
-use crate::view::shell::{
-    title_shape, Chip, Passage, Scene, Shown, Shows, Strip, Title, TAB_GAP, TAB_PAD,
-};
+use crate::view::shell::{Passage, Scene, Shown, Shows, Title, Top};
 use crate::widgets::Tag;
-use pf_client_core::menu_nav::{PadBattery, PadInfo};
+use pf_client_core::menu_nav::PadInfo;
 #[cfg(any(
     test,
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
@@ -27,7 +26,7 @@ use std::time::Instant;
 
 use super::{
     Motion, NavKind, Shell, Tab, BOTTOM_BAND, NAV_ENTER_SCALE, NAV_EXIT_SCALE, NAV_REVEAL_ALPHA,
-    NAV_SLIDE_DP, TABS, TAB_SLIDE, TOP_BAND,
+    NAV_SLIDE_DP, TAB_SLIDE, TOP_BAND,
 };
 
 impl Shell {
@@ -396,9 +395,7 @@ impl Shell {
         let parked = self.parked.iter().flatten();
         let roots = parked.chain(self.stack.first()).map(|s| s.view().scope());
         let roots: Vec<ScopeKey> = roots.collect();
-        self.picture.focus(self.strip_focus, roots.contains(&front));
-
-        let chips = self.chips(fonts, (w, k), pad_pref);
+        self.picture.focus(self.on_bar());
         let (card, hold) = self.cards();
         // A takeover or the map owns the buttons while up: the screen's legend would name
         // buttons it ignores. The map's own hints stand in its sheet.
@@ -413,37 +410,23 @@ impl Shell {
         };
         let edge = self.ui.edge(k);
         let still = self.ui.reduce_motion;
+        let top = Top {
+            at_root: roots.contains(&front),
+            ..self.over(pad_pref)
+        };
         let shown = Shows {
             k,
             edge: edge / k,
             room: (w - 2.0 * edge) / k,
             style: self.glyphs,
             screens: Vec::new(),
-            strip: None,
-            chips: Vec::new(),
+            top,
             nobody: self.nobody_here(),
             card,
             hold,
             toast: self.toast_line(t),
             still,
             scene,
-        };
-        let strip = Strip {
-            of: Vec::new(),
-            tab: self.tab,
-            games: self.games_host().is_some(),
-            air: chips.air,
-            ends: (
-                edge / k - TAB_PAD * chips.air,
-                match chips.wide(chips.strip) {
-                    Some(_) => TAB_PAD * chips.air,
-                    None => edge / k - TAB_PAD * chips.air,
-                },
-            ),
-            cutout: self.ui.side_inset / k,
-            clear: chips
-                .wide(chips.strip)
-                .map_or(0.0, |cw| (edge + cw) / k + space::CONTROL_GAP * chips.air),
         };
         let Shell {
             stack,
@@ -482,7 +465,6 @@ impl Shell {
         }
         let gauge = Gauge {
             fonts,
-            chips: &chips,
             style: self.glyphs,
             show_hints,
             size,
@@ -494,19 +476,10 @@ impl Shell {
         for round in 0..2 {
             let mut shows = shown.clone();
             for (key, screen) in &on {
-                let (words, chip) = gauge.words(*key, screen, roots.contains(key), &ctx);
-                shows.beside(chip, &chips.steps, *key);
-                shows.screens.push(words);
+                let root = roots.contains(key);
+                shows.screens.push(gauge.words(*key, screen, root, &ctx));
+                shows.top.roots.extend(root.then_some(*key));
             }
-            let tabs = on
-                .iter()
-                .map(|(key, _)| *key)
-                .filter(|key| roots.contains(key));
-            let of: Vec<_> = tabs.collect();
-            shows.strip = (!of.is_empty()).then(|| Strip {
-                of,
-                ..strip.clone()
-            });
             if round == 1 && picture.shows(&shows) {
                 break;
             }
@@ -535,56 +508,53 @@ impl Shell {
         self.root_targets = root.then(|| self.picture.stops());
     }
 
-    /// The chip's shapes in a band `w` px wide, and which of them stands beside the tabs.
-    fn chips(
-        &self,
-        fonts: &Fonts,
-        (w, k): (f64, f64),
-        pad_pref: Option<punktfunk_core::config::GamepadPref>,
-    ) -> Chips {
+    /// What the bar shows: the tab, the controllers in use, the host and who plays there. The page that
+    /// asks who plays is that choice, so over it nobody does.
+    fn over(&self, pad_pref: Option<punktfunk_core::config::GamepadPref>) -> Top {
         // The chip names the connected pad, so it draws that pad's family whatever drove last.
-        let mark =
-            crate::glyphs::device_icon(Some(pad_pref.unwrap_or_default()), self.device.platform);
-        let first = self.pads.first();
-        let battery = first.and_then(|p| p.battery);
-        let low = first.is_some_and(crate::screens::players::battery_low);
-        let tags = player_tags(&self.pads);
-        let this = (self.split.as_ref()).filter(|s| s.split()).map(|s| s.this);
-        let own: Vec<u8> = (self.pads.iter())
-            .filter(|p| this.is_some() && p.side == this)
-            .filter_map(|p| p.number)
-            .collect();
-        let steps = chip_shapes(self.chip.as_deref(), mark, (battery, low), tags, &own);
-        let widths: Vec<f64> = steps.iter().map(|c| c.wide(fonts, k)).collect();
-        // Where the tabs end unscrolled, with their air and the gap after them: a chip
-        // reaching past it gives way, step by step, until it fits or is least. This is the tab
-        // row's chip: beside a title the title gives way instead.
-        let edge = self.ui.edge(k);
-        let tabs_end = edge + tabs_run(fonts, TAB_PAD * k, TAB_GAP * k, k) + space::CONTROL_GAP * k;
-        let fits = widths.iter().position(|&cw| tabs_end <= w - edge - cw);
-        let mut strip = fits.unwrap_or(widths.len().saturating_sub(1));
-        // Where even the least chip leaves the tabs short, the row's air tightens: the space
-        // between two labels never under the mark gap. Short even then, the chip goes where
-        // that lets the row fit.
-        let air = (2 * TABS.len()) as f64 * TAB_PAD + (TABS.len() - 1) as f64 * TAB_GAP;
-        let least = space::MARK_GAP / (2.0 * TAB_PAD + TAB_GAP);
-        // With no chip the row's last pad stands on the margin, as its first does.
-        let share = |cw: Option<f64>| {
-            let bare = w - 2.0 * edge - tabs_run(fonts, 0.0, 0.0, k);
-            match cw {
-                Some(cw) => (bare - cw) / ((air + space::CONTROL_GAP) * k),
-                None => bare / ((air - 2.0 * TAB_PAD) * k),
-            }
-        };
-        if share(widths.get(strip).copied()) < least && share(None) >= least {
-            strip = widths.len();
+        let of = Some(pad_pref.unwrap_or_default());
+        let players = player_tags(&self.pads);
+        let named = self.chip.clone().or_else(|| {
+            let several = players.len() > 1;
+            several.then(|| Tab::Players.name().to_owned())
+        });
+        let pads = named.map(|name| Pads {
+            icon: crate::glyphs::device_icon(of, self.device.platform),
+            name,
+            battery: self.pads.first().and_then(|p| p.battery),
+            players,
+        });
+        let host = self.host_in_use();
+        let asks = matches!(self.stack.last(), Some(Screen::Profiles(_)));
+        Top {
+            roots: Vec::new(),
+            tab: self.tab,
+            at_root: true,
+            pads,
+            maps: self.split.is_some(),
+            person: host.filter(|_| !asks).and_then(|h| self.person(h)),
+            host: host.map(|h| OnHost {
+                name: h.name.clone(),
+                os: h.os.clone(),
+                on: h.online,
+            }),
         }
-        Chips {
-            air: share(widths.get(strip).copied()).clamp(least, 1.0),
-            strip,
-            steps,
-            widths,
+    }
+
+    /// Who plays on `host`, where that is a choice between two or more.
+    fn person(&self, host: &HostRow) -> Option<Person> {
+        let listed = self.profiles.listed(&host.fp_hex)?;
+        if listed.len() < 2 {
+            return None;
         }
+        let id = host.remembered().map(|p| p.id.as_str());
+        let id = id.or_else(|| self.profiles.last_pick(&host.fp_hex));
+        let on = listed.iter().find(|p| Some(p.id.as_str()) == id);
+        Some(on.map_or_else(Person::default, |p| Person {
+            name: p.display_name.clone(),
+            accent: p.accent.clone(),
+            picture: p.avatar.clone(),
+        }))
     }
 
     /// Applies what the screens of this frame asked for. One under the top one keeps it until it is
@@ -632,27 +602,9 @@ struct Safe {
     k: f64,
 }
 
-/// The chip's shapes from the widest to the least, and what the tabs leave it.
-struct Chips {
-    steps: Vec<Chip>,
-    /// Theirs, px.
-    widths: Vec<f64>,
-    /// The one beside the tabs: past the last one there is none.
-    strip: usize,
-    /// The share of its air that the tab row keeps, the gap to the chip's as its tabs'.
-    air: f64,
-}
-
-impl Chips {
-    fn wide(&self, at: usize) -> Option<f64> {
-        self.widths.get(at).copied()
-    }
-}
-
 /// What the shell measures the words of a screen with.
 struct Gauge<'a> {
     fonts: &'a Fonts,
-    chips: &'a Chips,
     style: GlyphStyle,
     show_hints: bool,
     /// The safe area, px.
@@ -661,42 +613,21 @@ struct Gauge<'a> {
 }
 
 impl Gauge<'_> {
-    /// What the shell shows for `screen`, a `root` or one that was pushed, and which shape of the chip
-    /// stands beside it.
-    fn words(&self, key: ScopeKey, screen: &Screen, root: bool, ctx: &Ctx) -> (Shown, usize) {
-        let (view, k, band) = (screen.view(), self.k, TOP_BAND * self.k);
-        let (mut top, mut chip, mut title) = (band, self.chips.strip, None);
-        if !root {
-            let words = view.title();
-            let (tag, line) = (view.title_tag(ctx), view.title_line(ctx));
-            let edge = ctx.ui.edge(k);
-            let room = |cw| title_room(self.size.0, edge, k, cw);
-            let (tagged, lined) = (tag.is_some(), line.is_some());
-            let shape = |cw| title_shape(ctx.ui, self.fonts, &words, tagged, lined, room(cw), k);
-            // The widest shape that leaves the title two lines at most, else the least.
-            let widths = &self.chips.widths;
-            let fits = widths.iter().position(|&cw| shape(Some(cw)).lines <= 2);
-            chip = fits.unwrap_or(widths.len().saturating_sub(1));
-            let beside = self.chips.wide(chip);
-            // The content starts past the title's last line and a control gap.
-            top = band.max(shape(beside).foot + space::CONTROL_GAP * k);
-            title = Some(Title {
-                room: room(beside) / k,
-                words,
-                tag,
-                line,
-            });
-        }
+    /// What the shell shows for `screen`, a `root` or one that was pushed.
+    fn words(&self, key: ScopeKey, screen: &Screen, root: bool, ctx: &Ctx) -> Shown {
+        let view = screen.view();
         let hints = self.hints(screen, root, ctx);
-        let shown = Shown {
+        Shown {
             key,
-            top: top / k,
-            bottom: self.foot() + self.rise(&hints, ctx.ui.edge(k)) / k,
-            title,
+            bottom: self.foot() + self.rise(&hints, ctx.ui.edge(self.k)) / self.k,
+            title: (!root).then(|| Title {
+                name: view.title(),
+                tag: view.title_tag(ctx),
+                state: view.title_line(ctx),
+            }),
             hints,
             foot: screen.foot(ctx),
-        };
-        (shown, chip)
+        }
     }
 
     fn hints(&self, screen: &Screen, root: bool, ctx: &Ctx) -> Vec<Hint> {
@@ -731,50 +662,7 @@ impl Gauge<'_> {
     }
 }
 
-/// The chip's shapes from the widest to the least, in the order they give way to the tabs.
-/// One controller: its mark, name and charge, then the mark and charge; then, its charge low
-/// (`battery`'s flag), the charge alone and its marked tag, else the mark alone. Two or more:
-/// the mark and the tags, then the tags alone, then fewer tags: this side's players (`own`) stay
-/// longest.
-fn chip_shapes(
-    name: Option<&str>,
-    mark: Icon,
-    (battery, low): (Option<PadBattery>, bool),
-    tags: Vec<Tag>,
-    own: &[u8],
-) -> Vec<Chip> {
-    let shape = |name: &str, mark, battery| Chip {
-        name: name.into(),
-        mark,
-        battery,
-        tags: Vec::new(),
-    };
-    let tagged = |mark, tags: &[Tag]| Chip {
-        mark,
-        tags: tags.to_vec(),
-        ..Chip::default()
-    };
-    if tags.len() >= 2 {
-        let mut steps = vec![tagged(Some(mark), &tags), tagged(None, &tags)];
-        let fewer = fewer_tags(&tags, own);
-        steps.extend(fewer.iter().map(|t| tagged(None, t)));
-        return steps;
-    }
-    let Some(name) = name else {
-        return Vec::new();
-    };
-    let mark = Some(mark);
-    let mut steps = vec![shape(name, mark, battery), shape("", mark, battery)];
-    steps.extend(battery.map(|_| match low {
-        true => shape("", None, battery),
-        false => shape("", mark, None),
-    }));
-    steps.extend((battery.is_some() && low && !tags.is_empty()).then(|| tagged(None, &tags)));
-    steps
-}
-
-/// One tag per controller in use, by number, each marked when its battery is low. Two or more
-/// put them in the chip in place of a name.
+/// One tag per controller in use, by number, each marked when its battery is low.
 pub(super) fn player_tags(pads: &[PadInfo]) -> Vec<Tag> {
     let mut tags: Vec<Tag> = (pads.iter().filter(|p| p.held.is_none()))
         .filter_map(|p| {
@@ -787,37 +675,6 @@ pub(super) fn player_tags(pads: &[PadInfo]) -> Vec<Tag> {
         .collect();
     tags.sort_by_key(|t| t.number);
     tags
-}
-
-/// `tags` cut to one fewer at a time, down to one: this side's own players (`own`) stay
-/// longest, then the lowest numbers. Each keeps the number order.
-fn fewer_tags(tags: &[Tag], own: &[u8]) -> Vec<Vec<Tag>> {
-    let mut rank = tags.to_vec();
-    rank.sort_by_key(|t| (!own.contains(&t.number), t.number));
-    (1..tags.len())
-        .rev()
-        .map(|n| {
-            let mut kept = rank[..n].to_vec();
-            kept.sort_by_key(|t| t.number);
-            kept
-        })
-        .collect()
-}
-
-/// A root tab's width, px: its label and `pad` px of air on each side.
-fn tab_width(label: Styled, tab: Tab, pad: f64) -> f64 {
-    f64::from(label.measure(tab.name())) + 2.0 * pad
-}
-
-/// The root tabs from the first one's left edge to the last one's right, px, each with `pad`
-/// px of air round its label and `gap` px to the next.
-fn tabs_run(fonts: &Fonts, pad: f64, gap: f64, k: f64) -> f64 {
-    let label = fonts.at(Type::TAB, k);
-    let gaps = gap * (TABS.len() - 1) as f64;
-    TABS.iter()
-        .map(|&tab| tab_width(label, tab, pad))
-        .sum::<f64>()
-        + gaps
 }
 
 /// The scale a console draws at in a part `h` px high of a window `window_h` px high, before
@@ -895,12 +752,6 @@ fn shortcuts(
 /// The device is keyed as a remote, but has no Back button to press.
 fn no_back_button(device: &crate::screens::Device) -> bool {
     !device.platform.facts().back_button.given(device.tv)
-}
-
-/// A title's room, px, in a band `w` px wide beside a chip `chip` px wide. The 0.35 w floor
-/// stops a long chip from squeezing the title to nothing.
-fn title_room(w: f64, edge: f64, k: f64, chip: Option<f64>) -> f64 {
-    (w - 2.0 * edge - chip.unwrap_or(0.0) - space::CONTROL_GAP * k).max(w * 0.35)
 }
 
 /// Glyphs follow the last input source. Keys speak the platform's key device
