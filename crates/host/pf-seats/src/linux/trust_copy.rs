@@ -824,7 +824,8 @@ pub(super) mod tests {
     }
 
     /// A locked profile's seat admits only the devices its lock does and finds the lock beside
-    /// its pairing list, without the PIN; an open profile's keeps the box's whole list. The
+    /// its pairing list, without the PIN; an open profile's keeps the box's whole list. A record is
+    /// copied whole, so the seat's host knows a device that a friend invite let in. The
     /// owner's row follows the owner's lock, which every profile sharing that desktop opens
     /// with. A lock file that doesn't read admits nobody.
     #[test]
@@ -837,7 +838,8 @@ pub(super) mod tests {
         let reader = Reader::group(own_gid(box_dir));
         let (tv, phone) = ("aa".repeat(32), "bb".repeat(32));
         let paired = serde_json::json!({"clients": [
-            {"name": "TV", "fingerprint": tv}, {"name": "Phone", "fingerprint": phone}]});
+            {"name": "TV", "fingerprint": tv, "invited": true},
+            {"name": "Phone", "fingerprint": phone}]});
         std::fs::write(box_dir.join(PAIRED), paired.to_string()).unwrap();
         profiles_on(box_dir, id().as_str(), OTHER_SEAT);
         let owner = SeatId::parse("abcdefabcdefabcdefabcdefabcdefab").unwrap();
@@ -846,6 +848,7 @@ pub(super) mod tests {
             let file: serde_json::Value = serde_json::from_str(&text).unwrap();
             let clients = file["clients"].as_array().unwrap().iter();
             clients
+                .inspect(|&c| assert!(paired["clients"].as_array().unwrap().contains(c), "{c}"))
                 .map(|c| c["fingerprint"].as_str().unwrap().to_string())
                 .collect()
         };

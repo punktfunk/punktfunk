@@ -1043,8 +1043,9 @@ impl DisplayPolicyStore {
     }
 
     /// The contract with what follows a device from the box ([`ClientOverlay::seat_part`]). The
-    /// box's own second-device rule applies to a device with none. Both read as a device that
-    /// asked nothing gets them; [`Self::conflict_for`] answers one that asked to take over.
+    /// box's own second-device rule applies to a device with none. Both read as a paired device
+    /// that asked nothing gets them; [`Self::conflict_for`] answers one that asked to take over,
+    /// and one a friend invite let in.
     fn contract_policy(&self) -> DisplayPolicy {
         let mut policy = seat_contract();
         if let Some(b) = &self.box_overlays {
@@ -1063,15 +1064,19 @@ impl DisplayPolicyStore {
 
     /// What device `fp` gets while another device streams the seat it picked: [`on_a_seat`] for
     /// its own second-device rule on the box, else the box's, under the box's **Allow profile
-    /// takeover**. `asked` is its hello's `take_over`. The box's hosts and a seat's own host
-    /// give the same answer: each reads the box's policy.
+    /// takeover**. `asked` is its hello's `take_over`. For a device a friend invite let in
+    /// ([`crate::CAME_BY_INVITE`]) that setting is off, whatever its rule and its ask. The box's
+    /// hosts and a seat's own host give the same answer: each reads the box's policy and its
+    /// pairing list.
     pub fn seat_rule(&self, fp: Option<&str>, asked: bool) -> ModeConflict {
         let boxed = match &self.box_overlays {
             Some(b) if self.contract => b.current(),
             _ => self.get(),
         };
         let rule = boxed.effective_for(fp).mode_conflict;
-        on_a_seat(rule, asked, pf_host_config::seat_defaults::takeover())
+        let invited = (crate::CAME_BY_INVITE.get().zip(fp)).is_some_and(|(by, fp)| by(fp));
+        let takeover = !invited && pf_host_config::seat_defaults::takeover();
+        on_a_seat(rule, asked, takeover)
     }
 
     /// The second-device rule admission on this host applies to `fp`: a seat's
@@ -1391,8 +1396,9 @@ fn box_overlays_file(role: pf_paths::seat::HostRole, trust: Option<PathBuf>) -> 
 /// What a device whose rule is `rule` gets on a seat another device streams: `Join`, `Steal`
 /// (the other device's stream ends) or `Reject`, never `Separate`. A seat has one screen, so
 /// `Separate` has none to give: that device takes the seat over once its app `asked` the person,
-/// and is refused otherwise. With the box's **Allow profile takeover** (`takeover`) off nobody's
-/// stream ends. The door decides by this before it redirects, a seat's host for a direct dial.
+/// and is refused otherwise. With `takeover` off, by the box's **Allow profile takeover** or for a
+/// device a friend invite let in, nobody's stream ends. The door decides by this before it
+/// redirects, a seat's host for a direct dial.
 pub fn on_a_seat(rule: ModeConflict, asked: bool, takeover: bool) -> ModeConflict {
     match rule {
         ModeConflict::Join => ModeConflict::Join,
@@ -2387,6 +2393,30 @@ mod tests {
         assert_eq!(answers(&stores, "busy"), [Reject, Reject]);
         let on_the_box = [false, true].map(|asked| stores.1.conflict_for(Some("anyone"), asked));
         assert_eq!(on_the_box, [Separate, Separate], "a second screen to give");
+
+        // A friend invite let these in: the seat acts as with takeover off, the box as for anyone.
+        let invited = Box::new(|fp: &str| fp.starts_with("friend"));
+        assert!(crate::CAME_BY_INVITE.set(invited).is_ok());
+        let rules = [
+            ("friend", None),
+            ("friend-steals", Some(Steal)),
+            ("friend-joins", Some(Join)),
+        ];
+        for (fp, rule) in rules {
+            if let Some(rule) = rule {
+                boxed.clients.insert(fp.into(), overlay(rule));
+            }
+        }
+        let (seat, the_box) = seat_on("invited.json", &boxed);
+        for (fp, rule) in rules {
+            let on_a_seat = if rule == Some(Join) { Join } else { Reject };
+            for asked in [false, true] {
+                assert_eq!(seat.conflict_for(Some(fp), asked), on_a_seat, "{fp}");
+                assert_eq!(the_box.seat_rule(Some(fp), asked), on_a_seat, "{fp}");
+                let own = the_box.conflict_for(Some(fp), asked);
+                assert_eq!(own, rule.unwrap_or(Separate), "{fp}");
+            }
+        }
 
         boxed.mode_conflict = ModeConflict::Join;
         let stores = seat_on("join.json", &boxed);

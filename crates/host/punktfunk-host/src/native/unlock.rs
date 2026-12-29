@@ -719,6 +719,16 @@ mod tests {
             let takes = |asked| takes_over(asked, Some(&fp));
             assert_eq!((takes(true), takes(false)), (taken, false), "{rule:?} {on}");
         }
+
+        let np = crate::test_support::scratch().join("paired.json");
+        let np = crate::native_pairing::NativePairing::load_with(Some(np), None, false);
+        let np = Arc::new(np.unwrap());
+        np.tell_who_came_by_invite();
+        for (fp, rule, _) in rules {
+            let fp = fp.repeat(32);
+            np.admit_a_friend(&fp);
+            assert!(!takes_over(true, Some(&fp)), "{rule:?}, by invite");
+        }
     }
 
     /// A client that offered the unlock reads the supervisor's sentence at its prompt, none for

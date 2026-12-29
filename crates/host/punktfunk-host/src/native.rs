@@ -330,6 +330,7 @@ pub(crate) async fn serve(
     let pq_fingerprint = endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem)
         .map_err(|e| anyhow!("ML-DSA-87 cert fingerprint: {e}"))?;
     hold_guests_kept_at_start(&np);
+    np.tell_who_came_by_invite();
     // Media leaves from the socket a connection arrived on. `pkf1` stays listed for
     // [`serve_pkf1`]: an older client still pairs there, and is told to update for anything else.
     let alpns: &[&[u8]] = &[

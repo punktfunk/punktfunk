@@ -2097,7 +2097,8 @@ mod tests {
 
     /// A picker reads who else uses a seat, and may ask to take it over only where that ask
     /// changes the answer to its connect: takeover on, a paired device whose rule is *Gets its own
-    /// screen*, another device's stream, and a seat that is not the owner's.
+    /// screen* and that no friend invite let in, another device's stream, and a seat that is not
+    /// the owner's.
     #[test]
     fn a_seat_in_use_says_who_may_take_it_over() {
         use crate::session_launch::launch_rows::in_scratch_child_with;
@@ -2112,7 +2113,14 @@ mod tests {
             return;
         }
         let on = pf_host_config::config().seat_takeover;
-        let [own, steals, joins, busy] = ["a1", "b2", "c3", "d4"].map(|b| b.repeat(32));
+        let [own, steals, joins, busy, friend] =
+            ["a1", "b2", "c3", "d4", "e5"].map(|b| b.repeat(32));
+        let np = crate::test_support::scratch().join("paired.json");
+        let np = crate::native_pairing::NativePairing::load_with(Some(np), None, false);
+        let np = Arc::new(np.unwrap());
+        np.add_with_access("Tablet", &own, None).unwrap();
+        np.admit_a_friend(&friend);
+        np.tell_who_came_by_invite();
         let mut rules = DisplayPolicy::default();
         for (fp, rule) in [
             (&steals, ModeConflict::Steal),
@@ -2141,7 +2149,7 @@ mod tests {
         let status = serde_json::json!({"sessions": [], "last_input_s": 720});
         seats.statuses.insert(ID.into(), status);
         assert_eq!(in_use(&seats, ID, Some(&own)), used(Some(720), on));
-        for fp in [&steals, &joins, &busy] {
+        for fp in [&steals, &joins, &busy, &friend] {
             assert_eq!(in_use(&seats, ID, Some(fp)), used(Some(720), false), "{fp}");
         }
         assert_eq!(
@@ -2175,7 +2183,13 @@ mod tests {
         );
         let shut = desk_use(false, Some(&own));
         assert!(!shut.may_take, "locked, or behind another user");
-        for fp in [Some(&steals), Some(&joins), Some(&busy), None] {
+        for fp in [
+            Some(&steals),
+            Some(&joins),
+            Some(&busy),
+            Some(&friend),
+            None,
+        ] {
             assert!(!desk_use(true, fp.map(String::as_str)).may_take, "{fp:?}");
         }
     }
