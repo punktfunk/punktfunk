@@ -8,7 +8,7 @@
 //! say first.
 
 use crate::cgevent_plan::{
-    on_layout, pick_bounds, ty, BoundsCache, Desk, Planner, Post, Rect, KVK_SPACE, SCREENS,
+    on_layout, pick_bounds, ty, BoundsCache, Desk, Planner, Post, Rect, SCREENS,
 };
 use crate::hid_input::HidInput;
 use crate::pen_plan::{tablet, PenPlanner};
@@ -114,7 +114,7 @@ impl CgEventInjector {
             bail!("open the CGEvent injector: this process has no Accessibility grant");
         }
         Ok(Self {
-            plan: Planner::new(double_click_interval()),
+            plan: Planner::new(double_click_interval(), crate::mac_layout::stroke),
             hid: HidInput::open(),
         })
     }
@@ -232,8 +232,13 @@ fn build(p: Post) -> Option<CFRetained<CGEvent>> {
             set(&e, CGEventField::KeyboardEventAutorepeat, i64::from(repeat));
             (e, Some(flags))
         }
-        Post::Text { ch, down } => {
-            let e = CGEvent::new_keyboard_event(None, KVK_SPACE, down)?;
+        Post::Text {
+            code,
+            flags,
+            ch,
+            down,
+        } => {
+            let e = CGEvent::new_keyboard_event(None, code, down)?;
             let mut buf = [0u16; 2];
             let units = ch.encode_utf16(&mut buf);
             // SAFETY: `units` is `units.len()` initialized UTF-16 units in `buf`, alive across
@@ -241,7 +246,7 @@ fn build(p: Post) -> Option<CFRetained<CGEvent>> {
             unsafe {
                 CGEvent::keyboard_set_unicode_string(Some(&e), units.len() as _, units.as_ptr())
             };
-            (e, Some(0))
+            (e, Some(flags))
         }
         Post::Mouse {
             ty,
@@ -494,6 +499,8 @@ mod tests {
         assert_eq!(get(&e, CGEventField::KeyboardEventAutorepeat), 1);
 
         let e = build(Post::Text {
+            code: 0x12,
+            flags: shifted,
             ch: '\u{1F600}',
             down: true,
         })
@@ -503,7 +510,8 @@ mod tests {
         // `units` and their count into `len`.
         unsafe { CGEvent::keyboard_get_unicode_string(Some(&e), 4, &mut len, units.as_mut_ptr()) };
         assert_eq!(&units[..len as usize], [0xD83D, 0xDE00]);
-        assert_eq!(CGEvent::flags(Some(&e)).0, 0);
+        assert_eq!(get(&e, CGEventField::KeyboardEventKeycode), 0x12);
+        assert_eq!(CGEvent::flags(Some(&e)).0, shifted);
 
         let e = build(Post::Mouse {
             ty: ty::OTHER_DOWN,
