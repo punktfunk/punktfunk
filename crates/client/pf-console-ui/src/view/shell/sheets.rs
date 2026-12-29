@@ -67,6 +67,8 @@ pub(crate) enum Verb {
     ConnectWith,
     Wake,
     Details,
+    /// The device forgets the host. The row asks once more before it says so.
+    Remove,
 }
 
 impl Verb {
@@ -76,13 +78,14 @@ impl Verb {
             Verb::ConnectWith => console::console_card_connect_with(),
             Verb::Wake => client::hostcard_wake(),
             Verb::Details => client::hostcard_details(),
+            Verb::Remove => common::common_remove(),
         }
     }
 
     fn end(self) -> End {
         match self {
             Verb::ConnectWith | Verb::Details => End::Opens,
-            Verb::Stream | Verb::Wake => End::None,
+            Verb::Stream | Verb::Wake | Verb::Remove => End::None,
         }
     }
 }
@@ -176,19 +179,10 @@ pub(super) fn OpenSheet(opened: Opened, glyphs: GlyphStyle, wide: f64, edge: f64
                     }
                 }
                 if let Some((verbs, top)) = options {
-                    Menu {
-                        place: Place::At((wide - edge - size::SHEET_W - space::CONTROL_GAP - size::MENU_W).max(edge), top),
-                        dims: false,
-                        onclose: |()| pick(Pick::Close),
-                        for verb in verbs {
-                            Row {
-                                key: "{verb:?}",
-                                low: true,
-                                label: verb.label(),
-                                end: verb.end(),
-                                onpick: move |()| pick(Pick::Verb(verb)),
-                            }
-                        }
+                    Options {
+                        verbs,
+                        x: (wide - edge - size::SHEET_W - space::CONTROL_GAP - size::MENU_W).max(edge),
+                        y: top,
                     }
                 }
             }
@@ -233,6 +227,38 @@ pub(super) fn OpenSheet(opened: Opened, glyphs: GlyphStyle, wide: f64, edge: f64
                 }
             }
         },
+    }
+}
+
+/// A host's options, at `x` and `y` over its sheet. [`Verb::Remove`] takes two presses, and focus on
+/// another row takes the first one back.
+#[component]
+fn Options(verbs: Vec<Verb>, x: f64, y: f64) -> Element {
+    let mut armed = use_signal(|| false);
+    rsx! {
+        Menu {
+            place: Place::At(x, y),
+            dims: false,
+            onclose: |()| pick(Pick::Close),
+            for verb in verbs {
+                Row {
+                    key: "{verb:?}",
+                    id: "{verb:?}",
+                    low: true,
+                    danger: verb == Verb::Remove,
+                    label: match verb == Verb::Remove && armed() {
+                        true => console::console_card_remove_armed(),
+                        false => verb.label(),
+                    },
+                    end: verb.end(),
+                    onpick: move |()| match verb == Verb::Remove && !armed() {
+                        true => armed.set(true),
+                        false => pick(Pick::Verb(verb)),
+                    },
+                    onfocus: move |()| if verb != Verb::Remove { armed.set(false) },
+                }
+            }
+        }
     }
 }
 

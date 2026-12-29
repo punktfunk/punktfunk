@@ -299,6 +299,96 @@ fn options_on_a_host_leave_the_host_in_use() {
     assert_eq!(used(&s), "Living Room PC");
 }
 
+/// The options of the first row of the open hosts sheet, with focus on their last one, which is
+/// Remove. The key of that host.
+fn to_remove(s: &mut Shell) -> String {
+    press(s, MenuEvent::Secondary);
+    let Some(sheets::Open::Hosts(Some((key, _)))) = s.sheet.clone() else {
+        panic!("a saved host has options");
+    };
+    for _ in 0..4 {
+        go(s, MenuDir::Down);
+    }
+    assert_eq!(s.picture.on().as_deref(), Some("Remove"));
+    key
+}
+
+/// The host whose removal `s` asked for.
+fn removed(s: &Shell) -> Option<String> {
+    let mut cmds = s.bus.drain().into_iter();
+    cmds.find_map(|c| match c {
+        ConsoleCmd::ForgetHost { key } => Some(key),
+        _ => None,
+    })
+}
+
+/// Remove is the last option of every saved host, one that never answered too. The first press only
+/// arms it, and focus on another option takes that back. The sheet stays, without the host.
+#[test]
+fn a_host_is_removed_with_two_presses() {
+    let (mut s, console) = console(home(), 2);
+    let mut all = s.hosts.clone();
+    all.push(HostRow {
+        key: "192.0.2.9:9777".into(),
+        name: "192.0.2.9".into(),
+        addr: "192.0.2.9".into(),
+        port: 9777,
+        saved: true,
+        ..HostRow::default()
+    });
+    console.set_hosts(all.clone());
+    open(&mut s, "host");
+    go(&mut s, MenuDir::Down);
+    assert_eq!(
+        go(&mut s, MenuDir::Down).as_deref(),
+        Some("host 192.0.2.9:9777")
+    );
+    let key = to_remove(&mut s);
+    assert_eq!(key, "192.0.2.9:9777");
+    press(&mut s, MenuEvent::Confirm);
+    go(&mut s, MenuDir::Up);
+    go(&mut s, MenuDir::Down);
+    press(&mut s, MenuEvent::Confirm);
+    assert_eq!(removed(&s), None, "armed anew");
+    press(&mut s, MenuEvent::Confirm);
+    assert_eq!(removed(&s), Some(key));
+    all.pop();
+    console.set_hosts(all);
+    settle(&mut s);
+    assert!(matches!(s.sheet, Some(sheets::Open::Hosts(None))));
+    assert!(s.picture.on().is_some_and(|on| on.starts_with("host ")));
+}
+
+/// Removing the host in use takes the console to the next paired one, on Games to its shelf. With
+/// none left Home asks for a host, and the sheet closes.
+#[test]
+fn the_host_in_use_moves_on_when_it_is_removed() {
+    let (mut s, console) = console(home(), 2);
+    settle(&mut s);
+    s.switch_tab(Tab::Games);
+    for next in [Some("bb22"), None] {
+        open(&mut s, "host");
+        let key = to_remove(&mut s);
+        press(&mut s, MenuEvent::Confirm);
+        press(&mut s, MenuEvent::Confirm);
+        assert_eq!(removed(&s).as_ref(), Some(&key));
+        console.set_hosts(s.hosts.iter().filter(|h| h.key != key).cloned().collect());
+        settle(&mut s);
+        assert_eq!(s.host_in_use().map(|h| h.key.as_str()), next);
+        match next {
+            Some(next) => {
+                assert!(
+                    matches!(s.stack.first(), Some(Screen::Library(l)) if l.host_key() == next)
+                );
+                press(&mut s, MenuEvent::Back);
+            }
+            None => assert!(matches!(s.stack.first(), Some(Screen::Home(_)))),
+        }
+        assert!(s.sheet.is_none());
+    }
+    assert!(!s.hosts.is_empty(), "one that was found is there still");
+}
+
 /// The options close with their host, and a sheet with the screen that it was laid out for.
 #[test]
 fn a_sheet_closes_with_what_it_is_about() {
@@ -602,6 +692,9 @@ fn dump_shell() {
     go(&mut s, MenuDir::Down);
     press(&mut s, MenuEvent::Secondary);
     save(&mut s, "shell-options");
+    (0..4).for_each(|_| _ = go(&mut s, MenuDir::Down));
+    press(&mut s, MenuEvent::Confirm);
+    save(&mut s, "shell-options-armed");
     press(&mut s, MenuEvent::Back);
     press(&mut s, MenuEvent::Back);
     open(&mut s, "person");

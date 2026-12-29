@@ -888,9 +888,14 @@ impl Shell {
             Event::Settings(settings) => self.settings = *settings,
             Event::Look => self.backdrop.borrow_mut().sync(&self.settings),
             Event::Hosts(hosts) => {
+                let left = self.shelf_among(&self.hosts) && !self.shelf_among(&hosts);
                 self.hosts = hosts;
                 self.keep_picks();
                 home::arrange(&mut self.hosts, &self.settings);
+                // Games needs a host.
+                if left && self.host_in_use().is_none() && !self.dialing() {
+                    self.switch_tab(Tab::Hosts);
+                }
                 self.catch_up();
                 self.ask_who_plays();
                 self.ask_pictures();
@@ -1268,11 +1273,22 @@ impl Shell {
         self.ask_profiles(&host);
     }
 
+    /// The host whose shelf the Games root is stands among `hosts`. So it does without such a root.
+    fn shelf_among(&self, hosts: &[HostRow]) -> bool {
+        match self.stack.first() {
+            Some(Screen::Library(l)) => hosts.iter().any(|h| h.fp_hex == l.host_fp_hex()),
+            _ => true,
+        }
+    }
+
     fn games_moved(&mut self) {
         let other = match self.stack.as_slice() {
-            [Screen::Library(l)] => (self.hosts.iter())
-                .find(|h| h.key == l.host_key())
-                .filter(|h| !l.shelf_of(h)),
+            [Screen::Library(l)] => match self.hosts.iter().find(|h| h.key == l.host_key()) {
+                Some(row) => Some(row).filter(|h| !l.shelf_of(h)),
+                // Its host was removed.
+                None if !self.shelf_among(&self.hosts) => self.host_in_use(),
+                None => None,
+            },
             _ => None,
         };
         let other = other.cloned().map(Box::new);

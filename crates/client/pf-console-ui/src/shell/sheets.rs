@@ -46,6 +46,7 @@ fn verbs(host: &HostRow) -> Vec<Verb> {
         (Verb::ConnectWith, streams),
         (Verb::Wake, sleeps),
         (Verb::Details, true),
+        (Verb::Remove, true),
     ]
     .into_iter()
     .filter_map(|(verb, there)| there.then_some(verb))
@@ -144,6 +145,11 @@ impl Shell {
                     Verb::Details => {
                         let menu = CardMenu::host_details(&host);
                         fx.push(Screen::CardMenu(Hosted::of(menu)));
+                    }
+                    Verb::Remove => {
+                        self.sheet = Some(Open::Hosts(None));
+                        fx.toast = Some(pf_l10n::console::console_card_removed(&host.name));
+                        fx.cmds.push(ConsoleCmd::ForgetHost { key });
                     }
                 }
             }
@@ -248,9 +254,9 @@ impl Shell {
         }
     }
 
-    /// What the open sheet shows.
+    /// What the open sheet shows. `None` once no host is in use, whose chips open them.
     pub(super) fn opened(&self) -> Option<Opened> {
-        let used = self.host_in_use();
+        let used = self.host_in_use()?;
         Some(match self.sheet.as_ref()? {
             Open::Hosts(options) => {
                 let of = options.as_ref().map(|(key, _)| key.as_str());
@@ -265,7 +271,7 @@ impl Shell {
                             true => s.tile(h.paired),
                             false => pf_client_core::host_status::Tile::Outline,
                         },
-                        used: used.is_some_and(|u| u.key == h.key),
+                        used: used.key == h.key,
                         found: !h.saved,
                         pairs: !h.paired,
                         chosen: of == Some(h.key.as_str()),
@@ -286,7 +292,7 @@ impl Shell {
                 }
             }
             Open::People => {
-                let host = used?;
+                let host = used;
                 let on = host.remembered().map(|p| p.id.as_str());
                 let listed = self.profiles.listed(&host.fp_hex)?;
                 let rows = listed.iter().map(|p| PersonLine {

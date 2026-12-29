@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pf_client_core::display_targets::{DisplayTarget, Targets};
 use pf_client_core::library::GameOverrides;
-use pf_client_core::trust::{hex, Answered};
+use pf_client_core::trust::{hex, Answered, HostEdit};
 use pf_console_ui::{ConsoleCmd, ConsoleHandles, LibraryPhase, PairPhase, RequestKey};
 use punktfunk_core::client::{PairedHost, PqPin};
 
@@ -305,6 +305,21 @@ fn card_edits_keep_the_record_until_it_is_forgotten() {
     assert!(doc.known_hosts.is_empty());
     assert_eq!(doc.settings.default_host, None);
     assert_eq!((doc.selected_host, doc.last_host_key), (None, None));
+}
+
+/// An address that a person typed is a saved host though nobody answers there, so it can be removed.
+#[test]
+fn a_typed_host_is_saved_though_nobody_answers() {
+    let mut run = Run::new(Persisted::default());
+    let edit = HostEdit::typed(String::new(), "192.0.2.9".into(), 9777);
+    run.service.typed_tx.send((edit, None)).unwrap();
+    run.serve();
+    let rows = run.service.rows();
+    assert!(matches!(rows.as_slice(), [h] if h.saved && !h.paired && !h.online));
+    run.send(ConsoleCmd::ForgetHost {
+        key: rows[0].key.clone(),
+    });
+    assert!(run.service.rows().is_empty());
 }
 
 /// An advert carrying a saved host's pin lights that host's card wherever it advertises, and
