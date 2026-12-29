@@ -7,15 +7,16 @@
 //! login's state whether that device gets it:
 //!
 //! - Locked: yes. The person left the desk.
-//! - Unlocked in the foreground: only a device that asked to take the desktop over.
+//! - Unlocked in the foreground: only a device that the box lets take the desktop over.
 //! - Behind another user's session: no.
 //!
 //! The host lifts the lock screen for its stream and puts it back, so the login reads as
 //! unlocked meanwhile. The host's mark ([`lifted`]) says that the person left it locked.
 //!
 //! The unit's environment file ([`env_path`]) exists exactly while the host may run: [`up`]
-//! reads it. [`follow`] ends the host once the person logged out, and clears up behind a host
-//! that ended by itself. The login itself is never touched.
+//! reads it, and so does the udev helper that gives the person their controllers ([`serves`]).
+//! [`follow`] ends the host once the person logged out, and clears up behind a host that ended by
+//! itself. The login itself is never touched.
 
 use super::logind::{desk_login_of, DeskLogin, DeskState};
 use super::owner_host::user_systemctl;
@@ -25,7 +26,9 @@ use super::{accounts, err, layout, safe_open, session, silent_host};
 use super::{Inner, LinuxBackend, SeatAccount};
 use crate::backend::{BackendError, Opening};
 use crate::model::{Ledger, RuntimeState, RuntimeStatus, Seat, SeatId};
+use crate::persistence::LEDGER_FILE;
 use std::io::Write as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 /// The user unit that serves the seat `id` inside its person's login.
@@ -42,6 +45,24 @@ pub(super) fn env_path(id: &SeatId) -> PathBuf {
 /// Whether the seat `id` has a host in its person's login, or is starting one.
 pub(super) fn up(id: &SeatId) -> bool {
     env_path(id).exists()
+}
+
+/// Whether `account`, which is user `uid`, has a host in their login at the desk, or one that is
+/// starting. For the udev helper, which has only the disk to read: `ledger` is the folder of the
+/// ledger. The person's own row names the file, and [`write_for`] made that file theirs. Only root
+/// can put a file there, so no other account passes with it.
+pub(super) fn serves(account: &str, uid: u32, ledger: &Path) -> bool {
+    let text = std::fs::read(ledger.join(LEDGER_FILE)).ok();
+    let ledger = text.and_then(|text| serde_json::from_slice::<Ledger>(&text).ok());
+    ledger.is_some_and(|ledger| {
+        ledger.seats.iter().any(|seat| {
+            seat.kind.is_person()
+                && seat.kind.uid() == Some(uid)
+                && seat.account == account
+                && std::fs::symlink_metadata(env_path(&seat.id))
+                    .is_ok_and(|file| file.is_file() && file.uid() == uid)
+        })
+    })
 }
 
 /// The unit of `seat`'s host in the login of `user`. A user with no systemd manager has none.
@@ -214,14 +235,15 @@ impl LinuxBackend {
                 ));
             }
             layout::ensure_person_dirs(&inner.state, &seat.id, user)?;
-            let change = UnitChange::Starting;
-            inner.apply_change(seat, Some(user), change, Order::BeforeUnit, None)?;
             let token = session::mint_token();
             inner.write_token(seat, &token)?;
             let (kind, browser) = (SeatAccount::Person, session::browser(&inner.box_dir));
             let text = session::render_env(seat, kind, &user.home, &inner.state, &token, &browser);
             write_for(user, &env_path(&seat.id), &text)
                 .map_err(|e| err("session_files", format!("write the desk environment: {e}")))?;
+            // After the environment: udev gives a lent controller only to a person it [`serves`].
+            let change = UnitChange::Starting;
+            inner.apply_change(seat, Some(user), change, Order::BeforeUnit, None)?;
             self.stopped_since(&seat.id, asked)?;
             let unit = unit(&seat.id);
             let _ = user_systemctl(user, &["reset-failed", &unit]);

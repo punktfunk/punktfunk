@@ -18,7 +18,7 @@
 
 pub mod made_devices;
 
-use super::{accounts, lent, session};
+use super::{accounts, desk, lent, session};
 use crate::ipc::{Diagnostic, DiagnosticLevel};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
@@ -319,15 +319,22 @@ fn lines_for(account: &str, input: InputId) -> Option<String> {
     seat_lines(account)
 }
 
-/// The rule's lines for `account`, when it is a seat's user or the owner's row's. Any other
-/// account, root's included, maps to nobody.
+/// The rule's lines for `account`, when it is a seat's user, the owner's row's, or a person whose
+/// seat runs. Any other account, root's included, maps to nobody.
 fn seat_lines(account: &str) -> Option<String> {
     let user = accounts::lookup(account).ok()??;
-    (user.uid != 0 && has_row(&user, &session::env_path(account))).then(|| lines(account, user.uid))
+    lines_of(account, &user, &crate::persistence::default_root())
 }
 
-/// Whether `user` has a ledger row: a seat's marker, or `unit_env`, the environment the
-/// supervisor writes for a row and that only the owner's row has without the marker.
+/// [`seat_lines`] for `account` as `user`, with the ledger that lies in `ledger`.
+pub(super) fn lines_of(account: &str, user: &accounts::Passwd, ledger: &Path) -> Option<String> {
+    let theirs =
+        has_row(user, &session::env_path(account)) || desk::serves(account, user.uid, ledger);
+    (user.uid != 0 && theirs).then(|| lines(account, user.uid))
+}
+
+/// Whether `user` has a seat's marker, or `unit_env`: the environment that the supervisor writes
+/// for the unit of a seat. The owner's row and a person's own session have it without the marker.
 fn has_row(user: &accounts::Passwd, unit_env: &Path) -> bool {
     accounts::is_seat(user) || unit_env.exists()
 }
@@ -562,8 +569,8 @@ mod tests {
         assert_eq!(tree.judge(&format!("{dev}/event2")), Verdict::Refused);
     }
 
-    /// A stamp maps only to a seat's account or the owner's row's; a person's account the
-    /// supervisor wrote nothing for is nobody's.
+    /// A stamp maps only to a seat's account or one the supervisor wrote a unit's environment
+    /// for; any other person's account is nobody's.
     #[test]
     fn only_a_seat_or_the_owner_s_row_gets_nodes() {
         let temp = tempfile::tempdir().unwrap();
@@ -575,7 +582,10 @@ mod tests {
         assert!(has_row(&seat, &env), "a seat's account");
         assert!(!has_row(&user("Bob"), &env), "a person with no row");
         std::fs::write(&env, "").unwrap();
-        assert!(has_row(&user("Bob"), &env), "the owner's row");
+        assert!(
+            has_row(&user("Bob"), &env),
+            "the owner's row, or a person's session"
+        );
     }
 
     #[test]

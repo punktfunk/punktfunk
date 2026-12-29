@@ -67,6 +67,10 @@ const PROMPT_CODES: &[&str] = &[
     "account_at_desk",
 ];
 
+/// The refusals that a password or a key would answer. Only for these does a client with no
+/// prompt need an update.
+const PROOF_CODES: &[&str] = &["unlock_required", "credential_wrong", "proof_invalid"];
+
 /// The supervisor a connect asks: the live one, or the fake a test armed for `who`, the device's
 /// fingerprint, or the profile it names while the device isn't known.
 pub(crate) fn seats_for(who: Option<&str>) -> Arc<dyn Seats> {
@@ -331,8 +335,10 @@ fn locked(offered: bool, words: Said) -> (RejectReason, Said) {
 
 /// What the client hears when the supervisor didn't let it on. A refusal at the prompt carries
 /// the supervisor's sentence and its message `apierr_<code>`, none for `unlock_required` (show
-/// the prompt). A supervisor that didn't answer, or a seat that didn't start, is
-/// `SeatUnavailable` with a plain sentence: the supervisor's other messages are the operator's.
+/// the prompt). A client with no prompt hears the update sentence only where a prompt would help
+/// ([`PROOF_CODES`]), else the supervisor's sentence. A supervisor that didn't answer, or a seat
+/// that didn't start, is `SeatUnavailable` with a plain sentence: the supervisor's other messages
+/// are the operator's.
 fn refusal(error: &ApiError, offered: bool) -> (RejectReason, Said) {
     let backend = |sentence: &str| Said {
         text: sentence.to_string(),
@@ -350,7 +356,11 @@ fn refusal(error: &ApiError, offered: bool) -> (RejectReason, Said) {
         (ErrorCode::Capacity, _) => Some(backend(&error.message)),
         _ => None,
     };
+    let proof_helps = error
+        .refusal_code()
+        .is_some_and(|code| PROOF_CODES.contains(&code));
     match prompt {
+        Some(words) if !offered && !proof_helps => (RejectReason::SeatUnavailable, words),
         Some(words) => locked(offered, words),
         None if error.code == ErrorCode::Transport => (RejectReason::SeatUnavailable, said(SILENT)),
         None => (RejectReason::SeatUnavailable, said(NOT_STARTED)),
@@ -737,8 +747,9 @@ mod tests {
     }
 
     /// A client that offered the unlock reads the supervisor's sentence at its prompt, none for
-    /// `unlock_required`; an older one is told to update. Nothing else the supervisor says
-    /// reaches a client.
+    /// `unlock_required`. One with no prompt is told to update where a prompt would help, and reads
+    /// the same sentence as any other client elsewhere. Nothing else the supervisor says reaches a
+    /// client.
     #[test]
     fn each_refusal_reaches_each_client_generation() {
         use RejectReason::{ProfileLocked, SeatUnavailable};
@@ -798,15 +809,17 @@ mod tests {
             let want = (*reason, sentence.to_string());
             assert_eq!(heard(error, true), want, "{}", error.message);
         }
-        for (error, (reason, sentence)) in &cases {
-            let old = heard(error, false);
-            if *reason == ProfileLocked {
-                let update = (SeatUnavailable, UPDATE.1.to_string());
-                assert_eq!(old, update, "{}", error.message);
-            } else {
-                assert_eq!(old, (*reason, sentence.to_string()), "{}", error.message);
-            }
+        let answered_by_a_prompt = ["unlock_required", "credential_wrong", "proof_invalid"];
+        for (error, (_, sentence)) in &cases {
+            let sentence = match error.refusal_code() {
+                Some(code) if answered_by_a_prompt.contains(&code) => UPDATE.1,
+                _ => sentence,
+            };
+            let want = (SeatUnavailable, sentence.to_string());
+            assert_eq!(heard(error, false), want, "{}", error.message);
         }
+        let desk = refused("account_at_desk", "At the desk.").said("account_at_desk");
+        assert_eq!(refusal(&desk, false).1.id, "apierr_account_at_desk");
         let worded = refusal(&wrong.clone().said("credential_wrong_windows"), true).1;
         assert_eq!(worded.id, "apierr_credential_wrong_windows");
         assert_eq!(refusal(&wrong, true).1.id, "");
