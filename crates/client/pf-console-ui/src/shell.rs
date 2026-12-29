@@ -33,7 +33,7 @@ use crate::screens::home::{self, HomeScreen};
 use crate::screens::players::PadAction;
 use crate::screens::{self, Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Raw, Screen};
 use crate::store::SettingsStore;
-use crate::view::shell::{Fill, Hit, Picture};
+use crate::view::shell::{Hit, Picture, TrayBlur};
 use anyhow::Result;
 use pf_client_core::console::OverlayAction;
 use pf_client_core::haptics::{Feel, Hands};
@@ -381,10 +381,11 @@ pub(crate) struct Shell {
     pair: Pair,
     /// The field behind every screen and takeover.
     backdrop: Rc<RefCell<Backdrop>>,
-    /// The console's tree, and how far the trays reach in it past the shell's bands, px.
+    /// The console's tree, how far the trays reach in it past the shell's bands, px, and how they
+    /// blur.
     picture: Picture,
     reach: Rc<Cell<(f32, f32)>>,
-    fill: Rc<Cell<Fill>>,
+    blur: Rc<Cell<TrayBlur>>,
     /// The screens that nothing leads back to, until they have left the picture.
     parting: Vec<Screen>,
     glyphs: GlyphStyle,
@@ -522,7 +523,7 @@ impl Shell {
             backdrop: Rc::new(RefCell::new(backdrop)),
             picture: Picture::default(),
             reach: Rc::default(),
-            fill: Rc::default(),
+            blur: Rc::default(),
             parting: Vec::new(),
             glyphs: GlyphStyle::Keyboard,
             input_source: None,

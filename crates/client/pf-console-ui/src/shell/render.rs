@@ -13,7 +13,7 @@ use crate::view::kit::{OnHost, Pads, Person};
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
 ))]
 use crate::view::shell::seam;
-use crate::view::shell::{Fill, Passage, Scene, Shown, Shows, Title, Top};
+use crate::view::shell::{Passage, Scene, Shown, Shows, Title, Top, TrayBlur};
 use crate::widgets::Tag;
 use pf_client_core::menu_nav::PadInfo;
 #[cfg(any(
@@ -411,7 +411,7 @@ impl Shell {
             insets,
             foot: legends.band(),
             reach: self.reach.clone(),
-            fill: self.fill.clone(),
+            blur: self.blur.clone(),
         };
         let edge = self.ui.edge(k);
         let still = self.ui.reduce_motion;
@@ -506,25 +506,23 @@ impl Shell {
         } else {
             picture.covered()
         };
-        let mut fill = Fill::default();
-        let mut dark = 0.0_f32;
+        let (mut on_picture, mut scrolled) = (0.0_f32, 0.0_f32);
         for (key, stands) in &on {
             let there = picture.strength(*key);
             if stands.on_picture() {
-                dark = dark.max(there);
+                on_picture = on_picture.max(there);
             }
             let (screen, own) = picture.runs_on(*key);
-            for (past, own) in fill.past.iter_mut().zip(screen.past) {
-                *past = past.max(own * there);
-            }
-            fill.words = fill.words.max(screen.over[1] * there);
+            scrolled = scrolled.max(screen.past[0] * there);
             covered = covered.max(own * f64::from(there));
         }
-        fill.blur = 1.0 - covered as f32;
         // It goes with the picture, which fades in and out on a page that stays.
-        let was = f64::from(self.fill.get().picture);
-        fill.picture = approach(was, dark.into(), dt, fade::FIELD) as f32;
-        self.fill.set(fill);
+        let was = f64::from(self.blur.get().picture);
+        self.blur.set(TrayBlur {
+            strength: 1.0 - covered as f32,
+            picture: approach(was, on_picture.into(), dt, fade::FIELD) as f32,
+            scrolled,
+        });
         canvas.save();
         canvas.translate((insets[0], insets[1]));
         picture.paint(canvas, ctx.ui, fonts, k, dt);
@@ -706,12 +704,17 @@ pub(crate) fn part_scale(h: u32, window_h: u32) -> f64 {
     }
 }
 
-/// How far the top and bottom trays reach into the content, px: the furthest any screen asks, times
-/// how strong that stands, so a tray recedes with the screen it serves.
+/// How far the top and bottom trays reach into the content, px: what each screen asks, by its share of
+/// how strong all of them stand. So a tray recedes with the screen it serves, and one that both screens
+/// of a push ask for stays as it is.
 fn tray_reach(asks: impl IntoIterator<Item = ((f32, f32), f32)>) -> (f32, f32) {
-    asks.into_iter().fold((0.0, 0.0), |far, (ask, there)| {
-        (far.0.max(ask.0 * there), far.1.max(ask.1 * there))
-    })
+    let mut all = 0.0;
+    let sum = asks.into_iter().fold((0.0, 0.0), |sum, (ask, there)| {
+        all += there;
+        (sum.0 + ask.0 * there, sum.1 + ask.1 * there)
+    });
+    let share = |sum: f32| if all > 0.0 { sum / all } else { 0.0 };
+    (share(sum.0), share(sum.1))
 }
 
 /// What the legend of a page names: the page's own `hints` in their order, and on a root the shoulders,

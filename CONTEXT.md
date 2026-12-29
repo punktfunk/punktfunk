@@ -575,10 +575,9 @@ under it, as a host's buttons stand under its card.
 else that holds, and takes no room there, as the stats panel does over a stream. A pinned node can
 clear the ones before it: it stands beside them, or under them where it would come too near.
 
-**Shell tray**: a band at the top or the bottom of the screen that blurs and darkens what a list runs
-on to there, so that words over it can be read. The shell draws it. It takes the background's ground
-colour on a pale one, and where an explainer stands over the legend. The keys of a keyboard stand on a
-tray of their own.
+**Shell tray**: a band at the top or the bottom of the screen that blurs what a list runs on to there,
+so that words over it can be read. The shell draws it. It is the page, blurred, and has no colour of its
+own on any background. The keys of a keyboard stand on a tray of their own.
 
 **Over**: a node stands over the shell trays when it is drawn after them, as the tabs over a list and
 the line under it are.

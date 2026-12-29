@@ -53,6 +53,7 @@ mod profile_gate;
 mod pseudo;
 mod short_sides;
 mod takeover;
+mod trays;
 mod unlock_gate;
 
 /// The redesign's motion table against `motion_springs` in `console-vectors.json`: each
@@ -2069,7 +2070,7 @@ impl Shell {
             insets: [0.0; 4],
             foot: BOTTOM_BAND,
             reach: self.reach.clone(),
-            fill: self.fill.clone(),
+            blur: self.blur.clone(),
         }
     }
 

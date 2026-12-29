@@ -36,7 +36,7 @@ pub(crate) struct Backdrop {
     /// `None` for a curated palette. Pair with `mesh_palette` so `sync`
     /// rebuilds only on the row step or a real theme change.
     mesh_os: Option<u64>,
-    /// Palette ground × [`LIFT`]. `col*0.6 + lift` leaves the ground unchanged
+    /// Palette ground × 0.4. `col*0.6 + lift` leaves the ground unchanged
     /// and pulls the bright pools down: form screens lose contrast, not colour.
     mesh_lift: [f32; 3],
     /// Backdrop scrim: rgb = vignette target (black on dark, white on pale),
@@ -211,17 +211,6 @@ impl Backdrop {
         }
     }
 
-    /// The palette's ground colour as the field has it at the top and at the foot of a form, where the
-    /// shader's vignette and scrim lie on it.
-    pub(crate) fn ground(&self) -> [f32; 3] {
-        let [.., a] = self.mesh_scrim;
-        let edge = |i: usize| {
-            let (ground, scrim) = (self.mesh_lift[i] / LIFT, self.mesh_scrim[i]);
-            ground + (scrim - ground) * a * EDGE_SCRIM
-        };
-        [edge(0), edge(1), edge(2)]
-    }
-
     /// The launcher's field under what `pool` draws around `centre`. At [`Detail::Still`] the
     /// two are drawn once and copied: a gradient over the surface costs a CPU canvas more than
     /// the screen in front of it.
@@ -367,11 +356,6 @@ fn field_surface(canvas: &Canvas, size: (i32, i32)) -> Option<Surface> {
     crate::blur::offscreen(canvas, size.0, size.1)
 }
 
-/// How much of a form's field is its palette's ground.
-const LIFT: f32 = 0.4;
-/// How much of the scrim's colour the shader has there at the foot, in the middle of the screen.
-const EDGE_SCRIM: f32 = 0.5;
-
 /// A compiled mesh and the lift, scrim, and ink its palette decides.
 type MeshLook = (RuntimeEffect, [f32; 3], [f32; 4], crate::theme::Ink);
 
@@ -418,7 +402,7 @@ fn compile_mesh(
     let g = ground;
     Ok((
         effect,
-        [g.0, g.1, g.2].map(|c| c as f32 * LIFT),
+        [(g.0 * 0.4) as f32, (g.1 * 0.4) as f32, (g.2 * 0.4) as f32],
         [ink.scrim.r, ink.scrim.g, ink.scrim.b, ink.scrim.a],
         ink,
     ))

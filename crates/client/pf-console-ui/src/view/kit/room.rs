@@ -31,8 +31,7 @@ const GROUND: Color4f = Color4f::new(0.043, 0.039, 0.071, 1.0);
 const SHADE_FROM: f32 = 0.44;
 const SHADE: [f32; 3] = [0.0, 0.56, 0.90];
 const SHADE_AT: [f32; 3] = [0.0, 0.28, 1.0];
-/// What the picture is at the foot of the screen, all but in full: the ground of the words there.
-pub(crate) const SHADE_INK: Color4f = Color4f::new(0.031, 0.027, 0.055, 1.0);
+const SHADE_INK: Color4f = Color4f::new(0.031, 0.027, 0.055, 1.0);
 
 /// How high the picture is on a screen of `w` by `h`, as wide as that.
 fn picture_height(w: f64, h: f64) -> f64 {

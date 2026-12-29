@@ -6,7 +6,7 @@ use super::*;
 use crate::screens::home::tests::gallery::{self, Pictures};
 
 /// Settled frames of `s`, whose titles have their pictures.
-fn settle(s: &mut Shell, d: &Dump, pictures: &mut Pictures) -> skia_safe::Surface {
+pub(super) fn settle(s: &mut Shell, d: &Dump, pictures: &mut Pictures) -> skia_safe::Surface {
     let mut surface = d.surface();
     let library = s.library.clone();
     for _ in 0..60 {
@@ -18,7 +18,7 @@ fn settle(s: &mut Shell, d: &Dump, pictures: &mut Pictures) -> skia_safe::Surfac
 }
 
 /// A console on Home over [`gallery`]'s titles.
-fn with_titles(d: &Dump, bare: &[usize]) -> (Shell, ConsoleShared) {
+pub(super) fn with_titles(d: &Dump, bare: &[usize]) -> (Shell, ConsoleShared) {
     let (mut s, console) = console(home(), 4);
     d.ground(&mut s.settings);
     s.sync();
@@ -90,7 +90,7 @@ fn the_layout_of_home_is_stored() {
 }
 
 /// Over the gallery's titles in the picture layout.
-fn with_picture(d: &Dump, bare: &[usize]) -> (Shell, ConsoleShared) {
+pub(super) fn with_picture(d: &Dump, bare: &[usize]) -> (Shell, ConsoleShared) {
     let (mut s, console) = with_titles(d, bare);
     let extra = &mut s.settings.extra;
     extra.insert("home_layout".into(), "picture".into());
@@ -103,7 +103,7 @@ fn only_a_picture_page_has_its_trays_on_the_picture() {
     let d = Dump::blind((1280, 800), None);
     for (on, (mut s, _console)) in [(1.0, with_picture(&d, &[])), (0.0, with_titles(&d, &[]))] {
         settle(&mut s, &d, &mut Pictures::default());
-        assert!((s.fill.get().picture - on).abs() < 0.02, "{on}");
+        assert!((s.blur.get().picture - on).abs() < 0.02, "{on}");
     }
 }
 
@@ -188,7 +188,7 @@ fn dump_bar_focus() {
     }
 }
 
-fn save(s: &mut Shell, d: &Dump, name: &str) {
+pub(super) fn save(s: &mut Shell, d: &Dump, name: &str) {
     let mut surface = settle(s, d, &mut Pictures::default());
     d.save(&mut surface, name);
 }
