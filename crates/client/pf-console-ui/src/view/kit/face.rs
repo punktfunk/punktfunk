@@ -36,6 +36,7 @@ pub(crate) fn Face(
             height: size,
             opacity: strength(off),
             focusable: onpick.filter(|_| !off).map(|_| size / 2.0),
+            outset: crate::theme::space::CHIP_OUTSET,
             autofocus: on,
             painter: Painted::new(Round { name, accent, picture }),
             onfocus: call(onfocus),

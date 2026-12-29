@@ -223,6 +223,10 @@ pub mod space {
     pub const COVER_NAME: f64 = 14.0;
     /// A badge from the corner of its cover.
     pub const COVER_BADGE: f64 = 8.0;
+    /// The focus plate from the sides of a chip in the bar, and of a person's circle.
+    pub const CHIP_OUTSET: f64 = 5.0;
+    /// The focus plate from the sides of the search field.
+    pub const SEARCH_OUTSET: f64 = 4.0;
 }
 
 /// What fills a thing that stands on a surface, as a share of the foreground: `ui.fg(wash::TILE)`.

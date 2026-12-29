@@ -41,6 +41,7 @@ pub(crate) fn Search(
             width,
             autofocus,
             focusable: (!off).then_some(size::PILL_H / 2.0),
+            outset: crate::theme::space::SEARCH_OUTSET,
             label: spoken.clone(),
             painter: Painted::new(Line { hint, text, key: key_hint, glyphs, off }),
             onactivate: move |_| onpress.call(()),
