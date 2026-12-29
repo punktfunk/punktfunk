@@ -483,6 +483,13 @@ object NativeBridge {
     external fun nativeSetLowLatencyMode(enabled: Boolean)
 
     /**
+     * The "Low-latency audio" switch, for every output native opens from now on: a session's,
+     * the rate check inside [nativeConnect] and the console's sounds. Off, stereo plays through
+     * the system mixer, as surround always does. One atomic store, safe on the main thread.
+     */
+    external fun nativeSetLowLatencyAudio(enabled: Boolean)
+
+    /**
      * The MediaCodec MIME the host resolved for this session (`"video/hevc"` / `"video/avc"` /
      * `"video/av01"`), or `""` on a `0` or closed handle. Kotlin ranks `MediaCodecList` decoders
      * for this MIME (see [io.unom.punktfunk.kit.VideoDecoders]) before [nativeStartVideo]. Cheap;
@@ -725,10 +732,10 @@ object NativeBridge {
      * HAL's game-audio routing. No-op if already started. Best-effort — a failure leaves video
      * streaming.
      *
-     * [isTv] steers the AAudio open ladder: a TV box starts at Shared rather than betting the
-     * audio plane on an Exclusive/MMAP path whose routing we cannot verify from inside the
-     * process. Passed from `FEATURE_LEANBACK` (same source as [nativeStartVideo]) because the
-     * native side's own `ro.build.characteristics` check is not answered by every TV device.
+     * [isTv] steers the AAudio open ladder: a TV never asks for Exclusive. Which output stereo
+     * plays on is [nativeSetLowLatencyAudio]'s. Passed from `FEATURE_LEANBACK` (same source as
+     * [nativeStartVideo]) because the native side's own `ro.build.characteristics` check is not
+     * answered by every TV device.
      */
     external fun nativeStartAudio(handle: Long, lowLatencyMode: Boolean, isTv: Boolean)
 

@@ -715,6 +715,18 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartAudio(
     })
 }
 
+/// `NativeBridge.nativeSetLowLatencyAudio(enabled)`: the player's "Low-latency audio" switch,
+/// for every output opened from now on. See [`crate::audio::set_low_latency_audio`].
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSetLowLatencyAudio(
+    _env: EnvUnowned,
+    _this: JObject,
+    enabled: jboolean,
+) {
+    jni_guard((), || crate::audio::set_low_latency_audio(enabled))
+}
+
 /// `NativeBridge.nativeTestSurround(channels, lowLatencyMode, isTv)` — see
 /// [`crate::audio::test_surround`]. Returns at once.
 #[cfg(target_os = "android")]
