@@ -39,6 +39,8 @@ const GAMES_AIR: f64 = space::CARD_GAP;
 /// Air over the row for a group's caption, when the hosts are grouped.
 const GROUP_AIR: f64 = 24.0;
 
+#[cfg_attr(not(test), allow(dead_code))] // Home does not draw them yet.
+mod rows;
 mod state;
 mod tile;
 mod view;

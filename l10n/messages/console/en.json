@@ -34,6 +34,27 @@
 	"console_unlock_stay_signed_in_off_a11y": "Stay signed in on this device, off",
 	"console_unlock_stay_signed_in_on_a11y": "Stay signed in on this device, on",
 	"console_home_title": "Select a host",
+	"console_home_continue": "Continue",
+	"console_home_not_played": "Not played yet",
+	"console_home_play_again": "Play again",
+	"console_home_play_again_note": "Last played months ago",
+	"console_home_together": "Play together",
+	"console_home_together_note": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} controller is on",
+				"n=other": "{count} controllers are on"
+			}
+		}
+	],
+	"console_home_genres": "Genres",
 	"console_tab_games": "Games",
 	"console_tab_controllers": "Controllers",
 	"console_tab_home": "Home",

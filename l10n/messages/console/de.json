@@ -34,6 +34,20 @@
 	"console_unlock_stay_signed_in_off_a11y": "Auf diesem Gerät angemeldet bleiben, aus",
 	"console_unlock_stay_signed_in_on_a11y": "Auf diesem Gerät angemeldet bleiben, an",
 	"console_home_title": "Host auswählen",
+	"console_home_continue": "Weiterspielen",
+	"console_home_not_played": "Noch nicht gespielt",
+	"console_home_play_again": "Wieder spielen",
+	"console_home_play_again_note": "Zuletzt vor Monaten gespielt",
+	"console_home_together": "Zusammen spielen",
+	"console_home_together_note": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} Controller ist an",
+			"n=other": "{count} Controller sind an"
+		}
+	}],
+	"console_home_genres": "Genres",
 	"console_tab_games": "Spiele",
 	"console_tab_controllers": "Controller",
 	"console_tab_home": "Start",

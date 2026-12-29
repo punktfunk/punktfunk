@@ -34,6 +34,21 @@
 	"console_unlock_stay_signed_in_off_a11y": "Garder la session ouverte sur cet appareil, désactivé",
 	"console_unlock_stay_signed_in_on_a11y": "Garder la session ouverte sur cet appareil, activé",
 	"console_home_title": "Choisir un hôte",
+	"console_home_continue": "Continuer",
+	"console_home_not_played": "Pas encore joués",
+	"console_home_play_again": "À rejouer",
+	"console_home_play_again_note": "Plus joués depuis des mois",
+	"console_home_together": "Jouer ensemble",
+	"console_home_together_note": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} manette allumée",
+			"n=many": "{count} manettes allumées",
+			"n=other": "{count} manettes allumées"
+		}
+	}],
+	"console_home_genres": "Genres",
 	"console_tab_games": "Jeux",
 	"console_tab_controllers": "Manettes",
 	"console_tab_home": "Accueil",

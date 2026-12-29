@@ -34,6 +34,21 @@
 	"console_unlock_stay_signed_in_off_a11y": "Mantieni l’accesso su questo dispositivo, disattivo",
 	"console_unlock_stay_signed_in_on_a11y": "Mantieni l’accesso su questo dispositivo, attivo",
 	"console_home_title": "Seleziona un host",
+	"console_home_continue": "Continua",
+	"console_home_not_played": "Non ancora giocati",
+	"console_home_play_again": "Da rigiocare",
+	"console_home_play_again_note": "Non giocati da mesi",
+	"console_home_together": "Giocare insieme",
+	"console_home_together_note": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} controller acceso",
+			"n=many": "{count} controller accesi",
+			"n=other": "{count} controller accesi"
+		}
+	}],
+	"console_home_genres": "Generi",
 	"console_tab_games": "Giochi",
 	"console_tab_controllers": "Controller",
 	"console_tab_home": "Home",

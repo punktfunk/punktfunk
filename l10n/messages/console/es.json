@@ -34,6 +34,21 @@
 	"console_unlock_stay_signed_in_off_a11y": "Mantener la sesión iniciada en este dispositivo, desactivado",
 	"console_unlock_stay_signed_in_on_a11y": "Mantener la sesión iniciada en este dispositivo, activado",
 	"console_home_title": "Elige un host",
+	"console_home_continue": "Continuar",
+	"console_home_not_played": "Sin jugar todavía",
+	"console_home_play_again": "Volver a jugar",
+	"console_home_play_again_note": "Sin jugar desde hace meses",
+	"console_home_together": "Jugar juntos",
+	"console_home_together_note": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} mando encendido",
+			"n=many": "{count} mandos encendidos",
+			"n=other": "{count} mandos encendidos"
+		}
+	}],
+	"console_home_genres": "Géneros",
 	"console_tab_games": "Juegos",
 	"console_tab_controllers": "Mandos",
 	"console_tab_home": "Inicio",
