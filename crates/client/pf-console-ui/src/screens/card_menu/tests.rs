@@ -531,7 +531,6 @@ fn details_holds_everything_else_in_section_tabs() {
         Action::Clipboard,
         Action::KeepAddress,
         Action::Edit,
-        Action::MakeDefault,
         Action::Pair,
         Action::SendLogs,
     ] {
@@ -547,12 +546,6 @@ fn details_holds_everything_else_in_section_tabs() {
     assert!(offline.contains(&Action::Wake));
     assert!(!offline.contains(&Action::SpeedTest) && !offline.contains(&Action::SendLogs));
     assert!(!offline.contains(&Action::Controller));
-    let unpaired = all_rows(&HostRow {
-        paired: false,
-        id: Some("rec-1".into()),
-        ..host()
-    });
-    assert!(!unpaired.contains(&Action::MakeDefault));
 }
 
 /// Up from a tab's first row stands on the tabs, Right shows the next section from its
@@ -1136,27 +1129,6 @@ fn hide_is_offered_only_where_the_box_lets_this_device() {
         ),
         other => panic!("one SetHidden, got {other:?}"),
     }
-}
-
-/// The label reads back the explicit pointer; pressing the row again clears it.
-#[test]
-fn make_default_sets_then_clears_the_pointer() {
-    let saved = HostRow {
-        id: Some("rec-1".into()),
-        ..host()
-    };
-    let mut s = details(&saved);
-    assert_eq!(label(&s, Action::MakeDefault), "Default host: Off");
-    let mut fx = Outbox::default();
-    run_action(&mut s, Action::MakeDefault, &mut fx);
-    assert_eq!(
-        crate::store::file_store().load().default_host.as_deref(),
-        Some("rec-1")
-    );
-    assert_eq!(label(&s, Action::MakeDefault), "Default host: On");
-    let mut fx = Outbox::default();
-    run_action(&mut s, Action::MakeDefault, &mut fx);
-    assert_eq!(crate::store::file_store().load().default_host, None);
 }
 
 /// A TV has no clipboard: Copy link leaves every menu, and nothing else does.

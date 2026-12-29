@@ -2259,8 +2259,8 @@ fn input_opens_the_shortcuts_page_on_every_platform() {
     }
 }
 
-/// The value names where a launch will land, not what the key holds: with no
-/// default host every setting resolves to the list, and the row must say so.
+/// The value names where a launch will land, not what the key holds: with no host stored every
+/// choice lands on Home, and the row must say so. The key of Home is the one of the old host list.
 #[test]
 fn the_start_in_row_cycles_and_names_the_host() {
     use pf_client_core::trust::{KnownHost, KnownHosts};
@@ -2277,11 +2277,11 @@ fn the_start_in_row_cycles_and_names_the_host() {
     };
     let value = |ctx: &Ctx| row_spec(RowId::StartIn, ctx, &[]).value.unwrap();
 
-    // The fresh default is the list by choice, so the row reads plainly, not as a fallback.
-    assert_eq!(value(&ctx), "Host list");
+    // The fresh default is Home by choice, so the row reads plainly, not as a fallback.
+    assert_eq!(value(&ctx), "Home");
     assert!(adjust(RowId::StartIn, 1, false, &mut ctx));
     assert_eq!(ctx.settings.start_in, "library");
-    assert_eq!(value(&ctx), "Host list (no default host)");
+    assert_eq!(value(&ctx), "Home (no host picked yet)");
     store.set_known_hosts(KnownHosts {
         hosts: vec![KnownHost {
             name: "Desk".into(),
@@ -2306,11 +2306,7 @@ fn the_start_in_row_cycles_and_names_the_host() {
     );
     assert!(adjust(RowId::StartIn, 1, true, &mut ctx));
     assert_eq!(ctx.settings.start_in, "hosts");
-    assert_eq!(
-        value(&ctx),
-        "Host list",
-        "a resolved default host does not dress up the list"
-    );
+    assert_eq!(value(&ctx), "Home", "a stored host does not dress up Home");
 }
 
 /// The phone's own motor and gyro: only a console that has the phone's screen offers them,

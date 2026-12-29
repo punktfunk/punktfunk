@@ -1509,18 +1509,18 @@ pub(super) fn is_mac(ctx: &Ctx) -> bool {
     ctx.device.is_mac()
 }
 
-/// Where a launch will actually land, named. Not the stored value: with no default host
-/// every setting resolves to the list, and the row says so rather than promising a shelf.
+/// Where a launch lands, named. Not the stored value: while no host is stored and several are paired,
+/// each choice lands on Home, and the row says so. A stored `hosts` is Home.
 fn start_in_value(ctx: &Ctx) -> String {
     let known = ctx.store.known_hosts();
     let want = start::StartIn::parse(&ctx.settings.start_in);
     match start::default_host(ctx.settings, &known) {
-        _ if want == start::StartIn::Hosts => m::player_start_in_hosts().into(),
+        _ if want == start::StartIn::Hosts => pf_l10n::console::console_start_in_home().into(),
         Some(i) if want == start::StartIn::Library => {
             m::player_start_in_library_on(&known.hosts[i].name)
         }
         Some(i) => m::player_start_in_stream_on(&known.hosts[i].name),
-        None => m::player_start_in_hosts_no_default().into(),
+        None => pf_l10n::console::console_start_in_home_no_host().into(),
     }
 }
 
@@ -2142,7 +2142,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         }
         RowId::ReduceUiResolution => m::player_reduce_ui_resolution_hint().into(),
         RowId::LibraryView => m::player_library_view_hint().into(),
-        RowId::StartIn => m::player_start_in_hint().into(),
+        RowId::StartIn => pf_l10n::console::console_start_in_hint().into(),
         RowId::Stats => match chord(Action::Slot(SlotId::Stats), keys_first) {
             Some(keys) => two(
                 m::player_stats_verbosity_hint(),

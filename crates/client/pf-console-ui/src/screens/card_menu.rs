@@ -21,7 +21,6 @@ use pf_client_core::console::OverlayAction;
 use pf_client_core::display_targets::{RowKind, ScreenRow};
 use pf_client_core::library::InstallAction;
 use pf_client_core::menu_nav::MenuPulse;
-use pf_client_core::start;
 use std::rc::Rc;
 
 mod view;
@@ -80,8 +79,6 @@ pub(super) enum Action {
     /// Per-host: dial and probe the saved address alone. Shown where the shell runs the command.
     KeepAddress,
     Edit,
-    /// Point `Settings::default_host` at this record, or clear it when it already does.
-    MakeDefault,
     /// Indexed into [`HostRow::actions`]: this build renders labels it has never heard of.
     Host(usize),
     /// Row `i` of the host's Screen section under the card's preset (`Targets::rows_under`),
@@ -159,9 +156,7 @@ impl Action {
             Action::SpeedTest | Action::Controller | Action::Clipboard | Action::LauncherFiles => {
                 tab(Section::Connection, stream)
             }
-            Action::KeepAddress | Action::Edit | Action::MakeDefault => {
-                tab(Section::Connection, row)
-            }
+            Action::KeepAddress | Action::Edit => tab(Section::Connection, row),
             Action::Pair => tab(Section::Pairing, row),
             Action::Unpair => ActionFacts {
                 destructive: true,
@@ -483,10 +478,6 @@ impl CardMenu {
         a.push(Action::Clipboard);
         a.push(Action::KeepAddress);
         a.push(Action::Edit);
-        // A record to point at: a discovered row has no id.
-        if host.paired && host.id.is_some() {
-            a.push(Action::MakeDefault);
-        }
         if host.paired {
             a.push(Action::LauncherFiles);
         }
@@ -535,7 +526,6 @@ impl CardMenu {
             Action::SpeedTest => "gauge",
             Action::Controller => "gamepad-2",
             Action::Edit => "pencil",
-            Action::MakeDefault => "house",
             Action::Host(i) => match self.host().actions.get(i).map(|x| x.id.as_str()) {
                 Some("power.sleep") => "moon",
                 Some("power.reboot") => "rotate-cw",
@@ -586,12 +576,6 @@ impl CardMenu {
     fn screen_note(&self) -> Option<String> {
         let h = self.host();
         h.screens.as_ref()?.note_under(h.screen_preset())
-    }
-
-    /// `default` (`Settings::default_host`) names this row. A derived default reads as unset.
-    fn is_default(&self, default: Option<&str>) -> bool {
-        let id = self.host().id.as_deref();
-        id.is_some() && default == id
     }
 
     fn label(&self, a: Action, ctx: &Ctx) -> String {
@@ -681,11 +665,6 @@ impl CardMenu {
             }
             Action::KeepAddress => pf_l10n::console::console_card_keep_address_off().into(),
             Action::Edit => pf_l10n::client::hostcard_edit().into(),
-            // Geist carries no U+2713, so a check mark here draws as a missing glyph.
-            Action::MakeDefault if self.is_default(ctx.settings.default_host.as_deref()) => {
-                pf_l10n::console::console_card_default_host_on().into()
-            }
-            Action::MakeDefault => pf_l10n::console::console_card_default_host_off().into(),
             Action::Host(i) => match self.host().actions.get(i) {
                 Some(act) if self.armed == Some(a) => {
                     pf_l10n::client::ring_host_action_confirm(&act.label)
@@ -839,22 +818,6 @@ impl CardMenu {
             Action::AddHost => {
                 save_host(self.host(), fx);
                 fx.pop();
-            }
-            // Toggles what the row showed, not what the rebase reads.
-            Action::MakeDefault => {
-                let on = !self.is_default(ctx.settings.default_host.as_deref());
-                let name = self.host().name.clone();
-                let id = self.host().id.clone();
-                ctx.write(|c| {
-                    c.settings.default_host = on.then_some(id).flatten();
-                    true
-                });
-                let opens = start::StartIn::parse(&ctx.settings.start_in) != start::StartIn::Hosts;
-                fx.toast = Some(match (on, opens) {
-                    (true, true) => pf_l10n::console::console_card_opens_on_launch(&name),
-                    (true, false) => pf_l10n::console::console_card_is_default_body(&name),
-                    (false, _) => pf_l10n::console::console_card_not_default_body(&name),
-                });
             }
             Action::SendLogs => {
                 let host = self.host();

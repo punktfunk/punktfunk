@@ -58,7 +58,7 @@ pub struct PresetChip {
 pub struct HostRow {
     /// Fingerprint when pinned, else `addr:port` — cursor identity across snapshot churn.
     pub key: String,
-    /// The store record's stable id (`KnownHost::id`), what "Make default host" points at.
+    /// The store record's stable id (`KnownHost::id`), which names the host in use.
     /// `None` on a merely discovered row; `serde(default)` for a producer that omits it.
     #[serde(default)]
     pub id: Option<String>,

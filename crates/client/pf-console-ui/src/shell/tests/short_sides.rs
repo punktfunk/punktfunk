@@ -154,7 +154,7 @@ fn a_remote_toast_lands_on_no_word() {
                 t.x1 + (16.0 * k) as f32,
                 mid + half,
             );
-            let explainer = pf_l10n::client::player_start_in_hint();
+            let explainer = pf_l10n::console::console_start_in_hint();
             let foot = vp.height as f32 - (BOTTOM_BAND * k) as f32;
             let sharp = |r: &&Run| r.layer == t.layer || (r.y0 + r.y1) / 2.0 < foot;
             let words = |r: &&Run| r.text != toast && !explainer.contains(r.text.trim());
