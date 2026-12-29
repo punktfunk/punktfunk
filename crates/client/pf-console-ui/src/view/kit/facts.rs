@@ -3,15 +3,14 @@
 
 use super::rows::fitted;
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{fill, size, Fonts, Frame, Tone, Type, W};
+use crate::theme::{size, Fonts, Frame, Tone, Type, W};
 use crate::view::prelude::*;
+use crate::widgets::framed::{draw_facts, facts_width, LEADING};
 use skia_safe::{Canvas, Rect};
 
-/// The dot between two facts, and the air on either side of it, design units.
-const DOT: f64 = 3.0;
-const DOT_AIR: f64 = 9.0;
-/// A line of facts, and a pair, from one middle to the next.
-const LINE_H: f64 = 20.0;
+/// The layout may give a line a hair less than it asked for, px.
+const HAIR: f64 = 0.5;
+/// A pair, and the space to the next one, design units.
 const PAIR_H: f64 = 18.0;
 const PAIR_GAP: f64 = 9.0;
 /// Between what a fact is called and the fact.
@@ -41,37 +40,26 @@ struct Line {
     tone: Tone,
 }
 
+impl Line {
+    /// The facts that have room as a whole, and the first one in any case.
+    fn shown(&self, fonts: &Fonts, room: f64, k: f64) -> &[String] {
+        let fits = |n: &usize| facts_width(fonts, &self.facts[..*n], self.style, k) <= room;
+        let n = (2..=self.facts.len()).rev().find(fits).unwrap_or(1);
+        &self.facts[..n.min(self.facts.len())]
+    }
+}
+
 impl Painter for Line {
     fn measure(&self, fonts: &Fonts, k: f64, _: Option<f32>) -> (f32, f32) {
-        let words = fonts.at(self.style, k);
-        let all: f64 = self
-            .facts
-            .iter()
-            .map(|f| f64::from(words.measure(f)) / k)
-            .sum();
-        let dots = self.facts.len().saturating_sub(1) as f64 * (DOT + 2.0 * DOT_AIR);
-        ((all + dots) as f32, LINE_H as f32)
+        let wide = facts_width(fonts, &self.facts, self.style, k) / k;
+        (wide as f32, (self.style.size * LEADING) as f32)
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
-        let words = fonts.at(self.style, k);
-        let ink = ui.ink(self.tone);
-        let (cy, end) = (f64::from(rect.center_y()), f64::from(look.room.right));
-        let mut x = f64::from(look.room.left);
-        for (i, fact) in self.facts.iter().enumerate() {
-            let w = f64::from(words.measure(fact));
-            if i > 0 {
-                let from = x + (DOT + 2.0 * DOT_AIR) * k;
-                if from + w > end + 0.5 {
-                    return;
-                }
-                let dot = ((x + (DOT_AIR + DOT / 2.0) * k) as f32, cy as f32);
-                canvas.draw_circle(dot, (DOT / 2.0 * k) as f32, &fill(ui.ink(Tone::THIRD)));
-                x = from;
-            }
-            fitted(canvas, &words, fact, x, cy, ink, end - x);
-            x += w;
-        }
+        let at = (f64::from(look.room.left), f64::from(rect.center_y()));
+        let room = f64::from(look.room.width()) + HAIR;
+        let (facts, ink) = (self.shown(fonts, room, k), ui.ink(self.tone));
+        draw_facts(canvas, fonts, facts, self.style, ink, at, room, k);
     }
 }
 

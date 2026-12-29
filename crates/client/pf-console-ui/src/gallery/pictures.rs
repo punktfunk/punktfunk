@@ -183,7 +183,7 @@ fn covers_by_kind(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     narrow.height = size::GRID_COVER_NARROW * 1.5;
     let at = [3.0 * PITCH, 380.0, size::GRID_COVER_NARROW, narrow.height];
     pen.sample("Narrow", at, State::Rests, (OneCover, narrow));
-    let facts = CoverFactsProps {
+    let facts = FactsProps {
         facts: ["3 h played", "Steam", "Controller"]
             .map(String::from)
             .into(),
@@ -194,7 +194,7 @@ fn covers_by_kind(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         "Facts",
         [4.0 * PITCH, 380.0, 300.0, 24.0],
         State::Rests,
-        (CoverFacts, facts),
+        (Facts, facts),
     );
     (1360.0 * k, 690.0 * k)
 }
@@ -399,7 +399,7 @@ fn Titles(behind: Behind, grid: bool, on: usize, narrow: bool) -> Element {
             } else {
                 column { grow: true }
                 if room {
-                    column { edge: true, height: 40.0, CoverFacts { facts } }
+                    column { edge: true, height: 40.0, Facts { facts, tone: Tone::TEXT } }
                 }
                 Shelf {
                     id: "first", titles: list.clone(), covers: covers.clone(), on, height: first, gap,

@@ -7,14 +7,10 @@
 use crate::anim::springs;
 use crate::art::pictures::Wide;
 use crate::art::Shown;
-use crate::render::{Align, Look, Numbers, Painted, Painter, Pin, Speed};
-use crate::theme::{corner, fade, Fonts, Frame, Tone, Type};
+use crate::render::{Align, Numbers, Painted, Pin, Speed};
+use crate::theme::{corner, fade, Tone};
 use crate::view::prelude::*;
-use crate::widgets::framed::{
-    draw_facts, facts_width, logo_room, Badge, Framed, Front, Over, Under, Words, LEADING, TALL,
-    WIDE,
-};
-use skia_safe::{Canvas, Rect};
+use crate::widgets::framed::{logo_room, Badge, Framed, Front, Over, Under, Words, TALL, WIDE};
 use std::rc::Rc;
 
 /// What a cover shows of a title, beside its pictures.
@@ -139,41 +135,4 @@ pub(super) fn strength(off: bool) -> To {
         if off { Tone::OFF.share().into() } else { 1.0 },
         springs::FOCUS.kc(),
     )
-}
-
-/// A line of facts with a dot between each two.
-#[component]
-pub(crate) fn Facts(
-    facts: Vec<String>,
-    /// [`Type::VALUE`] on a picture, else [`Type::BODY`].
-    #[props(default = Type::VALUE)]
-    style: Type,
-    #[props(default = Tone::TEXT)] tone: Tone,
-) -> Element {
-    let painter = Painted::new(Line { facts, style, tone });
-    rsx! {
-        paint { painter }
-    }
-}
-
-#[derive(PartialEq)]
-struct Line {
-    facts: Vec<String>,
-    style: Type,
-    tone: Tone,
-}
-
-impl Painter for Line {
-    fn measure(&self, fonts: &Fonts, k: f64, _: Option<f32>) -> (f32, f32) {
-        let wide = facts_width(fonts, &self.facts, self.style, k);
-        (wide as f32, (self.style.size * LEADING * k) as f32)
-    }
-
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
-        let at = (f64::from(rect.left), f64::from(rect.center_y()));
-        // As the layout has it: one a pixel narrower would cut the last fact.
-        let room = f64::from(look.room.width()) + 1.0;
-        let ink = ui.ink(self.tone);
-        draw_facts(canvas, fonts, &self.facts, self.style, ink, at, room, k);
-    }
 }

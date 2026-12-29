@@ -79,7 +79,7 @@ pub(crate) use typing::{Typed, Typing};
 pub(crate) use {
     card::Card,
     explainer::Explainer,
-    facts::{Facts, Pairs},
+    facts::{Facts, FactsProps, Pairs},
     field::Field,
     heading::Heading,
     rows::{Divider, End, Row, SheetRow},
@@ -94,10 +94,7 @@ pub(crate) use {
 
 // The pieces that no screen draws yet.
 #[allow(unused_imports)]
-// Until the kit has one line of facts: `Facts` above is the other.
-pub(crate) use cover::{
-    opened_size, Cover, CoverProps, Facts as CoverFacts, FactsProps as CoverFactsProps, Title,
-};
+pub(crate) use cover::{opened_size, Cover, CoverProps, Title};
 #[allow(unused_imports)]
 pub(crate) use face::{Face, FaceProps};
 #[allow(unused_imports)]
