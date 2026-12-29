@@ -107,8 +107,8 @@ pub enum Command {
     },
     /// Linux, a person's row: let `device` onto it with `proof`, starting the session when the
     /// proof may. Answers `unlocked` only while the session runs and the device is admitted.
-    /// `take_over`: the device asked to take over a desktop its person left open and unlocked at
-    /// the machine, and the box allows that.
+    /// `take_over`: the box lets this device have a desktop its person left open and unlocked at
+    /// the machine.
     Unlock {
         id: SeatId,
         device: Device,

@@ -2181,6 +2181,10 @@ mod tests {
             serde_json::to_value(desk_use(true, Some(&own))).unwrap(),
             serde_json::json!({"by": "desk", "last_used_s": null, "may_take": on})
         );
+        // It opens without an ask for a device under *Takes over*, so that one is offered none.
+        let opens = |asked| crate::native::unlock::takes_over(asked, Some(&steals));
+        assert_eq!([opens(false), opens(true)], [on, on]);
+        assert!(!desk_use(true, Some(&steals)).may_take);
         let shut = desk_use(false, Some(&own));
         assert!(!shut.may_take, "locked, or behind another user");
         for fp in [

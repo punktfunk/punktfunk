@@ -5970,12 +5970,16 @@ fn at_desk() -> (u64, String) {
     (reason.close_code().into(), id)
 }
 
-/// The host of a person's desk login on `port`, in a child process that runs `test`: a folder
-/// whose files `State` and `LockedHint` are the login's, as a stand-in `loginctl` reads them, and
-/// the identity of a paired device. The stand-in writes each ask to lock or unlock to `asked`.
-/// `None` in the parent.
+/// What [`desk_host`] hands a test: its folder, the identity of a paired device, and the host's
+/// pairing list.
 #[cfg(target_os = "linux")]
-fn desk_host(test: &str, port: u16) -> Option<(std::path::PathBuf, (String, String))> {
+type DeskHost = (std::path::PathBuf, (String, String), Arc<NativePairing>);
+
+/// The host of a person's desk login on `port`, in a child process that runs `test`. The files
+/// `State` and `LockedHint` in its folder are the login's, as a stand-in `loginctl` reads them,
+/// which writes each ask to lock or unlock to `asked`. `None` in the parent.
+#[cfg(target_os = "linux")]
+fn desk_host(test: &str, port: u16) -> Option<DeskHost> {
     use crate::session_launch::launch_rows::in_scratch_child_with;
     use std::os::unix::fs::PermissionsExt as _;
     let folder = tempfile::tempdir().unwrap();
@@ -6018,9 +6022,10 @@ esac
     np.add_with_access("Jane's phone", &fp, None).unwrap();
     let profiles =
         crate::profiles::Profiles::load_box(trust.join("profiles.json"), Some(PERSON_SEAT.into()));
-    let host = spawn_profile_host(port, 99, Arc::new(np), Arc::new(profiles));
+    let np = Arc::new(np);
+    let host = spawn_profile_host(port, 99, np.clone(), Arc::new(profiles));
     drop(up(port, host));
-    Some((trust, identity))
+    Some((trust, identity, np))
 }
 
 /// Puts the login of [`desk_host`]'s person in logind's `state`, its lock screen up or not.
@@ -6045,7 +6050,7 @@ const BEHIND_ANOTHER: (&str, &str) = ("online", "yes");
 fn a_person_s_desk_checks_controllers_and_speed_tests_too() {
     const TEST: &str = "a_person_s_desk_checks_controllers_and_speed_tests_too";
     const PORT: u16 = 20141;
-    let Some((folder, identity)) = desk_host(TEST, PORT) else {
+    let Some((folder, identity, _)) = desk_host(TEST, PORT) else {
         return;
     };
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -6075,6 +6080,82 @@ fn a_person_s_desk_checks_controllers_and_speed_tests_too() {
     assert!(!folder.join("asked").exists(), "no lock was touched");
 }
 
+/// A dial of an unlocked desk goes by the device's own rule for a seat in use: *Takes over* gets it
+/// with or without the ask, *Gets its own screen* only with it, and no other rule does. Nor does
+/// any device while the box allows no takeover, nor one that a friend invite let in. A desk
+/// behind another user goes to nobody.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dial_of_an_unlocked_desk_goes_by_the_devices_rule() {
+    use crate::vdisplay::policy::{ClientOverlay, DisplayPolicy, ModeConflict};
+    const TEST: &str = "a_dial_of_an_unlocked_desk_goes_by_the_devices_rule";
+    const PORT: u16 = 20143;
+    let Some((folder, _, np)) = desk_host(TEST, PORT) else {
+        return;
+    };
+    let mut boxed = DisplayPolicy::default();
+    let mut devices = Vec::new();
+    for rule in [
+        ModeConflict::Steal,
+        ModeConflict::Separate,
+        ModeConflict::Join,
+        ModeConflict::Reject,
+    ] {
+        for invited in [false, true] {
+            let identity = endpoint::generate_identity_mldsa87().unwrap();
+            let fp = hex::encode(endpoint::fingerprint_of_pem(&identity.0).unwrap());
+            match invited {
+                true => np.admit_a_friend(&fp),
+                false => np.add_with_access("Tablet", &fp, None).unwrap(),
+            }
+            let mut overlay = ClientOverlay::default();
+            overlay.mode_conflict = Some(rule);
+            boxed.clients.insert(fp, overlay);
+            devices.push((rule, invited, identity));
+        }
+    }
+    let boxed = serde_json::to_vec(&boxed).unwrap();
+    std::fs::write(folder.join("display-settings.json"), boxed).unwrap();
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let dial = |identity, asks, take_over| {
+        let dial = dial_desk(PORT, identity, asks, take_over);
+        let dial = async { tokio::time::timeout(std::time::Duration::from_secs(20), dial).await };
+        rt.block_on(dial).expect("an answer").map(drop)
+    };
+    let mut wrong = Vec::new();
+    for takeover in [true, false] {
+        let defaults = serde_json::json!({"takeover": takeover}).to_string();
+        std::fs::write(folder.join("seat-defaults.json"), defaults).unwrap();
+        for login in [OPEN, BEHIND_ANOTHER] {
+            set_login(&folder, login);
+            for (rule, invited, identity) in &devices {
+                for ask in [false, true] {
+                    let by_rule = match rule {
+                        ModeConflict::Steal => true,
+                        ModeConflict::Separate => ask,
+                        ModeConflict::Join | ModeConflict::Reject => false,
+                    };
+                    let opens = by_rule && takeover && !invited && login == OPEN;
+                    let heard = dial(identity, Asks::Pad, ask);
+                    let want = if opens { Ok(()) } else { Err(at_desk()) };
+                    if heard != want {
+                        let case = format!("{rule:?} invited={invited} ask={ask}");
+                        wrong.push(format!("{case} takeover={takeover} {login:?}: {heard:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    std::fs::write(folder.join("seat-defaults.json"), r#"{"takeover": true}"#).unwrap();
+    set_login(&folder, OPEN);
+    let (_, _, takes_over) = &devices[0];
+    assert_eq!(dial(takes_over, Asks::Stream, false), Ok(()), "a stream");
+    assert!(!folder.join("asked").exists(), "left as found");
+}
+
 /// Input goes to whoever is in the foreground. So a stream, a speed test and a controller at a
 /// person's desk all end once another user's session is in front, with the words a dial there
 /// gets, and the host stops. The lock screen that was lifted is asked back. The person who locks
@@ -6086,7 +6167,7 @@ fn every_session_at_a_person_s_desk_ends_behind_another_user() {
     const TEST: &str = "every_session_at_a_person_s_desk_ends_behind_another_user";
     const PORT: u16 = 20142;
     static STOPS: AtomicU32 = AtomicU32::new(0);
-    let Some((folder, identity)) = desk_host(TEST, PORT) else {
+    let Some((folder, identity, _)) = desk_host(TEST, PORT) else {
         return;
     };
     let ended = |conn: quinn::Connection| async move {
