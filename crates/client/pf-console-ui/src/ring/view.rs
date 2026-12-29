@@ -14,7 +14,7 @@ use crate::render::{Look, Painted, Painter};
 use crate::theme::{
     fade, fill, glow_ring, rim_light, ring_scrim, soft_shadow, space, stroke, Fonts, Frame, W,
 };
-use crate::view::kit::{List, Pill, Sheet};
+use crate::view::kit::{List, Pill, Place, Sheet};
 use crate::view::prelude::*;
 use crate::widgets::sheet::Shape;
 use crate::widgets::{self, RowSpec, Size, ROW_H};
@@ -79,7 +79,7 @@ pub(super) fn View(
         ..Absent::FADED
     };
     let (rows, specs): (Vec<SheetRow>, Vec<RowSpec>) = rows.into_iter().unzip();
-    let height = rows.len() as f64 * (ROW_H + space::ROW_GAP) - space::ROW_GAP;
+    let height = rows.len() as f64 * (ROW_H + space::LIST_ROW_GAP) - space::LIST_ROW_GAP;
     let stepped = rows.clone();
     let at = (f64::from(mid.0) / k, f64::from(mid.1) / k);
     rsx! {
@@ -101,12 +101,14 @@ pub(super) fn View(
                 height,
                 shape: Shape::Rows,
                 video: true,
+                place: Place::Foot,
                 at_once: still,
                 speed: Speed::Eased(fade::APPEAR),
                 onclose: |()| send(Msg::Menu(MenuEvent::Back)),
                 List {
                     rows: specs,
                     at: 0,
+                    card: true,
                     anew: true,
                     onpick: move |i: usize| send(Msg::Pick(rows[i].clone())),
                     onadjust: move |(i, dir): (usize, i32)| {

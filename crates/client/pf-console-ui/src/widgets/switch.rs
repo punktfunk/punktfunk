@@ -1,22 +1,18 @@
-//! The switch: a capsule track and a round knob. Its caller keeps the knob's place and eases
-//! it; the switch draws that place. A settings row and a pill's trail draw it.
+//! The switch: a capsule track and a round knob. On, the track is filled with ink and the knob is
+//! what reads on that. Its caller keeps the knob's place and eases it; the switch draws that
+//! place. A row and a pill's trail draw it, and the kit's own switch.
 
-use crate::theme::{fill, Frame, ACCENT};
+use crate::theme::{fill, size, surface, wash, Frame};
 use skia_safe::{Canvas, Color4f, RRect, Rect};
 
-/// The track's width and height, design units.
-pub const SWITCH_W: f64 = 36.0;
-pub const SWITCH_H: f64 = 20.0;
 /// The knob's inset from the track's edge, design units.
 const KNOB_INSET: f64 = 3.0;
-/// The foreground's strength in the track while off.
-const TRACK_OFF: f32 = 0.25;
 /// The share of its opacity a switch that cannot be used keeps.
 const OFF_SHARE: f32 = 0.35;
 
 /// A switch whose track ends at `right` and is centred on `cy`, px. `glide` is the knob's place,
-/// 0 off to 1 on; the track's colour and strength follow it from the foreground to the accent.
-/// It keeps full strength in a dimmed frame: only `enabled` lowers it.
+/// 0 off to 1 on; the track's strength follows it, and the knob's colour. Only `enabled` lowers
+/// the whole.
 pub fn switch(
     canvas: &Canvas,
     ui: &Frame,
@@ -25,7 +21,7 @@ pub fn switch(
     enabled: bool,
     k: f64,
 ) {
-    let (tw, th) = (SWITCH_W * k, SWITCH_H * k);
+    let (tw, th) = (size::SWITCH_W * k, size::SWITCH_H * k);
     let track = Rect::from_xywh(
         (right - tw) as f32,
         (cy - th / 2.0) as f32,
@@ -33,20 +29,27 @@ pub fn switch(
         th as f32,
     );
     let share = if enabled { 1.0 } else { OFF_SHARE };
-    let (on, off, g) = (ui.accent(ACCENT), ui.fg(TRACK_OFF), glide as f32);
-    let mix = |a: f32, b: f32| a * g + b * (1.0 - g);
-    let track_ink = Color4f::new(
-        mix(on.r, off.r),
-        mix(on.g, off.g),
-        mix(on.b, off.b),
-        (TRACK_OFF + (1.0 - TRACK_OFF) * g) * share,
-    );
+    // The spring runs past its ends, and no colour does.
+    let g = (glide as f32).clamp(0.0, 1.0);
+    let strength = wash::SWITCH_OFF + (1.0 - wash::SWITCH_OFF) * g;
     let half = th as f32 / 2.0;
-    canvas.draw_rrect(RRect::new_rect_xy(track, half, half), &fill(track_ink));
+    canvas.draw_rrect(
+        RRect::new_rect_xy(track, half, half),
+        &fill(ui.fg(strength * share)),
+    );
+    // Off, the knob is white on every palette.
+    let on = surface::on_ink(ui);
+    let mix = |to: f32| 1.0 + (to - 1.0) * g;
+    let knob = Color4f {
+        r: mix(on.r),
+        g: mix(on.g),
+        b: mix(on.b),
+        a: on.a * share,
+    };
     let kx = f64::from(track.left) + th / 2.0 + glide * (tw - th);
     canvas.draw_circle(
         (kx as f32, cy as f32),
         (th / 2.0 - KNOB_INSET * k) as f32,
-        &fill(Color4f::new(1.0, 1.0, 1.0, share)),
+        &fill(knob),
     );
 }

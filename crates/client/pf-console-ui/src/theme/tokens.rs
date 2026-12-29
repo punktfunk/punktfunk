@@ -5,6 +5,7 @@
 //! - [`Tone`]: a rank of text ink, for [`Frame::ink`]; [`ACCENT`] and its strengths.
 //! - [`PanelStroke::QUIET`] and [`PanelStroke::FLOAT`], [`FLOAT_REST`] and [`FLOAT_RAISED`]: the
 //!   outlines and fills of what sits in the flow and what floats over it.
+//! - [`wash`]: what fills a thing that stands on a surface, as shares of the ink.
 //! - [`corner`], [`space`], [`size`] and [`fade`]: bare numbers, in design units and seconds.
 //! - [`Width`]: which of the three widths a screen has.
 //! - The glyph stroke, the hairline, the screen-edge inset and the two modal plates.
@@ -13,7 +14,6 @@
 
 use super::surface::PanelStroke;
 use super::text::W;
-use skia_safe::Color4f;
 
 #[cfg(doc)]
 use super::{
@@ -34,16 +34,24 @@ pub struct Type {
 impl Type {
     /// The headline of a one-statement page, as the first start; a title's name without a logo.
     pub const DISPLAY: Type = Type::of(44.0, W::Bold);
+    /// The digits of a PIN.
+    pub const PIN: Type = Type::of(40.0, W::SemiBold);
     /// The one thing a takeover is about.
     pub const HERO: Type = Type::of(34.0, W::SemiBold);
     /// A screen's title.
     pub const TITLE: Type = Type::of(30.0, W::Bold);
     /// A title inside a screen.
     pub const SECTION: Type = Type::of(25.0, W::Bold);
+    /// What stands in a text field.
+    pub const FIELD: Type = Type::of(24.0, W::SemiBold);
     /// A name on a card; a sheet's title.
     pub const NAME: Type = Type::of(21.0, W::Bold);
     /// A root tab's label.
     pub const TAB: Type = Type::of(20.0, W::Bold);
+    /// A letter on a key.
+    pub const KEY: Type = Type::of(18.0, W::SemiBold);
+    /// The sentence under a page's statement.
+    pub const LEAD: Type = Type::of(17.0, W::Regular);
     /// A name on a tile.
     pub const TILE: Type = Type::of(17.0, W::Bold);
     /// A row's label.
@@ -52,12 +60,16 @@ impl Type {
     pub const CONTROL: Type = Type::of(15.0, W::SemiBold);
     /// What a row is set to; a state the device reports.
     pub const VALUE: Type = Type::of(15.0, W::Medium);
+    /// What the row in focus does, beside its list.
+    pub const GUIDE: Type = Type::of(15.0, W::Regular);
     /// A sentence.
     pub const BODY: Type = Type::of(14.0, W::Regular);
     /// A line that carries state: a status, a band's heading, a hint.
     pub const STRONG: Type = Type::of(14.0, W::SemiBold);
     /// A short message on a float; a cover's title.
     pub const NOTE: Type = Type::of(13.0, W::Medium);
+    /// The heading over a card, or over a group of rows.
+    pub const HEAD: Type = Type::of(13.0, W::SemiBold);
     /// A line that explains.
     pub const CAPTION: Type = Type::of(13.0, W::Regular);
     /// A group's caption.
@@ -66,6 +78,16 @@ impl Type {
     pub const FINE: Type = Type::of(12.0, W::Regular);
     /// A badge, a tag, a keycap's word.
     pub const BADGE: Type = Type::of(11.0, W::SemiBold);
+    /// The initials in a face of [`size::FACE`].
+    pub const INITIALS: Type = Type::of(14.0, W::Bold);
+    /// The initials in a face of [`size::FACE_SHEET`].
+    pub const INITIALS_SHEET: Type = Type::of(17.0, W::Bold);
+    /// The initials in a face of [`size::FACE_PAGE`].
+    pub const INITIALS_PAGE: Type = Type::of(50.0, W::Bold);
+    /// The letter that shows while a grid jumps from letter to letter.
+    pub const LETTER: Type = Type::of(76.0, W::Bold);
+    /// The letters down the edge of a grid.
+    pub const LETTERS: Type = Type::of(10.0, W::SemiBold);
 
     const fn of(size: f64, weight: W) -> Type {
         Type { size, weight }
@@ -92,10 +114,18 @@ impl Tone {
     pub const THIRD: Tone = Tone(0.55);
     /// What cannot be used now.
     pub const OFF: Tone = Tone(0.30);
+    /// The letters down the edge of a grid, all but the current one.
+    pub const LETTERS: Tone = Tone(0.34);
 
     /// A strength that only one surface uses, as a licence's own text.
     pub(crate) const fn of(share: f32) -> Tone {
         Tone(share)
+    }
+
+    /// The share itself, for a picture that stands at this rank.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const fn share(self) -> f32 {
+        self.0
     }
 }
 
@@ -128,6 +158,13 @@ pub const FLOAT_RAISED: f32 = 0.60;
 pub mod corner {
     /// A key.
     pub const KEY: f64 = 9.0;
+    /// The chip a tile's icon sits in.
+    pub const ICON_CHIP: f64 = 11.0;
+    /// A small thing a finger presses inside a card or a sheet: a key of the keyboard, a tab, a
+    /// section. A tag over the stream.
+    pub const CONTROL: f64 = 12.0;
+    /// A tile.
+    pub const TILE: f64 = 16.0;
     /// A cover.
     pub const COVER: f64 = 11.0;
     /// A cover on the shelf.
@@ -149,6 +186,14 @@ pub mod corner {
     }
 }
 
+/// From one line of a paragraph to the next, as a share of its size ([`Styled::pitch`]).
+pub mod pitch {
+    /// A sentence or two that explain.
+    pub const BODY: f64 = 1.45;
+    /// A sentence that is a page's headline.
+    pub const HEADLINE: f64 = 1.1;
+}
+
 /// Space two things must agree on, design units. The screen's margin is [`super::EDGE_INSET`].
 /// A pill's padding is the pill's own.
 pub mod space {
@@ -164,14 +209,98 @@ pub mod space {
     pub const MARK_GAP: f64 = 8.0;
     /// A list card's rows from its edge.
     pub const LIST_INSET: f64 = 8.0;
+    /// Tiles inside their sheet: `corner::nest(TILE, SHEET_INSET)` is the sheet's corner.
+    pub const SHEET_INSET: f64 = 12.0;
     /// Two rows inside one list card. Rows that are cards of their own take [`ROW_GAP`].
     pub const LIST_ROW_GAP: f64 = 2.0;
     /// Two tiles.
     pub const TILE_GAP: f64 = 8.0;
+    /// Two covers on a shelf.
+    pub const SHELF_GAP: f64 = 20.0;
+    /// Two covers of a grid, side by side.
+    pub const GRID_GAP: f64 = 18.0;
+    /// Two covers of a grid on a narrow screen.
+    pub const GRID_GAP_NARROW: f64 = 13.0;
+    /// A cover and the words under it.
+    pub const COVER_WORDS: f64 = 16.0;
+    /// A name and the line under it.
+    pub const LINE_GAP: f64 = 3.0;
+    /// Two parts of a line of facts, each from the dot between them.
+    pub const FACT_GAP: f64 = 9.0;
+    /// A name set as a cover, from the cover's sides.
+    pub const COVER_NAME: f64 = 14.0;
+    /// A badge from the corner of its cover.
+    pub const COVER_BADGE: f64 = 8.0;
+    /// The focus plate from the sides of a chip in the bar, and of a person's circle.
+    pub const CHIP_OUTSET: f64 = 5.0;
+    /// The focus plate from the sides of the search field.
+    pub const SEARCH_OUTSET: f64 = 4.0;
+}
+
+/// What fills a thing that stands on a surface, as a share of the foreground: `ui.fg(wash::TILE)`.
+/// Chosen is a fill; focus is the plate and never one of these.
+pub mod wash {
+    /// A tile at rest.
+    pub const TILE: f32 = 0.06;
+    /// A key.
+    pub const KEY: f32 = 0.07;
+    /// The chosen row, the current section, the chip a tile's icon sits in.
+    pub const CHOSEN: f32 = 0.09;
+    /// A line between two groups in a sheet.
+    pub const DIVIDER: f32 = 0.10;
+    /// A tile whose choices are open beside it.
+    pub const OPENED: f32 = 0.13;
+    /// The current tab of a sheet.
+    pub const TAB: f32 = 0.14;
+    /// The chip of a tile that ends or removes something, a share of its red.
+    pub const DANGER: f32 = 0.16;
+    /// A switch that is off; Shift while it is armed.
+    pub const SWITCH_OFF: f32 = 0.22;
 }
 
 /// Sizes two things must agree on, design units.
 pub mod size {
+    /// What a page leaves free over it for the bar, and under it for the legend on a screen that is
+    /// not narrow.
+    pub const BAR_BAND: f64 = 104.0;
+    pub const LEGEND_BAND: f64 = 92.0;
+    /// A button.
+    pub const BUTTON_H: f64 = 38.0;
+    /// A page's first action and the button beside it.
+    pub const BUTTON_LARGE_H: f64 = 46.0;
+    /// A pill that filters; the search field.
+    pub const PILL_H: f64 = 34.0;
+    /// The search field's width.
+    pub const SEARCH_W: f64 = 250.0;
+    /// A switch.
+    pub const SWITCH_W: f64 = 38.0;
+    pub const SWITCH_H: f64 = 22.0;
+    /// A tab in a sheet.
+    pub const TAB_H: f64 = 36.0;
+    /// A section at the left of its page.
+    pub const SECTION_H: f64 = 44.0;
+    /// A menu's width.
+    pub const MENU_W: f64 = 300.0;
+    /// A row of a menu, or of a page about one thing.
+    pub const ROW_LOW_H: f64 = 46.0;
+    /// The mark at the start of a row in a sheet: a host's picture, a person's circle.
+    pub const SHEET_MARK: f64 = 44.0;
+    /// The label column of facts that stand as pairs.
+    pub const PAIR_LABEL_W: f64 = 104.0;
+    /// The widest a statement's lines run.
+    pub const STATEMENT_W: f64 = 780.0;
+    /// A key of the keyboard, and of the number pad.
+    pub const KEY_H: f64 = 46.0;
+    pub const PIN_KEY_H: f64 = 56.0;
+    /// A text field, and the field of a PIN.
+    pub const FIELD_H: f64 = 64.0;
+    pub const PIN_FIELD_H: f64 = 84.0;
+    /// A toast.
+    pub const TOAST_H: f64 = 44.0;
+    /// A tag over the stream.
+    pub const TAG_H: f64 = 32.0;
+    /// A spinner that stands with words.
+    pub const SPINNER: f64 = 18.0;
     /// A tile's height.
     pub const TILE_H: f64 = 120.0;
     /// A tile lying flat.
@@ -190,6 +319,32 @@ pub mod size {
     pub const SHEET_ROW_H: f64 = 68.0;
     /// A chip in the bar.
     pub const CHIP_H: f64 = 34.0;
+    /// A cover on the shelf whose covers open: 426 wide once it has.
+    pub const SHELF_OPEN_H: f64 = 240.0;
+    /// A cover on any other shelf: 150 wide.
+    pub const SHELF_H: f64 = 225.0;
+    /// A cover on the shelf under a title's picture: 136 wide.
+    pub const SHELF_LOW_H: f64 = 204.0;
+    /// A cover of a grid is at least this wide.
+    pub const GRID_COVER: f64 = 152.0;
+    /// A cover of a grid on a narrow screen is at least this wide.
+    pub const GRID_COVER_NARROW: f64 = 108.0;
+    /// The room under a row of covers: for the words of one, with their air.
+    pub const COVER_FOOT: f64 = 66.0;
+    /// The room under a row of covers on a narrow screen.
+    pub const COVER_FOOT_NARROW: f64 = 54.0;
+    /// A badge on a cover.
+    pub const BADGE_H: f64 = 20.0;
+    /// The dot between two facts, across.
+    pub const FACT_DOT: f64 = 3.0;
+    /// The square of the letter that shows while a grid jumps.
+    pub const LETTER: f64 = 132.0;
+    /// A person's circle in a sheet.
+    pub const FACE_SHEET: f64 = 44.0;
+    /// A person's circle on the page that asks who plays.
+    pub const FACE_PAGE: f64 = 124.0;
+    /// A background in small.
+    pub const SWATCH_H: f64 = 84.0;
 }
 
 /// Fade times, seconds. The first three are time constants for `anim::approach`.
@@ -258,11 +413,6 @@ pub fn sized(base: f64, height: f64, ui: f64) -> f64 {
 /// draws at 0.9 and so lays out at 1066 × 600 dp, where the console's screens still fit.
 pub const SIDE_FLOOR: f64 = 0.9;
 
-/// A sheet's plate, over a screen and over video. Opaque: a sheet hides what it covers.
-pub(crate) const SHEET_FILL: Color4f = Color4f::new(0.06, 0.055, 0.1, 1.0);
-/// A key tray's plate: the on-screen keyboard's and the key combination editor's.
-pub(crate) const TRAY_FILL: Color4f = Color4f::new(0.05, 0.045, 0.09, 0.55);
-
 /// Glyph stroke, dp: every Lucide mark and device silhouette, whatever its box, so a 44 dp
 /// mark and a 20 dp chevron on one screen share a weight. `icons::draw_icon` and
 /// `glyphs::pad_mark` apply it; nothing else picks a stroke for a glyph.
@@ -282,7 +432,7 @@ pub(super) const EDGE_AIR: f64 = 20.0;
 #[cfg(test)]
 mod tests {
     use super::corner::{nest, BLOCK, CARD, SHEET, SHEET_ROW};
-    use super::space::LIST_INSET;
+    use super::space::{LIST_INSET, SHEET_INSET};
 
     /// A modal card holds rows of the block corner 8 in; the card corner is what that nests to.
     #[test]
@@ -293,6 +443,7 @@ mod tests {
     #[test]
     fn a_sheet_nests_its_rows() {
         assert_eq!(nest(SHEET_ROW, LIST_INSET), SHEET);
+        assert_eq!(nest(super::corner::TILE, SHEET_INSET), SHEET);
     }
 
     #[test]

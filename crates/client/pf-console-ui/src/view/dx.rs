@@ -612,7 +612,9 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "dark" => Attr::Dark(on()),
         "aims" => Attr::Aims(on()),
         "bare" => Attr::Bare(on()),
+        "outset" => Attr::Outset(length()),
         "flush" => Attr::Flush(on()),
+        "outlined" => Attr::Outlined(on()),
         "hides_focus" => Attr::HidesFocus(on()),
         "modal" => Attr::Modal(on()),
         "line" => Attr::Line(on()),
@@ -708,12 +710,12 @@ pub(crate) mod dioxus_elements {
     elements! {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
-            autofocus group line wheel modal label id pin clear whole over
+            outset flush outlined autofocus aims group line wheel modal label id pin clear whole over
             shift_x shift_y scale opacity enter exit shown held recoil glides moves_children fades_as fades_whole
         }
         row {
             width max_width height max_high fill grow least gap padding center edge focusable
-            autofocus group line input label id at whole
+            outset flush outlined autofocus aims group line input label id at whole
             shift_x shift_y scale opacity number enter exit shown recoil carousel moves_children
         }
         window { count extent gap moves_children }
@@ -722,8 +724,8 @@ pub(crate) mod dioxus_elements {
             soft hides_focus id shift_x shift_y scale opacity exit shown recoil carousel moves_children
         }
         paint {
-            painter value width max_width most height fill grow least focusable bare flush autofocus current aims input
-            label id at pin cut flies_as
+            painter value width max_width most height fill grow least focusable bare outset flush outlined autofocus
+            current aims input label id at pin cut flies_as
             shift_x shift_y scale opacity number numbers enter exit shown lifts glides
         }
         mount { scope grow }

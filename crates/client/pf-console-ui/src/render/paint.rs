@@ -1258,7 +1258,7 @@ impl<'a> Walk<'a> {
                 }
                 let ((x, y), grows) = (speed, self.get(on).moved.grows);
                 let speed = [x, y, x + grows.0, y + grows.1];
-                self.plate.set_flush(self.get(on).flush);
+                self.plate.set_form(self.get(on).form());
                 self.plate.ride(id(on), to, corner, speed);
                 if self.plate.space() != space {
                     // On screen it goes on from where it is, as fast and as strong.

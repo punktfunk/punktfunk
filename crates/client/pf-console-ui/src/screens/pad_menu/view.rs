@@ -19,7 +19,7 @@ use std::rc::Rc;
 /// The card's width, dp. The rows stand [`INSET`] in, so the focus plate keeps air to the card's
 /// line.
 const CARD_W: f64 = 520.0;
-const INSET: f64 = space::CONTROL_GAP;
+const INSET: f64 = space::LIST_INSET;
 /// Between the card and the column beside it, and the least width that column needs to show, dp.
 const COLUMN_GAP: f64 = 48.0;
 const COLUMN_MIN: f64 = 240.0;
@@ -34,7 +34,7 @@ pub(crate) fn View(
 ) -> Element {
     let art = use_hook(|| Rc::new(Drawing::new(art_for(Some(pref)))));
     let n = rows.len() as f64;
-    let high = n * ROW_H + (n - 1.0) * space::ROW_GAP + 2.0 * INSET;
+    let high = n * ROW_H + (n - 1.0) * space::LIST_ROW_GAP + 2.0 * INSET;
     let players = |beside: bool| {
         Painted::new(Players {
             art: art.clone(),
@@ -144,7 +144,7 @@ impl Painter for Outline {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let round = corner::nest(corner::BLOCK, INSET) as f32;
+        let round = corner::nest(corner::SHEET_ROW, INSET) as f32;
         panel(canvas, ui, rect, round, None, PanelStroke::Edge, k as f32);
     }
 }

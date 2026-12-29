@@ -1,42 +1,40 @@
 //! The controller keyboard, the face of a named key, and the text-entry rules every open field
-//! shares. A tray rises from the screen's foot. Every tray has one plate and one key face: the
-//! keyboard's keys share a row's width, a named key is as wide as its name.
+//! shares. Every card of keys has one inset and one key face: the keyboard's keys share a row's
+//! width, a named key is as wide as its name.
 
-use crate::theme::{corner, fill, stroke, Fonts, Frame, PanelStroke, Tone, Type, W};
-use crate::theme::{ACCENT, TRAY_FILL};
+use crate::icons::{draw_icon, Icon};
+use crate::theme::{corner, fill, size, space, stroke, surface, wash, Fonts, Frame, Tone, Type, W};
 use skia_safe::{Canvas, Color4f, Paint, PathBuilder, RRect, Rect};
 
-/// A key's height, the gap between keys and the tray's padding round them, dp.
-pub(crate) const KEY_H: f64 = 42.0;
-pub(crate) const KEY_GAP: f64 = 7.0;
-pub(crate) const TRAY_PAD: f64 = 14.0;
+/// The gap between keys, and on the number pad, and the card's padding round them, dp.
+const KEY_GAP: f64 = 6.0;
+const PAD_GAP: f64 = 8.0;
+pub(crate) const TRAY_PAD: f64 = space::LIST_INSET;
 /// The least share of its height a key lowers to: a key half as tall still holds its glyph.
 /// The gap and the padding never lower: the focus plate's outset fills the gap.
 pub(crate) const FIT_FLOOR: f64 = 0.5;
-/// The tray's width before the screen narrows it, dp, and its least air from each side.
-pub(crate) const TRAY_W: f64 = 560.0;
-pub(crate) const PAD_W: f64 = 344.0;
+/// The card's width before the screen narrows it, dp, and a tray's least air from each side.
+const TRAY_W: f64 = 602.0;
+const PAD_W: f64 = 344.0;
 pub(crate) const TRAY_SIDE: f64 = 16.0;
-/// A key face's strength, and Shift's while it is armed.
-const FACE: f32 = 0.08;
-const FACE_ARMED: f32 = 0.3;
-/// A letter, digit or symbol on a key.
-const GLYPH: Type = Type {
-    size: 18.0,
-    weight: W::Medium,
+/// A digit of the number pad.
+const DIGIT: Type = Type {
+    size: 20.0,
+    weight: W::SemiBold,
 };
+/// Done's tick, and between it and the word, dp.
+const TICK: f64 = 16.0;
+const TICK_GAP: f64 = 6.0;
+/// How many half keys a row is wide.
+const HALVES: f64 = 20.0;
 
 /// The tray of named keys: a key's height, the gap between keys, a letter key's width and the
 /// air a longer name takes beside it, dp. Its width before the screen narrows it, dp.
-pub(crate) const NAME_KEY_H: f64 = 38.0;
+pub(crate) const NAME_KEY_H: f64 = 40.0;
 pub(crate) const NAME_GAP: f64 = 6.0;
 const NAME_UNIT: f64 = 34.0;
 const NAME_AIR: f64 = 16.0;
 pub(crate) const NAMES_W: f64 = 640.0;
-/// A chosen key's face and edge, and how far a press lightens the focused face toward white.
-const CHOSEN: f32 = 0.35;
-const CHOSEN_EDGE: f32 = 0.9;
-const FLASH: f32 = 0.5;
 
 /// What a field accepts (backspace always works).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -75,6 +73,43 @@ pub(crate) enum Layer {
     Symbols,
     /// A PIN's number pad: digits, delete and Done, nothing else.
     Pad,
+}
+
+impl Layer {
+    /// The width of its card, the height of a key and the gap between two, dp.
+    pub(crate) fn lay(self) -> (f64, f64, f64) {
+        match self {
+            Layer::Letters | Layer::Symbols => (TRAY_W, size::KEY_H, KEY_GAP),
+            Layer::Pad => (PAD_W, size::PIN_KEY_H, PAD_GAP),
+        }
+    }
+
+    /// How wide `key` is in a card of whole width, dp. `None` for one that shares its row evenly.
+    /// The words and signs of the last row stand on the half keys of the rows over it.
+    pub(crate) fn key_w(self, key: Key) -> Option<f64> {
+        let halves = match (self, key) {
+            (Layer::Pad, _) | (_, Key::Char(_)) => return None,
+            (Layer::Symbols, Key::Space) => 9.0,
+            (Layer::Letters, Key::Space) => 6.0,
+            (_, Key::Done) => 5.0,
+            (_, Key::Layer | Key::Shift | Key::Backspace) => 3.0,
+        };
+        let half = (TRAY_W - 2.0 * TRAY_PAD + KEY_GAP) / HALVES;
+        Some(halves * half - KEY_GAP)
+    }
+
+    /// A key's corner, dp.
+    pub(crate) fn corner(self) -> f64 {
+        match self {
+            Layer::Letters | Layer::Symbols => corner::CONTROL,
+            Layer::Pad => corner::BLOCK,
+        }
+    }
+
+    /// Whether `key` is filled with ink: Done, but on the number pad, where a PIN goes on its own.
+    pub(crate) fn fills(self, key: Key) -> bool {
+        key == Key::Done && self != Layer::Pad
+    }
 }
 
 /// The layer's keys, row by row. Letters and symbols lead with the digits and put the layer key
@@ -168,6 +203,7 @@ pub(crate) fn type_text(text: &mut String, typed: &str, admits: impl Fn(&str, ch
 
 /// One key's face and legend in `r`. Focus is the plate behind it. Armed, Shift's face is
 /// lit and the letters show the capital they would type. The layer key names the other layer.
+/// Done is filled with ink ([`Layer::fills`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_key(
     canvas: &Canvas,
@@ -179,13 +215,12 @@ pub(crate) fn draw_key(
     corner: f32,
     k: f64,
 ) {
-    let face = if shift && key == Key::Shift {
-        FACE_ARMED
-    } else {
-        FACE
+    let (face, ink) = match key {
+        _ if layer.fills(key) => (ui.ink(Tone::FULL), surface::on_ink(ui)),
+        Key::Shift if shift => (ui.fg(wash::SWITCH_OFF), ui.ink(Tone::FULL)),
+        _ => (ui.fg(wash::KEY), ui.ink(Tone::FULL)),
     };
-    key_face(canvas, r, corner, ui.fg(face));
-    let ink = ui.ink(Tone::FULL);
+    key_face(canvas, r, corner, face);
     let (cx, cy) = (f64::from(r.center_x()), f64::from(r.center_y()));
     let word = fonts.at(Type::CONTROL, k);
     match key {
@@ -198,7 +233,12 @@ pub(crate) fn draw_key(
         }
         Key::Char(ch) => {
             let s = if shift { ch.to_ascii_uppercase() } else { ch }.to_string();
-            fonts.at(GLYPH, k).mid_centered(canvas, &s, cx, cy, ink);
+            let style = if layer == Layer::Pad {
+                DIGIT
+            } else {
+                Type::KEY
+            };
+            fonts.at(style, k).mid_centered(canvas, &s, cx, cy, ink);
         }
         Key::Shift => draw_shift_icon(canvas, cx, cy, k, ink),
         Key::Space => draw_space_icon(canvas, cx, cy, k, ink),
@@ -206,28 +246,19 @@ pub(crate) fn draw_key(
         Key::Done => {
             let label = pf_l10n::common::common_done();
             let tw = f64::from(word.measure(label));
-            let check_w = 14.0 * k;
-            let total = check_w + 6.0 * k + tw;
-            draw_check(canvas, cx - total / 2.0 + check_w / 2.0, cy, k, ink);
-            word.mid(canvas, label, cx - total / 2.0 + check_w + 6.0 * k, cy, ink);
+            let tick = TICK * k;
+            let x = cx - (tick + TICK_GAP * k + tw) / 2.0;
+            let mid = ((x + tick / 2.0) as f32, cy as f32);
+            let check = Icon(pf_client_core::lucide::CHECK);
+            draw_icon(canvas, check, mid.0, mid.1, tick as f32, k as f32, ink);
+            word.mid(canvas, label, x + tick + TICK_GAP * k, cy, ink);
         }
     }
 }
 
-/// A tray's plate at `rect`, px, with a card's corner: the keyboard's and the key tray's.
-pub(crate) fn plate(canvas: &Canvas, ui: &Frame, rect: Rect, k: f64) {
-    // The plate covers the screen's text under it.
-    #[cfg(test)]
-    crate::textprobe::layer();
-    let (fill, edge) = (Some(TRAY_FILL), PanelStroke::FLOAT);
-    crate::theme::panel(canvas, ui, rect, corner::CARD as f32, fill, edge, k as f32);
-}
-
 /// A key's face in `r` with its `corner`, px: the keyboard's and the key tray's.
-fn key_face(canvas: &Canvas, r: Rect, corner: f32, color: Color4f) -> RRect {
-    let rr = RRect::new_rect_xy(r, corner, corner);
-    canvas.draw_rrect(rr, &fill(color));
-    rr
+fn key_face(canvas: &Canvas, r: Rect, corner: f32, color: Color4f) {
+    canvas.draw_rrect(RRect::new_rect_xy(r, corner, corner), &fill(color));
 }
 
 fn stroke_paint(ink: skia_safe::Color4f, width: f32) -> Paint {
@@ -238,17 +269,24 @@ fn stroke_paint(ink: skia_safe::Color4f, width: f32) -> Paint {
 }
 
 fn draw_shift_icon(canvas: &Canvas, cx: f64, cy: f64, k: f64, ink: skia_safe::Color4f) {
-    // Shift: an up arrow, head over stem.
-    let (w, h) = (14.0 * k, 16.0 * k);
-    let p = stroke_paint(ink, (1.6 * k) as f32);
-    let (l, r, t, b) = (cx - w / 2.0, cx + w / 2.0, cy - h / 2.0, cy + h / 2.0);
+    // Shift: the outline of an arrow up, from the left end of its head round.
+    const ARROW: [(f64, f64); 7] = [
+        (-7.0, 0.5),
+        (0.0, -7.0),
+        (7.0, 0.5),
+        (3.0, 0.5),
+        (3.0, 7.0),
+        (-3.0, 7.0),
+        (-3.0, 0.5),
+    ];
+    let at = |(x, y): (f64, f64)| ((cx + x * k) as f32, (cy + y * k) as f32);
     let mut path = PathBuilder::new();
-    path.move_to((l as f32, cy as f32));
-    path.line_to((cx as f32, t as f32));
-    path.line_to((r as f32, cy as f32));
-    path.move_to((cx as f32, t as f32));
-    path.line_to((cx as f32, b as f32));
-    canvas.draw_path(&path.detach(), &p);
+    path.move_to(at(ARROW[0]));
+    for p in &ARROW[1..] {
+        path.line_to(at(*p));
+    }
+    path.close();
+    canvas.draw_path(&path.detach(), &stroke_paint(ink, (1.6 * k) as f32));
 }
 
 fn draw_space_icon(canvas: &Canvas, cx: f64, cy: f64, k: f64, ink: skia_safe::Color4f) {
@@ -290,57 +328,30 @@ fn draw_backspace_icon(canvas: &Canvas, cx: f64, cy: f64, k: f64, ink: skia_safe
     );
 }
 
-fn draw_check(canvas: &Canvas, cx: f64, cy: f64, k: f64, ink: skia_safe::Color4f) {
-    let p = stroke_paint(ink, (1.8 * k) as f32);
-    let r = 5.0 * k;
-    let mut path = PathBuilder::new();
-    path.move_to(((cx - r) as f32, cy as f32));
-    path.line_to(((cx - r * 0.25) as f32, (cy + r * 0.7) as f32));
-    path.line_to(((cx + r) as f32, (cy - r * 0.7) as f32));
-    canvas.draw_path(&path.detach(), &p);
-}
-
 /// How wide the key named `legend` is, dp.
 pub(crate) fn name_w(fonts: &Fonts, legend: &str, k: f64) -> f64 {
     (f64::from(fonts.at(Type::NOTE, k).measure(legend)) / k + NAME_AIR).max(NAME_UNIT)
 }
 
-/// The key named `legend` in `r`: `pressed` is how much is left of a press on it, for the one with
-/// focus. The name has `wide` px, `r`'s width before its sides went to whole pixels. Where that is
-/// less than [`name_w`] it is as much smaller.
+/// The key named `legend` in `r`, filled with ink where it is `chosen`. The name has `wide` px, `r`'s
+/// width before its sides went to whole pixels. Where that is less than [`name_w`] it is as much
+/// smaller.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_name(
     canvas: &Canvas,
     ui: &Frame,
     fonts: &Fonts,
     legend: &str,
-    pressed: Option<f64>,
     chosen: bool,
     r: Rect,
     wide: f64,
     k: f64,
 ) {
-    let face = match pressed {
-        Some(f) => {
-            let (b, by) = (ui.accent(ACCENT), FLASH * f as f32);
-            Color4f {
-                r: b.r + (1.0 - b.r) * by,
-                g: b.g + (1.0 - b.g) * by,
-                ..b
-            }
-        }
-        None if chosen => ui.accent(CHOSEN),
-        None => ui.fg(FACE),
+    let (face, ink) = match chosen {
+        true => (ui.ink(Tone::FULL), surface::on_ink(ui)),
+        false => (ui.fg(wash::KEY), ui.ink(Tone::FULL)),
     };
-    let rr = key_face(canvas, r, (corner::KEY * k) as f32, face);
-    if chosen && pressed.is_none() {
-        canvas.draw_rrect(rr, &stroke(ui.accent(CHOSEN_EDGE), k as f32));
-    }
-    // Accent fill: legend ink is `on_accent`, not field `fg`.
-    let ink = match pressed {
-        Some(_) => ui.on_accent(),
-        None => ui.ink(Tone::FULL),
-    };
+    key_face(canvas, r, (corner::CONTROL * k) as f32, face);
     let fit = (wide / (name_w(fonts, legend, k) * k)).min(1.0);
     let (cx, cy) = (f64::from(r.center_x()), f64::from(r.center_y()));
     let name = fonts.at(Type::NOTE, k * fit);

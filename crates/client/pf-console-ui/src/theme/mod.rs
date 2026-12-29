@@ -5,10 +5,10 @@
 //! - `paint`: [`fill`], [`stroke`], [`shaded`], [`layer`], the layer helpers, gradient paints.
 //! - `ink`: the status colours and [`Ink`], per-frame palette state.
 //! - `frame`: [`Frame`], what the shell builds each frame and hands down.
-//! - `surface`: what is drawn under content: [`panel`], [`card`], focus ring and halo, shadows,
-//!   spinner.
+//! - `surface`: what is drawn under content: the five surfaces, [`panel`], [`card`], focus ring
+//!   and halo, shadows, spinner.
 //! - `text`: [`Fonts`], [`W`] and [`Styled`]: Geist, fallback faces, the paragraph cache.
-//! - `tokens`: the look's names: type styles, tones, outlines, corners, space, fade times.
+//! - `tokens`: the look's names: type styles, tones, outlines, washes, corners, space, fade times.
 //!
 //! Skia's `Paint` defaults anti-alias off. [`fill`], [`stroke`], [`shaded`], and [`layer`] are
 //! the only constructors; the shell test fails a stray `Paint::new` outside `paint.rs`.
@@ -17,7 +17,7 @@
 mod frame;
 mod ink;
 mod paint;
-mod surface;
+pub(crate) mod surface;
 mod text;
 mod tokens;
 
@@ -35,14 +35,13 @@ pub use surface::{
 };
 pub use text::{build_fonts, build_fonts_with, Fonts, Styled, W};
 pub use tokens::{
-    corner, fade, is_short, scale_for, size, sized, space, Tone, Type, Width, ACCENT, ACCENT_FILL,
-    ACCENT_WASH, EDGE, EDGE_INSET, EDGE_INSET_NARROW, FLOAT_RAISED, FLOAT_REST, GLYPH_STROKE,
-    HAIRLINE, HALF_CAP, LAYOUT_LEAST_H, NARROW_UNDER, SIDE_FLOOR, WIDE_FROM,
+    corner, fade, is_short, pitch, scale_for, size, sized, space, wash, Tone, Type, Width, ACCENT,
+    ACCENT_FILL, ACCENT_WASH, EDGE, EDGE_INSET, EDGE_INSET_NARROW, FLOAT_RAISED, FLOAT_REST,
+    GLYPH_STROKE, HAIRLINE, HALF_CAP, LAYOUT_LEAST_H, NARROW_UNDER, SIDE_FLOOR, WIDE_FROM,
 };
 
 pub(crate) use frame::Finish;
 pub(crate) use ink::{hex_rgb, luma, over, FAILURE_RED};
-pub(crate) use tokens::{SHEET_FILL, TRAY_FILL};
 
 #[cfg(test)]
 pub(crate) use ink::contrast;

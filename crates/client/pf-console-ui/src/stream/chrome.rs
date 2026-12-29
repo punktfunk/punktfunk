@@ -1185,12 +1185,12 @@ pub(crate) mod tests {
                     ..Hud::EMPTY
                 };
                 draw_hud(canvas, &Frame::default(), &fonts, &hud, (w, h), scale);
-                let ui = Frame::default();
+                // The part's clip cuts the sheet's shadow, which the reduced interface goes without.
+                let ui = Frame::new(Frame::default().ink, false, true, 0.0);
                 ring.render(canvas, &ui, w, h, scale, &fonts, 1.0 / 60.0);
                 let row = sw as usize * 16;
                 let mut px = vec![0u8; row * sh as usize];
                 assert!(surface.read_pixels(&info, &mut px, row, (0, 0)));
-                // Past the part only the sheet's shadow reaches, a fringe the part's clip cuts.
                 let part = IRect::from_xywh(m, m, w as i32, h as i32);
                 for (i, texel) in px.chunks_exact(16).enumerate() {
                     let alpha = f32::from_ne_bytes(texel[12..16].try_into().unwrap());

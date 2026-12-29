@@ -1,12 +1,22 @@
-//! Test-only: the kit gallery, each token and primitive under its name, on the dark ink (left)
-//! and the pale ink (right), at k 0.75, 1 and 3.
+//! Test-only: the kit gallery. Each sheet stands on the dark ink, on the pale one and in the reduced
+//! interface. `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored --exact <test>`
+//! writes a test's sheets.
 //!
-//! `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_kit` writes one
-//! `kit-<sheet>-k<k>.png` per sheet and scale. A primitive joins as one function in [`SHEETS`]:
-//! it draws at `k` from the canvas's origin and returns how far it reached, px.
+//! `gallery::dump_kit`, `kit-<sheet>-k<k>.png` at k 0.75, 1 and 3 (it draws the shapes' and the
+//! pictures' sheets too): `type` styles, `ink` tones, `corners` radii, `outlines` panels, `pills`
+//! pills, tags and switches, `over` sheets, a notice, headings and cards.
+//! `gallery::pictures::dump_pictures`: `covers` states, `cover-kinds` open covers and badges,
+//! `people` faces, `swatches` backgrounds, `pads` controllers, `page-*` shelves, grids, rooms.
+//! `gallery::surfaces::dump_surfaces`, `surfaces-<name>`: `surfaces` fills, `list` a page, `rows`,
+//! `sheet` with a menu, `tiles`, `buttons`, `words` statements, `typing` keyboards, `tray` under a
+//! field, `names` key tray, `notice`, `focus` each target in focus, `states` long names and fields,
+//! `lines` text at three widths, `lists`, `overlays` sheets and picker, `layers` Shift and symbols.
+//! `gallery::shapes::dump_kit_shapes`: `shape-<page>` each page shape at three widths and
+//! `shape-bars` bar with legend; `kit-chips`, `kit-titles` and `kit-legends`, their parts.
 //!
-//! What the screens' kit has as a component is drawn by that. A test draws it by its painter too,
-//! where the painter's own callers have it, and compares the two.
+//! A primitive joins as one function in [`SHEETS`]: it draws at `k` from the canvas's origin and
+//! returns how far it reached, px. What has a component is drawn by that, and a test compares it
+//! with its painter.
 
 use crate::dump::Dump;
 use crate::glyphs::{Hint, HintKey};
@@ -23,6 +33,10 @@ use crate::widgets::avatar::draw_pick;
 use crate::widgets::{heading, notice, sheet, Lead, Mark, Pill, Trail};
 use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Canvas, Color4f, Rect};
+
+mod pictures;
+mod shapes;
+mod surfaces;
 
 /// Draws one sheet at `k` and returns the right and bottom edge it reached, px.
 type Sheet = fn(&Canvas, &Frame, &Fonts, f64) -> (f64, f64);
@@ -45,11 +59,18 @@ const SAMPLE: &str = "Ready to play";
 #[test]
 #[ignore]
 fn dump_kit() {
+    dump_sheets(SHEETS, &[0.75, 1.0, 3.0], false);
+    dump_sheets(pictures::SHEETS, &[0.75, 1.0, 3.0], false);
+    dump_sheets(SHEETS, &[1.0], true);
+    shapes::dump();
+}
+
+fn dump_sheets(sheets: &[(&str, Sheet)], scales: &[f64], reduced: bool) {
     let fonts = test_fonts(&[]);
     let looks = ["violet", "paper"].map(crate::palette::palette);
-    let ui = |p| Frame::new(Ink::of(p), false, false, 0.0);
-    for (name, sheet) in SHEETS {
-        for k in [0.75, 1.0, 3.0] {
+    let ui = |p| Frame::new(Ink::of(p), false, reduced, 0.0);
+    for (name, sheet) in sheets {
+        for k in scales.iter().copied() {
             let mut scratch = skia_safe::surfaces::raster_n32_premul((1, 1)).unwrap();
             let (w, h) = sheet(scratch.canvas(), &ui(looks[0]), &fonts, k);
             let (w, h) = ((w + 2.0 * MARGIN * k).ceil(), (h + 2.0 * MARGIN * k).ceil());
@@ -67,7 +88,10 @@ fn dump_kit() {
                 sheet(c, &ui(p), &fonts, k);
                 c.restore();
             }
-            d.save(&mut surface, &format!("kit-{name}-k{k}"));
+            d.save(
+                &mut surface,
+                &format!("kit-{name}{}-k{k}", if reduced { "-reduced" } else { "" }),
+            );
         }
     }
 }
@@ -226,20 +250,27 @@ fn weight(w: W) -> &'static str {
     }
 }
 
-/// The fifteen text styles, each with its name, size and weight.
+/// The text styles, each with its name, size and weight.
 fn type_styles(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
-    const STYLES: [(&str, Type); 15] = [
+    const STYLES: [(&str, Type); 22] = [
+        ("DISPLAY", Type::DISPLAY),
+        ("PIN", Type::PIN),
         ("HERO", Type::HERO),
         ("TITLE", Type::TITLE),
         ("SECTION", Type::SECTION),
+        ("FIELD", Type::FIELD),
         ("NAME", Type::NAME),
+        ("KEY", Type::KEY),
+        ("LEAD", Type::LEAD),
         ("TILE", Type::TILE),
         ("ROW", Type::ROW),
         ("CONTROL", Type::CONTROL),
         ("VALUE", Type::VALUE),
+        ("GUIDE", Type::GUIDE),
         ("BODY", Type::BODY),
         ("STRONG", Type::STRONG),
         ("NOTE", Type::NOTE),
+        ("HEAD", Type::HEAD),
         ("CAPTION", Type::CAPTION),
         ("LEGEND", Type::LEGEND),
         ("FINE", Type::FINE),
@@ -327,12 +358,17 @@ fn tones(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
 
 /// The corners, each on a square, then the nesting rule twice.
 fn corners(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
-    const CORNERS: [(&str, f64); 5] = [
+    const CORNERS: [(&str, f64); 10] = [
         ("KEY", corner::KEY),
         ("COVER", corner::COVER),
+        ("ICON_CHIP", corner::ICON_CHIP),
+        ("CONTROL", corner::CONTROL),
         ("BLOCK", corner::BLOCK),
+        ("TILE", corner::TILE),
+        ("SHEET_ROW", corner::SHEET_ROW),
         ("COVER_LARGE", corner::COVER_LARGE),
         ("CARD", corner::CARD),
+        ("SHEET", corner::SHEET),
     ];
     const SIDE: f64 = 80.0;
     const PITCH: f64 = 124.0;
@@ -359,7 +395,7 @@ fn corners(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         let label_y = (top + 100.0 + 16.0) * k;
         label(c, ui, fonts, &format!("{name} {held}"), x * k, label_y, k);
     }
-    (5.0 * PITCH * k, (top + 100.0 + 28.0) * k)
+    (CORNERS.len() as f64 * PITCH * k, (top + 100.0 + 28.0) * k)
 }
 
 /// The outlines and the fills of a float, each panel named inside it.
@@ -432,6 +468,7 @@ fn as_component(pill: &Pill) -> Option<PillProps> {
         Trail::Battery(charge) => Some(Trail_::Battery(charge)),
         Trail::Switch(knob) => Some(Trail_::Switch(knob > 0.5)),
         Trail::Tags(tags) => Some(Trail_::Tags(tags.to_vec())),
+        Trail::Count(n) => Some(Trail_::Count(n.into())),
     };
     Some(PillProps {
         size: pill.size,
@@ -445,6 +482,8 @@ fn as_component(pill: &Pill) -> Option<PillProps> {
         autofocus: false,
         onpress: None,
         chosen: None,
+        slides: false,
+        off: false,
         aims: None,
         onfocus: None,
     })
@@ -453,8 +492,8 @@ fn as_component(pill: &Pill) -> Option<PillProps> {
 fn pills_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     use crate::icons::{self, Icon};
     use crate::widgets::{
-        dashed_tag, keyboard_tag, open_tag, switch, tag, tag_ring, Look, Size, Tag, SWITCH_W,
-        TAG_IN_TEXT, TAG_ON_CARD, TAG_ON_STREAM,
+        dashed_tag, keyboard_tag, open_tag, switch, tag, tag_ring, Look, Size, Tag, TAG_IN_TEXT,
+        TAG_ON_CARD, TAG_ON_STREAM,
     };
     use pf_client_core::lucide;
     use pf_client_core::menu_nav::PadBattery;
@@ -694,7 +733,7 @@ fn pills_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f6
     label(c, ui, fonts, "Switch", 0.0, cy, k);
     let mut x = NAME_W * k;
     for (glide, enabled) in [(0.0, true), (0.5, true), (1.0, true), (1.0, false)] {
-        x += SWITCH_W * k;
+        x += crate::theme::size::SWITCH_W * k;
         switch(c, ui, (x, cy), glide, enabled, k);
         x += GAP * k;
     }
@@ -750,6 +789,7 @@ fn OnSheet(
 ) -> Element {
     rsx! {
         kit::Sheet { title, hints, shape, video, width, height, onclose: |()| (),
+            place: if video { kit::Place::Foot } else { kit::Place::Middle },
             paint { grow: true, painter: Painted::new(row) }
         }
     }
@@ -814,7 +854,13 @@ fn on_notice(
 
 /// The pieces that their painter stands between two pixels: a notice, for what its words take, and a
 /// sheet, for what its title takes.
-const BETWEEN: [&str; 4] = ["Notice", "Low notice", "One line", "Two lines"];
+const BETWEEN: [&str; 5] = [
+    "Notice",
+    "Low notice",
+    "Narrow, titled",
+    "One line",
+    "Two lines",
+];
 
 /// Sheets where something other than their own size says how large they are: a narrow screen, a low
 /// one, and a title. And a notice in a region too low for it.
@@ -875,7 +921,7 @@ fn sheets_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f
             hints: &hints,
             width,
             // Even in all, so that the card's middle is on a whole pixel.
-            height: 61.0,
+            height: 62.0,
             look,
             shape: sheet::Shape::Rows,
         };

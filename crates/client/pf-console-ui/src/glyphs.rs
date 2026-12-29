@@ -247,7 +247,7 @@ const BADGE_D: f64 = 22.0; // dp
 pub const HINT_PAD: f64 = 13.0;
 /// Between one hint and the next, and between a hint's glyph and its label, dp.
 const HINT_GAP: f64 = 18.0;
-const GLYPH_GAP: f64 = 7.0;
+pub(crate) const GLYPH_GAP: f64 = 7.0;
 
 /// The width and height [`hint_row`] takes for `hints` in `style`, px, without drawing it.
 /// A hint the style has no glyph for takes no room; with none left the row is empty.

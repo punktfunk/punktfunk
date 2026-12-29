@@ -1,11 +1,292 @@
-//! What is drawn under or round content: [`panel`] and its [`PanelStroke`], a card's state
-//! ([`card`]), the focus ring and halo, the drop shadow, the spinner, and the recede matrix a
-//! neighbouring card is drawn through. Holds no text and no icon.
-//! `recede_matrix_is_identity_at_the_focus` and its neighbours pin the recede.
+//! What is drawn under or round content. Five surfaces carry the console: [`rest`], [`sheet`],
+//! [`neutral`], [`on_picture`] and [`first_action`]. Each fills a rounded rectangle from its top
+//! to its foot and draws the hairline that light from above leaves on its edge. [`toast`] and
+//! [`tag`] are the two small floats, and [`veil`] dims what lies under a sheet.
+//!
+//! In the reduced interface a sheet and a neutral plate are opaque and cast no shadow, and
+//! nothing blurs. Over a stream nothing blurs either: the console's surface holds none of the
+//! picture.
+//!
+//! Beside them: [`panel`] and its [`PanelStroke`], a card's state ([`card`]), the focus ring and
+//! halo, the drop shadow, the spinner, and the recede matrix a neighbouring card is drawn
+//! through. Holds no text and no icon. `recede_matrix_is_identity_at_the_focus` and its
+//! neighbours pin the recede.
 
 use super::frame::Frame;
-use super::paint::{fill, shaded_stroke, stroke};
-use skia_safe::{Canvas, Color4f, MaskFilter, PathEffect, RRect, Rect};
+use super::paint::{fill, shaded, shaded_stroke, soft_shadow, stroke};
+use super::tokens::{Tone, HAIRLINE};
+use crate::blur::{self, Band};
+use skia_safe::{gradient, Canvas, Color4f, MaskFilter, PathEffect, Point, RRect, Rect, TileMode};
+
+/// What a surface is made of, from its top to its foot: its fill and its hairline.
+type Falls = [Color4f; 2];
+
+/// The rest surface: its fill, white, and its hairline, the ink, on a dark and on a pale field.
+const REST_FILL: [f32; 2] = [0.075, 0.035];
+const REST_EDGE: [f32; 2] = [0.17, 0.04];
+const REST_FILL_PALE: [f32; 2] = [0.66, 0.42];
+const REST_EDGE_PALE: [f32; 2] = [0.13, 0.06];
+/// A sheet: how light its dark is, how strong it covers, and its white hairline.
+const SHEET_LUMA: [f32; 2] = [0.156, 0.077];
+const SHEET_FILL: [f32; 2] = [0.84, 0.90];
+const SHEET_EDGE: [f32; 2] = [0.28, 0.05];
+const SHEET_BLUR: f64 = 30.0;
+/// What dims the screen under a sheet: how light, and how strong.
+const VEIL_LUMA: f32 = 0.029;
+const VEIL: f32 = 0.60;
+/// Over a stream: near black, that takes no colour from the palette.
+const NEUTRAL: Color4f = Color4f::new(18.0 / 255.0, 16.0 / 255.0, 28.0 / 255.0, 0.80);
+const NEUTRAL_EDGE: [f32; 2] = [0.26, 0.05];
+/// On a picture: near black, over a blur of it.
+const PICTURE: Color4f = Color4f::new(16.0 / 255.0, 14.0 / 255.0, 28.0 / 255.0, 1.0);
+const PICTURE_FILL: [f32; 2] = [0.50, 0.62];
+const PICTURE_EDGE: [f32; 2] = [0.10, 0.10];
+const PICTURE_BLUR: f64 = 24.0;
+/// A toast: the dark it is made of and its line; white on a pale field.
+const TOAST_LUMA: f32 = 0.054;
+const TOAST_FILL: f32 = 0.86;
+const TOAST_BLUR: f64 = 20.0;
+/// The line round a small float: a toast, a tag.
+const FLOAT_EDGE: [f32; 2] = [0.14, 0.14];
+/// The words on a fill of light ink.
+const DARK_WORDS: Color4f = Color4f::new(22.0 / 255.0, 19.0 / 255.0, 31.0 / 255.0, 1.0);
+
+/// How far the accent goes to the text's ink where it is an ink itself.
+const ACCENT_LIFT: f32 = 0.45;
+/// What ends or removes something, on a dark and on a pale field.
+const DANGER: Color4f = Color4f::new(1.0, 0.616, 0.616, 1.0);
+const DANGER_PALE: Color4f = Color4f::new(0.698, 0.110, 0.153, 1.0);
+
+/// A shadow: how far it falls, how wide it spreads and how strong it is. Design units.
+struct Shadow {
+    down: f64,
+    wide: f64,
+    alpha: f32,
+}
+const SHEET_SHADOW: Shadow = Shadow {
+    down: 30.0,
+    wide: 80.0,
+    alpha: 0.55,
+};
+/// How far past its card a sheet's shadow reaches, design units: its fall, and three times the
+/// deviation of its blur.
+pub(crate) const SHEET_REACH: f32 = (30.0 + 80.0 * 1.5) as f32;
+const FIRST_SHADOW: Shadow = Shadow {
+    down: 8.0,
+    wide: 24.0,
+    alpha: 0.30,
+};
+const TOAST_SHADOW: Shadow = Shadow {
+    down: 14.0,
+    wide: 40.0,
+    alpha: 0.50,
+};
+
+/// Whether the field is pale, so that ink on it is dark.
+fn pale(ui: &Frame) -> bool {
+    ui.ink.scrim.r > 0.5
+}
+
+/// White at `alpha`, on a surface that is one colour on every palette.
+fn white(ui: &Frame, alpha: f32) -> Color4f {
+    tinted(ui, skia_safe::colors::WHITE, alpha)
+}
+
+/// The field's own dark at `alpha`: the palette's hue, as light as `luma` says.
+fn field_dark(ui: &Frame, luma: f32, alpha: f32) -> Color4f {
+    let c = ui.ink.accent;
+    let own = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let by = luma / own.max(luma);
+    Color4f {
+        r: c.r * by,
+        g: c.g * by,
+        b: c.b * by,
+        a: alpha * ui.opacity,
+    }
+}
+
+/// The ink of words and marks on a fill of full ink: on the first action, on a chosen pill, on
+/// the chip of a tile that is on.
+pub(crate) fn on_ink(ui: &Frame) -> Color4f {
+    match pale(ui) {
+        true => white(ui, 1.0),
+        false => Color4f {
+            a: ui.opacity,
+            ..DARK_WORDS
+        },
+    }
+}
+
+/// The accent as the ink of a small word or a letter: part of the way to the text's ink, so that it
+/// reads on a dark sheet and on a pale page.
+pub(crate) fn accent_ink(ui: &Frame) -> Color4f {
+    let (a, b) = (ui.ink.accent, ui.ink.fg);
+    let mix = |x: f32, y: f32| x + (y - x) * ACCENT_LIFT;
+    Color4f {
+        r: mix(a.r, b.r),
+        g: mix(a.g, b.g),
+        b: mix(a.b, b.b),
+        a: ui.opacity,
+    }
+}
+
+/// The ink of what ends or removes something.
+pub(crate) fn danger(ui: &Frame) -> Color4f {
+    tinted(ui, if pale(ui) { DANGER_PALE } else { DANGER }, 1.0)
+}
+
+/// A list's card, a quiet button, a pill, a text field: light glass that the field shows through.
+pub(crate) fn rest(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, k: f64) {
+    let (fill, edge) = match pale(ui) {
+        true => (REST_FILL_PALE, REST_EDGE_PALE),
+        false => (REST_FILL, REST_EDGE),
+    };
+    let edge = edge.map(|a| ui.fg(a));
+    glass(canvas, rect, corner, fill.map(|a| white(ui, a)), edge, k);
+}
+
+/// A sheet over a screen, and a menu: the field's dark over a blur of what lies there, with a
+/// shadow. It is dark on every palette, so what stands on it has light ink ([`Frame::on_dark`]).
+/// `ui` is the frame of the screen, not that light one: the palette's hue is in it.
+pub(crate) fn sheet(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, k: f64) {
+    let fill = match ui.reduced_ui {
+        true => SHEET_LUMA.map(|luma| field_dark(ui, luma, 1.0)),
+        false => [0, 1].map(|i| field_dark(ui, SHEET_LUMA[i], SHEET_FILL[i])),
+    };
+    cast(canvas, ui, rect, corner, SHEET_SHADOW, k);
+    frost(canvas, ui, rect, corner, SHEET_BLUR, k);
+    let edge = SHEET_EDGE.map(|a| white(ui, a));
+    glass(canvas, rect, corner, fill, edge, k);
+}
+
+/// What dims the screen under a [`sheet`].
+pub(crate) fn veil(canvas: &Canvas, ui: &Frame, rect: Rect) {
+    canvas.draw_rect(rect, &fill(field_dark(ui, VEIL_LUMA, VEIL)));
+}
+
+/// A sheet over a stream: near black, with a shadow. What stands on it has light ink.
+pub(crate) fn neutral(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, k: f64) {
+    let alpha = if ui.reduced_ui { 1.0 } else { NEUTRAL.a };
+    cast(canvas, ui, rect, corner, SHEET_SHADOW, k);
+    let edge = NEUTRAL_EDGE.map(|a| white(ui, a));
+    glass(
+        canvas,
+        rect,
+        corner,
+        [tinted(ui, NEUTRAL, alpha); 2],
+        edge,
+        k,
+    );
+}
+
+/// A small float over a stream, `strength` strong and without a shadow: a tag, a line of
+/// statistics. What stands on it has light ink.
+pub(crate) fn tag(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, strength: f32, k: f64) {
+    let edge = FLOAT_EDGE.map(|a| white(ui, a));
+    glass(
+        canvas,
+        rect,
+        corner,
+        [tinted(ui, NEUTRAL, strength); 2],
+        edge,
+        k,
+    );
+}
+
+/// A control that stands on a cover or on the art of a game: near black over a blur of it. What
+/// stands on it has light ink.
+pub(crate) fn on_picture(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, k: f64) {
+    frost(canvas, ui, rect, corner, PICTURE_BLUR, k);
+    let fill = PICTURE_FILL.map(|a| tinted(ui, PICTURE, a));
+    let edge = PICTURE_EDGE.map(|a| white(ui, a));
+    glass(canvas, rect, corner, fill, edge, k);
+}
+
+/// The one filled thing on a page: full ink with a shadow. Its words take [`on_ink`].
+pub(crate) fn first_action(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, k: f64) {
+    cast(canvas, ui, rect, corner, FIRST_SHADOW, k);
+    let ink = ui.ink(Tone::FULL);
+    glass(canvas, rect, corner, [ink; 2], [ink; 2], k);
+}
+
+/// A message that comes and goes: the field's dark on a dark field, white on a pale one.
+pub(crate) fn toast(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, k: f64) {
+    let strength = if ui.reduced_ui { 1.0 } else { TOAST_FILL };
+    let fill = match pale(ui) {
+        true => white(ui, strength),
+        false => field_dark(ui, TOAST_LUMA, strength),
+    };
+    cast(canvas, ui, rect, corner, TOAST_SHADOW, k);
+    frost(canvas, ui, rect, corner, TOAST_BLUR, k);
+    let edge = FLOAT_EDGE.map(|a| ui.fg(a));
+    glass(canvas, rect, corner, [fill; 2], edge, k);
+}
+
+fn tinted(ui: &Frame, colour: Color4f, alpha: f32) -> Color4f {
+    Color4f {
+        a: alpha * ui.opacity,
+        ..colour
+    }
+}
+
+/// A rounded rectangle, `corner` in design units, with its hairline inside its edge.
+fn glass(canvas: &Canvas, rect: Rect, corner: f64, fill: Falls, edge: Falls, k: f64) {
+    let c = (corner * k) as f32;
+    #[cfg(test)]
+    shapes::drawn(canvas, rect, c);
+    let falls = |colours: Falls| {
+        gradient::shaders::linear_gradient(
+            (Point::new(0.0, rect.top), Point::new(0.0, rect.bottom)),
+            &gradient::Gradient::new(
+                gradient::Colors::new_evenly_spaced(&colours, TileMode::Clamp, None),
+                gradient::Interpolation::default(),
+            ),
+            None,
+        )
+    };
+    let mut under = shaded();
+    under.set_shader(falls(fill));
+    canvas.draw_rrect(RRect::new_rect_xy(rect, c, c), &under);
+    let w = ((HAIRLINE * k) as f32).max(1.0);
+    let (inner, c) = (rect.with_inset((w / 2.0, w / 2.0)), c - w / 2.0);
+    let mut line = shaded_stroke(w);
+    line.set_shader(falls(edge));
+    canvas.draw_rrect(RRect::new_rect_xy(inner, c, c), &line);
+}
+
+/// `shadow` of a rounded rectangle, only outside it: glass shows what lies under. The reduced
+/// interface has none.
+fn cast(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, shadow: Shadow, k: f64) {
+    if ui.reduced_ui {
+        return;
+    }
+    let c = (corner * k) as f32;
+    let round = |r: Rect| RRect::new_rect_xy(r, c, c);
+    canvas.save();
+    canvas.clip_rrect(round(rect), skia_safe::ClipOp::Difference, true);
+    let p = soft_shadow(shadow.alpha * ui.opacity, (shadow.wide / 2.0 * k) as f32);
+    canvas.draw_rrect(round(rect.with_offset((0.0, (shadow.down * k) as f32))), &p);
+    canvas.restore();
+}
+
+/// Blurs what the canvas holds under a rounded rectangle, everywhere alike. The band's ramp is
+/// laid so far past the foot that all of the rectangle is on its full part.
+fn frost(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, sigma: f64, k: f64) {
+    if ui.reduced_ui {
+        return;
+    }
+    let c = (corner * k) as f32;
+    canvas.save();
+    canvas.clip_rrect(RRect::new_rect_xy(rect, c, c), None, true);
+    let band = Band {
+        edge: rect.bottom,
+        clear: rect.top - 2.0 * rect.height(),
+        sigma: (sigma * k) as f32,
+        over: 0.0,
+    };
+    blur::backdrop(canvas, ui, rect, band);
+    canvas.restore();
+}
 
 pub enum PanelStroke {
     /// Hairline at this alpha (rows, pills).
@@ -250,23 +531,30 @@ pub fn drop_shadow(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f32, k: f32,
     canvas.restore();
 }
 
-/// Loading spinner. `t` is the shell clock.
+/// A spinner's line, a share of its radius, and the strength of the ring its arc runs round on.
+const SPINNER_LINE: f64 = 2.0 / 9.0;
+const SPINNER_RING: f32 = 0.25;
+
+/// Loading spinner: a quarter of a ring, on its way round the rest of it. `t` is the shell clock.
 pub fn spinner(canvas: &Canvas, ui: &Frame, cx: f64, cy: f64, r: f64, t: f64) {
+    spinner_in(canvas, ui.ink(Tone::FULL), (cx, cy), r, t);
+}
+
+/// The spinner in an ink of its caller's.
+pub(crate) fn spinner_in(canvas: &Canvas, ink: Color4f, (cx, cy): (f64, f64), r: f64, t: f64) {
     let start = (t * 300.0) % 360.0;
-    let mut paint = stroke(ui.fg(0.85), (r / 5.0) as f32);
-    paint.set_stroke_cap(skia_safe::PaintCap::Round);
-    canvas.draw_arc(
-        Rect::from_xywh(
-            (cx - r) as f32,
-            (cy - r) as f32,
-            2.0 * r as f32,
-            2.0 * r as f32,
-        ),
-        start as f32,
-        270.0,
-        false,
-        &paint,
-    );
+    let line = r * SPINNER_LINE;
+    let on = (r - line / 2.0) as f32;
+    let (cx, cy) = (cx as f32, cy as f32);
+    let ring = Color4f {
+        a: ink.a * SPINNER_RING,
+        ..ink
+    };
+    canvas.draw_circle((cx, cy), on, &stroke(ring, line as f32));
+    let mut arc = stroke(ink, line as f32);
+    arc.set_stroke_cap(skia_safe::PaintCap::Round);
+    let round = Rect::from_ltrb(cx - on, cy - on, cx + on, cy + on);
+    canvas.draw_arc(round, start as f32, 90.0, false, &arc);
 }
 
 #[cfg(test)]
@@ -373,6 +661,63 @@ mod tests {
         assert_eq!(CardState::Offered.share(true), 1.0);
         assert_eq!(CardState::Resting.share(false), QUIET);
         assert_eq!(CardState::Held.share(true), QUIET_FOCUSED);
+    }
+
+    /// The surfaces on a flat field of `ground`, and the pixel in the middle of each.
+    fn middle(ground: Color4f, draw: impl Fn(&Canvas, Rect)) -> [u8; 3] {
+        let mut surface = skia_safe::surfaces::raster_n32_premul((300, 200)).unwrap();
+        surface.canvas().clear(ground);
+        draw(surface.canvas(), Rect::from_xywh(50.0, 50.0, 200.0, 100.0));
+        let c = surface.peek_pixels().unwrap().get_color((150, 100));
+        [c.r(), c.g(), c.b()]
+    }
+
+    /// The reduced interface's sheet and neutral plate cover what lies under them, and cast no
+    /// shadow. In the full interface a little of it shows.
+    #[test]
+    fn a_reduced_sheet_is_opaque() {
+        use skia_safe::colors::{BLACK, WHITE};
+        for plate in [sheet, neutral] {
+            for (reduced, covers) in [(true, true), (false, false)] {
+                let ui = Frame::new(
+                    Ink::of(crate::palette::palette("violet")),
+                    false,
+                    reduced,
+                    0.0,
+                );
+                let on = |ground| middle(ground, |c, r| plate(c, &ui, r, 28.0, 1.0));
+                assert_eq!(on(BLACK) == on(WHITE), covers, "reduced: {reduced}");
+            }
+        }
+    }
+
+    /// Words on a fill of full ink read on every palette.
+    #[test]
+    fn words_read_on_a_fill_of_ink() {
+        for p in &crate::palette::PALETTES {
+            let ui = Frame::new(Ink::of(p), false, false, 0.0);
+            let ratio = crate::theme::contrast(on_ink(&ui), ui.ink(Tone::FULL));
+            assert!(ratio > 7.0, "{}: {ratio}", p.id);
+        }
+    }
+
+    /// Light words read on a sheet of every palette, over a white screen too.
+    #[test]
+    fn light_words_read_on_every_sheet() {
+        let white = skia_safe::colors::WHITE;
+        for p in &crate::palette::PALETTES {
+            let ui = Frame::new(Ink::of(p), false, false, 0.0);
+            let under = crate::theme::over(field_dark(&ui, VEIL_LUMA, VEIL), white);
+            for i in 0..2 {
+                let plate = field_dark(&ui, SHEET_LUMA[i], SHEET_FILL[i]);
+                let plate = crate::theme::over(plate, under);
+                let ratio = crate::theme::contrast(white, plate);
+                assert!(ratio > 7.0, "{}: {ratio}", p.id);
+                let dark = ui.on_dark().unwrap_or(ui.dim(1.0));
+                let ratio = crate::theme::contrast(accent_ink(&dark), plate);
+                assert!(ratio > 4.5, "the accent on {}: {ratio}", p.id);
+            }
+        }
     }
 
     /// A panel is a hairline round a bare field: nothing fills it, the edge draws.

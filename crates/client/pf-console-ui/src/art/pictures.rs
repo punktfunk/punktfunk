@@ -2,9 +2,11 @@
 //! it runs out into, and the logo. A cover can be had the same way, for a title with nothing wide.
 //!
 //! A page says each frame which it draws ([`TitleArt::want`]) and draws what has arrived
-//! ([`TitleArt::get`]). [`stands`] is what a place shows of a title that lacks some of them.
+//! ([`TitleArt::get`]). [`stands`] is what a place shows of a title that lacks some of them. What the
+//! kit's pieces take is made of that: [`TitleArt::opened`] for a cover that opens, and
+//! [`TitleArt::behind`] for a page.
 
-use super::{decode_near, ArtBudget, Worker};
+use super::{decode_near, ArtBudget, Pic, Worker};
 use crate::library::{DecodedPoster, LibraryGame, LibraryShared};
 use crate::model::RequestKey;
 use crate::theme::{art_sampling, fill, shaded};
@@ -32,8 +34,10 @@ const MOST_PIXELS: i64 = 7680 * 4320;
 /// A place for one picture of a title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
-    /// Behind a page, or a card opened wide.
+    /// Behind a page.
     Wide,
+    /// A cover that has opened to the shape of a wide picture.
+    Opened,
     /// A tile of a grid or a shelf.
     Cover,
 }
@@ -45,17 +49,22 @@ pub(crate) enum Stands {
     WideLogo,
     /// The wide picture with the title's name set on it.
     WideName,
+    /// The header, which has the name in it.
+    Header,
     Cover,
     /// The title's name, set as a cover.
     Name,
 }
 
 /// What `place` shows of a title that has the pictures `can` says it has: the first of
-/// [`Stands`], in order, that they allow. A cover's place shows nothing wide.
+/// [`Stands`], in order, that they allow. A cover's place shows nothing wide, and a header is too
+/// small for a page. A [`Place::Opened`] place that stands as a cover or a name does not open.
 pub(crate) fn stands(place: Place, can: impl Fn(ArtKind) -> bool) -> Stands {
+    let wide = place != Place::Cover && can(ArtKind::Wide);
     match place {
-        Place::Wide if can(ArtKind::Wide) && can(ArtKind::Logo) => Stands::WideLogo,
-        Place::Wide if can(ArtKind::Wide) => Stands::WideName,
+        _ if wide && can(ArtKind::Logo) => Stands::WideLogo,
+        _ if wide => Stands::WideName,
+        Place::Opened if can(ArtKind::Header) => Stands::Header,
         _ if can(ArtKind::Cover) => Stands::Cover,
         _ => Stands::Name,
     }
@@ -78,6 +87,38 @@ impl PartialEq for Picture {
     fn eq(&self, other: &Picture) -> bool {
         self.image.unique_id() == other.image.unique_id()
     }
+}
+
+/// The wide picture of a title in a cover that has opened, and how that says the title's name.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Wide {
+    pub(crate) picture: Pic,
+    pub(crate) name: Named,
+}
+
+/// How a picture says whose it is.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Named {
+    /// With the logo on it, once that has come.
+    Logo(Option<Pic>),
+    /// With the name set on it.
+    Set,
+    /// The name is in the picture itself.
+    Drawn,
+}
+
+/// What a page has behind it of the title it is about.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum Behind {
+    /// The title has no picture: the console's own background.
+    #[default]
+    Nothing,
+    /// A picture is on its way. What was there stays until it has come.
+    Waits,
+    /// This picture, running out into its blurred copy.
+    Picture(Pic, Option<Pic>),
+    /// A blurred copy alone, of a picture that is not made for a page.
+    Blurred(Pic),
 }
 
 type Px = (i32, i32);
@@ -169,6 +210,56 @@ impl TitleArt {
     pub(crate) fn can(&self, game: &LibraryGame, kind: ArtKind) -> bool {
         let none = |s: &Slot| s.picture.is_none() && s.answered.is_some();
         game.art.has(kind) && !self.slot(&game.id, kind).is_some_and(none)
+    }
+
+    /// Wants what `game`'s cover needs to open `size` px large, with `logo` px for the logo. Said every
+    /// frame for the title in focus and then for its neighbours, as [`Self::want`] is.
+    pub(crate) fn want_opened(&mut self, game: &LibraryGame, size: Px, logo: Px) {
+        match stands(Place::Opened, |kind| self.can(game, kind)) {
+            Stands::WideLogo => {
+                self.want(&game.id, ArtKind::Wide, size);
+                self.want(&game.id, ArtKind::Logo, logo);
+            }
+            Stands::WideName => self.want(&game.id, ArtKind::Wide, size),
+            Stands::Header => self.want(&game.id, ArtKind::Header, size),
+            Stands::Cover | Stands::Name => {}
+        }
+    }
+
+    /// What `game`'s cover opens into, once its picture is here. `None`: it stays closed.
+    pub(crate) fn opened(&self, game: &LibraryGame) -> Option<Wide> {
+        let here = |kind| self.get(&game.id, kind).map(|p| Pic(p.image.clone()));
+        let (kind, name) = match stands(Place::Opened, |kind| self.can(game, kind)) {
+            Stands::WideLogo => (ArtKind::Wide, Named::Logo(here(ArtKind::Logo))),
+            Stands::WideName => (ArtKind::Wide, Named::Set),
+            Stands::Header => (ArtKind::Header, Named::Drawn),
+            Stands::Cover | Stands::Name => return None,
+        };
+        let picture = here(kind)?;
+        Some(Wide { picture, name })
+    }
+
+    /// Wants what a page about `game` has behind it, in a place of `size` px, and says what is there
+    /// of it. A page taller than it is wide has the cover, which is made for that shape. Any other has
+    /// the wide picture, and without one the cover's blurred copy. The logo is the page's own to want.
+    pub(crate) fn behind(&mut self, game: &LibraryGame, size: Px) -> Behind {
+        let tall = size.1 > size.0;
+        let kinds = match tall {
+            true => [ArtKind::Cover, ArtKind::Wide],
+            false => [ArtKind::Wide, ArtKind::Cover],
+        };
+        let Some(kind) = kinds.into_iter().find(|kind| self.can(game, *kind)) else {
+            return Behind::Nothing;
+        };
+        self.want(&game.id, kind, size);
+        let Some(p) = self.get(&game.id, kind) else {
+            return Behind::Waits;
+        };
+        let blurred = p.blurred.clone().map(Pic);
+        match (kind, tall, blurred) {
+            (ArtKind::Cover, false, Some(blurred)) => Behind::Blurred(blurred),
+            (_, _, blurred) => Behind::Picture(Pic(p.image.clone()), blurred),
+        }
     }
 
     fn slot(&self, id: &str, kind: ArtKind) -> Option<&Slot> {
@@ -340,7 +431,7 @@ mod tests {
     use crate::shell::{gpu_cache_budget, DEFAULT_GPU_CACHE_BYTES, MIN_GPU_CACHE_BYTES};
     use crate::theme::{Frame, Tone};
     use pf_client_core::library::Artwork;
-    use ArtKind::{Cover, Logo, Wide};
+    use ArtKind::{Cover, Header, Logo, Wide};
 
     const ROOM: Px = (1920, 1080);
     const TV: ArtBudget = ArtBudget::TV;
@@ -371,7 +462,7 @@ mod tests {
                 portrait: url(Cover),
                 hero: url(Wide),
                 logo: url(Logo),
-                header: None,
+                header: url(Header),
             },
             ..Default::default()
         }
@@ -394,23 +485,109 @@ mod tests {
         asks.len()
     }
 
-    /// The four kinds, then with each one left out, for both places.
+    /// What a title has, and what each place shows of it: a page, an opened cover, a cover.
     #[test]
     fn a_place_falls_back_in_order() {
-        let table: [(&[ArtKind], Stands, Stands); 7] = [
-            (&[Cover, Wide, Logo], Stands::WideLogo, Stands::Cover),
-            (&[Cover, Wide], Stands::WideName, Stands::Cover),
-            (&[Wide], Stands::WideName, Stands::Name),
-            (&[Cover, Logo], Stands::Cover, Stands::Cover),
-            (&[Cover], Stands::Cover, Stands::Cover),
-            (&[Logo], Stands::Name, Stands::Name),
-            (&[], Stands::Name, Stands::Name),
+        use Stands::{Name, WideLogo, WideName};
+        let table: [(&[ArtKind], [Stands; 3]); 9] = [
+            (
+                &[Cover, Wide, Header, Logo],
+                [WideLogo, WideLogo, Stands::Cover],
+            ),
+            (&[Cover, Wide, Header], [WideName, WideName, Stands::Cover]),
+            (&[Wide], [WideName, WideName, Name]),
+            (
+                &[Cover, Header, Logo],
+                [Stands::Cover, Stands::Header, Stands::Cover],
+            ),
+            (&[Header], [Name, Stands::Header, Name]),
+            (&[Cover, Logo], [Stands::Cover; 3]),
+            (&[Cover], [Stands::Cover; 3]),
+            (&[Logo], [Name; 3]),
+            (&[], [Name; 3]),
         ];
-        for (has, wide, cover) in table {
-            let can = |kind| has.contains(&kind);
-            assert_eq!(stands(Place::Wide, can), wide, "{has:?}");
-            assert_eq!(stands(Place::Cover, can), cover, "{has:?}");
+        for (has, shows) in table {
+            let places = [Place::Wide, Place::Opened, Place::Cover];
+            let now = places.map(|p| stands(p, |kind| has.contains(&kind)));
+            assert_eq!(now, shows, "{has:?}");
         }
+    }
+
+    /// A cover opens once its wide picture is here, and its logo may come later. One whose wide picture
+    /// does not load opens into its header, with no logo and no name on that.
+    #[test]
+    fn a_cover_opens_once_its_wide_picture_is_here() {
+        let game = title("a", &[Cover, Wide, Header, Logo]);
+        let (red, wide) = (png((40, 20), &[Color::RED]), (426, 240));
+        let step = |art: &mut TitleArt, shared: &LibraryShared, has: &[ArtKind]| {
+            art.want_opened(&game, wide, (190, 100));
+            art.sync(shared, TV, 0.0);
+            for (id, kind) in shared.take_picture_asks() {
+                if has.contains(&kind) {
+                    shared.push_picture(&id, kind, Some(red.clone()));
+                } else if kind == Wide {
+                    shared.push_picture(&id, kind, None);
+                }
+            }
+        };
+        let run = |has: &[ArtKind]| {
+            let (mut art, shared) = (TitleArt::default(), LibraryShared::default());
+            assert_eq!(art.opened(&game), None);
+            (0..5).for_each(|_| step(&mut art, &shared, has));
+            art.opened(&game).map(|w| w.name)
+        };
+        assert_eq!(run(&[Logo, Header]), Some(Named::Drawn));
+        assert_eq!(run(&[Wide]), Some(Named::Logo(None)), "that is on its way");
+        assert!(matches!(run(&[Wide, Logo]), Some(Named::Logo(Some(_)))));
+        assert_eq!(run(&[]), None);
+        let bare = title("a", &[Cover, Logo]);
+        let mut art = TitleArt::default();
+        art.want_opened(&bare, wide, (190, 100));
+        assert!(art.wanted.is_empty() && art.opened(&bare).is_none());
+    }
+
+    /// A title has a cover while its host names one, until that turns out not to decode.
+    #[test]
+    fn a_cover_that_does_not_decode_is_none() {
+        let (mut covers, shared) = (super::super::Covers::default(), LibraryShared::default());
+        let games = [title("a", &[Cover])];
+        assert!(covers.pictured(&games[0]));
+        assert!(!covers.pictured(&title("b", &[Logo])));
+        shared.push_art("a".into(), b"no picture".to_vec());
+        for _ in 0..400 {
+            covers.sync(&shared, "", &games, &[0]);
+            if !covers.pictured(&games[0]) {
+                assert!(covers.shown().get("a").is_none());
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("it still counts as one");
+    }
+
+    /// A page has the title's wide picture behind it, else its cover blurred, else nothing. A tall
+    /// page has the cover itself.
+    #[test]
+    fn a_page_has_the_picture_made_for_its_shape_behind_it() {
+        let (mut art, shared) = (TitleArt::default(), LibraryShared::default());
+        let red = png((60, 90), &[Color::RED]);
+        shared.push_art("a".into(), red.clone());
+        let mut run = |kinds: &[ArtKind], size: Px| {
+            let game = title("a", kinds);
+            for _ in 0..4 {
+                art.behind(&game, size);
+                art.sync(&shared, TV, 0.0);
+                serve(&shared, Some(&red));
+            }
+            art.behind(&game, size)
+        };
+        let whole = |b: &Behind| matches!(b, Behind::Picture(_, Some(_)));
+        assert!(whole(&run(&[Cover, Wide], (160, 90))));
+        assert!(matches!(run(&[Cover], (160, 90)), Behind::Blurred(_)));
+        assert!(whole(&run(&[Cover, Wide], (90, 160))));
+        assert_eq!(run(&[Logo], (160, 90)), Behind::Nothing);
+        let game = title("new", &[Wide]);
+        assert_eq!(art.behind(&game, (160, 90)), Behind::Waits);
     }
 
     /// A title with four pictures, one with a cover only and one with none, by what their host
@@ -423,13 +600,16 @@ mod tests {
                 art: serde_json::from_str(json).unwrap(),
                 ..title("a", &[])
             };
-            [Place::Wide, Place::Cover].map(|p| stands(p, |kind| art.can(&game, kind)))
+            let places = [Place::Wide, Place::Opened, Place::Cover];
+            places.map(|p| stands(p, |kind| art.can(&game, kind)))
         };
         let four = r#"{"portrait":"/p","hero":"/h","logo":"/l","header":"/w"}"#;
-        assert_eq!(on(four), [Stands::WideLogo, Stands::Cover]);
-        assert_eq!(on(r#"{"portrait":"/p"}"#), [Stands::Cover; 2]);
-        assert_eq!(on(r#"{"header":"/w"}"#), [Stands::Cover; 2]);
-        assert_eq!(on("{}"), [Stands::Name; 2]);
+        let wide = Stands::WideLogo;
+        assert_eq!(on(four), [wide, wide, Stands::Cover]);
+        assert_eq!(on(r#"{"portrait":"/p"}"#), [Stands::Cover; 3]);
+        let header = [Stands::Cover, Stands::Header, Stands::Cover];
+        assert_eq!(on(r#"{"header":"/w"}"#), header);
+        assert_eq!(on("{}"), [Stands::Name; 3]);
     }
 
     /// A picture that the host names and does not have, or that is no picture, gives its place to
