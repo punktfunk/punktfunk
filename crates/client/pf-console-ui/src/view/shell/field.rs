@@ -109,7 +109,8 @@ impl Painter for Field {
 /// A tray, out to the canvas's edges on its side of the screen. It takes the background's ground
 /// colour on a pale one, and where words stand over the rows at the foot. That goes with the last of
 /// the rows under it, as the run-up does. On a title's picture it is as on a dark background, and what
-/// stands behind words is the picture's own dark.
+/// stands behind words is the picture's own dark. The top of the picture stays sharp until rows come up
+/// over it.
 #[derive(PartialEq)]
 pub(crate) struct Tray(pub(crate) Scene, pub(crate) Toward);
 
@@ -138,6 +139,10 @@ impl Painter for Tray {
             blur,
             picture,
         } = scene.fill.get();
+        let blur = match toward {
+            Toward::Top => blur * (1.0 - picture * (1.0 - past[0])),
+            Toward::Bottom => blur,
+        };
         tray(canvas, ui, to, *toward, k, blur);
         let pale = ui.ink.scrim.r > 0.5;
         // Where no words say so it is full where the bar and the legend start.

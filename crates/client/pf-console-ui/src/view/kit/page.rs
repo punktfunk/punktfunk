@@ -470,13 +470,14 @@ const LOGO: [(f64, f64); 2] = [(380.0, 142.0), (288.0, 108.0)];
 const NAME_FOOT: [f64; 2] = [18.0, 12.0];
 /// The first of those where the page has no actions: the logo is on the bright part of the picture,
 /// the facts on the dark one.
-const NAME_FOOT_HIGH: f64 = 112.0;
+const NAME_FOOT_HIGH: f64 = 135.0;
 /// From the facts to the actions, and from what stands over the children to them.
 const FACTS_FOOT: f64 = 20.0;
 const HEAD_FOOT: f64 = 64.0;
-const HEAD_FOOT_LOW: f64 = 14.0;
-/// From the last words to the legend. A shelf stands right over that.
+const HEAD_FOOT_LOW: f64 = 18.0;
+/// From the last words to the legend's band, and from a shelf.
 const WORDS_FOOT: f64 = 38.0;
+const SHELF_FOOT: f64 = 4.0;
 /// Between two actions.
 const ACTION_GAP: f64 = 12.0;
 /// The cover of a title that has no wide picture, and the space after it.
@@ -529,7 +530,7 @@ pub(crate) fn PicturePage(
     };
     let low = actions.is_none() && children.is_some();
     let (head_foot, foot) = match low {
-        true => (HEAD_FOOT_LOW, 0.0),
+        true => (HEAD_FOOT_LOW, SHELF_FOOT),
         false => (HEAD_FOOT, WORDS_FOOT),
     };
     let name_foot = match low && !narrow && !area().short() {
