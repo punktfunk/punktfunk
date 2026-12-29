@@ -863,6 +863,12 @@ impl NvencCudaEncoder {
         Ok(enc)
     }
 
+    /// Keep one reference picture, for a client whose decoder keeps one. Call before the first
+    /// frame, which opens the session; a re-init keeps it.
+    pub fn set_single_reference(&mut self, single: bool) {
+        self.s.single_reference = single;
+    }
+
     /// The encoder around a session that has not opened.
     fn around(s: NvSession, facts: Facts) -> Self {
         Self {

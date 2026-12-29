@@ -1585,6 +1585,7 @@ mod session_tests {
                 sdr_bit_depth: 8,
                 kept_hdr: None,
                 slices: 1, // no-request default; hardware decoders get single-slice AUs
+                single_reference: false,
                 encrypt_video: false,
                 studio_asked: crate::session_plan::StudioAsk::default(),
                 encoder: crate::encode::resolve(),
