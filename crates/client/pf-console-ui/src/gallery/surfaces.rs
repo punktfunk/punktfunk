@@ -299,6 +299,7 @@ fn page_rows(_: ()) -> Element {
                 Row { low, label: "On", end: End::Switch(true) }
                 Row { low, label: "Off", icon: icon(lucide::MIC), value: "Not here", end: End::Steps, off: true }
                 Row { low, label: "Off", end: End::Switch(true), off: true }
+                Row { low, label: "Refused", icon: icon(lucide::POWER), note: "An app prevents it", off: true }
                 Row { low, label: "Loading", icon: icon(lucide::GAUGE), loading: true }
                 Row { low, label: "Remove host", icon: icon(lucide::X), danger: true }
             }

@@ -351,6 +351,7 @@ pub(crate) fn ListPage(
 }
 
 /// A scroll with rows in `room`, `lead` from its left, and what stands beside them on a `wide` screen.
+/// Without anything there the rows are no wider than next to it.
 /// The scroll reaches over the space at both sides, so that it does not cut the focus plate there.
 #[component]
 fn Rows(
@@ -374,6 +375,7 @@ fn Rows(
             let by = ((free - gap) / (ROWS_W + most)).min(1.0);
             (ROWS_W * by, most * by)
         }
+        None if wide => (free.min(ROWS_W), 0.0),
         None => (free, 0.0),
     };
     let trail = beside.map_or(edge, |(gap, _)| gap);

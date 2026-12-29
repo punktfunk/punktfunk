@@ -5,7 +5,8 @@
 //! [`Heading`](super::Heading) part groups of them.
 //!
 //! Both fill the width of what holds them. Focus is the plate on the row's own edge, and a chosen
-//! row is filled. A row that is `off` stands in the weakest ink and takes no focus.
+//! row is filled. A row that is `off` stands in the weakest ink and takes no focus, but for a [`Row`]
+//! whose `note` says why: focus finds that one, so that the reason is read out too.
 
 use crate::anim::{springs, EntranceAt};
 use crate::icons::{self, Icon};
@@ -38,6 +39,9 @@ pub(super) const SHEET_PAD: f64 = 12.0;
 /// Between the name and the state under it: the middles of the two lines, from the row's own.
 const NAME_UP: f64 = 11.0;
 const STATE_DOWN: f64 = 11.0;
+/// The same of a row's label and the note under it, which share the height of one line.
+const LABEL_UP: f64 = 9.0;
+const NOTE_DOWN: f64 = 10.0;
 
 /// What stands at the end of a row.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -78,6 +82,8 @@ pub(crate) fn Row(
     value: Option<String>,
     /// What stands there while it is set to nothing, as in an empty text field.
     hint: Option<String>,
+    /// Under the label, smaller: why the row is `off`.
+    note: Option<String>,
     #[props(default)] end: End,
     #[props(default)] low: bool,
     /// It removes or ends something: its words are red.
@@ -100,10 +106,12 @@ pub(crate) fn Row(
     onstep: Option<EventHandler<i32>>,
     onfocus: Option<EventHandler<()>>,
 ) -> Element {
-    let spoken = match value.as_ref().or(hint.as_ref()) {
-        Some(value) => format!("{label}, {value}"),
-        None => label.clone(),
-    };
+    let spoken = [
+        Some(&label),
+        value.as_ref().or(hint.as_ref()),
+        note.as_ref(),
+    ];
+    let spoken: Vec<&str> = spoken.into_iter().flatten().map(String::as_str).collect();
     let knob = match end {
         End::Switch(on) => Some(To(f64::from(u8::from(on)), springs::FOCUS.kc())),
         _ => None,
@@ -113,14 +121,14 @@ pub(crate) fn Row(
         paint {
             id,
             fill: true,
-            focusable: (!off).then_some(corner::BLOCK),
+            focusable: (!off || note.is_some()).then_some(corner::BLOCK),
             flush: true,
             autofocus,
             enter,
-            label: spoken,
+            label: spoken.join(", "),
             value: value.clone().filter(|_| end == End::Steps),
             number: knob,
-            painter: Painted::new(Line { label, icon, value, hint, end, low, danger, chosen, off, loading }),
+            painter: Painted::new(Line { label, icon, value, hint, note, end, low, danger, chosen, off, loading }),
             onactivate: move |_| onpick.iter().for_each(|f| f.call(())),
             onpress: move |_| onpress.iter().for_each(|f| f.call(())),
             onfocus: move |_| onfocus.iter().for_each(|f| f.call(())),
@@ -145,6 +153,7 @@ struct Line {
     icon: Option<Icon>,
     value: Option<String>,
     hint: Option<String>,
+    note: Option<String>,
     end: End,
     low: bool,
     danger: bool,
@@ -187,17 +196,15 @@ impl Painter for Line {
                 mark(canvas, icon, x, cy, ICON, k, tint);
                 x += (ICON + ROW_PAD) * k;
             }
-            let end = self.end(canvas, ui, fonts, rect, k, look);
+            let room = self.end(canvas, ui, fonts, rect, k, look) - ROW_PAD * k - x;
+            let up = self.note.as_ref().map_or(0.0, |_| LABEL_UP * k);
             let words = fonts.at(Type::ROW, k);
-            fitted(
-                canvas,
-                &words,
-                &self.label,
-                x,
-                cy,
-                named,
-                end - ROW_PAD * k - x,
-            );
+            fitted(canvas, &words, &self.label, x, cy - up, named, room);
+            if let Some(note) = &self.note {
+                let small = fonts.at(Type::NOTE, k);
+                let ink = ui.ink(Tone::SECOND);
+                fitted(canvas, &small, note, x, cy + NOTE_DOWN * k, ink, room);
+            }
         });
     }
 }

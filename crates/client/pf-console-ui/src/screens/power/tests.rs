@@ -41,6 +41,8 @@ fn labels(menu: &PowerMenu) -> Vec<String> {
 /// What is asked for once `events` are pressed on the menu.
 fn press(events: &[MenuEvent]) -> Outbox {
     let mut bed = Testbed::new(Hosted::of(menu(host())), &[]);
+    // The page has its rows once it knows its room.
+    bed.frames(1);
     for ev in events {
         bed.pad(*ev);
     }
