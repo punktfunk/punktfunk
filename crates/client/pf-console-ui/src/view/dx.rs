@@ -612,6 +612,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "yields" => Attr::Yields(on()),
         "cut" => Attr::Cut(length().map(f64::from)),
         "dark" => Attr::Dark(on()),
+        "ground" => Attr::Ground(on()),
         "aims" => Attr::Aims(on()),
         "bare" => Attr::Bare(on()),
         "outset" => Attr::Outset(length()),
@@ -711,7 +712,7 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
+            width max_width max_share most height fill grow least yields gap padding center edge cut dark ground focusable
             outset flush outlined autofocus aims group line wheel modal label id pin clear whole over
             shift_x shift_y scale opacity enter exit shown held recoil glides moves_children fades_as fades_whole
         }

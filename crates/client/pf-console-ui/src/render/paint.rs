@@ -484,7 +484,7 @@ impl Tree {
         let holds = |n: &NodeId| {
             let on = self.node(*n);
             let drawn = !self.up(*n).any(|n| self.node(n).gone());
-            drawn && (on.dark || matches!(on.kind, Kind::Scroll(_)))
+            drawn && on.is_ground()
         };
         let place = |f: &NodeId| self.targets().iter().position(|t| t == f);
         let focus = self.shows_focus();
@@ -647,8 +647,7 @@ struct View {
     room: Rect,
     clip: Option<Rect>,
     scroll: Option<NodeId>,
-    /// What the focus plate lies on here: the innermost scroll or dark plate ([`super::Attr::Dark`]),
-    /// or the tree.
+    /// What the focus plate lies on here: the innermost [`Node::is_ground`], or the tree.
     ground: Option<NodeId>,
     /// What cuts the focus plate: the dark plate around it ([`super::Attr::Cut`]).
     round: Option<RRect>,
@@ -894,14 +893,17 @@ impl<'a> Walk<'a> {
             self.canvas.clip_rrect(round, None, true);
         }
         let ink = self.ui;
-        let on_plate = n.dark.then_some(View {
+        let ground = n.dark || n.ground;
+        let on_plate = ground.then_some(View {
             ground: Some(node),
-            round: round.or(view.round),
+            round: round.filter(|_| n.dark).or(view.round),
             ..*view
         });
         let view = on_plate.as_ref().unwrap_or(view);
         if n.dark {
             self.ui = self.pass.dark;
+        }
+        if ground {
             self.plate(view);
         }
         // What is lifted looks and is typed into as where it stands in the tree.
@@ -1202,7 +1204,7 @@ impl<'a> Walk<'a> {
 
     /// What the focus plate on `node` lies on ([`View::ground`]).
     fn ground(&self, node: NodeId) -> Option<NodeId> {
-        let holds = |n: &NodeId| self.get(*n).dark || matches!(self.get(*n).kind, Kind::Scroll(_));
+        let holds = |n: &NodeId| self.get(*n).is_ground();
         std::iter::successors(self.nodes.parent(node), |n| self.nodes.parent(*n)).find(holds)
     }
 

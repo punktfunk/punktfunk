@@ -326,6 +326,9 @@ pub(crate) enum Attr {
     /// It stands on a plate that is dark on every palette: what it holds is drawn with light ink
     /// ([`Frame::on_dark`]).
     Dark(bool),
+    /// The focus plate of what it holds is drawn on it, over all that was drawn before it: for what
+    /// stands over a background of its own tree. A scroll and a [`Attr::Dark`] do that unasked.
+    Ground(bool),
     /// Focus can rest on it, on a plate with this corner.
     Focusable(Option<f32>),
     /// Its painter alone shows that it has focus ([`super::Look::focus`]): no plate comes to it.
@@ -512,6 +515,8 @@ pub(super) struct Node {
     pub(super) cut: Option<f64>,
     /// [`Attr::Dark`]
     pub(super) dark: bool,
+    /// [`Attr::Ground`]
+    pub(super) ground: bool,
     /// [`Attr::Carousel`]
     pub(super) carousel: bool,
     /// [`Attr::MovesChildren`]
@@ -560,6 +565,11 @@ pub(super) struct Node {
 }
 
 impl Node {
+    /// The focus plate of what it holds is drawn on it.
+    pub(super) fn is_ground(&self) -> bool {
+        self.dark || self.ground || matches!(self.kind, Kind::Scroll(_))
+    }
+
     /// How the focus plate stands to it.
     pub(super) fn form(&self) -> Form {
         match self.outset {
@@ -1042,6 +1052,7 @@ pub(super) fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         wheel: None,
         cut: None,
         dark: false,
+        ground: false,
         carousel: false,
         moves_children: false,
         over: false,
@@ -1393,6 +1404,7 @@ impl Tree {
             Attr::Wheel(notch) => self.node_mut(node).wheel = notch,
             Attr::Cut(corner) => self.node_mut(node).cut = corner,
             Attr::Dark(on) => self.node_mut(node).dark = on,
+            Attr::Ground(on) => self.node_mut(node).ground = on,
             Attr::Carousel(on) => self.node_mut(node).carousel = on,
             Attr::Over(on) => {
                 self.node_mut(node).over = on;
@@ -2188,7 +2200,7 @@ impl Tree {
         self.focus.filter(|n| !typed && stands(n) && !hides(*n))
     }
 
-    /// The scroll or the dark plate that the focus plate lies on, unless it is taken away.
+    /// The node that the focus plate lies on ([`Node::is_ground`]), unless it is taken away.
     pub(super) fn under_plate(&self) -> Option<NodeId> {
         let on = NodeId::from(self.plate.space()?.0);
         self.nodes.get_node_context(on).map(|_| on)

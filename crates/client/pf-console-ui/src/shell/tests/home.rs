@@ -107,6 +107,87 @@ fn only_a_picture_page_has_its_trays_on_the_picture() {
     }
 }
 
+type Start = fn(&Dump) -> (Shell, ConsoleShared);
+
+/// Each kind of page that the bar stands over, with the bar's chips all there.
+const PAGES: [(&str, Start); 3] = [
+    ("rows", |d| with_sides(with_titles(d, &[]))),
+    ("picture", |d| with_sides(with_picture(d, &[]))),
+    ("pushed", |d| {
+        let mut console = with_sides(with_titles(d, &[]));
+        let rows = Screen::Customize(crate::view::Hosted::of(Default::default()));
+        console.0.push_screen(rows);
+        console
+    }),
+];
+
+/// The run loop splits the window, so the controllers' chip opens the map.
+fn with_sides(mut console: (Shell, ConsoleShared)) -> (Shell, ConsoleShared) {
+    let sides = pf_client_core::sides::Sides::new(4);
+    console.0.set_sides(&sides, sides.keyboard(), |_| None);
+    console
+}
+
+/// A settled frame of `page` with focus on the bar's `chip`, or in the page, and the shell.
+fn on_chip(d: &Dump, page: usize, chip: Option<&str>) -> (Shell, skia_safe::Surface) {
+    let (mut s, _console) = PAGES[page].1(d);
+    let blind = Dump::blind((1280, 800), None);
+    settle(&mut s, &blind, &mut Pictures::default());
+    if let Some(chip) = chip {
+        s.note_input_source(crate::console::InputSource::Pad);
+        assert!(s.enter_bar() && s.picture.go_to(chip), "{chip}");
+    }
+    settle(&mut s, &blind, &mut Pictures::default());
+    let mut surface = d.surface();
+    draw(&mut s, d, &mut surface, 1);
+    (s, surface)
+}
+
+/// The px round `at`, as far as the focus plate stands past it.
+fn ring(at: skia_safe::Rect, out: f64) -> Vec<(i32, i32)> {
+    let own = at.round();
+    let all = at.with_outset((out as f32, out as f32)).round();
+    let inside = |x, y| (own.left..own.right).contains(&x) && (own.top..own.bottom).contains(&y);
+    let row = |y| (all.left..all.right).map(move |x| (x, y));
+    let px = (all.top..all.bottom).flat_map(row);
+    px.filter(|(x, y)| !inside(*x, *y)).collect()
+}
+
+/// Focus on a chip in the bar is seen: round the chip the picture is not what it is without.
+#[test]
+fn focus_in_the_bar_is_seen() {
+    let d = Dump::probe((1280, 800), None);
+    let mut hidden = Vec::new();
+    for (page, (name, _)) in PAGES.iter().enumerate() {
+        let (_, mut without) = on_chip(&d, page, None);
+        let without = without.image_snapshot();
+        for chip in ["pads", "host", "person"] {
+            let (s, mut with) = on_chip(&d, page, Some(chip));
+            let with = with.image_snapshot();
+            let at = s.picture.place(chip).expect("the chip stands");
+            let ring = ring(at, crate::theme::space::CHIP_OUTSET * s.last_k);
+            let red = |of: &skia_safe::Image, px| of.peek_pixels().unwrap().get_color(px).r();
+            let differs = |px: &&(i32, i32)| red(&with, **px).abs_diff(red(&without, **px)) > 6;
+            let seen = ring.iter().filter(differs).count();
+            if seen * 2 < ring.len() {
+                hidden.push(format!("{name} {chip}: {seen} of {} px", ring.len()));
+            }
+        }
+    }
+    assert!(hidden.is_empty(), "{hidden:#?}");
+}
+
+/// Focus on each of the bar's chips, for a look. Variables as [`Dump`] reads them.
+#[test]
+#[ignore]
+fn dump_bar_focus() {
+    let d = Dump::from_env((1280, 800));
+    for (page, chip) in [(0, "pads"), (1, "host"), (2, "person")] {
+        let (_, mut surface) = on_chip(&d, page, Some(chip));
+        d.save(&mut surface, &format!("focus-{chip}"));
+    }
+}
+
 fn save(s: &mut Shell, d: &Dump, name: &str) {
     let mut surface = settle(s, d, &mut Pictures::default());
     d.save(&mut surface, name);

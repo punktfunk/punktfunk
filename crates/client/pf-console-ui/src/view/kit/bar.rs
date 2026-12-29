@@ -479,6 +479,8 @@ pub(crate) fn Bar(
             fill: true,
             height: size::BAR_BAND,
             dark: on_picture,
+            // The shell's background is in the same tree, and would lie over the plate of a chip.
+            ground: true,
             onroom: move |e| take(&mut area, &e),
             if !area().known() {
             } else if narrow {
