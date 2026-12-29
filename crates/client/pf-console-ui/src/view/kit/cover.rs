@@ -4,13 +4,16 @@
 //! A screen keeps its titles in one `Rc<[Title]>` and its pictures in [`Shown`], so that a picture that
 //! arrives builds no title anew.
 
-use crate::anim::springs;
+use crate::anim::{springs, Spring};
 use crate::art::pictures::Wide;
 use crate::art::Shown;
-use crate::render::{Align, Numbers, Painted, Pin, Speed};
-use crate::theme::{corner, fade, Tone};
+use crate::render::{Align, Look, Numbers, Painted, Painter, Pin, Speed};
+use crate::theme::{corner, fade, Fonts, Frame, Tone};
 use crate::view::prelude::*;
-use crate::widgets::framed::{logo_room, Badge, Framed, Front, Over, Under, Words, TALL, WIDE};
+use crate::widgets::framed::{
+    logo_room, Badge, Framed, Front, Over, Picture, Under, Words, TALL, WIDE,
+};
+use skia_safe::{Canvas, Rect};
 use std::rc::Rc;
 
 /// What a cover shows of a title, beside its pictures.
@@ -67,7 +70,7 @@ pub(crate) fn Cover(
     large: bool,
     #[props(default)] words: Words,
     /// The name that this picture has on every page that shows it: from one page to the next it then
-    /// goes as one picture. Nothing goes yet.
+    /// goes as one picture. A page has a name once.
     flies_as: Option<String>,
     /// It has focus, as the screen has it. A press on it is then a pick, and one on any other cover only
     /// brings focus there.
@@ -98,8 +101,9 @@ pub(crate) fn Cover(
         y: Align::Fill,
         air: 0.0,
     };
-    let numbers = Numbers(framed.goals(), Speed::Eased(fade::APPEAR));
-    _ = flies_as;
+    let goals = framed.goals();
+    let picture = Flown(framed.picture(), goals.clone());
+    let numbers = Numbers(goals, Speed::Eased(fade::APPEAR));
     let round = match open || large {
         true => corner::COVER_LARGE,
         false => corner::COVER,
@@ -122,10 +126,37 @@ pub(crate) fn Cover(
             },
             onactivate: call(onpick),
             paint { pin: all, numbers: numbers.clone(), painter: Painted::new(Under(framed.clone())) }
-            // The attribute for `flies_as` goes on this node.
-            paint { pin: all, numbers: numbers.clone(), painter: Painted::new(framed.picture()) }
+            // This node draws the picture and nothing else, so it can fly by itself.
+            paint {
+                pin: all,
+                cut: round,
+                flies_as,
+                numbers: numbers.clone(),
+                painter: Painted::new(picture),
+            }
             paint { pin: all, numbers, painter: Painted::new(Over(framed)) }
         }
+    }
+}
+
+/// A picture that can fly from one page to the next, and the goals of its node's numbers. A picture in
+/// the air has no node, so it has no numbers: it is drawn as it is at those goals.
+#[derive(PartialEq)]
+pub(super) struct Flown(pub(super) Picture, pub(super) Vec<f64>);
+
+impl Painter for Flown {
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
+        self.0.measure(fonts, k, width)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let goals: Vec<Spring> = self.1.iter().copied().map(Spring::rest).collect();
+        let numbers = match look.numbers {
+            [] => &goals,
+            own => own,
+        };
+        let look = Look { numbers, ..*look };
+        self.0.paint(canvas, ui, fonts, rect, k, &look);
     }
 }
 

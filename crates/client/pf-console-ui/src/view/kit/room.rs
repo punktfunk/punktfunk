@@ -5,6 +5,7 @@
 //! and the blurred copy with the shade is one draw over its lower part and all that is below. The
 //! console's own background still shows where a title has no picture.
 
+use super::cover::Flown;
 use crate::anim::springs;
 use crate::art::pictures::Behind;
 use crate::art::Pic;
@@ -89,7 +90,6 @@ pub(crate) fn Room(
     let enter = (!held.over).then_some(Enter::From(fades));
     let [left, top, right, foot] = past;
     let (w, h) = (page().0 + left + right, page().1 + top + foot);
-    _ = flies_as;
     rsx! {
         column {
             pin: all,
@@ -101,15 +101,16 @@ pub(crate) fn Room(
             for id in shown {
                 column { key: "{id}", pin: all, enter, exit: fades, fades_whole: true,
                     if let Some(picture) = picture.clone() {
-                        // The attribute for `flies_as` goes on this node.
+                        // It has sharp corners, so it is not cut.
                         paint {
+                            flies_as: flies_as.clone(),
                             pin: pin(Align::Start, Align::Start),
                             width: w,
                             height: picture_height(w, h),
                             shift_x: To(-left, springs::NAV.kc()),
                             shift_y: To(-top, springs::NAV.kc()),
                             numbers: Numbers(vec![1.0], Speed::Eased(fade::APPEAR)),
-                            painter: Painted::new(Picture::alone(picture)),
+                            painter: Painted::new(Flown(Picture::alone(picture), vec![1.0])),
                         }
                     }
                     paint {

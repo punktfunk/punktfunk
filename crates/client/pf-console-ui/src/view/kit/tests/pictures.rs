@@ -1,13 +1,15 @@
 //! Pictures as a page of titles has them: covers on shelves and in a grid, and the room behind.
 
 use super::*;
+use crate::anim::springs;
 use crate::art::pictures::{Behind, Named, Wide};
 use crate::art::{Pic, Shown};
-use crate::render::{Follow, Look, Painter};
-use crate::theme::{fade, fill, shaded, size, Tone, Type};
+use crate::render::{Absent, Align, Follow, Look, Mounted, Painter, Pin, ScopeKey};
+use crate::theme::{fade, fill, shaded, size, Fonts, Tone, Type};
 use crate::view::kit::{
-    on_shelf, opened_size, room_size, Face, Grid, Letters, Room, Shelf, Swatch, Title,
+    on_shelf, opened_size, room_size, Cover, Face, Grid, Letters, Room, Shelf, Swatch, Title,
 };
+use crate::view::SharedTree;
 use crate::widgets::framed::{ramp, Badge, Framed, Front, Over, Under, Words, WIDE};
 use skia_safe::{surfaces, Color};
 use std::collections::{HashMap, HashSet};
@@ -738,4 +740,107 @@ fn pictures_are_asked_for_at_the_size_they_have() {
     assert_eq!(opened_size(240.0, 1.35), [(576, 324), (260, 137)]);
     assert_eq!(room_size(1422.0, 800.0), (1422, 600));
     assert_eq!(room_size(390.0, 844.0), (390, 585));
+}
+
+/// A picture of one colour.
+fn plain(c: Color) -> Pic {
+    let mut surface = surfaces::raster_n32_premul((64, 36)).unwrap();
+    surface.canvas().clear(c);
+    Pic(surface.image_snapshot())
+}
+
+/// A page with a small cover, or one that has the same white picture as its room.
+#[component]
+fn Shares(opened: bool, flies_as: String) -> Element {
+    let white = plain(Color::WHITE);
+    match opened {
+        false => rsx! {
+            column { grow: true, padding: 100.0,
+                Cover { id: "cover", title: title(0), front: Front::Picture(white), height: 90.0, flies_as }
+            }
+        },
+        true => rsx! {
+            column { grow: true, Room { behind: Behind::Picture(white, None), past: [0.0; 4], flies_as } }
+        },
+    }
+}
+
+/// The pages that stand, the lowest first.
+#[component]
+fn Shell(pages: Vec<ScopeKey>) -> Element {
+    let pin = Pin {
+        x: Align::Fill,
+        y: Align::Fill,
+        air: 0.0,
+    };
+    rsx! {
+        for page in pages {
+            column { key: "{page:?}", pin, mount { scope: Mounted::Whole(page), grow: true } }
+        }
+    }
+}
+
+/// Lays `host` out in `all` with `props`.
+fn lay<P: Clone + PartialEq + 'static>(host: &mut Host<P>, props: P, fonts: &Fonts, all: Rect) {
+    let (ui, same) = (Frame::default(), props.clone());
+    let step = move |_: &mut Host<P>, (): ()| same.clone();
+    Host::lay(host, |h| h, props, &ui, fonts, all, 1.0, DT, step);
+}
+
+/// A cover and the room of the page that it opens are one picture where both have its key: it is drawn
+/// once, whole, on its way from the one place to the other. Under two keys nothing flies.
+#[test]
+fn a_cover_flies_into_the_room_it_opens() {
+    let fonts = crate::theme::test_fonts(&[]);
+    let all = Rect::from_wh(400.0, 300.0);
+    let mut surface = surfaces::raster_n32_premul((400, 300)).unwrap();
+    for (key, flies) in [("title 0", 1), ("another", 0)] {
+        let tree = SharedTree::default();
+        let (mut shell, mut pages) = (Host::new(Shell), [(); 2].map(|()| Host::new(Shares)));
+        shell.join(&tree);
+        pages.iter_mut().for_each(|page| page.join(&tree));
+        let scopes = [pages[0].scope(), pages[1].scope()];
+        let mut frame = |standing: usize| {
+            crate::render::frame_begins();
+            let pages_up = scopes[..standing].to_vec();
+            lay(&mut shell, ShellProps { pages: pages_up }, &fonts, all);
+            for (i, page) in pages[..standing].iter_mut().enumerate() {
+                let props = SharesProps {
+                    opened: i == 1,
+                    flies_as: ["title 0", key][i].into(),
+                };
+                lay(page, props, &fonts, all);
+            }
+            let canvas = surface.canvas();
+            canvas.clear(Color::BLACK);
+            (shell.tree()).paint(canvas, &Frame::default(), &fonts, 1.0, DT);
+        };
+        (0..3).for_each(|_| frame(1));
+        let (k, c) = springs::NAV.kc();
+        let away = Absent {
+            speed: Speed::Spring(k, c),
+            ..Absent::FADED
+        };
+        tree.borrow_mut().share_pictures(true);
+        tree.borrow_mut().enter(scopes[0]).leave(away);
+        tree.borrow_mut().enter(scopes[1]).come(away);
+        (0..150).for_each(|_| frame(2));
+        assert_eq!(tree.borrow().in_flight().len(), flies, "{key}");
+        if flies == 0 {
+            continue;
+        }
+        let shot = surface.peek_pixels().unwrap();
+        let white = |x: i32, y: i32| shot.get_color((x, y)) == Color::WHITE;
+        let across: Vec<i32> = (0..400).filter(|x| white(*x, 150)).collect();
+        let (left, right) = (across[0], across[across.len() - 1]);
+        assert_eq!(
+            across.len() as i32,
+            right - left + 1,
+            "it is one, and whole"
+        );
+        assert!(
+            (1..100).contains(&left) && (161..399).contains(&right),
+            "{left} {right}"
+        );
+    }
 }
