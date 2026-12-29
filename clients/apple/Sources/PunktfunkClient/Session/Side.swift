@@ -43,6 +43,7 @@ final class Side: ObservableObject, Identifiable {
     @Published var seatWait: SeatWait?
     /// The password prompt of a profile on a person's own account, before the dial.
     @Published var unlockAsk: UnlockAsk?
+    @Published var takeOverAsk: TakeOverAsk?
     /// The console could not be built on this device (`ConsoleHomeView.onFailed`).
     @Published var consoleFailed = false
     /// The stats-OFF tier's touch-exit disc window (`StreamScene`), opened at each session start.

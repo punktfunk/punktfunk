@@ -60,6 +60,29 @@ public enum SeatState: String, Codable, Sendable {
     case ready, starting, stopped, occupied, unavailable, other
 }
 
+/// Who uses a seat now. Absent while nobody does.
+public struct SeatUse: Codable, Hashable, Sendable {
+    /// `device` or `desk`. A word this app doesn't know asks nothing.
+    public var by: String?
+    /// Seconds since the seat's last input.
+    public var lastUsedS: Int?
+    /// The host lets this device take the seat over.
+    public var mayTake = false
+
+    private enum CodingKeys: String, CodingKey {
+        case by
+        case lastUsedS = "last_used_s"
+        case mayTake = "may_take"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        by = try c.decodeIfPresent(String.self, forKey: .by)
+        lastUsedS = try c.decodeIfPresent(Int.self, forKey: .lastUsedS)
+        mayTake = try c.decodeIfPresent(Bool.self, forKey: .mayTake) ?? false
+    }
+}
+
 /// A profile's own seat. Absent for one that plays on the box's own session.
 public struct ProfileSeat: Codable, Hashable, Sendable {
     public var state: SeatState = .ready
@@ -70,9 +93,11 @@ public struct ProfileSeat: Codable, Hashable, Sendable {
     public var occupant: String?
     /// Its Steam has no account yet. nil where the host can't tell.
     public var steamSignIn: Bool?
+    public var inUse: SeatUse?
 
     private enum CodingKeys: String, CodingKey {
         case state, detail, occupant
+        case inUse = "in_use"
         case steamSignIn = "steam_sign_in"
     }
 
@@ -97,6 +122,7 @@ public struct ProfileSeat: Codable, Hashable, Sendable {
         }
         occupant = try c.decodeIfPresent(String.self, forKey: .occupant)
         steamSignIn = try c.decodeIfPresent(Bool.self, forKey: .steamSignIn)
+        inUse = try c.decodeIfPresent(SeatUse.self, forKey: .inUse)
     }
 
     public init(state: SeatState = .ready, detail: String? = nil, occupant: String? = nil,
@@ -187,9 +213,10 @@ public struct ListedProfile: Codable, Hashable, Sendable, Identifiable {
 
     public var pick: ProfilePick { ProfilePick(id: id, displayName: displayName, avatar: avatar) }
 
-    /// The one line under a picker card, if any.
+    /// The state line under a picker card, if any.
     public var note: String? {
         guard let seat else { return nil }
+        if seat.inUse?.by == "desk" { return String(localized: L10n.profileAtDesk) }
         switch seat.state {
         case .occupied:
             return seat.occupant.map { L10n.profileInUseBy(device: $0) }
@@ -295,6 +322,36 @@ public enum HostProfiles {
         case .unavailable:
             return .refuse(seat.detail ?? String(localized: L10n.rejectSeatUnavailable))
         }
+    }
+
+    /// What a seat in use means for this app: the question before a dial, and the card's line.
+    public struct TakeOver: Equatable, Sendable {
+        /// The body of "Play on this device instead?". nil asks nothing.
+        public var question: String?
+        /// Under the card's state line.
+        public var lastUsed: String?
+    }
+
+    /// The host alone decides `may_take`; the app asks only for a `by` word it can describe.
+    public static func takeOver(_ p: ListedProfile) -> TakeOver {
+        guard let seat = p.seat, let use = seat.inUse else { return TakeOver() }
+        var out = TakeOver()
+        if use.mayTake, use.by == "desk" {
+            out.question = L10n.profileTakeDeskBody(profile: p.displayName)
+        } else if use.mayTake, use.by == "device" {
+            out.question = seat.occupant.map {
+                L10n.profileTakeOverBody(device: $0, profile: p.displayName)
+            } ?? L10n.profileTakeOverBodyUnnamed(profile: p.displayName)
+        }
+        out.lastUsed = use.lastUsedS.map { s in
+            switch s {
+            case ..<60: String(localized: L10n.profileLastUsedJustNow)
+            case ..<3600: L10n.profileLastUsedMinutes(minutes: "\(s / 60)")
+            case ..<86400: L10n.profileLastUsedHours(hours: "\(s / 3600)")
+            default: L10n.profileLastUsedDays(days: "\(s / 86400)")
+            }
+        }
+        return out
     }
 
     /// The line while a seat comes up: `Getting Kid's desk ready…`.
