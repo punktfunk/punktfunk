@@ -417,6 +417,8 @@ describe("openReadOnly", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-kit-sqlite-"));
 		const file = path.join(dir, "pga.db");
 		const seed = new Database(file);
+		// Otherwise each statement waits four times for the disk, for seconds on a busy one.
+		seed.run("PRAGMA synchronous = OFF");
 		seed.run(
 			"CREATE TABLE games (id INTEGER PRIMARY KEY, name TEXT, installed INT)",
 		);
@@ -431,8 +433,6 @@ describe("openReadOnly", () => {
 		}
 	};
 
-	// The first bun:sqlite open in this file loads the native module, and on a starved CI runner
-	// that alone passes bun's 5 s default.
 	test("opens a real database and returns its rows", () => {
 		withDb((file) => {
 			const db = openReadOnly(file);
@@ -442,13 +442,14 @@ describe("openReadOnly", () => {
 			).toEqual([{ id: 1, name: "Ubisoft Connect" }]);
 			db?.close();
 		});
-	}, 30_000);
+	});
 
 	// A path with a space is the realistic URI-encoding case (Flatpak roots, "Program Files").
 	test("opens a path that needs URI escaping", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf kit sqlite "));
 		const file = path.join(dir, "pga.db");
 		const seed = new Database(file);
+		seed.run("PRAGMA synchronous = OFF");
 		seed.run("CREATE TABLE games (id INTEGER PRIMARY KEY)");
 		seed.run("INSERT INTO games (id) VALUES (7)");
 		seed.close();
