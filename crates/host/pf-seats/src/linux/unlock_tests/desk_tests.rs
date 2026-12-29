@@ -156,6 +156,94 @@ fn a_proof_opens_a_login_at_the_desk() {
     }
 }
 
+/// While the host at the desk runs, its person's controllers are theirs, in the same udev lines as
+/// in their own session. They are nobody's before and after. The file counts only for the person
+/// whose row names it, and only as that person's own regular file.
+#[test]
+#[ignore = "needs root: writes the host's environment under /run/punktfunk"]
+fn a_person_at_the_desk_gets_their_controllers() {
+    let _alone = DESK.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = at_the_desk(true);
+    let ledger = rig.temp.path().join("ledger");
+    let lines = |account: &str, uid: u32| {
+        let user = format!("{account}:x:{uid}:{uid}:Jane:/home/{account}:/bin/bash");
+        let user = accounts::parse_passwd(&user).unwrap();
+        node_owner::lines_of(account, &user, &ledger)
+    };
+    assert_eq!(lines("jdoe", 1500), None, "no host yet");
+    assert_eq!(rig.dial(1, password(false, None), false), Ok(true));
+    let theirs = Some(node_owner::lines("jdoe", 1500));
+    assert_eq!(lines("jdoe", 1500), theirs);
+    assert_eq!(lines("jdoe", 1600), None, "the name is another user's now");
+    assert_eq!(lines("bob", 1500), None, "another account of that user");
+    assert_eq!(lines("bob", 1600), None, "another person");
+
+    let env = desk::env_path(&rig.seat.id);
+    let give =
+        |file: &std::path::Path, uid| std::os::unix::fs::chown(file, Some(uid), None).unwrap();
+    for uid in [0, 1600] {
+        give(&env, uid);
+        assert_eq!(lines("jdoe", 1500), None, "the file is user {uid}'s");
+        assert_eq!(lines("bob", 1600), None, "no row of theirs names it");
+    }
+    give(&env, 1500);
+    assert_eq!(lines("jdoe", 1500), theirs);
+
+    // A made seat's row names no person, whoever owns a file by its id.
+    let made = desk::env_path(&rig.made.id);
+    std::fs::write(&made, "").unwrap();
+    give(&made, 1700);
+    let account = rig.made.account.as_str();
+    assert_eq!(lines(account, 1700), None, "a made seat's file");
+
+    // A link to a file that is the person's own isn't the file.
+    std::fs::rename(&env, &made).unwrap();
+    std::os::unix::fs::symlink(&made, &env).unwrap();
+    assert_eq!(lines("jdoe", 1500), None, "a link");
+    std::fs::rename(&made, &env).unwrap();
+    assert_eq!(lines("jdoe", 1500), theirs);
+
+    rig.stop();
+    assert_eq!(lines("jdoe", 1500), None, "the host is gone");
+}
+
+/// udev runs its rules on a lent controller as its record appears, and gives it only to a person
+/// whose host's environment is there. So the environment comes first.
+#[test]
+#[ignore = "needs root: writes the host's environment under /run/punktfunk"]
+fn a_lent_controller_follows_the_host_s_environment() {
+    let _alone = DESK.lock().unwrap_or_else(|e| e.into_inner());
+    // The token's owner is looked up before the environment is written. The wait there tells the
+    // times of what is written before it and after it apart.
+    let slow: Getent = |args| match args {
+        ["passwd", "jdoe"] => (0, "jdoe:x:1500:1500:Jane:/home/jdoe:/bin/bash\n".into()),
+        ["passwd", "punktfunk"] => {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            (2, String::new())
+        }
+        _ => (2, String::new()),
+    };
+    let rig = rig_for("jdoe", 1500, Some(slow));
+    rig.machine.at_desk.store(true, Ordering::SeqCst);
+    rig.login(true, false);
+    let mut seat = rig.seat.clone();
+    let key = "usb-054c-0ce6-s-A1B2";
+    let pad = serde_json::json!({ "key": key, "name": "DualSense" });
+    seat.lent = vec![serde_json::from_value(pad).unwrap()];
+    let ask = Opening {
+        proved: true,
+        password: None,
+        take_over: false,
+    };
+    let linux = &rig.service.backend().linux;
+    linux.open(&seat, ask).unwrap();
+    let written = |file: &std::path::Path| std::fs::metadata(file).unwrap().modified().unwrap();
+    let record = rig.state().join("run/punktfunk/pads/lent").join(key);
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "jdoe\n");
+    assert!(written(&desk::env_path(&seat.id)) <= written(&record));
+    linux.stop(&seat).unwrap();
+}
+
 /// While the host at the desk runs, each device meets the login as it is now. An unlocked one
 /// lets nobody back without the ask, a fresh proof included. A device that isn't on the seat's
 /// list proves itself first.
