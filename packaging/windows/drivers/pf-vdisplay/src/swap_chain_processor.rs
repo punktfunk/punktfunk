@@ -65,7 +65,8 @@ const E_PENDING: u32 = 0x8000_000A;
 /// stops arrive on the wake event, so this keeps the drain heartbeat ticking over a desktop that
 /// composes nothing: the host convicts this worker when it reads that stamp older than
 /// `max(gap/2, 250 ms)` (`pf-capture` stall attribution) or 2 s (`pf_frame::health`, which then
-/// runs its recovery ladder). It also times a held surface's retain.
+/// runs its recovery ladder). It also times a held surface's retain, except one the encoder never
+/// took ([`Attached::unsent_wait_ms`]).
 const IDLE_WAIT_MS: u32 = 125;
 
 /// HRESULT-shaped success test for the swap-chain DDIs (raw `NTSTATUS`/HRESULT: success iff non-negative).
@@ -395,11 +396,12 @@ impl Ctx {
     }
 
     /// Nothing composed: stamps the heartbeat, then waits for the wake event, the surface event,
-    /// the pool's ask while a surface is held, or [`IDLE_WAIT_MS`]. With no session attached and
-    /// no surface held, nothing reads the heartbeat and nothing waits to be retained, so only an
-    /// event ends the wait: a session's install wakes it. The wake and the ask are auto-reset with
-    /// ONE waiter, so one raised while this thread is not waiting stays latched until its next
-    /// wait. A new frame wins over an ask, since it carries the pointer itself.
+    /// the pool's ask while a surface is held, or [`IDLE_WAIT_MS`], cut short for a held picture
+    /// the encoder never took. With no session attached and no surface held, nothing reads the
+    /// heartbeat and nothing waits to be retained, so only an event ends the wait: a session's
+    /// install wakes it. The wake and the ask are auto-reset with ONE waiter, so one raised while
+    /// this thread is not waiting stays latched until its next wait. A new frame wins over an ask,
+    /// since it carries the pointer itself.
     fn wait(&self, st: &mut State) -> Wait {
         // Before the wait, never inside the acquire window.
         st.attached.note_drain();
@@ -411,7 +413,10 @@ impl Ctx {
             st.logged_pending = true;
         }
         let held = st.last.is_some();
-        let idle = if self.wake.is_none() || st.attached.has_session() || held {
+        let unsent = st.attached.unsent_wait_ms().filter(|_| held);
+        let idle = if let Some(ms) = unsent {
+            ms.min(IDLE_WAIT_MS)
+        } else if self.wake.is_none() || st.attached.has_session() || held {
             IDLE_WAIT_MS
         } else {
             INFINITE

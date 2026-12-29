@@ -343,8 +343,9 @@ impl Pool {
     }
 
     /// The drain worker's pass of `tex`, the last surface it acquired, once the desktop went
-    /// still or a pointer asked for it: the still slot becomes the stash, which is what a keyframe
-    /// request or a pointer change re-encodes. `false`: no slot was free for it yet.
+    /// still or a pointer asked for it. A picture the encoder never took is sent from the still
+    /// slot; any other becomes the stash, which is what a keyframe request or a pointer change
+    /// re-encodes. `false`: no slot was free for it yet.
     pub fn retain(&self, device: &Direct3DDevice, tex: &ID3D11Texture2D) -> bool {
         if self.refusal(device, tex).is_some() {
             return true;
@@ -686,6 +687,16 @@ impl Attached {
         (self.pool.as_ref()).is_none_or(|pool| pool.retain(device, tex))
     }
 
+    /// How long without a new surface makes the held one the still picture, in ms, when the
+    /// encoder never took it. The stream's rate limit gives a surface up only while frames come
+    /// faster than the stream, so one and a half stream periods without another is no gap
+    /// between two frames of motion, which would cost a copy.
+    pub fn unsent_wait_ms(&self) -> Option<u32> {
+        let (pool, session) = (self.pool.as_ref()?, self.session.as_ref()?);
+        let unsent = lock(&pool.state).slots.unsent();
+        unsent.then(|| 1500 / session.request.fps.max(1))
+    }
+
     /// Signalled when the pool wants the held surface now, alive as long as this pool is.
     pub fn ask_event(&self) -> Option<HANDLE> {
         self.pool.as_ref().map(|pool| pool.ask_event.as_raw())
@@ -843,6 +854,32 @@ mod tests {
         assert!(slot != DIRECT && pool.frame(slot, 0).is_ok());
         let taken = pool.offer(&device, &tex, 2);
         assert!(matches!(taken, Offer::Taken(_, None, true)));
+    }
+
+    /// The second compose of one keystroke finds no credit, and the desktop then stands still:
+    /// the still copy of that surface is the next frame, once.
+    #[test]
+    fn a_surface_given_up_before_a_still_desktop_is_sent() {
+        let device = device();
+        let (tex, (pool, mut point)) = (surface(&device), blending(&device, true));
+        pool.set_live(true);
+        point(10, false);
+        assert!(matches!(pool.offer(&device, &tex, 1), Offer::Direct(1)));
+        assert_eq!(encode(&pool), DIRECT);
+        pool.release(DIRECT);
+        assert!(pool.wait_release().is_none(), "given back");
+
+        assert!(matches!(pool.offer(&device, &tex, 2), Offer::Direct(2)));
+        assert_eq!(pool.take_within(0), (None, 1), "no credit");
+        assert!(pool.wait_release().is_none(), "not held for credit");
+        assert!(!pool.has_full());
+        assert!(pool.retain(&device, &tex));
+        assert!(pool.has_full(), "the drive waits for credit");
+        let (slot, qpc, seq) = pool.take_within(1).0.expect("the last picture");
+        assert!(slot != DIRECT && pool.frame(slot, 0).is_ok());
+        assert_eq!((qpc, seq), (0, 2));
+        pool.release(slot);
+        assert!(!pool.has_full() && pool.republish().is_some(), "sent once");
     }
 
     /// A pointer that shows after the pass and before the encode is in neither: it stays owed.
