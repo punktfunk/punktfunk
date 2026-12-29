@@ -191,6 +191,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 Did::Range(span) => Rc::new(span),
                 Did::Room(size) => Rc::new(size),
                 Did::Shows(high) => Rc::new(high),
+                Did::Scrolled(past) => Rc::new(past),
                 Did::Sector(at) => Rc::new(at),
                 Did::Key(key) => Rc::new(key),
                 Did::Pointer(at) => Rc::new(at),
@@ -770,6 +771,7 @@ pub(crate) mod dioxus_elements {
         onrange: Span
         onroom: (f64, f64)
         onshows: f64
+        onscrolled: f64
         onsecondary: ()
         ontertiary: ()
         onmenu: ()

@@ -211,6 +211,8 @@ pub(crate) struct Scrolled {
     pub(super) rested: bool,
     /// A finger let go of it since the last frame.
     pub(super) let_go: bool,
+    /// What it last heard of its own place ([`super::Event::Scrolled`]), px.
+    pub(super) told: Option<f32>,
 }
 
 impl Default for Scrolled {
@@ -238,6 +240,7 @@ impl Default for Scrolled {
             reach: 0.0,
             rested: false,
             let_go: false,
+            told: None,
         }
     }
 }
@@ -2271,7 +2274,7 @@ impl Tree {
         if n.motion.is_some() {
             order.moving.push(node);
         }
-        if !leaves && (n.listens.iter()).any(|l| matches!(*l, "room" | "shows")) {
+        if !leaves && (n.listens.iter()).any(|l| matches!(*l, "room" | "shows" | "scrolled")) {
             order.rooms.push(node);
         }
         order.typed |= !leaves && n.input.as_ref().is_some_and(|i| i.system);

@@ -1,8 +1,9 @@
 //! A row of covers that scrolls sideways, under the heading its screen gives it. The cover in focus
 //! opens to its title's wide picture where the screen has that, and the others move aside.
 //!
-//! The covers near the one in focus are built, and the ends of the row are kept free by two spacers as
-//! wide as the covers that are not: a row of thousands costs what a row of [`NEAR`] does.
+//! The covers near the one in focus are built, and those near what a finger scrolled into view. A spacer
+//! as wide as the covers that are not keeps each place free: a row of thousands costs what a row of
+//! [`NEAR`] does.
 
 use super::page::{take, Area};
 use super::{Cover, Title};
@@ -19,7 +20,8 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-/// Covers built on either side of the one in focus: more than fit on half of the widest screen.
+/// Covers built on either side of the one in focus, and of the first one that shows: more than fit on
+/// the widest screen.
 const NEAR: usize = 24;
 /// How high a cover is on a narrow screen, design units: where covers open ([`size::SHELF_OPEN_H`]), on
 /// any other shelf ([`size::SHELF_H`]), and on a lower one.
@@ -47,10 +49,31 @@ pub(crate) fn cover_height(height: f64, width: f64) -> f64 {
     }
 }
 
-/// The covers a row of `len` builds while it stands at `at`.
+/// The covers a row of `len` builds near the one at `at`.
 fn near(at: usize, len: usize) -> Range<usize> {
     let from = at / STEP * STEP;
     from.saturating_sub(NEAR).min(len)..(from + STEP + NEAR).min(len)
+}
+
+/// Covers that follow each other in a row, and whether they are built or their place is kept.
+type Run = (Range<usize>, bool);
+
+/// All of a row of `len` that builds the covers near both of `at`.
+fn runs(at: [usize; 2], len: usize) -> Vec<Run> {
+    let [a, b] = [at[0].min(at[1]), at[0].max(at[1])].map(|at| near(at, len));
+    let built = match b.start <= a.end {
+        true => vec![a.start..b.end],
+        false => vec![a, b],
+    };
+    let mut runs = Vec::new();
+    let mut from = 0;
+    for run in built {
+        runs.extend([(from..run.start, false), (run.clone(), true)]);
+        from = run.end;
+    }
+    runs.push((from..len, false));
+    runs.retain(|(run, _)| !run.is_empty());
+    runs
 }
 
 /// The name of the cover of `title` on the shelf `id`, for a screen that puts focus there.
@@ -106,11 +129,12 @@ pub(crate) fn Shelf(
     if let Some(on) = on {
         stands.set(on);
     }
-    let near = match built {
-        true => near(stands.get(), titles.len()),
-        false => 0..0,
+    // The first cover that shows, to a [`STEP`]: a finger leaves focus behind.
+    let mut shows = use_signal(|| 0);
+    let runs = match built {
+        true => runs([stands.get(), shows()], titles.len()),
+        false => vec![(0..titles.len(), false)],
     };
-    let (before, after) = (near.start, titles.len() - near.end);
     let pitch = height * TALL + gap;
     // With the gap that the row puts beside it, a spacer is as wide as its covers with theirs.
     let spacer = |covers: usize| pitch * covers as f64 - gap;
@@ -134,6 +158,21 @@ pub(crate) fn Shelf(
                 onblur: move |()| onblur.iter().for_each(|to| to.call(i)),
             }
         }
+    };
+    let run = |(covers, built): Run| -> Vec<Element> {
+        if built {
+            return covers.map(cover).collect();
+        }
+        // Other covers make it another node: one that stays glides to its new place, and lies over
+        // covers that are new there.
+        vec![rsx! {
+            paint {
+                key: "{covers.start} {covers.end}",
+                width: spacer(covers.len()),
+                height,
+                painter: Painted::new(Ahead { pitch, gap }),
+            }
+        }]
     };
     let under = match words {
         Words::Never => 0.0,
@@ -160,29 +199,22 @@ pub(crate) fn Shelf(
                 beyond: EDGE_INSET,
                 height,
                 gap,
+                onscrolled: move |e: Event<f64>| {
+                    // What leads the row is as wide as a cover or two, and an open cover is no wider.
+                    let at = (e.data().max(0.0) / pitch) as usize / STEP * STEP;
+                    if shows() != at {
+                        shows.set(at);
+                    }
+                },
                 {lead}
-                if before > 0 {
-                    paint {
-                        width: spacer(before),
-                        height,
-                        painter: Painted::new(Ahead { pitch, gap }),
-                    }
-                }
-                {near.map(cover)}
-                if after > 0 {
-                    paint {
-                        width: spacer(after),
-                        height,
-                        painter: Painted::new(Ahead { pitch, gap }),
-                    }
-                }
+                {runs.into_iter().flat_map(run)}
             }
             column { height: under }
         }
     }
 }
 
-/// The covers of a row that are not built, a finger may have thrown it that far: their frames, empty.
+/// Covers of a row that are not built, as wide as they all are: their frames, empty.
 #[derive(PartialEq)]
 struct Ahead {
     pitch: f64,

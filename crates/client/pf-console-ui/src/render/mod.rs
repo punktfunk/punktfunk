@@ -92,6 +92,9 @@ pub(crate) enum Event {
     /// So much of its height, from its top down, stands above the lower end of its scroll, design
     /// units, and it was more or less before. What it then shows is in the same frame.
     Shows(f64),
+    /// It is a scroll that goes sideways, and so much of what it holds is past its left side, design
+    /// units, where it was more or less before. What it then shows is in the same frame.
+    Scrolled(f64),
     /// The pad's second verb, on what has focus.
     Secondary,
     /// The pad's third verb, on what has focus.
@@ -128,6 +131,7 @@ impl Event {
             Event::Range(_) => "range",
             Event::Room(_) => "room",
             Event::Shows(_) => "shows",
+            Event::Scrolled(_) => "scrolled",
             Event::Secondary => "secondary",
             Event::Tertiary => "tertiary",
             Event::Menu => "menu",

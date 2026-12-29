@@ -611,8 +611,8 @@ fn only_the_rows_near_what_shows_are_built() {
     assert!(!built(&mut bed, "continue steam:0"));
 }
 
-/// A finger that throws a row of 300 titles once, as fast as a hard flick, sees covers all the way and
-/// where the row stops. A shelf builds as many on each side of focus as such a throw passes.
+/// A finger that throws a row of 300 titles twice, as fast as a hard flick, sees covers all the way and
+/// where the row stops, and the cover that has focus is still there to go back to.
 #[test]
 fn a_thrown_row_has_covers_all_the_way() {
     let mut games = gallery::games(&[]);
@@ -628,29 +628,38 @@ fn a_thrown_row_has_covers_all_the_way() {
     bed.settle();
     let on = bed.focus().unwrap();
     let from = Point::new(1000.0, bed.place(&on).center_y());
-    for kind in [
-        PointerKind::PanStart { horizontal: true },
-        PointerKind::Pan {
-            dx: -300.0,
-            dy: 0.0,
-        },
-        PointerKind::Fling {
-            vx: -8_000.0,
-            vy: 0.0,
-        },
-    ] {
-        bed.point(from, kind);
-    }
     let covers = |bed: &Bed| -> Vec<String> {
         let tree = bed.screen.peek();
         let here = tree.shows().filter(|n| n.starts_with("not_played "));
         here.map(str::to_owned).collect()
     };
-    for _ in 0..240 {
-        bed.frames(1);
-        assert!(covers(&bed).len() > 5, "{:?}", covers(&bed));
+    let mut stopped = Vec::new();
+    for _ in 0..2 {
+        for kind in [
+            PointerKind::PanStart { horizontal: true },
+            PointerKind::Pan {
+                dx: -300.0,
+                dy: 0.0,
+            },
+            PointerKind::Fling {
+                vx: -8_000.0,
+                vy: 0.0,
+            },
+        ] {
+            bed.point(from, kind);
+        }
+        for _ in 0..240 {
+            bed.frames(1);
+            assert!(covers(&bed).len() > 5, "{:?}", covers(&bed));
+        }
+        assert!(!stopped.contains(&covers(&bed)[0]), "the row went on");
+        stopped = covers(&bed);
     }
-    assert!(!covers(&bed).contains(&on), "the row went on past focus");
+    assert!(!stopped.contains(&on), "the row went on past focus");
+    bed.go(MenuDir::Right);
+    bed.settle();
+    let next = bed.focus().unwrap();
+    assert!(next != on && covers(&bed).contains(&next), "{next}");
 }
 
 /// Back offers Quit only where the app can close itself.
