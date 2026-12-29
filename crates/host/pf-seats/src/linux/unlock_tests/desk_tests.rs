@@ -436,6 +436,30 @@ fn a_device_let_on_at_the_desk_restarts_a_silent_host() {
     rig.stop();
 }
 
+/// A list read while the login has no host records the row as starting. A device that waits for
+/// the next host still gets a running row, whether it was admitted before or just proved itself.
+#[test]
+#[ignore = "needs root: writes the host's environment under /run/punktfunk"]
+fn a_device_that_waited_for_the_next_host_gets_a_running_row() {
+    let _alone = DESK.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = at_the_desk(true);
+    rig.dial(1, password(true, None), false).unwrap();
+    rig.service.backend().linux.startup_over();
+    for (restarts, proof) in [(1, Proof::None), (2, password(false, None))] {
+        *rig.machine.desk_host.lock().unwrap() = None;
+        rig.machine.desk_restarts.store(true, Ordering::SeqCst);
+        assert_eq!(rig.row(), RuntimeState::Starting);
+        let (seat, started) = rig.unlock(&device(1), proof).unwrap();
+        assert_eq!(
+            (seat.runtime.state, started),
+            (RuntimeState::Running, false)
+        );
+        let kills = rig.asked_desk("kill --kill-who=main --signal=KILL");
+        assert_eq!(kills, restarts);
+    }
+    rig.stop();
+}
+
 /// The desktop turns the monitors on as soon as its host is killed. So the login that the host's
 /// mark names is seen locked first, and only that one. A desktop that hangs keeps no host.
 #[test]
