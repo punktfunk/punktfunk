@@ -123,6 +123,7 @@ today's state and change with the screen.
 | `fullscreen_on_stream` | a three-way picker on the Mac and in the Linux dialog's defaults, a switch elsewhere |
 | `overlay_actions`, `shortcuts` | Windows has a page for each |
 | `second_screen`, `low_latency` | Android only; the console's preset editor has no row |
+| `low_latency_audio` | Android only: its audio API has two output routes, and no other client picks between them |
 | `pad_speaker_volume` | only the console draws the pad card; the desktop dialogs have no per-controller rows |
 
 ## Examples

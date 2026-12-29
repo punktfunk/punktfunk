@@ -14,13 +14,13 @@
 
 use crate::audio_format::{surround_format, DeviceFormat};
 use crate::audio_policy::{
-    grant_matches, grown, heard_at, ladder_for, outruns_the_clock, sent, DecodeExit, Next,
-    NoDevice, OpenRung, Perf, Sharing, Supervisor, XrunGrowth, REOPEN_ATTEMPTS,
+    grant_matches, grown, heard_at, ladder_for, outruns_the_clock, sent, takes_session_id,
+    DecodeExit, Next, NoDevice, OpenRung, Perf, Sharing, Supervisor, XrunGrowth, REOPEN_ATTEMPTS,
 };
 use crate::sys::sysprop;
 use ndk::audio::{
-    AudioCallbackResult, AudioContentType, AudioDirection, AudioFormat, AudioPerformanceMode,
-    AudioSharingMode, AudioStream, AudioStreamBuilder, AudioUsage,
+    AudioCallbackResult, AudioContentType, AudioDirection, AudioError, AudioFormat,
+    AudioPerformanceMode, AudioSharingMode, AudioStream, AudioStreamBuilder, AudioUsage, SessionId,
 };
 use punktfunk_core::audio::plane::{PlaneDecoder, PlaneFormat};
 use punktfunk_core::audio::AudioPlayout;
@@ -255,21 +255,36 @@ fn uses_mmap(stream: &AudioStream) -> Option<bool> {
     }
 }
 
-/// `builder` set to the wire layout: the channel count, plus AAudio's speaker mask above stereo.
+/// The player's "Low-latency audio" switch. Kotlin stores it before every connect and whenever
+/// the setting changes, so each output this process opens reads the same answer.
+static LOW_LATENCY_AUDIO: AtomicBool = AtomicBool::new(true);
+
+/// `NativeBridge.nativeSetLowLatencyAudio`: what [`output_builder`] reads from now on. A stream
+/// that is already open keeps its route.
+pub(crate) fn set_low_latency_audio(on: bool) {
+    LOW_LATENCY_AUDIO.store(on, Ordering::Relaxed);
+}
+
+/// A builder for an output of `channels`, on the route [`takes_session_id`] picks. Every output
+/// this app opens starts here: a session's, the rate check before it and the console's sounds,
+/// so one switch moves all three.
 ///
-/// From API 29 a count alone opens more than two channels as an index mask, with no speaker
-/// positions, so a stereo output keeps FL/FR and drops the rest. AAudio's mask bits are WASAPI's,
-/// in wire order. API 29–31 have no mask, and surround plays through [`crate::audio_track`].
-///
-/// Surround also takes a session ID, which AAudio serves only off MMAP. A shared MMAP endpoint
-/// opens at its first stream's layout and leaves a 5.1 mix to the HAL; off MMAP, AudioFlinger
-/// downmixes it or routes it to a multichannel output.
-fn with_layout(builder: AudioStreamBuilder, channels: u8) -> AudioStreamBuilder {
-    let builder = builder.channel_count(i32::from(channels));
+/// Above stereo the builder carries AAudio's speaker mask. From API 29 a count alone opens more
+/// than two channels as an index mask, with no speaker positions, so a stereo output keeps FL/FR
+/// and drops the rest. AAudio's mask bits are WASAPI's, in wire order. API 29–31 have no mask,
+/// and surround plays through [`crate::audio_track`].
+pub(crate) fn output_builder(channels: u8) -> Result<AudioStreamBuilder, AudioError> {
+    let builder = AudioStreamBuilder::new()?
+        .direction(AudioDirection::Output)
+        .channel_count(i32::from(channels));
+    let builder = if takes_session_id(channels, LOW_LATENCY_AUDIO.load(Ordering::Relaxed)) {
+        builder.session_id(None)
+    } else {
+        builder
+    };
     if channels <= 2 {
-        return builder;
+        return Ok(builder);
     }
-    let builder = builder.session_id(None);
     if let Some(set_mask) = set_channel_mask_fn() {
         // SAFETY: the pointer is the live builder `builder` owns. A mask set after the count wins.
         unsafe {
@@ -279,7 +294,7 @@ fn with_layout(builder: AudioStreamBuilder, channels: u8) -> AudioStreamBuilder 
             )
         };
     }
-    builder
+    Ok(builder)
 }
 
 /// Check before `Hello` whether this device plays the requested rate without resampling.
@@ -291,17 +306,15 @@ fn with_layout(builder: AudioStreamBuilder, channels: u8) -> AudioStreamBuilder 
 /// one plays as sent.
 ///
 /// Never starts the stream, and drops it immediately. `channels` is the requested layout because
-/// the host-resolved layout does not exist until `Welcome`. It carries playback's speaker mask:
-/// a 5.1 mask can route to another output than a bare count, at another rate.
+/// the host-resolved layout does not exist until `Welcome`. [`output_builder`] gives it
+/// playback's speaker mask and route: either can reach another output, at another rate.
 pub fn output_rate_is_openable(rate_hz: u32, channels: u8) -> bool {
     // A running [`discards_surround`] test holds the output this asks about.
     drop(DISCARDS.lock());
-    let built = AudioStreamBuilder::new().map(|b| {
-        let channels = punktfunk_core::audio::normalize_channels(channels);
-        with_layout(b.direction(AudioDirection::Output), channels)
-            // The same f32 device format playback uses — see `try_open`. The wire depth is a wire
-            // fact and never reaches AAudio, so probing at 24-bit would be probing the wrong thing.
-            .format(AudioFormat::PCM_Float)
+    let channels = punktfunk_core::audio::normalize_channels(channels);
+    let built = output_builder(channels).map(|b| {
+        // The f32 device format playback uses. The wire depth never reaches AAudio.
+        b.format(AudioFormat::PCM_Float)
             .sharing_mode(AudioSharingMode::Shared)
             .performance_mode(AudioPerformanceMode::LowLatency)
             .open_stream()
@@ -370,18 +383,14 @@ enum ArmError {
     NotPulling,
 }
 
-/// Log the configuration a stream actually came up with.
+/// Log the configuration a stream came up with: the granted modes beside the asked rung.
 ///
-/// The GRANTED modes, which need not be the ones asked for: AAudio may resolve an Exclusive
-/// request to Shared and LowLatency to None, and `perf != LowLatency` means it fell to a legacy
-/// path with different burst behaviour. Printing both sides is what lets a field log distinguish
-/// that from plain jitter. `mmap` tells the two LowLatency paths apart: a Shared stream runs on
-/// either, and the two leave the device through different HAL code.
+/// AAudio may resolve an Exclusive request to Shared and LowLatency to None. `mmap` tells the
+/// two LowLatency paths apart, which leave the device through different HAL code. `session`
+/// says who chose: with an ID, [`output_builder`] asked for the mixer; `none` beside `mmap=no`
+/// is a device with no MMAP output. `device` is the output AudioFlinger routed the stream to.
 ///
-/// [`arm`] refuses any rung whose granted rate is not the one the session negotiated, because
-/// playing a 96 kHz wire through a 48 kHz stream is the wrong audio (`design/hi-res-audio.md`
-/// §9). So this line can only print the rate the session resolved: it is the log proof that the
-/// device really opened at the rate the `Welcome` claimed.
+/// The rate is always the session's: [`arm`] refuses a rung whose granted rate differs.
 fn log_started(live: &LiveStream, proven: bool) {
     let s = match &live.output {
         Output::AAudio(s) => s,
@@ -401,13 +410,18 @@ fn log_started(live: &LiveStream, proven: bool) {
         }
     };
     log::info!(
-        "audio: AAudio started rate={} ch={} fmt={:?} perf={:?} share={:?} mmap={} burst={} buf={}/{} (asked {:?}{})",
+        "audio: AAudio started rate={} ch={} fmt={:?} perf={:?} share={:?} mmap={} session={} device={} burst={} buf={}/{} (asked {:?}{})",
         s.sample_rate(),
         s.channel_count(),
         s.format(),
         s.performance_mode(),
         s.sharing_mode(),
         uses_mmap(s).map_or("?", |m| if m { "yes" } else { "no" }),
+        match s.session_id() {
+            SessionId::None => "none".to_string(),
+            SessionId::Allocated(id) => id.to_string(),
+        },
+        s.device_id(),
         s.frames_per_burst(),
         s.buffer_size_in_frames(),
         s.buffer_capacity_in_frames(),
@@ -1107,12 +1121,10 @@ fn try_open(rung: OpenRung, ctx: &OpenCtx) -> Result<LiveStream, String> {
         render.callback(s, data, num_frames)
     };
 
-    let builder = AudioStreamBuilder::new()
-        .map_err(|e| e.to_string())?
-        .direction(AudioDirection::Output);
     // The wire order (FL FR FC LFE RL RR SL SR) is AAudio's speaker-bit order, so with the mask
-    // `with_layout` sets this is an IDENTITY mapping — no permute.
-    let builder = with_layout(builder, channels)
+    // `output_builder` sets, the channels map one to one.
+    let builder = output_builder(channels)
+        .map_err(|e| e.to_string())?
         // Core decodes both planes to f32, and the device takes that as it is. Surround asks for
         // the format that reaches a multichannel output.
         .format(AudioFormat::from(format.aaudio()));

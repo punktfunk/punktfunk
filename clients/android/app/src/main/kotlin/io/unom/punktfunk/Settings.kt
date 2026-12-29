@@ -135,6 +135,14 @@ data class Settings(
     /** Where the stream's sound plays: the cross-client `audio_output` ([AudioOutput]). */
     val audioOutput: AudioOutput = AudioOutput.CLIENT,
     /**
+     * "Low-latency audio": stereo plays on AAudio's MMAP output, past the system mixer. Off, it
+     * plays through the mixer, as surround always does: the way out for a device whose MMAP
+     * output stays silent. Native holds it for the whole process
+     * ([io.unom.punktfunk.kit.NativeBridge.nativeSetLowLatencyAudio]), so the console's sounds
+     * follow it too.
+     */
+    val lowLatencyAudio: Boolean = true,
+    /**
      * The screen a preset asks the host for, as the cross-client `host_screen` spells it: `only`,
      * `main`, `second` or `monitor:<connector>`. Empty is the pick on the host's card. Only a
      * preset sets it: no global value is stored ([SettingsFields.Field.global]).

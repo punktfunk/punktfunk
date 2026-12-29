@@ -57,7 +57,7 @@ advanced setting changed**; choose that to see it. While you edit a
 | **General** | **Interface size**, **Advanced statistics**, **Statistics position**, **Statistics size**, **Exit hint**, **Reduce interface resolution** |
 | **Display** | **Smoothness buffer**, **Render scale**, **Full chroma (4:4:4)**, **10-bit SDR**, **V-Sync**, **Follow variable refresh**, **Host compositor**, **Video decoder**, **GPU**, **Low-latency mode**, **Keep screen awake**, **Game picture mode** |
 | **Input** | **Raw mouse input** |
-| **Audio** | **Audio quality**, **Play audio on**, **Echo cancellation**, **Audio processing** |
+| **Audio** | **Audio quality**, **Play audio on**, **Echo cancellation**, **Low-latency audio**, **Audio processing** |
 | **Controllers** | **Forward controllers**, **Guide button**, **Controller haptics**, **Controller speaker**, **Controller microphone**, **DualSense over USB** |
 
 ## Screen
@@ -183,6 +183,7 @@ Windows it is called **Check network…** there.
 | **Play audio on** | This device | Where you hear the host. **This device**: the host's own speakers are silent while you stream. **This device and the host**: both play. **The host**: only the host's speakers play. With several devices connected, the host's speakers play as soon as one device asks for it. | All |
 | **Stream microphone** | Off | Sends this device's microphone to the host, for voice chat in a game. You can [mute it with a shortcut](/docs/shortcuts#muting-your-microphone). | All but Apple TV |
 | **Echo cancellation** | On | Keeps the sound from your speakers out of your microphone, so friends don't hear the game twice. Turn it off if your microphone removes echo itself. See [Why do I hear myself](/docs/echo). | All but Apple TV |
+| **Low-latency audio** | On | Plays stereo sound with less delay. Turn it off if you hear no sound. | Android |
 | **Audio processing** | Software | **Offload** lets the TV decode the sound, which saves processor time. Not every TV supports it. | LG TV |
 | **Spatial audio** | On | When on, the sound comes from the window. When off, you hear the game's own mix as it is. | Apple Vision Pro |
 | **Speaker**, **Microphone** | System default | Which speakers or headphones play the stream, and which microphone is sent. | Linux, Windows, Mac. A Mac also has **Microphone channel**. |
