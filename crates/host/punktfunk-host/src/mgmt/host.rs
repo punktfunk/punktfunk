@@ -82,12 +82,17 @@ pub(crate) struct HostInfo {
     /// administrator ran `punktfunk-host hooks elevated on` here. `null` where commands can't
     /// elevate (every OS but Windows), and for every lane but the admin one.
     elevated_commands: Option<bool>,
-    /// Hex SHA-256 of this host's leaf certificate — what a client pins. Public by
-    /// construction: every client reads it off the handshake. Carried here so a connect link
-    /// can name it, and a first connect over an untrusted path is verified rather than blind.
-    /// `null` only if the identity could not be parsed.
+    /// Hex SHA-256 of this host's P-256 certificate, the name its clients save it under.
+    /// Carried here so a connect link can name the host. `null` only if the identity could not
+    /// be parsed.
     #[schema(example = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")]
     fingerprint: Option<String>,
+    /// Hex SHA-256 of this host's ML-DSA-87 certificate, which an app holds the host to on every
+    /// connection. Public by construction: every client reads it off the handshake. A connect
+    /// link carries it, so a first connect over an untrusted path is verified rather than blind.
+    /// `null` only if the identity could not be parsed.
+    #[schema(example = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae")]
+    pq_fingerprint: Option<String>,
     /// This host has a screen of its own and starts games there for a client on the same
     /// device (`POST /game/launch`). `false` on a seat and on the door.
     local_play: bool,
@@ -817,6 +822,7 @@ pub(crate) async fn get_host_info(
         elevated_commands: (cfg!(windows) && lane == AuthLane::Admin)
             .then(crate::hooks::elevated_on),
         fingerprint: st.identity_fingerprint.map(hex::encode),
+        pq_fingerprint: st.pq_fingerprint.map(hex::encode),
         local_play: crate::desk::has_desk(pf_paths::seat::role()),
         ports: PortMap {
             mgmt: st.port,

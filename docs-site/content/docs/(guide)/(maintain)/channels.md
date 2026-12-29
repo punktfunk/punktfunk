@@ -57,9 +57,10 @@ command that lists what your system can install.
 | **SteamOS on-device build** | `git -C ~/punktfunk checkout v<x.y.z>`, then `bash ~/punktfunk/scripts/steamdeck/update.sh`. Updates stop until you switch back to a branch. |
 | **NixOS** | `sudo nixos-rebuild switch --rollback`, or set the flake input to a `v<x.y.z>` tag and rebuild. |
 
-Your settings, console password and paired devices stay, in both directions. One limit: a device that
-[moved to the new key](/docs/pairing#move-a-device-to-the-new-key) has to pair again with a host older
-than 0.49.
+Your settings, console password and paired devices stay, in both directions. One limit is the
+[new key](/docs/pairing#move-a-device-to-the-new-key) of paired devices. A device on the new key has to
+pair again with a host older than 0.49, and a device on the old key has to pair again with a host on
+1.0.0 or newer.
 
 ## Switch an installed host between channels [#switch-an-installed-box-between-channels]
 

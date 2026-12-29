@@ -377,7 +377,7 @@ pub(crate) async fn serve(
         port = opts.port,
         ipv6 = ?ep6.as_ref().map(|_| opts.ipv6),
         source = ?opts.source,
-        fingerprint = %hex::encode(fingerprint),
+        fingerprint = %hex::encode(pq_fingerprint),
         "punktfunk host listening (QUIC) — clients pin this fingerprint"
     );
     crate::bringup::host_start_step("listening");
@@ -675,11 +675,15 @@ async fn serve_connection(
     let peer = conn.remote_address();
     // Before the wire is looked at: a `pkf1` pairing would bind a P-256 certificate too. This
     // also covers the management lane this connection may carry.
-    let presented = endpoint::peer_fingerprint(&conn).is_some();
-    if presented && host.np.refuses_cert(presented_key(&conn)) {
+    let refused =
+        endpoint::peer_fingerprint(&conn).filter(|_| host.np.refuses_cert(presented_key(&conn)));
+    if let Some(fp) = refused {
         let reason = punktfunk_core::reject::RejectReason::WireVersionMismatch;
         conn.close(reason.close_code().into(), reason.to_string().as_bytes());
-        tracing::info!(%peer, "P-256 client certificate refused — the app needs an update");
+        // A device this host lists is logged by name, once.
+        if !host.np.note_refused(&hex::encode(fp)) {
+            tracing::info!(%peer, "P-256 client certificate refused — the app needs an update");
+        }
         return;
     }
     if endpoint::negotiated_alpn(&conn).as_deref() != Some(punktfunk_core::quic::v2::registry::ALPN)
@@ -1085,6 +1089,10 @@ pub(crate) async fn wait_for_approval(
     }
     let wait = np.wait_for_decision(fp_hex, knock_seq, PENDING_APPROVAL_WAIT);
     tokio::pin!(wait);
+    // The console shows the code of `fp_hex`, so the device shows that one too.
+    let parked = v2msg::Pending {
+        device: punktfunk_core::fp::parse_hex32(fp_hex),
+    };
     let mut pending = tokio::time::interval(PENDING_EVERY);
     let decision = loop {
         tokio::select! {
@@ -1094,7 +1102,7 @@ pub(crate) async fn wait_for_approval(
                 // Bounded: a peer that stops reading would hold this arm, and the decision and
                 // close arms with it, past every wait.
                 if let Some(w) = send.as_deref_mut() {
-                    let sent = punktfunk_core::quic::v2::io::send(w, &v2msg::Pending {});
+                    let sent = punktfunk_core::quic::v2::io::send(w, &parked);
                     if !matches!(tokio::time::timeout(PENDING_EVERY, sent).await, Ok(Ok(_))) {
                         anyhow::bail!("client stopped reading while its pairing approval was pending");
                     }
@@ -1401,9 +1409,10 @@ async fn serve_session(
             np.note_mldsa87(&conn, &hex::encode(fp));
         }
         if !authorized {
-            // A certificate its record's pin retired proves nothing. A device that offers that
-            // pin lost its copy of the host's and is told to dial with it. One that offers
-            // another lost its own key and pairs again. One that offers none is an older build.
+            // A certificate its record's pin retired proves nothing. A device that offers that pin
+            // lost its copy of the host's and dials with it. One that offers another pairs again.
+            // One that offers none is an older build. Runs only while the host admits P-256,
+            // which `REFUSE_P256` ends.
             if let Some(retired) = conn.presented_fingerprint().filter(|_| fp.is_none()) {
                 use punktfunk_core::reject::RejectReason;
                 let reason = match first.rollover.as_ref().map(|o| o.pin) {
@@ -1432,9 +1441,13 @@ async fn serve_session(
             let fp_hex = hex::encode(fp);
             // A host that admits P-256 names a record by that certificate, so an ML-DSA-87
             // one no record knows is sent to knock with it. A host that refuses P-256 parks
-            // this one, and the record is named by it.
+            // this one, and the record is named by it. A client that would show its P-256 code
+            // meanwhile is sent there too, and tells its user to pair again.
             let p256 = Some(crate::https::KeyAlgorithm::P256);
-            if conn.on_mldsa87() && !np.listed(&fp_hex) && !np.refuses(p256) {
+            let shows_code = first
+                .features
+                .has(punktfunk_core::quic::v2::registry::FEATURE_DEVICE_CODE);
+            if conn.on_mldsa87() && !np.listed(&fp_hex) && !(np.refuses(p256) && shows_code) {
                 let reason = punktfunk_core::reject::RejectReason::PairingNotArmed;
                 close_rejected(&conn, reason).await;
                 anyhow::bail!("an unknown ML-DSA-87 certificate refused");
@@ -1474,8 +1487,9 @@ async fn serve_session(
         }
     }
     if access_only {
-        // A request for access is how a device moves to its ML-DSA-87 certificate without a
-        // stream: the answer comes first, the grant on the dial that follows it.
+        // A request for access moves a device to its ML-DSA-87 certificate without a stream: the
+        // answer comes first, the grant on the dial that follows it. Runs only while the host
+        // admits P-256, which `REFUSE_P256` ends.
         if let Some(host_pq) = hold_offered_pin(np, &host_pq, &conn, &first) {
             rollover(&conn, &mut send, &host_pq).await;
         }
@@ -1597,9 +1611,10 @@ fn presented_key(conn: &quinn::Connection) -> Option<crate::https::KeyAlgorithm>
     crate::https::cert_key_algorithm(certs.first()?)
 }
 
-/// A `pkf1` dial. A client that pairs over `pkf1` still reaches the PIN ceremony, in that
-/// wire's framing; every other `pkf1` dial is closed with the wire-version code, which the
-/// client shows as "update both".
+/// A `pkf1` dial, which gets here only while the host admits P-256: every such client has a P-256
+/// certificate, and `REFUSE_P256` ends that before. A client that pairs reaches the PIN ceremony,
+/// in that wire's framing. Any other dial is closed with the wire-version code, which the client
+/// shows as "update both".
 async fn serve_pkf1(
     conn: quinn::Connection,
     media_socket: Arc<std::net::UdpSocket>,
@@ -1820,7 +1835,8 @@ fn proven_offer(conn: &link::SessionLink, first: &ClientHello) -> Option<([u8; 3
 
 /// The host's ML-DSA-87 fingerprint when it now holds the pin `first` offers for this device
 /// ([`proven_offer`]): the answer `ServerHello`, `Redirect` or `Rollover` carries. Only a paired
-/// device's offer is held.
+/// device's offer is held. It holds one only while the host admits P-256, which
+/// [`REFUSE_P256`](crate::native_pairing) ends: an app offers its pin on that certificate alone.
 fn hold_offered_pin(
     np: &NativePairing,
     host_pq: &[u8; 32],
@@ -3018,7 +3034,7 @@ where
             _ = conn.closed() => anyhow::bail!("client left while waiting for its seat's host"),
             _ = pending.tick() => {
                 // Bounded: a peer that stops reading would hold the other arms with this one.
-                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending {});
+                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
                 if !matches!(tokio::time::timeout(pending_every, sent).await, Ok(Ok(_))) {
                     anyhow::bail!("client stopped reading while waiting for its seat's host");
                 }
@@ -3074,7 +3090,7 @@ async fn start_for_dial(
             _ = conn.closed() => anyhow::bail!("client left while its seat started"),
             _ = pending.tick() => {
                 // Bounded: a peer that stops reading would hold the other arms with this one.
-                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending {});
+                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
                 if !matches!(tokio::time::timeout(PENDING_EVERY, sent).await, Ok(Ok(_))) {
                     anyhow::bail!("client stopped reading while its seat started");
                 }

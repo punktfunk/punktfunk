@@ -138,10 +138,9 @@ kind of key.** Move each device before you update the host to 1.0.0:
 2. Start a stream from the device once. It moves to the new key by itself, without a PIN.
 3. Check **Devices** in the web console. The device's row now says **ML-DSA-87 key**.
 
-A device that is still on the old key says **P-256 key**, and an amber line below it reminds you:
-"P-256 keys stop working in Punktfunk 1.0. Connect it with an updated app before then, or it must
-pair again." A device you pair on 0.49.0 or newer gets the new key right away. A browser can also
-show **P-384 key**, which keeps working. Moonlight devices aren't affected.
+A device that is still on the old key says **P-256 key**, with an amber line below it. A device you
+pair on 0.49.0 or newer gets the new key right away. A browser can also show **P-384 key**, which
+keeps working. Moonlight devices aren't affected.
 
 **If the host is already on 1.0.0**, a device on the old key can't connect:
 
@@ -149,7 +148,14 @@ show **P-384 key**, which keeps working. Moonlight devices aren't affected.
 |---|---|
 | "This device and the host no longer recognize each other. Pair again with the PIN the host shows." | [Pair with a PIN](#pair-with-a-pin). |
 | "This host no longer accepts this browser's key. Pair this browser with the host again." | [Pair with a PIN](#pair-with-a-pin). |
-| "This host no longer accepts this version of the app", or that the versions of the app and the host don't match | Update the app, then pair with a PIN. |
+| "This host no longer accepts this version of the app", or that the app and the host run versions that don't work together | Update the app, then pair with a PIN. |
+
+The device then has a new row in **Devices**. The old row still says **P-256 key** and "This pairing
+no longer works." Click **Unpair** on it.
+
+**If only the app is on 1.0.0**, it can say "This host runs an older version of Punktfunk. Update the
+host, then connect again." The app needs a host on 0.49.0 or newer, and **Request access** needs one
+on 1.0.0.
 
 After your devices moved, don't go back to a host older than 0.49.0. The devices connect only with
 their new key, so you would have to pair each one again.

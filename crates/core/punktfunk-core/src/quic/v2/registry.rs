@@ -43,7 +43,8 @@ pub const MSG_REFUSED: u64 = 0x06;
 /// key proof (`ProfileUnlock`). Never on the dial a `Redirect` sends.
 pub const MSG_PROFILE_UNLOCK: u64 = 0x07;
 /// `host → client`, instead of `ServerHello`: the host holds the pin the hello offered; dial
-/// again with the ML-DSA-87 certificate (`Rollover`).
+/// again with the ML-DSA-87 certificate (`Rollover`). Only a client of 0.49 or 0.50 offers one
+/// and reads this; a later one dials with that certificate from the start.
 pub const MSG_ROLLOVER: u64 = 0x08;
 /// `client → host`, first frame, in place of `ClientHello` and with its fields: the client asks
 /// for a pad session. A host that does not know the type fails the frame, so it never streams.
@@ -175,7 +176,7 @@ pub enum Reader {
     Host,
     Client,
     Both,
-    /// A retired type: a peer that gets one skips it.
+    /// A type this version does not read: a peer that gets one skips it.
     Nobody,
 }
 
@@ -191,7 +192,7 @@ pub const FRAMES: &[(&str, u64, usize, Reader)] = {
         ("MSG_REDIRECT", MSG_REDIRECT, 1024, Client),
         ("MSG_REFUSED", MSG_REFUSED, 1024, Client),
         ("MSG_PROFILE_UNLOCK", MSG_PROFILE_UNLOCK, 2048, Host),
-        ("MSG_ROLLOVER", MSG_ROLLOVER, 256, Client),
+        ("MSG_ROLLOVER", MSG_ROLLOVER, 256, Nobody),
         ("MSG_PAD_HELLO", MSG_PAD_HELLO, 16 * 1024, Host),
         ("MSG_PAIR_REQUEST", MSG_PAIR_REQUEST, 8 * 1024, Host),
         ("MSG_PAIR_CHALLENGE", MSG_PAIR_CHALLENGE, 1024, Client),
@@ -553,6 +554,10 @@ pub const FEATURE_VIDEO_PAUSE: u32 = 61;
 /// Client: this build names a `TakenOver` close. A host sends that close only to a client that
 /// sets it, any other gets a plain end.
 pub const FEATURE_TAKEN_OVER: u32 = 62;
+/// Client: while it waits for the host's operator it shows the device code of the certificate
+/// `Pending::device` names. A host parks an ML-DSA-87 certificate it holds no record of only for
+/// such a client; an older one would show its P-256 code.
+pub const FEATURE_DEVICE_CODE: u32 = 63;
 
 #[cfg(test)]
 mod tests {
@@ -620,6 +625,7 @@ mod tests {
         ("FEATURE_FILE_DRAG", FEATURE_FILE_DRAG),
         ("FEATURE_VIDEO_PAUSE", FEATURE_VIDEO_PAUSE),
         ("FEATURE_TAKEN_OVER", FEATURE_TAKEN_OVER),
+        ("FEATURE_DEVICE_CODE", FEATURE_DEVICE_CODE),
     ];
 
     const VR_MODELS: &[(&str, u16)] = &[

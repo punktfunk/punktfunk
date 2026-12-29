@@ -320,6 +320,7 @@ pub fn headless_set_host(selector: &str) -> glib::ExitCode {
         port,
         macs,
         fp: None,
+        pq: None,
     };
     let Some(sel) = parse_selector(selector) else {
         return fail(format!("no usable port in {selector:?}"));

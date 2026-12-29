@@ -2,8 +2,8 @@
 // per use over its side's model, prompts and `Life`, and the window's stores; the prompts' state
 // stays in the `Side`.
 //
-// Ways to establish trust on first contact: the TOFU prompt (host fingerprint over the
-// live-but-blurred stream, compared with the host's log; only for a host advertising pair=optional),
+// Ways to establish trust on first contact: the TOFU prompt (the certificate's fingerprint over the
+// live-but-blurred stream, compared with the host's; only for a host advertising pair=optional),
 // the PIN pairing ceremony (verifies both sides at once), or — for a host that requires pairing —
 // delegated approval ("Request Access": a plain identified connect the host parks until the operator
 // approves this device in its console, no PIN). Once pinned, reconnects are silent and a changed
@@ -98,7 +98,7 @@ struct ConnectFlow {
     /// `preset=`). `.inherit` — the default, and what a plain card tap passes — falls through to
     /// the host's binding. A one-off NEVER rebinds the host: rebinding is always an explicit act
     /// in the edit sheet (design §5.2). `fromLink`: a pairing on the way resumes this connect.
-    /// `linkFingerprint`: the certificate the link names, for a host no advert speaks for.
+    /// `linkPins`: the certificates the link names, for a host no advert speaks for.
     /// `ConnectPlan.door` picks the way in. A host with an invite is joined through it: no wake,
     /// no trust question and no profile list, which all need its address.
     ///
@@ -109,7 +109,7 @@ struct ConnectFlow {
         _ host: StoredHost, launchID: String? = nil,
         preset: PresetSelection = .inherit, allowTofu: Bool? = nil,
         fromLibrary: Bool = false, profile: ProfileChoice = .ask(), fromLink: Bool = false,
-        linkFingerprint: String? = nil, controller: Bool = false
+        linkPins: HostPins? = nil, controller: Bool = false
     ) {
         guard life.isOpen, life.asking == nil else { return }
         guard host.invite == nil else {
@@ -125,11 +125,11 @@ struct ConnectFlow {
         let door = ConnectPlan.door(
             pinned: host.pinnedSHA256 != nil, allowTofu: controller ? false : allowTofu,
             advertsTofu: discovery.hosts.contains { host.matches($0) && $0.allowsTofu },
-            advertisedFingerprint: pinFingerprint(linkFingerprint) ?? advertisedFingerprint(for: host),
+            pins: store.hosts.pins(for: host, stated: stated(host, link: linkPins)),
             fromLink: fromLink,
             isDemo: DemoMode.isDemo(host))
         switch door {
-        case .approvalChoice(let fingerprint, let resumes):
+        case .approvalChoice(let pins, let resumes):
             var then: (@MainActor (StoredHost) -> Void)?
             if resumes {
                 let flow = self
@@ -139,8 +139,7 @@ struct ConnectFlow {
                         fromLibrary: fromLibrary, profile: profile, controller: controller)
                 }
             }
-            approvalChoice = ApprovalRequest(
-                host: host, advertisedFingerprint: fingerprint, thenConnect: then)
+            approvalChoice = ApprovalRequest(host: host, pins: pins, thenConnect: then)
         case .dial(let allowTofu, let asksProfile):
             // Before the profile list, so a sleeping host boots while it is asked.
             if !controller { sendAutoWake(host) }
@@ -294,6 +293,7 @@ struct ConnectFlow {
         return ProfileUnlocker(
             keys: keys, host: pin,
             device: (try? ClientIdentityStore.shared.load())?.identity.fingerprint,
+            pqDevice: (try? ClientIdentityStore.postQuantum.load())?.identity.fingerprint,
             hostName: host.displayName
         ) { id in
             try await LibraryClient.unlockChallenge(id: id, on: target)
@@ -433,10 +433,12 @@ struct ConnectFlow {
     }
 
     /// The actual dial, reached directly or from the waker once a woken host answers. It first
-    /// learns what a live advert of the host publishes. `onUnreachable` hands a plain connect
-    /// failure back to the caller (the wake-wait fallback) instead of the error alert. A dial the
-    /// console issued hands a `ProfileLocked` close and an unlock's wait back to the console. A
-    /// pad session's dial asks for no picture, so it takes the settings and the profile alone.
+    /// learns what a live advert of the host publishes. A host with no pin whose advert has gone
+    /// since the tap gets the approval choice, because a dial without a fingerprint would save it
+    /// under one that no advert matches. `onUnreachable` hands a plain connect failure back to the
+    /// caller (the wake-wait fallback) instead of the error alert. A dial the console issued hands
+    /// a `ProfileLocked` close and an unlock's wait back to the console. A pad session's dial asks
+    /// for no picture, so it takes the settings and the profile alone.
     private func startSessionDirect(
         _ host: StoredHost, invite: HostInvite? = nil, launchID: String? = nil,
         preset: PresetSelection = .inherit,
@@ -446,6 +448,11 @@ struct ConnectFlow {
     ) {
         let profileID = profile.id
         learnAdvert(of: host)
+        let stated = stated(host)
+        guard host.pinnedSHA256 != nil || host.invite != nil || stated != nil else {
+            approvalChoice = ApprovalRequest(host: host, pins: nil)
+            return
+        }
         launchOverrides(host, launchID, as: profileID) { overrides in
             guard life.isOpen else { return }
             // THE resolution point (design §4.4): the globals plus this connect's preset, once,
@@ -518,6 +525,7 @@ struct ConnectFlow {
             }
             model.connect(
                 to: host,
+                stated: stated,
                 invite: invite,
                 effective: effective,
                 gamepad: gamepad,
@@ -584,13 +592,14 @@ struct ConnectFlow {
     }
 
     /// The no-PIN delegated-approval flow: ask the host, which parks the request until the
-    /// operator approves it in the console, under the cancelable "Waiting for approval" prompt.
-    /// Approval pins the host as paired and streams only for a link. The advertised certificate
-    /// is the pin (impostor defence during the long wait); a typed host has none and pairs by
-    /// PIN, so it goes back to the choice, which then offers only that.
+    /// operator approves it in the console. The connect takeover is up until the host asked its
+    /// operator, then the "Waiting for approval" prompt with the code the operator sees; both can
+    /// be cancelled. Approval pins the host as paired and streams only for a link. `req.pins` hold
+    /// the host to its certificate during the long wait; a typed host has none and pairs by PIN,
+    /// so it goes back to the choice, which then offers only that.
     func requestAccess(_ req: ApprovalRequest) {
         guard !model.isBusy else { return }
-        guard let pin = req.advertisedFingerprint else {
+        guard let pins = req.pins else {
             approvalChoice = req
             return
         }
@@ -602,11 +611,17 @@ struct ConnectFlow {
         Task { @MainActor in
             let result = await Task.detached(priority: .userInitiated) {
                 Result {
-                    let identity = try ClientIdentityStore.shared.loadForPairing()
-                    return try PunktfunkKit.requestAccess(
-                        host: address, port: port, identity: identity,
-                        pq: ClientIdentityStore.pqIdentity(), pinSHA256: pin,
-                        name: DeviceName.current)
+                    try PunktfunkKit.requestAccess(
+                        host: address, port: port,
+                        identity: ClientIdentityStore.shared.loadForPairing(),
+                        pq: ClientIdentityStore.postQuantum.loadForPairing(), pins: pins,
+                        name: DeviceName.current,
+                        onPending: { code in
+                            Task { @MainActor in
+                                guard awaiting.wrappedValue?.token == req.token else { return }
+                                awaiting.wrappedValue?.deviceCode = code
+                            }
+                        })
                 }
             }.value
             // Cancelled, or a later request owns the prompt.
@@ -626,12 +641,12 @@ struct ConnectFlow {
                     callerRecovers: false)
                 // The host takes a PIN from this device: back to the choice, which offers only
                 // that now, under the host's words.
-                if case PunktfunkClientError.rejected(.pairingNotArmed, _) = error {
+                switch error {
+                case PunktfunkClientError.rejected(.pairingNotArmed, _),
+                     PunktfunkClientError.rejected(.pairAgain, _):
                     choice.wrappedValue = ApprovalRequest(
-                        host: req.host, advertisedFingerprint: nil,
-                        thenConnect: req.thenConnect, said: why)
-                } else {
-                    model.errorMessage = why
+                        host: req.host, pins: nil, thenConnect: req.thenConnect, said: why)
+                default: model.errorMessage = why
                 }
             }
         }
@@ -644,11 +659,17 @@ struct ConnectFlow {
         model.disconnect()
     }
 
-    /// Cancel on the connect takeover, this app's or the console's: drops a card's join and the
-    /// profile ask it covers, else ends the dial.
+    /// Cancel on the connect takeover, this app's or the console's: drops a card's join, and the
+    /// profile ask or the request for access it covers, else ends the dial.
     func cancelConnect() {
         join = nil
-        if life.asking != nil { life.asking = nil } else { model.disconnect() }
+        if life.asking != nil {
+            life.asking = nil
+        } else if awaitingApproval?.viaDial == false {
+            awaitingApproval = nil
+        } else {
+            model.disconnect()
+        }
     }
 
     /// Explicit wake-only (a host card's or the library's "Wake Host"): fire the packet and wait
@@ -675,7 +696,7 @@ struct ConnectFlow {
         } else {
             // pair=required / unknown policy: offer no-PIN delegated approval or PIN.
             approvalChoice = ApprovalRequest(
-                host: host, advertisedFingerprint: pinFingerprint(d.fingerprintHex))
+                host: host, pins: store.hosts.pins(for: host, stated: d.pins))
         }
     }
 
@@ -686,19 +707,13 @@ struct ConnectFlow {
         return host
     }
 
-    /// The certificate fingerprint a live mDNS advert carries for this saved host (advisory — see
-    /// `HostDiscovery`), to pin during a delegated-approval wait. nil if the host isn't currently
-    /// advertising or advertised no/invalid `fp`.
-    private func advertisedFingerprint(for host: StoredHost) -> Data? {
-        pinFingerprint(discovery.hosts.first { host.matches($0) }?.fingerprintHex)
-    }
-
-    /// Parse an advertised cert fingerprint (lowercase hex) into the 32-byte pin the connect
-    /// expects; nil unless it's exactly a 32-byte (SHA-256) value. A malformed advert is no
-    /// pin: the approval choice then offers PIN pairing only.
-    private func pinFingerprint(_ hex: String?) -> Data? {
-        guard let hex, let data = Data(hexString: hex), data.count == 32 else { return nil }
-        return data
+    /// What is said about `host` that nothing vouches for: the link that asks, else a live advert.
+    /// A link that names no ML-DSA-87 certificate takes the advert's, when both name one host. nil
+    /// for a host that isn't advertising a readable `fp`: it pairs by PIN alone.
+    private func stated(_ host: StoredHost, link: HostPins? = nil) -> HostPins? {
+        let advert = discovery.hosts.first { host.matches($0) }?.pins
+        guard let link else { return advert }
+        return link.pq == nil && advert?.name == link.name ? advert : link
     }
 }
 

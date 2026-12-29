@@ -71,12 +71,13 @@ graph LR
 
 2. **Logs (optional).** `punktfunk_set_log_callback(3, cb, user)` hands the core's log lines to your
    function; `3` means info and up. It runs on the core's threads.
-3. **Identity, once per install.** `punktfunk_generate_identity` writes the P-256 certificate and
-   key that the host knows this device by, as PEM (4096-byte buffers are enough).
-   `punktfunk_generate_identity_mldsa87` writes a second, ML-DSA-87 pair for post-quantum
-   authentication (16384-byte buffers). Store both pairs securely and pass them to every pair and
-   connect. Hosts require pairing unless started with `--open`, so an anonymous connect gets
-   refused.
+3. **Identity, once per install.** `punktfunk_generate_identity_mldsa87` writes the ML-DSA-87
+   certificate and key that this device proves itself with, as PEM (16384-byte buffers).
+   `punktfunk_generate_identity` writes a second, P-256 pair (4096-byte buffers): a host that paired
+   this device before 1.0 still lists it by that certificate's fingerprint. Store both pairs securely
+   and pass them to every pair and connect. A host of 1.0 or newer refuses a connect with the P-256
+   pair alone (`REJECTED_WIRE_VERSION`). Hosts require pairing unless started with `--open`, so an
+   anonymous connect gets refused.
 4. **Getting let in.** The host has to accept your device once. Pick a way
    ([Pairing](/docs/pairing) shows them from the user's side):
    - Connect with the identity, and someone clicks **Approve** in the host's web console. The connect
@@ -84,6 +85,9 @@ graph LR
      3 minutes plus `timeout_ms`.
    - Call `punktfunk_request_access_pq`, which waits for the same click but starts no stream.
    - Call `punktfunk_pair_pq` with the PIN the host shows. `CRYPTO` means a wrong PIN.
+
+   `punktfunk_pair` and `punktfunk_request_access`, which knew the P-256 pair alone, are gone since
+   ABI 116. Move to the `_pq` calls: they take both pairs in a `PunktfunkPairIdentity`.
 
    Store the host fingerprint you get back and pass it as `pin_sha256` on every later connect.
    Store the host's ML-DSA-87 pin as well, from `punktfunk_pair_pq` or
@@ -111,8 +115,10 @@ one picture.
 
 int main(int argc, char **argv) {
     if (argc < 2 || punktfunk_abi_version() != PUNKTFUNK_ABI_VERSION) return 1;
-    static char cert[4096], key[4096]; /* generate once, then load from storage */
+    static char cert[4096], key[4096]; /* generate both once, then load from storage */
+    static char pq_cert[16384], pq_key[16384];
     if (punktfunk_generate_identity(cert, sizeof cert, key, sizeof key)) return 1;
+    if (punktfunk_generate_identity_mldsa87(pq_cert, sizeof pq_cert, pq_key, sizeof pq_key)) return 1;
 
     PunktfunkConnectOpts o = {0};
     o.struct_size = sizeof o;
@@ -120,6 +126,7 @@ int main(int argc, char **argv) {
     o.width = 1920; o.height = 1080; o.refresh_hz = 60;
     o.video_codecs = PUNKTFUNK_CODEC_HEVC | PUNKTFUNK_CODEC_H264;
     o.client_cert_pem = cert; o.client_key_pem = key; o.device_name = "My Client";
+    o.pq_cert_pem = pq_cert; o.pq_key_pem = pq_key;
     o.timeout_ms = 180000; /* long enough to click Approve in the console */
 
     uint8_t host_fp[32]; int32_t status = 0;
@@ -147,9 +154,9 @@ int main(int argc, char **argv) {
 }
 ```
 
-A real client also reports a refused AU and a stopped decoder, stores the identity and `host_fp`,
-and runs audio and feedback on their own threads. The Apple client drives this same C ABI from
-Swift; for a complete example, read
+A real client also reports a refused AU and a stopped decoder, stores the identities, `host_fp` and
+the host's ML-DSA-87 pin, and runs audio and feedback on their own threads. The Apple client drives
+this same C ABI from Swift; for a complete example, read
 [`PunktfunkConnection.swift`](https://git.unom.io/unom/punktfunk/src/branch/main/clients/apple/Sources/PunktfunkKit/Connection/PunktfunkConnection.swift).
 `bash crates/client/punktfunk-ffi/tests/c/run.sh` proves the static library links from C on your machine.
 

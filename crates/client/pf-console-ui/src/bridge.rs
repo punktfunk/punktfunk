@@ -496,7 +496,8 @@ pub fn key_code(code: u8) -> Option<Key> {
 }
 
 /// 0 connecting, 1 streaming, 2 failed, 3 ended (an empty `message` is a clean end),
-/// 4 reconnecting, 6 awaiting the host operator's approval. 5 and 7 are retired: a refusal the
+/// 4 reconnecting, 6 awaiting the host operator's approval (`message` is the code the operator
+/// sees, empty where [`Push::DeviceCode`] brings it). 5 and 7 are retired: a refusal the
 /// host typed goes as [`Push::DialEnd`].
 pub fn phase_code(code: u8, message: &str) -> Option<SessionPhase<'_>> {
     Some(match code {
@@ -507,7 +508,7 @@ pub fn phase_code(code: u8, message: &str) -> Option<SessionPhase<'_>> {
             (!message.is_empty()).then(|| message.into()),
         )),
         4 => SessionPhase::Reconnecting(message),
-        6 => SessionPhase::AwaitingApproval,
+        6 => SessionPhase::AwaitingApproval(message),
         _ => return None,
     })
 }
@@ -1063,7 +1064,7 @@ mod tests {
                 ("failed", Some(SessionPhase::Ended(o))) => o == O::ConnectFailed(m()),
                 ("ended", Some(SessionPhase::Ended(o))) => o == O::Ended(Some(m())),
                 ("reconnecting", Some(SessionPhase::Reconnecting(msg))) => msg == "m",
-                ("awaiting_approval", Some(SessionPhase::AwaitingApproval)) => true,
+                ("awaiting_approval", Some(SessionPhase::AwaitingApproval(_))) => true,
                 ("retired", None) => true,
                 _ => panic!("phase code {code} names {name}"),
             };

@@ -38,6 +38,12 @@ fn io_err(e: &dyn std::fmt::Display) -> PunktfunkError {
     PunktfunkError::Io(std::io::Error::other(e.to_string()))
 }
 
+/// The host has no ML-DSA-87 certificate to show an ML-DSA-87 identity.
+fn host_needs_update() -> PunktfunkError {
+    let why = crate::reject::RejectReason::HostNeedsUpdate;
+    PunktfunkError::Rejected(why, Default::default())
+}
+
 /// One host's management connection.
 struct MgmtTunnel {
     _ep: quinn::Endpoint,
@@ -54,7 +60,7 @@ pub struct MgmtReply {
 impl MgmtTunnel {
     /// Dial `host:port`, the stream port, presenting `identity` and pinning `pin`. A host that
     /// does not answer within `timeout` is `Timeout`; one that answers the wrong certificate is
-    /// `Crypto`.
+    /// `Crypto`, and one that has none for an ML-DSA-87 `identity` is `HostNeedsUpdate`.
     fn open(
         host: &str,
         port: u16,
@@ -77,6 +83,7 @@ impl MgmtTunnel {
                         pin.is_some() && observed.lock().unwrap().is_some_and(|fp| Some(fp) != pin);
                     Err(match wrong_host {
                         true => PunktfunkError::Crypto,
+                        false if endpoint::no_shared_certificate(&e) => host_needs_update(),
                         false => io_err(&e),
                     })
                 }
@@ -204,8 +211,8 @@ pub struct Request<'a> {
 enum Slot {
     Empty,
     Open(Arc<MgmtTunnel>),
-    /// When the dial failed, and whether the host answered with the wrong certificate.
-    Failed(Instant, bool),
+    /// When the dial failed, and the error a request gets until the next one.
+    Failed(Instant, fn() -> PunktfunkError),
 }
 
 type Key = (String, u16, Option<[u8; 32]>, String);
@@ -216,7 +223,9 @@ static TUNNELS: LazyLock<Mutex<HashMap<Key, Arc<Mutex<Slot>>>>> = LazyLock::new(
 /// `req` to `host:port`, the stream port, as `identity`, refusing any host but `pin`. One
 /// connection per host serves every request; one the host has since closed is dialled again,
 /// within `dial`. A failed dial is not retried for [`DIAL_BACKOFF`]. `Crypto`: the host is not
-/// the pinned one. Any other failure: the host may still answer on its management port.
+/// the pinned one, or showed its ML-DSA-87 certificate to a caller that pins its P-256 one.
+/// `Rejected(HostNeedsUpdate)`: `identity` is an ML-DSA-87 one and the host has none. Any other
+/// failure: the host may still answer on its management port.
 pub fn request(
     host: &str,
     port: u16,
@@ -266,12 +275,7 @@ fn with_tunnel<R>(
             let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
             match &*s {
                 Slot::Open(t) if t.conn.close_reason().is_none() => (t.clone(), false),
-                Slot::Failed(at, crypto) if at.elapsed() < DIAL_BACKOFF => {
-                    return Err(match crypto {
-                        true => PunktfunkError::Crypto,
-                        false => io_err(&"the stream port did not answer a moment ago"),
-                    });
-                }
+                Slot::Failed(at, again) if at.elapsed() < DIAL_BACKOFF => return Err(again()),
                 _ => match MgmtTunnel::open(host, port, identity, pin, dial) {
                     Ok(t) => {
                         let t = Arc::new(t);
@@ -279,7 +283,12 @@ fn with_tunnel<R>(
                         (t, true)
                     }
                     Err(e) => {
-                        *s = Slot::Failed(Instant::now(), matches!(e, PunktfunkError::Crypto));
+                        let again: fn() -> PunktfunkError = match e {
+                            PunktfunkError::Crypto => || PunktfunkError::Crypto,
+                            PunktfunkError::Rejected(..) => host_needs_update,
+                            _ => || io_err(&"the stream port did not answer a moment ago"),
+                        };
+                        *s = Slot::Failed(Instant::now(), again);
                         return Err(e);
                     }
                 },
@@ -399,8 +408,9 @@ static HTTPS: LazyLock<Mutex<HashMap<Key, Arc<HttpsHost>>>> = LazyLock::new(Defa
 
 /// [`request`] over HTTPS to `host:port`, the management port, as `identity`, refusing any host
 /// but `pin`. Connections are kept per host and identity, and at most [`HTTPS_PER_HOST`]
-/// requests to one host run at once. `Crypto`: the host is not the pinned one. `Timeout`: no
-/// connection within `dial`, or no whole reply within [`REQUEST_TIMEOUT`].
+/// requests to one host run at once. `Crypto` and `Rejected(HostNeedsUpdate)` mean what they
+/// mean there. `Timeout`: no connection within `dial`, or no whole reply within
+/// [`REQUEST_TIMEOUT`].
 #[cfg(feature = "ureq-tls")]
 pub fn https(
     host: &str,
@@ -443,29 +453,24 @@ pub fn https(
     Ok(MgmtReply { status, body })
 }
 
-/// `PinVerify`'s refusal is `Crypto`, whether ureq hands it back bare or inside an io error.
+/// A TLS failure ureq hands back, bare or inside an io error: `PinVerify`'s refusal is
+/// `Crypto`, and alert 40 (`handshake_failure`) is a host that has no certificate for this
+/// identity.
 #[cfg(feature = "ureq-tls")]
 fn https_error(e: ureq::Error) -> PunktfunkError {
-    let refused = |r: &rustls::Error| {
-        matches!(
-            r,
-            rustls::Error::InvalidCertificate(
-                rustls::CertificateError::ApplicationVerificationFailure
-            )
-        )
+    use rustls::{AlertDescription, CertificateError, Error::*};
+    let tls = match &e {
+        ureq::Error::Rustls(r) => Some(r),
+        ureq::Error::Io(io) => io.get_ref().and_then(|inner| inner.downcast_ref()),
+        _ => None,
     };
-    match e {
-        ureq::Error::Rustls(ref r) if refused(r) => PunktfunkError::Crypto,
-        ureq::Error::Io(ref io)
-            if io
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-                .is_some_and(refused) =>
-        {
+    match (tls, &e) {
+        (Some(InvalidCertificate(CertificateError::ApplicationVerificationFailure)), _) => {
             PunktfunkError::Crypto
         }
-        ureq::Error::Timeout(_) => PunktfunkError::Timeout,
-        other => io_err(&other),
+        (Some(AlertReceived(AlertDescription::HandshakeFailure)), _) => host_needs_update(),
+        (_, ureq::Error::Timeout(_)) => PunktfunkError::Timeout,
+        _ => io_err(&e),
     }
 }
 
@@ -476,7 +481,8 @@ mod tests {
     use {super::Request, crate::error::PunktfunkError, std::sync::Arc, std::time::Duration};
 
     /// Over HTTPS the pinned host's status and body come back; any other certificate is
-    /// `Crypto`, and nothing is read from it.
+    /// `Crypto`, and nothing is read from it. An ML-DSA-87 identity asks for an ML-DSA-87
+    /// certificate, and this host has none.
     #[cfg(feature = "ureq-tls")]
     #[test]
     fn https_reads_the_pinned_host_and_no_other() {
@@ -494,7 +500,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            for tcp in listener.incoming().take(2) {
+            for tcp in listener.incoming().take(3) {
                 let conn = rustls::ServerConnection::new(server.clone()).unwrap();
                 let mut tls = rustls::StreamOwned::new(conn, tcp.unwrap());
                 // A client that refuses the certificate ends the handshake, and this read fails.
@@ -517,6 +523,13 @@ mod tests {
         };
         let wait = Duration::from_secs(5);
         let call = |pin| super::https("127.0.0.1", port, (&me, &my_key), pin, wait, &req);
+        let (pq, pq_key) = crate::quic::endpoint::generate_identity_mldsa87().unwrap();
+        let older = super::https("127.0.0.1", port, (&pq, &pq_key), pin, wait, &req);
+        let why = crate::reject::RejectReason::HostNeedsUpdate;
+        assert!(
+            matches!(older, Err(PunktfunkError::Rejected(r, _)) if r == why),
+            "{older:?}"
+        );
         let reply = call(pin).unwrap();
         assert_eq!(
             (reply.status, reply.body.as_slice()),
@@ -525,6 +538,49 @@ mod tests {
         let mut wrong = pin;
         wrong[0] ^= 0xff;
         assert!(matches!(call(wrong), Err(PunktfunkError::Crypto)));
+    }
+
+    /// On the stream port a host without an ML-DSA-87 certificate reads as an older one, on the
+    /// dial and while the next one waits. One that has moved shows a certificate that is not
+    /// the P-256 one the caller pins.
+    #[test]
+    fn an_mldsa87_identity_tells_an_older_host_from_a_moved_one() {
+        use crate::{error::PunktfunkError, quic::endpoint, reject::RejectReason};
+        let _in_rt = super::runtime().unwrap().enter();
+        let (older, older_pin) = endpoint::host_without_mldsa87();
+        let (moved, [moved_pin, _]) = endpoint::two_cert_host();
+        let (me, my_key) = endpoint::generate_identity_mldsa87().unwrap();
+        let req = super::Request {
+            method: "GET",
+            path: "/api/v1/host",
+            content_type: None,
+            body: &[],
+        };
+        let call = |host: &quinn::Endpoint, pin| {
+            let port = host.local_addr().unwrap().port();
+            let wait = std::time::Duration::from_secs(5);
+            super::request("127.0.0.1", port, (&me, &my_key), Some(pin), wait, &req)
+        };
+        for host in [&older, &moved] {
+            let host = host.clone();
+            tokio::spawn(async move {
+                while let Some(incoming) = host.accept().await {
+                    let _ = incoming.await;
+                }
+            });
+        }
+        for _ in 0..2 {
+            let got = call(&older, older_pin);
+            assert!(
+                matches!(
+                    got,
+                    Err(PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, _))
+                ),
+                "{got:?}"
+            );
+            let got = call(&moved, moved_pin);
+            assert!(matches!(got, Err(PunktfunkError::Crypto)), "{got:?}");
+        }
     }
 
     #[test]

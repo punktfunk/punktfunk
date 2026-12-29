@@ -257,7 +257,7 @@ async fn answered(
             _ = conn.closed() => break "client left while its profile unlocked",
             _ = pending.tick() => {
                 // Bounded: a peer that stops reading would hold the other arms with this one.
-                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending {});
+                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
                 if !matches!(tokio::time::timeout(super::PENDING_EVERY, sent).await, Ok(Ok(_))) {
                     break "client stopped reading while its profile unlocked";
                 }
@@ -549,12 +549,16 @@ pub(crate) mod fake {
         }
     }
 
+    /// The ML-DSA-87 fingerprint of [`person`]'s host, which a redirect names.
+    pub(crate) const SEAT_PIN: &str =
+        "87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed";
+
     /// A person's own Linux account, running, its host pinned and on `port`.
     pub(crate) fn person(id: &str, port: u16) -> Seat {
         serde_json::from_value(serde_json::json!({
             "id": id, "name": "Jane", "account": "jdoe", "display_slot": 12,
             "native_port": port, "mgmt_port": 47995, "runtime": { "state": "running" },
-            "fingerprint": "5eed".repeat(16), "adopted_uid": 1500,
+            "fingerprint": "5eed".repeat(16), "pq_fingerprint": SEAT_PIN, "adopted_uid": 1500,
         }))
         .unwrap()
     }

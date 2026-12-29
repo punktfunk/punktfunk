@@ -403,23 +403,15 @@ v2_message!(PadFeature = reg::MSG_PAD_FEATURE, { 1 => pad, 2 => data },
     check |m| !m.data.is_empty() && m.data.len() <= crate::quic::HID_REPORT_MAX);
 
 /// `host → client`, before `ServerHello`, repeating: the host is still deciding, such as a
-/// console approval of this device. `punktfunk/2` only.
+/// console approval of this device. `device` is the fingerprint the host lists such a request
+/// under, whose device code its operator compares: the name of the record the certificate
+/// belongs to, else the certificate's own. `None` for any other wait. `punktfunk/2` only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Pending {}
-
-impl V2Message for Pending {
-    const TYPE: u64 = reg::MSG_PENDING;
-
-    fn fields(&self) -> Fields {
-        Fields::new()
-    }
-
-    fn from_body(body: &[u8]) -> Result<Self> {
-        let mut r = FieldReader::new(body);
-        while r.next_field()?.is_some() {}
-        Ok(Pending {})
-    }
+pub struct Pending {
+    pub device: Option<[u8; 32]>,
 }
+
+v2_message!(Pending = reg::MSG_PENDING, { 1 => device });
 
 /// Longest [`Redirect::addr`]: a host name (RFC 1035) or an IP literal.
 pub const REDIRECT_ADDR_MAX: usize = 253;

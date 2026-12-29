@@ -9,6 +9,7 @@ use crate::core::seat::SeatWait;
 use crate::glyphs::HintKey;
 use crate::pointer::{Pointer, PointerKind};
 use crate::theme::Fonts;
+use pf_client_core::console::SessionPhase;
 use pf_client_core::library::{DownloadProgress, LaunchVerdict, LocalLaunch, RunningGame};
 
 type Raise = fn(&mut Shell);
@@ -835,15 +836,15 @@ fn a_kept_ground_follows_the_palette() {
 fn only_a_joins_wait_asks_for_the_code_to_be_sent() {
     let wait = |invite_ended| {
         let (mut s, console, _bus, row) = super::unlock_gate::shell_for(None, true);
-        console.set_device_code("1234".into());
-        s.sync();
         let row = HostRow {
             invite_ended,
             paired: false,
             ..row
         };
         s.start_connect(ConnectIntent::to_host(&row, None));
-        s.session_awaiting_approval();
+        console.set_device_code("1234".into());
+        s.sync();
+        s.session_phase(SessionPhase::AwaitingApproval(""));
         s.card().expect("the connect card").1.body
     };
     use pf_l10n::client as l;
@@ -852,6 +853,46 @@ fn only_a_joins_wait_asks_for_the_code_to_be_sent() {
     assert_eq!(wait(Some(false)), format!("{send}\n{starts}\n{code}"));
     let approve = l::dial_approve_no_pin(HOST);
     assert_eq!(wait(None), format!("{approve}\n{code}"));
+}
+
+/// A dial that has no code yet clears the last one: the next screen shows no host's old code.
+#[test]
+fn an_empty_code_clears_the_last_one() {
+    let (mut s, console, _bus, _row) = super::unlock_gate::shell_for(None, true);
+    let mut after = |code: &str| {
+        console.set_device_code(code.into());
+        s.sync();
+        s.device.code.clone()
+    };
+    assert_eq!(after("1234").as_deref(), Some("1234"));
+    assert_eq!(after(""), None);
+}
+
+/// A dial or an access request starts without the last one's code: its screen would show that
+/// one until the host asks.
+#[test]
+fn a_new_request_drops_the_last_code() {
+    let (mut s, _console, _bus, row) = super::unlock_gate::shell_for(None, true);
+    // A paired host's profiles are asked for before its dial.
+    let row = HostRow {
+        paired: false,
+        ..row
+    };
+    s.device.code = Some("1234".into());
+    s.start_connect(ConnectIntent::to_host(&row, None));
+    assert_eq!(s.device.code, None);
+    s.session_phase(SessionPhase::AwaitingApproval("5678"));
+    assert_eq!(s.device.code.as_deref(), Some("5678"));
+
+    s.device.code = Some("1234".into());
+    s.send_cmd(ConsoleCmd::RequestAccess {
+        req: Default::default(),
+        addr: "10.0.0.2".into(),
+        port: 9777,
+        fp_hex: "ab".repeat(32),
+        device_name: "Deck".into(),
+    });
+    assert_eq!(s.device.code, None);
 }
 
 /// Live, a pad's buttons are the game's: while a controller drives, the card names no key. A

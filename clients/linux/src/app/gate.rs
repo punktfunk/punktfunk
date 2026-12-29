@@ -107,9 +107,9 @@ fn waking_dialog(
     (waiting, cancel)
 }
 
-/// First contact with a discovered host that opted into TOFU: show the advertised
-/// fingerprint and let the user trust it, run the PIN ceremony instead, or walk away.
-/// Trusting starts a session pinned to the advertised fp; it persists once the child
+/// First contact with a discovered host that opted into TOFU: show the fingerprint the dial
+/// holds the host to and let the user trust it, run the PIN ceremony instead, or walk away.
+/// Trusting starts a session pinned to the advertised fingerprints; it persists once the child
 /// proves the host holds that identity (`AppMsg::SessionReady` with `tofu`).
 pub fn tofu_dialog(
     window: &adw::ApplicationWindow,
@@ -125,7 +125,7 @@ pub fn tofu_dialog(
             client::trust_explain()
         )),
     );
-    let fp_label = gtk::Label::new(Some(&trust::grouped(&fp)));
+    let fp_label = gtk::Label::new(Some(&trust::grouped(&req.host.shown_fp())));
     fp_label.add_css_class("monospace");
     fp_label.set_selectable(true);
     fp_label.set_justify(gtk::Justification::Center);
@@ -368,14 +368,15 @@ fn present_leading(window: &adw::ApplicationWindow, dialog: &adw::AlertDialog, l
 
 /// The "Waiting for approval" dialog over `window`, filed in `waiting_slot`; its Cancel runs
 /// `on_cancel`. `close()` emits the close response, so whoever closes it disconnects the
-/// handler first ([`super::connect::Flight::close_waiting`]). It shows the code the host's
-/// operator sees beside this device: a small check for one who is at hand, and large with a Copy
-/// button for one who sent an invite, who has to be sent it.
+/// handler first ([`super::connect::Flight::close_waiting`]). `code` is the one the host's
+/// operator sees beside this device, `None` until the host reports it ([`show_code`]): a small
+/// check for one who is at hand, and large with a Copy button for one who sent an invite, who
+/// has to be sent it.
 pub fn present_waiting(
     window: &adw::ApplicationWindow,
     waiting_slot: &WaitingSlot,
     host: &HostTarget,
-    identity: &(String, String),
+    code: Option<String>,
     on_cancel: impl Fn() + 'static,
 ) -> adw::AlertDialog {
     let words = (host.invite.as_ref()).map(|i| i.join_words(&host.name));
@@ -386,14 +387,15 @@ pub fn present_waiting(
     let waiting = adw::AlertDialog::new(Some(client::pair_waiting_for_approval()), Some(&body));
     let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
     waiting.set_extra_child(Some(&content));
-    if let Some(code) = trust::approval_code(host, identity) {
-        let said = client::pair_device_code(&code);
-        let label = gtk::Label::new(Some(&said));
-        content.append(&label);
-        if let Some(words) = words {
-            label.set_text(&code);
-            label.set_css_classes(&["title-1", "numeric"]);
-            label.set_selectable(true);
+    content.append(&spinner());
+    match (code, words) {
+        (Some(code), Some(words)) => {
+            let label = gtk::Label::builder()
+                .label(&code)
+                .css_classes(["title-1", "numeric"])
+                .selectable(true)
+                .build();
+            let said = client::pair_device_code(&code);
             label.update_property(&[gtk::accessible::Property::Label(&said)]);
             let copy = gtk::Button::builder()
                 .label(words.copy_code)
@@ -405,15 +407,26 @@ pub fn present_waiting(
                 b.clipboard().set_text(&code);
                 b.set_label(words.code_copied);
             });
-            content.append(&copy);
+            content.prepend(&copy);
+            content.prepend(&label);
             // The selectable code takes the focus otherwise, and Enter there is Cancel.
             waiting.set_focus(Some(&copy));
-        } else {
-            label.add_css_class("monospace");
         }
+        (Some(code), None) => show_code(&waiting, &code),
+        (None, _) => {}
     }
-    content.append(&spinner());
     present_wait(window, waiting_slot, waiting, on_cancel)
+}
+
+/// Puts `code` over the spinner of a wait from [`present_waiting`], for an operator at hand.
+fn show_code(waiting: &adw::AlertDialog, code: &str) {
+    let label = gtk::Label::builder()
+        .label(client::pair_device_code(code))
+        .css_classes(["monospace"])
+        .build();
+    if let Some(content) = waiting.extra_child().and_downcast::<gtk::Box>() {
+        content.prepend(&label);
+    }
 }
 
 /// The "Connecting to …" dialog of a join: a host joined for the first time has no card to show
@@ -455,10 +468,11 @@ pub(super) fn present_wait(
 /// The no-PIN "request access" flow: ask the host, which parks the request until the
 /// operator approves it in the console, under a cancelable "waiting" dialog. Approval
 /// saves the request's host as paired, with its MACs; only a link's goes on to stream. A host
-/// that takes a PIN only answers at once, and its words head the PIN dialog.
+/// that takes a PIN only answers at once, and its words head the PIN dialog. The dialog shows
+/// the device's code once the host holds the request.
 ///
-/// The pin is the advertised fingerprint (defence against an impostor while we wait), so a
-/// host the route offers no request for (`offers`), a typed one among them, pairs with a PIN.
+/// The host is held to its advertised fingerprints (defence against an impostor while we wait),
+/// so one the route offers no request for (`offers`), a typed one among them, pairs with a PIN.
 fn request_access(
     window: &adw::ApplicationWindow,
     sender: &ComponentSender<AppModel>,
@@ -475,24 +489,36 @@ fn request_access(
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let waiting = {
         let cancel = cancel.clone();
-        present_waiting(window, &waiting_slot, &req.host, &identity, move || {
+        present_waiting(window, &waiting_slot, &req.host, None, move || {
             cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         })
     };
 
-    let (tx, rx) = async_channel::bounded(1);
+    enum Heard {
+        Code(String),
+        Answer(Result<trust::Paired, punktfunk_core::PunktfunkError>),
+    }
+    let (tx, rx) = async_channel::unbounded();
     let host = req.host.clone();
     let asked = cancel.clone();
     let pin_identity = identity.clone();
     std::thread::spawn(move || {
         let device = trust::device_name();
-        let r = trust::request_access_and_save(&host, &identity, &device, Some(asked));
-        let _ = tx.send_blocking(r);
+        let held = tx.clone();
+        let on_pending = move |code| {
+            let _ = held.send_blocking(Heard::Code(code));
+        };
+        let r = trust::request_access_and_save(&host, &identity, &device, Some(asked), on_pending);
+        let _ = tx.send_blocking(Heard::Answer(r));
     });
     let (sender, window) = (sender.clone(), window.clone());
     glib::spawn_future_local(async move {
-        let Ok(result) = rx.recv().await else {
-            return;
+        let result = loop {
+            match rx.recv().await {
+                Ok(Heard::Code(code)) => show_code(&waiting, &code),
+                Ok(Heard::Answer(result)) => break result,
+                Err(_) => return,
+            }
         };
         // A later request may own the slot by now; only close this one's dialog.
         let mine = waiting_slot.borrow_mut().take_if(|(w, _)| *w == waiting);
@@ -579,12 +605,12 @@ mod tests {
             rejoin: None,
             ended: false,
         }));
-        let identity = (String::new(), String::new());
+        let code = || Some("4F2A 91C3 07BE D512".to_string());
         let flight = Flight::default();
         present_connecting(&window, &flight.waiting, &host.name, || {});
         settle();
         flight.close_waiting();
-        let waiting = present_waiting(&window, &flight.waiting, &host, &identity, || {});
+        let waiting = present_waiting(&window, &flight.waiting, &host, code(), || {});
         settle();
 
         let button = gtk::prelude::RootExt::focus(&window)

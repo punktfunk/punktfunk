@@ -59,7 +59,7 @@ impl SeatedBox {
         let np = NativePairing::load_with(Some(dir.join("paired.json")), None, false);
         let np = Arc::new(np.unwrap());
         let device = || {
-            let identity = endpoint::generate_identity().unwrap();
+            let identity = endpoint::generate_identity_mldsa87().unwrap();
             let fp = endpoint::fingerprint_of_pem(&identity.0).unwrap();
             (identity, fp)
         };
@@ -131,7 +131,7 @@ fn a_friend_is_sent_to_the_seat_s_address_on_the_internet() {
     let outside = || Heard::Redirect {
         addr: "31.0.0.2".into(),
         port: 9779,
-        pin: "5eed".repeat(16),
+        pin: crate::native::unlock::fake::SEAT_PIN.into(),
     };
     assert_eq!(on.dial(&on.friend), outside());
     let (call, body) = asked.try_recv().expect("the seat's host is asked");
@@ -294,7 +294,7 @@ fn a_friend_joins_onto_a_seat_and_comes_back() {
             }),
             invite: Invite::from_link(&server.addr.to_string(), code, rejoin),
             profile: Some(KID_PROFILE.into()),
-            on_pending: Some(Arc::new(move || {
+            on_pending: Some(Arc::new(move |_| {
                 told.fetch_add(1, Ordering::Relaxed);
             })),
             ..ConnectParams::new("", 0, mode, HANG)

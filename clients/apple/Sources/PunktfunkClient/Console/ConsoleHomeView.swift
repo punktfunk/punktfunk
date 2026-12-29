@@ -22,7 +22,7 @@ struct ConsoleHomeView: View {
     /// window): the console's Pair screen takes it. Cleared once taken.
     @Binding var pairing: StoredHost?
     /// A connect to a host with no pin, in place of the app's alert: the console's Pair screen
-    /// takes it, with the fingerprint a request for access needs. Cleared once taken.
+    /// takes it, with the fingerprints a request for access needs. Cleared once taken.
     @Binding var approval: ApprovalRequest?
     /// A link waiting on the player's word: the console asks, in place of a system alert.
     @Binding var linkConfirm: ContentView.DeepLinkConfirm?
@@ -43,8 +43,9 @@ struct ConsoleHomeView: View {
     /// The console asked to quit: a Mac's exit question answered yes, or a Back the console
     /// did not take. Only a Mac acts on it (`SideView.quitApp`).
     var onQuit: () -> Void = {}
-    /// The host parked the connect for its operator; the console draws the wait.
-    var awaitingApproval = false
+    /// The host parked the connect for its operator, who sees this device under this code; the
+    /// console draws the wait.
+    var approvalCode: String?
     /// The window's sides, where the device offers more than one.
     var sides: WindowSides?
 
@@ -77,14 +78,14 @@ struct ConsoleHomeView: View {
             }
             .onChange(of: model.phase) { was, now in report(from: was, to: now) }
             .onChange(of: model.pictureText) { _, _ in reportPicture() }
-            .onChange(of: awaitingApproval) { _, now in
-                if now, model.phase == .connecting { console?.awaitingApproval() }
+            .onChange(of: approvalCode) { _, code in
+                if let code, model.phase == .connecting { console?.awaitingApproval(code: code) }
             }
             .onChange(of: model.errorMessage) { _, message in
                 // The app's "Connection failed" alert stays down while the console is up, so the
                 // console says it. A console about to close leaves it to the alert.
                 guard let message, !message.isEmpty, !leavesWithHold else { return }
-                console?.failed(message)
+                console?.failed(message, pairs: model.pairAgain)
                 model.errorMessage = nil
             }
             .onChange(of: notice) { _, text in
@@ -152,7 +153,10 @@ struct ConsoleHomeView: View {
         // `onChange` never sees a session that ended while the console was off screen. Told here,
         // the console says why, and keeps reading what the host runs for a while.
         let message = model.errorMessage ?? ""
-        if !message.isEmpty || NowPlayingStore.shared.settling {
+        if let host = model.pairAgain {
+            built.failed(message, pairs: host)
+            model.errorMessage = nil
+        } else if !message.isEmpty || NowPlayingStore.shared.settling {
             built.session(.ended, message: message)
             model.errorMessage = nil
         }
@@ -170,7 +174,7 @@ struct ConsoleHomeView: View {
     private func takeApproval() {
         guard let asked = approval, let console else { return }
         approval = nil
-        console.pair(asked.host, fingerprint: asked.advertisedFingerprint)
+        console.pair(asked.host, pins: asked.pins)
     }
 
     private func takeLinkConfirm() {

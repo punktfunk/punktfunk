@@ -88,6 +88,9 @@ pub struct HostTarget {
     pub addr: String,
     pub port: u16,
     asked: Asked,
+    /// The host's ML-DSA-87 fingerprint, from its record or, for a host with none, from its
+    /// advert. A dial reads the record itself ([`crate::trust::pq_trust`]).
+    pub pq: Option<[u8; 32]>,
     pub mac: Vec<String>,
     pub id: Option<String>,
     /// Management-API port (library), distinct from `port` (QUIC). Carried like `mac`:
@@ -131,13 +134,14 @@ impl HostTarget {
         }
     }
 
-    /// The host an advert names, with its pin, MACs and management port.
+    /// The host an advert names, with its fingerprints, MACs and management port.
     pub fn advert(d: &DiscoveredHost) -> HostTarget {
         HostTarget {
             name: d.name.clone(),
             addr: d.addr.clone(),
             port: d.port,
             asked: Asked::pin_or(&d.fp_hex, Asked::Typed),
+            pq: crate::trust::parse_hex32(&d.pq_hex),
             mac: d.mac.clone(),
             id: None,
             mgmt_port: d.mgmt_port,
@@ -172,7 +176,7 @@ impl HostTarget {
         })
     }
 
-    /// The host a link claims: its name as claimed, else its address, and the pin the link
+    /// The host a link claims: its name as claimed, else its address, and the two pins the link
     /// expects. A claim is never trusted on its own.
     #[cfg(desktop)]
     pub fn claimed(u: &crate::orchestrate::UnknownHost) -> HostTarget {
@@ -182,6 +186,7 @@ impl HostTarget {
                 .fp
                 .as_deref()
                 .map_or(Asked::Typed, |fp| Asked::pin_or(fp, Asked::Card)),
+            pq: u.pq.as_deref().and_then(crate::trust::parse_hex32),
             ..HostTarget::typed(name, u.addr.clone(), u.port)
         }
     }
@@ -219,6 +224,16 @@ impl HostTarget {
         self.pin().unwrap_or_default()
     }
 
+    /// The fingerprint a person compares with the one the host shows: that of the certificate a
+    /// connect holds this host to, its ML-DSA-87 one, else the P-256 one that names it. An advert
+    /// can carry another host's name beside its own pin, so the name proves nothing.
+    pub fn shown_fp(&self) -> String {
+        match &self.pq {
+            Some(pq) => crate::trust::hex(pq),
+            None => self.pin_or_empty().to_string(),
+        }
+    }
+
     /// This host's management API as `identity`.
     #[cfg(fetch)]
     pub fn api(&self, identity: &(String, String)) -> crate::library::HostApi {
@@ -248,6 +263,7 @@ impl From<&KnownHost> for HostTarget {
             addr: h.addr.clone(),
             port: h.port,
             asked: Asked::pin_or(&h.fp_hex, Asked::Card),
+            pq: crate::trust::parse_hex32(&h.pq_pin),
             mac: h.mac.clone(),
             id: h.id.clone(),
             mgmt_port: h.mgmt_port,
@@ -316,14 +332,12 @@ pub enum TrustRoute {
 
 impl TrustRoute {
     /// Whether a pairing surface on this route may send a request for access beside the PIN.
-    /// A request names the fingerprint the host must show, so a host without one that parses
-    /// pairs by PIN. A changed fingerprint may be an impostor and pairs by PIN alone.
+    /// A request holds the host to its ML-DSA-87 fingerprint and saves it under its P-256 one,
+    /// so a host missing either pairs by PIN. A changed fingerprint may be an impostor and
+    /// pairs by PIN alone.
     pub fn offers_request(&self, host: &HostTarget) -> bool {
-        let parses = host
-            .pin()
-            .and_then(punktfunk_core::fp::parse_hex32)
-            .is_some();
-        *self != TrustRoute::FingerprintChanged && parses
+        let named = host.pin().and_then(punktfunk_core::fp::parse_hex32);
+        *self != TrustRoute::FingerprintChanged && named.is_some() && host.pq.is_some()
     }
 }
 
@@ -1243,7 +1257,8 @@ pub(crate) mod tests {
 
     /// Whether a pairing surface may send a request for access, by route and host
     /// ([`TrustRoute::offers_request`]): a host without a pin that parses pairs by PIN
-    /// (120f6dd188), and a changed fingerprint pairs by PIN alone (ddb45b6380). The GTK shell
+    /// (120f6dd188), so does one without an ML-DSA-87 fingerprint, which a request would end in
+    /// a refusal at, and a changed fingerprint pairs by PIN alone (ddb45b6380). The GTK shell
     /// reads the rule in its dialog for a host that needs pairing, the only one with a request.
     /// The WinUI pair page reads it where its opener hands it on (`connect_steps_table`). The
     /// console's pair screen offers one for any pin, after a changed fingerprint too.
@@ -1251,8 +1266,13 @@ pub(crate) mod tests {
     fn pairing_offer_table() {
         use TrustRoute::*;
         let pin = "ab".repeat(32);
-        let desk = HostTarget::from(&host("Desk", "10.0.0.2", "1", &pin));
-        let odd = HostTarget::from(&host("Odd", "10.0.0.4", "4", "zz"));
+        let on_mldsa87 = |h: KnownHost| HostTarget {
+            pq: Some([7; 32]),
+            ..HostTarget::from(&h)
+        };
+        let desk = on_mldsa87(host("Desk", "10.0.0.2", "1", &pin));
+        let odd = on_mldsa87(host("Odd", "10.0.0.4", "4", "zz"));
+        let older = HostTarget::from(&host("Older", "10.0.0.5", "5", &pin));
         let typed = HostTarget::typed("".into(), "10.0.0.2".into(), 9777);
         // The rule, then the formula each surface reads: GTK, WinUI, the console.
         let offers: [fn(&TrustRoute, &HostTarget) -> bool; 4] = [
@@ -1272,6 +1292,7 @@ pub(crate) mod tests {
             ("typed", NeedsPairing, &typed, [F, F, F, F]),
             ("typed, pinned there", pinned, &typed, [F, F, F, F]),
             ("unparseable pin", NeedsPairing, &odd, [F, F, F, T]),
+            ("no ML-DSA-87 pin", NeedsPairing, &older, [F, F, F, T]),
         ] {
             let got = offers.map(|offers| offers(&route, target));
             assert_eq!(got, want, "{case}: rule, GTK, WinUI, console");
@@ -1490,6 +1511,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// The fingerprint to compare is that of the certificate the dial holds the host to. A forged
+    /// advert with a genuine host's name shows its own.
+    #[test]
+    fn the_shown_fingerprint_is_the_held_one() {
+        let (name, pq) = ("ab".repeat(32), "09".repeat(32));
+        let advert = |pq: &str| {
+            HostTarget::advert(&DiscoveredHost {
+                fp_hex: name.clone(),
+                pq_hex: pq.into(),
+                ..crate::host_list::tests::host("den", "den.local.", "10.0.0.9")
+            })
+        };
+        assert_eq!(advert(&pq).shown_fp(), pq);
+        assert_eq!(advert("").shown_fp(), name);
+        let mut saved = host("Desk", "10.0.0.2", "1", &name);
+        assert_eq!(HostTarget::from(&saved).shown_fp(), name);
+        saved.pq_pin = "07".repeat(32);
+        assert_eq!(HostTarget::from(&saved).shown_fp(), saved.pq_pin);
+    }
+
     /// One connect from its click to its exit: a row per start, gate, pairing, exit and
     /// re-entry. Where the shells compose a step differently, a row holds each shell's answer:
     /// GTK, then WinUI.
@@ -1498,13 +1539,15 @@ pub(crate) mod tests {
         use punktfunk_core::reject::RejectReason as R;
         use ExitRoute::*;
         let (pin, other) = ("ab".repeat(32), "cd".repeat(32));
-        let desk = host("Desk", "10.0.0.2", "1", &pin);
+        let mut desk = host("Desk", "10.0.0.2", "1", &pin);
+        desk.pq_pin = "07".repeat(32);
         let known = KnownHosts {
             hosts: vec![desk.clone(), host("Bare", "10.0.0.3", "2", "")],
         };
         let advert = |fp: &str, addr: &str| {
             HostTarget::advert(&DiscoveredHost {
                 fp_hex: fp.into(),
+                pq_hex: "09".repeat(32),
                 ..crate::host_list::tests::host("den", "den.local.", addr)
             })
         };

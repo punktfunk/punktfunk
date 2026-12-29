@@ -785,11 +785,11 @@ struct ContentView: View {
             flow.connect(
                 host, launchID: link.launch, preset: selection,
                 profile: .ask(link: link.asProfile), fromLink: true)
-        case .pair(let host, let selection, let fingerprint):
+        case .pair(let host, let selection, let pins):
             // Never on first use, whatever an advert allows: a link establishes no trust.
             flow.connect(
                 host, launchID: link.launch, preset: selection, allowTofu: false,
-                profile: .ask(link: link.asProfile), fromLink: true, linkFingerprint: fingerprint)
+                profile: .ask(link: link.asProfile), fromLink: true, linkPins: pins)
         case .join(let host, let invite):
             side.join = InviteJoin(host: host, link: invite)
         }
@@ -839,7 +839,7 @@ struct ContentView: View {
                 onConnectShelf: connectFromShelf, wake: { flow.wakeOnly($0) }),
             onLaunch: launchTitle, onConnectShelf: connectFromShelf,
             onConnectHost: { flow.connect($0, preset: .inherit, fromLibrary: true) },
-            wake: { flow.wakeOnly($0, onOnline: $1) })
+            wake: { flow.wakeOnly($0, onOnline: $1) }, pair: { side.pairingTarget = $0 })
         // On appear too: `returnToLibrary` writes the shelf while the stream is still up.
         .onAppear(perform: showShelfInSidebar)
         .onChange(of: libraryTarget) { _, _ in showShelfInSidebar() }
@@ -908,7 +908,8 @@ struct ContentView: View {
     }
     #else
     /// Hosts, Library and Settings as the TV's top tab bar: one swipe up reaches it from anywhere,
-    /// and Menu inside a tab returns to it.
+    /// and Menu inside a tab returns to it. The Hosts tab pushes the Pair screen, whichever tab or
+    /// prompt asked for it.
     private var touchTabs: some View {
         TabView(selection: $touchTab) {
             touchHome
@@ -922,6 +923,9 @@ struct ContentView: View {
                 .tabItem { Label(L10n.hostsTabSettings, systemImage: "gearshape") }
                 .tag(TouchTab.settings)
         }
+        .onChange(of: side.pairingTarget?.id) { _, asked in
+            if asked != nil { touchTab = .hosts }
+        }
     }
     #endif
 
@@ -931,6 +935,7 @@ struct ContentView: View {
             store: store, onLaunch: launchTitle, onConnectShelf: connectFromShelf,
             onConnectHost: { flow.connect($0, preset: .inherit, fromLibrary: true) },
             showHosts: { touchTab = .hosts }, wake: { flow.wakeOnly($0, onOnline: $1) },
+            pair: { side.pairingTarget = $0 },
             search: search)
     }
     #endif

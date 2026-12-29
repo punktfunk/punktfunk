@@ -190,9 +190,9 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
             let slot = crate::app::gate::WaitingSlot::default();
             // The window takes its first focus after this callback, and that clears the one a
             // dialog presented before it asks for.
-            let (window, identity) = (ctx.window.clone(), ctx.identity.clone());
+            let (window, code) = (ctx.window.clone(), "4F2A 91C3 07BE D512".to_string());
             glib::idle_add_local_once(move || {
-                crate::app::gate::present_waiting(&window, &slot, &host, &identity, || {});
+                crate::app::gate::present_waiting(&window, &slot, &host, Some(code), || {});
             });
         }
         "nvidia-driver" => crate::app::driver::present_missing(&ctx.window, "535.161.07"),

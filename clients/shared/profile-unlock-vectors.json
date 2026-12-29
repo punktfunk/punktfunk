@@ -1,5 +1,5 @@
 {
-  "$comment": "What a device's unlock key signs to open a profile, with SHA-256 as the digest. Every implementation replays these: punktfunk-core msg.rs, pf-client-core unlock.rs, Swift, Kotlin. `seat` form: a profile on a person's own Linux account, `\"punktfunk-seat-unlock-v1\" ‖ challenge ‖ seat id (32 lowercase hex characters) ‖ device ‖ box`, 152 bytes. `profile` form: a locked profile, `\"punktfunk-profile-unlock-v1\" ‖ challenge ‖ profile id (its ASCII, then zero bytes to 64) ‖ device ‖ box`, 187 bytes; a profile id is 1 to 64 of [A-Za-z0-9_-]. `challenge` is the 32 bytes `unlock-challenge` answered, `device` the SHA-256 of this device's certificate, `box` the SHA-256 of the host certificate this device pinned. `message`, where given, is the whole message in hex. `refused` lists ids no message is built for. The other sections are the client's rules. `unlock_words`: enumerate's `unlock` word (null: absent) as the need it reads, and the prompt's form. `gate`: before a dial, for a need and whether this device holds its unlock key for the profile: `dial`, `key` (sign a fresh challenge) or `prompt`, and whether the key is deleted first. `after_refusal`: after a ProfileLocked close, from the profile's fresh row, whether the dial carried an unlock (`sent`). `pins`: what the PIN field holds, as the bytes the wire carries or the error the prompt shows (`empty`, `shape`). `challenge_answers`: unlock-challenge bodies, as what the message names, or refused.",
+  "$comment": "What a device's unlock key signs to open a profile, with SHA-256 as the digest. Every implementation replays these: punktfunk-core msg.rs, pf-client-core unlock.rs, Swift, Kotlin. `seat` form: a profile on a person's own Linux account, `\"punktfunk-seat-unlock-v1\" ‖ challenge ‖ seat id (32 lowercase hex characters) ‖ device ‖ box`, 152 bytes. `profile` form: a locked profile, `\"punktfunk-profile-unlock-v1\" ‖ challenge ‖ profile id (its ASCII, then zero bytes to 64) ‖ device ‖ box`, 187 bytes; a profile id is 1 to 64 of [A-Za-z0-9_-]. `challenge` is the 32 bytes `unlock-challenge` answered, `device` the SHA-256 of the certificate the host knows this device by, `box` the SHA-256 of the host certificate this device pinned. `message`, where given, is the whole message in hex. `refused` lists ids no message is built for. The other sections are the client's rules. `unlock_words`: enumerate's `unlock` word (null: absent) as the need it reads, and the prompt's form. `gate`: before a dial, for a need and whether this device holds its unlock key for the profile: `dial`, `key` (sign a fresh challenge) or `prompt`, and whether the key is deleted first. `after_refusal`: after a ProfileLocked close, from the profile's fresh row, whether the dial carried an unlock (`sent`). `pins`: what the PIN field holds, as the bytes the wire carries or the error the prompt shows (`empty`, `shape`). `challenge_answers`: unlock-challenge bodies, as what the message names, or refused. `device` there is the fingerprint the host knows this device by, and `device` of the message; without it the message names this device's P-256 certificate, and one that is neither of this device's two certificates signs nothing.",
   "messages": [
     {
       "name": "seat form: the own-account contract vector",
@@ -366,6 +366,40 @@
     }
   ],
   "challenge_answers": [
+    {
+      "body": {
+        "challenge": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "seat": "cccccccccccccccccccccccccccccccc",
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "seat": "cccccccccccccccccccccccccccccccc",
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "body": {
+        "challenge": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "profile": "9a3f1c2b7e40",
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "profile": "9a3f1c2b7e40",
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "body": {
+        "challenge": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "profile": "9a3f1c2b7e40",
+        "device": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "refused": true
+    },
+    {
+      "body": {
+        "challenge": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "profile": "9a3f1c2b7e40",
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "refused": true
+    },
     {
       "body": {
         "challenge": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",

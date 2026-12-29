@@ -19,9 +19,9 @@ public enum DeepLinkRouter {
         case confirm(StoredHost, PresetSelection)
         /// Named by its unguessable record id, or already confirmed: go.
         case proceed(StoredHost, PresetSelection)
-        /// A host with no pin: offer the pairing. The link's certificate fingerprint, when it
-        /// carries one, is what a request for access must be answered as.
-        case pair(StoredHost, PresetSelection, fingerprint: String?)
+        /// A host with no pin: offer the pairing. The link's certificate fingerprints, when it
+        /// carries them, are what a request for access must be answered as.
+        case pair(StoredHost, PresetSelection, pins: HostPins?)
         /// The link points at the session already running. The open foregrounded the app, which
         /// is all "focus it" can mean mid-stream.
         case alreadyHere
@@ -98,15 +98,15 @@ public enum DeepLinkRouter {
                 return .alreadyHere
             }
             // A host added by address has no certificate to request access from; the link does.
-            if !browse, host.pinnedSHA256 == nil, let fp = link.fp {
-                return .pair(host, selection, fingerprint: fp)
+            if !browse, host.pinnedSHA256 == nil, let pins = HostPins(fp: link.fp, pq: link.pq) {
+                return .pair(host, selection, pins: pins)
             }
             if case .confirm = resolution {
                 return .confirm(host, selection)
             }
             return .proceed(host, selection)
 
-        case .unknown(let address, let port, let name, let fingerprint):
+        case .unknown(let address, let port, let name, _):
             // Never a silent connect: an unsaved host is a trust decision, which the pairing
             // prompt puts to the player.
             guard session.isIdle || browse else {
@@ -117,7 +117,7 @@ public enum DeepLinkRouter {
             }
             return .pair(
                 StoredHost(name: name ?? "", address: address, port: port), selection,
-                fingerprint: fingerprint)
+                pins: HostPins(fp: link.fp, pq: link.pq))
 
         case .ambiguous:
             return .notice(L10n.linkAmbiguousHost(name: link.hostRef))

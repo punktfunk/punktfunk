@@ -403,7 +403,7 @@ impl Side {
             SessionPhase::Reconnecting(_) => self.stream.pause(),
             SessionPhase::Ended(_) => self.stream.end(),
             SessionPhase::Connecting
-            | SessionPhase::AwaitingApproval
+            | SessionPhase::AwaitingApproval(_)
             | SessionPhase::LaunchRefused(_) => {}
         }
         if let Some(shell) = &mut self.shell {

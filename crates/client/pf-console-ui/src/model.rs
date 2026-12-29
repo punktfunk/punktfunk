@@ -1034,8 +1034,7 @@ impl ConsoleShared {
         self.own.lock().unwrap().local_launch.take()
     }
 
-    /// This device's code ([`crate::Device::code`]), for a host that
-    /// learns it after the console is built.
+    /// The code a wait for approval brought ([`crate::Device::code`]). An empty one clears the last.
     pub fn set_device_code(&self, code: String) {
         self.own.lock().unwrap().device_code = Some(code);
     }

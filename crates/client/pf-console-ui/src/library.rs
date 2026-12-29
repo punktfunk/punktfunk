@@ -52,6 +52,9 @@ pub enum LibraryPhase {
         title: String,
         body: String,
         can_retry: bool,
+        /// Pairing the host again is what helps, and the shelf offers it.
+        #[serde(default)]
+        pair: bool,
     },
     Empty,
     Ready,

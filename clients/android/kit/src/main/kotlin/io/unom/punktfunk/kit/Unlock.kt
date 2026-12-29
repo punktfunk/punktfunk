@@ -74,23 +74,45 @@ private val PROFILE_ID = Regex("[A-Za-z0-9_-]{1,64}")
 /**
  * The host's answer to `POST /api/v1/profiles/{id}/unlock-challenge`: 32 fresh bytes and what the
  * signed message names, a [seat] (a person's own account) or a locked [profile]. One is set.
+ * [device]: the fingerprint the host knows this device by. A host before 1.0.0 leaves it out.
  */
-class UnlockChallenge(val challenge: ByteArray, val seat: String?, val profile: String? = null) {
+class UnlockChallenge(
+    val challenge: ByteArray,
+    val seat: String?,
+    val profile: String? = null,
+    val device: ByteArray? = null,
+) {
+    /**
+     * The one of [own], this device's P-256 fingerprint and then its ML-DSA-87 one, that the
+     * message names: [device], or the first when the host named none. `null` when the host named
+     * another device, and then nothing is signed.
+     */
+    fun nameAmong(own: List<ByteArray>): ByteArray? =
+        if (device == null) own.firstOrNull() else own.firstOrNull { it.contentEquals(device) }
+
     companion object {
         private val HEX64 = Regex("[0-9a-f]{64}")
         private val HEX32 = Regex("[0-9a-f]{32}")
 
-        /** `{challenge, seat}` or `{challenge, profile}`; `null` for both, neither, or any other shape. */
+        /**
+         * `{challenge, seat}` or `{challenge, profile}`, either with a `device`; `null` for both,
+         * neither, or any other shape.
+         */
         fun parse(body: String): UnlockChallenge? {
             if (body.length > 1024) return null
             val o = runCatching { JSONObject(body) }.getOrNull() ?: return null
-            val hex = o.optString("challenge").takeIf { HEX64.matches(it) } ?: return null
-            val challenge = ByteArray(32) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
-            val seat = o.opt("seat").takeUnless { it == JSONObject.NULL }
-            val profile = o.opt("profile").takeUnless { it == JSONObject.NULL }
+            fun field(key: String) = o.opt(key).takeUnless { it == JSONObject.NULL }
+            fun hash(v: Any?) = (v as? String)?.takeIf { HEX64.matches(it) }
+                ?.let { hex -> ByteArray(32) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() } }
+            val challenge = hash(field("challenge")) ?: return null
+            val device = field("device")?.let { hash(it) ?: return null }
+            val seat = field("seat")
+            val profile = field("profile")
             return when {
-                profile == null && seat is String && HEX32.matches(seat) -> UnlockChallenge(challenge, seat)
-                seat == null && profile is String && isProfileId(profile) -> UnlockChallenge(challenge, null, profile)
+                profile == null && seat is String && HEX32.matches(seat) ->
+                    UnlockChallenge(challenge, seat, device = device)
+                seat == null && profile is String && isProfileId(profile) ->
+                    UnlockChallenge(challenge, null, profile, device)
                 else -> null
             }
         }

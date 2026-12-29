@@ -16527,6 +16527,25 @@
           },
           {
             "type": "object",
+            "description": "A listed device tried to connect with a P-256 key, which this host no longer accepts. Its\napp needs an update, or it pairs again. Once a device until the host restarts.",
+            "required": [
+              "device",
+              "kind"
+            ],
+            "properties": {
+              "device": {
+                "$ref": "#/components/schemas/DeviceRef"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "access.refused"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "A device asks to be let in through a friend invite, once per device and invite. Its name,\nits platform and its fingerprint are its own claims until a handshake proves them.",
             "required": [
               "device",
@@ -18086,7 +18105,7 @@
               "string",
               "null"
             ],
-            "description": "Hex SHA-256 of this host's leaf certificate — what a client pins. Public by\nconstruction: every client reads it off the handshake. Carried here so a connect link\ncan name it, and a first connect over an untrusted path is verified rather than blind.\n`null` only if the identity could not be parsed.",
+            "description": "Hex SHA-256 of this host's P-256 certificate, the name its clients save it under.\nCarried here so a connect link can name the host. `null` only if the identity could not\nbe parsed.",
             "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
           },
           "gamestream": {
@@ -18120,6 +18139,14 @@
           },
           "ports": {
             "$ref": "#/components/schemas/PortMap"
+          },
+          "pq_fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hex SHA-256 of this host's ML-DSA-87 certificate, which an app holds the host to on every\nconnection. Public by construction: every client reads it off the handshake. A connect\nlink carries it, so a first connect over an untrusted path is verified rather than blind.\n`null` only if the identity could not be parsed.",
+            "example": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
           },
           "uniqueid": {
             "type": "string",
@@ -19736,7 +19763,7 @@
           },
           "key_algorithm": {
             "type": "string",
-            "description": "The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A\ndevice on `p256` moves off it on its next connect from an app or page of 0.49 or newer;\none that has not moved by 1.0.0 pairs again. Always sent; a host before 0.49 sends none.",
+            "description": "The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A\nhost of 1.0 or newer refuses a device on `p256`, which pairs again. Always sent; a host\nbefore 0.49 sends none.",
             "example": "mldsa87"
           },
           "last_seen_unix": {
@@ -24128,13 +24155,19 @@
         "type": "object",
         "description": "`POST /profiles/{id}/unlock-challenge`: `seat` for a profile on a person's own Linux account,\n`profile` for a locked one, never both.",
         "required": [
-          "challenge"
+          "challenge",
+          "device"
         ],
         "properties": {
           "challenge": {
             "type": "string",
             "description": "32 random bytes, lowercase hex: good for one proof within two minutes.",
             "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          },
+          "device": {
+            "type": "string",
+            "description": "The fingerprint this host knows the calling device by, 64 lowercase hex characters, as\nthe signed message names the device. It is that of the certificate the device paired\nwith, which isn't the one it calls with once it moved to ML-DSA-87.",
+            "example": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
           },
           "profile": {
             "type": "string",

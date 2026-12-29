@@ -295,7 +295,7 @@ object DeepLinks {
             match?.let { return HostResolution.Confirm(it) }
         }
         val fallback = literal ?: link.host ?: return HostResolution.Unresolvable
-        return HostResolution.Unknown(fallback.first, fallback.second, link.name, link.fp)
+        return HostResolution.Unknown(fallback.first, fallback.second, link.name, link.fp, link.pq)
     }
 
     /**
@@ -625,6 +625,7 @@ sealed interface HostResolution {
         val port: Int,
         val name: String?,
         val fp: String?,
+        val pq: String? = null,
     ) : HostResolution
 
     /** The name matched more than one saved host — refuse with a notice, never guess. */

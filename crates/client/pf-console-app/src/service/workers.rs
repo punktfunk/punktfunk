@@ -282,7 +282,7 @@ impl Service {
     ) -> Result<(), PunktfunkError> {
         let (name, mgmt_port, mac, os) = self.advert_facts(addr, port);
         let identity = (self.identity.0.as_str(), self.identity.1.as_str());
-        let pq = store::pq_offer();
+        let pq = Some(store::pq_offer());
         let paired = NativeClient::pair(addr, port, identity, pq, pin, device_name, budget::PAIR)?;
         tracing::info!("console: paired with {addr}:{port}");
         let outcome = PairOutcome {
@@ -346,7 +346,6 @@ impl Service {
         self.last_sweep = Some(Instant::now());
         let (tx, rx) = std::sync::mpsc::channel();
         self.sweep = Some(rx);
-        let p256 = self.identity.clone();
         // One thread for the whole sweep, one host after another: the host count is a
         // handful, and a thread per host would spike a console's few cores for a presence
         // dot. A host's own addresses are asked together (`trust::ask_known`), a few at most.
@@ -364,7 +363,7 @@ impl Service {
                 // Only a paired host that answered has anything to say about power or
                 // screens, and only that pairing's own access mask decides it.
                 let certs = t.fingerprint.filter(|_| online);
-                let certs = certs.map(|name| store::mgmt_certs(&p256, name, t.pq));
+                let certs = certs.map(|name| store::mgmt_certs(name, t.pq));
                 let rights = certs.and_then(|(identity, pin)| {
                     power::probe_rights(at, t.mgmt, identity, pin).ok()
                 });
@@ -585,9 +584,9 @@ impl Service {
         });
     }
 
-    /// Measure the path to one host and report phases. Shell has already raised takeover. Only a
-    /// dial pinned to a saved record offers the ML-DSA-87 identity; the pin the dial changed
-    /// comes back for [`Self::service`] to keep there, whatever the measurement does.
+    /// Measure the path to one host and report phases. Shell has already raised takeover. The
+    /// pin the dial changed comes back for [`Self::service`] to keep on the host's record,
+    /// whatever the measurement does.
     pub(super) fn speed_test(
         &self,
         key: String,
@@ -597,32 +596,25 @@ impl Service {
         host_name: String,
     ) {
         use crate::session::probe::{dial_speed_probe, run_speed_probe};
-        use anyhow::Context as _;
         let identity = self.identity.clone();
         let video_caps = self.client.video_caps;
         let device = self.client.device_name.clone();
         let pin = shared::parse_fp(fp_hex);
-        let held = pin.and_then(|name| self.store.with(|s| s.named(&name).map(|h| h.pq())));
+        let held = pin.and_then(|name| self.store.with(|s| s.pq_of(&name)));
         let kept = self.pq_kept_tx.clone();
         let console = self.handles.console.clone();
         spawn("pf-console-speedtest", move || {
             // `Measuring` raises the takeover; every poll after it feeds the shell's graph.
             console.advance_speed(&key, SpeedPhase::Measuring);
-            let pq = held.map_or(Ok(None), |held| {
-                trust::pq_trust_of(store::pq_identity_or_log(), held)
-            });
-            let client = pq.context("speed test connect").and_then(|pq| {
-                let timeout = budget::SPEED_TEST;
-                dial_speed_probe(
-                    (&addr, port),
-                    device,
-                    identity,
-                    pin,
-                    pq,
-                    video_caps,
-                    timeout,
-                )
-            });
+            let client = dial_speed_probe(
+                (&addr, port),
+                device,
+                identity,
+                pin,
+                store::pq_trust(held),
+                video_caps,
+                budget::SPEED_TEST,
+            );
             let phase = match client {
                 Ok(client) => {
                     if let (Some(name), Some(changed)) = (pin, client.pq_pin) {
@@ -724,6 +716,7 @@ fn shelf_error(e: &LibraryError) -> LibraryPhase {
         title: pf_l10n::client::lib_load_failed().into(),
         body: sentence(e),
         can_retry: e.can_retry(),
+        pair: e.needs_pairing(),
     }
 }
 

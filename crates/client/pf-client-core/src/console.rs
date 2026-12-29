@@ -95,8 +95,10 @@ pub enum PointerInput {
 /// Browse-mode lifecycle. OSD/HUD ignore these.
 pub enum SessionPhase<'a> {
     Connecting,
-    /// The host is asking its operator about this device; the connect waits on that.
-    AwaitingApproval,
+    /// The host is asking its operator about this device; the connect waits on that. Its text
+    /// is the code the operator sees, empty from an embedder that gives the console the code
+    /// itself.
+    AwaitingApproval(&'a str),
     Streaming,
     /// The session is gone, as core reads a session's end: browse returns to the library and
     /// routes it as [`crate::connect::exit_route`] says.

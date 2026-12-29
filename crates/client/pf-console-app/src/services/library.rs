@@ -18,6 +18,7 @@ pub fn sentence(e: &LibraryError) -> String {
     match e {
         LibraryError::NotPaired => m::console_lib_not_paired().into(),
         LibraryError::PinMismatch => pf_l10n::client::dial_fingerprint_changed().into(),
+        LibraryError::HostNeedsUpdate => pf_l10n::host::reject_host_needs_update().into(),
         LibraryError::Http(code) => m::console_lib_http(code),
         LibraryError::Unreachable(_) => m::console_lib_unreachable().into(),
         LibraryError::Timeout(_) => m::console_lib_timeout().into(),
@@ -341,7 +342,7 @@ mod tests {
     /// Every kind of failure ureq hands back, and the kind the console tells the player.
     #[test]
     fn each_transport_failure_has_its_kind() {
-        use rustls::{CertificateError, Error as Rustls};
+        use rustls::{AlertDescription, CertificateError, Error as Rustls};
         use std::io::{Error as Io, ErrorKind};
         use ureq::{Error, Timeout};
         let io = |kind: ErrorKind| Error::Io(Io::from(kind));
@@ -351,6 +352,7 @@ mod tests {
         let kind = |e: Error| match classify(e) {
             LibraryError::NotPaired => "not paired".to_string(),
             LibraryError::PinMismatch => "pin mismatch".into(),
+            LibraryError::HostNeedsUpdate => "host needs update".into(),
             LibraryError::Http(code) => format!("http {code}"),
             LibraryError::Unreachable(_) => "unreachable".into(),
             LibraryError::Timeout(_) => "timeout".into(),
@@ -359,6 +361,7 @@ mod tests {
             LibraryError::Identity(_) => "identity".into(),
         };
         let expired = Rustls::InvalidCertificate(CertificateError::Expired);
+        let no_mldsa87 = Rustls::AlertReceived(AlertDescription::HandshakeFailure);
         let no_scheme = ureq::http::Uri::builder()
             .path_and_query("/x")
             .scheme("https");
@@ -372,6 +375,7 @@ mod tests {
             (Error::Rustls(Rustls::DecryptError), "tls"),
             (handshake(Rustls::DecryptError), "tls"),
             (handshake(expired), "tls"),
+            (handshake(no_mldsa87), "host needs update"),
             (Error::Tls("no server name"), "tls"),
             (io(ErrorKind::ConnectionRefused), "unreachable"),
             (io(ErrorKind::ConnectionReset), "unreachable"),

@@ -16,7 +16,6 @@ import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
 import io.unom.punktfunk.kit.security.LearnedPin
 import io.unom.punktfunk.kit.security.SecretText
-import io.unom.punktfunk.kit.security.deviceCode
 import io.unom.punktfunk.kit.security.isPunktfunkInviteServer
 import io.unom.punktfunk.models.ActiveSession
 import java.util.concurrent.CountDownLatch
@@ -34,7 +33,6 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -298,7 +296,10 @@ class JoinTest {
         scope, services,
         prepare = { ask -> spec(ask.invite, ask.host?.fpHex.orEmpty(), ask.name) },
         refused = { "" },
-        pending = { native.waits },
+        pending = {
+            while (!native.waits) delay(10)
+            SHOWN
+        },
         open = opened::add,
         close = closed::add,
     )
@@ -306,16 +307,14 @@ class JoinTest {
     private suspend fun until(what: () -> Boolean) = withTimeout(5_000) { while (!what()) delay(10) }
 
     @Test
-    fun the_wait_shows_the_code_of_the_certificate_the_host_sees() = runBlocking<Unit> {
+    fun the_wait_shows_the_code_the_native_layer_reports() = runBlocking<Unit> {
         val flow = flow().apply { shown() }
         flow.ask(link())
         assertTrue("nothing is sent before Join", native.specs.isEmpty())
         native.waits = true
         flow.join()
         until { flow.stage is JoinFlow.Stage.Waiting }
-        val code = (flow.stage as JoinFlow.Stage.Waiting).code
-        assertEquals(me.deviceCode(invited = true), code)
-        assertNotEquals(me.deviceCode(), code)
+        assertEquals(SHOWN, (flow.stage as JoinFlow.Stage.Waiting).code)
         assertTrue(flow.dialingLink)
         // The same link again, from the messenger, finds the wait as it was.
         flow.ask(link())
@@ -497,8 +496,9 @@ class JoinTest {
             return if (token == null) ++handles else 0L
         }
 
-        override fun cancelDial() {
+        override fun cancelDial(): Boolean {
             cancelled = true
+            return true
         }
 
         override fun joined(handle: Long) = REJOIN to name
@@ -510,7 +510,7 @@ class JoinTest {
         override fun probe(address: String, port: Int, timeoutMs: Int): String? = null
         override fun wakeOnLan(macs: List<String>, lastIp: String) {}
         override fun pair(a: String, p: Int, i: ClientIdentity, pin: String, d: String): String = ""
-        override fun requestAccess(a: String, p: Int, i: ClientIdentity, pinHex: String, d: String): String = ""
+        override fun requestAccess(a: String, p: Int, i: ClientIdentity, pin: String, pq: String, d: String) = ""
         override fun wakeRedialDelayMs(autoWake: Boolean, token: String, sinceFirstMs: Long): Long =
             error("a join wakes nothing")
         override fun sessionWakeRedialDelayMs(handle: Long, autoWake: Boolean, sinceFirstMs: Long): Long = -1
@@ -524,12 +524,12 @@ class JoinTest {
         const val SERVER = "invite.example.net"
         const val CODE = "0123456789abcdefghjkmnpqrstvwxyz"
         const val OTHER_CODE = "abcdefghjkmnpqrstvwxyz0123456789"
+        const val SHOWN = "AB12-CD34"
         const val REJOIN = "0f1e2d3c4b5a69780f1e2d3c4b5a6978"
         val FP = "ab".repeat(32)
         val PQ = "cd".repeat(32)
         val OTHER_PQ = "ef".repeat(32)
 
-        /** Any bytes: the device code is a hash of what the PEM holds. */
         fun pem(what: String) = "-----BEGIN CERTIFICATE-----\n" +
             java.util.Base64.getEncoder().encodeToString(what.toByteArray()) + "\n-----END CERTIFICATE-----\n"
     }

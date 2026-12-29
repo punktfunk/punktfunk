@@ -75,8 +75,11 @@ pub(crate) enum Screen {
     Home,
     Connecting,
     /// The no-PIN "request access" wait: an identified connect is in flight, parked by the host
-    /// until the operator approves this device in its console. Cancelable.
-    RequestAccess,
+    /// until the operator approves this device in its console. Cancelable. `code` is the one
+    /// that operator sees, empty until the host reports it.
+    RequestAccess {
+        code: String,
+    },
     /// Wake-on-LAN "wait until up": a magic packet was sent to an offline saved host and we're
     /// polling mDNS for it to reappear (re-sending periodically) before dialing. Cancelable.
     Waking,
@@ -840,9 +843,14 @@ impl Component for Shell {
             Screen::Connecting => {
                 connect::connecting_page(pal, &self.ctx, &svc.set_screen, &self.status)
             }
-            Screen::RequestAccess => {
-                component::<connect::WaitingPage>("waiting", svc.clone()).into()
-            }
+            Screen::RequestAccess { code } => component::<connect::WaitingPage>(
+                "waiting",
+                connect::WaitingProps {
+                    svc: svc.clone(),
+                    code: code.clone(),
+                },
+            )
+            .into(),
             Screen::Waking => connect::waking_page(pal, &self.ctx, &svc.set_screen),
             Screen::WakeParked => {
                 connect::wake_parked_page(pal, &self.ctx, &svc.set_screen, &svc.set_status)

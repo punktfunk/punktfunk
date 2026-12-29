@@ -630,13 +630,20 @@ pub struct ConnectParams {
     pub launch: Option<String>,
     /// [`crate::quic::Hello::name`], usually [`device_name`]. `None` knocks as "device abcd1234".
     pub name: Option<String>,
-    /// Expected SHA-256 of the host cert; a mismatch is [`PunktfunkError::Crypto`]. `None` =
-    /// TOFU: read [`NativeClient::host_fingerprint`] afterwards.
+    /// The host's name, the SHA-256 of the certificate it was first saved under, and its
+    /// expected certificate unless `pq` holds a pin; a mismatch is [`PunktfunkError::Crypto`].
+    /// For a host with no saved record it is the advert's `fp`. `None` = TOFU: read
+    /// [`NativeClient::host_fingerprint`] afterwards, with `pq` the ML-DSA-87 one, which
+    /// [`NativeClient::probe_identity`] never answers.
     pub pin: Option<[u8; 32]>,
-    /// PEM cert + PKCS#8 key ([`endpoint::generate_identity`]); `None` = anonymous.
+    /// PEM cert + PKCS#8 key ([`endpoint::generate_identity`]); `None` = anonymous. With `pq`
+    /// it is not presented: it only tells the P-256 name a host may list this device under.
     pub identity: Option<(String, String)>,
-    /// This client's ML-DSA-87 identity and what it holds of the host's ML-DSA-87 pin. A held
-    /// pin is dialed only beside `pin`; a dial that presents `identity` offers this identity.
+    /// This client's ML-DSA-87 identity and what it holds of the host's ML-DSA-87 pin. With it
+    /// the connect runs on ML-DSA-87 alone. A host without such a certificate, or one that knows
+    /// no device by one, is
+    /// [`HostNeedsUpdate`](crate::reject::RejectReason::HostNeedsUpdate). `None` dials on P-256,
+    /// which a host may refuse.
     pub pq: Option<PqTrust>,
     /// Settings preset this dial names; the host shows it and hands it to hooks, the stream is
     /// unchanged. `None` names none.
@@ -694,10 +701,11 @@ pub struct ConnectParams {
     /// `shutdown` onto it; that races the end reason. `None` = uncancelable.
     pub cancel: Option<Arc<AtomicBool>>,
     /// Called once, on the connecting thread, when the host answers that its operator is
-    /// deciding about this device. From then the dial waits [`APPROVAL_WAIT`] for the host's
-    /// verdict, then `timeout` for a session slot; `cancel` still ends it. `None`: `timeout`
-    /// stands.
-    pub on_pending: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// deciding about this device, with the [device code](crate::fp::device_code) the host lists
+    /// the request under. Show that one and no other; it is empty for an anonymous connect. From
+    /// then the dial waits [`APPROVAL_WAIT`] for the host's verdict, then `timeout` for a
+    /// session slot; `cancel` still ends it. `None`: `timeout` stands.
+    pub on_pending: Option<Arc<dyn Fn(String) + Send + Sync>>,
     /// Called with a host's ML-DSA-87 pin that this connect learned and can't hand back: the
     /// connect failed after it, or the caller had given up when the session landed. A connect
     /// that returns a client keeps the pin in [`NativeClient::pq_pin`] and never calls this.
@@ -717,17 +725,21 @@ pub const APPROVAL_WAIT: Duration = Duration::from_secs(180);
 pub struct PqTrust {
     /// PEM cert + PKCS#8 key ([`endpoint::generate_identity_mldsa87`]).
     pub identity: (String, String),
-    /// The host's pin. `None`: a dial on P-256 offers this identity for the host to hold.
+    /// The host's pin: the saved one, else its advert's `pq`. `None` beside a
+    /// [`ConnectParams::pin`] that is the host's P-256 fingerprint ends the connect before this
+    /// device shows a certificate, with
+    /// [`PairAgain`](crate::reject::RejectReason::PairAgain) from a host that has an ML-DSA-87
+    /// one.
     pub host_pin: Option<PqPin>,
 }
 
 /// A host's ML-DSA-87 certificate fingerprint as this client holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PqPin {
-    /// The host answered this client's offer. A dial tries it first, and the host's P-256
-    /// certificate once when that fails.
+    /// The host stated it, in its advert or to an earlier version of this client. No connect
+    /// ran on it yet.
     Pending([u8; 32]),
-    /// A connect succeeded on it. It is the only certificate this host is dialed on.
+    /// A connect succeeded on it.
     Confirmed([u8; 32]),
 }
 
@@ -887,10 +899,10 @@ impl NativeClient {
         let mut deadline = std::time::Instant::now() + timeout + join_time;
         let mut told_pending = false;
         let negotiated = loop {
-            if !told_pending && shared.pending.load(Ordering::Relaxed) {
+            if let Some(code) = shared.pending.get().filter(|_| !told_pending) {
                 told_pending = true;
                 if let Some(hook) = &on_pending {
-                    hook();
+                    hook(code.clone());
                     // An approved device still waits for a slot on a busy host.
                     deadline = deadline.max(std::time::Instant::now() + APPROVAL_WAIT + timeout);
                 }
@@ -996,8 +1008,9 @@ impl NativeClient {
         Self::probe_identity(host, port, timeout).is_some()
     }
 
-    /// Who answers at `host:port`: the SHA-256 of the certificate the peer presents, or
-    /// `None` when nothing completed a handshake within `timeout`.
+    /// Who answers at `host:port`: the SHA-256 of the P-256 certificate the peer presents,
+    /// which names a host, or `None` when nothing completed a handshake within `timeout`. It
+    /// finds a host and proves nothing about it: no session or call runs on that certificate.
     ///
     /// The handshake itself is unpinned, so this reports the address's occupant rather than
     /// verifying one — the caller compares. That comparison is what a presence pip owes: a

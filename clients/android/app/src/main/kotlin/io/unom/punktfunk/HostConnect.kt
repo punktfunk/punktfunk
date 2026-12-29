@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -42,6 +43,18 @@ const val UNLOCK_TIMEOUT_MS = 150_000
 
 /** How often a dial in flight checks whether the host parked it for its operator. */
 const val PENDING_POLL_MS = 250L
+
+/**
+ * The device code to show for the dial or access request in flight ([NativeBridge.nativePendingCode]):
+ * returns once the host asks its operator, and waits until then. The caller cancels it when the
+ * call is over.
+ */
+suspend fun awaitPendingCode(): String {
+    while (true) {
+        NativeBridge.nativePendingCode().ifEmpty { null }?.let { return it }
+        delay(PENDING_POLL_MS)
+    }
+}
 
 /** The session [HostServices.dial] hands every shell once a dial lands. */
 object SessionFactory {
@@ -213,7 +226,7 @@ internal fun dialRequest(
         pinHex = if (invite == null) spec.pinHex else "",
         inviteServer = invite?.server.orEmpty(), inviteCode = invite?.code.orEmpty(),
         inviteRejoinHex = invite?.rejoin.orEmpty(),
-        // Always offered: core dials on the ML-DSA-87 pin once it is confirmed, else offers this.
+        // The certificate the host is shown, and the only one core dials with when it is here.
         pqCertPem = spec.identity.pqCertPem, pqKeyPem = spec.identity.pqKeyPem,
         pqPinHex = spec.pqPin, pqPinConfirmed = spec.pqConfirmed,
         bitrateKbps = 0, compositorPref = 0, gamepadPref = gamepadPref,

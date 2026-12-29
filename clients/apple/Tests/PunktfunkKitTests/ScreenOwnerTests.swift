@@ -7,7 +7,7 @@ import XCTest
 
 final class ScreenOwnerTests: XCTestCase {
     private static let phases: [SessionPhase] = [
-        .idle, .connecting, .awaitingTrust(fingerprint: Data([1])), .streaming, .controlling,
+        .idle, .connecting, .awaitingTrust(HostPins(name: Data([1]), pq: nil)), .streaming, .controlling,
     ]
 
     private func owner(
@@ -30,7 +30,7 @@ final class ScreenOwnerTests: XCTestCase {
     /// A session lost at the trust prompt never hands its redial the host's fingerprint.
     func testALossAtTheTrustPromptPinsNothing() {
         let live = Data([7]), dialed = Data([9])
-        XCTAssertNil(SessionPhase.awaitingTrust(fingerprint: live).lossRedialPin(dialed: nil, live: live))
+        XCTAssertNil(SessionPhase.awaitingTrust(HostPins(name: live, pq: nil)).lossRedialPin(dialed: nil, live: live))
         XCTAssertEqual(SessionPhase.streaming.lossRedialPin(dialed: nil, live: live), live)
         XCTAssertEqual(SessionPhase.streaming.lossRedialPin(dialed: dialed, live: live), live)
         XCTAssertEqual(SessionPhase.connecting.lossRedialPin(dialed: dialed, live: live), dialed)
@@ -97,7 +97,7 @@ final class ScreenOwnerTests: XCTestCase {
 
     /// A trust card is the stream view's, so the hold gives way to it.
     func testTheHoldGivesWayToATrustCard() {
-        let o = owner(.awaitingTrust(fingerprint: Data([1])), hold: true, error: true)
+        let o = owner(.awaitingTrust(HostPins(name: Data([1]), pq: nil)), hold: true, error: true)
         XCTAssertFalse(o.consoleOwnsScreen)
         XCTAssertFalse(o.showsHome)
         XCTAssertFalse(o.streamTakesInput)

@@ -76,7 +76,8 @@ pub(super) fn run(
         device: Device {
             platform: app.title.shell,
             name: app.title.name.into(),
-            code: pf_client_core::trust::device_code(&app.identity),
+            // Core reports it once a host holds a request.
+            code: None,
             // A tester names the build by its pins, so About shows them.
             version: app.title.build.clone(),
             system_keyboard: false,
@@ -242,6 +243,7 @@ pub(super) fn run(
                         .as_deref()
                         .and_then(|id| service.game_overrides(&fp_hex, id));
                     let want = Launch {
+                        advert_pq: service.advertised_pq(&fp_hex),
                         addr,
                         port,
                         fp_hex,
@@ -279,11 +281,7 @@ pub(super) fn run(
                 }
                 OverlayAction::Quit => {
                     tracing::info!("console: quit");
-                    break 'ui UiOutcome::Quit(connect::exit_plan(
-                        &service,
-                        &app.identity,
-                        streamed,
-                    ));
+                    break 'ui UiOutcome::Quit(connect::exit_plan(&service, streamed));
                 }
                 // No clipboard, no launcher files, and the stream shows by leaving this loop.
                 OverlayAction::ShowStream
@@ -294,8 +292,8 @@ pub(super) fn run(
             }
         }
 
-        if connect.as_ref().is_some_and(|(h, ..)| h.take_pending()) {
-            console.session_phase(SessionPhase::AwaitingApproval);
+        if let Some(code) = connect.as_ref().and_then(|(h, ..)| h.take_pending()) {
+            console.session_phase(SessionPhase::AwaitingApproval(&code));
         }
         if connect.as_ref().is_some_and(|(h, ..)| h.is_finished()) {
             let (handle, mut target, settings) = connect.take().expect("just checked");

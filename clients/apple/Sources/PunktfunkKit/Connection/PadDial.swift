@@ -20,7 +20,7 @@ public enum PadDial {
     public static func connect(
         host: StoredHost, settings: EffectiveSettings, gamepad: PunktfunkConnection.GamepadType,
         identity: ClientIdentity?, pq: PQTrust?, profileID: String? = nil,
-        unlock: ProfileUnlock? = nil, onPending: (@Sendable () -> Void)? = nil
+        unlock: ProfileUnlock? = nil, onPending: OnPending? = nil
     ) throws -> PunktfunkConnection {
         guard let pin = host.pinnedSHA256 else { throw PunktfunkClientError.invalidPin }
         return try PunktfunkConnection(

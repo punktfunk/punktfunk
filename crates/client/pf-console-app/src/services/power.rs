@@ -82,28 +82,15 @@ fn rights(actions: &[ActionInfo]) -> PowerRights {
 /// Carried rather than looked up at exit time because the two paths that quit the process are
 /// on opposite sides of the menu: one still holds the `Service`, and the other (a Quit out of the
 /// stream) never returns to the menu at all. The certificates are read when it fires.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ExitPlan {
     pub addr: String,
     pub mgmt_port: u16,
-    /// This console's P-256 identity.
-    pub identity: (String, String),
     /// The host's P-256 fingerprint, which names its record.
     pub name: [u8; 32],
     /// What to do. Never [`ExitAction::None`] — a plan only exists for a host set to actually
     /// do something, which is what [`ExitAction::action_id`] returning `None` rules out.
     pub action: ExitAction,
-}
-
-/// Hand-written so a stray `{:?}` can't put `identity`'s client key PEM in the log.
-impl std::fmt::Debug for ExitPlan {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ExitPlan")
-            .field("addr", &self.addr)
-            .field("mgmt_port", &self.mgmt_port)
-            .field("action", &self.action)
-            .finish_non_exhaustive()
-    }
 }
 
 impl ExitPlan {
@@ -116,7 +103,7 @@ impl ExitPlan {
         };
         tracing::info!("power action: {action_id} on {}", self.addr);
         let held = store::load().pq_of(&self.name);
-        let (identity, pin) = store::mgmt_certs(&self.identity, self.name, held);
+        let (identity, pin) = store::mgmt_certs(self.name, held);
         let api = host_api(&self.addr, self.mgmt_port, identity, pin);
         let https = agent_within(identity, pin, budget::limits(whole))?;
         host_actions::request(&api, &https, action_id)?
@@ -140,14 +127,12 @@ impl ExitPlan {
 mod tests {
     use super::*;
     use crate::services::test_host::{json, TestHost};
-    use punktfunk_core::quic::endpoint::generate_identity;
     use std::time::Instant;
 
     /// What a console may do to a host that answers the ask for its actions with `body`.
     fn probe(status: u16, body: &'static str) -> Result<PowerRights, LibraryError> {
-        let me = generate_identity().expect("this console's identity");
         let host = TestHost::start(move |_| json(status, body));
-        let (identity, pin) = store::mgmt_certs(&me, host.pin, None);
+        let (identity, pin) = store::mgmt_certs(host.pin, None);
         let rights = probe_rights("127.0.0.1", host.port, identity, pin);
         assert_eq!(host.lines(), ["GET /api/v1/actions"]);
         rights
@@ -202,7 +187,6 @@ mod tests {
         ExitPlan {
             addr: "127.0.0.1".into(),
             mgmt_port: host.port,
-            identity: generate_identity().expect("this console's identity"),
             name: host.pin,
             action,
         }

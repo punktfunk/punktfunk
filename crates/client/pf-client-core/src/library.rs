@@ -306,6 +306,8 @@ pub enum LibraryError {
     NotPaired,
     /// Host cert did not hash to the pinned fingerprint (impostor or rotated).
     PinMismatch,
+    /// The host has no ML-DSA-87 certificate: its version is older than this client takes.
+    HostNeedsUpdate,
     Http(u16),
     /// Nothing answered: a refused connection, no route, or the connect limit spent.
     Unreachable(String),
@@ -327,8 +329,17 @@ impl LibraryError {
         match self {
             Self::Unreachable(_) | Self::Timeout(_) | Self::BadReply(_) => true,
             Self::Http(status) => *status >= 500,
-            Self::NotPaired | Self::PinMismatch | Self::Tls(_) | Self::Identity(_) => false,
+            Self::NotPaired
+            | Self::PinMismatch
+            | Self::HostNeedsUpdate
+            | Self::Tls(_)
+            | Self::Identity(_) => false,
         }
+    }
+
+    /// Whether pairing with the host again is what helps.
+    pub fn needs_pairing(&self) -> bool {
+        matches!(self, Self::NotPaired | Self::PinMismatch)
     }
 
     /// Whether the call ended without the host's verdict. `false` is a refusal, which stays
@@ -336,7 +347,7 @@ impl LibraryError {
     #[cfg(any(fetch, test))]
     fn unanswered(&self) -> bool {
         match self {
-            Self::NotPaired | Self::PinMismatch | Self::Http(_) => false,
+            Self::NotPaired | Self::PinMismatch | Self::HostNeedsUpdate | Self::Http(_) => false,
             Self::Unreachable(_)
             | Self::Timeout(_)
             | Self::BadReply(_)
@@ -356,6 +367,7 @@ impl std::fmt::Display for LibraryError {
         match self {
             LibraryError::NotPaired => f.write_str(m::error_mgmt_not_paired()),
             LibraryError::PinMismatch => f.write_str(m::error_mgmt_pin_mismatch()),
+            LibraryError::HostNeedsUpdate => f.write_str(pf_l10n::host::reject_host_needs_update()),
             LibraryError::Http(code) => f.write_str(&m::error_mgmt_refused(code)),
             LibraryError::Unreachable(why)
             | LibraryError::Timeout(why)
@@ -393,18 +405,14 @@ impl Budget {
     };
 }
 
-/// [`agent_within`] the desktop's limits, for the host named `pin`. A host whose ML-DSA-87 pin
-/// a connect confirmed is called on that pin with this client's ML-DSA-87 identity, both from
-/// the known-hosts store ([`crate::trust::mgmt_certs`]).
+/// [`crate::trust::mgmt_certs`], as a management call fails.
 #[cfg(fetch)]
-pub fn agent(identity: &(String, String), pin: [u8; 32]) -> Result<ureq::Agent, LibraryError> {
-    let (identity, pin) = crate::trust::mgmt_certs(identity, pin);
-    agent_within(identity, pin, Budget::DESKTOP)
+fn certs(name: [u8; 32]) -> Result<(&'static (String, String), [u8; 32]), LibraryError> {
+    crate::trust::mgmt_certs(name).map_err(|e| LibraryError::Identity(e.to_string()))
 }
 
 /// mTLS agent: client cert from `identity`, server checked by `pin`, each request within
-/// `budget`. Both certificates are used as given, for a caller that keeps its hosts in a store
-/// of its own and picks them with [`crate::trust::mgmt_certs_of`].
+/// `budget`. Both certificates are used as given.
 #[cfg(fetch)]
 pub fn agent_within(
     identity: &(String, String),
@@ -538,10 +546,12 @@ impl HostApi {
         }
     }
 
-    /// [`agent`] for this host. A host with no pin has no certificate to be checked against, so
-    /// no call goes out to it: it fails as not paired.
+    /// [`agent_within`] the desktop's limits for this host, on the certificates
+    /// [`crate::trust::mgmt_certs`] picks. A host with no pin has no certificate to be checked
+    /// against, so no call goes out to it: it fails as not paired.
     pub fn agent(&self) -> Result<ureq::Agent, LibraryError> {
-        agent(&self.identity, self.pin.ok_or(LibraryError::NotPaired)?)
+        let (identity, pin) = certs(self.pin.ok_or(LibraryError::NotPaired)?)?;
+        agent_within(identity, pin, Budget::DESKTOP)
     }
 
     /// `https://addr:mgmt_port`, the origin host-relative art resolves against.
@@ -579,13 +589,12 @@ impl HostApi {
                 content_type: body.map(|b| b.0),
                 body: body.map_or(&[], |b| b.1),
             };
-            let pinned = self
-                .pin
-                .map(|pin| crate::trust::mgmt_certs(&self.identity, pin));
-            let (identity, pin) = pinned.map_or((&self.identity, None), |(i, p)| (i, Some(p)));
+            let (identity, pin) = certs(self.pin.ok_or(LibraryError::NotPaired)?)?;
             let id = (identity.0.as_str(), identity.1.as_str());
             let (addr, port) = (self.dial(), self.stream_port);
-            match punktfunk_core::client::mgmt::request(addr, port, id, pin, TUNNEL_WAIT, &req) {
+            let answer =
+                punktfunk_core::client::mgmt::request(addr, port, id, Some(pin), TUNNEL_WAIT, &req);
+            match answer {
                 Ok(r) => {
                     let reply = Reply {
                         status: r.status,
@@ -598,6 +607,9 @@ impl HostApi {
                 }
                 Err(punktfunk_core::PunktfunkError::Crypto) => {
                     return Err(LibraryError::PinMismatch)
+                }
+                Err(punktfunk_core::PunktfunkError::Rejected(..)) => {
+                    return Err(LibraryError::HostNeedsUpdate)
                 }
                 Err(e) => {
                     tracing::debug!(error = %e, path, "stream port did not answer — asking HTTPS")
@@ -804,7 +816,7 @@ impl HostApi {
     pub fn watch(&self, since: u64) -> Option<punktfunk_core::client::library_watch::LibraryWatch> {
         use punktfunk_core::client::library_watch::LibraryWatch;
         let pin = self.pin.filter(|_| self.stream_port != 0)?;
-        let (identity, pin) = crate::trust::mgmt_certs(&self.identity, pin);
+        let (identity, pin) = certs(pin).ok()?;
         let id = (identity.0.as_str(), identity.1.as_str());
         let watch = LibraryWatch::open(self.dial(), self.stream_port, id, Some(pin), since);
         watch
@@ -1395,11 +1407,13 @@ impl GameEnd {
         }
     }
 
-    /// [`Self::from_status`], except a `403` whose body says the host's door refused the
-    /// profile the call named: that is the host's own sentence, not an expired access.
+    /// [`Self::from_status`], except a `403` whose body names another reason than an expired
+    /// access: that is the host's own sentence. A `403` with no reason is an older host's
+    /// expired access.
     pub fn from_reply(code: u16, body: &[u8]) -> GameEnd {
-        let coded = serde_json::from_slice::<serde_json::Value>(body);
-        if code == 403 && coded.is_ok_and(|v| v["code"] == "profile_change_not_allowed") {
+        let coded = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
+        let why = coded["code"].as_str().unwrap_or("device_access_expired");
+        if code == 403 && why != "device_access_expired" {
             let said = crate::host_text::api_error(&String::from_utf8_lossy(body));
             return GameEnd::Failed(
                 said.unwrap_or_else(|| pf_l10n::client::error_mgmt_refused(code)),
@@ -2148,7 +2162,9 @@ impl<H> Drop for ArtPool<H> {
 /// The kind of a failure ureq hands back, with ureq's words as its cause.
 #[cfg(fetch)]
 pub fn classify(e: ureq::Error) -> LibraryError {
-    use rustls::{CertificateError::ApplicationVerificationFailure, Error::InvalidCertificate};
+    use rustls::AlertDescription::HandshakeFailure;
+    use rustls::CertificateError::ApplicationVerificationFailure;
+    use rustls::Error::{AlertReceived, InvalidCertificate};
     use ureq::{Error, Timeout};
     let why = e.to_string();
     // The pinned connector shakes hands inside its first write or read, so its rustls error
@@ -2161,6 +2177,8 @@ pub fn classify(e: ureq::Error) -> LibraryError {
     match (tls, &e) {
         // What `PinVerify` raises for another fingerprint, and nothing else does.
         (Some(InvalidCertificate(ApplicationVerificationFailure)), _) => LibraryError::PinMismatch,
+        // What a host with only a P-256 certificate answers an ML-DSA-87 identity.
+        (Some(AlertReceived(HandshakeFailure)), _) => LibraryError::HostNeedsUpdate,
         (Some(_), _) | (_, Error::Tls(_)) => LibraryError::Tls(why),
         (_, Error::StatusCode(401 | 403)) => LibraryError::NotPaired,
         (_, Error::StatusCode(code)) => LibraryError::Http(*code),
@@ -2279,6 +2297,7 @@ mod tests {
         let changed =
             || Rustls::InvalidCertificate(CertificateError::ApplicationVerificationFailure);
         let expired = Rustls::InvalidCertificate(CertificateError::Expired);
+        let no_mldsa87 = Rustls::AlertReceived(rustls::AlertDescription::HandshakeFailure);
         let no_scheme = ureq::http::Uri::builder()
             .path_and_query("/x")
             .scheme("https");
@@ -2292,6 +2311,7 @@ mod tests {
             (Error::Rustls(Rustls::DecryptError), "Tls"),
             (handshake(Rustls::DecryptError), "Tls"),
             (handshake(expired), "Tls"),
+            (handshake(no_mldsa87), "HostNeedsUpdate"),
             (Error::Tls("no server name"), "Tls"),
             (io(ErrorKind::ConnectionRefused), "Unreachable"),
             (io(ErrorKind::ConnectionReset), "Unreachable"),
@@ -2318,7 +2338,7 @@ mod tests {
             let (said, cause) = (format!("{error:?}"), error.to_string());
             let kind = format!("{:?}", classify(error));
             match want {
-                "NotPaired" | "PinMismatch" | "Http(404)" | "Http(500)" => {
+                "NotPaired" | "PinMismatch" | "HostNeedsUpdate" | "Http(404)" | "Http(500)" => {
                     assert_eq!(kind, want, "{said}");
                 }
                 _ => assert_eq!(kind, format!("{want}({cause:?})"), "{said}"),
@@ -3002,8 +3022,16 @@ mod tests {
         let refused = br#"{"error":"x","code":"profile_change_not_allowed"}"#;
         let said = pf_l10n::host::apierr_profile_change_not_allowed().to_string();
         assert_eq!(GameEnd::from_reply(403, refused), GameEnd::Failed(said));
-        let expired = br#"{"error":"x","code":"device_access_expired"}"#;
-        assert_eq!(GameEnd::from_reply(403, expired), GameEnd::Expired);
+        let refused = br#"{"error":"x","code":"client_update_required"}"#;
+        let said = pf_l10n::host::apierr_client_update_required().to_string();
+        assert_eq!(GameEnd::from_reply(403, refused), GameEnd::Failed(said));
+        for expired in [
+            br#"{"error":"x","code":"device_access_expired"}"#.as_slice(),
+            br#"{"error":"x"}"#,
+            b"",
+        ] {
+            assert_eq!(GameEnd::from_reply(403, expired), GameEnd::Expired);
+        }
         // How a split side names its profile; the door's test sends this path.
         let path = named("/api/v1/game/end", Some("a1b2c3d4e5f6"));
         assert_eq!(path, "/api/v1/game/end?as=a1b2c3d4e5f6");

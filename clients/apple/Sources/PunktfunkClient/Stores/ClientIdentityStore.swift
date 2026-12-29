@@ -1,22 +1,21 @@
 // This client's persistent punktfunk/1 identities: a self-signed certificate + key (PEM) each,
 // P-256 and ML-DSA-87, generated once and stored in the data-protection Keychain,
 // this-device-only (with a legacy file-keychain fallback for unsigned builds — see
-// `query(dataProtection:)`). The P-256 certificate's fingerprint is how hosts recognize this
-// client after PIN pairing; the ML-DSA-87 one becomes the pin a host holds once its pin has
-// moved. Losing a key un-pairs this device from every host, so each pair is presented on every
-// connect but never regenerated once stored (and never leaves this device: see `add`). That
-// invariant drives the error handling below: a Keychain that *refuses access* (locked, ACL
-// denied) is an error, not a first run — minting a replacement would silently shadow the
-// durable identity and break every existing pairing.
+// `query(dataProtection:)`). Hosts are shown the ML-DSA-87 certificate alone; the P-256 one's
+// fingerprint is the name under which a host lists a device paired before 1.0.0. Losing a key
+// un-pairs this device, so neither is regenerated once stored (and neither leaves this device:
+// see `add`). That invariant drives the error handling below: a Keychain that *refuses access*
+// (locked, ACL denied) is an error, not a first run — minting a replacement would silently
+// shadow the durable identity and break every existing pairing.
 
 import Foundation
 import PunktfunkKit
 import Security
 
 final class ClientIdentityStore: @unchecked Sendable {
-    /// The P-256 identity: pairing, and the name a host knows this device by.
+    /// The P-256 identity, for its fingerprint: a name a host may list this device under.
     static let shared = ClientIdentityStore(account: "client-identity", mint: generateIdentity)
-    /// The ML-DSA-87 identity, an item of its own beside the P-256 one.
+    /// The ML-DSA-87 identity, the one hosts are shown: an item of its own beside the P-256 one.
     static let postQuantum = ClientIdentityStore(
         account: "client-identity-mldsa87", mint: generateIdentityMLDSA87)
 
@@ -39,7 +38,7 @@ final class ClientIdentityStore: @unchecked Sendable {
     private let lock = NSLock()
     private var cached: (identity: ClientIdentity, persisted: Bool)?
 
-    /// The identity to present when connecting, generating + persisting it on first run.
+    /// The stored identity, generating + persisting it on first run.
     /// `persisted == false` means the Keychain write failed and it lives only in memory —
     /// fine for a session, see `loadForPairing()` for the strict variant. Blocking
     /// (Keychain + key generation) — call off the main actor.
@@ -184,57 +183,44 @@ final class ClientIdentityStore: @unchecked Sendable {
     }
 }
 
-extension ClientIdentityStore {
-    /// `host`'s ML-DSA-87 pin as the saved store holds it now: the copy in hand may predate a
-    /// connect that moved the pin.
-    fileprivate static func savedPin(_ host: StoredHost) -> PQPin? {
-        let saved = StoredHost.loadAll(recentFirst: false).first { $0.id == host.id }
-        return (saved ?? host).pqPin
-    }
+/// What one dial of a host runs on. Making one is blocking Keychain work on the first load.
+struct HostDial: Sendable {
+    /// The host's name; nil for a host only joined, and for the demo host.
+    let pin: Data?
+    /// This device's P-256 identity: core tells its fingerprint, and no host is shown it.
+    let identity: ClientIdentity?
+    /// This device's ML-DSA-87 identity and the certificate the host must show.
+    let pq: PQTrust
 
-    /// What a connect to `host` carries of the rollover: this device's ML-DSA-87 identity, and
-    /// the saved pin of a paired host. nil while that identity lives in memory alone: a pin
-    /// confirmed on a key lost at exit would lock this device out. Blocking Keychain work on the
-    /// first load.
-    static func pqTrust(for host: StoredHost) -> PQTrust? {
-        guard let identity = pqIdentity() else { return nil }
-        let pin = host.pinnedSHA256 == nil ? nil : savedPin(host)
-        return PQTrust(
-            identity: identity, hostPin: pin.flatMap { $0.sha256.count == 32 ? $0 : nil })
-    }
-
-    /// This device's ML-DSA-87 identity, for a connect or a pairing to offer. nil while it lives
-    /// in memory alone. Blocking Keychain work on the first load.
-    static func pqIdentity() -> ClientIdentity? {
-        guard let kept = try? postQuantum.load(), kept.persisted else { return nil }
-        return kept.identity
-    }
-
-    /// What a join to `host` runs on: this device's ML-DSA-87 identity and the pin `host` holds,
-    /// its link's or its record's. Without both there is no join.
-    static func pqTrust(joining host: StoredHost) throws -> PQTrust {
-        guard let identity = pqIdentity() else { throw PunktfunkClientError.invite(.keychain) }
-        return PQTrust(identity: identity, hostPin: host.pqPin)
-    }
-
-    /// The code to show while a host's operator decides (`ClientIdentity.waitingCode`). Both
-    /// identities are loaded by then, so this reads their cached copies.
-    static func waitingCode(byInvite: Bool) -> String? {
-        ClientIdentity.waitingCode(
-            byInvite: byInvite, p256: (try? shared.load())?.identity, mlDsa87: pqIdentity())
+    /// The pins are `[StoredHost].pins(for:stated:)` over the records as saved now, or for a join
+    /// the pin its link or its record has. The demo host is this app itself, so it is dialed on no
+    /// pin. Throws when the Keychain gives no ML-DSA-87 identity. A join throws for one it did not
+    /// keep either: the host would let in a device that is gone at exit.
+    init(_ host: StoredHost, stated: HostPins? = nil) throws {
+        guard let own = try? ClientIdentityStore.postQuantum.load(),
+              host.invite == nil || own.persisted
+        else { throw PunktfunkClientError.invite(.keychain) }
+        identity = (try? ClientIdentityStore.shared.load())?.identity
+        if host.invite != nil || DemoMode.isDemo(host) {
+            pin = nil
+            pq = PQTrust(identity: own.identity, hostPin: host.invite == nil ? nil : host.pqPin)
+            return
+        }
+        let pins = StoredHost.loadAll(recentFirst: false).pins(for: host, stated: stated)
+        pin = pins?.name
+        pq = PQTrust(identity: own.identity, hostPin: pins?.pq)
     }
 }
 
 extension MgmtTarget {
-    /// `host`'s management API as this device's stored identity: its ML-DSA-87 one once the
-    /// host's pin is saved. Blocking Keychain work on the first load; the app warms both
+    /// `host`'s management API as this device, on the host's pins as saved now: the copy in hand
+    /// may predate a pairing. Blocking Keychain work on the first load; the app warms both
     /// identities at launch.
     static func make(host: StoredHost, port: UInt16? = nil) -> Result<MgmtTarget, MgmtTargetMissing> {
         var host = host
-        host.pqPin = ClientIdentityStore.savedPin(host)
-        let held = host.pqPin != nil
+        host.pqPin = StoredHost.loadAll(recentFirst: false).pins(for: host)?.pq
         return make(
             host: host, port: port, identity: (try? ClientIdentityStore.shared.load())?.identity,
-            pqIdentity: held ? (try? ClientIdentityStore.postQuantum.load())?.identity : nil)
+            pqIdentity: (try? ClientIdentityStore.postQuantum.load())?.identity)
     }
 }

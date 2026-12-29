@@ -27,7 +27,6 @@ import io.unom.punktfunk.HostRecords
 import io.unom.punktfunk.HostServices
 import io.unom.punktfunk.JniHostNative
 import io.unom.punktfunk.ProfilesAnswer
-import io.unom.punktfunk.PENDING_POLL_MS
 import io.unom.punktfunk.PadFinger
 import io.unom.punktfunk.PROFILE_LOCKED
 import io.unom.punktfunk.PresetStore
@@ -38,6 +37,7 @@ import io.unom.punktfunk.StreamPreset
 import io.unom.punktfunk.UNLOCK_PASSWORD
 import io.unom.punktfunk.Unlock
 import io.unom.punktfunk.appVersion
+import io.unom.punktfunk.awaitPendingCode
 import io.unom.punktfunk.deviceName
 import io.unom.punktfunk.effectiveFor
 import io.unom.punktfunk.isForwarded
@@ -79,7 +79,6 @@ import io.unom.punktfunk.kit.security.HostPins
 import io.unom.punktfunk.kit.security.IdentityHolder
 import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
-import io.unom.punktfunk.kit.security.deviceCode
 import io.unom.punktfunk.kit.security.nowSecs
 import io.unom.punktfunk.models.ActiveSession
 import java.util.concurrent.Executors
@@ -404,23 +403,15 @@ object SkiaConsole {
 
     /** The first identity load has ended: run the commands that waited for it, in order. */
     private fun ConsoleState.identitySettled() {
-        sendDeviceCode()
         val held = heldCmds ?: return
         heldCmds = null
         held.forEach { runCommands(it) }
     }
 
-    /** Once, when the identity is there: the console shows this device's code while a request waits. */
-    private fun ConsoleState.sendDeviceCode() {
-        if (codeSent) return
-        val id = identity ?: return
-        codeSent = true
-        pushDeviceCode(id, invited = false)
-    }
-
-    private fun pushDeviceCode(id: ClientIdentity, invited: Boolean) {
-        id.deviceCode(invited)
-            ?.let { NativeBridge.nativeConsolePush(handle, ConsolePush.DEVICE_CODE, JSONObject.quote(it)) }
+    /** Waits until the host of the call in flight asks its operator, then gives the console the code to show. */
+    internal suspend fun showPendingCode() {
+        val code = awaitPendingCode()
+        if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.DEVICE_CODE, JSONObject.quote(code))
     }
 
     private fun startEventThread() {
@@ -587,12 +578,15 @@ object SkiaConsole {
                     )
                 }
             }
-            is HostResolution.Unknown -> pairAsk(
-                KnownHost(
-                    address = resolved.address, port = resolved.port, name = resolved.name.orEmpty(),
-                    fpHex = resolved.fp.orEmpty(), paired = false,
-                ),
-            )
+            is HostResolution.Unknown -> {
+                state.now { linkPins = HostPins(resolved.fp.orEmpty(), resolved.pq.orEmpty()) }
+                pairAsk(
+                    KnownHost(
+                        address = resolved.address, port = resolved.port, name = resolved.name.orEmpty(),
+                        fpHex = resolved.fp.orEmpty(), paired = false,
+                    ),
+                )
+            }
             HostResolution.Ambiguous -> no(R.string.link_ambiguous_host, link.hostRef)
             HostResolution.Unresolvable -> no(R.string.link_host_not_saved)
         }
@@ -601,6 +595,10 @@ object SkiaConsole {
     /** The console's Pair screen for [host], over Home; it saves nothing until the pairing lands. */
     private fun pairAsk(host: KnownHost) =
         LinkAsk.Open(JSONObject().put("pair", ConsoleJson.hostRow(host, null, presetStore.all())))
+
+    internal fun openPair(host: KnownHost) {
+        if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.NAVIGATE, pairAsk(host).entry.toString())
+    }
 
     /**
      * The connected controllers, for the chip + settings rows, plus pads with no `InputDevice`.
@@ -810,8 +808,6 @@ object SkiaConsole {
     // ---- events from the console ---------------------------------------------------------
 
     private fun ConsoleState.onEvent(ev: JSONObject) {
-        // An identity that loads on a later try reaches the console with its next event.
-        sendDeviceCode()
         when {
             ev.has("cmds") -> {
                 val cmds = ev.getJSONArray("cmds")
@@ -971,10 +967,8 @@ object SkiaConsole {
         val entry = launchId?.let { id ->
             LibraryCache.standard(app.cacheDir).load(LibraryCache.keyFor(kh, fp), profile)?.games?.firstOrNull { it.id == id }
         }
-        // A saved host is joined through its invite ([HostServices.open]), on the ML-DSA-87
-        // identity alone, so an approval wait shows that one's code while the join runs.
+        // A saved host with an invite is joined through it ([HostServices.open]).
         val joins = kh?.invite != null
-        if (joins) pushDeviceCode(id, invited = true)
         val preset: StreamPreset? = presetStore.resolveFor(kh, presetId, launchId)
         val effective = settings.effectiveFor(preset)
         val ticket = HostServices.Ticket()
@@ -992,12 +986,14 @@ object SkiaConsole {
             // Its profiles list only at an address, so the prompt would have none to unlock.
             promptsUnlock = !joins,
             overrides = entry?.overrides,
+            pqPin = services.advertisedPq(fp),
         )
         // A host the dial saves by what it presented is named by its advert, else its address.
         val name = services.discovered.firstOrNull { it.host == addr && it.port == port }?.name ?: addr
-        // A dial the host parks for its operator narrates the approval wait (phase 6).
+        // A dial the host parks for its operator narrates the approval wait (phase 6), whose card
+        // shows the code: the code goes first.
         val watch = state.launch {
-            while (!NativeBridge.nativeDialPending()) kotlinx.coroutines.delay(PENDING_POLL_MS)
+            showPendingCode()
             NativeBridge.nativeConsoleSessionPhase(handle, 6, "")
         }
         state.launch {
@@ -1007,9 +1003,8 @@ object SkiaConsole {
                 unlock?.wipe()
             }
             watch.cancel()
+            // The join renewed the invite, or found it ended.
             if (joins) {
-                pushDeviceCode(id, invited = false)
-                // The join renewed the invite, or found it ended.
                 pushHosts(); pushKnownHosts()
             }
             if (dialed is HostServices.Cancelled) return@launch
@@ -1092,6 +1087,7 @@ object SkiaConsole {
         "RefreshRunning" to { c -> tellHold(); fetchLibrary(c, refreshOnly = true) },
         "Pair" to ::pair,
         "RequestAccess" to ::requestAccess,
+        "CancelPair" to { c -> state.now { accessRequest }?.let { (req, t) -> if (req == reqOf(c).toString()) t.cancel() } },
         "SendLogs" to ::sendLogs,
         "SpeedTest" to ::speedTest,
         "HostAction" to ::hostAction,
@@ -1124,11 +1120,8 @@ object SkiaConsole {
         "LeavePadSession" to this::leavePadSession,
     )
 
-    /**
-     * `ConsoleCmd`s this shell drops. It raises no prompt, so no `PromptAnswer` comes back. The
-     * native request takes no cancel flag, so a `CancelPair`'s request runs on and still pins.
-     */
-    internal val ignoredCommands = setOf("PromptAnswer", "CancelPair")
+    /** `ConsoleCmd`s this shell drops: it raises no prompt, so no `PromptAnswer` comes back. */
+    internal val ignoredCommands = setOf("PromptAnswer")
 
     /**
      * The stream port of the saved host [fp] pins, where its management API answers without TCP.
@@ -1138,7 +1131,7 @@ object SkiaConsole {
 
     /**
      * What this device holds of the host named [fp], for a management call: its saved pins, else
-     * the name alone, which sends the call out on the P-256 identity.
+     * the name alone.
      */
     internal fun pins(fp: String): HostPins = services.store.getByFp(fp)?.pins ?: HostPins(fp)
 
@@ -1411,13 +1404,28 @@ object SkiaConsole {
         }
     }
 
-    /** No PIN: wait for the host's operator, pinned to the advertised fingerprint. Never streams. */
+    /**
+     * No PIN: wait for the host's operator, held to the pins of the advert or the link the Pair
+     * screen came from. The console shows this device's code once the host asks. Never streams.
+     */
     private fun requestAccess(c: JSONObject) {
         val fpHex = c.optString("fp_hex"); val name = c.optString("device_name")
+        val ticket = HostServices.Ticket()
+        val linked = state.now {
+            accessRequest = reqOf(c).toString() to ticket
+            linkPins?.takeIf { it.name.equals(fpHex, ignoreCase = true) }?.pq.orEmpty()
+        }
         runPairing(c, { ConnectErrors.connectMessage(it, requestAccess = true) }) { id, addr, port ->
-            services.requestAccess(addr, port, id, fpHex, name)
+            val watch = state.launch { showPendingCode() }
+            try {
+                services.requestAccess(addr, port, id, fpHex, linked.ifEmpty { services.advertisedPq(fpHex) }, name, ticket)
+            } finally {
+                watch.cancel()
+            }
         }
     }
+
+    private fun reqOf(c: JSONObject): JSONObject = c.optJSONObject("req") ?: JSONObject()
 
     /**
      * One pairing off the main thread, reported Busy, then Paired or Failed, under the command's
@@ -1429,7 +1437,7 @@ object SkiaConsole {
         ask: (ClientIdentity, String, Int) -> HostServices.Paired,
     ) {
         val addr = c.optString("addr"); val port = c.optInt("port")
-        val req = c.optJSONObject("req") ?: JSONObject()
+        val req = reqOf(c)
         val id = identity
         if (id == null) {
             NativeBridge.nativeConsolePush(handle, ConsolePush.PAIR, ConsoleJson.pairFailed(req, identities.blockedMessage()))

@@ -836,6 +836,38 @@ fn a_pairing_result_stays_with_its_own_host() {
     );
 }
 
+/// A list that the host refused until this device pairs again is asked for once that pairing is
+/// done, and not after another host's.
+#[test]
+fn a_pairing_fetches_the_list_that_waited_for_it() {
+    let refused = || crate::library::LibraryPhase::Error {
+        title: String::new(),
+        body: String::new(),
+        can_retry: false,
+        pair: true,
+    };
+    let rows = hosts();
+    for (paired, fetched) in [(&rows[0], true), (&rows[1], false)] {
+        let games = crate::screens::library::LibraryScreen::new(&rows[0]);
+        let (mut s, console, library) = shell(vec![Screen::Library(games)]);
+        s.sync();
+        s.send_cmd(ConsoleCmd::fetch_library(&rows[0]));
+        library.set_phase(&library.req(), refused());
+        s.sync();
+        s.bus.drain();
+        console.set_pair(PairStatus {
+            req: crate::model::RequestKey::new("any"),
+            phase: PairPhase::Paired {
+                key: paired.key.clone(),
+            },
+        });
+        s.sync();
+        let sent = s.bus.drain();
+        let asks = |c: &ConsoleCmd| matches!(c, ConsoleCmd::FetchLibrary { .. });
+        assert_eq!(sent.iter().any(asks), fetched, "{}", paired.name);
+    }
+}
+
 /// A shell whose Pair screen, over the root `under`, has sent the request that the console then
 /// answers with a pairing. Nothing has read the answer yet.
 fn paired_over(under: Screen, root_targets: Option<usize>) -> Shell {

@@ -15,10 +15,11 @@ public enum ConsoleJSON {
         return String(data: data, encoding: .utf8) ?? "null"
     }
 
-    /// The `dialEnd` push for a dial the host closed with `profile-locked`, `said` its own
-    /// sentence: the console reopens its prompt under it, or bare.
-    public static func profileLocked(_ said: String?) -> String {
-        string(["msg": said ?? "", "refused": "profile-locked", "trust_rejected": false])
+    /// The `dialEnd` push for a dial refused for `token`, the core's name of the reason, with
+    /// `said` its sentence. `profile-locked` reopens the console's prompt under it, or bare, and
+    /// `pair-again` the Pair screen of the host the console dialed.
+    public static func dialRefused(_ token: String, said: String?) -> String {
+        string(["msg": said ?? "", "refused": token, "trust_rejected": false])
     }
 
     /// The `seatWake` push for profile `id`'s wake that failed with `error`: a 403 is the host
@@ -240,13 +241,15 @@ public enum ConsoleJSON {
     }
 
     /// `{"pair": HostRow}`: the console's Pair screen for this host, over Home. The screen
-    /// offers a request for access only on a row with a `fingerprint`.
+    /// offers a request for access only on a row with a fingerprint, so the row has the name in
+    /// `pins` or none, a saved host's own included: a request could not get past a pairing that
+    /// has to start over.
     public static func pairEntry(
-        _ host: StoredHost, fingerprint: Data? = nil, presets: [StreamPreset]
+        _ host: StoredHost, pins: HostPins? = nil, presets: [StreamPreset]
     ) -> String {
         var row = row(
             host, advert: nil, online: true, presets: presets, hostActions: [:], running: [:])
-        if host.pinnedSHA256 == nil, let fingerprint { row["fp_hex"] = hex(fingerprint) }
+        row["fp_hex"] = pins.map { hex($0.name) } ?? ""
         return string(["pair": row])
     }
 
@@ -628,10 +631,13 @@ public enum ConsoleJSON {
         return json.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
-    public static func libraryError(_ req: Any, title: String, body: String, canRetry: Bool)
-        -> String
-    {
-        libraryPhase(req, ["Error": ["title": title, "body": body, "can_retry": canRetry]])
+    /// `pair`: pairing the host again is what helps, and the shelf offers it.
+    public static func libraryError(
+        _ req: Any, title: String, body: String, canRetry: Bool, pair: Bool = false
+    ) -> String {
+        var error: [String: Any] = ["title": title, "body": body, "can_retry": canRetry]
+        if pair { error["pair"] = true }
+        return libraryPhase(req, ["Error": error])
     }
 
     /// `/status` games; an entry without an id has no tile.

@@ -513,6 +513,7 @@ impl Shell {
             attempt,
             streamed: false,
         });
+        self.device.code = None;
         if self.prompts_unlock {
             self.console.put_unlock(unlock);
         }

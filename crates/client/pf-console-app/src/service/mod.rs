@@ -319,7 +319,7 @@ impl Service {
                         addr,
                         port,
                         (&id.0, &id.1),
-                        store::pq_offer(),
+                        Some(store::pq_offer()),
                         &pin,
                         &device_name,
                         budget::PAIR,
@@ -327,8 +327,8 @@ impl Service {
                 });
             }
             // The host parks this console until its operator approves it or a `CancelPair` under
-            // `req` withdraws it, held to the advertised fingerprint. Never streams. The console
-            // offers a request only for a row with one.
+            // `req` withdraws it, held to its record's ML-DSA-87 pin or, with no record, to its
+            // advert's. Never streams. The shell offers a request only for a row with a pin.
             ConsoleCmd::RequestAccess {
                 addr,
                 port,
@@ -337,6 +337,11 @@ impl Service {
                 req,
             } => {
                 let pin = shared::parse_fp(&fp_hex);
+                let held = pin.and_then(|name| {
+                    let named = self.store.with(|s| s.named(&name).map(|h| h.pq()));
+                    named.unwrap_or_else(|| self.advertised_pq(&fp_hex).map(PqPin::Pending))
+                });
+                let console = self.handles.console.clone();
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.pair_cancel = Some((req.clone(), cancel.clone()));
                 let wording = trust::access_error_message;
@@ -346,11 +351,12 @@ impl Service {
                         addr,
                         port,
                         (&id.0, &id.1),
-                        store::pq_offer(),
+                        Some(&store::pq_trust(held)),
                         pin,
                         &device_name,
                         budget::HOST_WAIT,
                         Some(cancel),
+                        Some(&|code| console.set_device_code(code)),
                     )
                 });
             }
@@ -511,7 +517,7 @@ impl Service {
     /// pin its record holds ([`store::mgmt_certs`]).
     fn mgmt_certs(&self, name: [u8; 32]) -> ((String, String), [u8; 32]) {
         let held = self.store.with(|s| s.pq_of(&name));
-        let (identity, pin) = store::mgmt_certs(&self.identity, name, held);
+        let (identity, pin) = store::mgmt_certs(name, held);
         (identity.clone(), pin)
     }
 

@@ -14,8 +14,9 @@ use std::process::Command;
 
 /// One event from the session child.
 pub(crate) enum SpawnEvent {
-    /// The host is asking its operator about this device; the child keeps waiting.
-    AwaitingApproval,
+    /// The host is asking its operator about this device; the child keeps waiting. Its text is
+    /// the code the operator sees.
+    AwaitingApproval(String),
     /// What the host waits on before the first picture.
     Start(punktfunk_core::quic::StartStatus),
     /// The child presented its first frame (its window is up and streaming), or the controllers
@@ -103,7 +104,7 @@ fn spawn(
     let tee = crate::logfile::Tee;
     orchestrate::spawn_child_with(cmd, spec_path, Some(slot), tee, secrets, move |ev| {
         match ev {
-            SessionEvent::AwaitingApproval => on_event(SpawnEvent::AwaitingApproval),
+            SessionEvent::AwaitingApproval(code) => on_event(SpawnEvent::AwaitingApproval(code)),
             SessionEvent::Start(status) => on_event(SpawnEvent::Start(status)),
             SessionEvent::Ready => on_event(SpawnEvent::Ready),
             SessionEvent::Stats(s) => on_event(SpawnEvent::Stats(s)),

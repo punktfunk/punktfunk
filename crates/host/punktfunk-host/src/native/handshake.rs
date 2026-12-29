@@ -529,7 +529,8 @@ pub(crate) async fn redirect(
 
 /// Tell the client to dial again with its ML-DSA-87 certificate, pinned to `host_pq`: the
 /// `Rollover` frame, then the client's close. A client that does not know the frame stays, and
-/// the caller's close answers it.
+/// the caller's close answers it. Sent only while the host admits P-256, which `REFUSE_P256`
+/// ends.
 pub(crate) async fn rollover(
     conn: &super::link::SessionLink,
     send: &mut super::link::CtlSend,

@@ -19,7 +19,7 @@ final class LinkIdleTests: XCTestCase {
 
     /// A dial, a trust prompt or a stream is never preempted by a link.
     func testASessionUnderWayIsBusy() {
-        let phases: [SessionPhase] = [.connecting, .awaitingTrust(fingerprint: Data([1])), .streaming]
+        let phases: [SessionPhase] = [.connecting, .awaitingTrust(HostPins(name: Data([1]), pq: nil)), .streaming]
         for phase in phases {
             XCTAssertFalse(idle(phase), "\(phase)")
         }

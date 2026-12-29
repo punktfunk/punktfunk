@@ -147,6 +147,7 @@ class ConsoleBridgeVectorTest {
     fun libraryPushesWriteTheSamples() {
         val fetch = req("FetchLibrary")
         assertWrites("PhasePush", 3, ConsoleJson.libraryError(fetch, "Not paired", "Pair this device first.", false))
+        assertWrites("PhasePush", 4, ConsoleJson.libraryError(fetch, "Not paired", "Pair this device first.", false, pair = true))
         val dota = GameEntry("steam:570", "steam", "Dota 2", Artwork(null, null, null))
         assertWrites("GamesPush", 0, ConsoleJson.libraryGames(fetch, listOf(dota)))
         val cyberpunk = GameEntry(

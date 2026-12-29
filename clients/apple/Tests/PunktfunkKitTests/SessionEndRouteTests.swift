@@ -43,7 +43,7 @@ final class SessionEndRouteTests: XCTestCase {
 
     /// A loss at the trust prompt never redials an unpinned host as trusted.
     func testALossAtTheTrustPromptRedialsOnlyAPinnedDial() {
-        let prompt = SessionPhase.awaitingTrust(fingerprint: live)
+        let prompt = SessionPhase.awaitingTrust(HostPins(name: live, pq: nil))
         XCTAssertEqual(route(.lost, phase: prompt), .message(.lost))
         XCTAssertEqual(route(.lost, phase: prompt, pinned: true), .lossRedial(pin: dialedPin))
     }

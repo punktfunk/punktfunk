@@ -857,7 +857,7 @@ fn pairing_group(
                 false => client::hostcard_tofu(),
             },
             None,
-            muted(pal, short_fp(&k.fp_hex)).font_family("Consolas"),
+            muted(pal, short_fp(&HostTarget::from(k).shown_fp())).font_family("Consolas"),
         ),
     };
     let mut rows = vec![

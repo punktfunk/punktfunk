@@ -104,6 +104,11 @@ pub(crate) struct UnlockChallenge {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = String, required = false, example = "9a3f1c2b7e40")]
     pub(super) profile: Option<String>,
+    /// The fingerprint this host knows the calling device by, 64 lowercase hex characters, as
+    /// the signed message names the device. It is that of the certificate the device paired
+    /// with, which isn't the one it calls with once it moved to ML-DSA-87.
+    #[schema(example = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae")]
+    pub(super) device: String,
 }
 
 /// A device signed in to a profile on a person's own Linux account, or on a locked profile's
@@ -1801,20 +1806,22 @@ pub(crate) async fn unlock_challenge(
     let Some(Extension(PairedDevice(fp))) = device else {
         return api_error_coded(StatusCode::FORBIDDEN, "unlock_challenge_device_only");
     };
+    let device = fp.to_ascii_lowercase();
     let seat = match person_seat(&st, &id).await {
         Ok(Some(seat)) => seat,
-        Ok(None) => return super::locks::challenge(&st, &id, &fp.to_ascii_lowercase()),
+        Ok(None) => return super::locks::challenge(&st, &id, device),
         Err(resp) => return resp,
     };
     let command = Command::Challenge {
         id: seat,
-        fingerprint: fp.to_ascii_lowercase(),
+        fingerprint: device.clone(),
     };
     match ask_door(&st, command).await {
         Ok(CommandResult::Challenge { challenge, seat }) => Json(UnlockChallenge {
             challenge,
             seat: Some(seat.as_str().to_string()),
             profile: None,
+            device,
         })
         .into_response(),
         Ok(_) => unexpected(),

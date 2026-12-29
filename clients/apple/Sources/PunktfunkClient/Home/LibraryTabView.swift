@@ -43,6 +43,8 @@ struct LibraryTabView: View {
     let showHosts: () -> Void
     /// The shelf's wake offer (`LibraryView.wake`).
     var wake: ((StoredHost, @escaping () -> Void) -> Void)? = nil
+    /// The shelf's offer to pair again (`LibraryView.pair`).
+    var pair: ((StoredHost) -> Void)? = nil
     /// The search tab's query: this view is then the search tab over the remembered shelf, with
     /// no toolbar. nil for the Library tab.
     var search: Binding<String>?
@@ -158,7 +160,7 @@ struct LibraryTabView: View {
             onConnect: { onConnectShelf(shelf) }, inTab: true, query: query,
             isSearch: search != nil, showHidden: hiddenPushed(shelf.id), reloadRequest: reloadRequest,
             onConnectHost: onConnectHost, tabHeader: filter(current: shelf, picked: picked),
-            animateIn: picked, wake: wake)
+            animateIn: picked, wake: wake, pair: pair)
         #if DEBUG
         view.shotPhase = shotPhase
         view.shotLayout = shotLayout

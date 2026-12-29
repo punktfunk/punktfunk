@@ -1,18 +1,20 @@
 // The host's management API, reached through core: over HTTPS on core's pinned TLS
 // (`punktfunk_https_request`), or through the stream port's tunnel (`punktfunk_mgmt_request`).
 //
-// Apple's TLS has no ML-DSA-87 certificates, and once a host's pin has moved there it admits
-// this device on nothing else. So neither URLSession nor Network.framework dials a host; core
-// does, and keeps the connections. Third-party cover art stays on URLSession.
+// Apple's TLS has no ML-DSA-87 certificates, and a host admits this device on nothing else. So
+// neither URLSession nor Network.framework dials a host; core does, and keeps the connections.
+// Third-party cover art stays on URLSession.
 
 import Foundation
 import os
 import PunktfunkCore
 
 enum MgmtTransportError: Error, Sendable {
-    /// The host is not the pinned one: an impostor, or a host that was reinstalled or re-keyed
-    /// since pairing.
+    /// The host is not the pinned one: an impostor, a host reinstalled or re-keyed since pairing,
+    /// or one that moved to ML-DSA-87 while this device holds only its P-256 pin.
     case pinMismatch
+    /// The host has no ML-DSA-87 certificate.
+    case hostNeedsUpdate
     case connection(String)
     case timedOut
     case tooLarge
@@ -28,8 +30,8 @@ enum MgmtTransport {
     static let httpsWidth = 4
 
     /// `method path` to the host's management port, `https://address:port`, as `target`. A `body`
-    /// goes out with `contentType`. Throws `pinMismatch` for a host that is not the pinned one,
-    /// `timedOut` when it did not answer, `connection` for any other failure.
+    /// goes out with `contentType`. Throws `pinMismatch` or `hostNeedsUpdate` for a host that can't
+    /// be asked, `timedOut` when it did not answer, `connection` for any other failure.
     static func request(
         _ method: String, _ path: String, body: Data?, contentType: String?,
         to target: MgmtTarget
@@ -60,8 +62,8 @@ extension MgmtTransport {
 
     /// `method path` over the host's stream port, which needs no TCP management port. A `body`
     /// goes out with `contentType`. One connection per host serves every call. Throws
-    /// `pinMismatch` for a host that is not the pinned one, `connection` when the port carried
-    /// nothing.
+    /// `pinMismatch` or `hostNeedsUpdate` for a host that HTTPS finds the same, `connection` when
+    /// the port carried nothing.
     static func tunnel(
         _ method: String, _ path: String, body: Data?, contentType: String?,
         to target: MgmtTarget
@@ -150,6 +152,8 @@ extension MgmtTransport {
             return HTTPResponse(status: Int(status), body: data)
         case PUNKTFUNK_STATUS_CRYPTO.rawValue:
             throw MgmtTransportError.pinMismatch
+        case PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE.rawValue:
+            throw MgmtTransportError.hostNeedsUpdate
         case PUNKTFUNK_STATUS_TIMEOUT.rawValue:
             throw MgmtTransportError.timedOut
         default:

@@ -36,9 +36,13 @@ certificates, and each side accepts only the fingerprint it kept. The code calls
 a **pin**. A browser has no client certificate: it pairs a device key instead and signs a challenge
 from the host once per session.
 
-Each side also holds a second certificate, signed with ML-DSA-87 for post-quantum
-authentication. Once the client has pinned the host's ML-DSA-87 certificate, both sides use that
-second pair instead.
+Each side has two certificates, and they do different jobs:
+
+- The **ML-DSA-87** certificate authenticates, with a post-quantum signature. The client offers no
+  other one, and the host refuses a client that offers only P-256.
+- The **P-256** certificate gives a host its name. Apps key a saved host by that fingerprint, and
+  the network advert carries both, as `fp` and `pq`. A name proves nothing, so an app that shows a
+  fingerprint to compare shows the ML-DSA-87 one.
 
 A client can also skip the PIN: it connects with its certificate, and the operator approves it in
 the console. What each proves is on [Security](/docs/security#what-protects-you).
@@ -103,7 +107,7 @@ The host can answer a `ClientHello` four other ways:
 |---|---|
 | `Pending` | The operator is still deciding about this device. It repeats until they do. |
 | `Redirect` | Dial this other address instead, pinned to the certificate it names. A host that runs [seats](/docs/developers/multi-seat-contract) sends a player to their seat's host this way. |
-| `Rollover` | The host holds the ML-DSA-87 pin the client offered: dial again with the ML-DSA-87 certificate. |
+| `Rollover` | Only from a host that still admits P-256: it holds the ML-DSA-87 pin the client offered, so dial again with the ML-DSA-87 certificate. |
 | `Refused` | Why the close that follows happens, as a code and a sentence the client shows. |
 
 ## What travels where

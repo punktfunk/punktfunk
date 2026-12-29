@@ -236,6 +236,20 @@ captured.clear()
 got = asyncio.run(main.Plugin().library("   "))
 check("library: an empty ref is refused the same way", "args" not in captured and got["ok"] is False)
 
+# ---- Plugin.trust_host: the record holds both advertised fingerprints ---------------------
+#
+# A host shows its ML-DSA-87 certificate alone, so a record without that fingerprint pairs by PIN.
+captured.clear()
+asyncio.run(main.Plugin().trust_host("192.168.1.9", 9777, "ab" * 32, "Desk", "cd" * 32))
+check(
+    "trust: argv carries both fingerprints",
+    captured.get("args")
+    == ["hosts", "add", "192.168.1.9:9777", "--fp", "ab" * 32, "--pq", "cd" * 32, "--name", "Desk"],
+)
+captured.clear()
+asyncio.run(main.Plugin().trust_host("192.168.1.9", 9777, "ab" * 32, "Desk"))
+check("trust: a host that advertises none is saved without --pq", "--pq" not in captured.get("args", []))
+
 # ---- Plugin.request_access: the advertised fingerprint pins the request -------------------
 #
 # Both OS installs of a dual-boot box answer at one address. Without `--fp` the CLI takes the

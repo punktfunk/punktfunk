@@ -314,6 +314,7 @@ fn failure(e: &LibraryError, host: &str) -> String {
     match e {
         LibraryError::PinMismatch => desktop::desktop_lib_failed_pin(host),
         LibraryError::NotPaired => desktop::desktop_lib_failed_not_paired(host),
+        LibraryError::HostNeedsUpdate => pf_l10n::host::reject_host_needs_update().into(),
         LibraryError::Http(code) => desktop::desktop_lib_failed_http(host, code),
         LibraryError::Unreachable(_)
         | LibraryError::Timeout(_)

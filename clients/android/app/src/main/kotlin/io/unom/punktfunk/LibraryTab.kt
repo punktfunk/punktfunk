@@ -82,7 +82,7 @@ internal fun LibraryTab(
     val presetStore = remember { PresetStore(context) }
     // The fetch authenticates with the pinned identity at the host's address, so only a paired
     // host without an invite has a shelf.
-    val hosts = remember { store.all().filter { it.answers } }
+    var hosts by remember { mutableStateOf(store.all().filter { it.answers }) }
     val shelves = remember(hosts) {
         hosts.flatMap { host -> listOf(Shelf(host)) + presetStore.pinsFor(host).map { Shelf(host, it) } }
     }
@@ -124,6 +124,7 @@ internal fun LibraryTab(
             pinnedPresetId = shelf.preset?.id,
             autoStream = autoStream,
             desktops = hosts.map { DesktopTile(it, it.id in online) },
+            onPaired = { hosts = store.all().filter { it.answers } },
             header = if (shelves.size > 1) {
                 {
                     ShelfChips(shelves, shelf.id) { picked ->

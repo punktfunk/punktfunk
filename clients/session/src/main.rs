@@ -373,7 +373,7 @@ mod session_main {
         clipboard_override: Option<bool>,
         addr: String,
         port: u16,
-        pin: [u8; 32],
+        (pin, advert_pq): ([u8; 32], Option<[u8; 32]>),
         identity: (String, String),
         (launch, profile): (Option<String>, Option<&str>),
         (gamepad, side): (&GamepadService, SideId),
@@ -395,7 +395,7 @@ mod session_main {
             spec,
             addr,
             port,
-            pin,
+            (pin, advert_pq),
             identity,
             launch,
             (gamepad, side),
@@ -521,7 +521,7 @@ mod session_main {
         };
         let mut wants_sound = arg_flag(SOUND_ARG);
         loop {
-            let pending = || emit(SessionLine::AwaitingApproval);
+            let pending = |code: String| emit(SessionLine::AwaitingApproval(&code));
             let client = match pad_session::connect(dial.again(), ending.clone(), pending) {
                 Ok(client) => client,
                 Err(_) if ending.load(Ordering::SeqCst) => return 0,
@@ -620,7 +620,7 @@ mod session_main {
         spec: ResolvedSpec,
         addr: String,
         port: u16,
-        pin: [u8; 32],
+        (pin, advert_pq): ([u8; 32], Option<[u8; 32]>),
         identity: (String, String),
         launch: Option<String>,
         (gamepad, side): (&GamepadService, SideId),
@@ -665,6 +665,7 @@ mod session_main {
                 host: addr,
                 port,
                 pin,
+                advert_pq,
                 launch,
                 // The caller sets it on the params: only a launch knows its profile.
                 profile: None,
@@ -1176,6 +1177,8 @@ mod session_main {
         }
         // `--fp` names its own record; only a bare address falls back to what it answers with.
         let fp_arg = arg_value("--fp").map(|f| f.to_ascii_lowercase());
+        // The host's ML-DSA-87 fingerprint as its advert has it, for a host with no record.
+        let advert_pq = arg_value("--pq").and_then(|pq| trust::parse_hex32(&pq));
         let (addr, port) = if let Some(target) = arg_value("--connect") {
             parse_host_port(&target)
         } else if fp_arg.is_some() {
@@ -1377,6 +1380,7 @@ mod session_main {
                 host: addr,
                 port,
                 pin,
+                advert_pq,
                 identity,
                 profile,
                 // `controller` asks the controllers themselves.
@@ -1440,7 +1444,7 @@ mod session_main {
                         spec,
                         addr,
                         port,
-                        pin,
+                        (pin, advert_pq),
                         identity,
                         launch,
                         (gamepad, SideId::FIRST),
@@ -1456,7 +1460,7 @@ mod session_main {
                         None,
                         addr,
                         port,
-                        pin,
+                        (pin, advert_pq),
                         identity,
                         (launch, profile.as_deref()),
                         (gamepad, SideId::FIRST),

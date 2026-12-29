@@ -1,12 +1,12 @@
 // Saved hosts + their pinned identities, persisted as JSON in UserDefaults.
 //
-// Trust model (client side of punktfunk/1): the host serves a persistent certificate and
-// logs its SHA-256 fingerprint at startup. The pin lands here one of two ways — the
-// trust-on-first-use prompt (user compares the observed fingerprint against the host's
-// log) or the SPAKE2 PIN pairing ceremony (PairSheet; mutually verified, and the host
-// stores our identity from ClientIdentityStore in return). Every later connect passes
-// the pin into punktfunk-core, which refuses a host whose identity changed. A host admits only
-// paired clients unless started with --open, so for it pairing is the only way in.
+// Trust model (client side of punktfunk/1): a record holds the host's name, its P-256
+// fingerprint, and the pin of its ML-DSA-87 certificate (`HostPins`). They land here through the
+// trust-on-first-use prompt (the user compares the certificate's fingerprint with the host's),
+// the SPAKE2 PIN pairing ceremony (PairSheet; mutually verified, and the host stores this
+// device's identity from ClientIdentityStore in return), or an approved request for access. Every
+// later connect passes both into punktfunk-core, which refuses a host whose identity changed. A
+// host admits only paired clients unless started with --open.
 
 import Foundation
 import PunktfunkKit
@@ -213,14 +213,6 @@ final class HostStore: ObservableObject {
         hosts[i] = host
     }
 
-    /// The ML-DSA-87 pin a connect that is not a session learned (`PunktfunkConnection.pqPin`).
-    /// Only a paired record keeps one; nil leaves the saved pin; no write when unchanged.
-    func keepPQPin(_ hostID: UUID, _ pin: PQPin?) {
-        guard let pin, let i = hosts.firstIndex(where: { $0.id == hostID }),
-              hosts[i].pinnedSHA256 != nil, hosts[i].pqPin != pin else { return }
-        hosts[i].pqPin = pin
-    }
-
     /// Is `host` reachable RIGHT NOW — the one definition of online, used by the pip, the
     /// auto-wake gate and the wake-wait alike.
     ///
@@ -395,10 +387,9 @@ final class HostStore: ObservableObject {
     }
     #endif
 
-    /// Pair, or trust, this host's certificate, with the ML-DSA-87 pin the pairing gave. One that
-    /// gave none starts the pin over, as the host does with this device's: the next connect
-    /// offers and learns it anew. A record that already holds this certificate is the same
-    /// host, so the paired record folds into it. The record that now holds the pin.
+    /// Pair, or trust, this host's certificate, with the ML-DSA-87 pin the host proved (nil when
+    /// its record has that one, confirmed). A record that already holds this certificate is the
+    /// same host, so the paired record folds into it. The record that now holds the pin.
     @discardableResult
     func pin(_ hostID: UUID, fingerprint: Data, pqPin: PQPin? = nil) -> StoredHost? {
         var all = hosts

@@ -232,13 +232,13 @@ export const deviceCode = callable<
   { ok: true; code: string } | { ok: false; error: string }
 >("device_code");
 /**
- * Step 1 of request access: save the host with its ADVERTISED fingerprint, pinned but unpaired.
- * The launch that follows pins the same fingerprint, which is the only thing standing between
- * the wait for approval and an impostor answering for the host. Idempotent; a host already
- * saved under a DIFFERENT fingerprint comes back `refused` rather than being overwritten.
+ * Step 1 of request access: save the host with its ADVERTISED fingerprints, pinned but unpaired.
+ * The connect that follows holds the host to `pq`, which is the only thing standing between the
+ * wait for approval and an impostor answering for the host. Idempotent; a host already saved
+ * under a DIFFERENT `fp` comes back `refused` rather than being overwritten.
  */
 export const trustHost = callable<
-  [addr: string, port: number, fp: string, name: string],
+  [addr: string, port: number, fp: string, name: string, pq: string],
   CliResult
 >("trust_host");
 /**

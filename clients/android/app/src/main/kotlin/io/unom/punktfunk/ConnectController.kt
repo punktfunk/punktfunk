@@ -23,7 +23,6 @@ import io.unom.punktfunk.kit.security.KnownHostStore
 import io.unom.punktfunk.models.ActiveSession
 import io.unom.punktfunk.models.PendingLinkConnect
 import io.unom.punktfunk.models.PendingTrust
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -32,11 +31,14 @@ import kotlinx.coroutines.withContext
 
 /**
  * A no-PIN "request access" connect in flight: the host asked (it labels the cancelable "Waiting
- * for approval…" dialog) and the flag its Cancel trips. The request blocks with no abort, so a
- * late answer checks [cancelled] and is dropped instead of touching the UI.
+ * for approval…" dialog) and the [ticket] its Cancel trips. A withdrawn request's answer comes a
+ * moment later and is dropped instead of touching the UI.
  */
 private class RequestAccessState(val target: PendingTrust) {
-    val cancelled = AtomicBoolean(false)
+    val ticket = HostServices.Ticket()
+
+    /** This device's code as the host lists it, once the host asked its operator. */
+    var code by mutableStateOf<String?>(null)
 }
 
 /**
@@ -46,9 +48,14 @@ private class RequestAccessState(val target: PendingTrust) {
 internal class ConnectAttempt(val hostName: String) {
     val ticket = HostServices.Ticket()
 
-    /** The host parked this dial for its operator: the approval wait replaces "Connecting…". */
-    var awaitingApproval by mutableStateOf(false)
+    /**
+     * This device's code as the host lists it, once the host parked this dial for its operator:
+     * the approval wait then replaces "Connecting…".
+     */
+    var code by mutableStateOf<String?>(null)
         private set
+
+    val awaitingApproval: Boolean get() = code != null
 
     /** The profile whose desktop this dial's unlock is starting: a progress line, not an approval. */
     var starting by mutableStateOf<String?>(null)
@@ -61,10 +68,10 @@ internal class ConnectAttempt(val hostName: String) {
             starting = null
         }
 
-    /** The host said `Pending` about the dial now out. */
-    fun hostPending() {
+    /** The host said `Pending` about the dial now out, and lists this device under [code]. */
+    fun hostPending(code: String) {
         val profile = unlocking
-        if (profile != null) starting = profile else awaitingApproval = true
+        if (profile != null) starting = profile else this.code = code
     }
 }
 
@@ -171,6 +178,9 @@ internal class ConnectController(
     val awaitingHostName: String?
         get() = awaiting?.target?.name ?: attempt?.takeIf { it.awaitingApproval }?.hostName
 
+    /** The code [awaitingHostName]'s host lists this device under; null until it asks its operator. */
+    val awaitingCode: String? get() = awaiting.let { if (it != null) it.code else attempt?.code }
+
     fun refreshHosts() {
         savedHosts = knownHostStore.all()
     }
@@ -200,16 +210,21 @@ internal class ConnectController(
         return null
     }
 
-    // The dial itself, identity ready, through the profile's unlock. A TOFU dial saves what the
-    // host presented, unpaired. The [launch]ed title's overrides come from the catalog cached for
-    // the profile the dial plays as. [onFailure] takes an unreachable dial (the wake wait),
-    // [onMismatch] a refused pin; [redial] marks the one dial a [ProfileRetry] grants; [padOnly]
-    // dials a pad session ([asPadSession]).
+    /**
+     * The dial itself, identity ready, through the profile's unlock. A TOFU dial saves what the
+     * host presented, unpaired. The [launch]ed title's overrides come from the catalog cached for
+     * the profile the dial plays as. [pqPin] is the ML-DSA-87 pin of the advert or link behind
+     * [pinHex], which only a host not saved yet is dialed on ([HostServices.open]). [onFailure]
+     * takes an unreachable dial (the wake wait), [onMismatch] a refused pin; [redial] marks the one
+     * dial a [ProfileRetry] grants; [padOnly] dials a pad session ([asPadSession]). A host that has
+     * to be paired again opens the PIN dialog under the sentence that says so.
+     */
     private fun doConnectDirect(
         targetHost: String,
         targetPort: Int,
         name: String,
         pinHex: String?,
+        pqPin: String?,
         preset: StreamPreset?,
         launch: String? = null,
         onFailure: (() -> Unit)? = null,
@@ -275,6 +290,7 @@ internal class ConnectController(
                 settings.effectiveFor(preset), id, targetHost, targetPort, pinHex ?: "", launch,
                 dialer = "touch/host-grid", preset = preset, profile = choice.id,
                 promptsUnlock = promptsUnlock(context), overrides = overrides, takeOver = choice.takeOver,
+                pqPin = pqPin.orEmpty(),
             ).let { if (padOnly) it.asPadSession() else it }
             // While the password prompt or the biometric sheet is up, it takes the overlay's place.
             val hooks = record?.let { r ->
@@ -286,7 +302,8 @@ internal class ConnectController(
             val watch = launch {
                 while (!thisAttempt.awaitingApproval) {
                     delay(PENDING_POLL_MS)
-                    if (thisAttempt.starting == null && NativeBridge.nativeDialPending()) thisAttempt.hostPending()
+                    val code = NativeBridge.nativePendingCode()
+                    if (thisAttempt.starting == null && code.isNotEmpty()) thisAttempt.hostPending(code)
                 }
             }
             val dialed = dialUnlocked(hooks, spec.pinHex, choice.row) { unlock ->
@@ -318,14 +335,24 @@ internal class ConnectController(
                 ) {
                     linkAs = choice.id
                     doConnectDirect(
-                        targetHost, targetPort, name, pinHex, preset, launch, onFailure, onMismatch,
+                        targetHost, targetPort, name, pinHex, pqPin, preset, launch, onFailure, onMismatch,
                         redial = true, padOnly = padOnly, agreed = choice.takeOver,
                     )
                 } else {
                     // A typed host rejection (busy / versions differ / pairing required) means the
                     // host is awake — waking it would be nonsense; show the stated reason instead.
-                    status = dialed.said.ifEmpty {
+                    val why = dialed.said.ifEmpty {
                         context.getString(ConnectErrors.connectMessage(token, requestAccess = false))
+                    }
+                    if (token == PAIR_AGAIN) {
+                        // Where the record is now: the dial may have found the host elsewhere.
+                        val at = record?.let { knownHostStore.byId(it.id) }
+                        pendingTrust = PendingTrust(
+                            at?.address ?: targetHost, at?.port ?: targetPort, name, pinHex,
+                            PendingTrust.Kind.PAIR, said = why,
+                        )
+                    } else {
+                        status = why
                     }
                     if (token == "profile-unknown") refreshHosts()
                 }
@@ -358,9 +385,9 @@ internal class ConnectController(
     }
 
     /**
-     * Cancels a plain dial in flight (the overlay's "Connecting…" phase). The native connect
-     * can't be aborted, so this cancels the attempt's ticket, whose late handle the dial closes,
-     * and returns the UI now with the browse resumed.
+     * Cancels a plain dial in flight (the overlay's "Connecting…" phase) through its ticket, which
+     * ends the native connect and closes a handle that still comes, and returns the UI now with
+     * the browse resumed.
      */
     fun cancelConnect() {
         attempt?.ticket?.cancel()
@@ -374,8 +401,8 @@ internal class ConnectController(
      * reach, it sends a wake packet and dials at once: a routed host (Tailscale, VPN, another
      * subnet) answers a dial it never advertised for, so presence never gates the dial. Only a
      * failed dial falls into the wake-and-wait flow, which redials once the host answers.
-     * Otherwise it dials straight through. With [padOnly] every one of these dials is a pad
-     * session's.
+     * Otherwise it dials straight through. [pqPin] is [doConnectDirect]'s. With [padOnly] every
+     * one of these dials is a pad session's.
      */
     private fun doConnect(
         targetHost: String,
@@ -386,6 +413,7 @@ internal class ConnectController(
         launch: String? = null,
         onMismatch: (() -> Unit)? = null,
         padOnly: Boolean = false,
+        pqPin: String? = null,
     ) {
         if (requireIdentity() == null) return
         // The record this dial's pin names. A TOFU dial is to a host not saved yet, so only a
@@ -397,7 +425,7 @@ internal class ConnectController(
         if (settings.autoWakeEnabled && kh != null && kh.mac.isNotEmpty() && !kh.isOnline(reachable)) {
             // Fire-and-forget first packet (harmless if it's awake), then dial-first.
             scope.launch(Dispatchers.IO) { services.sendWake(kh.mac, targetHost) }
-            doConnectDirect(targetHost, targetPort, name, pinHex, preset, launch, onMismatch = onMismatch, padOnly = padOnly, onFailure = {
+            doConnectDirect(targetHost, targetPort, name, pinHex, pqPin, preset, launch, onMismatch = onMismatch, padOnly = padOnly, onFailure = {
                 waker.start(
                     hostName = name,
                     connectsAfter = true,
@@ -412,21 +440,20 @@ internal class ConnectController(
                         refreshHosts()
                         val up = knownHostStore.byId(kh.id) ?: kh
                         doConnectDirect(
-                            up.address, up.port, name, pinHex, preset, launch, onMismatch = onMismatch,
+                            up.address, up.port, name, pinHex, pqPin, preset, launch, onMismatch = onMismatch,
                             padOnly = padOnly,
                         )
                     },
                 )
             })
         } else {
-            doConnectDirect(targetHost, targetPort, name, pinHex, preset, launch, onMismatch = onMismatch, padOnly = padOnly)
+            doConnectDirect(targetHost, targetPort, name, pinHex, pqPin, preset, launch, onMismatch = onMismatch, padOnly = padOnly)
         }
     }
 
     /**
      * This device becomes a controller for [kh]: a paired host's dial with its wake, profile and
-     * unlock, as a pad session. A refusal shows where a stream's does. It asks for no pairing,
-     * whose answer would go on to a stream.
+     * unlock, as a pad session. A refusal shows where a stream's does, a new pairing included.
      */
     fun useAsController(kh: KnownHost) {
         if (!lnpGranted) {
@@ -438,8 +465,9 @@ internal class ConnectController(
 
     /**
      * The no-PIN "request access" path: the host parks the request until the operator approves
-     * it in its console or web UI. Approval saves the host as paired, like a PIN ceremony, and
-     * streams only for a link. Cancel returns the UI at once; a late answer is dropped.
+     * it in its console or web UI, and the wait shows the code the host lists this device under
+     * once it does. Approval saves the host as paired, like a PIN ceremony, and streams only for a
+     * link. Cancel withdraws the request and returns the UI at once.
      */
     fun requestAccess(target: PendingTrust) {
         // A request names the fingerprint the host must show. A typed host has none: PIN.
@@ -454,12 +482,16 @@ internal class ConnectController(
         connecting = true
         status = null
         scope.launch {
+            val watch = launch { req.code = awaitPendingCode() }
             // The advertised fingerprint is the pin: an impostor cannot answer while we wait.
             val paired = withContext(Dispatchers.IO) {
-                services.requestAccess(target.host, target.port, id, pinHex, deviceName(context))
+                services.requestAccess(
+                    target.host, target.port, id, pinHex, target.advertisedPq.orEmpty(), deviceName(context), req.ticket,
+                )
             }
+            watch.cancel()
             // Cancelled while we waited: don't touch UI a fresh action may now own.
-            if (req.cancelled.get()) return@launch
+            if (req.ticket.cancelled) return@launch
             awaiting = null
             connecting = false
             when (paired) {
@@ -488,10 +520,10 @@ internal class ConnectController(
         }
     }
 
-    /** Cancel on "Waiting for approval…": the UI returns at once and the answer is dropped. */
+    /** Cancel on "Waiting for approval…": the request is withdrawn and the UI returns at once. */
     fun cancelApproval() {
         if (awaiting == null) return cancelConnect()
-        awaiting?.cancelled?.set(true)
+        awaiting?.ticket?.cancel()
         awaiting = null
         connecting = false
     }
@@ -574,11 +606,12 @@ internal class ConnectController(
             )
         } else {
             val fp = if (kind == PendingTrust.Kind.TRUST_NEW) dh?.fingerprint else adv
-            pendingTrust = PendingTrust(targetHost, targetPort, name, fp, kind, oneOffPreset, launch)
+            pendingTrust =
+                PendingTrust(targetHost, targetPort, name, fp, kind, oneOffPreset, launch, advertisedPq = dh?.pq)
         }
     }
 
-    /** Trust on first use accepted: dial pinned to the fingerprint the prompt showed, if any. */
+    /** Trust on first use accepted: dial pinned to what the prompt's advert showed, if anything. */
     fun trustNew(pt: PendingTrust) {
         pendingTrust = null
         doConnect(
@@ -586,6 +619,7 @@ internal class ConnectController(
             onMismatch = {
                 status = context.getString(R.string.pair_identity_mismatch)
             },
+            pqPin = pt.advertisedPq,
         )
     }
 
@@ -660,7 +694,7 @@ internal class ConnectController(
                     pendingTrust = PendingTrust(
                         resolved.host.address, resolved.host.port, resolved.host.name,
                         link.fp, PendingTrust.Kind.REQUEST_ACCESS, presetRef, link.launch,
-                        fromLink = true,
+                        fromLink = true, advertisedPq = link.pq,
                     )
                     return
                 }
@@ -685,6 +719,7 @@ internal class ConnectController(
                 presetRef,
                 link.launch,
                 fromLink = true,
+                advertisedPq = resolved.pq,
             )
             HostResolution.Ambiguous ->
                 status = context.getString(R.string.link_ambiguous_host, link.hostRef)

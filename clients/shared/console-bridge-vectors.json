@@ -85,7 +85,8 @@
       {"req": {"host": "ab12", "epoch": 3}, "phase": "Loading"},
       {"req": {"host": "ab12", "epoch": 3}, "phase": "Empty"},
       {"req": {"host": "ab12", "epoch": 3}, "phase": "Ready"},
-      {"req": {"host": "ab12", "epoch": 3}, "phase": {"Error": {"title": "Not paired", "body": "Pair this device first.", "can_retry": false}}}
+      {"req": {"host": "ab12", "epoch": 3}, "phase": {"Error": {"title": "Not paired", "body": "Pair this device first.", "can_retry": false}}},
+      {"req": {"host": "ab12", "epoch": 3}, "phase": {"Error": {"title": "Not paired", "body": "Pair this device first.", "can_retry": false, "pair": true}}}
     ],
     "GamesPush": [
       {"req": {"host": "ab12", "epoch": 3}, "games": [

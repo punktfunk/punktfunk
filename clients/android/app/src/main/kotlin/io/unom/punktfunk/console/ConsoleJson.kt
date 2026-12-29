@@ -454,9 +454,15 @@ internal object ConsoleJson {
         t.isNotEmpty() && t.length <= 32 && t[0] in 'a'..'z' &&
             t.all { it in 'a'..'z' || it in '0'..'9' || it == '-' }
 
-    /** `{"req", "phase": {"Error": …}}` under the `FetchLibrary` command's `req`. */
-    fun libraryError(req: JSONObject, title: String, body: String, canRetry: Boolean): String {
+    /**
+     * `{"req", "phase": {"Error": …}}` under the `FetchLibrary` command's `req`. [pair]: pairing the
+     * host again is what helps, and the shelf offers it.
+     */
+    fun libraryError(
+        req: JSONObject, title: String, body: String, canRetry: Boolean, pair: Boolean = false,
+    ): String {
         val error = JSONObject().put("title", title).put("body", body).put("can_retry", canRetry)
+        if (pair) error.put("pair", true)
         return JSONObject().put("req", req).put("phase", JSONObject().put("Error", error)).toString()
     }
 

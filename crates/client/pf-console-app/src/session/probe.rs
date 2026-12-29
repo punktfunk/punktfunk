@@ -24,8 +24,8 @@ const RAMP_CEILING_KBPS: u32 = 320_000;
 /// 720p mode, whole-AU delivery, no cursor, no HDR metadata, the host's own device label.
 /// Blocks.
 ///
-/// `pq` is this device's ML-DSA-87 offer, given only on a dial pinned to a saved record: the
-/// pin the host answers with ([`NativeClient::pq_pin`]) is kept there.
+/// `pq` is this device's ML-DSA-87 identity and the pin the host is held to. The pin the host
+/// answers with ([`NativeClient::pq_pin`]) belongs on the host's record.
 ///
 /// `video_caps` is what the caller's own streams offer. Core counts delivered bytes after
 /// decrypt, so the test measures the cipher a stream uses: a device without AES hardware
@@ -35,7 +35,7 @@ pub fn dial_speed_probe(
     device_name: String,
     identity: (String, String),
     pin: Option<[u8; 32]>,
-    pq: Option<PqTrust>,
+    pq: PqTrust,
     video_caps: u8,
     timeout: Duration,
 ) -> Result<NativeClient> {
@@ -58,7 +58,7 @@ fn dial_params(
     device_name: String,
     identity: (String, String),
     pin: Option<[u8; 32]>,
-    pq: Option<PqTrust>,
+    pq: PqTrust,
     video_caps: u8,
     timeout: Duration,
 ) -> ConnectParams {
@@ -77,7 +77,7 @@ fn dial_params(
         pin,
         identity: Some(identity),
         name: Some(device_name),
-        pq,
+        pq: Some(pq),
         ..ConnectParams::new(host, port, mode, timeout)
     }
 }
@@ -154,7 +154,7 @@ mod tests {
             "PlayStation 5".into(),
             (String::new(), String::new()),
             None,
-            None,
+            crate::services::store::pq_trust(None),
             video_caps,
             Duration::from_secs(1),
         )
