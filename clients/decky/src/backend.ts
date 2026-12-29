@@ -137,6 +137,10 @@ export interface HostProfile {
   owner: boolean;
   /** The one line under it: `Sign in to Steam on the first stream`, `In use by Ben's Apple TV`. */
   note?: string | null;
+  /** The body of the take-over question, sent only when a stream as this profile must ask. */
+  take_over?: string | null;
+  /** When its seat was last used, in words: the row's second line. */
+  last_used?: string | null;
   /** Its picture as a data URL. A client older than this field sends none. */
   picture?: string | null;
 }

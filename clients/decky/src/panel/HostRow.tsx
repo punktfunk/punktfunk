@@ -31,10 +31,12 @@ import { t } from "../i18n";
 import { toast } from "../lib/toast";
 import { OsMark } from "../os-icon";
 import { launchGamepadUi } from "../steam/launch";
+import type { LaunchOpts } from "../steam/launch-options";
 import { startStream } from "../stream";
 import { TrustSheet } from "../trust/trust";
+import { askThenStart } from "../ui/take-over";
 import { actionConfirmBody, actionLabel, pickHostScreen, runHostAction, screenLabel, wakeHost } from "./actions";
-import { rowMenu, rowStatus, screenPress } from "./model";
+import { rowMenu, rowStatus, screenPress, takeOverAsk } from "./model";
 
 const ELLIPSIS: CSSProperties = {
   minWidth: 0,
@@ -166,7 +168,7 @@ const CheckSlot: FC<{ on: boolean }> = ({ on }) => {
   return <span style={{ width: "1em", flexShrink: 0 }}>{on && <FaCheck style={{ color: "#1a9fff" }} />}</span>;
 };
 
-/** A profile row: a check on the one this Deck plays as, its picture, its name, its note. */
+/** A profile row: a check on the one this Deck plays as, its picture, name, note and last use. */
 const ProfileItem: FC<{ profile: HostProfile; picked: boolean }> = ({ profile: p, picked }) => {
   return (
     <span style={{ display: "flex", alignItems: "center", gap: "0.5em", minWidth: 0 }}>
@@ -180,8 +182,13 @@ const ProfileItem: FC<{ profile: HostProfile; picked: boolean }> = ({ profile: p
       ) : (
         "●"
       )}
-      <span style={ELLIPSIS}>{p.display_name}</span>
-      {p.note && <span style={{ ...ELLIPSIS, opacity: 0.6, fontSize: "0.85em" }}>{p.note}</span>}
+      <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+        <span style={{ display: "flex", gap: "0.5em", minWidth: 0 }}>
+          <span style={ELLIPSIS}>{p.display_name}</span>
+          {p.note && <span style={{ ...ELLIPSIS, opacity: 0.6, fontSize: "0.85em" }}>{p.note}</span>}
+        </span>
+        {p.last_used && <span style={{ fontSize: "0.8em", opacity: 0.7 }}>{p.last_used}</span>}
+      </span>
     </span>
   );
 };
@@ -305,6 +312,11 @@ export const HostRow: FC<{ host: HostView; showAddress: boolean }> = ({ host, sh
     power.length + (canWake ? 1 : 0),
     shown.rows.length + (note ? 1 : 0),
   );
+  // A press or a preset plays as the remembered profile, so it asks as picking that one does.
+  const press = (opts: LaunchOpts = {}, failedAs?: { preset: string }) =>
+    askThenStart(takeOverAsk(playAs.profiles, playAs.picked), (extra) =>
+      startStream(host, { ...opts, ...extra }, failedAs),
+    );
   const caret = useRef<HTMLDivElement>(null);
   const openMenu = () =>
     menu &&
@@ -314,7 +326,11 @@ export const HostRow: FC<{ host: HostView; showAddress: boolean }> = ({ host, sh
           playAs.profiles.map((p) => (
             <MenuItem
               key={`as:${p.id}`}
-              onSelected={() => void startStream(host, { profileId: p.id }, { profile: p.display_name })}
+              onSelected={() =>
+                askThenStart(takeOverAsk(playAs.profiles, p.id), (extra) =>
+                  startStream(host, { profileId: p.id, ...extra }, { profile: p.display_name }),
+                )
+              }
             >
               <ProfileItem profile={p} picked={p.id === playAs.picked} />
             </MenuItem>
@@ -324,7 +340,7 @@ export const HostRow: FC<{ host: HostView; showAddress: boolean }> = ({ host, sh
           host.pinnedPresets.map((p) => (
             <MenuItem
               key={`preset:${p.id}`}
-              onSelected={() => void startStream(host, { presetId: p.id }, { preset: p.name })}
+              onSelected={() => press({ presetId: p.id }, { preset: p.name })}
             >
               ▸ {p.name}
             </MenuItem>
@@ -348,7 +364,7 @@ export const HostRow: FC<{ host: HostView; showAddress: boolean }> = ({ host, sh
     <Focusable style={{ display: "flex", gap: HAIRLINE }} flow-children="row">
         <DialogButton
           style={{ ...SQUARE, flex: 1 }}
-          onClick={() => void startStream(host)}
+          onClick={() => press()}
           onOKActionDescription={t("decky_stream")}
           onMenuButton={menu ? openMenu : undefined}
           onMenuActionDescription={menu ? t("hostcard_more_a11y") : undefined}

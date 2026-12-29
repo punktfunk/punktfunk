@@ -2,7 +2,7 @@
 // under plain node. Each function returns a kind; the sections turn kinds into words, which keeps
 // every `t("…")` literal where the l10n test reads it. The host split lives beside `needsPair` in
 // hosts/model.ts and the update rows beside the update predicates in update/model.ts.
-import type { CliResult, Said, ScreenRow } from "../backend";
+import type { CliResult, HostProfile, Said, ScreenRow } from "../backend";
 import type { HostView } from "../hosts/model";
 
 export type RowStatus = "online" | "offline" | "offline-wakes";
@@ -37,6 +37,11 @@ export function rowMenu(
 ): { profiles: boolean; presets: boolean; power: boolean; screen: boolean } | null {
   const menu = { profiles: profiles >= 2, presets: presets > 0, power: power > 0, screen: screen > 0 };
   return menu.profiles || menu.presets || menu.power || menu.screen ? menu : null;
+}
+
+/** The profile `id` when a stream as it must ask first: the CLI sends `take_over` only then. */
+export function takeOverAsk(profiles: HostProfile[], id: string | null | undefined): HostProfile | null {
+  return profiles.find((p) => p.id === id && p.take_over) ?? null;
 }
 
 /**

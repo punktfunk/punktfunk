@@ -483,8 +483,8 @@ async def library(ref: str) -> dict:
 
 async def profiles(ref: str) -> dict:
     """Who plays on the host (``punktfunk profiles <host-ref> --json``): ``{ok, profiles: [{id,
-    display_name, accent, owner, note, picture}], picked}``, a picture a data URL or null. A host
-    without profiles answers ``unresolved``. A flag-shaped ref is refused, as in :func:`library`."""
+    display_name, accent, owner, note, picture, take_over, last_used}], picked}``, the last two
+    only when they apply, a picture a data URL or null. A host without profiles answers ``unresolved``. A flag-shaped ref is refused, as in :func:`library`."""
     ref = str(ref).strip()
     if not ref or ref.startswith("-"):
         return {"ok": False, "error": "unresolved", "detail": "bad host reference"}

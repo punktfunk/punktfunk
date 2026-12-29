@@ -134,6 +134,11 @@ assert.equal(
   `PF_REF=192.168.1.50:9777 ${tail}`,
   "an unsaved host by address",
 );
+assert.match(
+  launchOptions(host, runner, "", { profileId: "kid", takeOver: true }),
+  / PF_AS=kid PF_TAKE_OVER=\d+ %command% /,
+  "a yes rides with its time",
+);
 for (const bin of ["/home/deck/my apps/client", "/a;id", "relative/client"]) {
   assert.throws(() => launchOptions(host, runner, bin, {}), /client path/, `unsafe path ${bin}`);
 }

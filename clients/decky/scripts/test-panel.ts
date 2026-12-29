@@ -12,6 +12,7 @@ import {
   screenPress,
   sharedNames,
   streamIsUp,
+  takeOverAsk,
 } from "../src/panel/model.ts";
 import { checkOutcome, updateBanner } from "../src/update/model.ts";
 
@@ -118,6 +119,16 @@ assert.equal(streamIsUp(false, false), false);
 assert.equal(streamIsUp(true, false), true);
 assert.equal(streamIsUp(false, true), true, "a launch still waking its host offers Stop");
 assert.equal(streamIsUp(true, true), true);
+
+// The take-over question: only for a profile the CLI's list says to ask about.
+const listed = [
+  { id: "kid", display_name: "Kid", owner: false, note: "In use by iPad", last_used: "Last used 12 min ago", take_over: "iPad is playing as Kid." },
+  { id: "ben", display_name: "Ben", owner: false },
+];
+assert.equal(takeOverAsk(listed, "kid"), listed[0]);
+assert.equal(takeOverAsk(listed, "ben"), null, "no string, no question");
+assert.equal(takeOverAsk(listed, null), null, "nothing remembered");
+assert.equal(takeOverAsk([], "kid"), null, "a list that has not answered");
 
 const info = (o: Partial<UpdateInfo>): UpdateInfo => ({
   current: "0.30.0",
