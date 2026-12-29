@@ -297,6 +297,35 @@ const ADOPT_PER_FRAME: usize = 4;
 /// Covers at the size they are drawn at, by their title's id.
 pub(crate) type Decoded = HashMap<String, Image>;
 
+/// A decoded picture. It is another one only where Skia has another image.
+#[derive(Clone, Debug)]
+pub(crate) struct Pic(pub(crate) Image);
+
+impl PartialEq for Pic {
+    fn eq(&self, other: &Pic) -> bool {
+        self.0.unique_id() == other.0.unique_id()
+    }
+}
+
+/// A screen's covers as its components take them ([`Covers::shown`]). They are the same ones as long
+/// as none came or went.
+#[cfg_attr(not(test), allow(dead_code))] // No screen hands it on yet.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Shown(pub(crate) Rc<Decoded>);
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Shown {
+    pub(crate) fn get(&self, id: &str) -> Option<Pic> {
+        self.0.get(id).cloned().map(Pic)
+    }
+}
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Shown) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// One screen's covers: the images it draws, what its decoder is working on, and when it
 /// last drew each title, so eviction drops the cover longest off screen. The screen hands
 /// in its titles and their display order; the bytes stay in [`LibraryShared`].
@@ -439,6 +468,18 @@ impl Covers {
     /// keeps drawing underneath, so its poster is never the one evicted.
     pub(crate) fn poster(&self, id: &str) -> Option<&Image> {
         self.art.get(id)
+    }
+
+    /// What this screen's components draw their covers from.
+    #[cfg_attr(not(test), allow(dead_code))] // No screen hands it on yet.
+    pub(crate) fn shown(&self) -> Shown {
+        Shown(self.art.clone())
+    }
+
+    /// `game` has a cover, here or on its way: its host names one, and it has not failed to decode.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn pictured(&self, game: &LibraryGame) -> bool {
+        game.art.has(pf_client_core::library::ArtKind::Cover) && !self.art_failed.contains(&game.id)
     }
 
     /// The launch hold draws `id`'s cover, one of `games`: decoded and kept like a tile in
