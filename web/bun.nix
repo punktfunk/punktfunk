@@ -3319,9 +3319,9 @@
     url = "https://registry.npmjs.org/tar-stream/-/tar-stream-3.3.0.tgz";
     hash = "sha512-rQZZfW2Q4YDCFJyP8KFDG+gfMzcOHaMYq0gb9jzH2gsK0P5qXVpu+UoKE1qaZcs3/R6QVkJr2228nlZoM1V5PA==";
   };
-  "tar@8.0.5" = fetchurl {
-    url = "https://registry.npmjs.org/tar/-/tar-8.0.5.tgz";
-    hash = "sha512-iYroSHv/iVs5Bfy7uXCZVTye64oecqEETP3jvxksDcJlf8E3hreHYyhT+Qu7b+JgniditLaQbk4ZujNAnPEX9w==";
+  "tar@8.2.3" = fetchurl {
+    url = "https://registry.npmjs.org/tar/-/tar-8.2.3.tgz";
+    hash = "sha512-we+Kl9CewW7UKfWyucbG0RaTM19pAroyV7nb1+/nW39rv04rj3Re08IAdsSACxGDbQLWbwTDuToWT0nWVJHBeQ==";
   };
   "teex@1.0.1" = fetchurl {
     url = "https://registry.npmjs.org/teex/-/teex-1.0.1.tgz";
