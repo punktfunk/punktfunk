@@ -302,11 +302,11 @@ What Windows still shows a seat is in
 
 ### Lent controllers
 
-The operator can lend a controller plugged into the box to a seat, as on
+The operator can lend a controller attached to the box, over USB or Bluetooth, to a seat, as on
 [Linux](/docs/developers/multi-seat-contract/linux#lent-controllers). The ledger row keeps the
 lend, and the same [commands and routes](/docs/developers/multi-seat-contract/linux#lending) lend a
-controller and take it back. A controller is recognized by its USB ids plus the serial or port id
-in its Windows instance id.
+controller and take it back. A USB controller is recognized by its USB ids plus the serial or port id
+in its Windows instance id, and a Bluetooth one by its ids plus its Bluetooth address.
 
 - While the seat runs, every HID and XUSB device node of a lent controller carries the id of the
   seat's session. The supervisor passes that id on when the session starts and when it ends.
@@ -315,10 +315,11 @@ in its Windows instance id.
 - The controller's keyboard and mouse parts are removed while it is lent, and come back when it next
   starts. Otherwise a controller's desktop mode would type and point at the console, whatever id
   they carry.
-- When a controller goes to another holder, the USB device restarts, which ends the last holder's
-  open handles. A parked controller whose seat starts needs no restart, because nobody could list
-  it.
-- The service lends a device only when every interface is HID, audio, CDC-ACM, CDC data or
+- When a controller goes to another holder, the service ends the last holder's open handles. It
+  restarts a USB device through its hub, and has the radio drop the link to a Bluetooth one, which
+  then has to connect again. A parked controller whose seat starts needs neither, because nobody
+  could list it.
+- The service lends a device only when every USB interface is HID, audio, CDC-ACM, CDC data or
   vendor-specific, and a game controller's HID collection or an XUSB interface lies under it.
 
 A virtual pad has its session id from the moment it is created. A physical controller gets the id

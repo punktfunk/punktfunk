@@ -1,8 +1,8 @@
-//! Desk pads lent to a seat on Windows: which session may open each lent USB controller.
+//! Desk pads lent to a seat on Windows: which session may open each lent controller.
 //!
 //! The ledger says which row holds a pad. The supervisor says which session each seat runs in.
-//! [`Lent`] combines the two into one [`Holder`] per USB device and has the service's
-//! [`Hardware`] apply it:
+//! [`Lent`] combines the two into one [`Holder`] per device and has the service's [`Hardware`]
+//! apply it:
 //!
 //! - the seat's session while the seat runs,
 //! - [`Holder::Parked`] while it doesn't,
@@ -11,8 +11,8 @@
 //! A change of holder restarts the device, which closes whatever the last holder had open. One
 //! change happens in place: a parked pad going live, because nobody could list a parked pad.
 //!
-//! A pad's key is its USB ids plus the serial or port id Windows names it by, so the key names
-//! the same pad after a replug and after a reboot. Which pads may be lent is read from the
+//! A USB pad's key is its ids plus the serial or port id Windows names it by. A Bluetooth pad's
+//! is its ids plus its address. So a key names the same pad after a replug and after a reboot. Which pads may be lent is read from the
 //! hardware, never taken from the caller. Nothing here uses an OS type, so the tests run on
 //! every target.
 
@@ -21,11 +21,12 @@
 
 use crate::backend::{no_lending, pad_handover, pad_not_a_controller, pad_not_present};
 use crate::backend::{BackendError, PresentPad};
-use crate::model::{pad_interface_allowed, pad_name, valid_pad_key, Ledger, Seat};
+use crate::model::{bluetooth_pad_key, pad_interface_allowed, pad_name, valid_pad_key};
+use crate::model::{Ledger, Seat, BLUETOOTH_KEY};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-/// Whose listings a lent USB device shows up in.
+/// Whose listings a lent device shows up in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Holder {
     Desk,
@@ -35,27 +36,27 @@ pub enum Holder {
     Session(u32),
 }
 
-/// A USB device plugged into the box, as [`Hardware`] reads it.
+/// A device attached to the box, over USB or Bluetooth, as [`Hardware`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UsbPad {
-    /// `USB\VID_…&PID_…\<serial or port id>`.
+pub struct Attached {
+    /// `USB\VID_…&PID_…\<serial or port id>`, or `BT\VID_…&PID_…\<address>`.
     pub instance: String,
     pub vendor_id: u16,
     pub product_id: u16,
     /// What the device calls itself on the bus.
     pub name: String,
-    /// Class, subclass and protocol of each interface.
+    /// Class, subclass and protocol of each interface. A Bluetooth device has one, HID.
     pub interfaces: Vec<[u8; 3]>,
     /// A game controller's HID collection or an XUSB interface lies under it.
     pub controller: bool,
 }
 
-/// The box's USB devices and the fence over them. The service supplies it.
+/// The box's devices and the fence over them. The service supplies it.
 pub trait Hardware: Send + Sync + 'static {
-    fn present(&self) -> Vec<UsbPad>;
+    fn present(&self) -> Vec<Attached>;
 
     /// Fences the device `instance` to `holder`. With `restart` the device restarts first, so
-    /// every handle on it dies. One that isn't plugged in is the holder's when it arrives.
+    /// every handle on it dies. One that isn't attached is the holder's when it arrives.
     fn hand(&self, instance: &str, holder: Holder, restart: bool) -> Result<(), String>;
 }
 
@@ -141,12 +142,12 @@ impl Lent {
         true
     }
 
-    /// Every plugged-in device that may be lent, and every plugged-in one a row of `ledger`
-    /// lends, each under the key its instance id makes.
+    /// Every attached device that may be lent, and every attached one a row of `ledger` lends,
+    /// each under the key its instance id makes.
     pub fn desk_pads(&self, ledger: &Ledger) -> Result<Vec<PresentPad>, BackendError> {
-        let listed = |usb: &UsbPad| {
-            let key = key_of(&usb.instance)?;
-            (ledger.holder_of(&key).is_some() || lendable(usb)).then(|| pad(usb, key))
+        let listed = |device: &Attached| {
+            let key = key_of(&device.instance)?;
+            (ledger.holder_of(&key).is_some() || lendable(device)).then(|| pad(device, key))
         };
         Ok(self
             .hardware()?
@@ -156,17 +157,17 @@ impl Lent {
             .collect())
     }
 
-    /// The plugged-in pad `key` names, through the gate.
+    /// The attached pad `key` names, through the gate.
     pub fn lendable_pad(&self, key: &str) -> Result<PresentPad, BackendError> {
         let present = self.hardware()?.present();
-        let named = |usb: &&UsbPad| key_of(&usb.instance).as_deref() == Some(key);
-        let Some(usb) = present.iter().find(named) else {
-            return Err(pad_not_present(false));
+        let named = |device: &&Attached| key_of(&device.instance).as_deref() == Some(key);
+        let Some(device) = present.iter().find(named) else {
+            return Err(pad_not_present(bluetooth_pad_key(key)));
         };
-        if !lendable(usb) {
+        if !lendable(device) {
             return Err(pad_not_a_controller());
         }
-        Ok(pad(usb, key.to_owned()))
+        Ok(pad(device, key.to_owned()))
     }
 
     /// Hands every pad whose row in `ledger` differs from the last hand-over to its holder
@@ -190,14 +191,14 @@ impl Lent {
             .collect();
         for key in gone {
             if !self.give(&mut state, &key, "", Holder::Desk, true) {
-                return Err(pad_handover(false));
+                return Err(pad_handover(bluetooth_pad_key(&key)));
             }
         }
         for (key, seat) in want {
             let holder = state.holder(&seat);
             let as_handed = state.lends.get(key) == Some(&(seat.clone(), holder));
             if !as_handed && !self.give(&mut state, key, &seat, holder, true) {
-                return Err(pad_handover(false));
+                return Err(pad_handover(bluetooth_pad_key(key)));
             }
         }
         Ok(())
@@ -233,30 +234,35 @@ impl Lent {
     }
 }
 
-/// Whether `usb` may be lent: a game controller whose every interface is a pad's
+/// Whether `device` may be lent: a game controller whose every interface is a pad's
 /// ([`pad_interface_allowed`]). A hub, a disk and a network card fail the second half.
-fn lendable(usb: &UsbPad) -> bool {
-    let pads_only = !usb.interfaces.is_empty()
-        && (usb.interfaces.iter()).all(|&[c, s, p]| pad_interface_allowed(c, s, p));
-    usb.controller && pads_only
+fn lendable(device: &Attached) -> bool {
+    let pads_only = !device.interfaces.is_empty()
+        && (device.interfaces.iter()).all(|&[c, s, p]| pad_interface_allowed(c, s, p));
+    device.controller && pads_only
 }
 
-fn pad(usb: &UsbPad, key: String) -> PresentPad {
+fn pad(device: &Attached, key: String) -> PresentPad {
     PresentPad {
         key,
-        name: pad_name(&usb.name),
-        vendor_id: usb.vendor_id,
-        product_id: usb.product_id,
+        name: pad_name(&device.name),
+        vendor_id: device.vendor_id,
+        product_id: device.product_id,
         port: None,
     }
 }
 
-fn hex4(text: &str) -> bool {
-    text.len() == 4 && text.bytes().all(|b| b.is_ascii_hexdigit())
+/// Whether `text` is `digits` hex digits.
+fn hex(text: &str, digits: usize) -> bool {
+    text.len() == digits && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The key of the USB device `instance`, which has the form `USB\VID_vvvv&PID_pppp\<tail>`. The
-/// key is the device's ids, followed by one of:
+/// The bus in a Bluetooth device's instance id, which the service's fence makes.
+const BLUETOOTH_BUS: &str = "BT";
+
+/// The key of the device `instance`, which has the form `USB\VID_vvvv&PID_pppp\<tail>`, or `BT\…`
+/// with a Bluetooth address as its tail. The key is the device's ids, followed by the address in
+/// lower case, or for a USB device by one of:
 ///
 /// - `s` and the tail, when the tail is a serial that a key can carry
 /// - `p` and the tail, when the tail is the port id that Windows made. Each `&` in it is
@@ -269,6 +275,16 @@ fn key_of(instance: &str) -> Option<String> {
     let (bus, ids, tail) = (parts.next()?, parts.next()?, parts.next()?);
     let ids = ids.to_ascii_lowercase();
     let (vendor, product) = ids.strip_prefix("vid_")?.split_once("&pid_")?;
+    if bus == BLUETOOTH_BUS {
+        let device = parts.next().is_none() && hex(vendor, 4) && hex(product, 4);
+        let key = || {
+            format!(
+                "{BLUETOOTH_KEY}{vendor}-{product}-{}",
+                tail.to_ascii_lowercase()
+            )
+        };
+        return (device && hex(tail, 12)).then(key);
+    }
     let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
     let (kind, tail) = if tail.bytes().all(|b| plain(b) || b == b'.') {
         ('s', tail.to_ascii_uppercase())
@@ -279,11 +295,18 @@ fn key_of(instance: &str) -> Option<String> {
     };
     let device = bus.eq_ignore_ascii_case("USB") && parts.next().is_none() && !tail.is_empty();
     let key = format!("usb-{vendor}-{product}-{kind}-{tail}");
-    (device && hex4(vendor) && hex4(product) && valid_pad_key(&key)).then_some(key)
+    (device && hex(vendor, 4) && hex(product, 4) && valid_pad_key(&key)).then_some(key)
 }
 
 /// The instance id [`key_of`] made `key` from.
 fn instance_of(key: &str) -> Option<String> {
+    if let Some(rest) = key.strip_prefix(BLUETOOTH_KEY) {
+        let rest = rest.to_ascii_uppercase();
+        let (vendor, rest) = rest.split_once('-')?;
+        let (product, address) = rest.split_once('-')?;
+        return (hex(vendor, 4) && hex(product, 4) && hex(address, 12))
+            .then(|| format!("{BLUETOOTH_BUS}\\VID_{vendor}&PID_{product}\\{address}"));
+    }
     let mut parts = key.strip_prefix("usb-")?.splitn(4, '-');
     let (vendor, product) = (parts.next()?, parts.next()?);
     let tail = match (parts.next()?, parts.next()?) {
@@ -292,7 +315,7 @@ fn instance_of(key: &str) -> Option<String> {
         _ => return None,
     };
     let (vendor, product) = (vendor.to_ascii_uppercase(), product.to_ascii_uppercase());
-    (hex4(&vendor) && hex4(&product) && !tail.is_empty())
+    (hex(&vendor, 4) && hex(&product, 4) && !tail.is_empty())
         .then(|| format!("USB\\VID_{vendor}&PID_{product}\\{tail}"))
 }
 
@@ -305,17 +328,19 @@ mod tests {
     const PUCK_KEY: &str = "usb-28de-1304-s-FXB995480095E";
     const DUALSENSE: &str = "USB\\VID_054C&PID_0CE6\\7&3F94D01&0&2";
     const DUALSENSE_KEY: &str = "usb-054c-0ce6-p-7.3F94D01.0.2";
+    const WIRELESS: &str = "BT\\VID_054C&PID_0CE6\\A0B0C0000001";
+    const WIRELESS_KEY: &str = "bt-054c-0ce6-a0b0c0000001";
 
     /// Hardware that lists what it is given and writes every hand-over down.
     #[derive(Default)]
     struct Desk {
-        present: Vec<UsbPad>,
+        present: Vec<Attached>,
         handed: Mutex<Vec<(String, Holder, bool)>>,
         refuse: bool,
     }
 
     impl Hardware for Desk {
-        fn present(&self) -> Vec<UsbPad> {
+        fn present(&self) -> Vec<Attached> {
             self.present.clone()
         }
 
@@ -329,8 +354,8 @@ mod tests {
         }
     }
 
-    fn usb(instance: &str, interfaces: &[[u8; 3]], controller: bool) -> UsbPad {
-        UsbPad {
+    fn attached(instance: &str, interfaces: &[[u8; 3]], controller: bool) -> Attached {
+        Attached {
             instance: instance.to_owned(),
             vendor_id: 0x28DE,
             product_id: 0x1304,
@@ -387,6 +412,8 @@ mod tests {
         assert_eq!(key_of(DUALSENSE).as_deref(), Some(DUALSENSE_KEY));
         assert_eq!(instance_of(PUCK_KEY).as_deref(), Some(PUCK));
         assert_eq!(instance_of(DUALSENSE_KEY).as_deref(), Some(DUALSENSE));
+        assert_eq!(key_of(WIRELESS).as_deref(), Some(WIRELESS_KEY));
+        assert_eq!(instance_of(WIRELESS_KEY).as_deref(), Some(WIRELESS));
         assert_eq!(
             key_of("usb\\vid_045e&pid_0b12\\3032363030303631").as_deref(),
             Some("usb-045e-0b12-s-3032363030303631")
@@ -406,6 +433,8 @@ mod tests {
             "USB\\VID_054C&PID_0CE6\\a b",
             "USB\\VID_054C&PID_0CE6\\a.b&c",
             "USB\\VID_054C&PID_0CE6\\A\\B",
+            "BT\\VID_054C&PID_0CE6\\A0B0C00000",
+            "BT\\VID_054C&PID_0CE6\\A0B0C0000001\\A",
         ] {
             assert_eq!(key_of(none), None, "{none}");
         }
@@ -414,6 +443,8 @@ mod tests {
             "usb-054c-0ce6-s-",
             "usb-54c-0ce6-s-1",
             "hid-1",
+            "bt-054c-0ce6-a0b0c00000",
+            "bt-054c-a0b0c0000001",
         ] {
             assert_eq!(instance_of(none), None, "{none}");
         }
@@ -424,11 +455,11 @@ mod tests {
         let hid = [3, 0, 0];
         let desk = Desk {
             present: vec![
-                usb(PUCK, &[[2, 2, 1], [0x0a, 0, 0], hid], true),
-                usb("USB\\VID_0DB0&PID_0076\\7E7025010901", &[hid], false),
-                usb("USB\\VID_0781&PID_5581\\DISK1", &[hid, [8, 6, 0x50]], true),
-                usb("USB\\VID_05E3&PID_0610\\HUB1", &[[9, 0, 1]], true),
-                usb("USB\\VID_1234&PID_5678\\NONE", &[], true),
+                attached(PUCK, &[[2, 2, 1], [0x0a, 0, 0], hid], true),
+                attached("USB\\VID_0DB0&PID_0076\\7E7025010901", &[hid], false),
+                attached("USB\\VID_0781&PID_5581\\DISK1", &[hid, [8, 6, 0x50]], true),
+                attached("USB\\VID_05E3&PID_0610\\HUB1", &[[9, 0, 1]], true),
+                attached("USB\\VID_1234&PID_5678\\NONE", &[], true),
             ],
             ..Desk::default()
         };
@@ -450,10 +481,26 @@ mod tests {
         assert_eq!(refused(DUALSENSE_KEY), "pad_not_present");
     }
 
+    /// A Bluetooth controller is listed, lent and handed over by its address. One that is off is
+    /// refused with the sentence for a controller without a cable.
+    #[test]
+    fn a_bluetooth_controller_is_lent_by_its_address() {
+        let desk = Desk {
+            present: vec![attached(WIRELESS, &[[3, 0, 0]], true)],
+            ..Desk::default()
+        };
+        let (lent, desk) = lent(desk, &ledger(Vec::new()));
+        assert_eq!(lent.lendable_pad(WIRELESS_KEY).unwrap().key, WIRELESS_KEY);
+        lent.settle(&ledger(vec![seat(&[WIRELESS_KEY])])).unwrap();
+        assert_eq!(handed(&desk), [(WIRELESS.to_owned(), Holder::Parked, true)]);
+        let off = lent.lendable_pad("bt-045e-0b13-f5e4d3c2b1a0").unwrap_err();
+        assert_eq!(off.said.as_deref(), Some("pad_not_connected"));
+    }
+
     #[test]
     fn a_lent_pad_stays_listed_when_it_no_longer_passes_the_gate() {
         let desk = Desk {
-            present: vec![usb(PUCK, &[[3, 0, 0]], false)],
+            present: vec![attached(PUCK, &[[3, 0, 0]], false)],
             ..Desk::default()
         };
         let holds = ledger(vec![seat(&[PUCK_KEY])]);
