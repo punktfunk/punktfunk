@@ -1519,6 +1519,14 @@ async fn serve_session(
         invites,
     };
     let Some(permit) = permit else {
+        // A controller reaches a person's desk only where a stream would. As for a stream, only
+        // a paired device's ask to take it over counts.
+        #[cfg(target_os = "linux")]
+        {
+            let listed = |fp: [u8; 32]| np.listed(&hex::encode(fp));
+            let asked = first.take_over && conn.peer_fingerprint().is_some_and(listed);
+            crate::hostsys::desk_lock::check(&conn, asked).await?;
+        }
         return pad_session::run(conn, send, recv, first, &host).await;
     };
     let data_plane = DataPlane::Shared(

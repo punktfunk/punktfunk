@@ -9,7 +9,8 @@
 //!
 //! [`open`] applies the supervisor's rule again (`pf_seats`, `linux/desk.rs`), because a device
 //! may dial this host directly: a locked desktop opens, an unlocked one only when the device
-//! asked to take it over, and one behind another user's session never.
+//! asked to take it over, and one behind another user's session never. [`check`] applies it to a
+//! session that shows no desktop, whose input would still reach it.
 //!
 //! While the lock screen is lifted, a file in the unit's runtime folder names the login
 //! ([`pf_paths::seat::DESK_LIFTED`]). It is written before the lock goes and removed after the
@@ -73,19 +74,24 @@ fn desk() -> Option<MutexGuard<'static, Option<Desk>>> {
 }
 
 impl Desk {
-    /// Lets `life` stream the login, its lock screen lifted, or hands back who is at the desk.
-    fn open(&mut self, life: &Lifecycle, take_over: bool) -> Result<(), Option<DeskLogin>> {
-        let Some(login) = (self.machine.login)() else {
-            return Err(None);
-        };
+    /// The login a device may reach now, or who is at the desk instead. Changes nothing.
+    fn admit(&self, take_over: bool) -> Result<DeskLogin, Option<DeskLogin>> {
+        let login = (self.machine.login)().ok_or(None)?;
         let given = match login.state {
             DeskState::Locked => true,
             DeskState::Open => take_over || self.lifted.as_ref() == Some(&login.session),
             DeskState::Background => false,
         };
-        if !given {
-            return Err(Some(login));
+        if given {
+            Ok(login)
+        } else {
+            Err(Some(login))
         }
+    }
+
+    /// Lets `life` stream the login, its lock screen lifted, or hands back who is at the desk.
+    fn open(&mut self, life: &Lifecycle, take_over: bool) -> Result<(), Option<DeskLogin>> {
+        let login = self.admit(take_over)?;
         self.streams.push(life.clone());
         if login.state == DeskState::Locked {
             self.lift(&login.session);
@@ -153,17 +159,20 @@ impl Drop for Held {
 }
 
 /// Lets the session `life` stream the login at the desk, or closes `conn` with who is there. A
-/// speed test shows no desktop and changes nothing.
+/// speed test shows no desktop, so it is only [`check`]ed.
 pub(crate) async fn open(
     life: &Lifecycle,
     conn: &SessionLink,
     first: &ClientHello,
 ) -> anyhow::Result<Option<Held>> {
-    if first.probe_only || !pf_paths::seat::role().is_person_desk() {
+    if !pf_paths::seat::role().is_person_desk() {
         return Ok(None);
     }
-    let fp = crate::vdisplay::policy::fp_hex(conn.peer_fingerprint());
-    let take_over = crate::native::unlock::takes_over(first.take_over, fp.as_deref());
+    if first.probe_only {
+        check(conn, first.take_over).await?;
+        return Ok(None);
+    }
+    let take_over = takes_over(conn, first.take_over);
     let life = life.clone();
     // The hold is made on that thread, so a connect that is dropped meanwhile lets go too.
     let opened = tokio::task::spawn_blocking(move || {
@@ -172,16 +181,41 @@ pub(crate) async fn open(
         (held, opened)
     });
     let (held, opened) = opened.await?;
-    let Some(Err(login)) = opened else {
-        return Ok(Some(held));
-    };
+    match opened {
+        Some(Err(login)) => Err(refuse(conn, login).await),
+        _ => Ok(Some(held)),
+    }
+}
+
+/// Closes `conn` with who is at the desk, as [`open`] does, unless the device may reach the login
+/// there. For a session that shows no desktop and still sends input to it: a controller's alone,
+/// or a speed test. It lifts no lock screen and holds none down. `asked`: to take the desk over.
+pub(crate) async fn check(conn: &SessionLink, asked: bool) -> anyhow::Result<()> {
+    if !pf_paths::seat::role().is_person_desk() {
+        return Ok(());
+    }
+    let take_over = takes_over(conn, asked);
+    let admitted = move || Some(desk()?.as_ref()?.admit(take_over).map(drop));
+    match tokio::task::spawn_blocking(admitted).await? {
+        Some(Err(login)) => Err(refuse(conn, login).await),
+        _ => Ok(()),
+    }
+}
+
+fn takes_over(conn: &SessionLink, asked: bool) -> bool {
+    let fp = crate::vdisplay::policy::fp_hex(conn.peer_fingerprint());
+    crate::native::unlock::takes_over(asked, fp.as_deref())
+}
+
+/// Closes `conn` with who is at the desk, `login` when anybody is.
+async fn refuse(conn: &SessionLink, login: Option<DeskLogin>) -> anyhow::Error {
     let reason = RejectReason::SeatUnavailable;
     let words = match &login {
         Some(login) => at_the_desk(&login.account),
         None => Said::new(&reason.message_id(), &reason.to_string()),
     };
     conn.refuse_said(reason.close_code(), &words).await;
-    anyhow::bail!("the login at the desk is not this device's to open")
+    anyhow::anyhow!("the login at the desk is not this device's to open")
 }
 
 /// Puts the lock screen back if no stream is left. Blocking: it waits for the desktop to lock.
@@ -359,6 +393,45 @@ mod tests {
         assert_eq!(desk.open(&Lifecycle::new(), true), Err(None));
         assert!(ASKED.take().is_empty());
         assert!(!desk.machine.mark.exists());
+    }
+
+    /// A controller alone reaches a locked desk, whose lock screen stays up for it.
+    #[test]
+    fn a_controller_reaches_a_locked_desk_and_lifts_nothing() {
+        let (_folder, desk) = desk_in(DeskState::Locked);
+        assert!(desk.admit(false).is_ok());
+        assert_eq!(LOGIN.get(), Some(DeskState::Locked));
+        assert!(ASKED.take().is_empty() && !desk.machine.mark.exists());
+        assert!(desk.streams.is_empty() && desk.lifted.is_none());
+    }
+
+    /// A controller alone reaches an unlocked desk by the ask, or beside a stream that lifted the
+    /// lock. It doesn't keep the lock down once that stream ended.
+    #[test]
+    fn a_controller_reaches_an_open_desk_by_the_ask_or_beside_a_stream() {
+        let (_folder, desk) = desk_in(DeskState::Open);
+        assert_eq!(desk.admit(false).unwrap_err().unwrap().account, "ben");
+        assert!(desk.admit(true).is_ok());
+
+        let (_folder, mut desk) = desk_in(DeskState::Locked);
+        let life = Lifecycle::new();
+        desk.open(&life, false).unwrap();
+        assert!(desk.admit(false).is_ok());
+        end(&life);
+        desk.settle();
+        assert_eq!(LOGIN.get(), Some(DeskState::Locked));
+    }
+
+    /// A controller never reaches a desk while another user is in the foreground, not even with
+    /// the ask or while this host holds the lock down.
+    #[test]
+    fn a_controller_never_reaches_a_desk_behind_another_user() {
+        let (_folder, mut desk) = desk_in(DeskState::Locked);
+        desk.open(&Lifecycle::new(), false).unwrap();
+        LOGIN.set(Some(DeskState::Background));
+        for take_over in [false, true] {
+            assert_eq!(desk.admit(take_over).unwrap_err().unwrap().account, "ben");
+        }
     }
 
     /// A lock that didn't go back keeps its mark for the unit's own try, and one without a mark

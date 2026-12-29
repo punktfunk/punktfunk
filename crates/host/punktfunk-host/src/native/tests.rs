@@ -5908,3 +5908,130 @@ fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
     });
     host.join().unwrap().unwrap();
 }
+
+/// A device dials the host of a person's desk login for a session that shows no desktop: a
+/// controller's alone (`pad`), or a speed test, whose keys and clicks the host takes too. `Err` is
+/// the host's refusal, as its code and its message's id.
+#[cfg(target_os = "linux")]
+async fn dial_desk(
+    port: u16,
+    identity: &(String, String),
+    pad: bool,
+    take_over: bool,
+) -> Result<(), (u64, String)> {
+    use punktfunk_core::quic::v2::{io as v2io, msg};
+    let (conn, mut send, mut recv, _media) = raw_dial(port, (&identity.0, &identity.1)).await;
+    let hello = ClientHello {
+        take_over,
+        probe_only: !pad,
+        ..plain_hello(None, Default::default())
+    };
+    let sent = match pad {
+        true => v2io::send(&mut send, &PadHello(hello)).await,
+        false => v2io::send(&mut send, &hello).await,
+    };
+    sent.expect("the hello");
+    while let Ok((ty, _)) = recv.read_frame().await {
+        if ty == ServerHello::TYPE {
+            conn.close(0u32.into(), b"");
+            return Ok(());
+        }
+        assert_eq!(ty, msg::Pending::TYPE);
+    }
+    let quinn::ConnectionError::ApplicationClosed(closed) = conn.closed().await else {
+        panic!("the host closes the connection");
+    };
+    let said = refusal_frame(&conn).await.expect("the close's words");
+    Err((closed.error_code.into(), said.reason_id))
+}
+
+/// A session that shows no desktop still sends input to it, so a person's desk answers it as it
+/// answers a stream: locked it opens, unlocked only for the ask, behind another user never. It
+/// asks logind to lift no lock.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_person_s_desk_checks_controllers_and_speed_tests_too() {
+    use crate::session_launch::launch_rows::in_scratch_child_with;
+    use punktfunk_core::reject::RejectReason::SeatUnavailable;
+    use std::os::unix::fs::PermissionsExt as _;
+    const TEST: &str = "a_person_s_desk_checks_controllers_and_speed_tests_too";
+    const PORT: u16 = 20121;
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().to_str().unwrap();
+    let path = format!("{folder}:{}", std::env::var("PATH").unwrap_or_default());
+    let at_the_desk = [
+        ("PUNKTFUNK_SEAT_SESSION", "1"),
+        ("PUNKTFUNK_SEAT_OWN_ACCOUNT", "1"),
+        ("PUNKTFUNK_SEAT_DESK", "1"),
+        ("PUNKTFUNK_TRUST_DIR", folder),
+        ("RUNTIME_DIRECTORY", folder),
+        ("PATH", &path),
+    ];
+    if !in_scratch_child_with(module_path!(), TEST, &at_the_desk) {
+        return;
+    }
+    let trust = pf_paths::seat::trust_dir().expect("a seat's host has one");
+    let loginctl = trust.join("loginctl");
+    let script = r#"#!/bin/sh
+here=$(dirname "$0")
+case $1 in
+list-sessions) echo "7 $(id -u) $(id -un) seat0 tty2" ;;
+show-session)
+    printf 'Id=7\nName=%s\nUser=%s\nSeat=seat0\nClass=user\nRemote=no\n' "$(id -un)" "$(id -u)"
+    cat "$here/login" ;;
+*) echo "$*" >>"$here/asked" ;;
+esac
+"#;
+    std::fs::write(&loginctl, script).unwrap();
+    std::fs::set_permissions(&loginctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let body = serde_json::json!({"version": 1, "profiles": [
+        {"id": PERSON, "display_name": "Jane", "os_account": {"kind": "seat", "seat": PERSON_SEAT}},
+    ]});
+    std::fs::write(trust.join("profiles.json"), body.to_string()).unwrap();
+    std::fs::write(trust.join("seat-defaults.json"), r#"{"takeover": true}"#).unwrap();
+    let np = NativePairing::load_with(Some(trust.join("paired.json")), None, false).unwrap();
+    let identity = endpoint::generate_identity_mldsa87().unwrap();
+    let fp = hex::encode(endpoint::fingerprint_of_pem(&identity.0).unwrap());
+    np.add_with_access("Jane's phone", &fp, None).unwrap();
+    let profiles =
+        crate::profiles::Profiles::load_box(trust.join("profiles.json"), Some(PERSON_SEAT.into()));
+    let host = spawn_profile_host(PORT, 99, Arc::new(np), Arc::new(profiles));
+    let _host = up(PORT, host);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let at_desk = (
+        u64::from(SeatUnavailable.close_code()),
+        "apierr_account_at_desk".to_owned(),
+    );
+    let (locked, open) = (
+        "State=active\nLockedHint=yes",
+        "State=active\nLockedHint=no",
+    );
+    let behind_another = "State=online\nLockedHint=yes";
+    let mut wrong = Vec::new();
+    for (login, take_over, opens) in [
+        (locked, false, true),
+        (open, false, false),
+        (open, true, true),
+        (behind_another, false, false),
+        (behind_another, true, false),
+    ] {
+        std::fs::write(trust.join("login"), format!("{login}\n")).unwrap();
+        for pad in [true, false] {
+            let heard = rt.block_on(async {
+                let dial = dial_desk(PORT, &identity, pad, take_over);
+                let bound = std::time::Duration::from_secs(20);
+                tokio::time::timeout(bound, dial).await.expect("an answer")
+            });
+            let want = if opens { Ok(()) } else { Err(at_desk.clone()) };
+            if heard != want {
+                wrong.push(format!("{login:?} pad={pad} ask={take_over}: {heard:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(!trust.join("asked").exists(), "no lock was touched");
+}
