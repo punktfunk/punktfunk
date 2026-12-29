@@ -5,7 +5,8 @@
 //! - [`Tone`]: a rank of text ink, for [`Frame::ink`]; [`ACCENT`] and its strengths.
 //! - [`PanelStroke::QUIET`] and [`PanelStroke::FLOAT`], [`FLOAT_REST`] and [`FLOAT_RAISED`]: the
 //!   outlines and fills of what sits in the flow and what floats over it.
-//! - [`corner`], [`space`] and [`fade`]: bare numbers, in design units and seconds.
+//! - [`corner`], [`space`], [`size`] and [`fade`]: bare numbers, in design units and seconds.
+//! - [`Width`]: which of the three widths a screen has.
 //! - The glyph stroke, the hairline, the screen-edge inset and the two modal plates.
 //!
 //! The kit gallery (`gallery.rs`, test-only) draws each under its name.
@@ -31,6 +32,8 @@ pub struct Type {
 }
 
 impl Type {
+    /// The headline of a one-statement page, as the first start; a title's name without a logo.
+    pub const DISPLAY: Type = Type::of(44.0, W::Bold);
     /// The one thing a takeover is about.
     pub const HERO: Type = Type::of(34.0, W::SemiBold);
     /// A screen's title.
@@ -39,6 +42,8 @@ impl Type {
     pub const SECTION: Type = Type::of(25.0, W::Bold);
     /// A name on a card; a sheet's title.
     pub const NAME: Type = Type::of(21.0, W::Bold);
+    /// A root tab's label.
+    pub const TAB: Type = Type::of(20.0, W::Bold);
     /// A name on a tile.
     pub const TILE: Type = Type::of(17.0, W::Bold);
     /// A row's label.
@@ -129,8 +134,13 @@ pub mod corner {
     pub const COVER_LARGE: f64 = 16.0;
     /// A row, a tile, a cover inside a card, a host's badge.
     pub const BLOCK: f64 = 14.0;
-    /// A card, and a modal card: its rows of [`BLOCK`] sit 8 in, `nest(BLOCK, 8.0)`.
+    /// A card, and a modal card: its rows of [`BLOCK`] sit `LIST_INSET` in,
+    /// `nest(BLOCK, LIST_INSET)`.
     pub const CARD: f64 = 22.0;
+    /// A sheet: `nest(SHEET_ROW, LIST_INSET)`.
+    pub const SHEET: f64 = 28.0;
+    /// A row in a sheet.
+    pub const SHEET_ROW: f64 = 20.0;
 
     /// The corner of a rounded rectangle that holds one of corner `inner` at `pad` from each of
     /// its sides, so the two curves share a centre.
@@ -152,6 +162,34 @@ pub mod space {
     pub const CONTROL_GAP: f64 = 12.0;
     /// A mark and its text.
     pub const MARK_GAP: f64 = 8.0;
+    /// A list card's rows from its edge.
+    pub const LIST_INSET: f64 = 8.0;
+    /// Two rows inside one list card. Rows that are cards of their own take [`ROW_GAP`].
+    pub const LIST_ROW_GAP: f64 = 2.0;
+    /// Two tiles.
+    pub const TILE_GAP: f64 = 8.0;
+}
+
+/// Sizes two things must agree on, design units.
+pub mod size {
+    /// A tile's height.
+    pub const TILE_H: f64 = 120.0;
+    /// A tile lying flat.
+    pub const TILE_FLAT_H: f64 = 72.0;
+    /// The chip a tile's icon sits in.
+    pub const ICON_CHIP: f64 = 36.0;
+    /// A person's circle.
+    pub const FACE: f64 = 34.0;
+    /// A controller's column at its least.
+    pub const COLUMN: f64 = 300.0;
+    /// A controller's column at its widest.
+    pub const COLUMN_MAX: f64 = 440.0;
+    /// A row in a list card.
+    pub const ROW_H: f64 = 50.0;
+    /// A row in a sheet.
+    pub const SHEET_ROW_H: f64 = 68.0;
+    /// A chip in the bar.
+    pub const CHIP_H: f64 = 34.0;
 }
 
 /// Fade times, seconds. The first three are time constants for `anim::approach`.
@@ -177,6 +215,37 @@ pub fn scale_for(height: f64) -> f64 {
 /// The least height, design units, the console's screens are laid out for. A side shorter than
 /// it (a Steam Deck's stacked or quartered side) is a short side, where chrome gives way.
 pub const LAYOUT_LEAST_H: f64 = 600.0;
+
+/// A screen at least this wide, design units, is wide.
+pub const WIDE_FROM: f64 = 1000.0;
+/// A screen under this width, design units, is narrow.
+pub const NARROW_UNDER: f64 = 600.0;
+
+/// Which of the three widths a screen has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Width {
+    Wide,
+    Medium,
+    Narrow,
+}
+
+impl Width {
+    /// The width of a screen `width` design units across.
+    pub fn of(width: f64) -> Width {
+        if width >= WIDE_FROM {
+            Width::Wide
+        } else if width < NARROW_UNDER {
+            Width::Narrow
+        } else {
+            Width::Medium
+        }
+    }
+}
+
+/// Whether a screen `height` design units high is short: under [`LAYOUT_LEAST_H`].
+pub fn is_short(height: f64) -> bool {
+    height < LAYOUT_LEAST_H
+}
 
 /// `k` from a host's `base` with an interface size `ui` on top. The layout stays 600 to 844 units
 /// tall, the heights the console is judged at; a `base` already outside them stays.
@@ -204,18 +273,37 @@ pub const HAIRLINE: f64 = 1.2;
 
 /// Content inset from the screen edge, design units: a ten-foot column, read from a sofa.
 pub const EDGE_INSET: f64 = 40.0;
+/// The screen's margin on a narrow screen, design units.
+pub const EDGE_INSET_NARROW: f64 = 20.0;
 /// Least air between the safe area and content, design units. A notch or a rounded
 /// corner is not a margin.
 pub(super) const EDGE_AIR: f64 = 20.0;
 
 #[cfg(test)]
 mod tests {
-    use super::corner::{nest, BLOCK, CARD};
+    use super::corner::{nest, BLOCK, CARD, SHEET, SHEET_ROW};
+    use super::space::LIST_INSET;
 
     /// A modal card holds rows of the block corner 8 in; the card corner is what that nests to.
     #[test]
     fn a_modal_card_nests_its_rows() {
-        assert_eq!(nest(BLOCK, 8.0), CARD);
+        assert_eq!(nest(BLOCK, LIST_INSET), CARD);
+    }
+
+    #[test]
+    fn a_sheet_nests_its_rows() {
+        assert_eq!(nest(SHEET_ROW, LIST_INSET), SHEET);
+    }
+
+    #[test]
+    fn the_widths_and_the_short_height_at_their_edges() {
+        use super::{is_short, Width};
+        assert_eq!(Width::of(599.0), Width::Narrow);
+        assert_eq!(Width::of(600.0), Width::Medium);
+        assert_eq!(Width::of(999.0), Width::Medium);
+        assert_eq!(Width::of(1000.0), Width::Wide);
+        assert!(is_short(599.0));
+        assert!(!is_short(600.0));
     }
 
     /// The interface size grows and shrinks `k` until the layout leaves 600 to 844 units of

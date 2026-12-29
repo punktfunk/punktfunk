@@ -6,7 +6,7 @@ use crate::icons::Icon;
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter, ScopeKey};
 use crate::shell::{Tab, TABS};
-use crate::theme::{space, Fonts, Frame, Tone, Type, HALF_CAP, W};
+use crate::theme::{space, Fonts, Frame, Tone, Type, HALF_CAP};
 use crate::view::kit::{self, Pill};
 use crate::view::prelude::*;
 use crate::widgets::{self, tag, text_tab, Size, Tag, TAG_ON_CARD};
@@ -18,11 +18,6 @@ pub(crate) const STRIP_TOP: f64 = 32.0;
 pub(crate) const STRIP_H: f64 = 36.0;
 /// A tab takes a press this far over and under it too: 44 high, as every small target.
 const TAB_REACH: f64 = 4.0;
-/// A root tab's label: larger than a section tab's, as a place is to a part of one.
-pub(crate) const ROOT_TAB: Type = Type {
-    size: 20.0,
-    weight: W::Bold,
-};
 /// A root tab's air on each side of its label, the gap to the next tab, and the corner of the
 /// plate behind it, design units: a section tab's.
 pub(crate) const TAB_PAD: f64 = 10.0;
@@ -118,7 +113,7 @@ struct Name {
 
 impl Painter for Name {
     fn measure(&self, fonts: &Fonts, k: f64, _: Option<f32>) -> (f32, f32) {
-        let words = f64::from(fonts.at(ROOT_TAB, k).measure(self.tab.name())) / k;
+        let words = f64::from(fonts.at(Type::TAB, k).measure(self.tab.name())) / k;
         ((words + 2.0 * self.pad) as f32, STRIP_H as f32)
     }
 
@@ -133,7 +128,7 @@ impl Painter for Name {
             (_, true) => Tone::FULL,
             _ => Tone::SECOND,
         });
-        text_tab(canvas, fonts, self.tab.name(), at, ROOT_TAB.size * k, ink);
+        text_tab(canvas, fonts, self.tab.name(), at, Type::TAB.size * k, ink);
     }
 }
 

@@ -4,7 +4,7 @@ Console token census: the look literals a contributor types in pf-console-ui.
 
 Usage:  python3 scripts/console-token-census.py <repo-root> [--check | --update]
 
-Counts, per directory of crates/client/pf-console-ui/src (screens, shell, widgets; every
+Counts, per directory of crates/client/pf-console-ui/src (screens, shell, view, widgets; every
 other file and directory is `root`), these literals in production code:
 
   text    in screens, shell and widgets: a text call that takes a weight and a size,
@@ -15,11 +15,24 @@ other file and directory is `root`), these literals in production code:
   plain   `PanelStroke::Plain(`
   fade    a number as the last argument of `approach(`: `approach(a, b, dt, 0.12)`
   color   `Color4f::new(`
+  size    a length typed in screens/ or view/, view/kit/ excepted. Zero and one never count.
+          Three shapes, one count per number:
+          a number first in the value of one of `width`, `min_width`, `max_width`, `height`,
+          `min_height`, `max_height`, `gap`, `padding`, `pad`, `extent`, `high`, `size`,
+          `corner`, `cut`, `focusable`, `least`, `whole`, `air`, `bleed`, `beyond`, `under`:
+          `gap: 12.0`;
+          a number times the scale, `13.0 * k`, `k * 13.0`, `f64::from(k)`, `self.k`;
+          a top-level `const` or `static` of type f32 or f64 set to a bare number. A time, a
+          share or a count under such a name is counted too.
+          Not counted: a number that multiplies anything but the scale (`w * 0.06`,
+          `MARK * 0.62`), an argument of a call (`.min(360.0)`), a number inside an
+          expression or an array on a `const`, and a constant inside a fn or an impl.
 
 Production code is what is left after dropping tests.rs, any tests/ directory, a file a
 `#[cfg(test)] mod x;` declares, and every item under `#[cfg(test)]`. Comments and string
-literals never count. A literal on a top-level `const` or `static` does not count: a number that
-has a name is not typed where it is used. theme/tokens.rs is exempt for the same reason.
+literals never count. For every kind but `size`, a literal on a top-level `const` or `static`
+does not count: a number that has a name is not typed where it is used. theme/tokens.rs is
+exempt for the same reason.
 
 The baseline, scripts/ci/console-token-census.txt, holds one `<path> <kind> <count>` line per
 file. `--check` fails when a directory's count of a kind rose above it, and names the files that
@@ -33,8 +46,10 @@ import sys
 
 SRC = "crates/client/pf-console-ui/src"
 BASELINE = "scripts/ci/console-token-census.txt"
-DIRS = ("screens", "shell", "widgets")
-KINDS = ("text", "fg", "accent", "plain", "fade", "color")
+DIRS = ("screens", "shell", "view", "widgets")
+# The directories whose text calls take a style.
+STYLED = ("screens", "shell", "widgets")
+KINDS = ("text", "fg", "accent", "plain", "fade", "color", "size")
 EXEMPT = {"theme/tokens.rs"}
 
 RAW_STRING = re.compile(r'(?:b|c)?r(#*)"')
@@ -53,6 +68,17 @@ PLAIN = re.compile(r"\bPanelStroke::Plain\(")
 APPROACH = re.compile(r"(?<!fn )\bapproach\(")
 COLOR = re.compile(r"\bColor4f::new\(")
 NUMBER = re.compile(NUM + r"$")
+# A number that is a length when typed: neither zero nor one, nor part of a name or `x.0`.
+LENGTH = rf"(?<![\w.])(?!(?:0|1)(?:\.0*)?(?:f32|f64)?(?![\w.]))({NUM})(?!\w)"
+SIZE_ATTR = re.compile(
+    r"\b(?:(?:min_|max_)?(?:width|height)|gap|padding|pad|extent|high|size|corner|cut|focusable"
+    rf"|least|whole|air|bleed|beyond|under)\s*:(?!:)\s*-?{LENGTH}")
+TIMES_SCALE = re.compile(rf"{LENGTH}\s*\*\s*{SCALE}(?!\w)")
+# Not after a `*`: in `MARK * k * 0.7` the number is a share of a length.
+SCALE_TIMES = re.compile(rf"(?<![\w.])(?<!\* ){SCALE}\s*\*\s*{LENGTH}")
+NAMED_SIZE = re.compile(
+    r"^(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+\w+\s*:\s*f(?:32|64)\s*=\s*-?"
+    rf"{LENGTH}\s*;", re.M)
 
 
 def blank(src, a, b):
@@ -151,12 +177,24 @@ def call_args(src, start):
     return []
 
 
-def literals(src, styled):
+def sized_in(rel):
+    """Whether the `size` kind is counted in this file."""
+    return rel.startswith(("screens/", "view/")) and not rel.startswith("view/kit/")
+
+
+def literals(src, styled, sizes=False):
     """[(kind, line)] for every literal in the production text of one Rust file. `styled` is a
-    file whose text calls take a style: any weight and size there counts."""
-    src = drop_top_consts(drop_test_items(strip_literals(src)))
+    file whose text calls take a style: any weight and size there counts. `sizes` counts the
+    `size` kind, top constants included."""
+    src = drop_test_items(strip_literals(src))
     found = []
     line = lambda pos: src.count("\n", 0, pos) + 1
+    if sizes:
+        # By the number's position, so one typed number counts once.
+        at = {m.start(1) for rx in (SIZE_ATTR, TIMES_SCALE, SCALE_TIMES, NAMED_SIZE)
+              for m in rx.finditer(src)}
+        found += [("size", line(pos)) for pos in sorted(at)]
+    src = drop_top_consts(src)
     for m in WEIGHT.finditer(src):
         size = (call_args(src, m.end()) or [""])[0]
         if (styled and size) or SIZE.fullmatch(size):
@@ -202,7 +240,7 @@ def census(repo):
     """{(path, kind): count}, zero counts left out."""
     counts = {}
     for rel, text in sources(repo).items():
-        for kind, _ in literals(text, directory(rel) != "root"):
+        for kind, _ in literals(text, directory(rel) in STYLED, sized_in(rel)):
             counts[(rel, kind)] = counts.get((rel, kind), 0) + 1
     return counts
 

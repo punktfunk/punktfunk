@@ -16,9 +16,11 @@
 
 #[allow(dead_code)] // The console asks a screen that has a text field.
 mod field;
+mod flight;
 mod focus;
 mod input;
 mod motion;
+mod move_children;
 mod paint;
 pub(crate) mod places;
 mod scope;

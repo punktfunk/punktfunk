@@ -1,0 +1,414 @@
+//! A picture that two pages share flies from the one to the other ([`super::Attr::FliesAs`]). While
+//! one page takes the place of the other the tree draws the picture once, over both, on its way from
+//! where the one that leaves had it to where the one that comes has it. Neither draws its own copy.
+//!
+//! [`Tree::leave`] writes down where the page that leaves shows its pictures. Once the other page is
+//! laid out, [`Tree::fly`] looks for the same keys in it and has a [`Flight`] for each that it finds.
+//! A flight keeps where it is and how fast it goes, and only its goal changes: so it goes on from
+//! there when it is sent back, or to a third page.
+
+use super::motion::{stands, Moved};
+use super::tree::{Kind, Scope, Tree};
+use super::{Look, Painted, ScopeKey};
+use crate::anim::{springs, Spring, TRAY_C, TRAY_K};
+use crate::theme::{save_layer_alpha, Fonts, Frame};
+use skia_safe::{Canvas, RRect, Rect};
+use taffy::{NodeId, TraversePartialTree};
+
+/// The left, top, right and bottom side of a picture on screen, and its corner, px.
+type Place = [f64; 5];
+
+#[derive(Default)]
+pub(super) struct Flights {
+    /// [`Tree::share_pictures`]
+    shared: bool,
+    /// The key, the place and the drawing of each picture on the pages that leave from this frame on.
+    noted: Vec<(String, Place, Drawing)>,
+    /// The page that comes from this frame on.
+    comes: Option<ScopeKey>,
+    pub(super) air: Vec<Flight>,
+}
+
+/// A picture on its way.
+pub(super) struct Flight {
+    key: String,
+    now: [Spring; 5],
+    /// Where the page that it goes to has it.
+    goal: Place,
+    /// What the pages draw of it, each over the ones before.
+    drawings: Vec<Drawing>,
+    /// No page has a place for it any more: it goes on to its last one and fades out.
+    lost: bool,
+    strength: Spring,
+}
+
+/// What one page draws of a picture. The painter and its look are the last ones that the page had,
+/// also once that is gone.
+struct Drawing {
+    page: ScopeKey,
+    node: NodeId,
+    painted: Painted,
+    look: Look<'static>,
+    /// How much of it shows over the ones before, 0–1, and whether it goes to 1.
+    there: Spring,
+    stays: bool,
+}
+
+impl Flight {
+    /// `drawing` in the air, where its page has it.
+    fn new(key: String, at: Place, drawing: Drawing) -> Flight {
+        let there = Spring::rest(1.0);
+        Flight {
+            key,
+            now: at.map(Spring::rest),
+            goal: at,
+            drawings: vec![Drawing { there, ..drawing }],
+            lost: false,
+            strength: Spring::rest(1.0),
+        }
+    }
+
+    /// The drawing of the page that it goes to.
+    fn to(&self) -> &Drawing {
+        let to = self.drawings.iter().rfind(|d| d.stays);
+        to.expect("a drawing that stays")
+    }
+
+    /// Where it is drawn in this frame. The spring of a side runs past its goal, and nothing is
+    /// narrower than nothing.
+    pub(super) fn rect(&self) -> Rect {
+        let [left, top, right, bottom, _] = self.now.map(|side| side.pos as f32);
+        Rect::from_ltrb(left, top, right.max(left), bottom.max(top))
+    }
+
+    /// Whether it is drawn in place of `node`, which has `key`: that is the node it goes to, or stands
+    /// in a page that `leaves`.
+    pub(super) fn replaces(&self, node: NodeId, key: &str, leaves: bool) -> bool {
+        self.to().node == node || (leaves && self.key == key)
+    }
+
+    /// Sends it to `goal`, where `new` is drawn. A drawing that it still has goes on from as strong as
+    /// it is.
+    fn send(&mut self, goal: Place, new: Drawing) {
+        (self.goal, self.lost) = (goal, false);
+        match self.drawings.iter().position(|d| d.node == new.node) {
+            Some(at) => {
+                let from = self.drawings[at..].iter_mut().enumerate();
+                from.for_each(|(i, d)| d.stays = i == 0);
+            }
+            None => self.drawings.push(new),
+        }
+    }
+
+    fn step(&mut self, dt: f64) {
+        for (now, goal) in self.now.iter_mut().zip(self.goal) {
+            now.step_spec(goal, springs::LAUNCH, dt);
+            now.settle(goal, 0.25, 4.0);
+        }
+        fade(&mut self.strength, !self.lost, (TRAY_K, TRAY_C), dt);
+        for d in &mut self.drawings {
+            fade(&mut d.there, d.stays, springs::LAUNCH.kc(), dt);
+        }
+        // Nothing shows of what is under a whole one.
+        let whole = |d: &Drawing| d.stays && d.there.pos == 1.0;
+        if let Some(whole) = self.drawings.iter().rposition(whole) {
+            self.drawings.drain(..whole);
+        }
+        self.drawings.retain(|d| d.stays || d.there.pos != 0.0);
+    }
+
+    /// Nothing of it is on its way any more: it looks as its page has it, or is not to be seen.
+    fn rests(&self) -> bool {
+        let still = |(now, goal): (&Spring, f64)| *now == Spring::rest(goal);
+        match self.lost {
+            true => self.strength.pos == 0.0,
+            false => {
+                let whole = self.strength.pos == 1.0 && self.to().there.pos == 1.0;
+                whole && self.drawings.len() == 1 && self.now.iter().zip(self.goal).all(still)
+            }
+        }
+    }
+
+    /// Draws it in a tree that fills `view` and has the time `t`.
+    pub(super) fn draw(
+        &self,
+        canvas: &Canvas,
+        (ui, fonts): (&Frame, &Fonts),
+        k: f64,
+        t: f64,
+        view: Rect,
+    ) {
+        if self.strength.pos <= 0.0 {
+            return;
+        }
+        let (rect, corner) = (self.rect(), self.now[4].pos as f32);
+        let layer = |strength: f64| {
+            let fades = strength < 0.999;
+            if fades {
+                save_layer_alpha(canvas, rect, strength.max(0.0) as f32);
+                fonts.in_layer(true);
+            }
+            fades
+        };
+        canvas.save();
+        if corner > 0.0 {
+            canvas.clip_rrect(RRect::new_rect_xy(rect, corner, corner), None, true);
+        }
+        let fades = layer(self.strength.pos);
+        for d in &self.drawings {
+            let painter = &d.painted.painter;
+            let (t, age) = match painter.reads_clock(false) {
+                true => (t, d.look.age),
+                false => (0.0, 0.0),
+            };
+            let look = Look {
+                room: rect,
+                view,
+                t,
+                age,
+                ..d.look
+            };
+            let over = layer(d.there.pos);
+            painter.paint(canvas, ui, fonts, rect, k, &look);
+            if over {
+                canvas.restore();
+                fonts.in_layer(fades);
+            }
+        }
+        if fades {
+            canvas.restore();
+            fonts.in_layer(false);
+        }
+        canvas.restore();
+    }
+}
+
+/// Steps `strength` to 1 or to 0, where it rests once it first gets there: one that swings about its
+/// goal would blink.
+fn fade(strength: &mut Spring, whole: bool, (k, c): (f64, f64), dt: f64) {
+    let goal = f64::from(u8::from(whole));
+    strength.step(goal, k, c, dt);
+    let left = if whole {
+        1.0 - strength.pos
+    } else {
+        strength.pos
+    };
+    if left < 0.001 {
+        *strength = Spring::rest(goal);
+    }
+}
+
+impl Tree {
+    /// Whether a scope that takes the place of another one from here on shares pictures with it. Two
+    /// pages do, where one was opened from the other, and two tabs do not.
+    pub(crate) fn share_pictures(&mut self, on: bool) {
+        self.flights.shared = on;
+    }
+
+    /// How strong each picture on its way is drawn as a whole.
+    #[cfg(test)]
+    pub(crate) fn in_flight(&self) -> Vec<f64> {
+        self.flights.air.iter().map(|f| f.strength.pos).collect()
+    }
+
+    /// The scope that was entered is about to leave: writes down where it shows its pictures.
+    pub(super) fn note_pictures(&mut self) {
+        if !self.flights.shared {
+            return;
+        }
+        let (scope, page) = (self.entered(), &*self.now);
+        let k = f64::from(page.places.k);
+        let mut noted = Vec::new();
+        for node in self.pictures(page) {
+            let Some((key, painted)) = self.picture(node) else {
+                continue;
+            };
+            let drawing = self.drawing(node, painted, scope, page);
+            let mut at = self.place_of(node, page, None, k);
+            // A press dips what has focus. One since the last frame has not shown yet.
+            let on = page.focus.filter(|_| drawing.look.on && page.flash < 1.0);
+            if let Some(on) = on.map(|on| self.place_of(on, page, None, k)) {
+                let dip = f64::from(page.plate.press_scale());
+                let mid = [(on[0] + on[2]) / 2.0, (on[1] + on[3]) / 2.0];
+                (0..4).for_each(|i| at[i] = mid[i % 2] + (at[i] - mid[i % 2]) * dip);
+            }
+            noted.push((key.to_owned(), at, drawing));
+        }
+        self.flights.noted.append(&mut noted);
+    }
+
+    /// The scope that was entered comes. Once it is laid out, what it shares with the one that leaves
+    /// sets out for it.
+    pub(super) fn await_pictures(&mut self) {
+        self.flights.comes = Some(self.entered());
+    }
+
+    /// Takes each picture that is on its way a step of `dt` seconds on, once every scope of this frame
+    /// has had its own ([`Tree::advance`]).
+    pub(super) fn fly(&mut self, ui: &Frame, k: f64, dt: f64) {
+        let mut flights = std::mem::take(&mut self.flights);
+        let (noted, comes) = (std::mem::take(&mut flights.noted), flights.comes.take());
+        if ui.reduce_motion {
+            flights.air.clear();
+        } else if let Some(page) = comes {
+            self.send_pictures(&mut flights, noted, page, k);
+        }
+        flights.air.retain_mut(|f| {
+            if !self.keep_up(f, k) {
+                return false;
+            }
+            f.step(dt);
+            // The page that it goes to can still be on its way, and one that leaves has its own copy.
+            !(f.rests() && self.pages_rest())
+        });
+        self.flights = flights;
+    }
+
+    /// Sends each picture in the air, and each that was `noted`, to where `page` has it: of several with
+    /// one key the first. One in the air that `page` does not show is lost.
+    fn send_pictures(
+        &self,
+        flights: &mut Flights,
+        noted: Vec<(String, Place, Drawing)>,
+        page: ScopeKey,
+        k: f64,
+    ) {
+        let shown = self.scope(page).filter(|_| flights.shared);
+        let shown = shown.map_or_else(Vec::new, |s| self.pictures(s));
+        let has = |key: &str| shown.iter().copied().find(|n| self.has(*n, key));
+        for (key, at, drawing) in noted {
+            let flies = flights.air.iter().any(|f| f.key == key);
+            if !flies && has(&key).is_some() {
+                flights.air.push(Flight::new(key, at, drawing));
+            }
+        }
+        for f in &mut flights.air {
+            let to = has(&f.key);
+            self.send(f, to, page, k);
+        }
+    }
+
+    /// Sends `f` to the node `to` of `page`, or has it lost.
+    fn send(&self, f: &mut Flight, to: Option<NodeId>, page: ScopeKey, k: f64) {
+        f.lost = true;
+        let Some((to, on)) = to.zip(self.scope(page)) else {
+            return;
+        };
+        if let Some((_, painted)) = self.picture(to) {
+            let goal = self.place_of(to, on, Some(on.root), k);
+            f.send(goal, self.drawing(to, painted, page, on));
+        }
+    }
+
+    /// Brings `f` up to what the pages have now: how each draws the picture, and where the one that it
+    /// goes to has it, which can be another node by now. `false` where that page went at once.
+    fn keep_up(&self, f: &mut Flight, k: f64) -> bool {
+        for d in &mut f.drawings {
+            let own = self.picture(d.node).filter(|(key, _)| *key == f.key);
+            if let Some(((_, painted), page)) = own.zip(self.scope(d.page)) {
+                (d.painted, d.look) = (painted.clone(), self.look_of(d.node, page));
+            }
+        }
+        let Drawing { page, node, .. } = *f.to();
+        let Some(on) = self.scope(page).filter(|s| !self.node(s.root).gone()) else {
+            return f.lost;
+        };
+        if self.has(node, &f.key) {
+            f.goal = self.place_of(node, on, Some(on.root), k);
+        } else if !f.lost {
+            let mut shown = self.pictures(on).into_iter();
+            let to = shown.find(|n| self.has(*n, &f.key));
+            self.send(f, to, page, k);
+        }
+        true
+    }
+
+    /// Every scope stands still as a whole, or is gone.
+    fn pages_rest(&self) -> bool {
+        let all = self.others.iter().flatten().chain([&self.now]);
+        all.map(|s| self.node(s.root))
+            .all(|root| root.gone() || (!root.leaves() && root.moved == Moved::STILL))
+    }
+
+    fn scope(&self, key: ScopeKey) -> Option<&Scope> {
+        match key.at() == self.at {
+            true => Some(&self.now),
+            false => self.others.get(key.at())?.as_deref(),
+        }
+    }
+
+    /// The key of `node` and its painter, where it lives and has both.
+    fn picture(&self, node: NodeId) -> Option<(&str, &Painted)> {
+        let n = self.nodes.get_node_context(node)?;
+        match (&n.flies_as, &n.kind) {
+            (Some(key), Kind::Paint(Some(painted))) => Some((key, painted)),
+            _ => None,
+        }
+    }
+
+    fn has(&self, node: NodeId, key: &str) -> bool {
+        self.picture(node).is_some_and(|(own, _)| own == key)
+    }
+
+    /// The pictures that the last frame of `page` has in view, in tree order.
+    fn pictures(&self, page: &Scope) -> Vec<NodeId> {
+        let (mut all, mut left) = (Vec::new(), vec![page.root]);
+        while let Some(at) = left.pop() {
+            let n = self.node(at);
+            let drawn = n.born.is_some_and(|born| born <= page.drawn_at);
+            if !drawn || n.gone() || (n.leaves() && at != page.root) {
+                continue;
+            }
+            if self.picture(at).is_some() && self.in_sight(at, page) {
+                all.push(at);
+            }
+            let held = 0..self.nodes.child_count(at);
+            left.extend(held.rev().map(|i| self.child(at, i)));
+        }
+        all
+    }
+
+    /// Whether any of `node` is in view in its page, and in each scroll around it.
+    fn in_sight(&self, node: NodeId, page: &Scope) -> bool {
+        let at = stands(&self.nodes, node, None).0;
+        let cuts = |n: &NodeId| *n == page.root || matches!(self.node(*n).kind, Kind::Scroll(_));
+        let mut around = self.up(node).skip(1).filter(cuts);
+        around.all(|n| stands(&self.nodes, n, None).0.intersects(at))
+    }
+
+    /// Where `node` of `page` stands on screen: as [`stands`] has it `within` a node around it. Its
+    /// corner is that of its own cut, else that of the focus plate on it.
+    fn place_of(&self, node: NodeId, page: &Scope, within: Option<NodeId>, k: f64) -> Place {
+        let (rect, scale) = stands(&self.nodes, node, within);
+        let (r, n) = (rect.with_offset(page.origin), self.node(node));
+        let corner = n.cut.or(n.focusable.map(f64::from)).unwrap_or(0.0);
+        let [left, top, right, bottom] = [r.left, r.top, r.right, r.bottom].map(f64::from);
+        [left, top, right, bottom, corner * k * f64::from(scale)]
+    }
+
+    fn drawing(&self, node: NodeId, painted: &Painted, page: ScopeKey, on: &Scope) -> Drawing {
+        Drawing {
+            page,
+            node,
+            painted: painted.clone(),
+            look: self.look_of(node, on),
+            there: Spring::rest(0.0),
+            stays: true,
+        }
+    }
+
+    /// The look of `node` in `page`, for its painter in the air. What has focus there is `node`, or a
+    /// target around it.
+    fn look_of(&self, node: NodeId, page: &Scope) -> Look<'static> {
+        let target = self.up(node).find(|n| self.node(*n).focusable.is_some());
+        let on = target.is_some() && page.focus == target;
+        Look {
+            focus: target.map_or(0.0, |n| self.node(n).lit),
+            on,
+            pressed: if on { page.flash } else { 0.0 },
+            number: self.up(node).find_map(|n| self.node(n).moved.number),
+            age: page.age - self.node(node).born.unwrap_or(page.age),
+            ..Look::STILL
+        }
+    }
+}
