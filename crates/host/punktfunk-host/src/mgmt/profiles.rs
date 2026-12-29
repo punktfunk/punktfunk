@@ -2102,7 +2102,7 @@ mod tests {
     /// the owner's.
     #[test]
     fn a_seat_in_use_says_who_may_take_it_over() {
-        use crate::session_launch::launch_rows::in_scratch_child_with;
+        use crate::test_support::in_scratch_child_with;
         use crate::vdisplay::policy::{ClientOverlay, DisplayPolicy, ModeConflict};
         const TEST: &str = "a_seat_in_use_says_who_may_take_it_over";
         let mut in_child = false;

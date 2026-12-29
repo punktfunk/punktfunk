@@ -242,6 +242,52 @@ mod test_support {
     pub(crate) fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
     }
+
+    /// Set on the child only.
+    const CHILD: &str = "PF_LAUNCH_ROWS_CHILD";
+
+    /// `true` in a child of this test binary whose config dir is scratch, where the test body
+    /// runs. In the parent it runs that child for `test` of `module` and returns `false`. The
+    /// library, the settings and the launch records are process-wide, and a launch writes play
+    /// time to the config dir.
+    pub(crate) fn in_scratch_child(module: &str, test: &str) -> bool {
+        in_scratch_child_with(module, test, &[])
+    }
+
+    /// [`in_scratch_child`], with `vars` set in the child's environment.
+    pub(crate) fn in_scratch_child_with(module: &str, test: &str, vars: &[(&str, &str)]) -> bool {
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let dir = tempfile::tempdir().expect("scratch config dir");
+        let module = module.split_once("::").expect("crate::module").1;
+        let mut child =
+            std::process::Command::new(std::env::current_exe().expect("this test binary"));
+        child.args(["--exact", &format!("{module}::{test}"), "--nocapture"]);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("PUNKTFUNK_") {
+                child.env_remove(key);
+            }
+        }
+        // To a file, not a pipe: the games a row starts hold their copy open for 30 s.
+        let log = dir.path().join("child.log");
+        let file = std::fs::File::create(&log).expect("child log");
+        let status = child
+            .env(CHILD, "1")
+            .env("PUNKTFUNK_CONFIG_DIR", dir.path())
+            .envs(vars.iter().copied())
+            .stdout(file.try_clone().expect("child log"))
+            .stderr(file)
+            .status()
+            .expect("run the child");
+        let stdout = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(status.success(), "{stdout}");
+        assert!(
+            stdout.contains("1 passed"),
+            "the child ran no test: {stdout}"
+        );
+        false
+    }
 }
 mod update;
 mod version;
