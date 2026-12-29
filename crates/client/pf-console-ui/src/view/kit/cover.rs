@@ -4,6 +4,7 @@
 //! A screen keeps its titles in one `Rc<[Title]>` and its pictures in [`Shown`], so that a picture that
 //! arrives builds no title anew.
 
+use crate::anim::springs;
 use crate::art::pictures::Wide;
 use crate::art::Shown;
 use crate::render::{Align, Look, Numbers, Painted, Painter, Pin, Speed};
@@ -130,6 +131,14 @@ pub(crate) fn Cover(
             paint { pin: all, numbers, painter: Painted::new(Over(framed)) }
         }
     }
+}
+
+/// The `opacity` of a piece that is `off`, or is not.
+pub(super) fn strength(off: bool) -> To {
+    To(
+        if off { Tone::OFF.share().into() } else { 1.0 },
+        springs::FOCUS.kc(),
+    )
 }
 
 /// A line of facts with a dot between each two.

@@ -12,6 +12,8 @@ mod card;
 mod cover;
 #[allow(dead_code)]
 mod explainer;
+#[cfg_attr(not(test), allow(dead_code))]
+mod face;
 #[allow(dead_code)]
 mod facts;
 #[allow(dead_code)]
@@ -25,6 +27,8 @@ mod key_tray;
 mod keyboard;
 mod list;
 mod notice;
+#[cfg_attr(not(test), allow(dead_code))]
+mod pad_art;
 mod pill;
 mod prose;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -42,6 +46,8 @@ mod shelf;
 #[allow(dead_code)]
 mod statement;
 mod status;
+#[cfg_attr(not(test), allow(dead_code))]
+mod swatch;
 #[allow(dead_code)]
 mod switch;
 mod tabs;
@@ -93,8 +99,14 @@ pub(crate) use cover::{
     opened_size, Cover, CoverProps, Facts as CoverFacts, FactsProps as CoverFactsProps, Title,
 };
 #[allow(unused_imports)]
+pub(crate) use face::{Face, FaceProps};
+#[allow(unused_imports)]
 pub(crate) use grid::{Grid, GridProps, Letters, LettersProps};
+#[allow(unused_imports)]
+pub(crate) use pad_art::{PadArt, PadArtProps};
 #[allow(unused_imports)]
 pub(crate) use room::{room_size, Room, RoomProps};
 #[allow(unused_imports)]
 pub(crate) use shelf::{on_shelf, Shelf, ShelfProps};
+#[allow(unused_imports)]
+pub(crate) use swatch::{Swatch, SwatchProps};

@@ -5,7 +5,9 @@ use crate::art::pictures::{Behind, Named, Wide};
 use crate::art::{Pic, Shown};
 use crate::render::{Follow, Look, Painter};
 use crate::theme::{fade, fill, shaded, size, Tone, Type};
-use crate::view::kit::{on_shelf, opened_size, room_size, Grid, Letters, Room, Shelf, Title};
+use crate::view::kit::{
+    on_shelf, opened_size, room_size, Face, Grid, Letters, Room, Shelf, Swatch, Title,
+};
 use crate::widgets::framed::{ramp, Badge, Framed, Front, Over, Under, Words, WIDE};
 use skia_safe::{surfaces, Color};
 use std::collections::{HashMap, HashSet};
@@ -649,6 +651,53 @@ fn the_letter_shows_while_focus_jumps() {
         bed.frames(1);
         assert_eq!(bed.screen.state_mut().letter, letter);
     }
+}
+
+#[component]
+fn Small(size: f64, on: bool, off: bool) -> Element {
+    let onpick = |on: bool| on.then(|| EventHandler::new(|()| ()));
+    rsx! {
+        Face { name: "Jonas Reed", accent: "#f2a65a", size, off, onpick: onpick(on) }
+        row { fill: true, Swatch { palette: "paper", name: "Paper", off, onpick: onpick(on) } }
+    }
+}
+
+/// A face says its initials in the size of its circle. Neither it nor a background takes focus unless it
+/// can be picked.
+#[test]
+fn a_face_and_a_background_take_focus_only_to_be_picked() {
+    let fonts = crate::theme::test_fonts(&[]);
+    let drawn = |size, on, off| {
+        let mut host = Host::new(Small);
+        let props = SmallProps { size, on, off };
+        let (rect, ui) = (Rect::from_wh(400.0, 400.0), Frame::default());
+        let canvas = skia_safe::utils::new_null_canvas();
+        crate::textprobe::begin();
+        let same = |_: &mut Host<SmallProps>, (): ()| props.clone();
+        let first = props.clone();
+        Host::frame(
+            &mut host,
+            |h| h,
+            first,
+            &canvas,
+            &ui,
+            &fonts,
+            rect,
+            1.0,
+            DT,
+            same,
+        );
+        let words = crate::textprobe::end();
+        let stops = host.tree().stops();
+        assert_eq!(words[0].text, "JR");
+        assert!(words.iter().any(|w| w.text == "Paper"));
+        (words[0].x1 - words[0].x0, stops)
+    };
+    let wide = [size::FACE, size::FACE_SHEET, size::FACE_PAGE].map(|s| drawn(s, true, false));
+    assert!(wide.windows(2).all(|w| w[0].0 < w[1].0), "{wide:?}");
+    assert_eq!(wide.map(|w| w.1), [2; 3]);
+    assert_eq!(drawn(size::FACE, false, false).1, 0);
+    assert_eq!(drawn(size::FACE, true, true).1, 0);
 }
 
 /// A picture fills any rectangle that its node is drawn in, from a tall one to a wide one, up to its
