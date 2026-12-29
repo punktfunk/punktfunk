@@ -5,14 +5,16 @@ use crate::anim::springs;
 use crate::glyphs::hint_bar_mid;
 use crate::render::{Look, Painted, Painter};
 use crate::shell::{ToastKind, ToastMark, HINT_FOOT};
-use crate::theme::{fill, Fonts, Frame, Type};
+use crate::theme::{fill, size, Fonts, Frame, Type};
 use crate::view::prelude::*;
 use crate::widgets::{Lead, Look as Surface, Mark, Pill, Size, Tag};
 use skia_safe::{Canvas, Color4f, PathBuilder, RRect, Rect};
 
 /// Its height on one line, design units, and how far under its place it comes from.
-const TOAST_H: f64 = 34.0;
+const TOAST_H: f64 = size::TOAST_H;
 const RISE: f64 = 12.0;
+/// How its words are set, as [`Surface::Raised`] has them.
+const WORDS: Type = Type::STRONG;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Toast {
@@ -90,7 +92,7 @@ impl Words {
         if full <= most {
             return ((full, pill.height(k)), None);
         }
-        let words = |s: &str| f64::from(fonts.at(Type::NOTE, k).measure(s));
+        let words = |s: &str| f64::from(fonts.at(WORDS, k).measure(s));
         let chrome = full - words(&self.text);
         let at = toast_break(&self.text, most - chrome, words);
         let (one, two) = self.halves(at);
@@ -105,8 +107,8 @@ impl Words {
 
 /// From one line of a toast to the next, px.
 fn pitch(fonts: &Fonts, k: f64) -> f64 {
-    let size = fonts.at(Type::NOTE, k).size();
-    f64::from(fonts.font(Type::NOTE.weight, size).metrics().0)
+    let size = fonts.at(WORDS, k).size();
+    f64::from(fonts.font(WORDS.weight, size).metrics().0)
 }
 
 impl Painter for Words {
@@ -154,19 +156,19 @@ fn toast_break(text: &str, room: f64, measure: impl Fn(&str) -> f64) -> usize {
     ends.take_while(fits).last().unwrap_or(first)
 }
 
-/// A kind's mark in a box of 13 design units.
+/// A kind's mark in a box of 18 design units.
 fn draw_mark(canvas: &Canvas, mark: ToastMark, cx: f64, cy: f64, k: f64, ink: Color4f) {
     let mut p = fill(ink);
     match mark {
         ToastMark::Dot => {
-            canvas.draw_circle((cx as f32, cy as f32), (3.4 * k) as f32, &p);
+            canvas.draw_circle((cx as f32, cy as f32), (4.0 * k) as f32, &p);
         }
         ToastMark::Check => {
             p.set_style(skia_safe::PaintStyle::Stroke);
             p.set_stroke_width((1.9 * k) as f32);
             p.set_stroke_cap(skia_safe::PaintCap::Round);
             p.set_stroke_join(skia_safe::PaintJoin::Round);
-            let r = 5.0 * k;
+            let r = 6.0 * k;
             let mut path = PathBuilder::new();
             path.move_to(((cx - r) as f32, cy as f32));
             path.line_to(((cx - r * 0.25) as f32, (cy + r * 0.7) as f32));
@@ -175,7 +177,7 @@ fn draw_mark(canvas: &Canvas, mark: ToastMark, cx: f64, cy: f64, k: f64, ink: Co
         }
         ToastMark::Bang => {
             // Stem and dot, not a text "!": at 0.75× k a font's is two pixels and vanishes.
-            let (r, w) = (5.4 * k, 2.0 * k);
+            let (r, w) = (6.4 * k, 2.2 * k);
             let (left, top) = ((cx - w / 2.0) as f32, (cy - r) as f32);
             let stem = Rect::from_xywh(left, top, w as f32, (r * 1.35) as f32);
             let round = (w / 2.0) as f32;

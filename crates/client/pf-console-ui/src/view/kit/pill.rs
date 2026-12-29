@@ -1,14 +1,17 @@
-//! A pill in a tree: a button of a screen, or a value that it shows. [`crate::widgets::Pill`] draws
-//! it.
+//! A pill in a tree: one of a row of choices, or a value that a screen shows.
+//! [`crate::widgets::Pill`] draws it. What a page does is a [`Button`](super::Button).
+//!
+//! A filter is `Pill { size: Size::Filter, label, chosen, onpress }`: the chosen one is filled with
+//! ink. In a row where that fill glides from one to the next (`slides`), it lies under the row, and
+//! the chosen pill draws its words alone.
 //!
 //! One that takes a press has focus on a plate of its own shape. A switch in it glides when the
-//! screen has set it over. One of a row of choices draws no capsule: what marks the chosen one
-//! lies under the whole row, and goes from one to the next.
+//! screen has set it over. One that is `off` stands in the weakest ink and takes no focus.
 
 use crate::anim::springs;
 use crate::icons::Icon;
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{Fonts, Frame, Tone};
+use crate::theme::{surface, Fonts, Frame, Tone};
 use crate::view::prelude::*;
 use crate::widgets::avatar::draw_pick;
 use crate::widgets::{self, Mark, Size, Tag};
@@ -38,6 +41,9 @@ pub(crate) enum Trail {
     Battery(PadBattery),
     Switch(bool),
     Tags(Vec<Tag>),
+    /// How many a choice holds.
+    #[allow(dead_code)] // No screen counts yet.
+    Count(String),
 }
 
 #[component]
@@ -49,8 +55,12 @@ pub(crate) fn Pill(
     trail: Option<Trail>,
     /// The words' ink, where the look's own is not it.
     ink: Option<Color4f>,
-    /// It is one of a row of choices, and whether it is the chosen one: the ink says that then.
+    /// It is one of a row of choices, and whether it is the chosen one.
     chosen: Option<bool>,
+    /// The fill of the chosen one lies under the row, and glides.
+    #[props(default)]
+    slides: bool,
+    #[props(default)] off: bool,
     /// Its size on top of the screen's scale. Its words are set at that size, not scaled to it.
     #[props(default = 1.0)]
     fit: f64,
@@ -75,8 +85,11 @@ pub(crate) fn Pill(
         trail,
         ink,
         chosen,
+        slides,
+        off,
         fit,
     };
+    let onpress = onpress.filter(|_| !off);
     rsx! {
         paint {
             id,
@@ -107,6 +120,8 @@ struct Capsule {
     trail: Option<Trail>,
     ink: Option<Color4f>,
     chosen: Option<bool>,
+    slides: bool,
+    off: bool,
     fit: f64,
 }
 
@@ -134,6 +149,7 @@ impl Capsule {
             Some(Trail::Battery(charge)) => widgets::Trail::Battery(*charge),
             Some(Trail::Switch(_)) => widgets::Trail::Switch(knob),
             Some(Trail::Tags(tags)) => widgets::Trail::Tags(tags),
+            Some(Trail::Count(n)) => widgets::Trail::Count(n),
         };
         let pill = widgets::Pill {
             ink: self.ink,
@@ -165,9 +181,17 @@ impl Painter for Capsule {
         };
         let (k, now) = (k * self.fit, (look.number.unwrap_or(0.0), look.t));
         self.now(&face, now, |mut pill| {
+            let chosen = self.chosen == Some(true);
+            if chosen {
+                pill.look = widgets::Look::Chosen;
+            }
+            if !(chosen && self.slides) {
+                pill.capsule(canvas, ui, rect, k);
+            }
             match (self.chosen, look.on) {
-                (None, _) => pill.capsule(canvas, ui, rect, k),
-                (Some(true), _) => pill.ink = Some(ui.on_accent()),
+                _ if self.off => pill.ink = Some(ui.ink(Tone::OFF)),
+                (None, _) => {}
+                (Some(true), _) => pill.ink = Some(surface::on_ink(ui)),
                 (_, true) => pill.ink = Some(ui.ink(Tone::FULL)),
                 _ => pill.ink = Some(ui.ink(Tone::SECOND)),
             }

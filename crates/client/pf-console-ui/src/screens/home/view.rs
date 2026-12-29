@@ -14,9 +14,10 @@ use crate::render::{Look, Painted, Painter, Tree};
 use crate::screens::library::{self, Under, PAGE, REVEAL_AIR};
 use crate::screens::Ctx;
 use crate::theme::{space, Fonts, Frame, Tone, Type};
+use crate::view::kit::Button;
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::heading::{self, Kind};
-use crate::widgets::{self, Pill, Size};
+use crate::widgets::Size;
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Rect};
 
@@ -128,13 +129,12 @@ pub(crate) fn View(
                         },
                         onback: |_| send(Msg::Back),
                         for (i, (verb, label)) in verbs.into_iter().enumerate() {
-                            paint {
+                            Button {
                                 key: "{i}",
                                 id: verb_id(i),
-                                focusable: Size::Control.h() / 2.0,
-                                painter: Painted::new(Button(label)),
-                                onactivate: move |_| send(Msg::Run(verb)),
-                                onfocus: move |_| send(Msg::ReachedVerb(i)),
+                                label,
+                                onpress: move |()| send(Msg::Run(verb)),
+                                onfocus: move |()| send(Msg::ReachedVerb(i)),
                             }
                         }
                     }
@@ -286,30 +286,6 @@ impl Painter for Caption {
             let (x, y) = (f64::from(rect.left), f64::from(rect.bottom) - 10.0 * k);
             heading::draw(canvas, ui, fonts, Kind::Group, None, text, x, y, k);
         }
-    }
-}
-
-/// A verb's pill.
-#[derive(PartialEq)]
-struct Button(String);
-
-impl Button {
-    fn pill(&self) -> Pill<'_> {
-        Pill::new(Size::Control, widgets::Look::Quiet, &self.0)
-    }
-}
-
-impl Painter for Button {
-    fn measure(&self, fonts: &Fonts, k: f64, _: Option<f32>) -> (f32, f32) {
-        (
-            (self.pill().measure(fonts, k) / k) as f32,
-            Size::Control.h() as f32,
-        )
-    }
-
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
-        self.pill().capsule(canvas, ui, rect, k);
-        self.pill().content(canvas, ui, fonts, look.room, k);
     }
 }
 

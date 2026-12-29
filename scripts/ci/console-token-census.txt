@@ -42,13 +42,12 @@ theme/ink.rs color 5
 theme/paint.rs color 7
 theme/surface.rs accent 1
 theme/surface.rs color 3
-theme/surface.rs fg 1
 theme/surface.rs plain 1
 view/shell.rs size 1
 view/shell/band.rs size 8
 view/shell/hold.rs size 26
 view/shell/speed.rs size 18
-view/shell/toast.rs size 7
+view/shell/toast.rs size 6
 widgets/avatar.rs accent 5
 widgets/avatar.rs color 2
 widgets/avatar.rs fg 4
@@ -60,4 +59,3 @@ widgets/cover.rs text 8
 widgets/pad.rs accent 10
 widgets/pad.rs color 1
 widgets/pad.rs text 2
-widgets/switch.rs color 2
