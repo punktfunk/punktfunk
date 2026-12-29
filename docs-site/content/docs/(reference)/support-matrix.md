@@ -432,9 +432,9 @@ These need something from the host and from the app. If one doesn't work, check 
 
   | Host | What it can type |
   |---|---|
-  | Windows, macOS, gamescope, sway, scroll, Hyprland, niri, Umbriel, mango | Any text |
+  | Windows, macOS, gamescope, sway, scroll, Hyprland, niri, Umbriel, mango, GNOME 50.1 and newer | Any text |
   | KDE Plasma 6.5 and newer | Every character of the host's keyboard layout. On Plasma 6.8 with an input method running, any text |
-  | GNOME, older KDE Plasma | Characters where a US keyboard has them. With another layout on the host, some come out wrong |
+  | Older GNOME, older KDE Plasma | Characters where a US keyboard has them. With another layout on the host, some come out wrong |
 
 - **A pointer your device draws itself.** It follows your mouse without delay. It needs **Mouse input**
   set to **Desktop (absolute)**, and a host that sends the pointer separately

@@ -24,6 +24,7 @@ use crate::head_pick::{self, HeadFacts};
 use crate::kwin_text::TextPipe;
 use crate::plan::{Abs, Op, Plan};
 use crate::scroll::{ScrollBackend, ScrollMapper, ScrollOp};
+use crate::typed_keys::{keys_for_mask, text_keysym};
 use anyhow::{Context, Result};
 use punktfunk_core::input::InputKind;
 use std::time::{Duration, Instant};
@@ -382,17 +383,6 @@ pub(crate) fn keysym_supported() -> bool {
     *ANSWER.get_or_init(|| answer)
 }
 
-/// The keysym that types `cp`. `None` for a control character (Enter and Tab ride the VK path).
-fn text_keysym(cp: u32) -> Option<u32> {
-    char::from_u32(cp).filter(|c| !c.is_control())?;
-    let sym = xkb::utf32_to_keysym(cp).raw();
-    (sym != xkb::keysyms::KEY_NoSymbol).then_some(sym)
-}
-
-/// The keys a layout or its options may make a level chooser, as evdev codes: Left Shift,
-/// Right Alt, Right Ctrl, Left Alt, both Meta keys, Menu, Caps Lock and the 102nd key.
-const LEVEL_KEYS: [u16; 9] = [42, 100, 97, 56, 125, 126, 127, 58, 86];
-
 /// The modifier mask of the level KWin's keysym request picks for `sym` in `layout`: its
 /// first key and level carrying `sym`. `None` when the layout lacks `sym`; KWin then types it
 /// from a scratch keymap.
@@ -414,35 +404,11 @@ fn text_level(keymap: &xkb::Keymap, layout: u32, sym: u32) -> Option<u32> {
 /// [`text_level`]. KWin sets that level's modifiers in its state only, and an input method
 /// holding the keyboard grab then sees the key before them and hands back a stuck Shift.
 /// Held as real keys they reach it first. Empty for a level that needs none, a keysym the
-/// layout lacks, and modifiers no [`LEVEL_KEYS`] key sets.
+/// layout lacks, and modifiers no key sets.
 fn text_modifiers(keymap: &xkb::Keymap, layout: u32, sym: u32) -> Vec<u16> {
-    let mut need = text_level(keymap, layout, sym).unwrap_or(0);
-    let mut keys = Vec::new();
-    for key in LEVEL_KEYS {
-        if need == 0 {
-            break;
-        }
-        // What this key alone does to a fresh state: a plain modifier key depresses its
-        // modifiers and latches or locks nothing.
-        let mut state = xkb::State::new(keymap);
-        state.update_mask(0, 0, 0, 0, 0, layout);
-        // xkb keycodes are evdev + 8
-        state.update_key(
-            xkb::Keycode::new(u32::from(key) + 8),
-            xkb::KeyDirection::Down,
-        );
-        let down = state.serialize_mods(xkb::STATE_MODS_DEPRESSED);
-        let kept = state.serialize_mods(xkb::STATE_MODS_LATCHED | xkb::STATE_MODS_LOCKED);
-        if down != 0 && down & !need == 0 && kept == 0 {
-            keys.push(key);
-            need &= !down;
-        }
-    }
-    if need == 0 {
-        keys
-    } else {
-        Vec::new()
-    }
+    text_level(keymap, layout, sym)
+        .and_then(|need| keys_for_mask(keymap, layout, need))
+        .unwrap_or_default()
 }
 
 /// The session bus, connected on the first ask.
