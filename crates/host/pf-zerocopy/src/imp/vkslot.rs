@@ -167,7 +167,7 @@ struct Push {
     pq: u32,
 }
 
-/// 56-byte push-constant block; must match `reframe_buf.comp`'s `Push`.
+/// 60-byte push-constant block; must match `reframe_buf.comp`'s `Push`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct ReframePush {
@@ -185,16 +185,19 @@ struct ReframePush {
     out_h: u32,
     step: f32,
     words: u32,
+    pq: u32,
 }
 
 /// Every dispatch of one reframe, in order: per plane the x pass then the y pass, each with its
 /// group counts. Crop and output halve on NV12's chroma plane (both are even by construction).
+/// `pq` counts for packed 10-bit alone.
 fn reframe_passes(
     fmt: SlotFormat,
     src: &VkSlotRef,
     dst: &VkSlotRef,
     crop: [u32; 4],
     out: (u32, u32),
+    pq: bool,
 ) -> Vec<(ReframePush, u32, u32)> {
     let (sp, dp) = (src.pitch as u32, dst.pitch as u32);
     let (sh, dh) = (src.height, dst.height);
@@ -222,6 +225,7 @@ fn reframe_passes(
             out_h: oh,
             step: w as f32 / ow as f32,
             words,
+            pq: u32::from(pq && matches!(fmt, SlotFormat::X2Rgb10 | SlotFormat::X2Bgr10)),
         };
         passes.push((base, ow.div_ceil(16), h.div_ceil(16)));
         let ypass = ReframePush {
@@ -1069,8 +1073,9 @@ impl VkSlotBlend {
 
 impl VkSlotBlend {
     /// Scale the `crop` (`x, y, w, h` in source pixels) of staging slot `src` into NVENC slot
-    /// `dst` at `out`, both in layout `fmt`: record, submit, fence-wait. The caller has
-    /// CPU-synced the CUDA copy into `src`; the fence makes the writes visible to the encode.
+    /// `dst` at `out`, both in layout `fmt`: record, submit, fence-wait. `pq`: a packed 10-bit
+    /// picture is PQ-encoded and is scaled in light. The caller has CPU-synced the CUDA copy
+    /// into `src`; the fence makes the writes visible to the encode.
     pub fn reframe(
         &mut self,
         src: &VkSlotRef,
@@ -1078,9 +1083,10 @@ impl VkSlotBlend {
         fmt: SlotFormat,
         crop: [u32; 4],
         out: (u32, u32),
+        pq: bool,
     ) -> Result<()> {
         ensure!(fmt != SlotFormat::P010, "a P010 slot has no reframe");
-        let passes = reframe_passes(fmt, src, dst, crop, out);
+        let passes = reframe_passes(fmt, src, dst, crop, out, pq);
         let need = passes
             .iter()
             .map(|(p, _, _)| u64::from(p.out_w) * p.crop_h as u64 * 16)
@@ -1480,6 +1486,7 @@ mod tests {
             &dst,
             [240, 0, 1440, 1080],
             (960, 720),
+            false,
         );
         assert_eq!(passes.len(), 4, "x and y for each of two planes");
         let (y_x, gx, gy) = passes[0];
@@ -1506,8 +1513,8 @@ mod tests {
         assert_eq!(passes[3].0.words, 240, "two chroma pairs per word");
         assert_eq!(
             std::mem::size_of::<ReframePush>(),
-            56,
-            "the shader's push block is 56 bytes"
+            60,
+            "the shader's push block is 60 bytes"
         );
     }
 
@@ -1589,7 +1596,8 @@ mod tests {
             // the test made the shared context current.
             unsafe { cuda::write_plane_from_host(src.ptr, src.pitch, &bytes, src.pitch, rows) }
                 .expect("upload the staging slot");
-            vk.reframe(&src, &dst, fmt, crop, out).expect("reframe");
+            vk.reframe(&src, &dst, fmt, crop, out, false)
+                .expect("reframe");
             let got =
                 cuda::read_plane_to_host(dst.ptr, dst.pitch, dst.pitch, fmt.rows(out.1) as usize)
                     .expect("read the NVENC slot");
@@ -1640,6 +1648,69 @@ mod tests {
             }
             vk.free_slots();
         }
+    }
+
+    /// Reframe a packed 10-bit picture and read the result back as (R, G, B) codes.
+    fn reframe_10bit(
+        vk: &mut VkSlotBlend,
+        (w, h): (u32, u32),
+        out: (u32, u32),
+        pq: bool,
+        code: impl Fn(u32, u32) -> u32,
+    ) -> Vec<[u32; 3]> {
+        let fmt = SlotFormat::X2Rgb10;
+        let src = vk.alloc_slot(fmt, w, h).expect("staging slot");
+        let dst = vk.alloc_slot(fmt, out.0, out.1).expect("NVENC slot");
+        let picture: Vec<u8> = (0..w * h)
+            .flat_map(|i| ((code(i % w, i / w) * 0x0010_0401) | 0xC000_0000).to_le_bytes())
+            .collect();
+        let (row, rows) = (w as usize * 4, h as usize);
+        // SAFETY: `src` is the live staging slot above, `rows` rows of `pitch >= row`; the caller
+        // made the shared context current.
+        unsafe { cuda::write_plane_from_host(src.ptr, src.pitch, &picture, row, rows) }
+            .expect("upload the staging slot");
+        vk.reframe(&src, &dst, fmt, [0, 0, w, h], out, pq)
+            .expect("reframe");
+        let got = cuda::read_plane_to_host(dst.ptr, dst.pitch, out.0 as usize * 4, out.1 as usize)
+            .expect("read the NVENC slot");
+        got.chunks_exact(4)
+            .map(|px| {
+                let v = u32::from_le_bytes(px.try_into().unwrap());
+                [(v >> 20) & 0x3FF, (v >> 10) & 0x3FF, v & 0x3FF]
+            })
+            .collect()
+    }
+
+    /// Hardware: one-pixel white lines at 203 nits on black, every fourth column and row, scaled
+    /// down 1.5x and 2x. The picture keeps its mean light, no pixel passes the brightest input,
+    /// and a 1:1 reframe keeps every code.
+    #[test]
+    #[ignore = "requires an NVIDIA GPU + driver"]
+    fn a_pq_picture_is_scaled_in_light() {
+        /// ST 2084 code to nits.
+        fn nits(code: u32) -> f64 {
+            let p = (f64::from(code) / 1023.0).powf(32.0 / 2523.0);
+            let (c1, c2, c3) = (107.0 / 128.0, 2413.0 / 128.0, 2392.0 / 128.0);
+            10_000.0 * ((p - c1).max(0.0) / (c2 - c3 * p)).powf(16384.0 / 2610.0)
+        }
+        const WHITE: u32 = 594;
+        cuda::make_current().expect("shared CUDA context current");
+        let mut vk = VkSlotBlend::new(true).expect("Vulkan slot device");
+        let lines = |x: u32, y: u32| if x % 4 == 0 || y % 4 == 0 { WHITE } else { 0 };
+        let (w, h) = (192u32, 96u32);
+        let mean_in = (0..w * h).map(|i| nits(lines(i % w, i / w))).sum::<f64>() / f64::from(w * h);
+        for (out, step) in [((128u32, 64u32), 1.5), ((96, 48), 2.0)] {
+            let got = reframe_10bit(&mut vk, (w, h), out, true, lines);
+            let mean = got.iter().map(|px| nits(px[0])).sum::<f64>() / got.len() as f64;
+            let top = got.iter().flatten().max().unwrap();
+            println!("step {step}: mean {mean:.1} of {mean_in:.1} nits, brightest code {top}");
+            assert!((mean / mean_in - 1.0).abs() < 0.2, "step {step}: {mean}");
+            assert!(*top <= WHITE, "step {step}: code {top}");
+        }
+        let ramp = |x: u32, y: u32| (y * 64 + x) % 1024;
+        let same = reframe_10bit(&mut vk, (64, 16), (64, 16), true, ramp);
+        assert!((0..1024u32).all(|c| same[c as usize] == [c; 3]), "1:1");
+        vk.free_slots();
     }
 
     /// Hardware: a red pointer on a grey NV12 slot, over one pixel and then two of a chroma

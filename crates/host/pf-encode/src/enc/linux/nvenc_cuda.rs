@@ -1545,10 +1545,11 @@ impl NvencCudaEncoder {
         }
         if let Some(r) = &self.reframe {
             let (crop, out) = (r.crop, r.out);
+            let pq = pq_input(self.facts.hdr_asked, captured.format);
             self.vk_blend
                 .as_mut()
                 .expect("a Vk ring implies the slot device")
-                .reframe(&target, &dst, fmt, crop, out)
+                .reframe(&target, &dst, fmt, crop, out, pq)
                 .inspect_err(|_| super::vk_util::reject_dmabuf(d, "nvenc reframe"))
                 .context("NVENC (Linux): reframe")?;
         }
@@ -2278,12 +2279,13 @@ impl NvencCudaEncoder {
                     self.copy_into(buf, stage.ptr, stage.pitch, u64::from(stage.height), true)
                 }?;
                 let (crop, out) = (r.crop, r.out);
+                let pq = pq_input(self.facts.hdr_asked, captured.format);
                 let (vk, SlotSurface::Vk(dst)) = (self.vk_blend.as_mut(), &self.ring[slot].surface)
                 else {
                     bail!("NVENC (Linux): a reframing session without Vulkan slots");
                 };
                 vk.expect("a Vk ring implies the slot device")
-                    .reframe(&stage, dst, fmt, crop, out)
+                    .reframe(&stage, dst, fmt, crop, out, pq)
                     .context("NVENC (Linux): reframe")?;
             }
             None => self.copy_into_slot(buf, slot, !ordered)?,
