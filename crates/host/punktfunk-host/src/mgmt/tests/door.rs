@@ -1627,3 +1627,27 @@ async fn a_box_without_a_door_passes_on_a_device_s_play_on_a_seat_alone() {
     send(&app, get_req("/api/v1/display/targets")).await;
     assert_eq!(seats.calls().len(), 2, "answered on the box");
 }
+
+/// The box keeps a player number picked on a seat, for the device the seat's row names and only
+/// while its own records place that device there. A shared number, another call and a row the seat
+/// doesn't list keep nothing.
+#[test]
+fn the_box_keeps_a_player_number_picked_on_a_seat() {
+    use super::super::seat_proxy::remember_player;
+    let (fp, other) = ("c4".repeat(32), "d5".repeat(32));
+    let np = paired(&[fp.as_str(), other.as_str()]);
+    let snapshot = box_snapshot(Some(&fp));
+    let status = snapshot.statuses.get(KID_SEAT);
+    let pick = |on_seat: bool, rest: &str, body: &str| {
+        remember_player(&np, status, |_| on_seat, rest, body.as_bytes());
+        np.pad_slot_of(&fp)
+    };
+    let route = "session/3/player";
+    assert_eq!(pick(false, route, r#"{"slot":1}"#), None);
+    assert_eq!(pick(true, "session/4/player", r#"{"slot":1}"#), None);
+    assert_eq!(pick(true, "session/3/audio", r#"{"slot":1}"#), None);
+    assert_eq!(pick(true, route, r#"{"slot":1,"share":true}"#), None);
+    assert_eq!(pick(true, route, r#"{"slot":1}"#), Some(1));
+    assert_eq!(pick(true, route, "{}"), None);
+    assert_eq!(np.pad_slot_of(&other), None);
+}

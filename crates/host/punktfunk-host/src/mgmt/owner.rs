@@ -369,6 +369,18 @@ fn device_seat(
     }
 }
 
+/// Whether the box itself placed `fp` on `seat`: one of its redirect records says so, or the
+/// profile that `fp` opens with nothing asked plays there.
+pub(super) fn placed_on(
+    st: &MgmtState,
+    ledger: &crate::seats::Snapshot,
+    fp: &str,
+    seat: &str,
+) -> bool {
+    let sent = st.seats().map(|s| s.sent_to(fp)).unwrap_or_default();
+    sent.iter().any(|s| s.seat == seat) || opened_seat(st, ledger, fp).as_deref() == Some(seat)
+}
+
 /// Whether a call of `fp` for `side` is about its play on this host: a game it launched here for
 /// a `game/end` ([`Side::Desk`]), else a live session here.
 fn plays_here(fp: &str, side: Side) -> bool {
