@@ -22,10 +22,15 @@ struct StreamScene: View {
     let statsVerbosity: StatsVerbosity
     /// The screen's safe area, for the statistics; the picture itself ignores it.
     var safeArea = EdgeInsets()
+    /// The window row a keyboard starts at; the picture stays clear of it.
+    var keyboardTop = CGFloat.infinity
     /// The stats-OFF tier's touch-exit disc window. The disc must LEAVE the hierarchy so nothing
     /// composites over the metal layer; SideView opens the window at each session start.
     @Binding var showTouchExit: Bool
     @AppStorage(DefaultsKey.hudPlacement) private var hudPlacement = HUDPlacement.topTrailing.rawValue
+    #if os(iOS)
+    @StateObject private var lift = KeyboardLift()
+    #endif
     #if os(visionOS)
     @AppStorage(DefaultsKey.screen) private var screen = SettingDefault.screen
     @Environment(\.openWindow) private var openWindow
@@ -135,6 +140,7 @@ struct StreamScene: View {
             fire: { [weak model, ring] action, phase in
                 model?.runShortcut(action, phase, pad: nil, ring: ring, confirmEndStream: true)
             }))
+        .clear(ofKeyboardAt: keyboardTop, by: lift)
         #endif
         #if os(visionOS)
         // One path for the whole session: the presenter always draws the texture, which shows
@@ -442,6 +448,7 @@ extension SessionModel {
                 let order = TouchInputMode.allCases.filter { $0 != .touch || conn.hostSupportsTouch }
                 let i = order.firstIndex(of: TouchInputMode.current(conn.settings)) ?? 0
                 TouchInputMode.sessionOverride = order[(i + 1) % order.count]
+                streamSlot(.touchMode, conn) // the picture's lift follows the mode
             },
             keyboard: { NotificationCenter.default.post(name: .punktfunkToggleSoftKeyboard, object: conn) },
             stats: { self.statsVerbosity },
@@ -488,6 +495,8 @@ extension SessionModel {
             minimize: { streamSlot(.minimize, conn) },
             clipboardAvailable: { conn.hostSupportsClipboard && conn.canUseClipboard },
             toggleClipboard: { [weak self] in self?.toggleClipboardSync() },
+            sendTextRefusal: { [weak self] in self?.sendTextRefusal },
+            sendText: { [weak self] in self?.typing = true },
             sending: { [weak self] in self?.sending == true },
             copying: { [weak self] in self?.copying == true },
             stopSending: { [weak self] in self?.stopSending() },
@@ -514,9 +523,12 @@ extension View {
     }
 }
 
-/// Hand a slot only the stream view runs to this session's view.
-@MainActor private func streamSlot(_ slot: SlotId, _ conn: PunktfunkConnection) {
-    NotificationCenter.default.post(name: .punktfunkStreamSlot, object: conn, userInfo: ["slot": slot.id])
+/// Hand a slot only the stream view runs to this session's view. **Release input** toggles, unless
+/// `capture` names the state it should end in.
+@MainActor func streamSlot(_ slot: SlotId, _ conn: PunktfunkConnection, capture: Bool? = nil) {
+    var info: [String: Any] = ["slot": slot.id]
+    info["capture"] = capture
+    NotificationCenter.default.post(name: .punktfunkStreamSlot, object: conn, userInfo: info)
 }
 
 /// The wire pads the controller-mouse toggle acts on: the ring's opener, else every live pad.

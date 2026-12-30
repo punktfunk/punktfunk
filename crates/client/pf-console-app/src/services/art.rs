@@ -1,13 +1,21 @@
 //! The per-host art disk cache the console shell reads and fills: covers as small JPEGs, profile
-//! pictures as they came. Both are bounded per host and dropped with the host.
+//! pictures as they came. Both are bounded per host and dropped with the host. And the workers
+//! that fetch the wide pictures and logos its pages ask for.
 //!
 //! On disk, under the app folder: `art-cache/<address>_<port>/<game id>` for covers and
 //! `art-cache/pictures_<fingerprint>/<url>` for pictures, every character of a name but an ASCII
 //! letter or digit an underscore.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use pf_client_core::library::{agent_within, GameEntry};
+use pf_client_core::picture_desk::{Ask, PictureDesk, WORKERS};
+use pf_console_ui::LibraryShared;
 
 use crate::core::model::KnownHost;
+use crate::services::{budget, library};
 
 /// Per-host disk budget for covers. Well over a hundred stay resident; a miss costs one LAN
 /// fetch.
@@ -308,9 +316,106 @@ fn prune_cache(dir: &Path) -> u64 {
     total
 }
 
+/// Answers the picture asks of the shelf that shows `games`, until a newer fetch owns the model
+/// or `cancelled` is set.
+///
+/// The bytes go on as they came: the shell decodes each one to the size of its place, and a
+/// cover's shrink would ruin a wide picture and a logo's transparency.
+/// Nothing is kept on disk: a title seen again fetches again, and a silent host shows none.
+pub(crate) fn answer_picture_asks(
+    shared: &LibraryShared,
+    games: &[GameEntry],
+    host: (&str, u16),
+    identity: &(String, String),
+    pin: [u8; 32],
+    cancelled: &Arc<AtomicBool>,
+) {
+    let desk = PictureDesk::default();
+    if !desk.show(games) {
+        return;
+    }
+    let epoch = shared.fetch_epoch();
+    for _ in 0..WORKERS {
+        let (desk, shared, cancelled) = (desk.clone(), shared.clone(), cancelled.clone());
+        let (addr, mgmt, identity) = (host.0.to_string(), host.1, identity.clone());
+        let spawned = std::thread::Builder::new()
+            .name("pf-console-pictures".into())
+            .spawn(move || {
+                let mine = || !cancelled.load(Ordering::Relaxed) && shared.fetch_epoch() == epoch;
+                let take = || shared.take_picture_asks();
+                let push = |id: &str, kind, bytes| shared.push_picture(id, kind, bytes);
+                answer(&desk, (&addr, mgmt), &identity, pin, mine, take, push);
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "picture worker did not start");
+        }
+    }
+}
+
+/// One worker's asks, fetched from the host at `(address, management port)` or, for a picture on
+/// a public address, from there.
+fn answer(
+    desk: &PictureDesk,
+    (addr, mgmt): (&str, u16),
+    identity: &(String, String),
+    pin: [u8; 32],
+    mine: impl Fn() -> bool,
+    take: impl Fn() -> Vec<Ask>,
+    push: impl Fn(&str, pf_client_core::library::ArtKind, Option<Vec<u8>>),
+) {
+    let https = agent_within(identity, pin, budget::limits(budget::REQUEST));
+    let api = library::host_api(addr, mgmt, identity, pin);
+    let fetch = |id: &str, paths: &[String]| {
+        let https = https.as_ref().ok()?;
+        paths.iter().find_map(|path| {
+            library::fetch_art(&api, https, path)
+                .inspect_err(|e| tracing::debug!("console: art {path} for {id}: {e:?}"))
+                .ok()
+        })
+    };
+    // No base: `fetch_art` tells the host's own paths from public URLs by their shape.
+    desk.work("", mine, take, fetch, push);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture the host serves is asked of it by its path, over the pinned connection, and
+    /// handed on as it came. One the host refuses is answered with `None`.
+    #[test]
+    fn picture_asks_are_answered_from_the_host() {
+        use crate::services::test_host::{reply, TestHost};
+        use pf_client_core::library::ArtKind::{Logo, Wide};
+        let host = TestHost::start(|asked| {
+            if asked.line.contains("/hero") {
+                reply(200, "image/png", b"wide as sent")
+            } else {
+                reply(404, "text/plain", b"")
+            }
+        });
+        let wire = serde_json::json!({"id": "a", "title": "a", "store": "custom",
+            "art": {"hero": "/hero", "logo": "/logo"}});
+        let desk = PictureDesk::default();
+        assert!(desk.show(&[serde_json::from_value(wire).expect("a title")]));
+        let identity =
+            punktfunk_core::quic::endpoint::generate_identity().expect("a device identity");
+        let said = std::cell::RefCell::new(Vec::new());
+        answer(
+            &desk,
+            ("127.0.0.1", host.port),
+            &identity,
+            host.pin,
+            || said.borrow().len() < 2,
+            || match said.borrow().len() {
+                0 => vec![("a".into(), Wide), ("a".into(), Logo)],
+                _ => Vec::new(),
+            },
+            |_, kind, bytes| said.borrow_mut().push((kind, bytes)),
+        );
+        let want = [(Wide, Some(b"wide as sent".to_vec())), (Logo, None)];
+        assert_eq!(said.into_inner(), want);
+    }
 
     /// The names released builds gave the cache: `art-cache/<address>_<port>/<game id>`, every
     /// character but an ASCII letter or digit an underscore. A cover a console already holds is

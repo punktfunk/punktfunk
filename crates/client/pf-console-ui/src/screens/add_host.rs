@@ -1,24 +1,30 @@
 //! Add or edit a host by address on the controller console.
 //!
-//! OK on a field opens it: the on-screen keyboard rises, or the device's own one types (Steam's on
-//! a Deck) and the pad only closes the field.
+//! The field that a row stands for is large at the right of the rows. OK on either opens it: its keys
+//! show under it, or the device's own keyboard types (Steam's on a Deck) and the pad only closes the
+//! field.
 //!
 //! A saved host whose row carries its addresses ([`HostRow::addrs`]) is edited as a list of
 //! them, with a field for one more, in place of the Address and Port fields. A row with
-//! something to do opens that address's menu.
+//! something to do opens that address's menu, a sheet over the form.
 //!
 //! [`AddHost`] is the screen's state, and [`AddHost::step`] the one place it acts.
 //! [`view`] is what it looks like.
 
 use crate::glyphs::{Hint, HintKey};
+use crate::icons;
 use crate::model::{ConsoleCmd, HostRow};
+use crate::screens::card_menu::host_mark;
 use crate::screens::{Admits, Ctx, Focus, Outbox, ScreenState};
-use crate::view::kit::{Typed, Typing};
+use crate::view::kit::{Mark, Typed, Typing};
+use crate::view::shell::Title;
 use crate::widgets::{permits, Charset, Entry};
 use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::trust::{AddrRow, HostEdit};
 
 mod view;
+
+pub(super) use view::parts;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Field {
@@ -65,8 +71,10 @@ pub(crate) struct AddHost {
     port: String,
     /// One more address for the host under edit, as typed. Save sends it.
     add: String,
-    /// The field a person types into.
-    open: Option<(Field, Typing)>,
+    /// The field at the right: the one whose row had focus last.
+    shown: Field,
+    /// What types into it while it is open.
+    open: Option<Typing>,
     /// `Some(host key)`: save over that host. `None`: append.
     edits: Option<String>,
     /// The edited host's record id, which finds its row again once its address moved.
@@ -77,8 +85,12 @@ pub(crate) struct AddHost {
 
 #[derive(Debug)]
 pub(crate) enum Msg {
+    /// Focus came to a row of the form.
+    On(usize),
     /// OK on a row of the form.
     Pick(usize),
+    /// OK on the field at the right.
+    Open,
     Typed(Typed),
     /// OK on a row of the address's menu.
     Act(usize),
@@ -93,6 +105,7 @@ impl AddHost {
             address: String::new(),
             port: "9777".into(),
             add: String::new(),
+            shown: Field::Name,
             open: None,
             edits: None,
             id: None,
@@ -182,27 +195,32 @@ impl AddHost {
         }
     }
 
-    /// Opens field `f`, and focus goes to its row from wherever it is.
+    /// Opens field `f`. Its row has focus once the drawn keys are gone, and the field itself for as
+    /// long as the device's own keyboard types.
     fn open(&mut self, f: Field, ctx: &Ctx, fx: &mut Outbox) {
         let typing = match f {
             Field::Port => Typing::digits(ctx.device),
             _ => Typing::new(ctx.device),
         };
-        self.open = Some((f, typing));
-        fx.focus = Some(Focus::On(Item::Field(f).id(&[])));
+        (self.shown, self.open) = (f, Some(typing));
+        fx.focus = Some(Focus::On(match typing.drawn() {
+            true => Item::Field(f).id(&[]),
+            false => "field".into(),
+        }));
     }
 
     fn typed(&mut self, typed: Typed, fx: &mut Outbox) -> Option<MenuPulse> {
-        let (f, typing) = self.open.as_mut()?;
+        let (f, typing) = (self.shown, self.open?);
         let text = match f {
             Field::Name => &mut self.name,
             Field::Address => &mut self.address,
             Field::Port => &mut self.port,
             Field::Add => &mut self.add,
         };
-        let (entry, pulse) = typing.step(typed, text, Self::admits(*f), fx);
+        let (entry, pulse) = typing.step(typed, text, Self::admits(f), fx);
         if entry != Entry::Stay {
             self.open = None;
+            fx.focus = Some(Focus::On(Item::Field(f).id(&[])));
         }
         pulse
     }
@@ -313,24 +331,46 @@ impl ScreenState for AddHost {
                 self.shut(fx);
                 return Some(MenuPulse::Back);
             }
+            Msg::On(i) => {
+                if let Some(Item::Field(f)) = self.items(ctx.hosts).get(i) {
+                    self.shown = *f;
+                }
+                return Some(MenuPulse::Move);
+            }
             Msg::Pick(i) => return Some(self.pick(i, ctx, fx)),
+            Msg::Open => self.open(self.shown, ctx, fx),
             Msg::Act(i) => self.act(i, ctx.hosts, fx),
         }
         Some(MenuPulse::Confirm)
     }
 
     fn title(&self) -> String {
-        if let Some(picked) = &self.picked {
-            picked.text()
-        } else if self.edits.is_some() {
-            pf_l10n::client::hosts_edit_title().into()
-        } else {
-            pf_l10n::client::hosts_add_title().into()
+        match self.edits {
+            Some(_) => pf_l10n::client::hosts_edit_title().into(),
+            None => pf_l10n::client::hosts_add_title().into(),
+        }
+    }
+
+    fn titled(&self, ctx: &Ctx) -> Title {
+        let host = self.live(ctx.hosts);
+        let add = || Mark::Offered {
+            icon: Some(icons::PLUS),
+            name: String::new(),
+            os: String::new(),
+        };
+        Title {
+            mark: Some(host.map_or_else(add, host_mark)),
+            name: self.title(),
+            state: vec![match host {
+                Some(host) => host.name.clone(),
+                None => pf_l10n::client::hosts_add_hint().into(),
+            }],
+            online: None,
         }
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
-        if let Some((_, typing)) = &self.open {
+        if let Some(typing) = &self.open {
             return typing.hints(ctx.device, pf_l10n::common::common_done());
         }
         let back = if self.picked.is_some() {
@@ -351,6 +391,7 @@ mod tests {
     use crate::input::Key;
     use crate::motionprobe::{Rules, DT};
     use crate::pointer::PointerKind;
+    use crate::screens::card_menu::tests::{stands_plated, typing_leads_out};
     use crate::screens::{Nav, ScreenView};
     use crate::testbed::Testbed;
     use crate::theme::Frame;
@@ -364,12 +405,14 @@ mod tests {
     /// The form over `hosts`: of the first one, or of a new one.
     fn bed(hosts: &[HostRow]) -> Bed {
         let form = hosts.first().map_or_else(AddHost::new, AddHost::edit);
-        Testbed::new(Hosted::of(form), hosts)
+        let mut bed = Testbed::new(Hosted::of(form), hosts);
+        bed.settle();
+        bed
     }
 
     impl Bed {
         fn open(&self) -> Option<Field> {
-            self.screen.open.map(|(f, _)| f)
+            self.screen.open.map(|_| self.screen.shown)
         }
 
         fn down(&mut self, steps: usize) {
@@ -567,8 +610,9 @@ mod tests {
 
         bed.go(Down);
         bed.ok();
-        assert_eq!(bed.screen.title(), "100.64.0.5");
-        assert!(bed.go(Right).is_none(), "nothing to change on an action");
+        assert_eq!(bed.screen.picked.as_ref().unwrap().text(), "100.64.0.5");
+        bed.go(Right);
+        assert_eq!(bed.focus().as_deref(), Some("Use"), "a sheet holds focus");
         bed.pad(MenuEvent::Back);
         assert!(
             bed.screen.picked.is_none() && bed.fx.nav.is_none(),
@@ -702,6 +746,41 @@ mod tests {
             ..moved
         };
         assert!(s.live(std::slice::from_ref(&other)).is_none());
+    }
+
+    #[test]
+    fn every_stop_shows_the_plate_and_leads_out() {
+        let fields = [
+            "Field(Name)",
+            "Field(Address)",
+            "Field(Port)",
+            "Commit",
+            "field",
+        ];
+        typing_leads_out(|| bed(&[]), &fields);
+    }
+
+    /// Thirty addresses of a host: the first, a middle one, the last and Save stand whole on the page as
+    /// they take focus.
+    #[test]
+    fn a_long_list_of_addresses_shows_what_has_focus() {
+        let mut host = listed(true);
+        let one = host.addrs[2].clone();
+        host.addrs = (0..30)
+            .map(|i| AddrRow {
+                addr: format!("10.0.1.{i}"),
+                ..one.clone()
+            })
+            .collect();
+        for (w, h) in [(1280.0, 800.0), (390.0, 844.0), (844.0, 390.0)] {
+            let mut bed = bed(std::slice::from_ref(&host));
+            bed.rect = Rect::from_wh(w, h);
+            bed.settle();
+            for i in [0, 15, 29] {
+                stands_plated(&mut bed, &addr_id(&host.addrs[i]));
+            }
+            stands_plated(&mut bed, "Commit");
+        }
     }
 
     /// The rows arrive, a step goes from one to the next, the keyboard comes and goes, and a menu

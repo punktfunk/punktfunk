@@ -1,16 +1,22 @@
-//! What the power menu looks like: a list of its rows.
+//! What the power menu looks like: a sheet with a row for each thing that it can do.
 
 use super::{Msg, PowerMenu, Row};
 use crate::model::DeviceVerb;
 use crate::screens::Ctx;
-use crate::view::kit::List;
+use crate::view::kit::Choices;
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
 
 #[component]
 pub(crate) fn View(rows: Vec<RowSpec>) -> Element {
     rsx! {
-        List { rows, onpick: |i| send(Msg::Choose(i)), onfocus: |i| send(Msg::On(i)) }
+        Choices {
+            title: pf_l10n::client::hostcard_section_power(),
+            rows,
+            onpick: |i| send(Msg::Choose(i)),
+            onfocus: |i| send(Msg::On(i)),
+            onclose: |()| send(Msg::Close),
+        }
     }
 }
 

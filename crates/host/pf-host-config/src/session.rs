@@ -10,7 +10,7 @@ use std::sync::{Arc, RwLock};
 
 /// Env that points a backend at the detected session. [`export_to`] hands a child only the four
 /// session variables. `hyprland_signature`, `sway_socket` and `niri_socket` record what detection
-/// found; `hyprctl`, `swaymsg` and the niri backend resolve theirs per call in pf-vdisplay's
+/// found; the Hyprland, sway and niri backends resolve theirs per call in pf-vdisplay's
 /// `session` module.
 #[derive(Clone, Debug, Default)]
 pub struct SessionEnv {
@@ -23,8 +23,8 @@ pub struct SessionEnv {
     /// `XDG_CURRENT_DESKTOP`, named by detection per compositor kind; `None` when nothing is
     /// live. Drives portal/EIS routing; xdph keys Hyprland-specific behavior off `Hyprland`.
     pub xdg_current_desktop: Option<String>,
-    /// `HYPRLAND_INSTANCE_SIGNATURE` (`Some` only on Hyprland). `hyprctl` gets its own at each
-    /// spawn from pf-vdisplay's `hypr_signature`, so a systemd `--user` host need not inherit it.
+    /// `HYPRLAND_INSTANCE_SIGNATURE` (`Some` only on Hyprland). Each request finds its own
+    /// through pf-vdisplay's `hypr_signature`, so a systemd `--user` host need not inherit it.
     pub hyprland_signature: Option<String>,
     /// `SWAYSOCK` (`Some` only on sway). `swaymsg` resolves its own, as for `hyprland_signature`.
     /// `None` on river.

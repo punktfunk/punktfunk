@@ -74,7 +74,7 @@ pub use backend::{DeferredCast, SessionCast, SessionCastParts};
 /// A screen the registry asks a backend for: its mode, its glass, whose it is.
 #[path = "vdisplay/screen.rs"]
 mod screen;
-pub use screen::{Glass, Screen};
+pub use screen::{size_from_page, Glass, Screen};
 /// What a backend changed on the desk, journaled before the step so teardown — or the next
 /// host, after a crash — takes it back ([`VirtualDisplay::undo`]).
 #[path = "vdisplay/topology_journal.rs"]
@@ -344,6 +344,7 @@ fn backend(compositor: Compositor) -> Result<Box<dyn VirtualDisplay>> {
         Compositor::Niri => Ok(Box::new(niri::NiriDisplay::new()?)),
         Compositor::Umbriel => Ok(Box::<umbriel::UmbrielDisplay>::default()),
         Compositor::Mango => Ok(Box::<mango::MangoDisplay>::default()),
+        Compositor::Aqueous => Ok(Box::<aqueous::AqueousDisplay>::default()),
         Compositor::Windows => {
             anyhow::bail!("the Windows virtual display needs a Windows host")
         }
@@ -396,6 +397,8 @@ pub fn probe(compositor: Compositor) -> Result<()> {
             Compositor::Umbriel => umbriel::probe(),
             // The IPC socket must answer.
             Compositor::Mango => mango::probe(),
+            // The output socket must answer, from an Aqueous that makes virtual outputs.
+            Compositor::Aqueous => aqueous::probe(),
             // Spawn / D-Bus / output-on-demand: nothing to pre-check beyond "Linux".
             Compositor::Gamescope | Compositor::Mutter | Compositor::Wlroots => Ok(()),
             Compositor::Windows => {
@@ -913,7 +916,12 @@ pub use umbriel::UmbrielIpcMismatch;
 #[path = "vdisplay/linux/mango/mod.rs"]
 mod mango;
 
-/// One head at a time over `zwlr_output_manager_v1`: Umbriel and mango.
+#[cfg(target_os = "linux")]
+#[path = "vdisplay/linux/aqueous/mod.rs"]
+mod aqueous;
+
+/// One head at a time over `zwlr_output_manager_v1`: Umbriel and mango. Aqueous reads its
+/// head list here.
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/output_mgmt.rs"]
 mod output_mgmt;
@@ -1034,6 +1042,10 @@ mod tests {
         assert_eq!(
             compositor_for_kind(ActiveKind::DesktopMango),
             Some(Compositor::Mango)
+        );
+        assert_eq!(
+            compositor_for_kind(ActiveKind::DesktopAqueous),
+            Some(Compositor::Aqueous)
         );
         // No live session → no backend; the caller maps this to handshake error / fallback.
         assert_eq!(compositor_for_kind(ActiveKind::None), None);
@@ -1171,6 +1183,7 @@ mod tests {
             (Niri, "niri"),
             (Umbriel, "umbriel"),
             (Mango, "mango"),
+            (Aqueous, "aqueous"),
         ] {
             let backend = backend(c).expect("a backend with no compositor to reach");
             assert_eq!(backend.name(), name, "{c:?}");
@@ -1198,6 +1211,10 @@ mod tests {
             ("biri", Some((K::DesktopNiri, 4))),
             ("umbriel", Some((K::DesktopUmbriel, 4))),
             ("mango", Some((K::DesktopMango, 4))),
+            ("aqueous", Some((K::DesktopAqueous, 4))),
+            // wanted: the launcher and the session helper are not the compositor
+            ("aqueous-wm", None),
+            ("aqueous-init", None),
             // wanted: any other process makes no session live
             ("plasmashell", None),
             ("Xorg", None),
@@ -1222,6 +1239,7 @@ mod tests {
             (K::DesktopNiri, false, Some("niri")),
             (K::DesktopUmbriel, false, Some("umbriel")),
             (K::DesktopMango, false, Some("mango")),
+            (K::DesktopAqueous, false, Some("Aqueous")),
             (K::Gaming, false, Some("gamescope")),
             (K::None, false, None),
         ];
@@ -1288,6 +1306,13 @@ mod tests {
             ),
             (
                 K::DesktopMango,
+                Lookups {
+                    wayland: true,
+                    ..NONE
+                },
+            ),
+            (
+                K::DesktopAqueous,
                 Lookups {
                     wayland: true,
                     ..NONE

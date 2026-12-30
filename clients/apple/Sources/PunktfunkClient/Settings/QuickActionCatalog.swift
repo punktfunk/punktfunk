@@ -35,7 +35,7 @@ let builtinGroups: [SlotGroup] = [
         .init(id: "pad", label: String(localized: L10n.ringPad),
               note: noTouchNote ?? String(localized: L10n.ringPadNote)),
         .init(id: "send_text", label: String(localized: L10n.ringSendText),
-              note: String(localized: L10n.ringSendTextNote)),
+              note: SlotId.sendText.runsHere ? nil : String(localized: L10n.ringSendTextNote)),
         .init(id: "guide", label: String(localized: L10n.ringGuide),
               note: String(localized: L10n.ringGuideNote)),
         .init(id: "qam", label: String(localized: L10n.ringQam),

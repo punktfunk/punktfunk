@@ -1212,6 +1212,18 @@ impl Transport for MediaSender {
         }
     }
 
+    /// An invite punch: every client's reader drops it uncounted. It is marked as the video is,
+    /// so the access point keeps it behind the frame's last packets. Refused, those wait as
+    /// without it.
+    fn follow_frame(&self) {
+        let Some((to, from)) = self.path() else {
+            return;
+        };
+        let (tag, answers) = ([0; 8], false);
+        let punch = pf_invite::Message::Punch { tag, answers }.encode();
+        let _ = self.transmit(to, from, &[punch.as_slice()], None);
+    }
+
     /// A full buffer stops the batch; a full queue costs the one packet it refused.
     fn send_batch(&self, packets: &[&[u8]]) -> std::io::Result<usize> {
         let Some((to, from)) = self.path() else {

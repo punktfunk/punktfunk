@@ -52,6 +52,16 @@ pub(crate) struct HostInfo {
     /// Codecs this host can encode (`Resolved::wire_caps`, not the compile-time list). Empty
     /// on a door.
     codecs: Vec<ApiCodec>,
+    /// Name of the GPU: the one a running session encodes on, else the one the next opens on.
+    /// Absent on a door and on a box with none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = String, required = false)]
+    gpu: Option<String>,
+    /// The encoder of the running session, else of the last one since the host started, such as
+    /// `nvenc`, `vaapi-native` or `software`. Absent before the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = String, required = false)]
+    encoder: Option<String>,
     /// GameStream/Moonlight-compat planes are running (`--gamestream`). `false` is the default (native only).
     gamestream: bool,
     /// This host is the door (Linux, **Reachable without logging in**): a system service that
@@ -93,8 +103,9 @@ pub(crate) struct HostInfo {
     /// `null` only if the identity could not be parsed.
     #[schema(example = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae")]
     pq_fingerprint: Option<String>,
-    /// This host has a screen of its own and starts games there for a client on the same
-    /// device (`POST /game/launch`). `false` on a seat and on the door.
+    /// This host starts games on a screen of its own for a client on the same device
+    /// (`POST /game/launch`). A door says so too: the owner's host takes that launch, and names
+    /// its own reason when it has no screen. `false` on a seat.
     local_play: bool,
     ports: PortMap,
 }
@@ -465,7 +476,8 @@ pub(crate) struct ActiveGame {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[schema(required = false)]
     endable: bool,
-    /// On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it.
+    /// To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy
+    /// reaches it. Absent for a row of the host that answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     seat: Option<String>,
 }
@@ -520,7 +532,8 @@ pub(crate) struct SessionRow {
     /// session on the cert lane.
     #[serde(skip_serializing_if = "Option::is_none")]
     profile: Option<crate::events::ProfileRef>,
-    /// On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it.
+    /// To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy
+    /// reaches it. Absent for a row of the host that answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     seat: Option<String>,
     /// `WxH@Hz`.
@@ -584,7 +597,8 @@ pub(crate) struct ControllerRow {
     /// device's row on the cert lane.
     #[serde(skip_serializing_if = "Option::is_none")]
     profile: Option<crate::events::ProfileRef>,
-    /// On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it.
+    /// To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy
+    /// reaches it. Absent for a row of the host that answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     seat: Option<String>,
     /// `full` | `controller` | `view` | `custom`, live. A pad session starts as `controller`.
@@ -639,14 +653,16 @@ pub(crate) struct StreamInfo {
 pub(crate) struct LocalSummary {
     /// Host version (mirrors `/health`).
     version: String,
-    /// Video streaming on either plane. The GameStream flag alone misses native sessions.
+    /// Video streaming on either plane or on a seat. The GameStream flag alone misses native
+    /// sessions.
     video_streaming: bool,
-    /// True while audio is streaming on either plane (same rule as `video_streaming`).
+    /// True while audio is streaming (same rule as `video_streaming`).
     audio_streaming: bool,
-    /// GameStream launch if present, else the first live native session. `null` when idle.
+    /// GameStream launch if present, else the first live native session, else a seat's. `null`
+    /// when idle.
     session: Option<SessionInfo>,
-    /// First live session's display name (trust-store, else connect-time). `null` when idle or
-    /// nameless.
+    /// First live session's display name (trust-store, else connect-time), else a seat's. `null`
+    /// when idle or nameless.
     #[serde(skip_serializing_if = "Option::is_none")]
     client_name: Option<String>,
     /// GameStream paired-cert count.
@@ -668,7 +684,7 @@ pub(crate) struct LocalSummary {
     /// Other GameStream hosts on this machine, detected at startup. Running one alongside is unsupported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     conflicts: Vec<String>,
-    /// Compact labels (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes.
+    /// Compact labels, the seats' games included (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     games: Vec<String>,
 }
@@ -748,6 +764,16 @@ fn probe_door<T: Clone>(last: &DoorProbe<T>, probe: impl FnOnce() -> Option<T>) 
     answer
 }
 
+/// The GPU's name and the encoder for [`HostInfo`], from the live-session record.
+fn encoding_facts() -> (Option<String>, Option<String>) {
+    let record = pf_gpu::active();
+    let gpu = match &record {
+        Some((gpu, sessions)) if *sessions > 0 => Some(gpu.name.clone()),
+        _ => pf_gpu::selected_gpu().map(|sel| sel.info.name),
+    };
+    (gpu, record.map(|(gpu, _)| gpu.backend.to_string()))
+}
+
 /// Host identity and capabilities
 #[utoipa::path(
     get,
@@ -794,6 +820,14 @@ pub(crate) async fn get_host_info(
             .unwrap_or_default()
     };
     let gs = st.gamestream_enabled || owner_gamestream(&st, lane).await;
+    // Naming the GPU can ask the driver: off the async workers. A door encodes nothing.
+    let (gpu, encoder) = if pf_paths::seat::role().is_door() {
+        (None, None)
+    } else {
+        tokio::task::spawn_blocking(encoding_facts)
+            .await
+            .unwrap_or_default()
+    };
     Json(HostInfo {
         hostname: h.hostname.clone(),
         uniqueid: h.uniqueid.clone(),
@@ -817,6 +851,8 @@ pub(crate) async fn get_host_info(
             .map(|(_, codec)| codec)
             .collect()
         },
+        gpu,
+        encoder,
         gamestream: gs,
         door: pf_paths::seat::role().is_door(),
         door_unavailable_code: door_unavailable.as_ref().and_then(|e| e.code.clone()),
@@ -828,7 +864,7 @@ pub(crate) async fn get_host_info(
             .then(crate::hooks::elevated_on),
         fingerprint: st.identity_fingerprint.map(hex::encode),
         pq_fingerprint: st.pq_fingerprint.map(hex::encode),
-        local_play: crate::desk::has_desk(pf_paths::seat::role()),
+        local_play: crate::desk::takes_launches(pf_paths::seat::role()),
         ports: PortMap {
             mgmt: st.port,
             native: st.app.native_port.get().copied(),
@@ -844,22 +880,27 @@ pub(crate) async fn get_host_info(
     })
 }
 
-/// `own` as this host answers, or on a door with every seat's sessions, pad sessions, games
-/// and downloads in it: the door streams nothing, so without them a client sees no game to
-/// resume and the console no session. `caller` is the device asking on the cert lane, which sees the others'
-/// rows without their identity, as on one host.
+/// `own` as this host answers, with every seat's sessions, pad sessions, games and downloads in
+/// it on a box with seats: a seat's host plays them and the client asks here, so without them it
+/// sees no game to resume and the console no session. `caller` is the device asking on the cert
+/// lane, which sees the others' rows without their identity, as on one host.
 async fn with_seats(st: &MgmtState, own: RuntimeStatus, caller: Option<String>) -> Response {
-    if st.door.is_none() {
+    let snapshot = st.seats_snapshot().await;
+    if snapshot.statuses.is_empty() {
         return Json(own).into_response();
     }
-    let snapshot = st.seats_snapshot().await;
     let profiles = st.app.profiles.get().map(|p| p.list()).unwrap_or_default();
-    let seats: Vec<(Option<String>, &serde_json::Value)> = snapshot
+    let seats: Vec<SeatStatus> = snapshot
         .seats
         .iter()
         .filter_map(|seat| {
-            let status = snapshot.statuses.get(seat.id.as_str())?;
-            Some((crate::seats::profile_on(seat, &profiles), status))
+            let id = seat.id.as_str();
+            Some(SeatStatus {
+                profile: crate::seats::profile_on(seat, &profiles),
+                reached: (caller.as_deref())
+                    .is_none_or(|fp| super::owner::placed_on(st, &snapshot, fp, id)),
+                status: snapshot.statuses.get(id)?,
+            })
         })
         .collect();
     let Ok(own) = serde_json::to_value(own) else {
@@ -871,12 +912,23 @@ async fn with_seats(st: &MgmtState, own: RuntimeStatus, caller: Option<String>) 
     Json(merged_status(own, &seats, caller.as_deref())).into_response()
 }
 
-/// [`with_seats`] on the wire shapes: `seats` in ledger order with the profile each plays as,
-/// `caller` the device's fingerprint. Another device's row loses what `get_status` withholds
-/// from it: who plays, and whether this caller may end it. Only the operator learns the seat.
+/// One seat in [`merged_status`].
+struct SeatStatus<'a> {
+    /// The profile that plays there.
+    profile: Option<String>,
+    /// Whether a call of the caller about its play reaches this seat's host.
+    reached: bool,
+    /// Its host's `/status`.
+    status: &'a serde_json::Value,
+}
+
+/// [`with_seats`] on the wire shapes: `seats` in ledger order, `caller` the device's fingerprint.
+/// Another device's row loses what `get_status` withholds from it: who plays, and whether this
+/// caller may end it. Its own game can't be ended either while no call reaches the seat, as once
+/// it left a person's own account. Only the operator learns the seat.
 fn merged_status(
     mut own: serde_json::Value,
-    seats: &[(Option<String>, &serde_json::Value)],
+    seats: &[SeatStatus<'_>],
     caller: Option<&str>,
 ) -> serde_json::Value {
     use serde_json::Value;
@@ -887,7 +939,12 @@ fn merged_status(
                 .is_some_and(|c| !c.is_empty() && fp.starts_with(c))
         })
     };
-    for (profile, seat) in seats {
+    for SeatStatus {
+        profile,
+        reached,
+        status: seat,
+    } in seats
+    {
         for key in ["sessions", "games", "controllers"] {
             let rows = seat
                 .get(key)
@@ -897,7 +954,7 @@ fn merged_status(
             if rows.is_empty() {
                 continue;
             }
-            // A list the door left out as empty is empty, not absent.
+            // A list this host left out as empty is empty, not absent.
             if !own[key].is_array() {
                 own[key] = Value::Array(Vec::new());
             }
@@ -911,6 +968,8 @@ fn merged_status(
                         o.insert("client".into(), Value::String(String::new()));
                         o.remove("client_name");
                         o.remove("profile");
+                    }
+                    if theirs || !reached {
                         o.remove("endable");
                     }
                     if let (None, Some(profile)) = (caller, profile) {
@@ -925,7 +984,13 @@ fn merged_status(
                 own["downloads"] = Value::Array(Vec::new());
             }
             if let Some(into) = own["downloads"].as_array_mut() {
-                into.extend(rows.iter().cloned());
+                for row in rows {
+                    // A seat that waits for a title repeats the row of the host that downloads it.
+                    let app = &row["app_id"];
+                    if app.is_null() || into.iter().all(|r| r["app_id"] != *app) {
+                        into.push(row.clone());
+                    }
+                }
             }
         }
         for flag in ["video_streaming", "audio_streaming"] {
@@ -933,7 +998,7 @@ fn merged_status(
                 own[flag] = Value::Bool(true);
             }
         }
-        // One representative, as on one host: the door's own first, else the first seat's.
+        // One representative, as on one host: this host's own first, else the first seat's.
         if own["session"].is_null() && !seat["session"].is_null() {
             for key in ["session", "stream", "session_id"] {
                 if let Some(v) = seat.get(key) {
@@ -950,8 +1015,8 @@ fn merged_status(
 /// A compositor backend and whether it is usable now.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct AvailableCompositor {
-    /// Stable id (`kwin` | `gamescope` | `mutter` | `wlroots` | `hyprland` | `niri` | `umbriel` | `mango`);
-    /// pass to `--compositor`.
+    /// Stable id (`kwin` | `gamescope` | `mutter` | `wlroots` | `hyprland` | `niri` | `umbriel` | `mango` |
+    /// `aqueous`); pass to `--compositor`.
     id: String,
     label: String,
     /// Usable now: the live session's compositor, the `PUNKTFUNK_COMPOSITOR` pin, or a backend
@@ -1255,14 +1320,25 @@ pub(crate) async fn get_local_summary(State(st): State<Arc<MgmtState>>) -> Json<
         .as_ref()
         .map(|n| (n.status().paired_clients, n.pending().len() as u32))
         .unwrap_or((0, 0));
+    let seats = st.seats_snapshot().await;
+    let on_seats = || seats.statuses.values();
+    let seat_streams = |flag: &str| on_seats().any(|s| s[flag] == true);
+    let seat_client = || seats.occupants.values().flatten().next()?.name.clone();
     Json(LocalSummary {
         version: crate::version::get().into(),
         // Either plane, like `/status`; GameStream flags alone miss a native session.
-        video_streaming: st.app.gs.streaming.load(Ordering::SeqCst) || !native.is_empty(),
-        audio_streaming: st.app.gs.audio_streaming.load(Ordering::SeqCst) || !native.is_empty(),
-        session,
+        video_streaming: st.app.gs.streaming.load(Ordering::SeqCst)
+            || !native.is_empty()
+            || seat_streams("video_streaming"),
+        audio_streaming: st.app.gs.audio_streaming.load(Ordering::SeqCst)
+            || !native.is_empty()
+            || seat_streams("audio_streaming"),
+        session: session.or_else(|| on_seats().find_map(seat_session)),
         // First live session's name, on either plane: a compat session registers its label.
-        client_name: native.first().and_then(|s| s.client_name.clone()),
+        client_name: match native.first() {
+            Some(first) => first.client_name.clone(),
+            None => seat_client(),
+        },
         paired_clients: st
             .app
             .gs
@@ -1284,16 +1360,45 @@ pub(crate) async fn get_local_summary(State(st): State<Arc<MgmtState>>) -> Json<
         conflicts: crate::detect::summary_labels(crate::detect::snapshot()),
         games: crate::session_status::games()
             .into_iter()
-            .map(|g| match (g.grace_remaining_s, g.state) {
-                (Some(left), _) => {
-                    format!("{} (closing in {}:{:02})", g.title, left / 60, left % 60)
-                }
-                // Untracked: the host cannot follow this process, so say so rather than a bare title.
-                (None, "untracked") => format!("{} (not tracked)", g.title),
-                (None, _) => g.title,
-            })
+            .map(|g| game_label(&g.title, g.state, g.grace_remaining_s))
+            .chain(on_seats().flat_map(seat_games))
             .collect(),
     })
+}
+
+/// A game as the tray names it.
+fn game_label(title: &str, state: &str, grace_remaining_s: Option<u64>) -> String {
+    match (grace_remaining_s, state) {
+        (Some(left), _) => format!("{title} (closing in {}:{:02})", left / 60, left % 60),
+        // Untracked: the host cannot follow this process, so say so rather than a bare title.
+        (None, "untracked") => format!("{title} (not tracked)"),
+        (None, _) => title.to_string(),
+    }
+}
+
+/// The picture a seat streams, from its host's `/status`.
+fn seat_session(status: &serde_json::Value) -> Option<SessionInfo> {
+    let of = |key: &str| u32::try_from(status["session"][key].as_u64()?).ok();
+    Some(SessionInfo {
+        width: of("width")?,
+        height: of("height")?,
+        fps: of("fps")?,
+        capture: None,
+    })
+}
+
+/// A seat's games as the tray names them, from its host's `/status`.
+fn seat_games(status: &serde_json::Value) -> Vec<String> {
+    let rows = status["games"].as_array().into_iter().flatten();
+    rows.filter_map(|g| {
+        let state = g["state"].as_str().unwrap_or_default();
+        Some(game_label(
+            g["title"].as_str()?,
+            state,
+            g["grace_remaining_s"].as_u64(),
+        ))
+    })
+    .collect()
 }
 
 /// GameStream PIN wait. `false` in a native-only build (pairing does not exist); the field stays so the schema matches across flavors.
@@ -1330,6 +1435,22 @@ mod tests {
         assert_eq!(probe_door(&last, || None), None);
     }
 
+    /// A title that downloads for a launch on a seat is one download, listed by both hosts.
+    #[test]
+    fn a_download_a_seat_waits_for_is_listed_once() {
+        let status = |app: &str| serde_json::json!({"downloads": [{"app_id": app}]});
+        let (owner, kid) = (status("epic:quail"), status("epic:quail"));
+        let ben = status("epic:hades");
+        let seats = [&owner, &kid, &ben].map(|status| SeatStatus {
+            profile: None,
+            reached: true,
+            status,
+        });
+        let merged = merged_status(serde_json::json!({}), &seats, None);
+        let listed: Vec<_> = merged["downloads"].as_array().unwrap().iter().collect();
+        assert_eq!(listed, [&owner["downloads"][0], &ben["downloads"][0]]);
+    }
+
     /// The operator learns which seat runs each row; a device sees another's row without who
     /// plays it or the seat's own answer to whether it may end it.
     #[test]
@@ -1340,7 +1461,12 @@ mod tests {
             "games": [{"session_id": 3, "client": "aa11bb22cc33", "title": "Hades",
                        "endable": true}],
         });
-        let seats = [(Some("kid".to_string()), &seat)];
+        let of_kid = |reached| SeatStatus {
+            profile: Some("kid".into()),
+            reached,
+            status: &seat,
+        };
+        let seats = [of_kid(true)];
         let admin = merged_status(serde_json::json!({}), &seats, None);
         assert_eq!(admin["sessions"][0]["seat"], "kid");
         assert_eq!(admin["controllers"][0]["seat"], "kid");
@@ -1357,6 +1483,13 @@ mod tests {
         }
         let own = merged_status(serde_json::json!({}), &seats, Some("aa11bb22cc33dd"));
         assert_eq!(own["games"][0]["endable"], true, "its own game");
+        let left = [of_kid(false)];
+        let left = merged_status(serde_json::json!({}), &left, Some("aa11bb22cc33dd"));
+        assert_eq!(left["games"][0]["title"], "Hades");
+        assert!(
+            left["games"][0].get("endable").is_none(),
+            "no call gets there"
+        );
         assert!(own["games"][0].get("seat").is_none());
     }
 

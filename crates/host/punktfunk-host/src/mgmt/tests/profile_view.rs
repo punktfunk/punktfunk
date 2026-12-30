@@ -113,7 +113,7 @@ fn listed(json: &serde_json::Value) -> Vec<(String, bool)> {
         .collect()
 }
 
-fn row<'a>(json: &'a serde_json::Value, title: &str) -> &'a serde_json::Value {
+pub(super) fn row<'a>(json: &'a serde_json::Value, title: &str) -> &'a serde_json::Value {
     json.get("items")
         .unwrap_or(json)
         .as_array()
@@ -859,6 +859,10 @@ async fn the_box_refuses_a_title_it_does_not_list_by_its_library() {
         let why = crate::library::launch_refusal(&view, id).0;
         assert_eq!(why, "launch_title_not_in_library", "{id}");
     }
+    // The owner's own title, which this host lists and can't start.
+    let owner = crate::library::View::here();
+    let why = crate::library::launch_refusal(&owner, "custom:p1").0;
+    assert_eq!(why, "launch_title_not_on_desktop");
 }
 
 /// A seat lists the owner's Steam shortcut only once the seat service put it into that seat's
@@ -1011,7 +1015,7 @@ fn run_seat_child(
 }
 
 /// The box's answer to [`SEAT_P`]'s seat for `?as=`, read the way a client reads it.
-async fn box_lists(app: &Router, profile: &str) -> serde_json::Value {
+pub(super) async fn box_lists(app: &Router, profile: &str) -> serde_json::Value {
     let (s, json) = send(app, get_req(&format!("/api/v1/library?as={profile}"))).await;
     assert_eq!(s, StatusCode::OK, "{json}");
     json
@@ -1184,6 +1188,21 @@ async fn a_seat_host_keeps_its_own_titles_and_the_box_lists_their_names() {
         "art": {"hero": "https://cdn.example/doom.jpg"}}]);
     assert_eq!(own, want);
     std::fs::write(&out, own.to_string()).unwrap();
+}
+
+/// The box tells a seat's host how a download goes that a launch there waits for. The plugin's
+/// titles stay the box's to write.
+#[tokio::test]
+async fn a_seat_host_takes_a_download_report_and_no_title() {
+    let app = test_app_on(test_state(), None, true);
+    let titles = "/api/v1/library/provider/epic";
+    let (s, j) = send(&app, json_req(Method::PUT, titles, serde_json::json!([]))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{j}");
+    assert_eq!(j["code"], "seat_library_read_only");
+    let report = serde_json::json!({"downloads": []});
+    let put = json_req(Method::PUT, &format!("{titles}/downloads"), report);
+    let (s, j) = send(&app, put).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
 }
 
 /// The box's half of `a_seat_host_keeps_its_own_titles_and_the_box_lists_their_names`.

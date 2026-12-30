@@ -485,7 +485,7 @@ extension Notification.Name {
     public static let punktfunkReleaseCapture = Notification.Name("io.unom.punktfunk.release-capture")
     /// A quick action only the stream view can run, from the dial or a shortcut: `object` is the
     /// session's connection, `userInfo["slot"]` the slot id (`release_input`, `mouse_mode`,
-    /// `minimize`).
+    /// `minimize`). `touch_mode` says the ring switched the touch mode.
     public static let punktfunkStreamSlot = Notification.Name("io.unom.punktfunk.stream-slot")
     /// The quick-action ring's Keyboard slot: show the stream view's soft keyboard, or hide it (iOS).
     public static let punktfunkToggleSoftKeyboard = Notification.Name("io.unom.punktfunk.toggle-soft-keyboard")

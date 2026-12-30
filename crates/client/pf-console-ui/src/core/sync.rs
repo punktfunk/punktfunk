@@ -338,6 +338,11 @@ impl Events {
         self.hosts = seen;
     }
 
+    /// The next [`Self::sync`] tells of the host list though it did not move.
+    pub(crate) fn read_hosts_again(&mut self) {
+        self.hosts.count = None;
+    }
+
     fn look_moved(&mut self, settings: &Settings) -> bool {
         let system = crate::os_theme::os_theme().0;
         let follows = settings.follow_os_theme;

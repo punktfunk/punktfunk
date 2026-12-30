@@ -8,24 +8,25 @@ use crate::render::Event as Did;
 use crate::screens::{Ctx, Outbox, ScreenState, ScreenView};
 use crate::testbed::Testbed;
 use crate::textprobe::Run;
-use crate::theme::{space, Frame};
+use crate::theme::{size, space, Frame};
 use crate::view::{prelude::*, Drawn, Host, Hosted};
 use crate::widgets::{Control, RowSpec, HEADER_H, PLATE_AIR, ROW_H, ROW_MAX_W, SOFT_EDGE};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Color4f, Point, Rect};
 use MenuDir::{Down, Left, Right, Up};
 
-pub(crate) mod blurb;
 mod card;
-mod foot;
+mod cards;
+mod coverflow;
 mod key_tray;
 mod over;
 pub(crate) mod pictures;
 mod pieces;
 mod pill;
 mod prose;
+mod rows;
 pub(crate) mod shapes;
-pub(crate) mod tabs;
+mod tabs;
 mod typing;
 
 /// What a list told its screen.

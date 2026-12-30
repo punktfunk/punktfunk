@@ -164,10 +164,15 @@ finishes.** This happens on a Steam Deck or Linux device that knows your Wi-Fi t
 access point, such as a mesh system. The device then looks for a better access point every five
 minutes, and gets no pictures while it looks.
 
-- In the app's settings under **General**, turn on **Stay on one Wi-Fi access point**. The
-  controller interface also offers this after such a stream. Starting a stream then takes about eight
-  seconds longer.
+The app stops this after the first time: it keeps the device on its access point, which costs one more
+second. The next scan can come only after the device connects to Wi-Fi again, for example after sleep.
+
+- To avoid the first one too, turn on **Stay on one Wi-Fi access point** in the app's settings under
+  **General**. Starting a stream then takes up to eight seconds longer.
 - Or use a cable.
+
+If it keeps coming back every few minutes, the app couldn't stop it by itself, or you chose **Not now**
+when it asked. Turn the setting on.
 
 If the setting is missing on your device, see
 [Stay on one Wi-Fi access point](/docs/client-settings#stay-on-one-wi-fi-access-point).
@@ -246,9 +251,9 @@ and restart.
 | The host is set to stream the monitor “…”, but finds no monitors at all. | Turn that setting off on **Displays**: [Stream a real monitor](/docs/stream-a-monitor) |
 | The host isn't allowed to record its screen. | Allow it: [Black screen from a Mac host](#black-screen-from-a-mac-host) |
 
-niri, Umbriel and mango have their own messages: [niri](/docs/niri#troubleshooting),
-[Umbriel](/docs/umbriel#troubleshooting), [mango](/docs/mango#troubleshooting). If the app
-can't reach the host or isn't let in, see [Connecting and pairing](/docs/troubleshooting-connect).
+niri, Umbriel, mango and Aqueous have their own messages: [niri](/docs/niri#troubleshooting),
+[Umbriel](/docs/umbriel#troubleshooting), [mango](/docs/mango#troubleshooting),
+[Aqueous](/docs/aqueous#troubleshooting). If the app can't reach the host or isn't let in, see [Connecting and pairing](/docs/troubleshooting-connect).
 
 ### "The host accepted the connection but couldn't start the stream"
 

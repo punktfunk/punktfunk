@@ -405,7 +405,7 @@ of the host's service: [HDR → Check it](/docs/hdr#check-it) has the command an
 
 `probe-compositor` exits 0 once the [compositor](/docs/how-it-works#words-used-here) is ready, so a
 script can wait for the desktop. It checks that KWin offers its screencast interface, and that
-Hyprland, niri, Umbriel and mango answer on their control sockets. GNOME, gamescope, Sway and the
+Hyprland, niri, Umbriel, mango and Aqueous answer on their control sockets. GNOME, gamescope, Sway and the
 other wlroots compositors pass once the host finds them.
 
 On Windows, `hdr-p010-selftest` checks how the graphics card converts HDR pictures, with no display

@@ -186,6 +186,32 @@ export function isFullSeat(
 	);
 }
 
+/** A seat whose own host runs now. */
+export interface LiveSeat {
+	id: string;
+	name: string;
+}
+
+/**
+ * The seats whose host keeps sessions and recordings the console's own calls don't show. A
+ * door's calls reach the owner's host, so the owner's seat is not one. The proxy starts a seat
+ * that is down, so only those that run are here to be asked.
+ */
+export function otherSeats(
+	profiles: ProfileAdmin[] | undefined,
+	os: string | undefined,
+	door = false,
+): LiveSeat[] {
+	return (profiles ?? [])
+		.filter(
+			(p) =>
+				!p.owner &&
+				isFullSeat(p, os, door) &&
+				(p.seat?.state === "ready" || p.seat?.state === "occupied"),
+		)
+		.map((p) => ({ id: p.id, name: p.display_name }));
+}
+
 /**
  * True for a profile on a desktop the box made for it: a game only it has runs as that account.
  * A person's own account, a shared desktop and taking turns have no games of their own.

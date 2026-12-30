@@ -45,6 +45,28 @@ vec3 texel(uint x, uint y) {
     return vec3(float((t >> 16) & 0xFFu), float((t >> 8) & 0xFFu), float(t & 0xFFu)) / 255.0;
 }
 
+// sRGB signal in 0..1 to light in 0..1, and back.
+vec3 srgbToLight(vec3 e) {
+    return mix(pow((e + 0.055) / 1.055, vec3(2.4)), e / 12.92, lessThanEqual(e, vec3(0.04045)));
+}
+vec3 lightToSrgb(vec3 l) {
+    return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, lessThanEqual(l, vec3(0.0031308)));
+}
+
+// The colour of the chroma sample at even column `cx` of rows y, y+1, left-sited (H.273 type 0):
+// [1 2 1] across columns cx-1..cx+1 over both rows, averaged in light. Averaging codes darkens
+// a coloured edge. Six equal taps keep their code, so a flat area takes no round trip.
+vec3 chromaSite(uint cx, uint y) {
+    uint xl = cx == 0u ? 0u : cx - 1u;
+    vec3 a = texel(xl, y), b = texel(cx, y), c = texel(cx + 1u, y);
+    vec3 d = texel(xl, y + 1u), e = texel(cx, y + 1u), f = texel(cx + 1u, y + 1u);
+    if (a == b && c == b && d == b && e == b && f == b) {
+        return b;
+    }
+    return lightToSrgb((srgbToLight(a) + 2.0 * srgbToLight(b) + srgbToLight(c)
+        + srgbToLight(d) + 2.0 * srgbToLight(e) + srgbToLight(f)) * 0.125);
+}
+
 // BT.709 — numerically identical to rgb2yuv.comp's lumaY/U/V, scaled to bytes.
 uint lumaB(vec3 c) {
     if (FULL_RANGE) {
@@ -82,14 +104,10 @@ void main() {
             | (lumaB(texel(x0 + 3u, y)) << 24);
         dw[y * pc.y_pitch_w + bx] = w;
     }
-    // One UV word: the block's two chroma samples, left-sited (H.273 type 0): [1 2 1] across
-    // columns cx-1..cx+1 over both rows.
+    // One UV word: the block's two chroma samples.
     uint uvw = 0u;
     for (uint s = 0u; s < 2u; s++) {
-        uint cx = x0 + s * 2u;
-        uint xl = cx == 0u ? 0u : cx - 1u;
-        vec3 a = (texel(xl, y0) + 2.0 * texel(cx, y0) + texel(cx + 1u, y0)
-            + texel(xl, y0 + 1u) + 2.0 * texel(cx, y0 + 1u) + texel(cx + 1u, y0 + 1u)) * 0.125;
+        vec3 a = chromaSite(x0 + s * 2u, y0);
         uvw |= (cbB(a) | (crB(a) << 8)) << (16u * s);
     }
     dw[pc.uv_off_w + by * pc.uv_pitch_w + bx] = uvw;

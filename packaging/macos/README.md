@@ -61,7 +61,7 @@ number as `-v`. The LaunchAgent sits at `Contents/Library/LaunchAgents/`, for
 
 | `-i` | Profile | For | Virtual gamepads |
 |---|---|---|---|
-| `"Developer ID Application"` | the host's Developer ID profile | releases; notarized | yes |
+| `"Developer ID Application"` | the host's Developer ID profile | releases and canaries; notarized | yes |
 | `"Apple Development"` | the host's development profile | this team's own Macs | yes |
 | `-` | none | VMs, contributors | refused by macOS |
 
@@ -80,9 +80,10 @@ Gatekeeper; `bundle.sh` reports `spctl` and goes on.
 
 `notarize.sh` takes `NOTARY_PROFILE` (from `xcrun notarytool store-credentials`), or
 `ASC_API_KEY_PATH`, `ASC_API_KEY_ID` and `ASC_API_ISSUER_ID`. `.gitea/workflows/macos-host.yml`
-runs these four steps on a `v*` tag, attaches the image to the release and publishes it to the
-`punktfunk-host-macos` generic package (`<version>/`, `latest/`; a dispatch with `dmg`:
-`canary/`). Any other push builds an ad hoc image.
+runs these four steps on every push to `main` and on a `v*` tag, and publishes the image to the
+`punktfunk-host-macos` generic package: `<version>/` with `canary/` or `latest/`. A tag also
+attaches it to the release. A dispatch with `dmg` fills `canary/` from its own ref; one without
+builds an ad hoc image. A canary's version is `<major>.<next-minor>.<run number>`.
 
 ## What the maintainer provides
 

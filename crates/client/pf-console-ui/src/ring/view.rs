@@ -1,26 +1,34 @@
 //! What the ring looks like: the picture under it dims, six discs spiral out of a seventh, and a
-//! label under them says what the highlighted one is. The sheet takes the place of the discs.
+//! label under them says what the highlighted one is. The stream's menu takes the place of the discs:
+//! a sheet with what plays at its top, tabs under that, and the tiles of the current one.
 //!
 //! One painter draws all seven discs, from how far the ring is open and how far each disc is lit
 //! ([`Look::arrived`], [`Look::numbers`]). It also says where each of them is, so a press meets it
 //! while it still moves. The ring's editor shows the same [`Dial`] on a card.
 
 use super::spec::Spec;
-use super::state::{Msg, SheetRow, CENTRE};
+use super::state::{Choice, Item, Msg, Tab, CENTRE};
 use crate::anim::springs;
-use crate::glyphs::keycap_text;
+use crate::art::Pic;
+use crate::glyphs::{keycap_text, GlyphStyle, Hint, HintKey};
+use crate::icons::Icon;
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{
-    fade, fill, glow_ring, rim_light, ring_scrim, soft_shadow, space, stroke, Fonts, Frame, W,
+    corner, fade, fill, glow_ring, is_short, rim_light, ring_scrim, size, soft_shadow, space,
+    stroke, Fonts, Frame, Tone, Type, Width, W,
 };
-use crate::view::kit::{List, Pill, Place, Sheet};
+use crate::view::kit::{self, End, Facts, Pill, Place, Row, Sheet, Tabs, TileSpec};
 use crate::view::prelude::*;
+use crate::widgets::cover::draw_cover;
 use crate::widgets::sheet::Shape;
-use crate::widgets::{self, RowSpec, Size, ROW_H};
+use crate::widgets::{self, Size, TAB_STRIP_H};
+use pf_client_core::lucide;
 use pf_client_core::menu_nav::MenuEvent;
+use pf_client_core::overlay_actions::SlotId;
 use pf_l10n::client as c;
-use skia_safe::{Canvas, Color4f, Point, Rect};
+use pf_l10n::{common, console};
+use skia_safe::{Canvas, Color4f, Point, RRect, Rect};
 
 /// Design units at 100 %; the scale of a frame multiplies every metric.
 pub(crate) const RADIUS: f32 = pf_client_core::ring::RING_RADIUS;
@@ -33,8 +41,20 @@ pub(crate) const LABEL_H: f32 = 14.0 * 1.3 + 2.0 * 8.0;
 const RING_AIR: f32 = 16.0;
 /// How far under its place the label comes from.
 const LABEL_RISE: f64 = 8.0;
-/// The sheet's width.
-const SHEET_W: f64 = 520.0;
+/// The menu's width.
+const MENU_W: f64 = 736.0;
+/// The picture of what plays, at the top of the menu, and from it to the words beside it.
+const HEAD_PICTURE: (f64, f64) = (92.0, 52.0);
+const HEAD_GAP: f64 = 14.0;
+/// From the middle of the head up to the middle of its name, and down to that of its host.
+const HEAD_NAME_UP: f64 = 10.0;
+const HEAD_HOST_DOWN: f64 = 13.0;
+/// What is known of the picture stands in a line of its own on a narrow screen.
+const HEAD_LINE: f64 = 26.0;
+/// How many rows of tiles the menu has room for. It has that on each of its tabs, so that it is as
+/// high on all of them, and what is more than that scrolls.
+const ROWS: f64 = 2.0;
+const ROWS_NARROW: f64 = 3.0;
 /// Slot k lags the previous one by this fraction of the twist so the ring unwinds visibly.
 const SLOT_LAG: f32 = 0.06;
 /// Over all of what it stands in.
@@ -69,18 +89,15 @@ pub(super) fn View(
     mid: (f32, f32),
     k: f64,
     label: Option<String>,
-    /// The sheet is over the discs, and holds these rows while the ring is open.
+    /// The menu is over the discs. It is given while the ring is open.
     sheet: bool,
-    rows: Vec<(SheetRow, RowSpec)>,
+    menu: Option<Menu>,
 ) -> Element {
     let still = discs.still;
     let behind = Absent {
         speed: moving(still, Speed::Eased(fade::APPEAR)),
         ..Absent::FADED
     };
-    let (rows, specs): (Vec<SheetRow>, Vec<RowSpec>) = rows.into_iter().unzip();
-    let height = rows.len() as f64 * (ROW_H + space::LIST_ROW_GAP) - space::LIST_ROW_GAP;
-    let stepped = rows.clone();
     let at = (f64::from(mid.0) / k, f64::from(mid.1) / k);
     rsx! {
         column { pin: OVER, shown: open, held: twist, enter: opens(still),
@@ -95,28 +112,173 @@ pub(super) fn View(
                 }
             }
         }
-        if open && sheet {
-            Sheet {
-                width: SHEET_W,
-                height,
-                shape: Shape::Rows,
-                video: true,
-                place: Place::Foot,
-                at_once: still,
-                speed: Speed::Eased(fade::APPEAR),
-                onclose: |()| send(Msg::Menu(MenuEvent::Back)),
-                List {
-                    rows: specs,
-                    at: 0,
-                    card: true,
-                    anew: true,
-                    onpick: move |i: usize| send(Msg::Pick(rows[i].clone())),
-                    onadjust: move |(i, dir): (usize, i32)| {
-                        send(Msg::Adjust(stepped[i].clone(), dir));
-                    },
+        if let Some(menu) = menu {
+            StreamMenu { menu, still }
+        }
+    }
+}
+
+/// The stream's menu, as [`State`](super::state::State) has it.
+#[derive(Clone, PartialEq)]
+pub(super) struct Menu {
+    /// The screen's size, design units.
+    pub(super) screen: (f64, f64),
+    pub(super) glyphs: GlyphStyle,
+    pub(super) head: Head,
+    /// What is known of the stream's picture.
+    pub(super) facts: Vec<String>,
+    pub(super) tabs: Vec<Tab>,
+    pub(super) tab: usize,
+    pub(super) tiles: Vec<(Item, TileSpec)>,
+    /// The choices of the tile that is open, and where they stand.
+    pub(super) list: Option<(Place, Vec<Choice>)>,
+}
+
+impl Menu {
+    /// How high the sheet's content is, design units.
+    fn height(&self) -> f64 {
+        let narrow = self.narrow();
+        let (rows, tile) = match (narrow, is_short(self.screen.1)) {
+            (true, _) => (ROWS_NARROW, size::TILE_H),
+            (false, true) => (ROWS, size::TILE_FLAT_H),
+            (false, false) => (ROWS, size::TILE_H),
+        };
+        let line = if narrow { HEAD_LINE } else { 0.0 };
+        let head = HEAD_PICTURE.1 + line + space::CONTROL_GAP;
+        head + TAB_STRIP_H + rows * (tile + space::TILE_GAP) - space::TILE_GAP
+    }
+
+    fn narrow(&self) -> bool {
+        Width::of(self.screen.0) == Width::Narrow
+    }
+}
+
+/// The strip of tabs, by its name in the tree.
+pub(super) const TABS: &str = "tabs";
+
+#[component]
+fn StreamMenu(menu: Menu, still: bool) -> Element {
+    let (height, narrow) = (menu.height(), menu.narrow());
+    let Menu {
+        glyphs,
+        head,
+        facts,
+        tabs,
+        tab,
+        tiles,
+        list,
+        ..
+    } = menu;
+    let (items, tiles): (Vec<Item>, Vec<TileSpec>) = tiles.into_iter().unzip();
+    let names: Vec<String> = tabs.iter().map(|tab| tab.name().to_owned()).collect();
+    let mut hints = vec![Hint::new(HintKey::Confirm, common::common_select())];
+    // Over the tiles the choices take every key, so no tab can be turned to from there.
+    hints.extend(match list.is_some() {
+        true => vec![Hint::new(HintKey::Back, common::common_back())],
+        false => vec![
+            Hint::new(HintKey::Shoulders, console::console_hint_tabs()),
+            Hint::new(HintKey::Back, common::common_close()),
+        ],
+    });
+    let back = || send(Msg::Menu(MenuEvent::Back));
+    rsx! {
+        Sheet {
+            hints,
+            glyphs,
+            width: MENU_W,
+            height,
+            shape: Shape::Tiles,
+            video: true,
+            at_once: still,
+            onclose: move |()| back(),
+            onhint: move |key| {
+                if key == HintKey::Back {
+                    back();
+                }
+            },
+            tiles,
+            list: tab,
+            ontile: move |i: usize| send(Msg::Pick(items[i].clone())),
+            column { fill: true,
+                row { fill: true, center: true, gap: HEAD_GAP,
+                    paint { grow: true, least: 0.0, painter: Painted::new(head) }
+                    if !narrow && !facts.is_empty() {
+                        row {
+                            Facts { facts: facts.clone(), style: Type::NOTE }
+                            column { width: space::MARK_GAP }
+                        }
+                    }
+                }
+                if narrow {
+                    row { height: HEAD_LINE, center: true,
+                        if !facts.is_empty() {
+                            Facts { facts, style: Type::NOTE }
+                        }
+                    }
+                }
+                column { height: space::CONTROL_GAP }
+            }
+            Tabs {
+                id: TABS,
+                labels: names,
+                at: tab,
+                in_sheet: true,
+                ontab: move |to: usize| send(Msg::Show(tabs[to])),
+                onpick: |()| send(Msg::Tiles),
+            }
+        }
+        if let Some((place, choices)) = list {
+            kit::Menu { place, dims: false, video: true, onclose: move |()| back(),
+                for (i, choice) in choices.into_iter().enumerate() {
+                    Row {
+                        key: "{i}",
+                        low: true,
+                        label: choice.label,
+                        end: if choice.on { End::Check } else { End::None },
+                        autofocus: choice.on,
+                        onpick: move |()| send(Msg::Choose(choice.mode)),
+                    }
                 }
             }
         }
+    }
+}
+
+/// What plays, at the top of the menu: its picture, its name over the name of its host. Without a
+/// picture its words start at the edge, and one name alone stands in the middle.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Head {
+    pub(super) picture: Option<Pic>,
+    pub(super) name: String,
+    pub(super) host: String,
+}
+
+impl Painter for Head {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, HEAD_PICTURE.1 as f32)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
+        let mut x = f64::from(rect.left) + space::MARK_GAP * k;
+        if let Some(Pic(picture)) = &self.picture {
+            let (w, h) = (HEAD_PICTURE.0 * k, HEAD_PICTURE.1 * k);
+            let place = Rect::from_xywh(rect.left, rect.top, w as f32, h as f32);
+            let c = (corner::CONTROL * k) as f32;
+            draw_cover(canvas, picture, place, RRect::new_rect_xy(place, c, c), 1.0);
+            x = f64::from(rect.left) + w + HEAD_GAP * k;
+        }
+        let (cy, room) = (f64::from(rect.center_y()), f64::from(rect.right) - x);
+        let (up, down) = match self.host.is_empty() {
+            true => (0.0, 0.0),
+            false => (HEAD_NAME_UP * k, HEAD_HOST_DOWN * k),
+        };
+        let line = |text: &str, style: Type, cy: f64, tone: Tone| {
+            let words = fonts.at(style, k);
+            let base = cy + words.size() * crate::theme::HALF_CAP;
+            words.draw_clipped(canvas, text, x, base, ui.ink(tone), room);
+        };
+        line(&self.name, Type::NAME, cy - up, Tone::FULL);
+        line(&self.host, Type::CAPTION, cy + down, Tone::SECOND);
     }
 }
 
@@ -377,6 +539,16 @@ fn white(a: f32) -> Color4f {
 /// shortcut (the chord is the face) and any host action beyond the three powers.
 pub(super) fn slot_icon(id: &str, muted: bool) -> Option<crate::icons::Icon> {
     crate::icons::by_name(pf_client_core::overlay_actions::slot_icon(id, muted)?)
+}
+
+/// The icon of a slot's tile. A key combination has the keyboard's, and an action that only its host
+/// knows the one of a tool.
+pub(super) fn tile_icon(slot: &SlotId, spec: &Spec) -> Icon {
+    let own = spec.glyph.or_else(|| slot_icon(&spec.id, spec.muted));
+    own.unwrap_or(match slot {
+        SlotId::Shortcut(_) => Icon(lucide::KEYBOARD),
+        _ => Icon(lucide::WRENCH),
+    })
 }
 
 /// Glow past the edge and a crisp ring, both at `amount`.

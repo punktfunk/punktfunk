@@ -60,6 +60,7 @@ BACKEND = (
     DISPLAY + "linux/hyprland.rs",
     DISPLAY + "linux/kwin/",
     DISPLAY + "linux/kwin_windows.rs",
+    DISPLAY + "linux/aqueous/",
     DISPLAY + "linux/mango/",
     DISPLAY + "linux/mutter/",
     DISPLAY + "linux/mutter.rs",

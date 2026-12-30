@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::platform::Platform;
-use crate::screens::players::{can_rumble, can_test, targets, Missing, Target};
+use crate::screens::players::{can_rumble, can_test, missing, rows_for, Missing, Row};
 use crate::screens::{Device, Pairs, TextEntry};
 use pf_client_core::settings::Label;
 use pf_l10n::client as m;
@@ -285,7 +285,7 @@ fn every_platform_answers_as_pinned() {
         }),
         row(
             "grants card",
-            in_ctx(|ctx| yes(targets(ctx, &[], &[]).contains(&Target::Missing(Missing::Grants)))),
+            in_ctx(|ctx| yes(missing(ctx) == Some(Missing::Grants))),
         ),
         row("add card says", |platform| {
             let said = crate::screens::add_controller::where_text(Pairs::Elsewhere, platform);
@@ -320,8 +320,7 @@ fn every_platform_answers_as_pinned() {
                 device: &device,
                 ..Ctx::test(&mut settings, &library)
             };
-            yes(crate::screens::pad_menu::rows_for(&pads[0], &ctx)
-                .contains(&crate::screens::pad_menu::Row::TurnOff))
+            yes(rows_for(&pads[0], &ctx).contains(&Row::TurnOff))
         }),
         row("steam chord", |platform| {
             let device = Device {

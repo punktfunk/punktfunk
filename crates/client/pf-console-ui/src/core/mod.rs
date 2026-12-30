@@ -113,7 +113,6 @@ pub(crate) enum Takeover {
     SeatWait,
     Connecting,
     Wake,
-    Speed,
     /// This device is a controller for a host: its pads go there, not to the console.
     Controller,
 }

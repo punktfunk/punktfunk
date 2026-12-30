@@ -1012,3 +1012,36 @@ async fn idr_requires_an_active_stream() {
     assert_eq!(send(&app, post()).await.0, StatusCode::ACCEPTED);
     assert!(state.gs.force_idr.load(Ordering::SeqCst));
 }
+
+/// An emulator that fails at once is reported, whatever its title's detect signals still promise.
+/// A wrapper that fails the same way may have started its game, which the scan then looks for.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_emulator_that_fails_at_once_is_a_dead_launch() {
+    let tmp = ConfigDirOverride::new();
+    let entry = |id: &str, kind: &str, value: &str| serde_json::json!({"id": id, "title": id, "launch": {"kind": kind, "value": value}});
+    let rows = [
+        entry("emu", "emulator", "dolphin"),
+        entry("wrap", "command", "true"),
+    ];
+    let library = serde_json::json!({ "entries": rows });
+    std::fs::write(tmp.path().join("library.json"), library.to_string()).unwrap();
+    let told = |id: &str| {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let spec = crate::library::DetectSpec::dir(tmp.path());
+        let mut req = crate::gamelease::tests::req(id, spec, false);
+        req.child = Some((std::process::Command::new("false").spawn().unwrap(), true));
+        req.outcome = Some(tx);
+        let _lease = crate::gamelease::open(req, Box::new(|| {}));
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < by {
+            if let Ok(outcome) = rx.try_recv() {
+                return Some(outcome.message_id);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        None
+    };
+    assert_eq!(told("custom:emu").as_deref(), Some("launch_closed_at_once"));
+    assert_eq!(told("custom:wrap"), None);
+}

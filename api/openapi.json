@@ -951,7 +951,7 @@
           "diagnostics"
         ],
         "summary": "Export a session's diagnostics",
-        "description": "One zip to attach to a bug report, under 10 MB: the host's debug log, its log files and the\nsystem's, gamescope's, the logs the device sent since the session began, the session's\nbitrate record and performance recording, the checks and the settings. `about.txt` in it says\nwhat was cut or unreadable. The file names devices, addresses and games.\n\n`session` is an `id` from `GET /session/last`. Without one the zip is about the host.",
+        "description": "One zip to attach to a bug report, under 10 MB: the host's debug log, its log files and the\nsystem's, gamescope's, the logs the device sent since the session began, the session's\nbitrate record and performance recording, the checks and the settings. `about.txt` in it says\nwhat was cut or unreadable. The file names devices, addresses and games.\n\n`session` is an `id` from `GET /session/last`. Without one the zip is about the host, with the\nlog of each seat that runs. `seat` is the profile whose seat host the session ran on, for an\n`id` from that host's own list.",
         "operationId": "exportDiagnostics",
         "parameters": [
           {
@@ -963,6 +963,15 @@
               "type": "integer",
               "format": "int64",
               "minimum": 0
+            }
+          },
+          {
+            "name": "seat",
+            "in": "query",
+            "description": "The profile whose seat host is asked",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -984,7 +993,17 @@
             }
           },
           "404": {
-            "description": "No finished session with that id",
+            "description": "No finished session, or no profile, with that id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The profile has no seat",
             "content": {
               "application/json": {
                 "schema": {
@@ -995,6 +1014,16 @@
           },
           "500": {
             "description": "Couldn't put the export together",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The seat's host doesn't answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -1967,7 +1996,7 @@
             }
           },
           "409": {
-            "description": "Another install holds the prefix",
+            "description": "Another install or removal of it is under way",
             "content": {
               "application/json": {
                 "schema": {
@@ -2172,7 +2201,7 @@
           "emulators"
         ],
         "summary": "Install an emulator",
-        "description": "Fetches the emulator through its own release channel (Flatpak on Linux, the official\nportable build on Windows), verifies it, and places it under the host's emulator prefix.\nReinstalls an existing copy. Admin lane only.",
+        "description": "Fetches the emulator through its own release channel (Flatpak on Linux, the official\nportable build on Windows), verifies it, and places it under the host's emulator prefix.\nReinstalls an existing copy. An install that takes longer than a few seconds answers 202 and\nruns on: the emulator's row in the list shows it, then its failure if it has one. Admin lane\nonly.",
         "operationId": "installEmulator",
         "parameters": [
           {
@@ -2196,6 +2225,9 @@
               }
             }
           },
+          "202": {
+            "description": "Still installing; the emulator's row in the list shows it"
+          },
           "400": {
             "description": "Not offered on this OS, or never installed by policy",
             "content": {
@@ -2216,6 +2248,16 @@
               }
             }
           },
+          "403": {
+            "description": "A Linux seat's host: the box's owner installs its emulators",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Not in the catalog",
             "content": {
@@ -2227,7 +2269,7 @@
             }
           },
           "409": {
-            "description": "Another install holds the prefix",
+            "description": "Another install or removal of it is under way",
             "content": {
               "application/json": {
                 "schema": {
@@ -2363,7 +2405,7 @@
           "emulators"
         ],
         "summary": "Remove a managed emulator",
-        "description": "Takes the release's files away and keeps the emulator's own data unless `purge` is set.\nA Flatpak is uninstalled. Grants on its folder stay until the operator forgets them.",
+        "description": "Takes the release's files away and keeps the emulator's own data unless `purge` is set.\nA Flatpak is uninstalled. Grants on its folder stay until the operator forgets them. A\nremoval that takes longer than a few seconds answers 202 and runs on: the emulator's row in\nthe list shows it, then its failure if it has one.",
         "operationId": "removeEmulator",
         "parameters": [
           {
@@ -2387,11 +2429,24 @@
           "required": true
         },
         "responses": {
+          "202": {
+            "description": "Still removing; the emulator's row in the list shows it"
+          },
           "204": {
             "description": "Removed"
           },
           "401": {
             "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A Linux seat's host: the box's owner removes its emulators",
             "content": {
               "application/json": {
                 "schema": {
@@ -2411,7 +2466,7 @@
             }
           },
           "409": {
-            "description": "Another install holds the prefix",
+            "description": "Another install or removal of it is under way",
             "content": {
               "application/json": {
                 "schema": {
@@ -3247,7 +3302,7 @@
           "gpu"
         ],
         "summary": "Set the GPU preference",
-        "description": "`auto` = env pin else max VRAM on Windows, NVIDIA else the encode render node on Linux;\n`manual` pins capture+encode. Applies to the next session.\nAn absent preferred GPU falls back to auto rather than failing the session.",
+        "description": "`auto` = env pin else max VRAM on Windows, NVIDIA else the encode render node on Linux;\n`manual` pins capture+encode. Applies to the next session.\nAn absent preferred GPU falls back to auto rather than failing the session. A seat's host\nfollows the box's preference and refuses one of its own.",
         "operationId": "setGpuPreference",
         "requestBody": {
           "content": {
@@ -3282,6 +3337,16 @@
           },
           "401": {
             "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A seat's host: the box picks the GPU",
             "content": {
               "application/json": {
                 "schema": {
@@ -13095,7 +13160,7 @@
     "schemas": {
       "AccessFailure": {
         "type": "object",
-        "description": "An install a row asked for that did not land, until the row's next try.",
+        "description": "An install a row asked for that did not land, until the row's next try or until another\ninstall of the same thing lands.",
         "required": [
           "path",
           "error"
@@ -13392,7 +13457,7 @@
               "string",
               "null"
             ],
-            "description": "On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it."
+            "description": "To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy\nreaches it. Absent for a row of the host that answers."
           },
           "session_id": {
             "type": "integer",
@@ -14054,7 +14119,7 @@
           },
           "id": {
             "type": "string",
-            "description": "Stable id (`kwin` | `gamescope` | `mutter` | `wlroots` | `hyprland` | `niri` | `umbriel` | `mango`);\npass to `--compositor`."
+            "description": "Stable id (`kwin` | `gamescope` | `mutter` | `wlroots` | `hyprland` | `niri` | `umbriel` | `mango` |\n`aqueous`); pass to `--compositor`."
           },
           "label": {
             "type": "string"
@@ -14871,7 +14936,7 @@
               "string",
               "null"
             ],
-            "description": "On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it."
+            "description": "To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy\nreaches it. Absent for a row of the host that answers."
           },
           "shared_pad_slot": {
             "type": "integer",
@@ -16046,6 +16111,17 @@
           "home"
         ],
         "properties": {
+          "change": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccessWalk",
+                "description": "The install under way, whether the operator or a plugin's request started it, or the\nremoval under way."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "detected": {
             "type": "array",
             "items": {
@@ -16058,6 +16134,13 @@
           },
           "id": {
             "type": "string"
+          },
+          "install_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the operator's last install did not land, until the next try."
           },
           "managed": {
             "oneOf": [
@@ -16082,6 +16165,17 @@
               "type": "string"
             },
             "description": "Platform ids the emulator plays."
+          },
+          "purgeable": {
+            "type": "boolean",
+            "description": "Whether removing the managed copy can delete its settings and saves too. `false` when they\naren't this account's alone, as with one save folder for every seat on Windows."
+          },
+          "remove_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the operator's last removal failed, until the next try."
           }
         }
       },
@@ -16756,7 +16850,7 @@
               },
               "state": {
                 "type": "string",
-                "description": "The download's state, or `removed` after an uninstall."
+                "description": "The download's state, or `removed` after an uninstall. On a seat's host `wanted`: a\nlaunch there waits for the box to download the title."
               },
               "title": {
                 "type": "string"
@@ -17069,6 +17163,12 @@
                 "propertyNames": {
                   "type": "string"
                 }
+              },
+              "first_seen_unix_ms": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Unix ms this host first listed the title, kept when it leaves and returns. 0 for one\nlisted before the host kept the time. Absent on the Game Mode tile.",
+                "minimum": 0
               },
               "icon": {
                 "type": [
@@ -18117,6 +18217,10 @@
             ],
             "description": "Whether hooks and prep steps marked `elevated` run as administrator: `true` once an\nadministrator ran `punktfunk-host hooks elevated on` here. `null` where commands can't\nelevate (every OS but Windows), and for every lane but the admin one."
           },
+          "encoder": {
+            "type": "string",
+            "description": "The encoder of the running session, else of the last one since the host started, such as\n`nvenc`, `vaapi-native` or `software`. Absent before the first."
+          },
           "fingerprint": {
             "type": [
               "string",
@@ -18133,6 +18237,10 @@
             "type": "string",
             "description": "GFE version advertised to Moonlight clients."
           },
+          "gpu": {
+            "type": "string",
+            "description": "Name of the GPU: the one a running session encodes on, else the one the next opens on.\nAbsent on a door and on a box with none."
+          },
           "hostname": {
             "type": "string"
           },
@@ -18142,7 +18250,7 @@
           },
           "local_play": {
             "type": "boolean",
-            "description": "This host has a screen of its own and starts games there for a client on the same\ndevice (`POST /game/launch`). `false` on a seat and on the door."
+            "description": "This host starts games on a screen of its own for a client on the same device\n(`POST /game/launch`). A door says so too: the owner's host takes that launch, and names\nits own reason when it has no screen. `false` on a seat."
           },
           "os": {
             "type": "string",
@@ -19351,14 +19459,14 @@
         "properties": {
           "audio_streaming": {
             "type": "boolean",
-            "description": "True while audio is streaming on either plane (same rule as `video_streaming`)."
+            "description": "True while audio is streaming (same rule as `video_streaming`)."
           },
           "client_name": {
             "type": [
               "string",
               "null"
             ],
-            "description": "First live session's display name (trust-store, else connect-time). `null` when idle or\nnameless."
+            "description": "First live session's display name (trust-store, else connect-time), else a seat's. `null`\nwhen idle or nameless."
           },
           "conflicts": {
             "type": "array",
@@ -19372,7 +19480,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Compact labels (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes."
+            "description": "Compact labels, the seats' games included (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes."
           },
           "invite_knocks": {
             "type": "integer",
@@ -19412,7 +19520,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SessionInfo",
-                "description": "GameStream launch if present, else the first live native session. `null` when idle."
+                "description": "GameStream launch if present, else the first live native session, else a seat's. `null`\nwhen idle."
               },
               {
                 "type": "null"
@@ -19432,7 +19540,7 @@
           },
           "video_streaming": {
             "type": "boolean",
-            "description": "Video streaming on either plane. The GameStream flag alone misses native sessions."
+            "description": "Video streaming on either plane or on a seat. The GameStream flag alone misses native\nsessions."
           }
         }
       },
@@ -21987,7 +22095,7 @@
         "properties": {
           "purge": {
             "type": "boolean",
-            "description": "Also delete the emulator's own data (config, saves)."
+            "description": "Also delete the emulator's own data (config, saves). Refused, with nothing removed, for\nan emulator whose row says `purgeable: false`."
           }
         }
       },
@@ -22981,7 +23089,7 @@
               "string",
               "null"
             ],
-            "description": "On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it."
+            "description": "To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy\nreaches it. Absent for a row of the host that answers."
           },
           "shared_pad_slot": {
             "type": "integer",

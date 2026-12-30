@@ -809,3 +809,41 @@ async fn blank_token_rejected() {
     .unwrap_err();
     assert!(err.to_string().contains("no token"), "{err}");
 }
+
+/// A host's GPU and encoder reach a paired device and nothing without a pairing.
+#[tokio::test]
+async fn a_hosts_facts_need_a_pairing() {
+    let store = crate::test_support::scratch().join("pf-mgmt-host-facts.json");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(
+        crate::native_pairing::NativePairing::load_with(Some(store), None, false).unwrap(),
+    );
+    np.add("desk", "deadbeefcafe").unwrap();
+    let app = test_app_native(test_state(), np);
+    let _streaming = pf_gpu::session_begin(pf_gpu::ActiveGpu {
+        id: "10de-2c05-0".into(),
+        name: "Invented GPU".into(),
+        vendor_id: pf_gpu::VENDOR_NVIDIA,
+        backend: "nvenc",
+    });
+    let asked_by = |fp: Option<&str>| {
+        let mut req = get_req("/api/v1/host");
+        req.extensions_mut()
+            .insert(PeerCertFingerprint(fp.map(str::to_string)));
+        // A token of no one's, so `send` adds none of its own.
+        req.headers_mut()
+            .insert("authorization", "Bearer nobody".parse().unwrap());
+        req
+    };
+    for fp in [None, Some("0123456789ab")] {
+        let (status, body) = send(&app, asked_by(fp)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{fp:?}");
+        assert!(body.get("gpu").is_none(), "{body}");
+        assert!(body.get("encoder").is_none(), "{body}");
+    }
+    let (status, body) = send(&app, asked_by(Some("deadbeefcafe"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["gpu"], "Invented GPU", "{body}");
+    assert_eq!(body["encoder"], "nvenc", "{body}");
+    assert_eq!(body["version"], crate::version::get(), "{body}");
+}

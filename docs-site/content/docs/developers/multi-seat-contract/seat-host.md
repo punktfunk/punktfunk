@@ -47,6 +47,9 @@ one virtual screen, at the resolution and refresh rate of the device that plays 
 - `GET /display/settings` lists nothing in `enforced`, and per device only `max_mode`, `scale`,
   `mode_conflict`, and on Linux `identity`. Every display settings or session settings write
   answers 409.
+- The graphics card picked in the box's web console is every seat's too: `gpu-settings.json` in
+  `PUNKTFUNK_TRUST_DIR`. A change reaches the seat's next session, and `PUT /gpus/preference` on a
+  seat answers 409.
 
 ## The Seat defaults
 
@@ -61,6 +64,7 @@ seat re-reads the file when it changes, so a change reaches the seat's next sess
 | `takeover` | A device may end another device's stream on a seat, by the rule above. |
 | `library_writable` | Linux: seats update games and install them into the owner's Steam libraries. The daemon reads this from the box's copy when a seat starts. |
 | `dualsense_usbip` | The box's own **DualSense over USB/IP** switch. When it is on, a seat's virtual DualSense is a USB/IP device with a sound card, as the box's is. |
+| `clipboard` | The box's **Shared clipboard** policy (`off`, `text` or `files`), applied to each seat's next session. |
 | `browser`, `browser_origins` | Each seat has a listener of its own for browser clients (its *browser plane*), and admits pages from those origins. |
 | `background_input` | Windows: every app a seat starts reads GameInput in the background. |
 | `ipv6`, `ipv6_public` | Each seat listens on IPv6, and answers public IPv6 addresses, when the box does. |
@@ -81,6 +85,9 @@ The seat never writes the pairing store or the profiles.
   console applies at the seat's next check, and within about three seconds to a running session. A
   lower access level takes effect there, and an unpaired device, an expired pairing or a removed
   profile ends the session.
+- A player number picked in the web console for a session on a seat goes to the seat's host, which
+  applies it to that session. The box then stores it with the device's pairing, if its own records
+  place that device on that seat, so the device's next session starts as the same player.
 - The seat creates its own certificate and key, and keeps them in `PUNKTFUNK_CONFIG_DIR`. It never
   uses the box's. While the seat runs, the supervisor records the SHA-256 of its certificate in the
   ledger.
@@ -104,6 +111,9 @@ user, and answers every change to the box's library with 409.
 - When a plugin holds a launch until it has finished its own work, a seat's launch waits for the
   box's plugins. The box's host runs them, then releases the launch on the seat. The door does the
   same on Linux ([Events](/docs/developers/multi-seat-contract/door#events)).
+- When a launch on a seat needs a title that isn't installed, the box's host asks the plugin that lists
+  it, and repeats that plugin's progress to the seat's host. The seat's host takes those reports and no
+  other write under `library/provider/`. The door does the same on Linux.
 - The box host's routes for saves and firmware take `?profile=<id>` for a profile with a seat. They
   read and write that seat account's copies, in its Windows profile folder. A seat host answers those
   routes with 409.
@@ -185,7 +195,7 @@ files:
 | `library-overrides.json` | Its overrides per game and per source | Yes |
 | `library-picks.json` | Its choices of cover art | Yes |
 | `session-settings.json` | Its session settings. Only a profile with a seat of its own has them. | Yes |
-| `library-accounts.json` | The [launcher accounts](/docs/developers/writing-plugins/recipes#tell-accounts-apart) the profile plays as. It doesn't add to the box's file, which is the owner's choice. A profile with a seat has none: of the box's titles, its seat lists what the owner's choice shows. | Yes |
+| `library-accounts.json` | The [launcher accounts](/docs/developers/writing-plugins/recipes#tell-accounts-apart) the profile plays as. It doesn't add to the box's file, which is the owner's choice. A profile with a seat has none: its seat lists every game installed on the box, and of the owner's Steam shortcuts those the owner's choice shows. | Yes |
 | `library-age-limit.json` | The strictest age rating the profile sees, and the titles allowed past it. When the file can't be read, the mildest rating is the limit. | No |
 | `own-titles.json` | The names and details of [its own titles](#a-profiles-own-titles) | No |
 | `own-metadata.json` | What the box's Art & Metadata sources found for its own titles | No |

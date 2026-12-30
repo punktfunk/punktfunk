@@ -41,6 +41,8 @@ pub(crate) fn Card(
             padding: space::LIST_INSET,
             group: Group::Column,
             recoil: Recoil::Each(Axis::Vertical),
+            // A row that comes or goes takes the card's edge along.
+            moves_children: true,
             paint {
                 pin: Pin { x: Align::Fill, y: Align::Fill, air: 0.0 },
                 painter: Painted::new(Plate),

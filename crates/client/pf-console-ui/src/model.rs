@@ -58,7 +58,7 @@ pub struct PresetChip {
 pub struct HostRow {
     /// Fingerprint when pinned, else `addr:port` — cursor identity across snapshot churn.
     pub key: String,
-    /// The store record's stable id (`KnownHost::id`), what "Make default host" points at.
+    /// The store record's stable id (`KnownHost::id`), which names the host in use.
     /// `None` on a merely discovered row; `serde(default)` for a producer that omits it.
     #[serde(default)]
     pub id: Option<String>,
@@ -72,6 +72,11 @@ pub struct HostRow {
     pub saved: bool,
     /// mDNS advert or last probe succeeded.
     pub online: bool,
+    /// Nobody knows yet whether the host answers: it has not been asked since the app started. Such
+    /// a row is not `online` and has no `can_wake`, and nothing says that its host is away. A producer
+    /// that leaves it out has asked every host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unasked: bool,
     /// Joined through an invite, and whether that invite ended. Such a host has no online state
     /// and answers no request. `None`, which a producer may leave out: no invite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,10 +176,15 @@ impl HostRow {
         self.paired && self.invite_ended.is_none()
     }
 
+    /// The host was asked and did not answer. This device's own is always here.
+    pub(crate) fn away(&self) -> bool {
+        !self.online && !self.unasked && !self.local
+    }
+
     /// OK on this card wakes its host before it connects: the host sleeps, has a MAC, and
     /// Auto-wake is on.
     pub fn wakes_on_ok(&self) -> bool {
-        !self.online && self.can_wake && !self.auto_wake_off
+        self.away() && self.can_wake && !self.auto_wake_off
     }
 
     /// The host half of [`Self::key`]: commands, bindings and the store address the host,
@@ -1114,6 +1124,10 @@ pub enum ConsoleCmd {
         mgmt: u16,
         fp_hex: String,
         req: RequestKey,
+        /// The profile whose library it is: the one that this console plays as unasked. The sides
+        /// of a split screen can differ in it. A bridge has one side, and reads its own record.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     /// Re-read running titles (`GET /api/v1/status`) without touching the catalog.
     /// Not [`Self::FetchLibrary`]: that sets `Loading` and would replace the shelf
@@ -1182,6 +1196,9 @@ pub enum ConsoleCmd {
         port: u16,
         fp_hex: String,
         host_name: String,
+        /// As [`Self::FetchLibrary`]'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     /// The person left the pad session of `req`, or cancelled its dial: close its connection.
     LeavePadSession {
@@ -1458,6 +1475,7 @@ impl ConsoleCmd {
             mgmt: host.mgmt_port,
             fp_hex: host.fp_hex.clone(),
             req: RequestKey::new(&host.fp_hex),
+            profile: host.remembered().map(|p| p.id.clone()),
         }
     }
 
@@ -1469,6 +1487,7 @@ impl ConsoleCmd {
             port: host.port,
             fp_hex: host.fp_hex.clone(),
             host_name: host.name.clone(),
+            profile: host.remembered().map(|p| p.id.clone()),
         }
     }
 

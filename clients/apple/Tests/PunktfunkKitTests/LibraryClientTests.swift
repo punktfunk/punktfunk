@@ -131,6 +131,40 @@ final class LibraryClientTests: XCTestCase {
         }
     }
 
+    /// `clients/shared/play-number-vectors.json`, which Rust and Kotlin replay too: nobody has
+    /// the totals, and a person their own numbers, none on a title they never launched.
+    func testATitleHasThePlayNumbersOfWhoAsked() async throws {
+        let doc = try SharedVector.load("play-number-vectors.json")
+        for list in ["library", "hidden_list"] {
+            let cases = try XCTUnwrap(doc[list] as? [[String: Any]])
+            XCTAssertFalse(cases.isEmpty)
+            for c in cases {
+                let name = c["name"] as? String ?? ""
+                let pick = c["pick"] as? String
+                let host = c["host"] as? [String: [String: Any]] ?? [:]
+                let get = { (path: String) async throws -> HTTPResponse in
+                    guard let answer = host[path], let status = answer["status"] as? Int else {
+                        return HTTPResponse(status: 404, body: Data())
+                    }
+                    let body = try JSONSerialization.data(withJSONObject: answer["body"] as Any)
+                    return HTTPResponse(status: status, body: body)
+                }
+                let games = list == "library"
+                    ? try await LibraryClient.catalog(as: pick, get).games
+                    : try await HideForMe.fetchHidden(profile: XCTUnwrap(pick), get)
+                let expect = try JSONSerialization.data(withJSONObject: c["expect"] as Any)
+                let want = try JSONDecoder().decode([String: GameStats?].self, from: expect)
+                // The stored catalog keeps the numbers that were shown.
+                let stored = try JSONDecoder().decode(
+                    [GameEntry].self, from: JSONEncoder().encode(games))
+                for games in [games, stored] {
+                    let shown = Dictionary(uniqueKeysWithValues: games.map { ($0.id, $0.stats) })
+                    XCTAssertEqual(shown, want, name)
+                }
+            }
+        }
+    }
+
     func testACursorIsEncodedIntoThePagePath() {
         XCTAssertEqual(LibraryClient.pagePath(cursor: nil), "/api/v1/library/page?limit=200")
         XCTAssertEqual(

@@ -494,7 +494,7 @@ pub fn device_name() -> String {
 /// OS hostname, or `None` if missing/useless. Strip `.local` (mDNS host label). Reject
 /// `localhost` — it labels nothing.
 #[cfg(unix)]
-fn os_hostname() -> Option<String> {
+pub fn os_hostname() -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: `gethostname` writes at most `len` bytes into the caller's buffer; this one is a
     // stack array we own and pass its true length. A truncating write may omit the NUL, which
@@ -510,7 +510,7 @@ fn os_hostname() -> Option<String> {
 
 /// Windows: `COMPUTERNAME` is always set, so the env step never falls through. Avoid winsock.
 #[cfg(not(unix))]
-fn os_hostname() -> Option<String> {
+pub fn os_hostname() -> Option<String> {
     None
 }
 
@@ -1827,6 +1827,20 @@ impl NativeClient {
     pub fn wifi_scan_stalled(&self) -> u32 {
         let watch = self.shared.wifi_scan.lock().unwrap();
         watch.as_ref().map_or(0, |w| w.stalled())
+    }
+
+    /// Whether a Wi-Fi scan stalled the stream and the last scan ended within `fresh`.
+    pub fn wifi_scan_just_over(&self, fresh: Duration) -> bool {
+        let watch = self.shared.wifi_scan.lock().unwrap();
+        watch.as_ref().is_some_and(|w| w.just_over(fresh))
+    }
+
+    /// The embedder stopped this device's scans: [`wifi_scan_stalled`](Self::wifi_scan_stalled)
+    /// is 0 until another scan stalls the stream.
+    pub fn wifi_scans_stopped(&self) {
+        if let Some(watch) = self.shared.wifi_scan.lock().unwrap().as_ref() {
+            watch.stopped();
+        }
     }
 
     /// Whether a burst is in flight — an embedder speed test or the startup capacity probe. Loss

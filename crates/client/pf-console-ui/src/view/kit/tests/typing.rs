@@ -5,7 +5,8 @@ use super::*;
 use crate::input::Key as Hard;
 use crate::platform::Platform;
 use crate::screens::Focus;
-use crate::view::kit::{Blurb, Keyboard, Typed, Typing};
+use crate::theme::Type;
+use crate::view::kit::{Keyboard, Typed, Typing};
 use crate::widgets::{key_rows, permits, Charset, Entry, Key, Layer};
 
 #[derive(Debug)]
@@ -106,7 +107,10 @@ impl ScreenState for Form {
 fn Fields(rows: Vec<RowSpec>, typing: Option<Typing>, line: bool) -> Element {
     rsx! {
         if line {
-            Blurb { words: "What this device is called", yields: true }
+            column { yields: true,
+                text { style: Type::CAPTION, "What this device is called" }
+                column { height: 20.0, yields: true }
+            }
         }
         List {
             rows: rows.clone(),

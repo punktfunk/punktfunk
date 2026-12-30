@@ -33,14 +33,15 @@ graph TD
 The **update manifest** is the signed file, one per channel, that hosts and apps read to learn about
 a newer version. It names:
 
-- the Windows host's installers, and on stable the Mac host's disk image
+- the Windows host's installers
+- the Mac host's disk image (`macos_host_arm64`)
 - the Windows client's installers (`windows_client`, `windows_client_arm64`), with the client's own
-  version. On canary that is the newest published client build, because the client builds in a
-  workflow of its own.
+  version
 - on stable, `notes`: the lead of the release notes, cut out by `scripts/ci/release-lead.py`, which
   the apps show in their update dialog
 
-A file the release doesn't have is left out of the manifest.
+On canary, the Mac host and the Windows client build in workflows of their own. The manifest names the
+newest published build of each, with that build's version. A file the release doesn't have is left out.
 
 **Versions** come from the git tags. `scripts/ci/pf-version.sh` and its PowerShell twin
 `pf-version.ps1` derive every one, so nobody bumps a number to move canary: cutting `v0.40.0` moves

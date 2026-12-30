@@ -416,49 +416,84 @@ pub struct GpuPreference {
     pub gpu: Option<PreferredGpu>,
 }
 
+/// The preference's file, in the config dir of the host that the console writes.
+const FILE: &str = "gpu-settings.json";
+
 /// Preference store: in-memory value + JSON file. Private dir, temp write +
 /// atomic rename; the in-memory value is untouched if the disk write fails.
 pub struct GpuPrefStore {
     path: PathBuf,
     cur: Mutex<GpuPreference>,
+    /// The file is the box's: read again on every [`Self::get`], and never written.
+    follows: bool,
 }
 
 impl GpuPrefStore {
-    /// Missing/corrupt file ⇒ Auto. Never fail host startup over settings.
+    /// This host's own file.
     pub fn load_from(path: PathBuf) -> Self {
-        let cur = match std::fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<GpuPreference>(&bytes) {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::warn!(path = %path.display(), error = %e, "gpu-settings.json unreadable — using default (Auto)");
-                    GpuPreference::default()
-                }
-            },
-            Err(_) => GpuPreference::default(),
-        };
         GpuPrefStore {
+            cur: Mutex::new(read(&path)),
             path,
-            cur: Mutex::new(cur),
+            follows: false,
+        }
+    }
+
+    /// The box's file, on a seat's host.
+    fn following(path: PathBuf) -> Self {
+        GpuPrefStore {
+            follows: true,
+            ..Self::load_from(path)
         }
     }
 
     pub fn get(&self) -> GpuPreference {
+        if self.follows {
+            return read(&self.path);
+        }
         self.cur.lock().unwrap().clone()
+    }
+
+    /// Whether the pick is the box's, which nothing here can change.
+    pub fn follows_box(&self) -> bool {
+        self.follows
     }
 
     /// Persist then apply. Memory changes only after the disk write succeeds.
     pub fn set(&self, pref: GpuPreference) -> Result<()> {
+        if self.follows {
+            anyhow::bail!("a seat's graphics card is the box's to pick");
+        }
         pf_paths::replace_secret_file(&self.path, &serde_json::to_vec_pretty(&pref)?)?;
         *self.cur.lock().unwrap() = pref;
         Ok(())
     }
 }
 
+/// The preference in `path`. Missing/corrupt file ⇒ Auto. Never fail host startup over settings.
+fn read(path: &std::path::Path) -> GpuPreference {
+    let Ok(bytes) = std::fs::read(path) else {
+        return GpuPreference::default();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        tracing::warn!(path = %path.display(), error = %e, "gpu-settings.json unreadable — using default (Auto)");
+        GpuPreference::default()
+    })
+}
+
 /// Process-wide preference store, loaded once. Selection happens inside
-/// capture/encode setup where no app state is threaded.
+/// capture/encode setup where no app state is threaded. A seat follows the box's
+/// pick; the owner's host at a door keeps the box's in its own file.
 pub fn prefs() -> &'static GpuPrefStore {
     static STORE: OnceLock<GpuPrefStore> = OnceLock::new();
-    STORE.get_or_init(|| GpuPrefStore::load_from(pf_paths::config_dir().join("gpu-settings.json")))
+    STORE.get_or_init(|| store_of(pf_paths::seat::role(), pf_paths::seat::trust_dir()))
+}
+
+/// The store of a host in `role`, whose trust dir is `trust`.
+fn store_of(role: pf_paths::seat::HostRole, trust: Option<PathBuf>) -> GpuPrefStore {
+    match trust.filter(|_| role.follows_contract()) {
+        Some(trust) => GpuPrefStore::following(trust.join(FILE)),
+        None => GpuPrefStore::load_from(pf_paths::config_dir().join(FILE)),
+    }
 }
 
 // --- Selection ---
@@ -738,6 +773,28 @@ pub fn resolve_render_adapter_luid() -> Option<windows::Win32::Foundation::LUID>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A seat's host takes the box's pick, a later one too, and stores none of its own. Every
+    /// other host, the owner's at a door included, keeps its own file.
+    #[test]
+    fn a_seat_follows_the_box_s_pick() {
+        use pf_paths::seat::HostRole;
+        let trust = std::env::temp_dir().join(format!("pf-gpu-seat-{}", std::process::id()));
+        std::fs::create_dir_all(&trust).unwrap();
+        for role in HostRole::ALL {
+            let store = store_of(role, Some(trust.clone()));
+            assert_eq!(store.follows_box(), role.follows_contract(), "{role:?}");
+            if !store.follows_box() {
+                continue;
+            }
+            for mode in [GpuMode::Manual, GpuMode::Auto] {
+                let pick = GpuPreference { mode, gpu: None };
+                std::fs::write(trust.join(FILE), serde_json::to_vec(&pick).unwrap()).unwrap();
+                assert_eq!(store.get(), pick);
+            }
+            assert!(store.set(GpuPreference::default()).is_err());
+        }
+    }
 
     #[test]
     fn metal_names_map_to_their_vendor() {

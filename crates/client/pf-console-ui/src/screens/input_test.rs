@@ -1,16 +1,17 @@
-//! A live controller test: the card's controller drawn large, each button lit while held, the
-//! sticks tilting and the triggers filling, and the last thing that moved named. Raised from a
-//! pad card's menu on the Controllers tab. [`view`] is what it looks like. The test reads and draws
-//! that card's controller, whichever controller opened the menu.
+//! A live controller test: the controller drawn large, each button lit while held, the sticks
+//! tilting and the triggers filling, and the last thing that moved named. Raised by a controller's
+//! row on the Controllers tab. [`view`] is what it looks like. The test reads and draws that
+//! controller, whichever controller opened it.
 //!
 //! While it is on top the shell asks the host for [`PadTestState`]s and the host stops
 //! turning the pad into menu moves ([`crate::model::ConsoleCmd::PadTest`]), so B shows as a
 //! button instead of backing out. Holding B for [`HOLD_TO_LEAVE`] leaves, on the controller
 //! under test or on one that drives the console; a remote or keyboard Back leaves at once.
 
-use crate::glyphs::{Hint, HintKey};
+use crate::glyphs::{button_name, GlyphStyle, Hint, HintKey};
 use crate::model::PadTestState;
 use crate::screens::{Ctx, Outbox, ScreenState};
+use crate::widgets::Tag;
 use pf_client_core::menu_nav::MenuPulse;
 use punktfunk_core::config::GamepadPref;
 
@@ -95,6 +96,32 @@ impl ScreenState for InputTestScreen {
 
     fn title(&self) -> String {
         pf_l10n::console::console_pad_test_title().into()
+    }
+
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("gamepad-2")
+    }
+
+    /// The player's tag, dimmed while its place is held. A resting controller has none.
+    fn title_tag(&self, ctx: &Ctx) -> Option<Tag> {
+        let pad = ctx.pads.iter().find(|p| p.id == self.pad)?;
+        Some(Tag {
+            held: pad.held.is_some(),
+            ..Tag::player(pad.number?)
+        })
+    }
+
+    /// The test ends on the wire's B, named as the drawn pad engraves it.
+    fn title_line(&self, _: &Ctx) -> Option<String> {
+        use pf_l10n::console as c;
+        let style = GlyphStyle::from_pref(Some(self.drawn_as()));
+        let ends = c::console_pad_test_finish_hold(button_name(HintKey::Back, style));
+        Some(format!("{} {ends}", c::console_pad_test_blurb()))
+    }
+
+    /// Nothing in it takes focus, so it says what it is for and how it ends.
+    fn announcement(&self, ctx: &Ctx) -> Option<String> {
+        self.title_line(ctx)
     }
 
     fn hints(&self, _: &Ctx) -> Vec<Hint> {

@@ -84,8 +84,9 @@ pub const GAMEPAD_PROTO_VERSION: u32 = 3;
 /// `1`: devnode-index serials, Deck packet numbers, refused unknown ids.
 /// `2`: Share on the Series Xbox pad. `3`: the Switch Pro identity. `4`: the 8BitDo and
 /// HORIPAD identities. `5`: the Joy-Con halves. `6`: the 2015 Steam Controller. `7`: the
-/// Xbox 360 HID view.
-pub const GAMEPAD_DRIVER_REV: u32 = 7;
+/// Xbox 360 HID view. `8`: a Deck's own version and name, each 2015 Steam Controller report
+/// served once.
+pub const GAMEPAD_DRIVER_REV: u32 = 8;
 
 // Channel proof: who to hand the DATA section to. Do not take the duplication target from
 // the mailbox's `driver_pid` — LocalService can spawn a world-executable WUDFHost and publish
@@ -547,11 +548,11 @@ pub fn report_declared(kind: &crate::pad_kind::PadKind, report: &[u8; 64]) -> bo
     }
 }
 
-/// What a tick does with the latched report, by identity. Triton relays the physical pad's
-/// own ~66 Hz BLE reports, so it serves only a changed one: re-serving the latch makes Steam
-/// read one report's travel as a flick ~7x too fast, and a pended read is the NAK real
-/// hardware sends. Every other identity streams at its hardware period, held state
-/// included, on the [`serve_due`] grid.
+/// What a tick does with the latched report, by identity. The two Steam Controllers relay a
+/// physical pad's own reports, so they serve only a changed one: re-serving a Triton's latch
+/// makes Steam read one report's travel as a flick ~7x too fast, SDL adds a fixed step to a 2015
+/// pad's motion clock per report, and a pended read is the NAK real hardware sends. Every other
+/// identity streams at its hardware period, held state included, on the [`serve_due`] grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Serve {
     /// Nothing this tick; a pended read stays pended.
@@ -565,7 +566,8 @@ pub enum Serve {
 /// `dirty` is whether the latch changed since it was last served, `due_us` the slot a
 /// periodic identity was scheduled for.
 pub fn serve_tick(kind: &crate::pad_kind::PadKind, dirty: bool, now_us: u64, due_us: u64) -> Serve {
-    if kind.family == crate::pad_kind::Family::Triton {
+    use crate::pad_kind::Family;
+    if matches!(kind.family, Family::Triton | Family::SteamController) {
         return if dirty { Serve::Now } else { Serve::Skip };
     }
     match serve_due(now_us, due_us, kind.period_us) {
@@ -593,14 +595,13 @@ pub fn served_bytes<'a>(kind: &'a crate::pad_kind::PadKind, report: &'a [u8; 64]
 /// A USB `DualSense` advances four every report: the 8-bit counter (byte 7), a 32-bit packet
 /// sequence (12–15), `sensor_timestamp` (28–31) and a second 32-bit timer (49–52) about 2 ms
 /// after it. Motion code integrates gyro over `sensor_timestamp`, so it has to advance by the
-/// real time between the reports a game receives. A Deck or Steam Controller frame carries
-/// `unPacketNum` (4–7), and Valve's `controller_structs.h` tells readers to skip a repeated one.
-/// The host publishes
-/// at its client's rate and the driver serves at the hardware's, so the driver owns every
-/// clock. A Switch Pro `0x30` or `0x21` carries an 8-bit timer (byte 1). `serial` is this
-/// report's index, `elapsed_us` the time since the first report; every field wraps as hardware
-/// does. The row's [`Clock`] names the fields. Returns `false`, and leaves the report alone, for
-/// an identity that has no such fields.
+/// real time between the reports a game receives. A Deck frame carries `unPacketNum` (4–7), and
+/// Valve's `controller_structs.h` tells readers to skip a repeated one. The host publishes at its
+/// client's rate and the driver serves at the hardware's, so the driver owns the clock of every
+/// report it repeats. A Switch Pro `0x30` or `0x21` carries an 8-bit timer (byte 1). `serial` is
+/// this report's index, `elapsed_us` the time since the first report; every field wraps as
+/// hardware does. The row's [`Clock`] names the fields. Returns `false`, and leaves the report
+/// alone, for an identity that has no such fields.
 pub fn stamp_report_clock(
     device_type: u8,
     report: &mut [u8; 64],
@@ -769,8 +770,9 @@ mod tests {
     use crate::{dualsense, dualshock4};
 
     /// A tick latches only a report the identity's descriptor declares and serves what it
-    /// declares: a periodic pad at its hardware period, held state included; a Triton only a
-    /// changed report, each id-first report at its own length, an undeclared id as neutral.
+    /// declares: a periodic pad at its hardware period, held state included; a Steam Controller
+    /// only a changed report; a Triton's id-first report at its own length, an undeclared id as
+    /// neutral.
     #[test]
     fn a_tick_serves_what_the_identity_declares() {
         let ds = crate::pad_kind::served_kind(DEVTYPE_DUALSENSE);
@@ -794,8 +796,10 @@ mod tests {
             &triton.neutral[..triton.input_len]
         );
 
-        assert_eq!(serve_tick(triton, true, 0, 0), Serve::Now);
-        assert_eq!(serve_tick(triton, false, 0, 0), Serve::Skip);
+        for kind in [DEVTYPE_TRITON, DEVTYPE_STEAMCONTROLLER].map(crate::pad_kind::served_kind) {
+            assert_eq!(serve_tick(kind, true, 0, 0), Serve::Now);
+            assert_eq!(serve_tick(kind, false, 0, 0), Serve::Skip);
+        }
         let p = ds.period_us;
         assert_eq!(serve_tick(ds, false, p, p), Serve::NowThen(2 * p));
         assert_eq!(

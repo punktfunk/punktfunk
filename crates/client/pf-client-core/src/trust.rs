@@ -53,13 +53,13 @@ pub use messages::{
 };
 #[cfg(desktop)]
 pub(crate) use probe::dial_where_it_answers;
-#[cfg(fetch)]
-pub use probe::sweep;
 #[cfg(not(target_family = "wasm"))]
 pub use probe::{
     add_typed, ask_known, probe_known, probe_one, probe_reachable_many, Presence,
     ADD_PROBE_TIMEOUT, PROBE_INTERVAL, PROBE_TIMEOUT,
 };
+#[cfg(fetch)]
+pub use probe::{sweep, sweep_each};
 pub use punktfunk_core::fp::{grouped, hex, parse_hex32};
 
 /// Load a client JSON file, or `T::default()`.

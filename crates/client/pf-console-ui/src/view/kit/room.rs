@@ -2,8 +2,9 @@
 //! out below into its own blurred copy, with a shade at the foot for the words there.
 //!
 //! The room is the first thing on its page and the page stands over it. The picture is a node of its own,
-//! and the blurred copy with the shade is one draw over its lower part and all that is below. The
-//! console's own background still shows where a title has no picture.
+//! and the blurred copy with the shade is one draw over its lower part and all that is below. Both go over
+//! to a page that has them too, so that the picture is never without its shade on the way. The console's
+//! own background still shows where a title has no picture.
 
 use super::cover::Flown;
 use crate::anim::springs;
@@ -71,7 +72,9 @@ pub(crate) fn Room(
     if behind != Behind::Waits && behind != held.shows {
         held.over = first || held.shows != Behind::Nothing;
         held.shows = behind;
+        held.flies_as = flies_as;
     }
+    let flies_as = &held.flies_as;
     let (picture, blurred) = match &held.shows {
         Behind::Picture(picture, blurred) => (Some(picture.clone()), blurred.clone()),
         Behind::Blurred(blurred) => (None, Some(blurred.clone())),
@@ -90,6 +93,10 @@ pub(crate) fn Room(
     let enter = (!held.over).then_some(Enter::From(fades));
     let [left, top, right, foot] = past;
     let (w, h) = (page().0 + left + right, page().1 + top + foot);
+    let [shift_x, shift_y] = [left, top].map(|side| To(-side, springs::NAV.kc()));
+    // The shade of a room without a picture is another one: it covers all of the screen.
+    let shade =
+        (flies_as.as_ref().filter(|_| picture.is_some())).map(|key| format!("{key}, shade"));
     rsx! {
         column {
             pin: all,
@@ -107,14 +114,19 @@ pub(crate) fn Room(
                             pin: pin(Align::Start, Align::Start),
                             width: w,
                             height: picture_height(w, h),
-                            shift_x: To(-left, springs::NAV.kc()),
-                            shift_y: To(-top, springs::NAV.kc()),
+                            shift_x,
+                            shift_y,
                             numbers: Numbers(vec![1.0], Speed::Eased(fade::APPEAR)),
                             painter: Painted::new(Flown(Picture::alone(picture), vec![1.0])),
                         }
                     }
                     paint {
-                        pin: all,
+                        flies_as: shade.clone(),
+                        pin: pin(Align::Start, Align::Start),
+                        width: w,
+                        height: h,
+                        shift_x,
+                        shift_y,
                         painter: Painted::new(Veil { over: picture.is_some(), blurred: blurred.clone() }),
                     }
                 }
@@ -126,6 +138,8 @@ pub(crate) fn Room(
 #[derive(Default)]
 struct Held {
     shows: Behind,
+    /// The key of what it shows, which is not yet that of a next one on its way.
+    flies_as: Option<String>,
     over: bool,
 }
 

@@ -199,5 +199,6 @@ added by hand, pick the rating on **Information**.
 
 The host counts each start from Punktfunk, and the time a game runs while a device streams it or
 someone [plays at the desk](/docs/play-on-this-device). Launcher tiles get no play time. Each
-[profile](/docs/profiles) also keeps its own numbers. A game at the desk counts for the owner, and a
-Moonlight stream for no profile.
+[profile](/docs/profiles) also keeps its own numbers. A game's total adds up every profile's, those
+with their own desktop too. A game at the desk counts for the owner, and a Moonlight stream for no
+profile.

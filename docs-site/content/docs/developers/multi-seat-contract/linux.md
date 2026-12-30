@@ -61,8 +61,11 @@ files under `/opt/punktfunk` and `/etc` (`scripts/steamdeck/door.sh`).
 
 `install_flatpak {id}` adds Flathub to the system installation when the box lacks it, and
 installs the app there for every account. Each user keeps its own data in `~/.var/app/<id>`.
-`remove_flatpak {id, purge}` uninstalls it; `purge` deletes root's data of the app, never a
-seat's. Both answer `flatpak {id, version}`.
+`remove_flatpak {id}` uninstalls it, and answers the same when the app is already gone. Every user
+keeps their data of it. Both answer `flatpak {id, version}`.
+
+Each change runs in a unit of its own, through `systemd-run`: Flatpak starts `bwrap`, which as root
+needs `CAP_SYS_ADMIN`, and the daemon's unit has no such capability.
 
 - Both name an app. An id that names a runtime is never installed or removed through them.
 - An id is reverse-DNS: letters, digits, `.`, `_` and `-`, at least one dot, at most 255 bytes,
@@ -72,10 +75,11 @@ seat's. Both answer `flatpak {id, version}`.
 ## Box-wide emulators
 
 hermir is the library that installs and sets up emulators for Punktfunk, from a catalog of its own.
-`install_emulator {id}` has it install an emulator of that catalog under `emulators/`, or update
-the copy that is there. The build is an AppImage or an archive from the emulator's GitHub
-releases. `remove_emulator {id}` removes the copy. Both answer `emulator {id, row}`, where `row`
-is hermir's record of the copy as JSON. A removal's answer has no `row`.
+`install_emulator {id, reinstall?}` has it install an emulator of that catalog under `emulators/`,
+or update the copy that is there. With `reinstall` it downloads and places the copy again. The build
+is an AppImage or an archive from the emulator's GitHub releases. `remove_emulator {id}` removes the
+copy. Both answer `emulator {id, row}`, where `row` is hermir's record of the copy as JSON. A
+removal's answer has no `row`.
 
 The system user `punktfunk-emulators` owns that folder, mode `0755`, and runs each change. The
 daemon creates the user at the first install, and runs `punktfunk-seats install-emulator <id>` as
@@ -119,7 +123,7 @@ second file, `/run/punktfunk/seats/<seat id>.env`, which belongs to that person 
 The seat reads `trust/<id>/`, not the box's directory. The copy holds:
 
 - `punktfunk1-paired.json`, `profiles.json`, `seat-defaults.json` and `profiles/`;
-- `display-settings.json`, the owner's, taken from the library copy;
+- `display-settings.json` and `gpu-settings.json`, the owner's, taken from the library copy;
 - the seat's [profile locks](/docs/developers/multi-seat-contract/profile-locks), when the box has
   any.
 
@@ -150,6 +154,7 @@ change, the daemon copies these from the owner's `~/.config/punktfunk` to `libra
 | `plugin-run/plugin-grants.json` | The folders that the owner lets each plugin read. Nothing else of `plugin-run` is read: the plugins' tokens live there. |
 | `plugin-state/<provider>/firmware/<platform>/<file>` | The firmware that plugins staged, at exactly that depth, up to 1 GiB a file. One provider's firmware copies at most 4096 entries and 8 GiB. Nothing else of `plugin-state` is read: the plugins' sign-ins live there. |
 | `display-settings.json` | The owner's display settings. |
+| `gpu-settings.json` | The graphics card that the owner picked. |
 
 `library/` holds every profile's folder. A seat's trust copy holds only the folder of its own
 profile: the one whose `os_account` names that seat in the box's `profiles.json`. When the folder
@@ -159,7 +164,6 @@ stops being that seat's, the copy loses it.
   folder's cap is not copied.
 - One copy pass rewrites about 512 MiB of changed files, counting every provider's firmware
   together. A changed file past that keeps its last copy until a later pass.
-- Play stats stay with each host.
 - A config folder the daemon can't open, such as a home that isn't mounted yet, leaves the copy as
   it was.
 - Deleting the owner's row deletes `library/`.
@@ -178,6 +182,44 @@ gets that file in its trust copy, and runs the emulator with its own config and 
 supervisor also accepts both under their first names, `level_library` and `leveled`. It waits 1.5
 seconds for a change that holds the copies, such as a seat's removal, then answers the error
 `busy`.
+
+### Play stats
+
+Each host counts what it plays in `library-stats.json` in its own config directory, and writes no
+other host's. A device reads its library from the door, which plays nothing. So the daemon copies
+every host's file to where the door reads it, within 2 seconds of a change:
+
+| Copy in `library/` | From |
+|---|---|
+| `library-stats.json` | The owner's `~/.config/punktfunk` |
+| `seat-stats/<seat id>/library-stats.json` | The seat's `PUNKTFUNK_CONFIG_DIR`, whether the seat runs or not |
+
+- Only the door gets these copies. No trust copy holds them.
+- The seat's account can write its file, so the daemon treats it as untrusted. A link, a file with a
+  second hard link and a file over 8 MiB are not copied. The seat's last good copy stays, and the
+  other seats' files are still copied.
+- For each title, the door adds the numbers of all files. A seat's file counts for a profile only
+  when that profile plays on that seat. A file that doesn't parse adds nothing.
+- Removing a seat removes its copy.
+
+### First-seen times
+
+Clients sort **Recently added** by the time a host first listed each title. Each host keeps those
+times in `title-first-seen.json` in its own config directory, where `0` stands for a title that was
+there before the file.
+
+On a box with a door, the door lists the library and the owner's host holds the times from before
+the door. So the daemon copies the owner's file to `library/title-first-seen.json`, with the checks
+and the cap of the owner's play stats. Only the door gets the copy.
+
+- The door takes the copy's times into its own file and never writes the copy. When both have a time
+  for a title, the earlier one counts, and any time counts over `0`.
+- A title in neither file gets the time that the door first lists it. A title that only a seat has is
+  one of those.
+- A copy that is missing or doesn't parse changes no time and holds no title back.
+
+On Windows the console host lists the library before and after seats are turned on, so nothing is
+copied.
 
 ## Games
 
@@ -365,8 +407,9 @@ keeps their contents until the seat is deleted.
 2. The launch then waits for the plugins that
    [hold it](/docs/developers/writing-plugins/recipes#hold-a-launch), such as one that restores a
    save. After that, the seat host puts back each `in/<name>` that has an `in/<name>.import.json`
-   for that emulator and platform beside it, and empties `in/`.
-3. When the game exits, the seat host exports what changed.
+   for that emulator and platform beside it, and removes the pair. A save with no place yet, such
+   as one for a game that never ran on this seat, stays in `in/` for the next launch.
+3. When the game exits, the seat host exports what changed, except a save that still waits in `in/`.
 
 The owner's host uses these folders when a save route names a profile (`?profile=`): it lists
 `units.json`, copies a save from `out/` into the plugin's folder, and leaves an import in `in/`. It

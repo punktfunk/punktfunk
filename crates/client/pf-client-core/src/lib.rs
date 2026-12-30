@@ -211,6 +211,9 @@ pub mod host_status;
 pub mod library_layout;
 #[cfg(portable)]
 pub mod library_rows;
+// The wide pictures and logos a console page asks for, answered the same way by every shell.
+#[cfg(portable)]
+pub mod picture_desk;
 // The client's own update check and install, on Linux and Windows. The Mac client updates
 // through `clients/apple`.
 #[cfg(desktop)]

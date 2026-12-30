@@ -9,12 +9,18 @@
 //! Each also credits the session's profile under `by_profile`; the totals count
 //! every launch once, profile or not.
 //!
+//! A host writes its own file and no other. A box with seats answers with the seats' numbers
+//! added to its own ([`game_stats`]), because a device reads its library from the box.
+//!
 //! Play time is time under a watcher: from the game seen running to its exit,
 //! flushed once a minute so a crash loses under one. A game kept alive after its
 //! session ends is not counted until a client comes back for it. Pin
 //! `library-stats.json` in the tests below.
 
 use super::*;
+use crate::profiles::{Profile, Profiles};
+use crate::seats::row_in;
+use pf_paths::seat::{HostRole, PLAY_STATS, SEAT_STATS};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -41,6 +47,16 @@ impl GameStats {
     fn ran(&mut self, delta_ms: u64) {
         self.play_time_ms = self.play_time_ms.saturating_add(delta_ms);
         self.last_run_ms = self.last_run_ms.saturating_add(delta_ms);
+    }
+
+    /// Adds a seat's numbers of the same title. The last run is the later launch's.
+    fn add(&mut self, theirs: GameStats) {
+        if theirs.last_played_unix_ms >= self.last_played_unix_ms {
+            self.last_played_unix_ms = theirs.last_played_unix_ms;
+            self.last_run_ms = theirs.last_run_ms;
+        }
+        self.play_time_ms = self.play_time_ms.saturating_add(theirs.play_time_ms);
+        self.launch_count = self.launch_count.saturating_add(theirs.launch_count);
     }
 }
 
@@ -79,6 +95,17 @@ impl TitleStats {
             f(self.by_profile.entry(p.to_string()).or_default());
         }
     }
+
+    /// Adds a seat's numbers of the same title: its totals, and those of each profile `plays`
+    /// says plays on that seat.
+    fn add(&mut self, theirs: TitleStats, plays: impl Fn(&str) -> bool) {
+        self.totals.add(theirs.totals);
+        for (profile, stats) in theirs.by_profile {
+            if plays(&profile) {
+                self.by_profile.entry(profile).or_default().add(stats);
+            }
+        }
+    }
 }
 
 /// `library-stats.json`. A `BTreeMap` keeps the file diffable.
@@ -88,13 +115,49 @@ struct StatsFile {
     games: BTreeMap<String, TitleStats>,
 }
 
+/// This host's own numbers, the one file it writes.
 fn stats_path() -> PathBuf {
-    pf_paths::config_dir().join("library-stats.json")
+    pf_paths::config_dir().join(PLAY_STATS)
 }
 
-/// Malformed or absent file → no stats. Numbers are never worth an empty library.
-fn load_file() -> StatsFile {
-    read_json_or_default(&stats_path())
+/// Where a host in `role` finds the numbers of the box's seats: a folder per seat, named by its
+/// id. The door reads the supervisor's copies beside the library. The box's host on Windows reads
+/// each seat host's own config dir. No other host answers for a seat.
+fn seats_dir(role: HostRole, windows: bool) -> Option<PathBuf> {
+    match role {
+        HostRole::Door => Some(pf_paths::seat::library_dir().join(SEAT_STATS)),
+        HostRole::Plain if windows => Some(crate::seats::hosts_dir()),
+        HostRole::Plain | HostRole::Seat(_) => None,
+    }
+}
+
+/// Each seat's id and its folder in [`seats_dir`].
+pub(super) fn seat_folders() -> Vec<(String, PathBuf)> {
+    let Some(dir) = seats_dir(pf_paths::seat::role(), cfg!(windows)) else {
+        return Vec::new();
+    };
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let named = entries.filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())));
+    named
+        .filter(|(id, _)| pf_paths::seat::validate_seat_id(id).is_ok())
+        .collect()
+}
+
+/// A stats file with thousands of titles stays under one megabyte.
+const MAX_SEAT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The numbers a seat's host left in `dir`: none from a link, a file over [`MAX_SEAT_BYTES`] or
+/// one that does not parse. A file with a second name never gets here: the supervisor copies none
+/// on Linux, and on Windows only SYSTEM and administrators write `dir`.
+fn seat_file(dir: &Path) -> StatsFile {
+    let path = dir.join(PLAY_STATS);
+    let plain =
+        std::fs::symlink_metadata(&path).is_ok_and(|md| md.is_file() && md.len() <= MAX_SEAT_BYTES);
+    if plain {
+        read_json_or_default(&path)
+    } else {
+        StatsFile::default()
+    }
 }
 
 fn save_file(file: &StatsFile) -> Result<()> {
@@ -120,15 +183,37 @@ fn update(id: &str, f: impl FnOnce(&mut TitleStats)) {
     }
 }
 
+/// Every title's numbers as this host answers with them: its own, and on a box each seat's added.
+/// The door plays nothing, so there the owner's, copied beside the library, stand for its own. A
+/// seat speaks for the profile that plays on it alone: what its file says of another counts only
+/// in the totals. A malformed or absent file adds nothing.
 pub(crate) fn game_stats() -> BTreeMap<String, TitleStats> {
-    load_file().games
+    let own = if pf_paths::seat::role().is_door() {
+        pf_paths::seat::library_dir().join(PLAY_STATS)
+    } else {
+        stats_path()
+    };
+    let mut games = read_json_or_default::<StatsFile>(&own).games;
+    let seats = seat_folders();
+    if seats.is_empty() {
+        return games;
+    }
+    let profiles = Profiles::load_with(None, None).list();
+    for (seat, dir) in seats {
+        let on_seat = |p: &Profile| row_in(&p.os_account, None, false) == Some(seat.as_str());
+        let plays = |id: &str| profiles.iter().any(|p| p.id == id && on_seat(p));
+        for (id, theirs) in seat_file(&dir).games {
+            games.entry(id).or_default().add(theirs, plays);
+        }
+    }
+    games
 }
 
-/// Fill `stats.mine` on `games` with `profile`'s numbers. One file read for the lot.
+/// Fill `stats.mine` on `games` with `profile`'s numbers. The files are read once for the lot.
 pub(crate) fn fill_mine<'a>(games: impl IntoIterator<Item = &'a mut GameEntry>, profile: &str) {
-    let file = load_file();
+    let stats = game_stats();
     for g in games {
-        if let Some(t) = file.games.get(&g.id) {
+        if let Some(t) = stats.get(&g.id) {
             g.stats = Some(t.entry(Some(profile)));
         }
     }
@@ -177,6 +262,39 @@ mod tests {
         assert_eq!(s.play_time_ms, 12, "the total survives a launch");
         assert_eq!(s.last_run_ms, 0, "the new run starts empty");
         assert_eq!(s.launch_count, 2);
+    }
+
+    /// A seat's account can write any number: the sum stops at the largest one.
+    #[test]
+    fn a_seat_s_numbers_never_overflow_the_sum() {
+        let most = GameStats {
+            last_played_unix_ms: u64::MAX,
+            play_time_ms: u64::MAX,
+            last_run_ms: u64::MAX,
+            launch_count: u32::MAX,
+        };
+        let mut sum = GameStats::default();
+        sum.launched(100);
+        sum.ran(5);
+        sum.add(most);
+        assert_eq!(sum, most);
+    }
+
+    /// Only a box finds seats: the door beside its library, the box's host on Windows in the
+    /// seat hosts' config dirs. Any other host answers with its own file.
+    #[test]
+    fn only_a_box_reads_the_seats_numbers() {
+        use pf_paths::seat::SeatRole;
+        let beside = pf_paths::seat::library_dir().join("seat-stats");
+        assert_eq!(seats_dir(HostRole::Door, false), Some(beside));
+        let hosts = pf_seats::persistence::default_root().join("hosts");
+        assert_eq!(seats_dir(HostRole::Plain, true), Some(hosts));
+        assert_eq!(seats_dir(HostRole::Plain, false), None);
+        for role in [SeatRole::Contract, SeatRole::Owner] {
+            for windows in [true, false] {
+                assert_eq!(seats_dir(HostRole::Seat(role), windows), None);
+            }
+        }
     }
 
     #[test]

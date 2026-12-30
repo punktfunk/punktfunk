@@ -6,16 +6,11 @@
 //! A finger wins over a follow: a scroll it panned stays parked where the finger left it until
 //! focus asks for somewhere new, or its owner says that focus moved ([`Scroll::resume`]).
 
+use crate::anim::coast::{FLING_TAU, RUBBER, RUBBER_SPAN};
 use crate::anim::{springs, Spring};
 
-/// A released fling's speed falls to 1/e every this many seconds.
-const FLING_TAU: f32 = 0.4;
 /// Slower than this, px/s, a fling has stopped.
 const FLING_STOP: f32 = 20.0;
-/// Past an end, a pan moves the content at most this fraction of the finger...
-const RUBBER: f32 = 0.5;
-/// ...halving again once the stretch reaches this fraction of the viewport.
-const RUBBER_SPAN: f32 = 0.25;
 
 /// The way a scroll runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,6 +248,16 @@ impl Scroll {
                 self.vel = sp.vel as f32;
                 self.goal = None;
             }
+        }
+    }
+
+    /// Under Reduce Motion a scroll ends at its ends: it does not go past one, so nothing springs back.
+    pub(crate) fn stop_at_ends(&mut self) {
+        let past = self.excess();
+        if past != 0.0 {
+            self.offset -= past;
+            self.vel = 0.0;
+            self.bounce = None;
         }
     }
 

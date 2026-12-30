@@ -14,14 +14,14 @@ use crate::screens::Outbox;
 use crate::theme::{corner, fill, size, space, surface, test_fonts, Fonts, Frame, Ink, Tone, Type};
 use crate::view::kit::tests::pictures::{covers, title, titles};
 use crate::view::kit::{
-    Blurb, Button, Card, Chip, Cover, Divider, End, Explainer, Face, Facts, Field, Foot, Grid,
-    Heading, KeyTray, Keyboard, Lead, List, Mark as ChipMark, Menu, Notice, Pairs, Passage, Picker,
-    Pill, Place, Prose, Row, Search, Sections, Sheet, SheetRow, Statement, Status, Swatch, Switch,
-    Tabs, Tag, Tile, Trail, Typed, Typing,
+    Button, Card, Chip, Choices, Cover, Divider, End, Explainer, Face, Facts, Field, Grid, Heading,
+    KeyTray, Keyboard, Lead, List, Looks, Mark as ChipMark, Menu, Notice, Pairs, Passage, Picker,
+    Pill, Place, Prose, Row, RowCards, Scene, Search, Sections, Sheet, SheetRow, Statement, Status,
+    Swatch, Switch, Tabs, Tag, Tile, Trail, Typed, Typing,
 };
 use crate::view::{prelude::*, Host};
 use crate::widgets::sheet::Shape;
-use crate::widgets::{self, Size};
+use crate::widgets::{self, RowSpec, Size};
 use pf_client_core::lucide;
 use pf_client_core::menu_nav::MenuEvent;
 use pf_client_core::overlay_actions::{CatalogueEntry, CatalogueGroup, GroupId};
@@ -39,6 +39,10 @@ const PAGES: &[(&str, Page)] = &[
     ("rows", |on| {
         page(on, (900.0, 620.0), page_rows, &["on", "pressed"])
     }),
+    ("cards", |on| {
+        page(on, (900.0, 520.0), page_cards, &["codec"])
+    }),
+    ("asks", |on| page(on, (900.0, 420.0), page_asks, &["#1"])),
     ("sheet", |on| {
         page(on, (900.0, 560.0), page_hosts, &["menu 0"])
     }),
@@ -299,6 +303,7 @@ fn page_rows(_: ()) -> Element {
                 Row { low, label: "On", end: End::Switch(true) }
                 Row { low, label: "Off", icon: icon(lucide::MIC), value: "Not here", end: End::Steps, off: true }
                 Row { low, label: "Off", end: End::Switch(true), off: true }
+                Row { low, label: "Refused", icon: icon(lucide::POWER), note: "An app prevents it", off: true }
                 Row { low, label: "Loading", icon: icon(lucide::GAUGE), loading: true }
                 Row { low, label: "Remove host", icon: icon(lucide::X), danger: true }
             }
@@ -308,6 +313,45 @@ fn page_rows(_: ()) -> Element {
         row { gap: 24.0,
             {rows(false)}
             {rows(true)}
+        }
+    }
+}
+
+/// Rows from data, and the small pictures of what a choice looks like beside them.
+fn page_cards(_: ()) -> Element {
+    let row = |id: &str, row: RowSpec| RowSpec {
+        id: Some(id.to_owned()),
+        ..row
+    };
+    let rows = vec![
+        row("codec", RowSpec::choice("Codec", "HEVC")).with_header("Video"),
+        row("hdr", RowSpec::toggle("HDR", true)),
+        row("rate", RowSpec::slider("Bitrate", "40 Mbit/s", 0.4)),
+        row("gone", RowSpec::toggle("AV1", false)).locked("This device can't decode it"),
+        row("reset", RowSpec::action("Reset", true)).with_header("More"),
+    ];
+    rsx! {
+        row { gap: 40.0,
+            column { width: 520.0, RowCards { rows, onpick: |_| {} } }
+            column { width: 300.0,
+                Looks { looks: vec![(Scene::Rows, "Rows"), (Scene::Picture, "Picture")], at: 0 }
+            }
+        }
+    }
+}
+
+/// A sheet that asks, over a page.
+fn page_asks(_: ()) -> Element {
+    let mut remove = RowSpec::action("Remove host", true);
+    remove.danger = true;
+    rsx! {
+        {bars()}
+        Choices {
+            title: "Remove Living Room PC?",
+            words: "Its presets stay. You can pair it again.",
+            rows: vec![RowSpec::action("Keep it", true), remove],
+            onpick: |_| {},
+            onclose: |()| {},
         }
     }
 }
@@ -664,18 +708,6 @@ fn One(kind: &'static str) -> Element {
         "field long" => rsx! { Field { label: "Name", text: long, typing: Typing::default() } },
         "field pin" => rsx! { Field { label: "PIN", text: "", pin: true, typing: Typing::pin() } },
 
-        "blurb" => {
-            rsx! { column { Blurb { words: "Games you add here stand on Home. A host that sleeps wakes when you start one of them, and the console waits for it." } } }
-        }
-        "foot" => {
-            rsx! { column { Foot { words: "Rows keeps your background and shows more titles at once." } } }
-        }
-        "foot mark" => {
-            rsx! { column { Foot { words: "Rows keeps your background and shows more titles at once.", mark: "house" } } }
-        }
-        "foot under" => {
-            rsx! { column { Foot { words: "The rows run on under this line.", under: true } } }
-        }
         "status waits" => rsx! { column { Status { waits: "Waiting for the host" } } },
         "status error" => {
             rsx! { column { Status { error: "That PIN didn't match. Look at the host and try again." } } }
@@ -887,11 +919,7 @@ fn states(on: With) -> (f64, f64) {
 
 /// What says something in words, on a wide screen, a medium one and a narrow one.
 fn lines(on: With) -> (f64, f64) {
-    let kinds: [(&str, f64); 13] = [
-        ("blurb", 80.0),
-        ("foot", 50.0),
-        ("foot mark", 50.0),
-        ("foot under", 70.0),
+    let kinds: [(&str, f64); 9] = [
         ("status waits", 34.0),
         ("status error", 50.0),
         ("facts cut", 24.0),

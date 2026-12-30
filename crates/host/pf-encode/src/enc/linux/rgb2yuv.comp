@@ -1,6 +1,6 @@
 #version 450
 // RGB(A) -> NV12 (BT.709, full or studio range by `FULL_RANGE`). One invocation per chroma
-// sample = 2x2 luma block.
+// sample = 2x2 luma block. The matrix runs on the sRGB codes; the chroma average is of light.
 // Optionally blends a straight-alpha RGBA cursor bitmap over the RGB *before* the YUV conversion
 // (so the chroma stays correct) — cursor-as-metadata for the GPU zero-copy paths. The blend is
 // gated by the push constant and touches only the cursor's small rectangle, so a disabled or
@@ -11,6 +11,8 @@ layout(binding = 1, r8)  uniform writeonly image2D yImg;    // full-res Y
 layout(binding = 2, rg8) uniform writeonly image2D uvImg;   // half-res UV (interleaved)
 layout(binding = 3) uniform sampler2D cursorTex;            // straight-alpha RGBA cursor (top-left)
 layout(std430, binding = 4) readonly buffer Lin { uint linWords[]; }; // a LINEAR source's bytes
+// Light by code, for every code of a depth (`vk_csc.rs::light_tables`).
+layout(std430, binding = 5) readonly buffer Light { float tenBit[2048]; float srgbLight8[256]; };
 
 layout(push_constant) uniform Push {
     ivec2 curOrigin;   // top-left of the cursor in frame pixels (position - hotspot)
@@ -36,7 +38,7 @@ vec3 srcTexel(ivec2 p) {
 layout(constant_id = 0) const bool FULL_RANGE = true;
 
 float lumaY(vec3 c) {
-    if (!FULL_RANGE) return 16.0/255.0 + 0.1826*c.r + 0.6142*c.g + 0.0620*c.b;
+    if (!FULL_RANGE) return (16.0 + 219.0 * (0.2126*c.r + 0.7152*c.g + 0.0722*c.b)) / 255.0;
     return 0.2126*c.r + 0.7152*c.g + 0.0722*c.b;
 }
 
@@ -47,6 +49,18 @@ vec3 withCursor(ivec2 p, vec3 col) {
     if (cp.x < 0 || cp.y < 0 || cp.x >= pc.curSize.x || cp.y >= pc.curSize.y) return col;
     vec4 c = texelFetch(cursorTex, cp, 0);
     return mix(col, c.rgb, c.a);
+}
+
+// Light in 0..1 to the sRGB signal in 0..1.
+vec3 lightToSrgb(vec3 l) {
+    return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, lessThanEqual(l, vec3(0.0031308)));
+}
+
+// A chroma tap's light from the host's table, which costs less than `pow`. A tap of a scaled
+// picture takes the nearest code.
+vec3 tapLight(vec3 c) {
+    ivec3 code = min(ivec3(c * 255.0 + 0.5), ivec3(255));
+    return vec3(srgbLight8[code.r], srgbLight8[code.g], srgbLight8[code.b]);
 }
 
 // Source may be SMALLER than the coded (16-aligned) Y plane — e.g. 1080 source vs 1088 coded. Clamp
@@ -71,11 +85,16 @@ void main() {
     ivec2 pl = max(p + ivec2(-1, 0), ivec2(0));
     vec3 cl0 = withCursor(pl,               srcTexel(min(pl,               rmax)));
     vec3 cl1 = withCursor(pl + ivec2(0, 1), srcTexel(min(pl + ivec2(0, 1), rmax)));
-    vec3 a = (cl0 + 2.0 * c00 + c10 + cl1 + 2.0 * c01 + c11) * 0.125;
+    // Averaged as light. Six equal taps are their own average and keep their code.
+    vec3 a = c00;
+    if (cl0 != a || c10 != a || cl1 != a || c01 != a || c11 != a) {
+        a = lightToSrgb((tapLight(cl0) + 2.0 * tapLight(c00) + tapLight(c10) +
+                         tapLight(cl1) + 2.0 * tapLight(c01) + tapLight(c11)) * 0.125);
+    }
     float U, V;
     if (!FULL_RANGE) {
-        U = 128.0/255.0 - 0.1006*a.r - 0.3386*a.g + 0.4392*a.b;
-        V = 128.0/255.0 + 0.4392*a.r - 0.3989*a.g - 0.0403*a.b;
+        U = (128.0 + 224.0 * (-0.1146*a.r - 0.3854*a.g + 0.5000*a.b)) / 255.0;
+        V = (128.0 + 224.0 * ( 0.5000*a.r - 0.4542*a.g - 0.0458*a.b)) / 255.0;
     } else {
         U = 128.0/255.0 - 0.1146*a.r - 0.3854*a.g + 0.5000*a.b;
         V = 128.0/255.0 + 0.5000*a.r - 0.4542*a.g - 0.0458*a.b;

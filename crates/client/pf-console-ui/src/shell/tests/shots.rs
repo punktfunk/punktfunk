@@ -1,6 +1,6 @@
 use super::*;
-use crate::library::Section as LibrarySection;
-use crate::screens::library::Spot;
+use crate::screens::home::tests::gallery;
+use crate::screens::library::{Filter, Msg};
 use crate::screens::settings::rows::{RowId, Section};
 
 /// Ignored eyeball dump of every console screen, as `scripts/console-dump.sh` runs it.
@@ -77,15 +77,27 @@ pub(super) fn dump_walk(
     short: &mut dyn FnMut(&mut Shell, &str),
 ) {
     let (mut s, console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.sync();
+    library.set_games(&library.req(), gallery::games(&[]));
+    gallery::covers(&library);
+    let (left, right) = (
+        MenuEvent::Move(MenuDir::Left),
+        MenuEvent::Move(MenuDir::Right),
+    );
     dump(&mut s, 40, 8, "01-home", true);
-    // The focus plate between two tiles, then landed with the sweep on its rim.
-    focus_tile(&mut s, Some("bb22"));
+    // The focus plate between two covers, then landed with the sweep on its rim.
+    s.handle_menu(right);
     dump(&mut s, 6, 8, "01c-home-plate-travel", true);
     dump(&mut s, 44, 8, "01d-home-plate-sweep", true);
-    focus_tile(&mut s, Some("aa11"));
+    press_until(&mut s, left, "the desktop", |s| {
+        let Some(Screen::Home(h)) = s.stack.last() else {
+            return false;
+        };
+        (h.peek().focused()).is_some_and(|on| on.0.contains("desktop"))
+    });
     dump(&mut s, 40, 8, "_settle-plate", true);
 
-    // Y on the focused saved tile. Eyeball with 01-home: that frame carries the Options hint.
+    // Y on the desktop: the host's options.
     s.handle_menu(MenuEvent::Secondary);
     dump(&mut s, 40, 8, "01b-host-options", true);
     press_until(&mut s, MenuEvent::Move(MenuDir::Down), "Details", |s| {
@@ -98,15 +110,15 @@ pub(super) fn dump_walk(
     dump(&mut s, 40, 8, "01f-host-details", true);
     s.handle_menu(MenuEvent::Back);
     dump(&mut s, 20, 8, "_settle0", true);
-    // Up from the row: the plate on the Hosts pill.
+    // Up from the first row: the plate on the current tab.
     s.handle_menu(MenuEvent::Move(MenuDir::Up));
-    assert!(s.strip_focus, "Up from the row reaches the Hosts pill");
+    assert!(s.strip_focus, "Up from the first row reaches the tabs");
     dump(&mut s, 40, 8, "01e-strip", true);
     s.handle_menu(MenuEvent::Move(MenuDir::Down));
     dump(&mut s, 20, 8, "_settle-strip", true);
 
     // A few fast frames land around p ≈ 0.4 — both layers visible.
-    s.handle_menu(MenuEvent::Tertiary);
+    s.switch_tab(Tab::Settings);
     dump(&mut s, 3, 25, "02-transition", true);
     dump(&mut s, 40, 8, "03-settings", true);
 
@@ -146,31 +158,29 @@ pub(super) fn dump_walk(
     }
     s.settings.ui_palette = "violet".to_string();
     dump(&mut s, 20, 8, "_settle2", true);
-    s.handle_menu(MenuEvent::Tertiary);
-    dump(&mut s, 20, 8, "_settle3", true);
 
-    // Add Host with the keyboard tray; no pad so the glyphs are keyboard-style.
-    s.switch_tab(Tab::Hosts);
-    dump(&mut s, 40, 8, "_back", true);
-    focus_tile(&mut s, None);
-    s.handle_menu(MenuEvent::Confirm);
-    dump(&mut s, 40, 8, "04-addhost", false);
-    s.handle_menu(MenuEvent::Confirm); // open the Name keyboard
+    // The first start: a host that was found, and Add host with the keyboard tray. No pad there, so
+    // the glyphs are the keyboard's.
+    let (mut first, found, _) = shell(vec![Screen::Home(HomeScreen::new())]);
+    found.set_hosts(hosts().split_off(2));
+    dump(&mut first, 40, 8, "01i-home-first-start", true);
+    first.handle_menu(MenuEvent::Secondary);
+    dump(&mut first, 40, 8, "04-addhost", false);
+    first.handle_menu(MenuEvent::Confirm); // open the Name keyboard
     for ev in [
         MenuEvent::Move(MenuDir::Down),
         MenuEvent::Confirm,
         MenuEvent::Confirm,
     ] {
-        s.handle_menu(ev);
+        first.handle_menu(ev);
     }
-    dump(&mut s, 40, 8, "05-addhost-keyboard", false);
+    dump(&mut first, 40, 8, "05-addhost-keyboard", false);
 
-    s.handle_menu(MenuEvent::Back); // close keyboard
-    s.handle_menu(MenuEvent::Back); // leave add-host
-    dump(&mut s, 40, 8, "_back2", true);
-    focus_tile(&mut s, Some("10.0.0.30:9777"));
-    s.handle_menu(MenuEvent::Confirm);
-    dump(&mut s, 40, 8, "06-pair", true);
+    first.handle_menu(MenuEvent::Back); // close keyboard
+    first.handle_menu(MenuEvent::Back); // leave add-host
+    dump(&mut first, 40, 8, "_back2", true);
+    first.handle_menu(MenuEvent::Confirm);
+    dump(&mut first, 40, 8, "06-pair", true);
 
     library.set_games(
         &library.req(),
@@ -193,22 +203,23 @@ pub(super) fn dump_walk(
         })
         .collect(),
     );
-    // The combined home: the resting card's games under the row, then focus on them.
+    // Two rows down.
     {
         let console7 = ConsoleShared::default();
         console7.set_hosts(hosts());
         let home = vec![Screen::Home(HomeScreen::new())];
         let bus7 = ConsoleBus::default();
-        let mut s7 = Shell::new(console7, library.clone(), bus7, test_options(), home).unwrap();
-        dump(&mut s7, 80, 8, "01g-home-games", true);
+        let titles = LibraryShared::default();
+        let mut s7 = Shell::new(console7, titles.clone(), bus7, test_options(), home).unwrap();
+        s7.sync();
+        titles.set_games(&titles.req(), gallery::games(&[]));
+        gallery::covers(&titles);
+        dump(&mut s7, 80, 8, "_01g-settle", true);
         let down = MenuEvent::Move(MenuDir::Down);
-        press_until(
-            &mut s7,
-            down,
-            "the games under the row",
-            |s| matches!(s.stack.last(), Some(Screen::Home(h)) if h.shelf().is_some()),
-        );
-        dump(&mut s7, 40, 8, "01h-home-games-focus", true);
+        s7.handle_menu(down);
+        dump(&mut s7, 40, 8, "01g-home-second-row", true);
+        s7.handle_menu(down);
+        dump(&mut s7, 40, 8, "01h-home-third-row", true);
     }
 
     // Fresh shell per scene: entrance and bar focus are per-shell and cannot be rewound.
@@ -235,14 +246,9 @@ pub(super) fn dump_walk(
         MenuEvent::Move(MenuDir::Down),
         MenuEvent::Move(MenuDir::Right),
     );
-    let cover = |id: &str| Spot::Title(id.to_string());
-    let in_field = |p: &Spot| matches!(p, Spot::Title(_));
-    // 80 frames, not 40: no art means the 400 ms art-wait deadline, and 40×8 ms can
-    // finish inside it and dump the spinner as the coverflow. Focus arrives on Desktops.
     let mut s2 = shelf_shell();
     dump(&mut s2, 80, 8, "_07-settle", true);
-    on_shelf(&mut s2, down, "the coverflow", in_field);
-    on_shelf(&mut s2, right, "Hollow Knight", |p| *p == cover("steam:2"));
+    on_shelf(&mut s2, right, "Hollow Knight", |on| on == "steam:2");
     dump(&mut s2, 40, 8, "07-library", true);
 
     // The launch hold, mid-flight and settled. Confirm on a settled shelf raises it, so
@@ -251,8 +257,7 @@ pub(super) fn dump_walk(
     {
         let mut s5 = shelf_shell();
         dump(&mut s5, 80, 8, "_07d-arrive", true);
-        on_shelf(&mut s5, down, "the coverflow", in_field);
-        on_shelf(&mut s5, right, "Elden Ring", |p| *p == cover("steam:1"));
+        on_shelf(&mut s5, right, "Elden Ring", |on| on == "steam:1");
         dump(&mut s5, 80, 8, "_07d-settle", true);
         s5.handle_menu(MenuEvent::Confirm);
         assert!(
@@ -266,31 +271,24 @@ pub(super) fn dump_walk(
         dump(&mut s5, 20, 16, "07f-launch-hold-streaming", true);
     }
 
-    // Sort/view bar focused: the only state that draws the accent wash. Both palette
-    // poles — `accent(0.14)` reads differently over dark than pale.
+    // Focus on a pill over the titles, on both palette poles.
     for (name, palette) in [
         ("07c-library-bar", "violet"),
         ("07c-library-bar-sky", "sky"),
     ] {
         let mut s4 = shelf_shell();
         s4.settings.ui_palette = palette.to_string();
-        // Settle the shelf first (same 400 ms art-wait). Up before the field exists is swallowed.
         dump(&mut s4, 80, 8, "_07c-settle", true);
-        on_shelf(&mut s4, up, "the sort and view pills", |p| *p == Spot::Pill);
+        on_shelf(&mut s4, up, "the filters", |on| on.starts_with('\0'));
         dump(&mut s4, 20, 8, name, true);
     }
 
-    // The Games tab with every section full: two played titles, a favorite, a launcher.
-    // Then Customize, a row picked up.
+    // The Games tab's grid: two played titles, a favorite, a launcher. Then Home rows, a row picked up.
     {
         let games_lib = LibraryShared::default();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
         let played = |ago: u64| {
             Some(pf_client_core::library::GameStats {
-                last_played_unix_ms: now - ago,
+                last_played_unix_ms: *crate::screens::NOW_MS - ago,
                 ..Default::default()
             })
         };
@@ -334,33 +332,36 @@ pub(super) fn dump_walk(
         .unwrap();
         crate::library::toggle_favorite(&mut s6.settings, &hosts()[0].fp_hex, "steam:4");
         dump(&mut s6, 80, 8, "_07g-settle", true);
-        let recent = Spot::Band(LibrarySection::Recent);
-        on_shelf(&mut s6, down, "Recently played", |p| *p == recent);
         dump(&mut s6, 40, 8, "07g-games-tab", true);
-        on_shelf(&mut s6, up, "the host pill", |p| *p == Spot::HostPill);
-        on_shelf(&mut s6, right, "Customize", |p| *p == Spot::Customize);
-        s6.handle_menu(MenuEvent::Confirm);
+        let rows = crate::screens::library::Customize::default();
+        s6.push_screen(Screen::Customize(Hosted::of(rows)));
         finish_motion(&mut s6);
-        let row = LibrarySection::Recent.id();
-        press_until(&mut s6, down, "Recently played in Customize", |s| {
+        draw(&mut s6);
+        press_until(&mut s6, down, "Favorites in Home rows", |s| {
             let Some(Screen::Customize(c)) = s.stack.last_mut() else {
                 return false;
             };
-            c.tree().focused().is_some_and(|(id, _)| id == row)
+            c.tree().focused().is_some_and(|(id, _)| id == "favorites")
         });
         s6.handle_menu(MenuEvent::Confirm); // pick it up
         dump(&mut s6, 40, 8, "07h-customize", true);
     }
 
+    let collections = |s: &mut Shell| {
+        let (mut ctx, top) = s.ctx_and_top();
+        let Screen::Library(l) = top else {
+            panic!("Games is on top");
+        };
+        let mut fx = crate::screens::Outbox::default();
+        l.tell(Msg::Narrow(Filter::Collections), &mut ctx, &mut fx);
+    };
     // Covers are shared across screens by host and title, so this scene runs before any scene
-    // pushes art. Nothing decoded: ghost slots and the monogram badge, as art-less ROM entries
-    // always look. Pale, where a badge with a hard-coded color loses its initials.
-    let collections = Spot::Band(LibrarySection::Collections);
+    // pushes art: the tiles as titles without a picture leave them.
     {
         let (mut s3, _c3, _l3) = collections_shell_no_art();
         s3.settings.ui_palette = "sky".to_string();
         dump(&mut s3, 12, 8, "_noart-settle", true);
-        on_shelf(&mut s3, down, "Collections", |p| *p == collections);
+        collections(&mut s3);
         dump(&mut s3, 40, 8, "07b-collections-noart", true);
     }
     // Art goes in before the list, as the fake-library hook does, and the settle frames
@@ -372,7 +373,7 @@ pub(super) fn dump_walk(
         let (mut s3, _c3, _l3) = collections_shell();
         s3.settings.ui_palette = palette.to_string();
         dump(&mut s3, 12, 8, &format!("_{name}-decode"), true);
-        on_shelf(&mut s3, down, "Collections", |p| *p == collections);
+        collections(&mut s3);
         dump(&mut s3, 40, 8, name, true);
     }
 
@@ -406,42 +407,13 @@ pub(super) fn dump_walk(
     dump(&mut s, 10, 8, "10-toast", true);
 
     // Android + keys: OK/↩ badges, section pointer, hidden Y/X, remote chip. Platform
-    // flip is legends-only; the stack was built desktop. Back leaves pairing for the row.
-    s.handle_menu(MenuEvent::Back);
-    dump(&mut s, 30, 8, "_remote-settle", true);
-    assert!(
-        matches!(s.stack.as_slice(), [Screen::Home(_)]),
-        "Back from pairing reaches the host row"
-    );
+    // flip is legends-only; the stack was built desktop.
+    assert!(matches!(s.stack.as_slice(), [Screen::Home(_)]));
     s.device.platform = crate::platform::Platform::Android;
     s.note_input_source(crate::console::InputSource::Keys);
     dump(&mut s, 40, 8, "11-home-remote", false);
-    s.handle_menu(MenuEvent::Tertiary);
-    assert_eq!(s.tab, Tab::Settings, "X on the host row opens Settings");
+    s.switch_tab(Tab::Settings);
     dump(&mut s, 40, 8, "11b-settings-remote", false);
-}
-
-/// Walks the home row to the tile `key` names, or to Add Host for `None`.
-pub(super) fn focus_tile(s: &mut Shell, key: Option<&str>) {
-    let place = |s: &Shell, k: Option<&str>| {
-        (k.and_then(|k| s.hosts.iter().position(|h| h.key == k))).unwrap_or(s.hosts.len())
-    };
-    let focused = match s.stack.last() {
-        Some(Screen::Home(h)) => h.key.as_deref().map(str::to_owned),
-        _ => None,
-    };
-    let dir = if place(s, key) > place(s, focused.as_deref()) {
-        MenuDir::Right
-    } else {
-        MenuDir::Left
-    };
-    let target = key.unwrap_or("the Add Host tile");
-    press_until(s, MenuEvent::Move(dir), target, |s| match s.stack.last() {
-        Some(Screen::Home(h)) => {
-            key.map_or(h.on_add_tile_for_test(), |k| h.key.as_deref() == Some(k))
-        }
-        _ => false,
-    });
 }
 
 /// Walks Settings to row `id` of `section`, through the section strip when another shows.
@@ -517,11 +489,13 @@ fn focus_palette(
     assert!(want(focused(s)), "{target} is on no background card");
 }
 
-/// Presses `ev` until the shelf on top stands on what `want` accepts.
-fn on_shelf(s: &mut Shell, ev: MenuEvent, target: &str, want: impl Fn(&Spot) -> bool) {
+/// Presses `ev` until what has focus on Games is called what `want` accepts.
+fn on_shelf(s: &mut Shell, ev: MenuEvent, target: &str, want: impl Fn(&str) -> bool) {
     press_until(s, ev, target, |s| {
-        let (ctx, top) = s.ctx_and_top();
-        matches!(top, Screen::Library(l) if want(&l.spot_for_test(&ctx)))
+        let Some(Screen::Library(l)) = s.stack.last() else {
+            return false;
+        };
+        l.peek().focused().is_some_and(|(id, _)| want(&id))
     });
 }
 
@@ -668,7 +642,7 @@ fn dump_profiles() {
         s8.handle_menu(MenuEvent::Confirm);
         dump(&mut s8, 40, "12d-profiles-switch");
 
-        // The Games tab's host pill, then Host and profile behind it.
+        // Who plays over the Games tab.
         let mut s9 = Shell::new(
             console8.clone(),
             library.clone(),
@@ -679,14 +653,9 @@ fn dump_profiles() {
         .unwrap();
         s9.profiles.learn("aa11", &answer);
         dump(&mut s9, 60, "_13-settle");
-        if let Some(Screen::Library(l)) = s9.stack.first_mut() {
-            l.focus_pill();
-        }
-        dump(&mut s9, 40, "13-games-host-pill");
-        s9.handle_menu(MenuEvent::Confirm);
-        dump(&mut s9, 40, "13b-host-and-profile");
-        s9.handle_menu(MenuEvent::Move(MenuDir::Down));
-        dump(&mut s9, 40, "13c-host-and-profile-faces");
+        let who = crate::screens::profiles::ProfilesScreen::switch(&rows[0], &s9.profiles);
+        s9.push_screen(Screen::Profiles(Hosted::of(who.unwrap())));
+        dump(&mut s9, 40, "13b-profiles-over-games");
 
         // A locked profile's PIN, two digits in, on its number pad; then at 800×600, where the
         // console's scale bottoms out.
@@ -809,7 +778,7 @@ fn dump_hide_for_me() {
         MenuEvent::Move(MenuDir::Right),
     );
     dump(&mut s, 90, "_h-settle");
-    press(&mut s, &[down, right, right, MenuEvent::Secondary]);
+    press(&mut s, &[right, right, MenuEvent::Secondary]);
     dump(&mut s, 40, "_h-menu-settle");
     press(&mut s, &[down, down]);
     dump(&mut s, 40, "H1-game-menu-hide");
@@ -827,7 +796,10 @@ fn dump_hide_for_me() {
     console.set_hide_answer(answer("steam:2", "Hollow Knight", true));
     dump(&mut s, 20, "H2-hidden-neighbour-focused");
 
-    press(&mut s, &[up, up, right, right]);
+    // Up lands on it or, where the page is not wide, on the options at the end of its line.
+    press(&mut s, &[up]);
+    let left = MenuEvent::Move(MenuDir::Left);
+    on_shelf(&mut s, left, "what is hidden", |on| on == "\0hidden");
     dump(&mut s, 40, "H3-hidden-chip");
     press(&mut s, &[MenuEvent::Confirm]);
     let hidden = vec![
@@ -849,45 +821,8 @@ fn dump_hide_for_me() {
     dump(&mut s, 90, "H6-hidden-none");
 }
 
-/// A title's details over Home: its cover, its facts and its rows, at `PF_DUMP_SIZE` (1280x800
-/// when unset) and `PF_DUMP_SCALE`. The title has no play stats, which read the wall clock.
-/// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_title_details`.
-#[test]
-#[ignore]
-fn dump_title_details() {
-    use crate::screens::card_menu::{CardMenu, Cover};
-    let d = Dump::from_env((1280, 800));
-    let fonts = crate::theme::build_fonts().unwrap();
-    let game = crate::library::LibraryGame {
-        id: "steam:1".into(),
-        title: "Hades II".into(),
-        store: "steam".into(),
-        platform: Some("PC".into()),
-        developer: Some("Supergiant Games".into()),
-        year: Some(2024),
-        genres: vec!["Roguelike".into(), "Action".into()],
-        age_ratings: Vec::new(),
-        ..Default::default()
-    };
-    let cover = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&poster_png(1)));
-    let details = CardMenu::title_details_for_test(&hosts()[0], &game, cover.map(Cover));
-    let stack = vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::CardMenu(crate::view::Hosted::of(details)),
-    ];
-    let (mut s, _console, _library) = shell(stack);
-    s.fake_clock = Some((0.0, 1.0 / 60.0));
-    let mut surface = d.surface();
-    for _ in 0..40 {
-        let pad = Some("Xbox Wireless Controller");
-        let pref = Some(GamepadPref::Xbox360);
-        s.render_in(surface.canvas(), &d.viewport(), &fonts, pad, pref, &[]);
-    }
-    d.save(&mut surface, "title-details");
-}
-
 /// The device's power menu over Home, at `PF_DUMP_SIZE` (1280x800 when unset) and
-/// `PF_DUMP_SCALE`: with a default host that sleeps too and a refused restart, then with Shut
+/// `PF_DUMP_SCALE`: with a host in use that sleeps too and a refused restart, then with Shut
 /// down armed.
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_power`.
 #[test]
@@ -1178,7 +1113,7 @@ fn store_shots_in_language() {
     (s.settings.width, s.settings.height, s.settings.refresh_hz) = (1920, 1080, 60);
     s.settings.bitrate_kbps = 50_000;
     rig.frames(&mut s, 30);
-    s.handle_menu(MenuEvent::Tertiary);
+    s.switch_tab(Tab::Settings);
     rig.save(rig.frames(&mut s, 90), "tv-console-settings");
 
     // Name filled, the address mid-entry on the keyboard tray.

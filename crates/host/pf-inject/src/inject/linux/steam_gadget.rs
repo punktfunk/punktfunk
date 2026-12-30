@@ -126,7 +126,7 @@ fn string_desc(idx: u8, serial: &str) -> Vec<u8> {
     }
     let s: &str = match idx {
         1 => "Valve Software",
-        2 => "Steam Deck Controller",
+        2 => "Steam Controller",
         3 => serial,
         _ => "",
     };

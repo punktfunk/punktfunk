@@ -564,7 +564,7 @@ export const AddProfileDialog: FC<{
 	seatsOn?: boolean;
 	/** ...or a Linux host's, once the door is on. */
 	door?: boolean;
-	/** This Windows runs one desktop at a time: seats need Windows Server. */
+	/** This Windows runs one desktop at a time, and no Remote Desktop wrapper lifts that. */
 	needsServer?: boolean;
 	/** Local Windows accounts no profile holds: a take-turns profile or a seat can take one. */
 	windowsAccounts?: readonly string[];

@@ -327,7 +327,7 @@ suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = nu
         val need = DecodeNeed(w, h, hz, hdrEnabled || tenBitSdr)
         val decoders = VideoDecoders.snapshot(need)
         val multiSlice = decoders.multiSliceTolerant
-        val studioRange = decoders.showsFullRangeAsStudio
+        val studioRange = decoders.needsStudioSdr
         val partialFrame = decoders.partialFrameCapable
         // Slice-progressive delivery: decoder truth AND the low-latency toggle — parts are part of
         // the fast pipeline, and the toggle's "off" is the conservative configuration throughout.

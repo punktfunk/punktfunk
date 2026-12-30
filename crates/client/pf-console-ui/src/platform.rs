@@ -170,6 +170,11 @@ pub(crate) struct PlatformFacts {
     pub pad_test: bool,
     /// The host holds a pad's handle and can pulse its motor.
     pub pad_rumble: bool,
+    /// The console hears a pad's ⧉ and its triggers
+    /// ([`View`](pf_client_core::menu_nav::MenuEvent::View) and the two page events). A legend
+    /// names neither where it does not.
+    pub pad_view: bool,
+    pub pad_triggers: bool,
     /// USB and Bluetooth controllers need a grant the console can ask for: the Controllers tab
     /// ends in "Not showing?", which lists them.
     pub pad_grants: bool,
@@ -241,6 +246,8 @@ const DESKTOP: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
+    pad_view: true,
+    pad_triggers: true,
     pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
@@ -283,6 +290,8 @@ const ANDROID: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: true,
+    pad_view: true,
+    pad_triggers: true,
     pad_grants: true,
     launcher_files: ByFlag {
         off: true,
@@ -329,6 +338,8 @@ const WEBOS: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
+    pad_view: false,
+    pad_triggers: false,
     pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
@@ -367,6 +378,8 @@ const WEB: PlatformFacts = PlatformFacts {
     // The page has its own recorder, so its console never gets a pad's readings.
     pad_test: false,
     pad_rumble: false,
+    pad_view: false,
+    pad_triggers: false,
     pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
@@ -415,6 +428,8 @@ const APPLE: PlatformFacts = PlatformFacts {
     },
     pad_test: true,
     pad_rumble: true,
+    pad_view: true,
+    pad_triggers: true,
     pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
@@ -456,6 +471,8 @@ const TIZEN: PlatformFacts = PlatformFacts {
     // The page has its own recorder, so its console never gets a pad's readings.
     pad_test: false,
     pad_rumble: false,
+    pad_view: false,
+    pad_triggers: false,
     pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
@@ -493,6 +510,9 @@ const PS5: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
+    // The console keeps Create for itself.
+    pad_view: false,
+    pad_triggers: true,
     pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
@@ -531,6 +551,8 @@ const SWITCH: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
+    pad_view: true,
+    pad_triggers: true,
     pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
@@ -569,6 +591,8 @@ const KODI: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
+    pad_view: true,
+    pad_triggers: true,
     pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,

@@ -60,8 +60,8 @@ pub trait FrameSource: Sync {
     fn release(&self, slot: usize);
     /// Signalled once per queued frame and once per control wake.
     fn event(&self) -> RawHandle;
-    /// Whether a frame is queued.
-    fn has_full(&self) -> bool;
+    /// How many frames are queued.
+    fn queued(&self) -> usize;
     /// Count one dropped frame; the new total, for the header.
     fn drop_one(&self) -> u64;
 }
@@ -535,16 +535,19 @@ impl Drive<'_> {
 
     /// The next frame to submit: a composed one the stream-rate credit covers, else the stash for
     /// a recovery ask nothing composed for, else a cursor-only re-encode. A composed frame the
-    /// credit does not cover waits for it, which also holds the other two back. The ask survives a
-    /// turn that found the stash slot busy — the AU owed on it is about to free it — and a turn
-    /// [`Self::republish_wait`] holds; any frame taken meanwhile carries it. Every frame taken
-    /// stamps `last_frame`: that is the clock the cursor-only cap runs on.
+    /// credit does not cover, or keeps back for the frame after it, waits; that also holds the
+    /// other two back. The ask survives a turn that found the stash slot busy — the AU owed on
+    /// it is about to free it — and a turn [`Self::republish_wait`] holds; any frame taken
+    /// meanwhile carries it. Every frame taken stamps `last_frame`: that is the clock the
+    /// cursor-only cap runs on.
     fn take_next(&mut self) -> Option<(usize, u64, u64)> {
-        let budget = self.credit.frames(qpc_now());
+        let budget = self.credit.frames(qpc_now(), self.pool.queued());
         let (composed, shed) = self.pool.take_within(budget);
         self.report.shed += shed;
         if composed.is_some() {
             self.credit.spend();
+        } else if self.pool.queued() > 0 {
+            self.credit.frame_waits();
         }
         let republish = self.want_republish && self.republish_wait().is_zero();
         let mut next = composed.or_else(|| republish.then(|| self.pool.republish()).flatten());
@@ -717,7 +720,7 @@ impl Drive<'_> {
         if let Some(pause) = self.reset_pause() {
             return Some(pause);
         }
-        let credit = (self.inflight.len() < MAX_INFLIGHT && self.pool.has_full())
+        let credit = (self.inflight.len() < MAX_INFLIGHT && self.pool.queued() > 0)
             .then(|| Duration::from_nanos(qpc_to_ns(self.credit.wait(), self.qpc_hz)));
         let cursor = self.pool.cursor_pending().then(|| {
             self.last_frame

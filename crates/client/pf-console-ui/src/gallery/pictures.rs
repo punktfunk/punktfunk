@@ -5,25 +5,29 @@
 
 use super::{dp, label, Sheet};
 use crate::art::pictures::{Behind, Named, Wide};
-use crate::art::Pic;
+use crate::art::{Pic, Shown};
 use crate::dump::Dump;
-use crate::icons::by_name;
-use crate::theme::{fill, size, space, test_fonts, Fonts, Frame, Ink, Tone, Type};
+use crate::icons::{self, by_name};
+use crate::theme::{fill, size, space, test_fonts, CardState, Fonts, Frame, Ink, Tone, Type};
 use crate::view::kit::tests::pictures::{covers, logo, picture, title, titles, wide, NAMES};
 use crate::view::kit::*;
 use crate::view::prelude::*;
 use crate::view::Host;
 use crate::widgets::avatar::{adopt_pictures, offer_picture, picture_known};
 use crate::widgets::framed::{Badge, Front, Words, WIDE};
+use crate::widgets::Tag;
+use pf_client_core::menu_nav::PadBattery;
 use punktfunk_core::config::GamepadPref;
 use skia_safe::{Canvas, Color4f, Rect};
 
 pub(super) const SHEETS: &[(&str, Sheet)] = &[
     ("covers", covers_by_state),
     ("cover-kinds", covers_by_kind),
+    ("collections", collections),
     ("people", people),
     ("swatches", swatches),
     ("pads", pads),
+    ("pad-columns", pad_columns),
 ];
 
 /// How a sample stands. One that rests is no focus target, as the only one there would have focus.
@@ -193,6 +197,10 @@ fn covers_by_kind(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     narrow.height = size::GRID_COVER_NARROW * 1.5;
     let at = [3.0 * PITCH, 380.0, size::GRID_COVER_NARROW, narrow.height];
     pen.sample("Narrow", at, State::Rests, (OneCover, narrow));
+    let mut marked = plain(Front::Waits);
+    marked.title.mark = Some("steam".into());
+    let at = [5.6 * PITCH, 380.0, size::SHELF_H / 1.5, size::SHELF_H];
+    pen.sample("Mark", at, State::Rests, (OneCover, marked));
     let mut large = plain(Front::Picture(picture(2, (300, 450))));
     (large.height, large.large) = (high, true);
     let at = [1360.0, 30.0, high / 1.5, high];
@@ -203,6 +211,7 @@ fn covers_by_kind(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
             .into(),
         style: Type::VALUE,
         tone: Tone::TEXT,
+        flies_as: None,
     };
     pen.sample(
         "Facts",
@@ -211,6 +220,52 @@ fn covers_by_kind(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         (Facts, facts),
     );
     ((1360.0 + high / 1.5) * k, 690.0 * k)
+}
+
+#[component]
+fn OneCollection(count: u64, covers: Vec<Option<Pic>>, height: f64, on: bool) -> Element {
+    rsx! {
+        CollectionTile {
+            id: "collection",
+            name: "PlayStation 3",
+            line: pf_l10n::client::lib_collection_titles(count),
+            kind: pf_l10n::client::lib_collection_kind_platform(),
+            covers,
+            height,
+            on,
+            onpick: hears(on),
+        }
+    }
+}
+
+/// A collection of each size, one whose covers are on their way, one in focus and a low one.
+fn collections(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
+    let pen = Pen(c, ui, fonts, k);
+    let (wide, high) = (size::COLLECTION_H * COLLECTION, size::COLLECTION_H);
+    let come = |n: usize| (0..n).map(|i| Some(picture(i, (300, 450)))).collect();
+    let samples: [(&str, u64, Vec<_>, f64); 7] = [
+        ("Nothing", 0, Vec::new(), high),
+        ("One", 1, come(1), high),
+        ("Two", 2, come(2), high),
+        ("Four", 4, come(3), high),
+        ("In focus", 12, come(3), high),
+        ("On their way", 12, vec![None; 3], high),
+        ("Low", 12, come(3), 162.0),
+    ];
+    for (i, (name, count, covers, height)) in samples.into_iter().enumerate() {
+        let on = name == "In focus";
+        let props = OneCollectionProps {
+            count,
+            covers,
+            height,
+            on,
+        };
+        let (col, row) = ((i % 4) as f64, (i / 4) as f64);
+        let at = [col * (wide + 30.0), 30.0 + row * (high + 40.0), wide, high];
+        let state = if on { State::Focus } else { State::Rests };
+        pen.sample(name, at, state, (OneCollection, props));
+    }
+    (4.0 * (wide + 30.0) * k, 2.0 * (high + 45.0) * k)
 }
 
 #[component]
@@ -358,6 +413,7 @@ fn pads(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     let pad = |pref, width| PadArtProps {
         pref,
         width,
+        grow: false,
         state: Default::default(),
         off: false,
     };
@@ -389,6 +445,115 @@ fn pads(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         (PadArt, off),
     );
     (800.0 * k, 620.0 * k)
+}
+
+/// A library as one line of large covers, one of them without a picture.
+#[component]
+fn Flow(covers: Shown, at: usize) -> Element {
+    rsx! {
+        column { grow: true,
+            column { height: 72.0 }
+            Coverflow {
+                titles: titles(0..60), covers, at, on: true, room: 716.0,
+                onpick: |_| (), onfocus: |_| (), onstep: |_| (),
+            }
+        }
+    }
+}
+
+#[component]
+fn OnePadColumn(
+    player: Option<Tag>,
+    battery: Option<PadBattery>,
+    art: Option<GamepadPref>,
+    state: CardState,
+    current: bool,
+) -> Element {
+    let open = player.is_none() && art.is_some();
+    rsx! {
+        PadColumn { player, open, battery, art, state, current,
+            {match (art, player, current) {
+                (Some(_), ..) => rsx! {
+                    PadName { name: "Xbox Wireless Controller", line: vec![("Bluetooth".to_owned(), false), ("Battery low".to_owned(), true)] }
+                    Row { label: "Identify", low: true }
+                    Row { label: "Test controller", low: true, end: End::Opens }
+                },
+                (None, Some(player), _) => rsx! {
+                    column { grow: true }
+                    ColumnSays {
+                        name: "Player {player.number}",
+                        line: (state != CardState::Offered).then(|| "Press any button on your controller".to_owned()),
+                        comes: state == CardState::Offered,
+                    }
+                    column { grow: true }
+                },
+                (None, None, false) => rsx! {
+                    column { grow: true }
+                    ColumnSays { icon: icons::PLUS, name: "Add a controller", line: "Pair one over Bluetooth" }
+                    column { grow: true }
+                },
+                (None, None, true) => rsx! {
+                    ColumnWaits { name: "Searching…", line: "Stops when you leave this tab" }
+                    ColumnNotes {
+                        lines: ["Hold the pair button until the light blinks.", "Xbox: hold the pair button on top"].map(str::to_owned).to_vec(),
+                    }
+                    column { grow: true }
+                    PadRow {
+                        id: "found",
+                        name: "Mara's controller",
+                        line: "Pairing…",
+                        icon: icons::PAD_XBOX_ONE,
+                        busy: true,
+                        onpick: |()| (),
+                        onfocus: |()| (),
+                    }
+                },
+            }}
+        }
+    }
+}
+
+/// A controller's column in each of its states.
+fn pad_columns(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
+    let pen = Pen(c, ui, fonts, k);
+    let of = |n: Option<u8>, art, state| OnePadColumnProps {
+        player: n.map(Tag::player),
+        battery: None,
+        art,
+        state,
+        current: false,
+    };
+    let (xbox, pair) = (Some(GamepadPref::XboxOne), Some(GamepadPref::JoyConPair));
+    let current = OnePadColumnProps {
+        current: true,
+        battery: Some(PadBattery {
+            percent: 60,
+            charging: false,
+        }),
+        ..of(Some(2), pair, CardState::Live)
+    };
+    let acting = CardState::Acting(Tag::player(3).colour);
+    let searches = OnePadColumnProps {
+        current: true,
+        ..of(None, None, CardState::Live)
+    };
+    let samples = [
+        ("In use", of(Some(1), xbox, CardState::Live)),
+        ("Current", current),
+        ("Pressed last", of(Some(3), xbox, acting)),
+        ("Its place is kept", of(Some(4), xbox, CardState::Held)),
+        ("Rests", of(None, xbox, CardState::Resting)),
+        ("Waits", of(Some(4), None, CardState::Live)),
+        ("Comes later", of(Some(5), None, CardState::Offered)),
+        ("Offered", of(None, None, CardState::Offered)),
+        ("Searches", searches),
+    ];
+    let count = samples.len() as f64;
+    for (i, (name, props)) in samples.into_iter().enumerate() {
+        let at = [i as f64 * 324.0, 30.0, 300.0, 460.0];
+        pen.sample(name, at, State::Rests, (OnePadColumn, props));
+    }
+    (count * 324.0 * k, 500.0 * k)
 }
 
 /// A page of titles as a screen builds one: the room, then what it says of the title in focus, a shelf
@@ -525,16 +690,34 @@ fn dump_pictures() {
         ("grid", "violet", wide, false, page(&none, true)),
         ("grid-pale", "paper", wide, false, page(&none, true)),
     ];
-    for (name, id, (w, h), reduced, props) in pages {
-        let p = crate::palette::palette(id);
-        let d = Dump::fixed((w as i32, h as i32));
-        let mut surface = d.surface();
-        let (r, g, b) = p.ground;
-        let ground = Color4f::new(r as f32, g as f32, b as f32, 1.0);
-        surface.canvas().draw_paint(&fill(ground));
-        let ui = Frame::new(Ink::of(p), false, reduced, 0.0);
-        let pen = Pen(surface.canvas(), &ui, &fonts, 1.0);
-        pen.sample("", [0.0, 0.0, w, h], State::Focus, (Titles, props));
-        d.save(&mut surface, &format!("page-{name}"));
+    let write =
+        |name: &str, id: &str, (w, h): (f64, f64), reduced: bool, of: &dyn Fn(&Pen, [f64; 4])| {
+            let p = crate::palette::palette(id);
+            let d = Dump::fixed((w as i32, h as i32));
+            let mut surface = d.surface();
+            let (r, g, b) = p.ground;
+            let ground = Color4f::new(r as f32, g as f32, b as f32, 1.0);
+            surface.canvas().draw_paint(&fill(ground));
+            let ui = Frame::new(Ink::of(p), false, reduced, 0.0);
+            of(&Pen(surface.canvas(), &ui, &fonts, 1.0), [0.0, 0.0, w, h]);
+            d.save(&mut surface, &format!("page-{name}"));
+        };
+    for (name, id, size, reduced, props) in pages {
+        write(name, id, size, reduced, &|pen, at| {
+            pen.sample("", at, State::Focus, (Titles, props.clone()));
+        });
+    }
+    for (name, id, size) in [
+        ("flow", "violet", wide),
+        ("flow-pale", "paper", wide),
+        ("flow-phone", "violet", (390.0, 844.0)),
+    ] {
+        let props = FlowProps {
+            covers: covers(20),
+            at: 18,
+        };
+        write(name, id, size, false, &|pen, at| {
+            pen.sample("", at, State::Focus, (Flow, props.clone()));
+        });
     }
 }

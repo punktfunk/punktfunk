@@ -48,6 +48,7 @@ import io.unom.punktfunk.kit.PlayerNumbers
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.models.ActiveSession
 import io.unom.punktfunk.models.LibraryReturn
+import io.unom.punktfunk.padAxes
 import io.unom.punktfunk.kit.Sc2BleLink
 import io.unom.punktfunk.kit.Sc2Capture
 import io.unom.punktfunk.kit.Sc2Device
@@ -260,10 +261,11 @@ fun SkiaConsoleShell(
                     KeyEvent.KEYCODE_BUTTON_A -> 0
                     KeyEvent.KEYCODE_BUTTON_B -> 1
                     KeyEvent.KEYCODE_BUTTON_X -> 2
-                    KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_SELECT -> 3 // the card's menu
+                    KeyEvent.KEYCODE_BUTTON_Y -> 3 // the card's menu
                     KeyEvent.KEYCODE_BUTTON_L1 -> 4
                     KeyEvent.KEYCODE_BUTTON_R1 -> 5
                     KeyEvent.KEYCODE_BUTTON_START -> 6
+                    KeyEvent.KEYCODE_BUTTON_SELECT -> 7
                     else -> -1
                 }
                 if (bit >= 0) {
@@ -288,6 +290,16 @@ fun SkiaConsoleShell(
                 }
                 if (dbit >= 0) {
                     padState.dpad(dbit, down)
+                    padState.push(handle)
+                    return@probe true
+                }
+                // A pad with no trigger axis, and a captured one, sends its triggers as keys. On
+                // any other pad the axis says it.
+                val left = code == KeyEvent.KEYCODE_BUTTON_L2
+                if ((left || code == KeyEvent.KEYCODE_BUTTON_R2) &&
+                    ev.device.let { it == null || Gamepad.padMap(it).digitalTriggers }
+                ) {
+                    padState.trigger(left, if (down) 1f else 0f)
                     padState.push(handle)
                     return@probe true
                 }
@@ -353,6 +365,13 @@ fun SkiaConsoleShell(
             val ly = ev.getAxisValue(MotionEvent.AXIS_Y)
             val hx = ev.getAxisValue(MotionEvent.AXIS_HAT_X)
             val hy = ev.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            if (!Gamepad.padMap(ev.device).digitalTriggers) {
+                val read = padAxes(ev)
+                val (lt, rt) = (read["LT"] ?: 0f) to (read["RT"] ?: 0f)
+                if (lt > 0.5f || rt > 0.5f) PlayerNumbers.pressed(ev.deviceId)
+                padState.trigger(left = true, lt)
+                padState.trigger(left = false, rt)
+            }
             // Past half its travel a stick is a press: a resting controller comes into use.
             if (abs(lx) > 0.5f || abs(ly) > 0.5f || hx != 0f || hy != 0f) PlayerNumbers.pressed(ev.deviceId)
             padState.stick(lx, ly)
@@ -673,6 +692,8 @@ private class PadState {
     private var dpad = 0
     private var lx = 0
     private var ly = 0
+    private var lt = 0
+    private var rt = 0
     private var last: IntArray? = null
 
     fun button(bit: Int, down: Boolean) {
@@ -688,19 +709,25 @@ private class PadState {
         ly = (y.coerceIn(-1f, 1f) * 32767f).roundToInt()
     }
 
+    /** How far down L2 ([left]) or R2 is, 0..1. */
+    fun trigger(left: Boolean, travel: Float) {
+        val v = (travel.coerceIn(0f, 1f) * 32767f).roundToInt()
+        if (left) lt = v else rt = v
+    }
+
     /** The HAT is the D-pad on most pads' motion path (±1 per axis). */
     fun hat(x: Float, y: Float) {
         dpad(2, x <= -0.5f); dpad(3, x >= 0.5f); dpad(0, y <= -0.5f); dpad(1, y >= 0.5f)
     }
 
     fun reset() {
-        buttons = 0; dpad = 0; lx = 0; ly = 0
+        buttons = 0; dpad = 0; lx = 0; ly = 0; lt = 0; rt = 0
     }
 
     fun push(handle: Long) {
-        val now = intArrayOf(buttons, lx, ly, dpad)
+        val now = intArrayOf(buttons, lx, ly, dpad, lt, rt)
         if (last?.contentEquals(now) == true) return
         last = now
-        NativeBridge.nativeConsolePadSample(handle, buttons, lx, ly, dpad)
+        NativeBridge.nativeConsolePadSample(handle, buttons, lx, ly, dpad, lt, rt)
     }
 }

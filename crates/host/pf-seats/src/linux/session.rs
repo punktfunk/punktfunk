@@ -958,6 +958,7 @@ mod tests {
             background_input: false,
             ipv6: false,
             ipv6_public: false,
+            clipboard: None,
             seat_limit: 7,
         };
         let file = dir.path().join(pf_host_config::seat_defaults::FILE);

@@ -1,17 +1,26 @@
 ---
 title: Seats on Windows
-description: Let several people play on one Windows Server PC at the same time, each on a desktop of their own.
+description: Let several people play on one Windows PC at the same time, each on a desktop of their own.
 ---
 
 A **seat** is a Windows desktop of a player's own on the host, with its own games, Steam and saves.
 With seats, several people can play on one PC at the same time. Each seat belongs to a
-[profile](/docs/profiles), and the PC needs **Windows Server**.
+[profile](/docs/profiles).
 
-If you have Windows 10 or 11, or if the people who share the PC take turns, use
-[**Own account (take turns)**](/docs/profiles#on-windows) instead. It works on every edition of
-Windows, and each person still has their own Steam and saves.
+Microsoft decides how many desktops Windows runs at once, and that depends on the edition:
+
+| The PC runs | Seats |
+|---|---|
+| **Windows Server 2025** or newer | Supported. Windows runs several desktops at once, and every player needs a Remote Desktop license |
+| **Windows 11** | Not supported, but possible. Windows stops at one desktop, and Punktfunk doesn't change that. Seats work if you lift the limit yourself: read [Windows 11](#windows-11) first |
+
+If the people who share the PC take turns, you don't need seats.
+[**Own account (take turns)**](/docs/profiles#on-windows) works on every edition of Windows, and each
+person still has their own Steam and saves.
 
 ## What you need
+
+This list is for Windows Server. For a PC with Windows 11, read [Windows 11](#windows-11) first.
 
 | | |
 |---|---|
@@ -149,15 +158,36 @@ whose account is an administrator.
 
 ## Windows 11
 
-Windows 11 runs one desktop at a time, so two people can't play on it at the same time. They can take
-turns, each with their own account, Steam and saves:
-[Take turns on Windows](/docs/profiles#on-windows). **Own desktop** stays grayed out there, with
-**Needs Windows Server** under it.
+Windows 11 runs one desktop at a time. This limit comes from Microsoft, not from Punktfunk: seats
+themselves work on Windows 11. While the limit is in place, **Own desktop** stays grayed out, with
+**This edition of Windows runs one desktop at a time** under it, and people can
+[take turns](/docs/profiles#on-windows).
 
-Windows 11's [terms](https://www.microsoft.com/en-us/useterms) license it "for use by one person at
-a time", so running several seats on it at once breaks those terms. Punktfunk doesn't include,
-install or recommend a Remote Desktop wrapper such as TermWrap. On a PC that already has one, seats
-can be turned on, but this isn't supported, and **Doctor** says so.
+Third-party tools patch Windows to lift the limit, for example a Remote Desktop wrapper such as
+TermWrap. Punktfunk doesn't include, install or recommend one, for two reasons:
+
+- **Microsoft doesn't allow it.** The
+  [license terms of Windows 11](https://www.microsoft.com/content/dam/microsoft/usetm/documents/windows/11/oem-%28pre-installed%29/UseTerms_OEM_Windows_11_English.pdf)
+  are "for use by one person at a time", and forbid you to "work around any technical restrictions or
+  limitations in the software".
+- **It changes a part of Windows that handles sign-ins.** You have to trust the tool, and a Windows
+  update can break it.
+
+Whether you use such a tool on your PC is your decision and your responsibility. We can't help with
+the tool itself.
+
+### Turn on seats when the limit is lifted
+
+1. Open **Profiles** → **Seats** in the [web console](/docs/web-console). The list says that a Remote
+   Desktop wrapper lets this edition of Windows run seats.
+2. Tick **Seats are on**.
+3. Close **Seats**, press **Add profile**, and pick **Own desktop**. Repeat for each player.
+
+The rest of this page applies here too, except for the Remote Desktop role and its licenses. **Doctor**
+keeps a warning that only Windows Server is supported.
+
+Punktfunk recognizes a wrapper that Windows loads instead of its own `termsrv.dll`. If a tool edited
+`termsrv.dll` itself, Punktfunk can't tell, and **Own desktop** stays grayed out.
 
 ## Troubleshooting
 

@@ -1,6 +1,6 @@
 //! Every scene of the controllers dumps, and the console's own dump in a short side, walked
 //! without a file written: no focus plate is cut by its clip or its canvas, and every scene
-//! draws. The walk is the dumps' own scenes, so a scene added to a dump is held here too. It
+//! draws. No point of a console's screen carries more than two blurs. The walk is the dumps' own scenes, so a scene added to a dump is held here too. It
 //! draws on surfaces that keep no pixels: a plate's record is its rect and its clip.
 
 use super::{dump_sides_board as board, dump_sides_map as map, dump_sides_window as window};
@@ -14,6 +14,14 @@ fn console_walk(size: (i32, i32), scale: f64) {
     use crate::shell::Shell;
     let d = Dump::blind(size, Some(scale));
     let fonts = crate::theme::build_fonts().unwrap();
+    let blurs = |name: &str| {
+        let most = crate::blur::stacked();
+        if most > 2 {
+            crate::dump::say(format!(
+                "dump: console {name} at {size:?}: {most} blurs on a point"
+            ));
+        }
+    };
     let mut dump = |s: &mut Shell, frames: usize, sleep_ms: u64, name: &str, pad: bool| {
         let step = sleep_ms as f64 / 1000.0 + 0.004;
         s.fake_clock = Some((s.fake_clock.map_or(0.0, |(t, _)| t), step));
@@ -27,6 +35,7 @@ fn console_walk(size: (i32, i32), scale: f64) {
         }
         let travel = ["02-transition", "01c-home-plate-travel"];
         if !name.starts_with('_') && !travel.contains(&name) {
+            blurs(name);
             d.save(&mut surface, &format!("console {name}"));
         }
     };
@@ -35,6 +44,7 @@ fn console_walk(size: (i32, i32), scale: f64) {
         for _ in 0..60 {
             s.render_in(surface.canvas(), &d.viewport(), &fonts, None, None, &[]);
         }
+        blurs(name);
         d.save(&mut surface, &format!("console {name}"));
     };
     super::shots::dump_walk(&mut dump, &mut short);

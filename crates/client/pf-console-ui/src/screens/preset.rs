@@ -3,16 +3,18 @@
 //! [`ConsoleCmd::SavePreset`] or [`ConsoleCmd::DeletePreset`] and comes back as the host's
 //! next catalog push.
 //!
-//! The editor shows every row a preset can hold, at the preset's value over the global one.
+//! The editor is the Settings page over a preset: the sections that hold a row a preset can hold, at
+//! the preset's value over the global one.
 //! A step pins that row's field ([`SettingsOverlay::pin`]), even at the global value; X clears
 //! it, so the row follows the global value again. A row that is a page of its own (Shortcuts,
 //! Quick actions) opens that page in the preset's [`Scope`]. [`view`] is what the screens look like.
 
 use super::settings::rows::{
-    adjust, advanced, hdr_asks_first, overrides_row, preset_field, preset_rows, step_cue,
-    RowAction, RowId, Section,
+    adjust, advanced, hdr_asks_first, overrides_row, preset_field, preset_rows, row_spec, step_cue,
+    RowAction, RowId, Section, TABS,
 };
-use crate::glyphs::{Hint, HintKey};
+use super::settings::{place, step_hint, Msg as EditMsg, SettingsScreen, STRIP};
+use crate::glyphs::{button_name, Hint, HintKey};
 use crate::model::ConsoleCmd;
 use crate::screens::{Ctx, Device, Focus, Outbox, Screen, ScreenState};
 use crate::store::PresetEntry;
@@ -117,6 +119,7 @@ pub(crate) enum MenuMsg {
     On(usize),
     /// OK on a row.
     Choose(usize),
+    Close,
     /// It is time to read the name again.
     Look,
 }
@@ -178,6 +181,10 @@ impl ScreenState for PresetMenu {
                 Some(MenuPulse::Move)
             }
             MenuMsg::Choose(i) => self.run(ITEMS[i], ctx, fx),
+            MenuMsg::Close => {
+                fx.pop();
+                None
+            }
             MenuMsg::Look => {
                 if let Some(p) = self.stored(ctx) {
                     self.name = p.name;
@@ -187,8 +194,9 @@ impl ScreenState for PresetMenu {
         }
     }
 
+    /// The sheet says it.
     fn title(&self) -> String {
-        console::console_preset_title(&self.name)
+        String::new()
     }
 
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
@@ -212,10 +220,14 @@ pub(crate) enum Starter {
 }
 
 impl ScreenState for PresetStarter {
-    /// The starter that was picked.
-    type Msg = Starter;
+    /// The starter that was picked, or none: Back.
+    type Msg = Option<Starter>;
 
-    fn step(&mut self, from: Starter, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+    fn step(&mut self, from: Option<Starter>, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let Some(from) = from else {
+            fx.pop();
+            return None;
+        };
         let next = match from {
             Starter::Empty => Screen::PresetName(Hosted::of(PresetName::new(ctx.device))),
             Starter::SecondScreen => {
@@ -231,8 +243,9 @@ impl ScreenState for PresetStarter {
         Some(MenuPulse::Confirm)
     }
 
+    /// The sheet says it.
     fn title(&self) -> String {
-        client::preset_new_title().into()
+        String::new()
     }
 
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
@@ -245,8 +258,8 @@ impl ScreenState for PresetStarter {
 
 // --- the name --------------------------------------------------------------------------------
 
-/// The rows of the name's form, by their ids.
-const NAME: &str = "name";
+/// The name and the row that saves it, by their ids. The page calls the name its field.
+const NAME: &str = "field";
 const SAVE: &str = "save";
 
 pub(crate) struct PresetName {
@@ -379,6 +392,10 @@ impl ScreenState for PresetName {
         }
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("settings")
+    }
+
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
         match &self.open {
             Some(typing) => typing.hints(ctx.device, common::common_save()),
@@ -394,22 +411,23 @@ impl ScreenState for PresetName {
 
 pub(crate) struct PresetEdit {
     draft: Arc<Mutex<PresetDraft>>,
-}
-
-/// What a person did to a row, by its place in [`PresetEdit::rows`].
-pub(crate) enum EditMsg {
-    /// OK: the row's own page over this preset, or one step on that goes round past the last value.
-    Choose(usize),
-    /// A step left (−1) or right (1).
-    Change(usize, i32),
-    /// The row follows the global value again.
-    Clear(usize),
+    /// What the preset overrode as the page opened. Boxed: the screen is a variant of one enum.
+    was: Box<SettingsOverlay>,
+    /// The section on show, by its place in [`TABS`], and whether focus is on the sections.
+    tab: usize,
+    strip: bool,
+    /// The row that had focus last in each section, and where it stood there.
+    left: [Option<(RowId, usize)>; TABS.len()],
 }
 
 impl PresetEdit {
     pub(crate) fn new(id: String, name: String, overlay: SettingsOverlay) -> PresetEdit {
         PresetEdit {
+            was: Box::new(overlay.clone()),
             draft: Arc::new(Mutex::new(PresetDraft { id, name, overlay })),
+            tab: 0,
+            strip: false,
+            left: [None; TABS.len()],
         }
     }
 
@@ -432,16 +450,42 @@ impl PresetEdit {
         })
     }
 
-    /// The preset's rows. An advanced one shows under Show advanced, or while this preset
-    /// overrides it, so no override is ever out of sight.
+    /// The preset's rows. An advanced one shows under Show advanced, or where this preset overrides
+    /// it, so no override is ever out of sight. One that follows the global value again keeps its
+    /// place until the page closes.
     fn rows(&self, ctx: &Ctx) -> Vec<(Section, RowId)> {
         let overlay = self.overlay();
         self.in_preset(ctx, |ctx| {
             let all = ctx.settings.show_advanced;
             (preset_rows(ctx).into_iter())
-                .filter(|(_, id)| all || !advanced(*id) || overrides_row(*id, &overlay))
+                .filter(|(_, id)| {
+                    let own = overrides_row(*id, &overlay) || overrides_row(*id, &self.was);
+                    all || !advanced(*id) || own
+                })
                 .collect()
         })
+    }
+
+    /// The sections that hold a row, by their places in [`TABS`], and which of them is on show: the
+    /// first one until another is picked.
+    fn sections(&self, rows: &[(Section, RowId)]) -> (Vec<usize>, usize) {
+        let holds = |i: &usize| rows.iter().any(|(section, _)| *section == TABS[*i].0);
+        let all: Vec<usize> = (0..TABS.len()).filter(holds).collect();
+        let at = all.iter().position(|i| *i == self.tab).unwrap_or(0);
+        (all, at)
+    }
+
+    /// The rows of the section on show, and the place of the one that has focus or had it last.
+    fn shown(&self, ctx: &Ctx) -> (Vec<RowId>, usize) {
+        let rows = self.rows(ctx);
+        let (sections, at) = self.sections(&rows);
+        let Some(tab) = sections.get(at) else {
+            return (Vec::new(), 0);
+        };
+        let of = rows.iter().filter(|(section, _)| *section == TABS[*tab].0);
+        let ids: Vec<RowId> = of.map(|(_, id)| *id).collect();
+        let at = place(self.left[*tab], &ids);
+        (ids, at)
     }
 
     /// Step the row at the preset's value and pin its field when the step moved it, even onto
@@ -502,33 +546,89 @@ impl ScreenState for PresetEdit {
     type Msg = EditMsg;
 
     fn step(&mut self, msg: EditMsg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        let (EditMsg::Choose(i) | EditMsg::Change(i, _) | EditMsg::Clear(i)) = msg;
-        let (_, id) = *self.rows(ctx).get(i)?;
+        let (rows, at) = self.shown(ctx);
         match msg {
-            EditMsg::Choose(_) => {
+            EditMsg::Strip => self.strip = true,
+            EditMsg::On(i) => {
+                self.strip = false;
+                let (sections, on) = self.sections(&self.rows(ctx));
+                self.tab = *sections.get(on)?;
+                self.left[self.tab] = rows.get(i).map(|row| (*row, i));
+            }
+            EditMsg::Show(to) => {
+                self.tab = *self.sections(&self.rows(ctx)).0.get(to)?;
+                return Some(MenuPulse::Tab);
+            }
+            EditMsg::Rows => SettingsScreen::stand(*rows.get(at)?, fx),
+            EditMsg::Back if self.strip => {
+                fx.pop();
+                return None;
+            }
+            EditMsg::Back => {
+                fx.focus = Some(Focus::On(STRIP.into()));
+                return Some(MenuPulse::Back);
+            }
+            EditMsg::Choose(i) => {
+                let id = *rows.get(i)?;
                 let Some(RowAction::Open(page)) = id.action() else {
                     return self.change(id, 1, true, ctx, fx);
                 };
                 // The editor lists no preset of the Presets tab, so that tab's catalogue is empty.
                 let page = page.screen(Scope::Preset(self.draft.clone()), &[], ctx, fx);
                 fx.push(page);
-                Some(MenuPulse::Confirm)
+                return Some(MenuPulse::Confirm);
             }
-            EditMsg::Change(_, by) => self.change(id, by, false, ctx, fx),
-            EditMsg::Clear(_) => self.clear(id, fx),
+            EditMsg::Change(i, by) => return self.change(*rows.get(i)?, by, false, ctx, fx),
+            EditMsg::Clear(i) => return self.clear(*rows.get(i)?, fx),
+            // A preset's rows type nothing, and its catalogue is its own draft.
+            EditMsg::Enter | EditMsg::Seek(..) | EditMsg::Type | EditMsg::Typed(_) => return None,
+            EditMsg::Look => return None,
         }
+        Some(MenuPulse::Move)
     }
 
     fn title(&self) -> String {
         console::console_preset_title(&lock(&self.draft).name)
     }
 
-    fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
-        vec![
-            Hint::new(HintKey::Adjust, common::common_change()),
-            Hint::new(HintKey::Tertiary, console::console_hint_use_global()),
-            Hint::new(HintKey::Back, common::common_done()),
-        ]
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("settings")
+    }
+
+    /// What the dot on a row says, and which button takes it away.
+    fn title_line(&self, ctx: &Ctx) -> Option<String> {
+        let clear = button_name(HintKey::Tertiary, ctx.ui.glyphs);
+        Some(console::console_preset_editor_hint(clear))
+    }
+
+    fn announcement(&self, ctx: &Ctx) -> Option<String> {
+        let (sections, at) = self.sections(&self.rows(ctx));
+        let on = sections.get(at).filter(|_| self.strip);
+        on.map(|tab| TABS[*tab].0.spoken().into())
+    }
+
+    fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
+        let (rows, at) = self.shown(ctx);
+        let ok = |words| Some(Hint::new(HintKey::Confirm, words));
+        let hints = match rows.get(at).filter(|_| !self.strip) {
+            None => [ok(console::console_hint_rows()), None],
+            Some(id) => {
+                let own = overrides_row(*id, &self.overlay());
+                let steps = || self.in_preset(ctx, |ctx| row_spec(*id, ctx, &[]).adjustable);
+                let clear = || Hint::new(HintKey::Tertiary, console::console_hint_use_global());
+                match id.action() {
+                    Some(_) => [ok(common::common_open()), own.then(clear)],
+                    None => [step_hint(steps()), own.then(clear)],
+                }
+            }
+        };
+        let back = Hint::new(HintKey::Back, common::common_back());
+        hints.into_iter().flatten().chain([back]).collect()
+    }
+
+    /// Back leads from a row to the sections, which the legend says on this page.
+    fn names_every_key(&self) -> bool {
+        true
     }
 }
 
@@ -563,9 +663,14 @@ mod tests {
         Testbed::new(Hosted::of(edit), &[])
     }
 
-    /// The row called this gets focus.
+    /// The row called this gets focus, in its section.
     fn on(bed: &mut Testbed<Hosted<PresetEdit>>, id: RowId) {
         bed.with(|s, ctx, fx| {
+            let rows = s.rows(ctx);
+            let (section, _) = rows.iter().find(|(_, row)| *row == id).expect("a row");
+            let holds = |tab: &usize| TABS[*tab].0 == *section;
+            let to = s.sections(&rows).0.iter().position(holds).unwrap();
+            s.tell(EditMsg::Show(to), ctx, fx);
             s.catch_up(ctx, fx);
             fx.focus = Some(Focus::On(format!("{id:?}")));
             s.follow(ctx, fx);
@@ -633,7 +738,13 @@ mod tests {
         let mut bed = naming();
         bed.text("Travel");
         bed.pad(MenuEvent::Back);
-        bed.go(MenuDir::Down);
+        bed.frames(1);
+        bed.go(MenuDir::Left);
+        assert_eq!(
+            bed.focus().as_deref(),
+            Some(SAVE),
+            "it stands beside the name"
+        );
         bed.pad(MenuEvent::Confirm);
         assert!(
             matches!(bed.fx.cmds.last(), Some(ConsoleCmd::SavePreset { name, .. }) if name == "Travel")
@@ -787,7 +898,7 @@ mod tests {
         let mut bed = menu();
         let titled = |bed: &mut Testbed<Hosted<PresetMenu>>, seconds: f64| {
             bed.frames((seconds / bed.dt) as usize + 1);
-            bed.screen.title()
+            bed.with(|s, ctx, _| s.props(ctx)).title
         };
         assert_eq!(
             titled(&mut bed, 0.5),
@@ -846,11 +957,42 @@ mod tests {
         let open: fn(&mut Testbed<_>) = |bed| {
             bed.with(|s: &mut Hosted<PresetName>, ctx, fx| s.tell(NameMsg::Open, ctx, fx));
         };
-        Testbed::walk(naming, 300, &[back, down, up, open, down, back]);
+        let left: fn(&mut Testbed<_>) = |bed| _ = bed.go(MenuDir::Left);
+        let right: fn(&mut Testbed<_>) = |bed| _ = bed.go(MenuDir::Right);
+        let named = || {
+            let mut bed = naming();
+            bed.text("Travel");
+            bed
+        };
+        Testbed::walk(named, 300, &[back, left, right, open, down, back]);
     }
 
-    /// Down past what the screen holds and one value on. An advanced row that was there only for
-    /// its override goes with it.
+    /// Where the screen is not wide, the words over the legend stand on the shell's tray, which reaches up
+    /// over them.
+    #[test]
+    fn the_words_over_the_legend_stand_on_the_shells_tray() {
+        let lead = crate::widgets::TRAY_LEAD as f32;
+        for wide in [1280.0, 800.0, 390.0] {
+            let mut bed = editor();
+            bed.frames(1);
+            on(&mut bed, RowId::Bitrate);
+            bed.rect.right = wide;
+            bed.settle();
+            let foot = bed.rect.bottom;
+            let all = bed.screen.tree().stand();
+            let words = all.into_iter().find(|(_, id, ..)| id == "explainer");
+            let (_, _, words, _) = words.expect("the row has words");
+            let tray = Screen::PresetEdit(bed.screen).trays().1;
+            if wide == 1280.0 {
+                assert!(tray < 2.0 * lead, "they stand beside the rows: {tray}");
+            } else {
+                assert!(foot - tray < words.top, "{wide}: {tray} and {words:?}");
+            }
+        }
+    }
+
+    /// Down past what the screen holds and one value on. An advanced row that is there only for its
+    /// override stays when that is taken away.
     #[test]
     fn the_editor_moves_by_the_rules() {
         let open = || {

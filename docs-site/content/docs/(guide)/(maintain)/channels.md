@@ -32,7 +32,7 @@ channel lives. `…` stands for `https://git.unom.io/api/packages/unom`.
 | **Decky plugin** | `https://unom.io/pf-decky-canary` | `https://unom.io/pf-decky` |
 | **SteamOS on-device build** | `~/punktfunk` on the `main` branch | `~/punktfunk` on the `stable` branch |
 | **Windows host and client** | `canary/` in the download URL, e.g. `…/generic/punktfunk-host-windows/canary/punktfunk-host-setup.exe` | `latest/` in the URL, the releases page, or winget |
-| **Mac host** | `canary/` in the download URL, when a canary build is published | `…/generic/punktfunk-host-macos/latest/Punktfunk-Host.dmg` |
+| **Mac host** | `…/generic/punktfunk-host-macos/canary/Punktfunk-Host.dmg` | `…/generic/punktfunk-host-macos/latest/Punktfunk-Host.dmg` |
 | **Android** | Google Play open testing, or `…/generic/punktfunk-android/canary/punktfunk-android.apk` | [Google Play](https://play.google.com/store/apps/details?id=io.unom.punktfunk), the [Amazon Appstore](https://punktfunk.unom.io/dl/android-amazon) for Fire TV, or `latest/` |
 | **Apple** | TestFlight | [App Store](https://apps.apple.com/app/id6779991756); for the Mac also the [disk image](https://git.unom.io/api/packages/unom/generic/punktfunk-client-macos/latest/Punktfunk.dmg) |
 

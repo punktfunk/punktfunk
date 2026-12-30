@@ -89,16 +89,18 @@ pub enum Command {
     InstallFlatpak {
         id: String,
     },
-    /// Linux: a box-wide Flatpak app removed; `purge` deletes root's data of it too. The box
-    /// owner may send it too.
+    /// Linux: a box-wide Flatpak app removed, also when it is already gone. Every account keeps
+    /// its data of it. The box owner may send it too.
     RemoveFlatpak {
         id: String,
-        purge: bool,
     },
     /// Linux: the catalog emulator `id`'s archive build, installed for every account on the
-    /// box, or updated when it is there. The box owner may send it too.
+    /// box. A copy that is there is updated, or with `reinstall` downloaded and placed again.
+    /// The box owner may send it too.
     InstallEmulator {
         id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reinstall: bool,
     },
     /// Linux: a box-wide emulator removed; each account's own data of it stays. The box owner
     /// may send it too.
@@ -1003,8 +1005,18 @@ mod tests {
     fn the_emulator_frames_round_trip() {
         for (command, wire) in [
             (
-                Command::InstallEmulator { id: "rpcs3".into() },
+                Command::InstallEmulator {
+                    id: "rpcs3".into(),
+                    reinstall: false,
+                },
                 r#"{"type":"install_emulator","id":"rpcs3"}"#,
+            ),
+            (
+                Command::InstallEmulator {
+                    id: "rpcs3".into(),
+                    reinstall: true,
+                },
+                r#"{"type":"install_emulator","id":"rpcs3","reinstall":true}"#,
             ),
             (
                 Command::RemoveEmulator {
@@ -1044,9 +1056,8 @@ mod tests {
             (
                 Command::RemoveFlatpak {
                     id: "org.DolphinEmu.dolphin-emu".into(),
-                    purge: true,
                 },
-                r#"{"type":"remove_flatpak","id":"org.DolphinEmu.dolphin-emu","purge":true}"#,
+                r#"{"type":"remove_flatpak","id":"org.DolphinEmu.dolphin-emu"}"#,
             ),
         ] {
             assert_eq!(serde_json::to_string(&command).unwrap(), wire);

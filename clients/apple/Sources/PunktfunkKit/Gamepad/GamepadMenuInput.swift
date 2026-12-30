@@ -7,13 +7,13 @@
 // handlers `GamepadCapture` installs once a stream starts.
 //
 // The button set mirrors a console launcher: A confirms, B backs out, Y is a screen's secondary
-// action, X a tertiary one, the shoulders (L1/R1) are optional fast "jump" steps, and ☰ is its
-// own event. Directional moves auto-repeat on a held stick/dpad after an initial delay; every
-// button is edge-triggered (fires once per press).
+// action, X a tertiary one, the shoulders (L1/R1) and the triggers (L2/R2) are optional fast
+// steps, and ☰ and ⧉ are events of their own. Directional moves and trigger pulls auto-repeat
+// while held, after an initial delay; every button is edge-triggered (fires once per press).
 //
 // Every controller on its side that no stream holds steers (`PadSides.menuReads`), merged into one
-// `Snapshot` as the desktop merges them: buttons and dpad OR'd, the stick from whoever is furthest
-// off centre. A controller Change order waits on does not steer: its first press goes to the
+// `Snapshot` as the desktop merges them: buttons and dpad OR'd, the stick and each trigger from
+// whoever has it furthest. A controller Change order waits on does not steer: its first press goes to the
 // player rules alone. The Steam Controller 2 that `Sc2MenuPad` reads directly on iOS, visionOS
 // and tvOS, where GameController surfaces no such device, joins the merge. A poll also tells the
 // rules each controller's press.
@@ -29,7 +29,7 @@ public final class GamepadMenuInput {
     }
 
     /// One poll's worth of pad, from either source. Only what a menu navigates with: the left
-    /// stick, the dpad, and the seven buttons the screens bind.
+    /// stick, the dpad, the triggers, and the eight buttons the screens bind.
     struct Snapshot: Equatable {
         var confirm = false // A
         var back = false // B
@@ -38,6 +38,10 @@ public final class GamepadMenuInput {
         var leftShoulder = false
         var rightShoulder = false
         var menu = false // ☰
+        var view = false // ⧉
+        /// The triggers, 0…1.
+        var leftTrigger: Float = 0
+        var rightTrigger: Float = 0
         /// Left stick, −1…1, +y up (GameController's convention, and the SC2's).
         var x: Float = 0
         var y: Float = 0
@@ -59,6 +63,9 @@ public final class GamepadMenuInput {
             leftShoulder = gamepad.leftShoulder.isPressed
             rightShoulder = gamepad.rightShoulder.isPressed
             menu = gamepad.buttonMenu.isPressed
+            view = gamepad.buttonOptions?.isPressed == true
+            leftTrigger = gamepad.leftTrigger.value
+            rightTrigger = gamepad.rightTrigger.value
             x = gamepad.leftThumbstick.xAxis.value
             y = gamepad.leftThumbstick.yAxis.value
             // Discrete `.isPressed`, not the dpad's combined axis: only the former is confirmed
@@ -72,8 +79,8 @@ public final class GamepadMenuInput {
                 || gamepad.controller?.physicalInputProfile.buttons.values.contains { $0.isPressed } == true
         }
 
-        /// A parsed SC2 state report. The sticks are the device's raw i16, scaled to the same
-        /// −1…1 the GameController path delivers.
+        /// A parsed SC2 state report. The sticks are the device's raw i16 and the triggers
+        /// 0…255, scaled to the same ranges the GameController path delivers.
         init(sc2 state: Sc2Device.State) {
             func held(_ bit: UInt32) -> Bool { state.buttons & bit != 0 }
             confirm = held(Sc2Device.btnA)
@@ -83,6 +90,9 @@ public final class GamepadMenuInput {
             leftShoulder = held(Sc2Device.btnLB)
             rightShoulder = held(Sc2Device.btnRB)
             menu = held(Sc2Device.btnMenu)
+            view = held(Sc2Device.btnView)
+            leftTrigger = Float(state.lt) / 255
+            rightTrigger = Float(state.rt) / 255
             x = Float(state.lsX) / 32767
             y = Float(state.lsY) / 32767
             up = held(Sc2Device.btnDpadUp)
@@ -90,11 +100,12 @@ public final class GamepadMenuInput {
             left = held(Sc2Device.btnDpadLeft)
             right = held(Sc2Device.btnDpadRight)
             pressing = state.buttons != 0 || abs(x) > 0.5 || abs(y) > 0.5
+                || leftTrigger > 0.5 || rightTrigger > 0.5
         }
 
         /// Every steering pad as one (pf-client-core's `merge_samples`): buttons and dpad OR'd,
-        /// the stick from whoever is furthest off centre, so two pads pushing at once read as one
-        /// hand instead of cancelling, and one repeat clock steps the list.
+        /// the stick and each trigger from whoever has it furthest, so two pads pushing at once
+        /// read as one hand instead of cancelling, and one repeat clock steps the list.
         static func merged(_ pads: [Snapshot]) -> Snapshot {
             var out = Snapshot()
             var best: Float = -1
@@ -106,6 +117,9 @@ public final class GamepadMenuInput {
                 out.leftShoulder = out.leftShoulder || p.leftShoulder
                 out.rightShoulder = out.rightShoulder || p.rightShoulder
                 out.menu = out.menu || p.menu
+                out.view = out.view || p.view
+                out.leftTrigger = max(out.leftTrigger, p.leftTrigger)
+                out.rightTrigger = max(out.rightTrigger, p.rightTrigger)
                 out.up = out.up || p.up
                 out.down = out.down || p.down
                 out.left = out.left || p.left
@@ -121,6 +135,31 @@ public final class GamepadMenuInput {
         }
     }
 
+    /// One trigger as a press. It fires past half its travel, then at the pace of a held
+    /// direction until it is back at 0.3 (pf-client-core's `MENU_RELEASE`): a slow pull is one
+    /// press.
+    @MainActor
+    struct Pull {
+        private var held = false
+        /// When it fires again while held.
+        private var next: TimeInterval = 0
+
+        /// Take over a trigger held right now. It fires only once it was let go.
+        mutating func adopt(_ travel: Float) {
+            held = travel > 0.5
+            next = .infinity
+        }
+
+        /// Whether a trigger this far down fires at `now`.
+        mutating func fires(_ travel: Float, at now: TimeInterval) -> Bool {
+            let was = held
+            held = travel > (was ? 0.3 : 0.5)
+            guard held, !was || now >= next else { return false }
+            next = now + (was ? GamepadMenuInput.repeatInterval : GamepadMenuInput.initialRepeatDelay)
+            return true
+        }
+    }
+
     /// The pads that steer this poll: all of them but those Change order waits on (`awaits`).
     static func steering(
         _ pads: [(id: Int32, pad: Snapshot)], awaits: (Int32) -> Bool
@@ -133,8 +172,10 @@ public final class GamepadMenuInput {
     /// reads every controller no stream holds.
     public var side: UUID?
     /// While set, only these controllers steer, on whatever side, and none a stream holds: a
-    /// map open for one controller hears only it, and one open for the keyboard none.
+    /// map open for one controller hears only it.
     public var only: Set<Int32>?
+    /// While set, Back is the one press passed on: a map open for the keyboard closes with it.
+    public var backAlone = false
     private var pollTimer: Timer?
     /// Whether a pad the poll can read is attached: the two sources `livePads` reads.
     private var padWatch: AnyCancellable?
@@ -155,6 +196,9 @@ public final class GamepadMenuInput {
     private var wasLeftShoulderPressed = false
     private var wasRightShoulderPressed = false
     private var wasMenuPressed = false
+    private var wasViewPressed = false
+    private var leftPull = Pull()
+    private var rightPull = Pull()
     /// The pads that steered the last poll. When they change, what they hold is adopted.
     private var steered: [Int32] = []
     /// The controller that raised the last event, by the player rules' handle: where its haptic
@@ -180,6 +224,12 @@ public final class GamepadMenuInput {
     /// ☰, the Menu or Start button, with the handle of a controller that pressed it —
     /// edge-triggered. Unset ⇒ it does nothing.
     public var onMenu: ((Int32) -> Void)?
+    /// ⧉, the Options button: View, Create or −, by brand — edge-triggered. Unset ⇒ it does
+    /// nothing.
+    public var onView: (() -> Void)?
+    /// The triggers (L2 `false` / R2 `true`): one step per pull, then repeating while held.
+    /// Unset ⇒ they do nothing.
+    public var onTrigger: ((Bool) -> Void)?
 
     /// Dead zone, per stick axis: an axis at or below this in size reads as neutral.
     private let deadzone: Float = 0.5
@@ -242,6 +292,9 @@ public final class GamepadMenuInput {
         wasLeftShoulderPressed = false
         wasRightShoulderPressed = false
         wasMenuPressed = false
+        wasViewPressed = false
+        leftPull = Pull()
+        rightPull = Pull()
     }
 
     /// Reads the live pads fresh every tick (no persistent binding to a specific controller
@@ -282,19 +335,26 @@ public final class GamepadMenuInput {
             wasLeftShoulderPressed = pad.leftShoulder
             wasRightShoulderPressed = pad.rightShoulder
             wasMenuPressed = pad.menu
+            wasViewPressed = pad.view
+            leftPull.adopt(pad.leftTrigger)
+            rightPull.adopt(pad.rightTrigger)
             currentDirection = directionFrom(pad)
             return
         }
 
-        edge(\.confirm, of: steer, &wasConfirmPressed) { _ in onConfirm?() }
-        edge(\.secondary, of: steer, &wasSecondaryPressed) { _ in onSecondary?() }
-        edge(\.tertiary, of: steer, &wasTertiaryPressed) { _ in onTertiary?() }
+        let all = !backAlone
+        edge(\.confirm, of: steer, &wasConfirmPressed) { _ in if all { onConfirm?() } }
+        edge(\.secondary, of: steer, &wasSecondaryPressed) { _ in if all { onSecondary?() } }
+        edge(\.tertiary, of: steer, &wasTertiaryPressed) { _ in if all { onTertiary?() } }
         edge(\.back, of: steer, &wasBackPressed) { _ in onBack?() }
-        edge(\.leftShoulder, of: steer, &wasLeftShoulderPressed) { _ in onShoulder?(false) }
-        edge(\.rightShoulder, of: steer, &wasRightShoulderPressed) { _ in onShoulder?(true) }
-        edge(\.menu, of: steer, &wasMenuPressed) { onMenu?($0) }
+        edge(\.leftShoulder, of: steer, &wasLeftShoulderPressed) { _ in if all { onShoulder?(false) } }
+        edge(\.rightShoulder, of: steer, &wasRightShoulderPressed) { _ in if all { onShoulder?(true) } }
+        edge(\.menu, of: steer, &wasMenuPressed) { if all { onMenu?($0) } }
+        edge(\.view, of: steer, &wasViewPressed) { _ in if all { onView?() } }
+        pull(\.leftTrigger, of: steer, &leftPull) { if all { onTrigger?(false) } }
+        pull(\.rightTrigger, of: steer, &rightPull) { if all { onTrigger?(true) } }
 
-        let direction = directionFrom(pad)
+        let direction = all ? directionFrom(pad) : nil
         if direction != nil, direction != currentDirection,
             let by = steer.first(where: { directionFrom($0.pad) == direction })
         {
@@ -339,6 +399,18 @@ public final class GamepadMenuInput {
             action(by)
         }
         was = by != nil
+    }
+
+    /// Run `action` when `trigger` fires, read from the pad of `pads` that has it furthest down.
+    private func pull(
+        _ trigger: KeyPath<Snapshot, Float>, of pads: [(id: Int32, pad: Snapshot)],
+        _ state: inout Pull, _ action: () -> Void
+    ) {
+        guard let by = pads.max(by: { $0.pad[keyPath: trigger] < $1.pad[keyPath: trigger] }),
+              state.fires(by.pad[keyPath: trigger], at: ProcessInfo.processInfo.systemUptime)
+        else { return }
+        acted = by.id
+        action()
     }
 
     /// The current requested direction: the left stick is the primary/natural input; the dpad is

@@ -12,15 +12,19 @@
 //! `design/controllers-and-players.md` §8.4 to §8.6 in the planning repo.
 
 use super::Outbox;
+use crate::art::Pic;
 use crate::glyphs::{Hint, HintKey};
 use crate::pointer::{Pointer, PointerKind};
+use crate::shell::BOTTOM_BAND;
 use crate::theme::{Fonts, Frame};
 use crate::view::Host;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, PadInfo};
+use pf_client_core::profiles::ProfilePick;
 pub use pf_client_core::sides::MapAction;
 use pf_client_core::sides::{Rect as Part, SideId, Sides, Who};
 use pf_l10n::console as c;
 use skia_safe::{Canvas, Rect};
+use std::collections::HashMap;
 
 mod view;
 
@@ -32,6 +36,8 @@ pub(crate) const SCREEN: (u32, u32) = (1600, 900);
 pub struct Plays {
     pub host: String,
     pub game: Option<String>,
+    /// The game's id in its host's library, which its picture goes by.
+    pub app_id: Option<String>,
     pub profile: Option<String>,
     /// The host's pin, and the id of the profile the side dialed as: what a side on the same
     /// host is told of it.
@@ -52,11 +58,23 @@ pub(crate) struct SideFacts {
     pub plays: Option<Plays>,
 }
 
+/// The host that one side is on, and who plays on each paired host, for a side whose picks the
+/// device does not store. They start as what the device has stored.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Picks {
+    /// The id of the host's record. `None` until the side knows the hosts.
+    pub host: Option<String>,
+    /// By the host's fingerprint. `None` is "Always ask".
+    pub people: HashMap<String, Option<ProfilePick>>,
+}
+
 /// The sides, as the run loop tells each console, and the side this console draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Split {
     pub this: SideId,
     pub sides: Vec<SideFacts>,
+    /// What this side picked for itself. `None` where it goes by what the device has stored.
+    pub picks: Option<Picks>,
 }
 
 impl Split {
@@ -75,7 +93,17 @@ impl Split {
                 plays: plays(side),
             })
             .collect();
-        Split { this, sides }
+        Split {
+            this,
+            sides,
+            picks: None,
+        }
+    }
+
+    /// This side is the one that has been open longest. The device stores its picks and no other
+    /// side's.
+    pub(crate) fn stores(&self) -> bool {
+        self.sides.iter().all(|f| self.this <= f.side)
     }
 
     /// More than one side: the board groups and the map moves people.
@@ -318,6 +346,8 @@ pub(crate) fn step(state: State, input: Input, f: &Facts) -> (State, Option<MapA
 pub struct Map {
     facts: Facts,
     state: State,
+    /// The compact one stands in a side that shows the console ([`Self::stands`]).
+    on_console: bool,
     host: Host<view::ViewProps>,
 }
 
@@ -345,7 +375,12 @@ impl Map {
         let state = State::At(facts.likeliest());
         let mut host = Host::new(view::View);
         host.tree().land_in_place();
-        Map { facts, state, host }
+        Map {
+            facts,
+            state,
+            on_console: false,
+            host,
+        }
     }
 
     /// The sides changed while the map is open: its cells follow, and focus stays where it was
@@ -404,7 +439,9 @@ impl Map {
             p.kind = PointerKind::Move;
         }
         let shown = self.host.shown().clone()?;
-        let Map { facts, state, host } = self;
+        let Map {
+            facts, state, host, ..
+        } = self;
         let mut did = None;
         host.pointer(shown, p, &mut Outbox::default(), |input: Input, _| {
             let (to, action) = step(*state, input, facts);
@@ -454,6 +491,33 @@ impl Map {
         hints
     }
 
+    /// Where in `area`, px, of a window the map stands, of one whose last [`BOTTOM_BAND`] is left out.
+    /// The compact one stands in a side that shows the console and has room for it, else at the foot of
+    /// the picture. Another map has all of its side.
+    pub(crate) fn stands(&mut self, area: Rect, k: f64) -> Rect {
+        if !self.facts.compact {
+            return area;
+        }
+        let (sx, sy) = (
+            f64::from(area.width()) / f64::from(SCREEN.0),
+            (f64::from(area.height()) + BOTTOM_BAND * k) / f64::from(SCREEN.1),
+        );
+        let place = |part: Part| {
+            let [x, y, w, h] = [part.x, part.y, part.w, part.h].map(f64::from);
+            let (at, size) = ((x * sx, y * sy), (w * sx, h * sy));
+            Rect::from_xywh(at.0 as f32, at.1 as f32, size.0 as f32, size.1 as f32)
+                .with_offset((area.left, area.top))
+        };
+        let holds = |r: &Rect| {
+            let (w, h) = view::COMPACT_ROOM;
+            f64::from(r.width()) >= w * k && f64::from(r.height()) >= h * k
+        };
+        let consoles = self.facts.cells.iter().filter(|c| c.facts.plays.is_none());
+        let console = consoles.map(|c| place(c.facts.part)).find(holds);
+        self.on_console = console.is_some();
+        console.unwrap_or(area)
+    }
+
     /// Brings the component and its focus to the map's state. Takes what [`Self::draw`] does.
     fn show(
         &mut self,
@@ -463,8 +527,12 @@ impl Map {
         pads: &[PadInfo],
         k: f64,
     ) -> view::ViewProps {
+        let video = match self.facts.compact {
+            true => !self.on_console,
+            false => top <= area.top,
+        };
         let clear = f64::from(top - area.top) / k;
-        let props = view::props(self, ui.glyphs, clear, pads);
+        let props = view::props(self, video, ui.glyphs, clear, pads, k);
         let focus = match self.state {
             State::At(spot) => spot,
             State::Armed(side) => Spot::Side(side),
@@ -492,9 +560,10 @@ impl Map {
         self.host.tree().needs_frame(ui, fonts, area, k)
     }
 
-    /// Draws the map in `area`, px: in a console's part as a modal sheet, or the compact one
-    /// over the window, rising into place. A modal card that would cover the band over `top`,
-    /// px, stands under it. `pads` names the controllers and their numbers.
+    /// Draws the map in `area`, px: in a console's part as a modal sheet, or over a stream, where the
+    /// compact one rises into place. A card that would cover the band over `top`, px, stands under it.
+    /// Over a stream there is no such band, and `top` is that of `area`. `pads` names the controllers
+    /// and their numbers.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &mut self,
@@ -512,6 +581,11 @@ impl Map {
         let (host, first) = (&mut self.host, props.clone());
         Host::frame(host, |h| h, first, canvas, ui, fonts, area, k, dt, after);
     }
+}
+
+/// The picture of what `plays`, where a console has loaded it at the scale `k`.
+pub(crate) fn picture(plays: &Plays, k: f64) -> Option<Pic> {
+    crate::art::shared_cover(&plays.fp_hex, plays.app_id.as_ref()?, k).map(Pic)
 }
 
 /// The controller with this handle.
@@ -560,8 +634,8 @@ pub(crate) enum Stand {
     Lands,
 }
 
-/// A cell's words: what it shows, then whose it is, the host a game plays on, or that closing
-/// it ends its stream.
+/// A cell's words: what it shows, then the host a game plays on, whose it is, or that closing it ends
+/// its stream.
 fn cell_lines(f: &Facts, cell: &Cell, armed: bool) -> (String, Option<String>) {
     let plays = cell.facts.plays.as_ref();
     let first = match plays {
@@ -570,10 +644,10 @@ fn cell_lines(f: &Facts, cell: &Cell, armed: bool) -> (String, Option<String>) {
     };
     let second = if armed {
         Some(c::console_map_ends_stream().to_owned())
-    } else if f.yours == Some(cell.facts.side) {
-        Some(c::console_map_your_side().to_owned())
+    } else if let Some(p) = plays.filter(|p| p.game.is_some()) {
+        Some(p.host.clone())
     } else {
-        plays.filter(|p| p.game.is_some()).map(|p| p.host.clone())
+        (f.yours == Some(cell.facts.side)).then(|| c::console_map_your_side().to_owned())
     };
     (first, second)
 }

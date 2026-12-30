@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use pf_client_core::menu_nav::{ring_sector, MenuEvent, MenuNav, MenuSample, BUTTON_EVENTS};
+use pf_client_core::menu_nav::{ring_sector, MenuEvent, MenuNav, MenuSample};
 use pf_client_core::overlay_actions::{OverlayConfig, Shortcut, SlotId};
 use pf_client_core::ring::RingCommand;
 use pf_client_core::shortcuts::{
@@ -450,8 +450,12 @@ pub fn menu_sample(batch: &[PadSample], face: [u32; 4]) -> MenuSample {
             b(gamepad::BTN_LB),
             b(gamepad::BTN_RB),
             b(gamepad::BTN_START),
+            b(gamepad::BTN_BACK),
         ]) {
             *o |= v;
+        }
+        for (o, v) in out.triggers.iter_mut().zip([s.lt, s.rt]) {
+            *o = (*o).max(i16::from(v) << 7);
         }
         for (o, v) in out.dpad.iter_mut().zip([
             b(gamepad::BTN_DPAD_UP),
@@ -479,7 +483,7 @@ fn makes(s: &PadSample, face: [u32; 4], ev: MenuEvent) -> bool {
     match ev {
         MenuEvent::Move(dir) => MenuNav::resolve_dir(&own) == Some(dir),
         MenuEvent::Sector(slot) => slot.is_some() && ring_sector(own.lx, own.ly, slot) == slot,
-        press => (own.buttons.iter().zip(BUTTON_EVENTS)).any(|(&down, ev)| down && ev == press),
+        press => own.holds(press),
     }
 }
 
@@ -1253,6 +1257,33 @@ mod tests {
         nav.poll(&menu_sample(&[pad(0)], NX_FACE), t, &mut out);
         nav.poll(&menu_sample(&[pad(gamepad::BTN_A)], NX_FACE), t, &mut out);
         assert_eq!(out, [MenuEvent::Confirm, MenuEvent::Back]);
+    }
+
+    /// ⧉ and the triggers reach the console from every kind of controller, one event a pull, and
+    /// name the pad they came from.
+    #[test]
+    fn view_and_the_triggers_reach_the_console() {
+        let t = Instant::now();
+        for (face, rest) in [(NX_FACE, pad(0)), (PS_FACE, dualsense(0))] {
+            let mut pads = MenuPads::new(face);
+            let mut acted = |second: PadSample, ms: u64| {
+                let (batch, mut out) = ([rest, PadSample { slot: 1, ..second }], Vec::new());
+                pads.poll(&batch, false, None, t + Duration::from_millis(ms), &mut out);
+                (out, pads.acted(&batch).map(|s| s.slot))
+            };
+            acted(rest, 0);
+            let view = PadSample {
+                buttons: gamepad::BTN_BACK,
+                ..rest
+            };
+            assert_eq!(acted(view, 10), (vec![MenuEvent::View], Some(1)));
+            let l2 = |lt| PadSample { lt, ..rest };
+            assert_eq!(acted(l2(100), 20).0, []);
+            assert_eq!(acted(l2(255), 30), (vec![MenuEvent::PageBack], Some(1)));
+            assert_eq!(acted(l2(100), 40).0, [], "held, and no second press");
+            let r2 = PadSample { rt: 255, ..rest };
+            assert_eq!(acted(r2, 50), (vec![MenuEvent::PageForward], Some(1)));
+        }
     }
 
     /// Wire names (east is `B`), a trigger past half travel held, +y down from the furthest pad.

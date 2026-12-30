@@ -1,17 +1,15 @@
 //! The launch hold: one screen from the press on a title to the title.
 //!
-//! The cover leaves its shelf tile and holds, through the dial and then over the stream, until the
-//! host says the title is up. Every launch begins with the launcher's own window, which nobody
-//! asked to see. The host tells `launching` from `running` per lease and a paired client may read
-//! it, so the hold asks until that changes. It is raised at the press, because only then is the
-//! shelf on screen for the cover to fly from.
+//! The title's picture stays up, through the dial and then over the stream, until the host says the
+//! title is up. Every launch begins with the launcher's own window, which nobody asked to see. The
+//! host tells `launching` from `running` per lease and a paired client may read it, so the hold asks
+//! until that changes.
 //!
 //! On this device's own host nothing dials: the host's answer stands in for the dial, and once the
 //! title is up the console lets go of the screen until the title ends.
 
 use super::connect::Connect;
 use super::{Effect, Timer};
-use crate::anim::Spring;
 use crate::library::LibraryGame;
 use crate::model::ConsoleCmd;
 use pf_client_core::library::{DownloadProgress, LaunchVerdict, LocalLaunch};
@@ -57,15 +55,6 @@ impl LaunchHost {
     }
 }
 
-/// Where a cover stands, in the shell's layout space.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Tile {
-    pub(crate) left: f32,
-    pub(crate) top: f32,
-    pub(crate) right: f32,
-    pub(crate) bottom: f32,
-}
-
 /// What the host's last `/status` read says of the held title.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TitleStatus {
@@ -106,23 +95,9 @@ pub(crate) struct Launching {
     /// It opens a launcher, not a game. The host waits for a launcher's window and then follows it
     /// no further.
     pub(crate) launcher: bool,
-    /// `PC · 2024 · Steam`: where the host filed it, in the order a player scans it.
-    pub(crate) facts: String,
-    /// `Host: 1080p60 DualSense`: what the host set for this game; empty when nothing.
-    pub(crate) host_line: String,
-    /// Studio, and the genres joined; either may be empty, and an older host sends neither.
-    pub(crate) developer: String,
-    pub(crate) genres: String,
-    /// Backdrop and copy fade, 0 → 1.
+    /// How far it is up, 0 → 1. It starts as far up as the takeover it follows: the shelf never
+    /// shows between a connect card and the hold.
     pub(crate) appear: f64,
-    /// How far a takeover's field was up when the hold began. The hold's field starts there:
-    /// the shelf never shows between a connect card and the hold.
-    pub(crate) ground: f64,
-    /// The cover's flight out of its tile, 0 (tile) → 1 (settled).
-    pub(crate) flight: Spring,
-    /// The tile it leaves. Empty is no tile to leave (a keyboard launch off a culled row), so it
-    /// arrives in place.
-    pub(crate) from: Tile,
     /// The dial landed. Before it, a press cancels the connect and there is no
     /// session to ask the host about; after it, a press shows the stream.
     pub(crate) connected: bool,
@@ -175,38 +150,13 @@ pub(crate) struct PlayingHere {
 }
 
 impl Launching {
-    /// The hold for `game`, whose cover leaves the tile `from`. Under a field already up,
-    /// `field_up` of the way, no tile is seen for the cover to leave.
-    pub(crate) fn new(
-        host: LaunchHost,
-        game: &LibraryGame,
-        from: Tile,
-        field_up: f64,
-    ) -> Launching {
-        let year = game.year.map(|y| y.to_string());
-        let facts = [
-            game.platform.as_deref(),
-            year.as_deref(),
-            Some(crate::library::store_label(&game.store)),
-        ];
+    /// The hold for `game`, `field_up` of the way up.
+    pub(crate) fn new(host: LaunchHost, game: &LibraryGame, field_up: f64) -> Launching {
         Launching {
             host,
             title: game.title.clone(),
             launcher: game.launcher,
-            facts: Vec::from_iter(facts.into_iter().flatten()).join(" \u{b7} "),
-            host_line: (game.overrides.as_ref())
-                .and_then(pf_client_core::library::host_line)
-                .unwrap_or_default(),
-            developer: game.developer.clone().unwrap_or_default(),
-            genres: game.genres.join(" \u{b7} "),
-            appear: 0.0,
-            ground: field_up,
-            flight: Spring::rest(0.0),
-            from: if field_up > 0.0 {
-                Tile::default()
-            } else {
-                from
-            },
+            appear: field_up,
             connected: false,
             window_wait: false,
             download: None,
@@ -605,7 +555,7 @@ mod tests {
     }
 
     fn raised() -> Launching {
-        Launching::new(host(), &game(false), Tile::default(), 0.0)
+        Launching::new(host(), &game(false), 0.0)
     }
 
     /// Over the stream, its limits running, with `f` done to it.
@@ -1091,7 +1041,7 @@ mod tests {
     /// A launcher over the stream: the host's `word` for it, whether the host listed it before
     /// (`seen`), and whether [`LAUNCHER_HOLD_MIN`] is over (`shortest`).
     fn launcher(word: Option<&str>, seen: bool, shortest: bool) -> Launching {
-        let mut l = Launching::new(host(), &game(true), Tile::default(), 0.0);
+        let mut l = Launching::new(host(), &game(true), 0.0);
         (l.connected, l.limited) = (true, true);
         (l.seen, l.over.shortest) = (seen, shortest);
         l.read = word.map(|w| row(w, false));

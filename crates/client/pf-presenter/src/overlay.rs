@@ -336,10 +336,10 @@ pub trait Overlay {
         None
     }
 
-    /// A click on `side`'s chip or its hint tray's ☰ asked for the map: it opens for the
-    /// keyboard.
-    fn map_asked(&mut self, _side: SideId) -> bool {
-        false
+    /// Who asked for `side`'s map: a controller by OK on its chip, or the keyboard, whose are a
+    /// click and a touch there and on its hint tray's ☰. It opens for them.
+    fn map_asked(&mut self, _side: SideId) -> Option<Who> {
+        None
     }
 
     /// `side`'s ring picked Split screen: the map opens for whoever opened the ring.

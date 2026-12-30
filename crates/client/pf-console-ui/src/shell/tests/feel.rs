@@ -10,7 +10,7 @@ fn home() -> (Shell, ConsoleShared, LibraryShared) {
     let (mut s, console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
     s.fake_clock = Some((100.0, 0.0));
     s.hands = Some(Hands::Pad);
-    s.sync();
+    draw(&mut s);
     (s, console, library)
 }
 
@@ -55,13 +55,14 @@ fn a_press_plays_what_it_led_to() {
     finish_motion(&mut s);
     assert_eq!(s.handle_menu(MenuEvent::Back), Some(MenuPulse::Back));
     finish_motion(&mut s);
-    assert_eq!(s.handle_menu(MenuEvent::Tertiary), Some(MenuPulse::Tab));
+    assert_eq!(s.handle_menu(MenuEvent::JumpForward), Some(MenuPulse::Tab));
     let (mut s, _console, _library) = home();
     assert_eq!(s.handle_menu(MenuEvent::Confirm), Some(MenuPulse::Launch));
     assert_eq!(s.handle_menu(MenuEvent::Back), Some(MenuPulse::Back));
-    // The second host sleeps: OK wakes it, and the wake card opens.
-    let (mut s, _console, _library) = home();
-    s.handle_menu(MenuEvent::Move(MenuDir::Right));
+    // The host in use sleeps: OK wakes it, and the wake card opens.
+    let (mut s, console, _library) = home();
+    console.set_hosts(hosts().split_off(1));
+    draw(&mut s);
     assert_eq!(s.handle_menu(MenuEvent::Confirm), Some(MenuPulse::Open));
 }
 
@@ -173,6 +174,8 @@ fn a_wake_plays_its_result_once() {
 #[test]
 fn a_speed_test_plays_its_result_once() {
     let (mut s, console, _library) = home();
+    let page = crate::screens::speed_test::SpeedTest::open(&hosts()[0], &mut Outbox::default());
+    s.push_screen(page);
     let mut test = SpeedStatus::new("aa11".into(), "Living Room PC".into());
     console.set_speed(Some(test.clone()));
     s.sync();
@@ -192,6 +195,7 @@ fn a_refused_pairing_plays_a_failure() {
         crate::screens::pair::Pair::new(&hosts()[1], "deck", crate::screens::pair::Offer::Any);
     s.apply_nav(Nav::Push(Box::new(Screen::Pair(Hosted::of(pair)))));
     finish_motion(&mut s);
+    super::bar::settle(&mut s);
     // Request access is the screen's first row.
     s.handle_menu(MenuEvent::Confirm);
     let req = (s.bus.drain().into_iter())

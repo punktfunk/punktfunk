@@ -35,6 +35,9 @@ pub(crate) struct Slots {
     pub(crate) cfg: OverlayConfig,
     /// In the editor no host is bound, and its power actions show as if it offered them.
     preview: bool,
+    /// What the host offers, where a test stands in for its answer.
+    #[cfg(test)]
+    pub(super) offered: Vec<ActionInfo>,
 }
 
 impl Slots {
@@ -43,6 +46,8 @@ impl Slots {
             facts: RingFacts::default(),
             cfg: OverlayConfig::platform_default(RingPlatform::Desktop),
             preview: false,
+            #[cfg(test)]
+            offered: Vec::new(),
         }
     }
 
@@ -52,6 +57,8 @@ impl Slots {
             facts,
             cfg,
             preview: true,
+            #[cfg(test)]
+            offered: Vec::new(),
         }
     }
 
@@ -80,6 +87,10 @@ impl Slots {
     /// [`preview_host_label`]. Gated on `desktop`, not the OS: webOS is Linux too, and there
     /// the fetch that fills this cache does not exist.
     pub(super) fn actions(&self) -> Vec<ActionInfo> {
+        #[cfg(test)]
+        if !self.offered.is_empty() {
+            return self.offered.clone();
+        }
         #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
         {
             pf_client_core::host_actions::cached(&self.facts.fp_hex)

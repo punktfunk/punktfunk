@@ -12,8 +12,9 @@
 //!
 //! What leaves takes no input and hears nothing. A tree that leaves as a whole answers none.
 
-use super::motion::{along, stands, LEFT};
-use super::places::{nearest, Placed};
+use super::focus::score;
+use super::motion::{along, laid_out, stands, LEFT};
+use super::places::{nearest, Id, Placed};
 use super::tree::{id, Kind, Node, Scrolled, Surface, Tree};
 use super::{Axis, Event, Fire, Follow, Touched};
 use crate::anim::{SPRING_C, SPRING_K};
@@ -67,6 +68,9 @@ impl Tree {
             MenuEvent::Secondary => self.told(Event::Secondary, fire),
             MenuEvent::Tertiary => self.told(Event::Tertiary, fire),
             MenuEvent::Menu => self.told(Event::Menu, fire),
+            MenuEvent::View => self.told(Event::View, fire),
+            MenuEvent::PageBack => self.told(Event::Page(-1), fire),
+            MenuEvent::PageForward => self.told(Event::Page(1), fire),
             MenuEvent::Back => self.told(Event::Back, fire),
             MenuEvent::Sector(at) => {
                 let hears = self.find(self.root(), &|n| n.listens.contains(&"sector"));
@@ -233,10 +237,10 @@ impl Tree {
         over.rfind(hears).map(|s| s.node)
     }
 
-    /// A wheel goes from node to node along the list that focus is in, and never out of it. With focus
-    /// in none it brings focus to the list under it first, to the one that had it last there. It goes
-    /// along a row instead where a jump does ([`Self::sideways`]). On a screen that says so
-    /// ([`super::Attr::Wheel`]) it scrolls. The pulse is a step's, or that of the end.
+    /// A wheel goes from node to node along the list that focus is in ([`Self::wheeled`]), and never out
+    /// of it. With focus in none it brings focus to the list under it first, to the one that had it last
+    /// there. It goes along a row instead where a jump does ([`Self::sideways`]). On a screen that says
+    /// so ([`super::Attr::Wheel`]) it scrolls. The pulse is a step's, or that of the end.
     fn wheel(&mut self, p: Pointer, up: bool, fire: Fire) -> MenuPulse {
         if let Some(on) = self.find(self.root(), &|n| n.wheel.is_some()) {
             let notch = (self.node(on).wheel.unwrap_or(0.0) * self.places.k).round();
@@ -252,7 +256,7 @@ impl Tree {
                 false => MenuPulse::Boundary,
             };
         }
-        let list = |tree: &Tree| tree.focus.and_then(|f| tree.list_around(f));
+        let list = |tree: &Tree| tree.focus.and_then(|f| tree.wheeled(f));
         if list(self).is_none() {
             let under = (self.places).scroll_at(p.x as f32, p.y as f32, Axis::Vertical);
             let under = self.scrolls().iter().find(|s| Some(id(**s)) == under);
@@ -271,6 +275,31 @@ impl Tree {
     fn list_around(&self, node: NodeId) -> Option<NodeId> {
         let mut around = std::iter::successors(self.around(node), |s| self.around(*s));
         around.find(|s| self.axis(*s) == Axis::Vertical)
+    }
+
+    /// The lists around `node`, the innermost first.
+    fn lists(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(self.list_around(node), |list| self.list_around(*list))
+    }
+
+    fn is_in(&self, node: NodeId, list: NodeId) -> bool {
+        self.up(node).any(|n| n == list)
+    }
+
+    /// The list that a wheel goes along from `node`: the innermost around it, or the next one out while
+    /// that has nothing to scroll.
+    fn wheeled(&self, node: NodeId) -> Option<NodeId> {
+        let whole =
+            |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.max == 0.0);
+        let mut around = self.lists(node);
+        let mut last = around.next()?;
+        for next in around {
+            if !whole(last) {
+                break;
+            }
+            last = next;
+        }
+        Some(last)
     }
 
     /// A wheel and a jump go along the row that focus is in: a carousel, or one that hangs from it,
@@ -568,6 +597,11 @@ impl Tree {
         self.targets().len()
     }
 
+    /// What the node that has focus is called.
+    pub(crate) fn on(&self) -> Option<&str> {
+        self.nodes.get_node_context(self.focus?)?.id.as_deref()
+    }
+
     /// What a screen reader says for what has focus. While the platform's keyboard types, the
     /// platform says what is typed.
     pub(crate) fn spoken(&self) -> Option<&str> {
@@ -666,21 +700,24 @@ impl Tree {
             return self.read_on(dir);
         };
         let to = match self.places.rect(id(from)) {
-            Some(_) => (self.places.step(id(from), dir))
+            Some(_) => (self.step_in_list(from, dir))
+                .or_else(|| self.places.step(id(from), dir))
                 .map(|i| NodeId::from(i.0))
                 .filter(|to| self.keeps(from, *to, dir)),
             None => self.next(from, dir),
         };
+        let to = to.or_else(|| self.past_row(from, dir));
+        let to = to.map(|to| self.row_between(from, to, dir).unwrap_or(to));
         let to = match self.list_around(from) {
             Some(own) if along(dir).0 == Axis::Vertical && self.strays(from, own) => to
                 .filter(|to| self.list_around(*to) == Some(own))
                 .or_else(|| {
                     let to = self.beyond(from, own, dir)?;
-                    Some(NodeId::from(self.places.lands(id(from), id(to)).0))
+                    Some(NodeId::from(self.places.lands(id(from), id(to), dir).0))
                 }),
             _ => to,
         };
-        let to = to.filter(|to| list.is_none() || self.list_around(*to) == list);
+        let to = to.filter(|to| list.is_none() || self.wheeled(*to) == list);
         self.follow_again(from);
         match to {
             Some(to) => {
@@ -693,6 +730,16 @@ impl Tree {
                 MenuPulse::Boundary
             }
         }
+    }
+
+    /// Where a step up or down goes in the innermost list around `from` that has a target that way. The
+    /// rows of a list run on behind what stands over it, so that can be drawn nearer than the next row.
+    fn step_in_list(&self, from: NodeId, dir: MenuDir) -> Option<Id> {
+        let mut lists = (self.lists(from)).take_while(|_| along(dir).0 == Axis::Vertical);
+        lists.find_map(|list| {
+            let held = |to: Id| self.is_in(NodeId::from(to.0), list);
+            self.places.step_among(id(from), dir, held)
+        })
     }
 
     /// `node` stands outside of `list`, which has yet to follow focus there. Its place is good for a
@@ -724,13 +771,15 @@ impl Tree {
             matches!(&self.node(*n).kind, Kind::Scroll(s) if s.lines.is_some()) && reached(*n)
         };
         let text = self.scrolls().iter().copied().find(text);
+        let trays: f32 = text.map_or(0.0, |n| self.leads(n).iter().sum());
         let Some(s) = text.and_then(|n| self.scrolled(n)) else {
             return MenuPulse::Boundary;
         };
         let line = s.lines.unwrap_or(0.0) * k;
         let by = match axis {
             Axis::Vertical => STEP_LINES * line,
-            Axis::Horizontal => (s.scroll.view - line).max(line),
+            // What shows between the trays, so that no line goes from the one to the other unread.
+            Axis::Horizontal => (s.scroll.view - trays - line).max(line),
         };
         match s.scroll.turn(way as f32 * by, reduced) {
             true => MenuPulse::Move,
@@ -799,15 +848,77 @@ impl Tree {
         }
     }
 
-    /// Whether a step `dir` may go from `from` to `to`: left and right stay in a sideways scroll and
-    /// in a line ([`super::Attr::Line`]), up and down leave the scroll.
+    /// Where a step `dir` goes from the last target of the sideways scroll around `from`: to the
+    /// nearest one that stands beside the scroll in what holds that. What only lies over or under the
+    /// scroll does not count.
+    fn past_row(&self, from: NodeId, dir: MenuDir) -> Option<NodeId> {
+        let row = self.row(from)?;
+        let (holds, view) = (self.nodes.parent(row)?, self.on_screen(row));
+        if along(dir).0 != Axis::Horizontal || self.line(from) != self.line(row) {
+            return None;
+        }
+        let beside = |n: &NodeId| {
+            let mut up = self.up(*n).take_while(|n| *n != row);
+            let (_, gap, off) = score(view, self.on_screen(*n), dir).filter(|s| s.0 == 0)?;
+            up.any(|n| n == holds).then_some(((gap, off), *n))
+        };
+        let all = self.reach().iter().filter_map(beside);
+        let near = |a: &(f32, f32), b: &(f32, f32)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1));
+        let (_, to) = all.min_by(|a, b| near(&a.0, &b.0))?;
+        Some(NodeId::from(self.places.lands(id(from), id(to), dir).0))
+    }
+
+    /// Where a step up or down from `from` to `to` stops on its way: in the first sideways scroll that it
+    /// would pass over, at the nearest target. A scroll is as wide as its room, so one that holds little
+    /// is also met where it is empty. Between two rows of a list is only what the list holds.
+    fn row_between(&self, from: NodeId, to: NodeId, dir: MenuDir) -> Option<NodeId> {
+        let list = self.lists(from).find(|list| self.is_in(to, *list));
+        let (at, end) = (self.on_screen(from), self.on_screen(to));
+        let (over, under) = match dir {
+            MenuDir::Up => (end, at),
+            MenuDir::Down => (at, end),
+            MenuDir::Left | MenuDir::Right => return None,
+        };
+        let on_way = |n: &NodeId| {
+            let view = self.on_screen(self.row(*n)?);
+            let meets = view.left < at.right && at.left < view.right;
+            let between = over.bottom <= view.top && view.bottom <= under.top;
+            let (_, gap, _) = score(at, view, dir).filter(|_| meets && between)?;
+            let off = (self.on_screen(*n).center_x() - at.center_x()).abs();
+            Some(((gap, off), *n))
+        };
+        let held = |n: &&NodeId| list.is_none_or(|list| self.is_in(**n, list));
+        let all = self.reach().iter().filter(held).filter_map(on_way);
+        let near = |a: &(f32, f32), b: &(f32, f32)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1));
+        let (_, to) = all.min_by(|a, b| near(&a.0, &b.0))?;
+        Some(NodeId::from(self.places.lands(id(from), id(to), dir).0))
+    }
+
+    /// Whether a step `dir` may go from `from` to `to`: left and right stay in a sideways scroll, but
+    /// for [`Self::past_row`], and in a line ([`super::Attr::Line`]). Up and down leave the scroll, but
+    /// down not for what stands beside a list.
     fn keeps(&self, from: NodeId, to: NodeId, dir: MenuDir) -> bool {
         let sideways = along(dir).0 == Axis::Horizontal;
         if sideways && self.line(from).is_some_and(|l| self.line(to) != Some(l)) {
             return false;
         }
+        if dir == MenuDir::Down && self.beside_list(from, to) {
+            return false;
+        }
         let stays = self.around(to) == self.around(from);
         self.row(from).is_none() || stays == sideways
+    }
+
+    /// `to` stands beside a list that `from` is in: at the height of that, and to the side of `from`.
+    fn beside_list(&self, from: NodeId, to: NodeId) -> bool {
+        let (at, on) = (self.on_screen(from), self.on_screen(to));
+        if on.left < at.right && at.left < on.right {
+            return false;
+        }
+        self.lists(from).any(|list| {
+            let view = self.on_screen(list);
+            (view.top..view.bottom).contains(&on.center_y()) && !self.is_in(to, list)
+        })
     }
 
     /// The line `node` stands in.
@@ -939,22 +1050,11 @@ impl Tree {
         n.listens.contains(&ev.name()) && !self.leaves(node) && fire(n.name, ev)
     }
 
-    /// Where `node`, drawn `on` screen now, is at the place the last layout gave it
-    /// ([`super::Attr::MovesChildren`]), px.
-    pub(super) fn laid_out(&self, node: NodeId, on: Rect) -> Rect {
-        let grown = self.node(node).moved.grown;
-        let left = |n| self.node(n).sides_left().map(|s| s.pos as f32);
-        let by = self.up(node).map(left);
-        let by = by.fold((0.0, 0.0), |by, s| (by.0 - s[0], by.1 - s[1]));
-        let size = (on.width() - grown.0, on.height() - grown.1);
-        Rect::from_xywh(on.left + by.0, on.top + by.1, size.0, size.1)
-    }
-
     /// Where `node` is on screen once it is at the place the last layout gave it, and the scroll around
     /// it back on its content, px. A scroll that got shorter still stands past its end when focus looks
     /// for its next node.
     fn comes_to(&self, node: NodeId) -> Rect {
-        let on = self.laid_out(node, self.on_screen(node));
+        let on = laid_out(&self.nodes, node, self.on_screen(node));
         let Some(Kind::Scroll(s)) = self.around(node).map(|s| &self.node(s).kind) else {
             return on;
         };
@@ -963,6 +1063,12 @@ impl Tree {
             Axis::Vertical => (0.0, past),
             Axis::Horizontal => (past, 0.0),
         })
+    }
+
+    /// Where the node called `id` stands, a target or not.
+    pub(crate) fn stands(&self, id: &str) -> Option<Rect> {
+        let on = self.find(self.root(), &|n| n.id.as_deref() == Some(id))?;
+        Some(self.on_screen(on))
     }
 
     /// Where the last frame had `node`, or would have had one it did not draw, px.

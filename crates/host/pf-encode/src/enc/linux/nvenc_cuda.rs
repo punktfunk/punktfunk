@@ -445,8 +445,8 @@ fn buffer_format(buf: &cuda::DeviceBuffer, fmt: pf_frame::PixelFormat) -> nv::NV
     }
 }
 
-/// A session's input layout as its depth sees it: 10-bit (packed RGB or a producer's P010),
-/// packed 8-bit RGB, or a planar 8-bit surface.
+/// A session's input layout as its depth sees it: 10-bit (packed RGB or P010), packed 8-bit RGB,
+/// or a planar 8-bit surface.
 fn input_of(fmt: nv::NV_ENC_BUFFER_FORMAT) -> Input {
     use nv::NV_ENC_BUFFER_FORMAT as F;
     match fmt {
@@ -589,14 +589,16 @@ fn direct_buffer_format(fmt: pf_frame::PixelFormat) -> Option<nv::NV_ENC_BUFFER_
 }
 
 /// The NVENC layout a raw dmabuf is copied or converted into when NVENC does not read it in
-/// place. Packed RGB stays packed where NVENC converts it to full chroma itself: packed 10-bit
-/// always, and 8-bit RGB in a 10-bit SDR session, whose depth NVENC widens only from packed
-/// RGB. Other 4:4:4 frames convert to planar YUV444, which is 8-bit, as the CUDA import does
-/// for an HDR session. A producer's NV12 or P010 is copied as is. `nv12_knob` is the
-/// `PUNKTFUNK_NV12` convert, which only an 8-bit session takes.
+/// place. Packed 10-bit RGB converts to P010, whose chroma sits where the stream says. It stays
+/// packed at 4:4:4, which NVENC converts to full chroma itself, and in a session that `reframes`:
+/// that pass scales packed words. 8-bit RGB stays packed in a 10-bit SDR session, whose depth
+/// NVENC widens only from packed RGB. Other 4:4:4 frames convert to planar YUV444, which is
+/// 8-bit, as the CUDA import does for an HDR session. A producer's NV12 or P010 is copied as is.
+/// `nv12_knob` is the `PUNKTFUNK_NV12` convert, which only an 8-bit session takes.
 fn raw_copy_format(
     fmt: pf_frame::PixelFormat,
     chroma_444: bool,
+    reframes: bool,
     facts: &Facts,
     nv12_knob: bool,
 ) -> nv::NV_ENC_BUFFER_FORMAT {
@@ -605,6 +607,7 @@ fn raw_copy_format(
     let (ten_bit, hdr) = (facts.depth_asked >= 10, facts.hdr_asked);
     let planar = matches!(fmt, F::Nv12 | F::P010);
     match fmt {
+        F::X2Rgb10 | F::X2Bgr10 if !chroma_444 && !reframes => N::NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
         F::X2Rgb10 => N::NV_ENC_BUFFER_FORMAT_ARGB10,
         F::X2Bgr10 => N::NV_ENC_BUFFER_FORMAT_ABGR10,
         _ if chroma_444 && (planar || !ten_bit || hdr) => N::NV_ENC_BUFFER_FORMAT_YUV444,
@@ -678,6 +681,28 @@ fn shrink_rgba(rgba: &[u8], w: u32, h: u32, tw: u32, th: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The pointer bitmap a slot blend uploads: shrunk to `to` for a reframed picture, PQ-encoded
+/// for a PQ one. It shrinks as sRGB and encodes after, because a mean of PQ codes darkens the
+/// pointer's edge.
+fn blend_bitmap(
+    ov: &pf_frame::CursorOverlay,
+    to: Option<(u32, u32)>,
+    pq: bool,
+) -> std::sync::Arc<Vec<u8>> {
+    match to {
+        Some((w, h)) => {
+            let small = shrink_rgba(&ov.rgba, ov.w, ov.h, w, h);
+            std::sync::Arc::new(if pq {
+                pf_frame::hdr::srgb_rgba_to_pq(&small)
+            } else {
+                small
+            })
+        }
+        None if pq => ov.pq_rgba(),
+        None => ov.rgba.clone(),
+    }
 }
 
 fn slot_fmt_of(fmt: nv::NV_ENC_BUFFER_FORMAT) -> SlotFormat {
@@ -1423,7 +1448,9 @@ impl NvencCudaEncoder {
     }
 
     /// The slot layout a raw dmabuf session encodes: the producer's own when NVENC reads it in
-    /// place ([`Self::direct_input`]), else [`raw_copy_format`].
+    /// place ([`Self::direct_input`]), else [`raw_copy_format`]. A buffer NVENC can read in place
+    /// keeps its layout while a pointer sends it through the worker: a pointer that comes and goes
+    /// must not rebuild the session.
     fn raw_buffer_format(
         &self,
         captured: &CapturedFrame,
@@ -1435,6 +1462,7 @@ impl NvencCudaEncoder {
         raw_copy_format(
             captured.format,
             self.chroma_444_asked,
+            self.reframe.is_some(),
             &self.facts,
             pf_zerocopy::nv12_enabled(),
         )
@@ -1545,10 +1573,11 @@ impl NvencCudaEncoder {
         }
         if let Some(r) = &self.reframe {
             let (crop, out) = (r.crop, r.out);
+            let pq = pq_input(self.facts.hdr_asked, captured.format);
             self.vk_blend
                 .as_mut()
                 .expect("a Vk ring implies the slot device")
-                .reframe(&target, &dst, fmt, crop, out)
+                .reframe(&target, &dst, fmt, crop, out, pq)
                 .inspect_err(|_| super::vk_util::reject_dmabuf(d, "nvenc reframe"))
                 .context("NVENC (Linux): reframe")?;
         }
@@ -1706,11 +1735,11 @@ impl NvencCudaEncoder {
             worker.register_slot(target.id as u32, fd, size)?;
             self.worker_slots.insert(target.id);
         }
+        let pq = pq_input(self.facts.hdr_asked, captured.format);
         // The pass burns in a pointer the lane model gave it; a producer NV12 gets it after.
         let cursor = match &captured.cursor {
             Some(ov) if worker_cursor && ov.w > 0 && ov.h > 0 && !ov.rgba.is_empty() => {
                 // A PQ frame takes the cursor re-encoded as PQ; sRGB bytes would be read as PQ.
-                let pq = pq_input(self.facts.hdr_asked, captured.format);
                 let key = Key {
                     serial: ov.serial,
                     pq,
@@ -1718,7 +1747,7 @@ impl NvencCudaEncoder {
                 if self.worker_cursor.decide(key) == Verdict::Upload {
                     let rgba = if pq { ov.pq_rgba() } else { ov.rgba.clone() };
                     worker
-                        .set_cursor(ov.serial, ov.w, ov.h, &rgba)
+                        .set_cursor(ov.serial, ov.w, ov.h, pq, &rgba)
                         .inspect_err(|_| self.worker_cursor.forget())?;
                 }
                 Some(pf_zerocopy::CursorRect {
@@ -1739,6 +1768,7 @@ impl NvencCudaEncoder {
             width: captured.width,
             height: captured.height,
             plane1: chroma_plane(captured, d),
+            pq,
         };
         let out = pf_zerocopy::ConvertOut {
             mode: fmt.mode(),
@@ -2278,12 +2308,13 @@ impl NvencCudaEncoder {
                     self.copy_into(buf, stage.ptr, stage.pitch, u64::from(stage.height), true)
                 }?;
                 let (crop, out) = (r.crop, r.out);
+                let pq = pq_input(self.facts.hdr_asked, captured.format);
                 let (vk, SlotSurface::Vk(dst)) = (self.vk_blend.as_mut(), &self.ring[slot].surface)
                 else {
                     bail!("NVENC (Linux): a reframing session without Vulkan slots");
                 };
                 vk.expect("a Vk ring implies the slot device")
-                    .reframe(&stage, dst, fmt, crop, out)
+                    .reframe(&stage, dst, fmt, crop, out, pq)
                     .context("NVENC (Linux): reframe")?;
             }
             None => self.copy_into_slot(buf, slot, !ordered)?,
@@ -2335,13 +2366,9 @@ impl NvencCudaEncoder {
             pq,
         };
         if self.cursor.decide(key) == Verdict::Upload {
-            let src = if pq { ov.pq_rgba() } else { ov.rgba.clone() };
-            let scaled = self
-                .reframe
-                .is_some()
-                .then(|| shrink_rgba(&src, ov.w, ov.h, cw, ch));
+            let rgba = blend_bitmap(ov, self.reframe.is_some().then_some((cw, ch)), pq);
             // Quiesces in-flight ordered blends before touching staging.
-            vk.upload_cursor(scaled.as_deref().unwrap_or(&src), cw, ch);
+            vk.upload_cursor(&rgba, cw, ch, pq);
         }
         // `surfW` = content width. Pixels past content land in cropped padding.
         let (fmt, width) = (slot_fmt_of(self.s.buffer_fmt), self.s.width);

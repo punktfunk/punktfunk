@@ -1,6 +1,6 @@
-//! The board's "Add a controller" card: what it says before a search, while one runs and after
-//! it, and the card each controller the search finds gets. Where the console cannot pair, the
-//! card says where pairing is done instead. Design: `controllers-and-players.md` §3.5 and §6.
+//! The column of Controllers that adds one: what it says before a search, while one runs and after
+//! it, and the line of each controller the search finds. Where the console cannot pair, it says
+//! where pairing is done instead. Design: `controllers-and-players.md` §3.5 and §6.
 //!
 //! Pure state and text: [`super::players`] shows it and sends its commands.
 
@@ -9,20 +9,20 @@ use crate::platform::Platform;
 use crate::screens::Pairs;
 use pf_client_core::menu_nav::PadInfo;
 
-/// The search report a card waits for before it says the search ended. The heartbeat renews
+/// The search report the column waits for before it says the search ended. The heartbeat renews
 /// every 2 s and the session reports within a second of it.
 const FIRST_REPORT: f64 = 5.0;
 
-/// The Add card after OK opened it, until the tab is left.
+/// The column after OK opened it, until the tab is left.
 #[derive(Clone, Copy)]
 pub(super) struct Adding {
-    /// The adapter has been seen searching since the card opened.
+    /// The adapter has been seen searching since the column opened.
     searched: bool,
-    /// When the card opened, or the adapter last came to another state, on the console's clock.
+    /// When the column opened, or the adapter last came to another state, on the console's clock.
     since: f64,
 }
 
-/// What an open Add card says and does.
+/// What the open column says and does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
     Searching,
@@ -63,10 +63,10 @@ impl Adding {
     }
 }
 
-/// The Add card's mark, title and line, whether it lists how to pair each family, and the
+/// The column's mark, title and line, whether it lists how to pair each family, and the
 /// warning it gives before OK.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct AddCard {
+pub(super) struct AddHead {
     pub icon: &'static str,
     pub title: &'static str,
     pub line: &'static str,
@@ -74,9 +74,9 @@ pub(super) struct AddCard {
     pub warn: Option<&'static str>,
 }
 
-/// `mode` is `None` while the card is closed. While another side of the window plays
-/// (`others_play`), the closed card that searches here warns that a search can slow that game.
-pub(super) fn add_card(mode: Option<Mode>, pairs: Pairs, others_play: bool) -> AddCard {
+/// `mode` is `None` while the column is closed. While another side of the window plays
+/// (`others_play`), the closed one that searches here warns that a search can slow that game.
+pub(super) fn add_head(mode: Option<Mode>, pairs: Pairs, others_play: bool) -> AddHead {
     use pf_l10n::console as c;
     let (icon, title, line) = match (mode, pairs) {
         (Some(Mode::Searching), _) => (
@@ -111,7 +111,7 @@ pub(super) fn add_card(mode: Option<Mode>, pairs: Pairs, others_play: bool) -> A
         ),
     };
     let warns = mode.is_none() && pairs == Pairs::Here && others_play;
-    AddCard {
+    AddHead {
         icon,
         title,
         line,
@@ -124,7 +124,7 @@ pub(super) fn add_card(mode: Option<Mode>, pairs: Pairs, others_play: bool) -> A
 /// translated.
 const PLAYSTATION_PAIR: [&str; 2] = ["PS", "Create"];
 
-/// How to put a controller of each family into pairing mode, as the searching card lists it.
+/// How to put a controller of each family into pairing mode, as the column that searches lists it.
 pub(super) fn howto() -> [String; 4] {
     use pf_l10n::console as c;
     let [home, create] = PLAYSTATION_PAIR;
@@ -145,8 +145,8 @@ pub(super) fn where_text(pairs: Pairs, platform: Platform) -> Option<&'static st
     }
 }
 
-/// The line under the row for the Add card: why a blocked search cannot run. Where pairing is
-/// done is what OK on the card says, once, as a notice.
+/// The small print of the open column: why a blocked search cannot run. Where pairing is done is
+/// what OK on it says, once, as a notice.
 pub(super) fn add_foot(mode: Option<Mode>) -> Option<&'static str> {
     (mode == Some(Mode::Blocked)).then(pf_l10n::console::console_pad_add_blocked_detail)
 }
@@ -156,7 +156,7 @@ pub(super) fn busy(pair: Option<&(String, BtStep)>) -> bool {
     matches!(pair, Some((_, BtStep::Pairing | BtStep::Connecting)))
 }
 
-/// The line on found controller `id`'s card.
+/// The line of found controller `id`.
 pub(super) fn found_line(id: &str, pair: Option<&(String, BtStep)>) -> &'static str {
     use pf_l10n::console as c;
     match pair {
@@ -178,7 +178,7 @@ pub(super) fn next_number(pads: &[PadInfo]) -> u8 {
 mod tests {
     use super::*;
 
-    /// A search that never reports ends the card's wait; one that reported and stopped ends it
+    /// A search that never reports ends the wait; one that reported and stopped ends it
     /// at once; the adapter's other states say themselves.
     #[test]
     fn the_mode_follows_the_adapter_and_whether_a_search_ran() {
@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(ran_out, Mode::Ended, "the search ran out");
         let a = Adding::open(BtAdapter::Searching, 10.0);
         let ran_out = a.mode(BtAdapter::On, 10.5);
-        assert_eq!(ran_out, Mode::Ended, "it ran before the card opened");
+        assert_eq!(ran_out, Mode::Ended, "it ran before the column opened");
 
         let mut a = Adding::open(BtAdapter::On, 10.0);
         a.reported(false, 14.0);
@@ -212,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn a_found_card_says_how_far_its_own_pair_got() {
+    fn a_found_controller_says_how_far_its_own_pair_got() {
         let on = |step| Some(("a".to_string(), step));
         let said = |id, pair: Option<&(String, BtStep)>| found_line(id, pair);
         let (select, pairing) = (said("a", None), said("a", on(BtStep::Pairing).as_ref()));
@@ -223,9 +223,9 @@ mod tests {
         assert!(!busy(on(BtStep::Done).as_ref()) && !busy(on(BtStep::Failed).as_ref()));
     }
 
-    /// The closed card that searches here warns while another side plays, and only then.
+    /// The closed column that searches here warns while another side plays, and only then.
     #[test]
-    fn the_add_card_warns_before_ok_while_another_side_plays() {
+    fn the_add_column_warns_before_ok_while_another_side_plays() {
         let warn = Some(pf_l10n::console::console_pad_add_slows_others());
         #[rustfmt::skip]
         let rows = [
@@ -236,7 +236,7 @@ mod tests {
             ("Steam pairs", None, Pairs::Steam, true, None),
         ];
         for (name, mode, pairs, others_play, want) in rows {
-            assert_eq!(add_card(mode, pairs, others_play).warn, want, "{name}");
+            assert_eq!(add_head(mode, pairs, others_play).warn, want, "{name}");
         }
     }
 

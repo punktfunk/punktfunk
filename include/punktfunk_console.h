@@ -192,8 +192,9 @@ bool punktfunk_console_wants_frame(const PunktfunkConsole *c, uint32_t width, ui
 
 // A discrete menu event: 0..3 move up/down/left/right, 4 confirm, 5 back, 6 secondary (Y),
 // 7 tertiary (X), 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up (acts
-// on release, held it is the card's menu), 12 ☰. `source` 1 = a pad (its glyphs), 0 = a
-// remote or keyboard. `false` = Back at the root: the press is the system's.
+// on release, held it is the card's menu), 12 ☰, 13 ⧉, 14 page back (L2), 15 page forward
+// (R2). `source` 1 = a pad (its glyphs), 0 = a remote or keyboard. `false` = Back at the
+// root: the press is the system's.
 //
 // # Safety
 // `c` is live.
@@ -277,8 +278,9 @@ void punktfunk_console_open_compact(const PunktfunkConsole *c,
 // `c` is live; `pad` is NULL or a writable `int32_t`.
 uint8_t punktfunk_console_map_who(const PunktfunkConsole *c, int32_t *pad);
 
-// What the map asked since the last call, carried out on the window's sides: a click on the
-// chip or the hint tray's ☰ opens the map for the keyboard, and each answer acts as the
+// What the map asked since the last call, carried out on the window's sides: OK on the chip
+// opens the map for the controller that pressed it, a click there or on the hint tray's ☰ opens
+// it for the keyboard, and each answer acts as the
 // desktop's run loop acts. The board after them, as `punktfunk_sides_step` answers it, or NULL
 // when nothing changed. A closed side's stream is the caller's to end. Free with
 // `punktfunk_console_string_free`.
@@ -325,6 +327,27 @@ void punktfunk_console_art(const PunktfunkConsole *c,
                            const char *id,
                            const uint8_t *bytes,
                            uintptr_t len);
+
+// The wide pictures and logos that pages have asked for since the last call, the most wanted
+// first, as `[{"id", "kind"}]`, or NULL when none. `kind` is the title's art field that serves
+// it: `hero`, `header` or `logo`. Answer each with `punktfunk_console_picture`. Free with
+// `punktfunk_console_string_free`.
+//
+// # Safety
+// `c` is live.
+char *punktfunk_console_picture_asks(const PunktfunkConsole *c);
+
+// The answer to one of `punktfunk_console_picture_asks`: the picture, encoded, or `len` 0 where
+// there is none.
+//
+// # Safety
+// `c` is live; `id` and `kind` are NUL-terminated strings; `bytes` is `len` readable bytes, or
+// `len` is 0.
+void punktfunk_console_picture(const PunktfunkConsole *c,
+                               const char *id,
+                               const char *kind,
+                               const uint8_t *bytes,
+                               uintptr_t len);
 
 // A profile's picture, encoded, under the URL `ConsoleCmd::FetchAvatar` named.
 //

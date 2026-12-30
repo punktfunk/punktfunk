@@ -28,7 +28,7 @@ added.
 |---|---|---|
 | **Shares Alex's desktop** | Your desktop, Steam and games, under another name | Every host. A Mac host has only this one |
 | **Own account (take turns)** | Their own Windows account, Steam and saves. One person plays at a time | [Every edition of Windows](#on-windows) |
-| **Own desktop** | A seat, with their own Steam and controllers, that plays at the same time as the others | [Linux](#on-linux) and [Windows Server](#on-windows-server) |
+| **Own desktop** | A seat, with their own Steam and controllers, that plays at the same time as the others | [Linux](#on-linux) and [Windows Server](#on-windows-server). On Windows 11, only after you [lift Microsoft's limit](/docs/windows-seats#windows-11) yourself |
 
 A host holds up to 8 profiles, and each needs a different name.
 
@@ -62,11 +62,15 @@ Kid's Windows account on the host computer first.`
 - **Each person needs their own Steam account.**
   [Steam Families](https://store.steampowered.com/families) shares the games between them.
 
-## Own desktops on Windows Server [#on-windows-server]
+## Own desktops on Windows [#on-windows-server]
 
 A profile with **Own desktop** signs in to a Windows account of its own beside yours, so two people
 can play at the same time. [Seats on Windows](/docs/windows-seats) has what you need, the setup, and
 Steam on a seat.
+
+The supported way is Windows Server. Microsoft limits Windows 11 to one desktop at a time, and
+Punktfunk doesn't lift that limit. Seats work there if you lift it yourself: see
+[Windows 11](/docs/windows-seats#windows-11).
 
 ## Own desktops on Linux [#on-linux]
 
@@ -144,7 +148,7 @@ profile** refuses another **Own desktop**. Click **Restart Punktfunk** to apply 
 All seats share the one graphics card. The limit says how many seats can exist, not how many can
 play a demanding game smoothly at the same time.
 
-| | Linux | Windows Server |
+| | Linux | Windows |
 |---|---|---|
 | Where to set the limit | The **Host** page. A line in `host.env` doesn't reach the seats | The **Host** page, or `PUNKTFUNK_SEAT_LIMIT` in [`host.env`](/docs/configuration#hostenv) |
 | What counts | Every seat and your own desktop | Every seat. Your own desktop doesn't count |

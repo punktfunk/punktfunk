@@ -26,16 +26,17 @@ impl Games {
 pub(crate) enum Event {
     /// A Games root was built for the host with this key.
     Built(String),
-    /// The rows or what shows are other ones. `other` is the row of a Games root that shows alone
-    /// and is no longer that row's shelf; `dialing` is that a connect or a stream is up.
+    /// The rows or what shows are other ones. `other` is what a Games root that shows alone is to
+    /// be the shelf of: its own row, which plays as another profile now, or the host in use once its
+    /// own is gone. `dialing` is that a connect or a stream is up.
     Moved {
         other: Option<Box<HostRow>>,
         dialing: bool,
     },
 }
 
-/// A root whose card remembers another profile now is that profile's shelf. While a connect or a
-/// stream is up it stays: the hold flies from it.
+/// A root goes where its host goes, or to `other`'s shelf. While a connect or a stream is up it
+/// stays: the hold flies from it.
 pub(crate) fn step(games: &mut Games, event: Event) -> Vec<Effect> {
     match event {
         Event::Built(key) => {

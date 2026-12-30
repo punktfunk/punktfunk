@@ -8,6 +8,7 @@ use crate::render::{Look, Painted, Painter};
 use crate::screens::licenses::wrap;
 use crate::theme::{Fonts, Frame, Tone, Type};
 use crate::view::prelude::*;
+use crate::widgets::TRAY_LEAD;
 use skia_safe::{Canvas, Rect};
 use std::cell::{Ref, RefCell};
 
@@ -27,7 +28,7 @@ pub(crate) struct Passage {
 #[component]
 pub(crate) fn Prose(passages: Vec<Passage>) -> Element {
     rsx! {
-        scroll { grow: true, edge: true, under: 0.0, lines: Type::BODY.size * LEADING,
+        scroll { grow: true, edge: true, under: TRAY_LEAD, lines: Type::BODY.size * LEADING,
             paint {
                 fill: true,
                 painter: Painted::new(Text { passages, laid: RefCell::default() }),

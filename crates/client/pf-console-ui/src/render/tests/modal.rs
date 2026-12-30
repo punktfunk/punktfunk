@@ -140,6 +140,25 @@ fn a_list_under_a_modal_node_stays_by_its_row() {
     assert_eq!(tree.focus, Some(blocks[5]));
 }
 
+/// The row that had focus goes while a modal node lies over the list, as when the host's list comes
+/// anew under an open sheet. The list still draws, and focus comes back to a row that stands.
+#[test]
+fn the_row_a_modal_node_took_focus_from_can_go_under_it() {
+    let (mut tree, _, blocks) = list(12);
+    rest_after(&mut tree, &[MenuDir::Down; 5]);
+    let (modal, held) = over(&mut tree, 1);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(held[0]));
+    tree.remove(blocks[5]);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(held[0]));
+    tree.remove(modal);
+    frame(&mut tree);
+    assert!(tree
+        .focus
+        .is_some_and(|f| f != blocks[5] && blocks.contains(&f)));
+}
+
 /// A screen that opens under one is on its first target once that is gone, and not on the one
 /// that is nearest to it.
 #[test]

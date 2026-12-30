@@ -177,10 +177,10 @@ impl Dispatch<ExtDataControlOfferV1, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let ext_data_control_offer_v1::Event::Offer { mime_type } = event {
-            if let Some(list) = state.pending.get_mut(&offer.id()) {
-                list.push(mime_type);
-            }
+        if let ext_data_control_offer_v1::Event::Offer { mime_type } = event
+            && let Some(list) = state.pending.get_mut(&offer.id())
+        {
+            list.push(mime_type);
         }
     }
 }

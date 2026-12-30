@@ -120,6 +120,7 @@ impl Service {
         // A join goes through the invite server, so an answer on this network says nothing.
         let online = invite_ended.is_none()
             && (advert.is_some() || self.reachable.get(&key).copied().unwrap_or(false));
+        let unasked = invite_ended.is_none() && !online && !self.reachable.contains_key(&key);
         HostRow {
             // The store record's own id, which is what the shell's default host names.
             id: h.id.clone(),
@@ -134,6 +135,7 @@ impl Service {
             paired: h.is_paired(),
             saved: true,
             online,
+            unasked,
             invite_ended,
             // The live advert first, then what was saved from an earlier one: reading only the
             // advert is how a host on a moved management port loses its library the moment
@@ -142,7 +144,7 @@ impl Service {
                 .and_then(|d| d.mgmt_port)
                 .or(h.mgmt_port)
                 .unwrap_or(DEFAULT_MGMT_PORT),
-            can_wake: !online && invite_ended.is_none() && !h.mac.is_empty(),
+            can_wake: !online && !unasked && invite_ended.is_none() && !h.mac.is_empty(),
             // OK on a sleeping host wakes it only while Auto-wake is on.
             auto_wake_off: !self.store.with(|s| s.settings.auto_wake),
             // This client has no per-host clipboard flag; see `ConsoleCmd::SetClipboard`.
@@ -249,6 +251,7 @@ fn discovered_row(d: &DiscoveredHost) -> HostRow {
         saved: false,
         // It is answering mDNS right now, which is the whole of what "online" claims.
         online: true,
+        unasked: false,
         invite_ended: None,
         mgmt_port: d.mgmt_port.unwrap_or(DEFAULT_MGMT_PORT),
         can_wake: false,
@@ -274,37 +277,6 @@ fn discovered_row(d: &DiscoveredHost) -> HostRow {
 }
 
 /// The wire catalog in the shell's terms.
-///
-/// This client's `GameEntry` is thinner than the desktop's: it has no launcher role, which is
-/// reported as unknown rather than guessed. `store` comes off the id, which is store-qualified
-/// by contract (see [`shared::store_of`]).
 pub(super) fn to_model(games: &[GameEntry]) -> Vec<LibraryGame> {
-    games
-        .iter()
-        .map(|g| LibraryGame {
-            id: g.id.clone(),
-            title: g.title.clone(),
-            store: shared::store_of(&g.id).to_string(),
-            launcher: false,
-            icon: g.icon.clone().unwrap_or_default(),
-            platform: g.platform.clone(),
-            stats: None,
-            // Catalog detail the desktop's `GameEntry` carries and this client's does not, so
-            // it is reported absent rather than guessed — the same rule as `launcher` above.
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            description: None,
-            players: None,
-            art: Default::default(),
-            age_ratings: Vec::new(),
-            // Host state, and this client never asks for it — see `ConsoleCmd::RefreshRunning`.
-            running: false,
-            endable: false,
-            resumable: false,
-            // Plugin installs ride on the desktop's catalog; this one lists installed titles.
-            install: None,
-            overrides: g.overrides.clone(),
-        })
-        .collect()
+    games.iter().map(LibraryGame::from).collect()
 }

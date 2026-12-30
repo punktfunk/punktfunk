@@ -18,7 +18,6 @@ pub(crate) mod library;
 pub(crate) mod licenses;
 pub(crate) mod map;
 
-pub(crate) mod pad_menu;
 pub(crate) mod pair;
 pub(crate) mod pin_hosts;
 pub(crate) mod players;
@@ -27,10 +26,12 @@ pub(crate) mod preset;
 pub(crate) mod profiles;
 pub(crate) mod prompt;
 pub(crate) mod ring_editor;
-pub(crate) mod search;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;
+pub(crate) mod speed_test;
 pub(crate) mod style;
+pub(crate) mod title;
+pub(crate) mod title_menu;
 pub(crate) mod unlock;
 pub(crate) mod update;
 
@@ -44,7 +45,7 @@ use crate::view::Hosted;
 use pf_client_core::console::OverlayAction;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::{menu_nav::PadInfo, trust};
-use skia_safe::Rect;
+use skia_safe::{Image, Rect};
 use std::borrow::Cow;
 
 /// Backdrop the shell crossfades on push/pop.
@@ -238,6 +239,8 @@ pub struct Ctx<'a> {
     pub device: &'a Device,
     /// Shell clock in seconds (spinners, pulses).
     pub t: f64,
+    /// The time of day of this frame, ms since 1970: what says how long ago something was.
+    pub(crate) now_ms: u64,
     /// What each paired host listed of its profiles this run.
     pub(crate) profiles: &'a profiles::ProfileBook,
     /// The sides of a split screen; `None` with no sides.
@@ -270,6 +273,12 @@ impl Device {
     }
 }
 
+/// The time of day at which every test and every dump starts, ms since 1970: a full minute, one for the
+/// whole run. A title says how long before it somebody played, so its words are the same in each run.
+#[cfg(test)]
+pub(crate) static NOW_MS: std::sync::LazyLock<u64> =
+    std::sync::LazyLock::new(|| crate::shell::system_ms() / 60_000 * 60_000);
+
 #[cfg(test)]
 impl<'a> Ctx<'a> {
     /// [`Device::test`] over the file store, with no hosts or pads. Tests override the rest
@@ -288,6 +297,7 @@ impl<'a> Ctx<'a> {
             keyboard: false,
             device: &DESKTOP,
             t: 0.0,
+            now_ms: *NOW_MS,
             profiles: &profiles::NO_PROFILES,
             split: None,
             ui: Box::leak(Box::default()),
@@ -507,6 +517,7 @@ pub(crate) enum Focus {
     On(String),
     /// To the one of these that shows nearest across from what has focus, as a step between two
     /// lines goes. With none of them on screen, or nothing in focus there, to `or`.
+    #[cfg_attr(not(test), allow(dead_code))] // No screen sends it.
     Nearest { of: Vec<String>, or: String },
     /// Nowhere: the step finds nothing that way, and what has focus recoils from it.
     Refused(MenuDir),
@@ -525,10 +536,8 @@ impl Outbox {
         self.nav = Some(Nav::Replace(Box::new(screen)));
     }
 
-    /// Raise the context menu on the focused subject. The screen names the subject
-    /// ([`card_menu::CardMenu::for_host`], [`card_menu::CardMenu::for_game`]);
-    /// the menu owns the verbs.
-    pub(crate) fn options(&mut self, menu: card_menu::CardMenu) {
+    /// Raise the menu of the host that has focus. The menu owns the verbs.
+    pub(crate) fn host_menu(&mut self, menu: card_menu::CardMenu) {
         self.push(Screen::CardMenu(Hosted::of(menu)));
     }
 }
@@ -604,19 +613,20 @@ screens! {
     /// What the slots of the in-stream ring hold. Raised by the Quick actions settings row.
     RingEditor(Hosted<ring_editor::RingEditorScreen>),
     KeyComboEditor(Hosted<key_combo_editor::KeyComboEditorScreen>),
+    /// A host's menu, and its details.
     CardMenu(Hosted<card_menu::CardMenu>),
+    /// The network speed test of one host. Raised by a row of the host's page.
+    SpeedTest(Hosted<speed_test::SpeedTest>),
+    /// A title's page. Raised by X on its cover.
+    Title(Hosted<title::TitlePage>),
     /// The Games tab's sections: order and switches.
     Customize(Hosted<library::Customize>),
-    /// The age filter's choices. Raised by the shelf's age filter pill.
-    AgeFilter(Hosted<library::AgeFilter>),
     /// The Background row's cards. Raised by the Interface section.
     Style(Hosted<style::StyleScreen>),
     /// Every cue by its name, for a developer. Raised by Secondary on About's version row.
     Feel(Hosted<feel::FeelScreen>),
-    /// Controller grants and tests. Raised by the Controllers tab's last card.
+    /// Controller grants and tests. Raised by the Controllers tab's last row.
     Grants(Hosted<grants::Grants>),
-    /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.
-    PadMenu(Hosted<pad_menu::PadMenuScreen>),
     /// A question the app asks through the console ([`prompt::Prompt`]).
     Prompt(Hosted<prompt::Question>),
     /// Sleep, restart or shut down this device, or leave. Raised by Back at the root.
@@ -629,8 +639,6 @@ screens! {
     Licenses(Hosted<licenses::LicensesScreen>),
     /// This app's update on offer. Raised by the About section's Update row and the home tile.
     Update(Hosted<update::UpdateScreen>),
-    /// A title search over one host's shelf. Raised by the shelf's Search pill.
-    Search(Hosted<search::Search>),
     /// A preset's menu: edit, rename, pin, delete. Raised by its Presets row.
     PresetMenu(Hosted<preset::PresetMenu>),
     /// Where a new preset starts: empty, or a starter. Raised by New preset.
@@ -639,9 +647,9 @@ screens! {
     PresetName(Hosted<preset::PresetName>),
     /// A preset's settings over the global ones.
     PresetEdit(Hosted<preset::PresetEdit>),
-    /// The live controller test. Raised from a pad's menu on the Controllers tab.
+    /// The live controller test. Raised by a controller's row on the Controllers tab.
     InputTest(Hosted<input_test::InputTestScreen>),
-    /// Every controller presses in turn to take the next number. Raised from a pad's menu.
+    /// Every controller presses in turn to take the next number. Raised from the same place.
     ChangeOrder(Hosted<change_order::ChangeOrderScreen>),
     /// Who plays on a host. Raised by Switch profile, and by a connect that needs a pick.
     Profiles(Hosted<profiles::ProfilesScreen>),
@@ -664,12 +672,32 @@ pub(crate) trait ScreenState: 'static {
 
     fn title(&self) -> String;
 
+    /// A player's tag before the title, where the screen is one controller's.
     fn title_tag(&self, _ctx: &Ctx) -> Option<crate::widgets::Tag> {
         None
     }
 
+    /// The Lucide name of the icon before the title: that of the row or the action that leads here.
+    fn title_icon(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// One line of facts under the title, where the screen has them.
     fn title_line(&self, _ctx: &Ctx) -> Option<String> {
         None
+    }
+
+    /// A screen whose title line has another mark than a player's tag or an icon, or a dot, answers
+    /// this one.
+    fn titled(&self, ctx: &Ctx) -> crate::view::shell::Title {
+        use crate::view::kit::Mark;
+        let icon = || self.title_icon().and_then(crate::icons::by_name);
+        crate::view::shell::Title {
+            mark: (self.title_tag(ctx).map(Mark::Player)).or_else(|| icon().map(Mark::Icon)),
+            name: self.title(),
+            state: Vec::from_iter(self.title_line(ctx)),
+            online: None,
+        }
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint>;
@@ -729,13 +757,11 @@ pub(crate) trait ScreenView {
     /// pad say alone: on a screen with no plate to say them, or whose rows step sideways.
     fn names_every_key(&self) -> bool;
 
+    #[cfg(test)]
     fn title(&self) -> String;
 
-    /// A player's tag before the title, where the screen is one controller's.
-    fn title_tag(&self, ctx: &Ctx) -> Option<crate::widgets::Tag>;
-
-    /// One line of facts under the title, where the screen has them.
-    fn title_line(&self, ctx: &Ctx) -> Option<String>;
+    /// What stands in the place of the tabs while this screen is one that was pushed.
+    fn titled(&self, ctx: &Ctx) -> crate::view::shell::Title;
 
     /// One explainer line under the list, painted on the shell's bottom tray.
     fn foot(&self, ctx: &Ctx) -> Option<Cow<'static, str>>;
@@ -754,6 +780,9 @@ pub(crate) trait ScreenView {
     /// at scale `k`, and what moves in it goes on. The console's tree then paints it.
     fn lay(&mut self, rect: Rect, k: f64, dt: f64, fonts: &Fonts, ctx: &mut Ctx);
 
+    /// How far the shell's trays are to reach in over the screen, px ([`crate::render::Tree::trays`]).
+    fn trays(&self) -> (f32, f32);
+
     /// The last part, once it is painted.
     fn rested(&mut self, ctx: &mut Ctx);
 
@@ -762,6 +791,9 @@ pub(crate) trait ScreenView {
 
     /// Another frame would differ from the last though nobody acts.
     fn moves(&self) -> bool;
+
+    /// A sheet or a menu is up over this page, so a step past its first row stays in it.
+    fn has_sheet(&self) -> bool;
 
     /// The text field open on this screen, as a host's own keyboard sees it.
     fn edit_field(&self) -> Option<EditField>;
@@ -772,36 +804,78 @@ pub(crate) trait ScreenView {
     }
 }
 
+/// A screen with a host's titles, for what the shell asks of either: where a launch leaves from, and
+/// what its card shows.
+pub(crate) trait Titles {
+    /// The address, the management port and the fingerprint of their host.
+    fn host(&self) -> Option<(&str, u16, &str)>;
+
+    /// The pictures of title `id` that are here.
+    fn pictures(&self, id: &str) -> title::Pictures;
+
+    /// Keeps its cover, wherever its tile is.
+    fn keep_cover(&mut self, id: &str);
+
+    /// Warm-up only: shows `art` for the titles.
+    fn warm(&mut self, art: &Image);
+}
+
+impl Titles for library::Library {
+    fn host(&self) -> Option<(&str, u16, &str)> {
+        Some((self.host_addr(), self.host_mgmt_port(), self.host_fp_hex()))
+    }
+
+    fn pictures(&self, id: &str) -> title::Pictures {
+        self.pictures(id)
+    }
+
+    fn keep_cover(&mut self, id: &str) {
+        self.keep_cover(id);
+    }
+
+    fn warm(&mut self, art: &Image) {
+        self.warm(art);
+    }
+}
+
 impl Screen {
-    /// The shelf a launch leaves from: the Games tab's, or the games under the hosts while focus is
-    /// in them.
-    pub(crate) fn shelf(&self) -> Option<&library::Library> {
+    /// The titles a launch leaves from: those of the Games page, or Home's while they show.
+    pub(crate) fn shelf(&self) -> Option<&dyn Titles> {
         match self {
-            Screen::Library(l) => Some(l),
-            Screen::Home(h) => h.shelf(),
+            Screen::Library(l) => Some(&**l),
+            Screen::Home(h) => h.shelf().map(|h| h as &dyn Titles),
+            Screen::Title(t) => Some(&**t),
             _ => None,
         }
     }
 
-    /// The games this screen holds, wherever focus is, for what the shell does to their covers.
-    pub(crate) fn games_mut(&mut self) -> Option<&mut library::Library> {
+    /// The titles this screen holds, for what the shell does to their covers.
+    pub(crate) fn games_mut(&mut self) -> Option<&mut dyn Titles> {
         match self {
             Screen::Library(l) => Some(l.state_mut()),
-            Screen::Home(h) => h.state_mut().games_mut(),
+            Screen::Home(h) => Some(h.state_mut()),
+            Screen::Title(t) => Some(t.state_mut()),
             _ => None,
         }
     }
 
-    /// Where [`Self::shelf`] drew title `id`, for a launch hold to grow out of. Empty where it did
-    /// not.
-    pub(crate) fn tile_rect(&self, id: &str) -> Rect {
-        let tree = match self {
-            Screen::Library(l) => l.peek(),
-            Screen::Home(h) => h.peek(),
-            _ => return Rect::new_empty(),
-        };
-        let drawn = self.shelf().map(|lib| lib.tile_rect(id, &tree));
-        drawn.unwrap_or_else(Rect::new_empty)
+    /// The options of a title are up over this page, so the bar takes no step from it.
+    pub(crate) fn has_menu(&self) -> bool {
+        match self {
+            Screen::Home(home) => home.menu.is_up(),
+            Screen::Library(games) => games.menu.is_up(),
+            Screen::Title(title) => title.menu.is_up(),
+            _ => false,
+        }
+    }
+
+    /// A title's picture lies behind the page, so the bar and the legend over it are dark glass.
+    pub(crate) fn on_picture(&self) -> bool {
+        match self {
+            Screen::Home(home) => home.on_picture(),
+            Screen::Title(title) => title.on_picture(),
+            _ => false,
+        }
     }
 
     /// [`ScreenView::raw`], but a finger never moves what is under an open field: it scrolls by
@@ -821,31 +895,41 @@ impl Screen {
 
     /// What the shell writes at the screen's foot, over its tray.
     pub(crate) fn foot(&self, ctx: &Ctx) -> Option<Foot> {
-        match self {
-            Screen::Library(s) => s.foot_title(ctx),
-            _ => self.view().foot(ctx).map(|detail| Foot {
-                high: crate::widgets::FOOT_DETAIL_H,
-                detail: Some(detail.into_owned()),
-                ..Foot::default()
-            }),
-        }
+        self.view().foot(ctx).map(|words| Foot {
+            high: crate::widgets::FOOT_DETAIL_H,
+            words: words.into_owned(),
+        })
     }
 
     /// How far past the shell's bands at the top and at the foot its trays reach in, px, beside what
     /// it writes there itself.
     pub(crate) fn trays(&self) -> (f32, f32) {
-        match self {
-            Screen::Settings(s) => s.trays(),
-            Screen::Style(s) => s.trays(),
-            _ => (0.0, 0.0),
-        }
+        self.view().trays()
     }
 
     pub(crate) fn background(&self) -> Bg {
         match self {
-            Screen::Home(_) | Screen::Library(_) | Screen::Players(_) => Bg::Aurora,
+            Screen::Home(_)
+            | Screen::Library(_)
+            | Screen::Players(_)
+            | Screen::Title(_)
+            | Screen::ChangeOrder(_) => Bg::Aurora,
             _ => Bg::Form,
         }
+    }
+
+    /// It is a sheet over the page that it was opened from, which stays drawn under it and takes no input.
+    pub(crate) fn is_sheet(&self) -> bool {
+        matches!(
+            self,
+            Screen::Prompt(_) | Screen::Power(_) | Screen::PresetMenu(_) | Screen::PresetStarter(_)
+        )
+    }
+
+    /// The bar stays drawn over this page as over the tab under it, in place of a title, and is held:
+    /// no focus goes into it, and L1 and R1 do nothing.
+    pub(crate) fn keeps_bar(&self) -> bool {
+        matches!(self, Screen::ChangeOrder(_))
     }
 }
 

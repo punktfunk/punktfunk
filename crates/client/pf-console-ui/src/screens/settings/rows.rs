@@ -10,6 +10,7 @@ use crate::store::PresetEntry;
 use crate::widgets::RowSpec;
 use pf_client_core::audio_format::{surround_over_limit, AUDIO_FORMATS, AUDIO_FORMAT_OPUS};
 use pf_client_core::display_targets::{host_screen_choices, HostScreenChoice, Targets};
+use pf_client_core::library_layout::home_rows;
 use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::menu_sound::Font;
 use pf_client_core::presets::SettingsOverlay;
@@ -121,6 +122,9 @@ pub enum RowId {
     LibraryView,
     /// `trust::Settings::start_in`. The value line names where a launch will land.
     StartIn,
+    /// How Home shows the titles ([`home::layout`]). No other app has the setting, so the shared
+    /// catalogue does not name it.
+    HomeLayout,
     // Where the typed struct has no field, a row's value lives in `trust::Settings::extra`
     // (see `Extra`); `RowId::facts` names the platforms that offer each.
     /// The fast pipeline: low-latency decoder and audio, slice parts, DSCP, ALLM. Android-only.
@@ -168,7 +172,7 @@ pub enum RowId {
     Controllers,
     /// Action row: opens `LicensesScreen`, which asks the host for its sections.
     Licenses,
-    /// Action row: the Games tab's sections, in `library::Customize`.
+    /// Action row: Home's rows, in `library::Customize`.
     LibrarySections,
     /// This build's version. Nothing to change.
     Version,
@@ -674,6 +678,14 @@ impl RowId {
                 on: &[Desktop, Android, WebOS, Apple, Ps5],
                 ..action_row("info", RowAction::Open(Page::Licenses))
             },
+            RowId::HomeLayout => RowFacts {
+                store: Store::Extra(Extra::Choice(
+                    home::layout::HOME_LAYOUT_KEY,
+                    "rows",
+                    &home::layout::HOME_LAYOUTS,
+                )),
+                ..row("house")
+            },
             RowId::LibrarySections => RowFacts {
                 store: Store::Action(RowAction::Open(Page::Customize)),
                 ..setting("grip-vertical", "library_sections")
@@ -1007,7 +1019,7 @@ impl Section {
     }
 
     /// What a screen reader says when the section takes focus.
-    pub(super) fn spoken(self) -> &'static str {
+    pub(crate) fn spoken(self) -> &'static str {
         match self {
             Section::General => console::console_prefs_category_general_a11y(),
             Section::Display => console::console_prefs_category_display_a11y(),
@@ -1023,7 +1035,7 @@ impl Section {
 // The sections, the rows a player touches most first and the [`advanced`] ones last. A child
 // row sits right under the switch it dims or drops with. Presets is empty here: its rows come
 // from the catalog.
-pub(super) const TABS: [(Section, &[RowId]); 7] = [
+pub(crate) const TABS: [(Section, &[RowId]); 7] = [
     (
         Section::General,
         &[
@@ -1042,6 +1054,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::MenuSounds,
             RowId::ReduceMotion,
             RowId::LibraryView,
+            RowId::HomeLayout,
             RowId::LibrarySections,
             RowId::HostSort,
             RowId::HostGrouping,
@@ -1306,7 +1319,7 @@ fn bitrate_rungs(platform: crate::platform::Platform) -> usize {
         .position(|b| *b > ceiling)
         .unwrap_or(BITRATES.len())
 }
-const COMPOSITORS: [(&str, Label); 9] = [
+const COMPOSITORS: [(&str, Label); 10] = [
     ("auto", m::player_compositor_auto),
     ("kwin", || "KWin (KDE Plasma)"),
     ("mutter", || "Mutter (GNOME)"),
@@ -1314,6 +1327,7 @@ const COMPOSITORS: [(&str, Label); 9] = [
     ("niri", || "niri"),
     ("umbriel", || "Umbriel"),
     ("mango", || "mango"),
+    ("aqueous", || "Aqueous"),
     ("wlroots", || "wlroots (Sway)"),
     ("gamescope", || "gamescope"),
 ];
@@ -1510,6 +1524,7 @@ pub fn changed(ids: &[RowId], ctx: &Ctx) -> Vec<RowId> {
         keyboard: ctx.keyboard,
         device: ctx.device,
         t: ctx.t,
+        now_ms: ctx.now_ms,
         profiles: ctx.profiles,
         split: ctx.split,
         ui: ctx.ui,
@@ -1542,18 +1557,18 @@ pub(super) fn is_mac(ctx: &Ctx) -> bool {
     ctx.device.is_mac()
 }
 
-/// Where a launch will actually land, named. Not the stored value: with no default host
-/// every setting resolves to the list, and the row says so rather than promising a shelf.
+/// Where a launch lands, named. Not the stored value: while no host is stored and several are paired,
+/// each choice lands on Home, and the row says so. A stored `hosts` is Home.
 fn start_in_value(ctx: &Ctx) -> String {
     let known = ctx.store.known_hosts();
     let want = start::StartIn::parse(&ctx.settings.start_in);
     match start::default_host(ctx.settings, &known) {
-        _ if want == start::StartIn::Hosts => m::player_start_in_hosts().into(),
+        _ if want == start::StartIn::Hosts => pf_l10n::console::console_start_in_home().into(),
         Some(i) if want == start::StartIn::Library => {
             m::player_start_in_library_on(&known.hosts[i].name)
         }
         Some(i) => m::player_start_in_stream_on(&known.hosts[i].name),
-        None => m::player_start_in_hosts_no_default().into(),
+        None => pf_l10n::console::console_start_in_home_no_host().into(),
     }
 }
 
@@ -1579,6 +1594,7 @@ pub fn row_spec(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
             keyboard: ctx.keyboard,
             device: ctx.device,
             t: ctx.t,
+            now_ms: ctx.now_ms,
             profiles: ctx.profiles,
             split: ctx.split,
             ui: ctx.ui,
@@ -1736,16 +1752,14 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
             };
         }
         RowId::LibrarySections => {
-            let on = crate::library::sections(&ctx.settings.library_sections)
-                .iter()
-                .filter(|(_, on)| *on)
-                .count();
-            let all = crate::library::Section::ALL.len();
+            let rows = home_rows(&ctx.settings.library_sections);
+            let on = rows.iter().filter(|(_, on)| *on).count();
+            let all = rows.len();
             return RowSpec {
-                label: m::player_library_sections().into(),
+                label: console::console_home_rows().into(),
                 value: Some(match on {
                     n if n == all => m::player_library_sections_all().into(),
-                    n => m::player_library_sections_some(n as u64, all),
+                    n => m::player_library_sections_some(n as u64, all as u64),
                 }),
                 ..RowSpec::default()
             };
@@ -1991,6 +2005,7 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
             ),
         ),
         RowId::ExitHint => (None, m::player_exit_hint(), extra()),
+        RowId::HomeLayout => (None, console::console_home_layout(), extra()),
         RowId::HostSort => (None, m::player_host_sort(), extra()),
         RowId::Screen => (None, m::player_screen(), extra()),
         RowId::HostGrouping => (
@@ -2180,7 +2195,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         }
         RowId::ReduceUiResolution => m::player_reduce_ui_resolution_hint().into(),
         RowId::LibraryView => m::player_library_view_hint().into(),
-        RowId::StartIn => m::player_start_in_hint().into(),
+        RowId::StartIn => pf_l10n::console::console_start_in_hint().into(),
         RowId::Stats => match chord(Action::Slot(SlotId::Stats), keys_first) {
             Some(keys) => two(
                 m::player_stats_verbosity_hint(),
@@ -2244,7 +2259,8 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::Controllers => console::console_prefs_controllers_hint().into(),
         RowId::Licenses => m::about_licenses_hint().into(),
         RowId::ResetSettings => m::prefs_reset_all_hint().into(),
-        RowId::LibrarySections => m::player_library_sections_hint().into(),
+        RowId::HomeLayout => console::console_home_layout_hint().into(),
+        RowId::LibrarySections => console::console_home_rows_hint().into(),
         RowId::Version => console::console_about_version_hint().into(),
         RowId::Update => console::console_about_update_hint().into(),
         RowId::UpdateCheck if ctx.device.update.as_ref().is_some_and(|u| u.check_locked) => {
@@ -2259,7 +2275,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
 /// Mbit/s below 1 Gbit/s, Gbit/s above. One decimal only when the value is 0.05 or more from
 /// a whole number (12.5 Mbit/s, 1.5 Gbit/s). Off-ladder rates are real (typed field, desktop
 /// spinner).
-pub(super) fn bitrate_label(kbps: u32) -> String {
+pub(crate) fn bitrate_label(kbps: u32) -> String {
     let number = |v: f64| {
         if (v - v.round()).abs() < 0.05 {
             format!("{}", v.round())
@@ -2640,6 +2656,7 @@ pub(super) fn stored_options(
         RowId::LibraryView => (crate::library::LibraryView::ALL.iter())
             .map(|v| v.id().into())
             .collect(),
+        RowId::HomeLayout => ids(&home::layout::HOME_LAYOUTS),
         RowId::HostSort => ids(&home::HOST_SORTS),
         RowId::HostGrouping => ids(&home::HOST_GROUPINGS),
         RowId::StatsPosition => HudCorner::ALL.iter().map(|c| c.as_name().into()).collect(),

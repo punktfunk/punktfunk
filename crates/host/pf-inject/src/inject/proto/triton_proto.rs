@@ -12,12 +12,12 @@
 //! battery, `0x46`/`0x79` wireless. Feature reports are 64 bytes on id `1`; haptics are OUTPUT
 //! `0x80..=0x85`.
 //!
-//! A typed fallback covers a client that declared the kind but sends no raw feed: the gamepad
-//! plane and motion → a minimal `0x42` state report. The first raw report switches to as-is
-//! permanently.
+//! A typed fallback covers a client that declared the kind but sends no raw feed: a Deck's typed
+//! state ([`SteamState`]), whose controls are this pad's, as a `0x42` report. The first raw report
+//! switches to as-is permanently.
 
-use super::steam_proto::RAW_STALE;
-use punktfunk_core::input::{gamepad as gs, GamepadFrame};
+use super::steam_proto::{btn, trigger_u16, SteamState, RAW_STALE};
+use punktfunk_core::input::GamepadFrame;
 use punktfunk_core::quic::RichInput;
 use std::time::Instant;
 
@@ -78,6 +78,39 @@ pub mod tbtn {
     pub const LT_CLICK: u32 = 0x0800_0000;
 }
 
+/// Trigger travel that sets the click bit. A Deck's full pull comes sooner, at 230.
+const TRIGGER_CLICK: u16 = trigger_u16(240);
+
+/// Each Deck bit and the same control's bit here. The trigger clicks are [`TRIGGER_CLICK`]'s.
+const BUTTONS: [(u64, u32); 26] = [
+    (btn::A, tbtn::A),
+    (btn::B, tbtn::B),
+    (btn::X, tbtn::X),
+    (btn::Y, tbtn::Y),
+    (btn::LB, tbtn::LB),
+    (btn::RB, tbtn::RB),
+    (btn::VIEW, tbtn::VIEW),
+    (btn::MENU, tbtn::MENU),
+    (btn::STEAM, tbtn::STEAM),
+    (btn::QAM, tbtn::QAM),
+    (btn::DPAD_UP, tbtn::DPAD_UP),
+    (btn::DPAD_DOWN, tbtn::DPAD_DOWN),
+    (btn::DPAD_LEFT, tbtn::DPAD_LEFT),
+    (btn::DPAD_RIGHT, tbtn::DPAD_RIGHT),
+    (btn::L3, tbtn::L3),
+    (btn::R3, tbtn::R3),
+    (btn::L4, tbtn::L4),
+    (btn::R4, tbtn::R4),
+    (btn::L5, tbtn::L5),
+    (btn::R5, tbtn::R5),
+    (btn::LJOY_TOUCH, tbtn::LJOY_TOUCH),
+    (btn::RJOY_TOUCH, tbtn::RJOY_TOUCH),
+    (btn::LPAD_TOUCH, tbtn::LPAD_TOUCH),
+    (btn::RPAD_TOUCH, tbtn::RPAD_TOUCH),
+    (btn::LPAD_CLICK, tbtn::LPAD_CLICK),
+    (btn::RPAD_CLICK, tbtn::RPAD_CLICK),
+];
+
 /// As-is when `raw_len > 0` (raw report is the state). Typed fields feed the fallback until then.
 #[derive(Clone, Copy)]
 pub struct TritonState {
@@ -87,16 +120,7 @@ pub struct TritonState {
     /// unchanged refresh ([`Self::hear`]). A host heartbeat re-presents the state and never
     /// touches it.
     heard: Option<Instant>,
-    pub buttons: u32,
-    pub lt: u16,
-    pub rt: u16,
-    pub lx: i16,
-    pub ly: i16,
-    pub rx: i16,
-    pub ry: i16,
-    /// The fallback's IMU in a Steam pad's raw units and axes, from `RichInput::Motion`.
-    pub gyro: [i16; 3],
-    pub accel: [i16; 3],
+    pub typed: SteamState,
     /// The IMU block's µs timestamp, and when the last motion sample arrived.
     imu_ts: u32,
     imu_last: Option<Instant>,
@@ -108,99 +132,20 @@ impl TritonState {
             raw: [0u8; TRITON_REPORT_LEN],
             raw_len: 0,
             heard: None,
-            buttons: 0,
-            lt: 0,
-            rt: 0,
-            lx: 0,
-            ly: 0,
-            rx: 0,
-            ry: 0,
-            gyro: [0; 3],
-            accel: [0; 3],
+            typed: SteamState::neutral(),
             imu_ts: 0,
             imu_last: None,
         }
     }
 
-    /// Deck paddle order: PADDLE1/2/3/4 → R4/L4/R5/L5, MISC1 → QAM, DualSense touchpad-click →
-    /// right-pad click, stick touch → joystick touch. Sticks already +y up; triggers 0..255 →
-    /// 0..32767.
-    pub fn from_gamepad(
-        buttons: u32,
-        lx: i16,
-        ly: i16,
-        rx: i16,
-        ry: i16,
-        lt: u8,
-        rt: u8,
-    ) -> TritonState {
-        let on = |bit: u32| buttons & bit != 0;
-        let trig = |v: u8| ((v as u32 * 32767) / 255) as u16;
-        let mut b = 0u32;
-        let set = |b: &mut u32, on: bool, m: u32| {
-            if on {
-                *b |= m;
-            }
-        };
-        set(&mut b, on(gs::BTN_A), tbtn::A);
-        set(&mut b, on(gs::BTN_B), tbtn::B);
-        set(&mut b, on(gs::BTN_X), tbtn::X);
-        set(&mut b, on(gs::BTN_Y), tbtn::Y);
-        set(&mut b, on(gs::BTN_LB), tbtn::LB);
-        set(&mut b, on(gs::BTN_RB), tbtn::RB);
-        set(&mut b, on(gs::BTN_BACK), tbtn::VIEW);
-        set(&mut b, on(gs::BTN_START), tbtn::MENU);
-        set(&mut b, on(gs::BTN_GUIDE), tbtn::STEAM);
-        set(&mut b, on(gs::BTN_LS_CLICK), tbtn::L3);
-        set(&mut b, on(gs::BTN_RS_CLICK), tbtn::R3);
-        set(&mut b, on(gs::BTN_DPAD_UP), tbtn::DPAD_UP);
-        set(&mut b, on(gs::BTN_DPAD_DOWN), tbtn::DPAD_DOWN);
-        set(&mut b, on(gs::BTN_DPAD_LEFT), tbtn::DPAD_LEFT);
-        set(&mut b, on(gs::BTN_DPAD_RIGHT), tbtn::DPAD_RIGHT);
-        set(&mut b, on(gs::BTN_TOUCHPAD), tbtn::RPAD_CLICK);
-        set(&mut b, on(gs::BTN_PADDLE1), tbtn::R4);
-        set(&mut b, on(gs::BTN_PADDLE2), tbtn::L4);
-        set(&mut b, on(gs::BTN_PADDLE3), tbtn::R5);
-        set(&mut b, on(gs::BTN_PADDLE4), tbtn::L5);
-        set(&mut b, on(gs::BTN_MISC1), tbtn::QAM);
-        set(&mut b, on(gs::BTN_LS_TOUCH), tbtn::LJOY_TOUCH);
-        set(&mut b, on(gs::BTN_RS_TOUCH), tbtn::RJOY_TOUCH);
-        // 240 ≈ a hard pull, not first contact — the physical pad's LT_CLICK/RT_CLICK threshold.
-        set(&mut b, lt >= 240, tbtn::LT_CLICK);
-        set(&mut b, rt >= 240, tbtn::RT_CLICK);
-        TritonState {
-            buttons: b,
-            lt: trig(lt),
-            rt: trig(rt),
-            lx,
-            ly,
-            rx,
-            ry,
-            ..TritonState::neutral()
-        }
-    }
-
     /// Typed fallback over `prev`, and proof the client is alive. As-is mode is sticky: a typed
     /// frame between two raw reports must not flap the pad back to synth (the client sends
-    /// both planes). Motion arrives on the rich plane, so a button frame keeps it.
+    /// both planes).
     pub fn merge_frame(prev: &TritonState, f: &GamepadFrame, now: Instant) -> TritonState {
         TritonState {
-            raw: prev.raw,
-            raw_len: prev.raw_len,
             heard: Some(now),
-            gyro: prev.gyro,
-            accel: prev.accel,
-            imu_ts: prev.imu_ts,
-            imu_last: prev.imu_last,
-            ..TritonState::from_gamepad(
-                f.buttons,
-                f.ls_x,
-                f.ls_y,
-                f.rs_x,
-                f.rs_y,
-                f.left_trigger,
-                f.right_trigger,
-            )
+            typed: SteamState::merge_frame(&prev.typed, f),
+            ..*prev
         }
     }
 
@@ -239,10 +184,10 @@ impl TritonState {
     /// report ids pass: the descriptor also declares a mouse (`0x40`) and a keyboard (`0x41`),
     /// and the gamepad grant covers neither.
     ///
-    /// Motion feeds the fallback's IMU block, converted as for a Deck: SDL reads the Deck's
-    /// and this pad's IMU with the same scale and axes. The timestamp advances by the µs since
-    /// the previous sample, at least one, so it always rises. A raw-fed pad presents its own
-    /// report, so motion never shows there. The fallback has no trackpad surface.
+    /// Any other event feeds the fallback as it would a Deck: SDL reads both pads' trackpads and
+    /// IMU with the same scale and axes. The IMU timestamp advances by the µs since the previous
+    /// sample, at least one, so it always rises. A raw-fed pad presents its own report, so none
+    /// of this shows there.
     pub fn apply_rich(&mut self, rich: RichInput, now: Instant) {
         match rich {
             RichInput::HidReport { len, data, .. } => {
@@ -254,8 +199,8 @@ impl TritonState {
                 self.raw_len = len as u8;
                 self.heard = Some(now);
             }
-            RichInput::Motion { gyro, accel, .. } => {
-                (self.gyro, self.accel) = super::steam_remap::motion_wire_to_deck(gyro, accel);
+            RichInput::Motion { .. } => {
+                self.typed.apply_rich(rich, now);
                 let us = self.imu_last.map_or(1, |last| {
                     let us = now.saturating_duration_since(last).as_micros();
                     us.clamp(1, u128::from(u32::MAX)) as u32
@@ -264,7 +209,7 @@ impl TritonState {
                 self.imu_last = Some(now);
                 self.heard = Some(now);
             }
-            _ => {}
+            _ => self.typed.apply_rich(rich, now),
         }
     }
 
@@ -272,43 +217,66 @@ impl TritonState {
     /// timestamp moves one tick, so a reader that skips a repeated timestamp sees the stop.
     /// `true` if the gyro was moving.
     pub fn neutralize_gyro(&mut self) -> bool {
-        let changed = self.gyro != [0; 3];
+        let changed = self.typed.neutralize_gyro();
         if changed {
-            self.gyro = [0; 3];
             self.imu_ts = self.imu_ts.wrapping_add(1);
         }
         changed
     }
 
-    /// A different controller took this pad: drop the last one's raw report and motion, so its
-    /// typed input shows and no stale rotation stays. The IMU timestamp moves one tick, so a
-    /// reader sees the zeroed block as new.
+    /// A different controller took this pad: drop the last one's raw report, trackpads and
+    /// motion, so its typed input shows and no stale rotation stays. The IMU timestamp moves one
+    /// tick, so a reader sees the resting block as new.
     pub fn clear_rich(&mut self) {
         self.raw_len = 0;
-        self.gyro = [0; 3];
-        self.accel = [0; 3];
+        self.typed.clear_rich();
         self.imu_ts = self.imu_ts.wrapping_add(1);
     }
 }
 
-/// Fallback `0x42` (`TritonMTUNoQuat_t`). The trackpads stay zero. The IMU block at byte 30 is
-/// a u32 µs timestamp, then accel and gyro X/Y/Z, where SDL's Triton driver and the client's
-/// IMU gate read them.
+/// Fallback `0x42` (`TritonMTUFull_t`). The left pad's x, y and pressure are at byte 18, the
+/// right pad's at 24. The IMU block at 30 is a u32 µs timestamp, accel and gyro X/Y/Z, then the
+/// orientation.
 pub fn serialize_triton_state(buf: &mut [u8; TRITON_STATE_LEN], st: &TritonState, seq: u8) {
-    buf.fill(0);
+    let TritonState { typed: t, .. } = st;
+    let pressed = t.pressed();
+    let mut buttons = BUTTONS
+        .iter()
+        .filter(|&&(deck, _)| pressed & deck != 0)
+        .fold(0, |b, &(_, m)| b | m);
+    for (travel, click) in [(t.lt, tbtn::LT_CLICK), (t.rt, tbtn::RT_CLICK)] {
+        if travel >= TRIGGER_CLICK {
+            buttons |= click;
+        }
+    }
     buf[0] = ID_TRITON_CONTROLLER_STATE;
     buf[1] = seq;
-    buf[2..6].copy_from_slice(&st.buttons.to_le_bytes());
-    buf[6..8].copy_from_slice(&(st.lt as i16).to_le_bytes());
-    buf[8..10].copy_from_slice(&(st.rt as i16).to_le_bytes());
-    buf[10..12].copy_from_slice(&st.lx.to_le_bytes());
-    buf[12..14].copy_from_slice(&st.ly.to_le_bytes());
-    buf[14..16].copy_from_slice(&st.rx.to_le_bytes());
-    buf[16..18].copy_from_slice(&st.ry.to_le_bytes());
-    buf[30..34].copy_from_slice(&st.imu_ts.to_le_bytes());
-    for (i, v) in st.accel.iter().chain(&st.gyro).enumerate() {
-        buf[34 + i * 2..36 + i * 2].copy_from_slice(&v.to_le_bytes());
+    buf[2..6].copy_from_slice(&buttons.to_le_bytes());
+    let words = [
+        t.lt as i16,
+        t.rt as i16,
+        t.lx,
+        t.ly,
+        t.rx,
+        t.ry,
+        t.lpad_x,
+        t.lpad_y,
+        t.lpad_pressure as i16,
+        t.rpad_x,
+        t.rpad_y,
+        t.rpad_pressure as i16,
+    ];
+    for (to, v) in buf[6..30].chunks_exact_mut(2).zip(words) {
+        to.copy_from_slice(&v.to_le_bytes());
     }
+    buf[30..34].copy_from_slice(&st.imu_ts.to_le_bytes());
+    for (to, v) in buf[34..46]
+        .chunks_exact_mut(2)
+        .zip(t.accel.iter().chain(&t.gyro))
+    {
+        to.copy_from_slice(&v.to_le_bytes());
+    }
+    buf[46..54].copy_from_slice(&t.orientation.to_le_bytes());
 }
 
 /// Raw reports for [`HidOutput::HidRaw`](punktfunk_core::quic::HidOutput), plus 0xCA rumble for
@@ -437,17 +405,17 @@ pub fn identity_for(slot: u8) -> Option<std::sync::Arc<Sc2Identity>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use punktfunk_core::input::gamepad as gs;
 
-    /// A still pad's typed fallback is the idle `0x42` the driver serves, at the length the
-    /// descriptor declares.
+    /// A still pad's typed fallback has the released controls of the idle `0x42` the driver
+    /// serves, at the length the descriptor declares, and lies level under 1 g.
     #[test]
     fn a_still_pad_is_the_drivers_neutral_report() {
         let mut s = [0u8; TRITON_STATE_LEN];
         serialize_triton_state(&mut s, &TritonState::neutral(), 0);
-        assert_eq!(
-            s[..],
-            pf_driver_proto::triton::NEUTRAL_REPORT[..TRITON_STATE_LEN]
-        );
+        assert_eq!(s[..34], pf_driver_proto::triton::NEUTRAL_REPORT[..34]);
+        assert_eq!(s[34..46], [0, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(s[46..], [0xFF, 0x7F, 0, 0, 0, 0, 0, 0]);
         assert_eq!(
             pf_driver_proto::triton::input_len(0x42),
             Some(TRITON_STATE_LEN)
@@ -642,6 +610,17 @@ mod tests {
         assert!(id.reply(&[0x02, 0xB4]).is_none(), "slot state stays live");
     }
 
+    /// The button word of a fallback report with only `wire` held.
+    fn typed_buttons(wire: u32) -> u32 {
+        let frame = GamepadFrame {
+            buttons: wire,
+            ..GamepadFrame::default()
+        };
+        let st = TritonState::merge_frame(&TritonState::neutral(), &frame, t0());
+        let (r, _) = st.report(&mut 0, t0());
+        u32::from_le_bytes([r[2], r[3], r[4], r[5]])
+    }
+
     /// `clients/shared/sc2-vectors.json` `buttons`: the Swift and Kotlin wire maps read the same
     /// rows in the other direction.
     #[test]
@@ -650,49 +629,60 @@ mod tests {
         let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
         for row in file["buttons"].as_array().expect("buttons") {
             let wire = row["wire"].as_u64().unwrap() as u32;
-            let st = TritonState::from_gamepad(wire, 0, 0, 0, 0, 0, 0);
-            assert_eq!(
-                u64::from(st.buttons),
-                row["sc2"].as_u64().unwrap(),
-                "{}",
-                row["name"]
-            );
+            let sc2 = u64::from(typed_buttons(wire));
+            assert_eq!(sc2, row["sc2"].as_u64().unwrap(), "{}", row["name"]);
         }
     }
 
     /// SDL `TRITON_LEFT_JOYSTICK_TOUCH` and `TRITON_RIGHT_JOYSTICK_TOUCH`.
     #[test]
     fn fallback_stick_touch() {
-        let st = |wire| TritonState::from_gamepad(wire, 0, 0, 0, 0, 0, 0).buttons;
-        assert_eq!(st(gs::BTN_LS_TOUCH), 0x0100_0000);
-        assert_eq!(st(gs::BTN_RS_TOUCH), 0x0010_0000);
+        assert_eq!(typed_buttons(gs::BTN_LS_TOUCH), 0x0100_0000);
+        assert_eq!(typed_buttons(gs::BTN_RS_TOUCH), 0x0010_0000);
     }
 
+    /// SDL's `TritonMTUFull_t` offsets, trackpads included. A touchpad event lands on the right
+    /// pad, and both survive a button frame.
     #[test]
     fn fallback_state_serializes_sdl_layout() {
-        let st = TritonState::from_gamepad(
-            gs::BTN_A | gs::BTN_START | gs::BTN_PADDLE1 | gs::BTN_MISC1,
-            1000,
-            -2000,
-            3000,
-            -32768,
-            255,
-            0,
-        );
+        let mut st = TritonState::neutral();
+        for (surface, click, x, pressure) in [(1, false, -5000, 3000), (2, true, 7000, 9000)] {
+            let contact = RichInput::TouchpadEx {
+                pad: 0,
+                surface,
+                finger: 0,
+                touch: true,
+                click,
+                x,
+                y: 600,
+                pressure,
+            };
+            st.apply_rich(contact, t0());
+        }
+        let frame = GamepadFrame {
+            buttons: gs::BTN_A | gs::BTN_START | gs::BTN_PADDLE1 | gs::BTN_MISC1,
+            ls_x: 1000,
+            ls_y: -2000,
+            rs_x: 3000,
+            rs_y: -32768,
+            left_trigger: 240,
+            right_trigger: 239,
+            ..GamepadFrame::default()
+        };
+        let st = TritonState::merge_frame(&st, &frame, t0());
+        let (r, _) = st.report(&mut 6, t0());
+        assert_eq!(r[..2], [ID_TRITON_CONTROLLER_STATE, 7]);
         assert_eq!(
-            st.buttons,
-            tbtn::A | tbtn::MENU | tbtn::R4 | tbtn::QAM | tbtn::LT_CLICK
+            u32::from_le_bytes([r[2], r[3], r[4], r[5]]),
+            (tbtn::A | tbtn::MENU | tbtn::R4 | tbtn::QAM | tbtn::LT_CLICK)
+                | (tbtn::LPAD_TOUCH | tbtn::RPAD_TOUCH | tbtn::RPAD_CLICK)
         );
-        assert_eq!(st.lt, 32767); // exact full-scale, not the *128 approximation
-        let mut r = [0u8; TRITON_STATE_LEN];
-        serialize_triton_state(&mut r, &st, 7);
-        assert_eq!(r[0], ID_TRITON_CONTROLLER_STATE);
-        assert_eq!(r[1], 7);
-        assert_eq!(u32::from_le_bytes([r[2], r[3], r[4], r[5]]), st.buttons);
-        assert_eq!(i16::from_le_bytes([r[6], r[7]]), 32767); // sTriggerLeft
-        assert_eq!(i16::from_le_bytes([r[10], r[11]]), 1000); // sLeftStickX
-        assert_eq!(i16::from_le_bytes([r[16], r[17]]), -32768); // sRightStickY
-        assert!(r[18..].iter().all(|&b| b == 0)); // no motion yet: pads + IMU zero
+        let w = |o: usize| i16::from_le_bytes([r[o], r[o + 1]]);
+        assert_eq!([w(6), w(8)], [30839, 30711], "triggers");
+        assert_eq!([w(10), w(12), w(14), w(16)], [1000, -2000, 3000, -32768]);
+        assert_eq!([w(18), w(20), w(22)], [-5000, -600, 3000], "left pad");
+        assert_eq!([w(24), w(26), w(28)], [7000, -600, 9000], "right pad");
+        assert_eq!([w(30), w(32)], [0, 0], "no motion sample yet");
     }
 
     fn motion(gyro: [i16; 3], accel: [i16; 3]) -> RichInput {
@@ -723,13 +713,9 @@ mod tests {
         assert_eq!(gyro, [800, -400, -1600]);
         assert_eq!(accel, [16384, -4096, -8192]);
         assert_eq!([gyro[0], gyro[2], -gyro[1]], [800, -1600, 400]);
-        let mut seq = 0;
-        let (r, _) = st.report(&mut seq, t0());
-        assert!(r[18..30].iter().all(|&b| b == 0), "trackpads stay zero");
-        assert!(
-            r[46..].iter().all(|&b| b == 0),
-            "nothing past the IMU block"
-        );
+        let (r, _) = st.report(&mut 0, t0());
+        assert_eq!(r[46..54], st.typed.orientation.to_le_bytes());
+        assert_ne!(r[46..54], [0; 8]);
     }
 
     /// A button frame keeps the last motion sample and its timestamp.
@@ -747,7 +733,7 @@ mod tests {
             ..GamepadFrame::default()
         };
         let st = TritonState::merge_frame(&st, &frame, t0());
-        assert_eq!(st.buttons, tbtn::A);
+        assert_eq!(st.typed.buttons, btn::A);
         assert_eq!(imu(&st), before);
     }
 
@@ -783,7 +769,7 @@ mod tests {
         st.apply_rich(motion([1000, 0, 0], [0, 10000, 0]), t0());
         st.clear_rich();
         let (ts, accel, gyro) = imu(&st);
-        assert_eq!((ts, accel, gyro), (2, [0; 3], [0; 3]));
+        assert_eq!((ts, accel, gyro), (2, [0, 0, 16384], [0; 3]), "at rest");
     }
 
     /// A raw-fed pad presents the physical pad's own report: motion never overwrites it.

@@ -1,11 +1,12 @@
 //! What a preset's screens look like.
 
-use super::super::settings::rows::{overrides_row, row_spec, RowId, Section};
-use super::{EditMsg, Item, MenuMsg, NameMsg, Starter, ITEMS, NAME, SAVE};
+use super::super::settings::rows::{detail, overrides_row, row_spec, TABS};
+use super::super::settings::view::{page, Shows};
+use super::{Item, MenuMsg, NameMsg, Starter, ITEMS, SAVE};
 use super::{PresetEdit, PresetMenu, PresetName, PresetStarter};
-use crate::glyphs::{button_name, HintKey};
 use crate::screens::Ctx;
-use crate::view::kit::{Blurb, Keyboard, List, Typing};
+use crate::theme::{Tone, Type};
+use crate::view::kit::{Button, Choices, Typing, TypingPage};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
 use pf_l10n::{client, common, console};
@@ -15,13 +16,14 @@ use pf_l10n::{client, common, console};
 /// What the menu goes by.
 #[derive(Clone, PartialEq)]
 pub(crate) struct MenuShows {
+    pub(super) title: String,
     armed: bool,
     /// Which half second of the console's clock it is. A screen reads the catalog no more often
     /// than that ([`crate::store::SettingsStore::presets`]).
     half: u64,
 }
 
-fn menu(MenuShows { armed, .. }: MenuShows) -> Element {
+fn menu(MenuShows { title, armed, .. }: MenuShows) -> Element {
     let row = |item: Item| RowSpec {
         danger: item == Item::Delete,
         ..RowSpec::action(
@@ -36,10 +38,12 @@ fn menu(MenuShows { armed, .. }: MenuShows) -> Element {
         )
     };
     rsx! {
-        List {
+        Choices {
+            title,
             rows: ITEMS.map(row).to_vec(),
             onpick: |i| send(MenuMsg::Choose(i)),
             onfocus: |i| send(MenuMsg::On(i)),
+            onclose: |()| send(MenuMsg::Close),
         }
     }
 }
@@ -50,6 +54,7 @@ impl Drawn for PresetMenu {
 
     fn props(&self, ctx: &Ctx) -> MenuShows {
         MenuShows {
+            title: console::console_preset_title(&self.name),
             armed: self.armed,
             half: (ctx.t * 2.0) as u64,
         }
@@ -71,9 +76,11 @@ fn starters(_: ()) -> Element {
             .with_note(client::screen_role_second_hint()),
     };
     rsx! {
-        List {
+        Choices {
+            title: client::preset_new_title(),
             rows: STARTERS.map(row).to_vec(),
-            onpick: |i: usize| send(STARTERS[i]),
+            onpick: |i: usize| send(Some(STARTERS[i])),
+            onclose: |()| send(None::<Starter>),
         }
     }
 }
@@ -90,26 +97,36 @@ impl Drawn for PresetStarter {
 /// The name, the row that saves it, and what is to say about it.
 #[derive(Clone, PartialEq)]
 pub(crate) struct NameShows {
+    name: String,
     words: String,
-    rows: Vec<RowSpec>,
+    /// What the row that saves is called, and whether there is a name to save.
+    save: (&'static str, bool),
     typing: Option<Typing>,
 }
 
 fn name(shows: NameShows) -> Element {
     let NameShows {
+        name,
         words,
-        rows,
+        save: (save, on),
         typing,
     } = shows;
     rsx! {
-        Blurb { words, yields: true }
-        List {
-            rows: rows.clone(),
+        TypingPage {
+            heading: client::preset_name().to_owned(),
+            text: name,
+            hint: client::preset_name_placeholder().to_owned(),
             typing,
-            onpick: |i| send(if i == 0 { NameMsg::Open } else { NameMsg::Save }),
             ontyped: |typed| send(NameMsg::Typed(typed)),
+            onopen: |()| send(NameMsg::Open),
+            text { style: Type::BODY, tone: Tone::SECOND, "{words}" }
+            row {
+                Button {
+                    id: SAVE, label: save, first: true, large: true, off: !on,
+                    onpress: |()| send(NameMsg::Save),
+                }
+            }
         }
-        Keyboard { rows, typing, ontyped: |typed| send(NameMsg::Typed(typed)) }
     }
 }
 
@@ -118,24 +135,15 @@ impl Drawn for PresetName {
     const COMPONENT: fn(NameShows) -> Element = name;
 
     fn props(&self, _: &Ctx) -> NameShows {
-        let (label, hint) = (client::preset_name(), client::preset_name_placeholder());
-        let field = RowSpec {
-            id: Some(NAME.into()),
-            caret: self.open.is_some(),
-            ..RowSpec::field(label, self.name.clone(), hint)
-        };
-        let action = match self.id {
+        let save = match self.id {
             Some(_) => common::common_save(),
             None => common::common_create(),
         };
-        let save = RowSpec {
-            id: Some(SAVE.into()),
-            ..RowSpec::action(action, !self.name.trim().is_empty())
-        };
         let words = self.error.as_deref();
         NameShows {
+            name: self.name.clone(),
             words: words.unwrap_or(console::console_preset_name_hint()).into(),
-            rows: vec![field, save],
+            save: (save, !self.name.trim().is_empty()),
             typing: self.open,
         }
     }
@@ -143,47 +151,28 @@ impl Drawn for PresetName {
 
 // --- the settings ----------------------------------------------------------------------------
 
-/// A preset's settings, and over them which button gives one back to the global value.
-#[derive(Clone, PartialEq)]
-pub(crate) struct EditShows {
-    hint: String,
-    rows: Vec<RowSpec>,
-}
-
-fn edit(EditShows { hint, rows }: EditShows) -> Element {
-    rsx! {
-        Blurb { words: hint }
-        List {
-            rows,
-            onpick: |i| send(EditMsg::Choose(i)),
-            onadjust: |(i, by)| send(EditMsg::Change(i, by)),
-            ontertiary: |i| send(EditMsg::Clear(i)),
-        }
-    }
-}
-
 impl Drawn for PresetEdit {
-    type Props = EditShows;
-    const COMPONENT: fn(EditShows) -> Element = edit;
+    type Props = Shows;
+    const COMPONENT: fn(Shows) -> Element = page;
 
-    fn props(&self, ctx: &Ctx) -> EditShows {
-        let (overlay, listed) = (self.overlay(), self.rows(ctx));
-        let rows = self.in_preset(ctx, |ctx| {
-            let mut last = None;
-            let row = |(section, id): (Section, RowId)| {
-                let mut spec = row_spec(id, ctx, &[]);
-                spec.header = (Some(section) != last).then(|| section.name());
-                last = Some(section);
-                spec.dot = overrides_row(id, &overlay);
-                spec
-            };
-            listed.into_iter().map(row).collect()
-        });
-        // The button's name is data, in the frame's legend, never part of the message.
-        let clear = button_name(HintKey::Tertiary, ctx.ui.glyphs);
-        EditShows {
-            hint: console::console_preset_editor_hint(clear),
-            rows,
-        }
+    fn props(&self, ctx: &Ctx) -> Shows {
+        let overlay = self.overlay();
+        let (sections, tab) = self.sections(&self.rows(ctx));
+        let (ids, at) = self.shown(ctx);
+        self.in_preset(ctx, |ctx| Shows {
+            sections: (sections.iter().map(|i| TABS[*i].0.name().into())).collect(),
+            tab,
+            strip: self.strip,
+            rows: (ids.iter())
+                .map(|id| RowSpec {
+                    header: None,
+                    dot: overrides_row(*id, &overlay),
+                    ..row_spec(*id, ctx, &[])
+                })
+                .collect(),
+            at,
+            words: (ids.get(at)).map_or_else(String::new, |id| detail(*id, ctx).into_owned()),
+            ..Shows::default()
+        })
     }
 }

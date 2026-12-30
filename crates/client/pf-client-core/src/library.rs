@@ -153,9 +153,14 @@ pub struct GameEntry {
     /// Resolve through [`GameEntry::icon_token`] — never interpolate `icon` raw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    /// Host play stats. `None` until the host has launched the title once.
+    /// The play numbers of the profile the catalog was fetched as, or the host's totals when it named
+    /// none. `None` until that one has launched the title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<GameStats>,
+    /// Unix ms the host first listed the title, 0 for one listed before it kept the time.
+    /// `None` from a host that sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen_unix_ms: Option<u64>,
     /// Whether the title's files are on the host. `None`: installed, as every title a plugin
     /// doesn't install is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -799,46 +804,77 @@ pub fn fetch_catalog_with_seq(
     read_catalog(profile, get)
 }
 
-/// [`fetch_catalog_with_seq`], each title read as the caller's own `T`.
+/// A title of an answer to a request that names a profile. Its `stats` are that profile's own,
+/// `stats.mine` on the wire, and it has none where that profile never launched it, whoever else
+/// did. Every host that has profiles keeps numbers by profile, so a title without `mine` is one
+/// that profile never launched. `clients/shared/play-number-vectors.json` pins this here, in
+/// Swift and in Kotlin.
+pub(crate) struct Own<T>(pub(crate) T);
+
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Own<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut row = serde_json::Map::deserialize(d)?;
+        if let Some(mut stats) = row.remove("stats") {
+            let own = stats.get_mut("mine").map(serde_json::Value::take);
+            row.extend(own.map(|own| ("stats".to_owned(), own)));
+        }
+        let row = T::deserialize(serde_json::Value::Object(row));
+        row.map(Own).map_err(serde::de::Error::custom)
+    }
+}
+
+/// [`fetch_catalog_with_seq`], each title read as the caller's own `T`. A catalog holds one set of
+/// play numbers, the profile's or the totals, and it is chosen here: a screen reads `stats`.
 fn read_catalog<T: serde::de::DeserializeOwned>(
     profile: Option<&str>,
     mut get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
 ) -> Result<Fetched<'_, T>, LibraryError> {
-    let gone = std::cell::Cell::new(false);
-    let mut walk = |profile: Option<&str>| {
-        let mut body = |path: String| {
-            let (status, body) = get(&named(&path, profile))?;
-            if profile.is_some() && status == 404 {
-                let coded = serde_json::from_slice::<serde_json::Value>(&body);
-                gone.set(coded.is_ok_and(|v| v["code"] == "profile_unknown"));
-            }
-            let body = Reply { status, body }.ok()?;
-            Ok(String::from_utf8_lossy(&body).into_owned())
-        };
-        let paged = walk_pages_with_seq(
-            |cursor| {
-                let mut path = format!("/api/v1/library/page?limit={PAGE_LIMIT}");
-                if let Some(c) = cursor {
-                    path.push_str("&cursor=");
-                    path.push_str(&query_value(c));
-                }
-                body(path)
-            },
-            LibraryError::BadReply,
-        );
-        match paged {
-            Err(LibraryError::NotPaired | LibraryError::Http(404)) if !gone.get() => {
-                let all = body("/api/v1/library".into())?;
-                let whole = serde_json::from_str(&all);
-                let whole = whole.map_err(|e| LibraryError::BadReply(format!("bad JSON: {e}")));
-                whole.map(|games| (games, None))
-            }
-            walked => walked,
+    if profile.is_some() {
+        let gone = std::cell::Cell::new(false);
+        let own = walk_catalog::<Own<T>>(profile, &gone, &mut get);
+        if own.is_ok() || !gone.get() {
+            let titles = |rows: Vec<Own<T>>| rows.into_iter().map(|Own(title)| title).collect();
+            return own.map(|(rows, seq)| (titles(rows), profile, seq));
         }
+    }
+    walk_catalog(None, &Default::default(), &mut get).map(|(games, seq)| (games, None, seq))
+}
+
+/// The catalog as `profile` plays it, and the first page's `event_seq`. `gone` turns true when the
+/// host no longer holds that profile.
+fn walk_catalog<T: serde::de::DeserializeOwned>(
+    profile: Option<&str>,
+    gone: &std::cell::Cell<bool>,
+    get: &mut impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
+) -> Result<(Vec<T>, Option<u64>), LibraryError> {
+    let mut body = |path: String| {
+        let (status, body) = get(&named(&path, profile))?;
+        if profile.is_some() && status == 404 {
+            let coded = serde_json::from_slice::<serde_json::Value>(&body);
+            gone.set(coded.is_ok_and(|v| v["code"] == "profile_unknown"));
+        }
+        let body = Reply { status, body }.ok()?;
+        Ok(String::from_utf8_lossy(&body).into_owned())
     };
-    match walk(profile) {
-        Err(_) if gone.replace(false) => walk(None).map(|(games, seq)| (games, None, seq)),
-        walked => walked.map(|(games, seq)| (games, profile, seq)),
+    let paged = walk_pages_with_seq(
+        |cursor| {
+            let mut path = format!("/api/v1/library/page?limit={PAGE_LIMIT}");
+            if let Some(c) = cursor {
+                path.push_str("&cursor=");
+                path.push_str(&query_value(c));
+            }
+            body(path)
+        },
+        LibraryError::BadReply,
+    );
+    match paged {
+        Err(LibraryError::NotPaired | LibraryError::Http(404)) if !gone.get() => {
+            let all = body("/api/v1/library".into())?;
+            let whole = serde_json::from_str(&all);
+            let whole = whole.map_err(|e| LibraryError::BadReply(format!("bad JSON: {e}")));
+            whole.map(|games| (games, None))
+        }
+        walked => walked,
     }
 }
 
@@ -1532,15 +1568,23 @@ pub fn end_game(
     profile: Option<&str>,
 ) -> GameEnd {
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
-    let https = match api.agent() {
-        Ok(a) => a,
-        Err(e) => return GameEnd::Failed(e.to_string()),
-    };
-    let body = serde_json::json!({ "app_id": app_id, "streaming": true }).to_string();
-    let json = Some(("application/json", body.as_bytes()));
-    match api.call(&https, "POST", &named("/api/v1/game/end", profile), json) {
-        Ok(r) => GameEnd::from_reply(r.status, &r.body),
-        Err(e) => GameEnd::Failed(e.to_string()),
+    let answer = (api.agent()).and_then(|https| api.end_game(&https, app_id, profile));
+    answer.unwrap_or_else(|e| GameEnd::Failed(e.to_string()))
+}
+
+#[cfg(fetch)]
+impl HostApi {
+    /// [`end_game`] on the caller's agent.
+    pub fn end_game(
+        &self,
+        https: &ureq::Agent,
+        app_id: &str,
+        profile: Option<&str>,
+    ) -> Result<GameEnd, LibraryError> {
+        let body = serde_json::json!({ "app_id": app_id, "streaming": true }).to_string();
+        let json = Some(("application/json", body.as_bytes()));
+        let reply = self.call(https, "POST", &named("/api/v1/game/end", profile), json)?;
+        Ok(GameEnd::from_reply(reply.status, &reply.body))
     }
 }
 
@@ -2086,11 +2130,11 @@ pub fn spawn_art_fetch(
     rx
 }
 
-/// One poster's bytes: every candidate is asked of disk before any of the network, since last
+/// One picture's bytes: every candidate is asked of disk before any of the network, since last
 /// launch's winner is often the second URL. A network hit is written back to disk. `gone` is
 /// asked between requests, so a closed page stops the walk.
 #[cfg(desktop)]
-pub(crate) fn resolve_art(
+pub fn resolve_art(
     api: &HostApi,
     agent: &ureq::Agent,
     id: &str,
@@ -3319,6 +3363,24 @@ mod tests {
         }
     }
 
+    /// The first-seen time is read and cached as sent. A host that sends none gives none.
+    #[test]
+    fn game_entry_takes_the_first_seen_time() {
+        let wire = r#"[
+            {"id":"custom:a","store":"custom","title":"A","first_seen_unix_ms":1757160000000},
+            {"id":"custom:b","store":"custom","title":"B"}
+        ]"#;
+        let games: Vec<GameEntry> = serde_json::from_str(wire).unwrap();
+        let cached = serde_json::to_string(&games).unwrap();
+        let back: Vec<GameEntry> = serde_json::from_str(&cached).unwrap();
+        for list in [&games, &back] {
+            let seen: Vec<_> = list.iter().map(|g| g.first_seen_unix_ms).collect();
+            assert_eq!(seen, [Some(1_757_160_000_000), None]);
+        }
+        let plain = serde_json::to_string(&games[1]).unwrap();
+        assert!(!plain.contains("first_seen"), "{plain}");
+    }
+
     /// A description over the limit is cut before the character that crosses it. One that just
     /// fits is kept whole.
     #[test]
@@ -3514,6 +3576,55 @@ mod tests {
                 .ok()
                 .map(|(g, ..)| g.into_iter().map(|g| g.id).collect());
             assert_eq!(shown, c.expect.ids, "{}: ids", c.name);
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct PlayVectors {
+        library: Vec<PlayCase>,
+        hidden_list: Vec<PlayCase>,
+    }
+
+    type Shown = std::collections::BTreeMap<String, Option<GameStats>>;
+
+    #[derive(Deserialize)]
+    struct PlayCase {
+        name: String,
+        pick: Option<String>,
+        host: std::collections::BTreeMap<String, HostAnswer>,
+        expect: Shown,
+    }
+
+    impl PlayCase {
+        fn answer(&self, path: &str) -> Result<(u16, Vec<u8>), LibraryError> {
+            let answer = self.host.get(path);
+            Ok(answer.map_or((404, Vec::new()), |a| (a.status, a.body.to_string().into())))
+        }
+
+        /// `games` show the expected numbers, and the stored catalog keeps them.
+        fn shows(&self, games: Vec<GameEntry>) {
+            let stored = serde_json::to_string(&games).unwrap();
+            for games in [games, serde_json::from_str(&stored).unwrap()] {
+                let shown: Shown = games.into_iter().map(|g| (g.id, g.stats)).collect();
+                assert_eq!(shown, self.expect, "{}", self.name);
+            }
+        }
+    }
+
+    /// `clients/shared/play-number-vectors.json`, which Swift and Kotlin replay too: nobody has
+    /// the totals, and a person their own numbers, none on a title they never launched.
+    #[test]
+    fn a_title_has_the_play_numbers_of_who_asked() {
+        let raw = include_str!("../../../../clients/shared/play-number-vectors.json");
+        let v: PlayVectors = serde_json::from_str(raw).expect("vectors parse");
+        assert!(!v.library.is_empty() && !v.hidden_list.is_empty());
+        for c in v.library {
+            let (games, _) = fetch_catalog(c.pick.as_deref(), |path| c.answer(path)).unwrap();
+            c.shows(games);
+        }
+        for c in v.hidden_list {
+            let person = c.pick.as_deref().unwrap();
+            c.shows(crate::hide::fetch_hidden(person, |path| c.answer(path)).unwrap());
         }
     }
 

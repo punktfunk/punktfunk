@@ -39,8 +39,6 @@ const MAX_CONNECTIONS: usize = 8;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// A start waits up to `START_TIMEOUT` (`linux/mod.rs`) on the server, so a client waits longer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(180);
-/// A Flatpak or emulator install downloads hundreds of megabytes.
-const FLATPAK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// The supervisor syncs the box's library copy on its own every two seconds (`linux/sync.rs`), so
 /// a request to sync it now is not worth a longer wait.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(2);
@@ -280,17 +278,20 @@ fn socket_acl(group: u16, owner: Option<u32>) -> Vec<u8> {
     acl_bytes(&entries)
 }
 
-/// How long the box host waits for `command`'s answer. An unlock runs the password check before
-/// the start it may make.
-fn answer_within(command: &Command) -> Duration {
+/// How long the box host waits for `command`'s answer. `None` waits for the daemon to answer or
+/// close: an install downloads hundreds of megabytes and a delete empties a home of any size, and
+/// only the answer says what to record. An unlock runs the password check before the start it may
+/// make.
+fn answer_within(command: &Command) -> Option<Duration> {
     match command {
         Command::InstallFlatpak { .. }
         | Command::RemoveFlatpak { .. }
         | Command::InstallEmulator { .. }
-        | Command::RemoveEmulator { .. } => FLATPAK_TIMEOUT,
-        Command::Unlock { .. } => super::pam::CHECK_TIMEOUT + ANSWER_TIMEOUT,
-        Command::SyncLibrary => SYNC_TIMEOUT,
-        _ => ANSWER_TIMEOUT,
+        | Command::RemoveEmulator { .. }
+        | Command::Delete { .. } => None,
+        Command::Unlock { .. } => Some(super::pam::CHECK_TIMEOUT + ANSWER_TIMEOUT),
+        Command::SyncLibrary => Some(SYNC_TIMEOUT),
+        _ => Some(ANSWER_TIMEOUT),
     }
 }
 
@@ -302,7 +303,7 @@ pub fn request(path: &Path, command: Command) -> Result<CommandResult, ApiError>
     let mut stream =
         UnixStream::connect(path).map_err(|e| transport("connect to the seats socket", &e))?;
     let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
-    let _ = stream.set_read_timeout(Some(answer_within(&command)));
+    let _ = stream.set_read_timeout(answer_within(&command));
     crate::ipc::write_json_frame(&mut stream, &Request::new(command))
         .map_err(|e| transport("write the seats request", &e))?;
     match crate::ipc::read_json_frame::<_, Response>(&mut stream)
@@ -337,7 +338,6 @@ mod tests {
         };
         let remove = Command::RemoveFlatpak {
             id: "net.pcsx2.PCSX2".into(),
-            purge: false,
         };
         let others = [
             Command::List,
@@ -349,7 +349,10 @@ mod tests {
                 id: crate::model::SeatId::parse("01".repeat(16)).unwrap(),
             },
         ];
-        let emulator = Command::InstallEmulator { id: "rpcs3".into() };
+        let emulator = Command::InstallEmulator {
+            id: "rpcs3".into(),
+            reinstall: false,
+        };
         let unemulator = Command::RemoveEmulator { id: "rpcs3".into() };
         let (door, owner) = (Some(972), Some(1000));
         for command in [&install, &remove, &emulator, &unemulator] {
@@ -455,12 +458,12 @@ mod tests {
         assert!(read.is_err(), "the trickled frame was read whole");
     }
 
-    /// A Flatpak change waits longest; an unlock waits for its password check and a start.
+    /// An install is waited out; an unlock waits for its password check and a start.
     #[test]
-    fn a_flatpak_change_is_waited_on_longer_than_a_start() {
-        assert_eq!(answer_within(&Command::List), ANSWER_TIMEOUT);
+    fn an_install_is_waited_out_and_an_unlock_longer_than_a_start() {
+        assert_eq!(answer_within(&Command::List), Some(ANSWER_TIMEOUT));
         let install = Command::InstallFlatpak { id: "a.b".into() };
-        assert_eq!(answer_within(&install), FLATPAK_TIMEOUT);
+        assert_eq!(answer_within(&install), None);
         let unlock = Command::Unlock {
             id: crate::model::SeatId::random(),
             device: crate::ipc::Device {
@@ -470,7 +473,7 @@ mod tests {
             proof: crate::ipc::Proof::None,
             take_over: false,
         };
-        let waited = answer_within(&unlock);
+        let waited = answer_within(&unlock).unwrap();
         assert!(waited >= Duration::from_secs(30 + 90), "{waited:?}");
     }
 

@@ -129,6 +129,27 @@ pub(super) fn backing_for_panel(px: (u32, u32), glass: Glass) -> u32 {
     }
 }
 
+/// The size of a picture in a browser, as this host's rule reads it. A page can't measure its
+/// glass: it states the size that makes [`for_panel`] answer the page's own scale. macOS reads
+/// it by [`backing_for_panel`] instead.
+pub fn size_from_page(mm: Option<(u16, u16)>) -> Option<(u16, u16)> {
+    if cfg!(target_os = "macos") {
+        mm.map(at_a_desk)
+    } else {
+        mm
+    }
+}
+
+/// The size that reads at [`DESK_DPI`] as `mm` does by [`for_panel`]. macOS measures all glass
+/// against that density, so glass held close grows: a page at 125 % is nearer 1 than 2.
+fn at_a_desk((w, h): (u16, u16)) -> (u16, u16) {
+    if f64::from(w).hypot(f64::from(h)) / 25.4 >= DESK_FROM_INCHES {
+        return (w, h);
+    }
+    let grown = |side: u16| (f64::from(side) * NEAR_DPI / DESK_DPI).round() as u16;
+    (grown(w), grown(h))
+}
+
 /// Whether two scales are the same setting. Compositors report a scale in 1/120 or 1/256 steps.
 pub(super) fn same(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.01
@@ -264,6 +285,27 @@ mod tests {
         ];
         for (mm, px, want) in cases {
             assert_eq!(backing_for_panel(px, picture(mm)), want, "{px:?} on {mm:?}");
+        }
+    }
+
+    /// Pixels to a point follow the page's scale, to the nearer of 1 and 2.
+    #[test]
+    fn macos_draws_a_page_at_the_scale_nearest_its_own() {
+        // (the window's pixels, the size the page states, the page's scale, pixels to a point)
+        let cases = [
+            ((1920, 970), (289, 146), 1.25, 1),
+            ((1920, 970), (241, 122), 1.5, 2),
+            ((1920, 970), (181, 91), 2.0, 2),
+            ((1920, 1200), (289, 181), 1.25, 1),
+            ((2560, 1600), (321, 201), 1.5, 2),
+            ((2560, 1300), (473, 240), 1.25, 1), // read at a desk already
+            ((3840, 1960), (591, 302), 1.5, 2),
+            ((1920, 1080), (181, 102), 2.0, 1), // 1080p stays whole
+        ];
+        for (px, mm, page, want) in cases {
+            assert_eq!(for_panel(px, Some(mm)), Some(page), "{px:?} on {mm:?}");
+            let glass = picture(at_a_desk(mm));
+            assert_eq!(backing_for_panel(px, glass), want, "{px:?} at {page}");
         }
     }
 

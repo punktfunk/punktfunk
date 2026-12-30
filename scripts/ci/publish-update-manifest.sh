@@ -26,6 +26,7 @@
 #   WINDOWS_ARM64_SHA256 hex sha256 of that installer                      (paired with WINDOWS_ARM64_URL)
 #   MACOS_ARM64_URL      the macOS host disk image's immutable URL         (optional)
 #   MACOS_ARM64_SHA256   hex sha256 of that disk image                     (paired with MACOS_ARM64_URL)
+#   MACOS_ARM64_VERSION  that disk image's own version, when not VERSION   (optional; canary)
 #   AUTHENTICODE_SHA256  comma-separated signing-leaf sha256s              (required for stable)
 #   AUTHENTICODE_SUBJECT expected signing-cert subject CN — the host then  (required for stable)
 #                        demands a trusted chain (S_OK) + this subject
@@ -190,6 +191,7 @@ jq -n \
   --arg a64_sha "${WINDOWS_ARM64_SHA256:-}" \
   --arg mac_url "${MACOS_ARM64_URL:-}" \
   --arg mac_sha "${MACOS_ARM64_SHA256:-}" \
+  --arg mac_version "${MACOS_ARM64_VERSION:-}" \
   --argjson auth "$AUTH_JSON" \
   --arg auth_subject "${AUTHENTICODE_SUBJECT:-}" \
   --arg ci_run "${CI_RUN:-}" \
@@ -206,7 +208,8 @@ jq -n \
       + (if $auth_subject != "" then {authenticode_subject: $auth_subject} else {} end))} else {} end)
   + (if $a64_url != "" then {windows_host_arm64: ({url: $a64_url, sha256: $a64_sha, authenticode_sha256: $auth}
       + (if $auth_subject != "" then {authenticode_subject: $auth_subject} else {} end))} else {} end)
-  + (if $mac_url != "" then {macos_host_arm64: {url: $mac_url, sha256: $mac_sha}} else {} end)
+  + (if $mac_url != "" then {macos_host_arm64: ({url: $mac_url, sha256: $mac_sha}
+      + (if $mac_version != "" then {version: $mac_version} else {} end))} else {} end)
   + (if $client_url != "" then {windows_client: client($client_url; $client_sha)} else {} end)
   + (if $client_a64_url != "" then {windows_client_arm64: client($client_a64_url; $client_a64_sha)} else {} end)
   ' > "$MANIFEST"

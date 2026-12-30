@@ -1,21 +1,36 @@
-//! What makes a controller show up, as a list: a row for each way, over the line of the foot.
+//! What makes a controller show up, as a list: a row for each way, and beside it what the one in focus
+//! is for.
 
-use super::{Grants, Msg};
+use super::{detail, Grants, Msg};
 use crate::screens::players::PASSTHROUGH;
 use crate::screens::Ctx;
-use crate::view::kit::{Foot, List};
+use crate::view::kit::{Card, ExplainerProps, ListPage, Row};
 use crate::view::{prelude::*, Drawn};
-use crate::widgets::RowSpec;
 
 #[component]
-pub(crate) fn View(rows: Vec<RowSpec>) -> Element {
+pub(crate) fn View(on: usize) -> Element {
+    let explains = PASSTHROUGH.get(on).map(|(action, label, _)| {
+        ExplainerProps::builder()
+            .title(label())
+            .words(detail(*action))
+            .children(rsx! {})
+            .build()
+    });
     rsx! {
-        List {
-            rows,
-            onpick: |i| send(Msg::Pick(i)),
-            onfocus: |i| send(Msg::On(i)),
+        ListPage { explains,
+            Card {
+                for (i, (action, label, verb)) in PASSTHROUGH.into_iter().enumerate() {
+                    Row {
+                        key: "{i}",
+                        id: action.id(),
+                        label: label(),
+                        value: verb(),
+                        onpick: move |()| send(Msg::Pick(i)),
+                        onfocus: move |()| send(Msg::On(i)),
+                    }
+                }
+            }
         }
-        Foot {}
     }
 }
 
@@ -24,12 +39,6 @@ impl Drawn for Grants {
     const COMPONENT: fn(ViewProps) -> Element = View;
 
     fn props(&self, _: &Ctx) -> ViewProps {
-        let rows = PASSTHROUGH.map(|(action, label, verb)| RowSpec {
-            id: Some(action.id().into()),
-            label: label().into(),
-            value: Some(verb().into()),
-            ..RowSpec::default()
-        });
-        ViewProps { rows: rows.into() }
+        ViewProps { on: self.on }
     }
 }

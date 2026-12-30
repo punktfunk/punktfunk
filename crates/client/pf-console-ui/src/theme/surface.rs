@@ -4,8 +4,8 @@
 //! [`tag`] are the two small floats, and [`veil`] dims what lies under a sheet.
 //!
 //! In the reduced interface a sheet and a neutral plate are opaque and cast no shadow, and
-//! nothing blurs. Over a stream nothing blurs either: the console's surface holds none of the
-//! picture.
+//! nothing blurs. Over a stream the picture does not blur either: the console's surface holds none of
+//! it, only what the console has drawn there.
 //!
 //! Beside them: [`panel`] and its [`PanelStroke`], a card's state ([`card`]), the focus ring and
 //! halo, the drop shadow, the spinner, and the recede matrix a neighbouring card is drawn
@@ -15,6 +15,7 @@
 use super::frame::Frame;
 use super::paint::{fill, shaded, shaded_stroke, soft_shadow, stroke};
 use super::tokens::{Tone, HAIRLINE};
+use crate::anim::ambient;
 use crate::blur::{self, Band};
 use skia_safe::{gradient, Canvas, Color4f, MaskFilter, PathEffect, Point, RRect, Rect, TileMode};
 
@@ -164,10 +165,12 @@ pub(crate) fn veil(canvas: &Canvas, ui: &Frame, rect: Rect) {
     canvas.draw_rect(rect, &fill(field_dark(ui, VEIL_LUMA, VEIL)));
 }
 
-/// A sheet over a stream: near black, with a shadow. What stands on it has light ink.
+/// A sheet over a stream: near black, with a shadow. What stands on it has light ink. One that lies on
+/// another blurs that one.
 pub(crate) fn neutral(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, k: f64) {
     let alpha = if ui.reduced_ui { 1.0 } else { NEUTRAL.a };
     cast(canvas, ui, rect, corner, SHEET_SHADOW, k);
+    frost(canvas, ui, rect, corner, SHEET_BLUR, k);
     let edge = NEUTRAL_EDGE.map(|a| white(ui, a));
     glass(
         canvas,
@@ -542,7 +545,7 @@ pub fn spinner(canvas: &Canvas, ui: &Frame, cx: f64, cy: f64, r: f64, t: f64) {
 
 /// The spinner in an ink of its caller's.
 pub(crate) fn spinner_in(canvas: &Canvas, ink: Color4f, (cx, cy): (f64, f64), r: f64, t: f64) {
-    let start = (t * 300.0) % 360.0;
+    let start = (t * ambient::SPINNER).fract() * 360.0;
     let line = r * SPINNER_LINE;
     let on = (r - line / 2.0) as f32;
     let (cx, cy) = (cx as f32, cy as f32);

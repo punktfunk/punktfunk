@@ -300,6 +300,7 @@ fn mock_library() -> (
             age_ratings: Vec::new(),
             role: None,
             icon: None,
+            first_seen_unix_ms: None,
             stats: (played > 0).then_some(pf_client_core::library::GameStats {
                 last_played_unix_ms: 1_700_000_000_000 + played * 3_600_000,
                 play_time_ms: played * 3_600_000,
@@ -359,6 +360,7 @@ fn bench_library(n: usize) -> Vec<pf_client_core::library::GameEntry> {
             age_ratings: Vec::new(),
             role: (i < 5).then(|| "launcher".to_string()),
             icon: None,
+            first_seen_unix_ms: None,
             stats: (i % 50 == 0).then(|| pf_client_core::library::GameStats {
                 last_played_unix_ms: 1_700_000_000_000 + i as u64,
                 play_time_ms: i as u64 * 1000,

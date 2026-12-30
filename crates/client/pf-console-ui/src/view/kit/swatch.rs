@@ -26,13 +26,16 @@ const LIGHTS: [(usize, [f32; 2], [f32; 2]); 2] =
     [(3, [0.3, 0.3], [0.7, 0.8]), (4, [0.8, 0.8], [0.6, 0.7])];
 
 /// The background `palette`, [`size::SWATCH_H`] high and as wide as the screen gives it. With `onpick`
-/// it is a focus target, unless it is `off`.
+/// it is a focus target, unless it is `off`. A finger's first press gives it focus and its second one
+/// picks it, as focus alone shows what it does.
 #[component]
 pub(crate) fn Swatch(
     id: Option<String>,
     /// Its id, as the setting has it.
     palette: &'static str,
     name: String,
+    /// What a screen reader says in place of the name.
+    says: Option<String>,
     /// The one the console has now.
     #[props(default)]
     chosen: bool,
@@ -49,7 +52,7 @@ pub(crate) fn Swatch(
     rsx! {
         paint {
             id,
-            label: name.clone(),
+            label: says.unwrap_or_else(|| name.clone()),
             width,
             grow: width.is_none(),
             least: 0.0,
@@ -58,6 +61,7 @@ pub(crate) fn Swatch(
             focusable: onpick.filter(|_| !off).map(|_| corner::BLOCK),
             outset: OUTSET,
             autofocus: on,
+            aims: true,
             painter: Painted::new(Small { palette, name, chosen }),
             onfocus: call(onfocus),
             onactivate: call(onpick),
@@ -88,26 +92,36 @@ fn field(canvas: &Canvas, p: &Palette, rect: Rect, rr: RRect) {
     paint.set_shader(ramp(ends, &[of(1, 1.0), of(2, 1.0)], None));
     canvas.draw_rrect(rr, &paint);
     for (stop, at, reach) in LIGHTS {
-        // A round light of radius 1, as wide and as high as it reaches.
-        let mut local = Matrix::scale((reach[0] * rect.width(), reach[1] * rect.height()));
-        local.post_translate((
-            rect.left + at[0] * rect.width(),
-            rect.top + at[1] * rect.height(),
-        ));
-        paint.set_shader(gradient::shaders::radial_gradient(
-            (Point::new(0.0, 0.0), 1.0),
-            &gradient::Gradient::new(
-                gradient::Colors::new_evenly_spaced(
-                    &[of(stop, 1.0), of(stop, 0.0)],
-                    TileMode::Clamp,
-                    None,
-                ),
-                gradient::Interpolation::default(),
-            ),
-            Some(&local),
-        ));
+        paint.set_shader(light(rect, at, reach, of(stop, 1.0)));
         canvas.draw_rrect(rr, &paint);
     }
+}
+
+/// A round light of `color` in `rect`, its middle `at` and how far it reaches in shares of that.
+pub(crate) fn light(
+    rect: Rect,
+    at: [f32; 2],
+    reach: [f32; 2],
+    color: Color4f,
+) -> Option<skia_safe::Shader> {
+    // Of radius 1, then as wide and as high as it reaches.
+    let mut local = Matrix::scale((reach[0] * rect.width(), reach[1] * rect.height()));
+    local.post_translate((
+        rect.left + at[0] * rect.width(),
+        rect.top + at[1] * rect.height(),
+    ));
+    gradient::shaders::radial_gradient(
+        (Point::new(0.0, 0.0), 1.0),
+        &gradient::Gradient::new(
+            gradient::Colors::new_evenly_spaced(
+                &[color, Color4f { a: 0.0, ..color }],
+                TileMode::Clamp,
+                None,
+            ),
+            gradient::Interpolation::default(),
+        ),
+        Some(&local),
+    )
 }
 
 impl Painter for Small {

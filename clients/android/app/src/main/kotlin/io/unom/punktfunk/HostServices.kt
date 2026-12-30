@@ -584,6 +584,10 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
     @Volatile var reachable: Set<String> = emptySet()
         private set
 
+    /** Record ids a finished sweep has asked, up or down. One not in it is not known to be asleep. */
+    @Volatile var asked: Set<String> = emptySet()
+        private set
+
     private val tracker = PresenceTracker()
 
     /**
@@ -612,9 +616,12 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
             moved = true
         }
         synchronized(tracker) {
-            val next = tracker.apply(saved.map { it.id }.toSet(), up.keys)
-            val changed = next != reachable
+            val ids = saved.map { it.id }.toSet()
+            val next = tracker.apply(ids, up.keys)
+            // A first answer of "down" changes a row too.
+            val changed = next != reachable || !asked.containsAll(ids)
             reachable = next
+            asked = asked + ids
             return Swept(next, changed, moved)
         }
     }

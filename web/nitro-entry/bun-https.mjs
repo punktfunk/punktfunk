@@ -134,6 +134,11 @@ const bind =
 // is reachable from the network. Set here, never trusted from the environment we started with.
 process.env.PUNKTFUNK_UI_BIND_ACTIVE = bind;
 
+// Bun defaults to 10 s, shorter than the host's 15 s SSE keep-alive comment: a proxied
+// `/api/v1/events` stream would be cut and reconnect on a loop.
+const idleTimeout =
+	Number.parseInt(process.env.NITRO_BUN_IDLE_TIMEOUT, 10) || 120;
+
 /** The shared `Bun.serve` options both listeners use — only the port and the stamped lane differ. */
 const listenerOptions = (lane) => ({
 	host: bind,
@@ -142,10 +147,7 @@ const listenerOptions = (lane) => ({
 	// leaves the port free on other addresses, which never take a loopback connection. Said here
 	// so that holds whatever Bun's default becomes.
 	reusePort: false,
-	// Bun defaults this to 10 s, which is SHORTER than the host's 15 s SSE keep-alive comment — so a
-	// proxied `/api/v1/events` stream (or any other quiet long-lived response) gets cut by us and
-	// reconnects on a loop. 120 s is comfortably above any keep-alive we forward; still overridable.
-	idleTimeout: Number.parseInt(process.env.NITRO_BUN_IDLE_TIMEOUT, 10) || 120,
+	idleTimeout,
 	// Cap the request body an UNAUTHENTICATED peer can make us hold in memory.
 	//
 	// `fetch` below buffers the whole body with `await req.arrayBuffer()` before Nitro — and
@@ -186,14 +188,22 @@ const listenerOptions = (lane) => ({
 		headers.set(PEER_IP_HEADER, peer);
 		if (socket?.port) headers.set(PEER_PORT_HEADER, String(socket.port));
 		headers.set(LISTENER_HEADER, lane);
-		return nitroApp.localFetch(url.pathname + url.search, {
-			host: url.hostname,
-			protocol: url.protocol,
-			headers,
-			method: req.method,
-			redirect: req.redirect,
-			body,
-		});
+		// The request is in: the wait for its answer has no limit. Deleting a profile's home or
+		// adding a Windows role takes minutes, and a cut there reads as a failure while the host
+		// goes on. The limit is back for the answer itself.
+		server.timeout(req, 0);
+		try {
+			return await nitroApp.localFetch(url.pathname + url.search, {
+				host: url.hostname,
+				protocol: url.protocol,
+				headers,
+				method: req.method,
+				redirect: req.redirect,
+				body,
+			});
+		} finally {
+			server.timeout(req, idleTimeout);
+		}
 	},
 });
 

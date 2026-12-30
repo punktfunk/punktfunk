@@ -112,6 +112,7 @@ pub(crate) trait ImportBackend {
         _w: u32,
         _h: u32,
         _len: u32,
+        _pq: bool,
         _fd: Option<OwnedFd>,
     ) -> Reply {
         Reply::Err {
@@ -226,8 +227,9 @@ pub(crate) fn serve(sock: &OwnedFd, backend: &mut dyn ImportBackend) -> Result<(
                 width,
                 height,
                 len,
+                pq,
             } => {
-                let reply = backend.set_cursor(serial, width, height, len, fd);
+                let reply = backend.set_cursor(serial, width, height, len, pq, fd);
                 if send_or_eof(sock, &reply, None)? {
                     return Ok(());
                 }
@@ -393,7 +395,15 @@ impl ImportBackend for EglBackend {
     fn forget_slots(&mut self) {
         self.importer.forget_slots();
     }
-    fn set_cursor(&mut self, serial: u64, w: u32, h: u32, len: u32, fd: Option<OwnedFd>) -> Reply {
+    fn set_cursor(
+        &mut self,
+        serial: u64,
+        w: u32,
+        h: u32,
+        len: u32,
+        pq: bool,
+        fd: Option<OwnedFd>,
+    ) -> Reply {
         let Some(fd) = fd else {
             return Reply::Err {
                 message: "SetCursor without a memfd".into(),
@@ -401,7 +411,7 @@ impl ImportBackend for EglBackend {
         };
         let r = ReadMap::new(fd.as_fd(), len as usize, Share::Private)
             .context("map the cursor memfd")
-            .and_then(|m| self.importer.set_cursor(serial, w, h, m.bytes()));
+            .and_then(|m| self.importer.set_cursor(serial, w, h, pq, m.bytes()));
         match r {
             Ok(()) => Reply::Done,
             Err(e) => Reply::Err {

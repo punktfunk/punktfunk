@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use pf_client_core::library::GameEnd;
 use pf_client_core::overlay_actions::{OverlayConfig, RingPlatform, SlotId};
 use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
 use pf_client_core::shortcuts::{key_events, resolve, Action, Client, Device, Phase, Shortcuts};
@@ -34,12 +35,13 @@ use super::stats::Stats;
 use super::testrun::Scenario;
 use super::touch::{Screen, TouchRouter};
 use super::{App, StreamOutcome};
-use crate::core::model::GamepadType;
+use crate::core::model::{ConnectTarget, GamepadType};
 use crate::core::perf::Uplink;
 use crate::core::settings::ConsoleSettings;
 use crate::platform::{
     Fit, KeyMouse, PadFeedback, PadKind, PadSample, Pads, SystemEvent, TouchPoint,
 };
+use crate::services::{library, store};
 use crate::session::{Connected, InputSender};
 
 /// Input thread cadence: 250 Hz, under the pad's own report rate.
@@ -471,8 +473,8 @@ fn redial_until<C>(
 /// ended.
 fn redial(
     app: &mut App,
-    target: &mut crate::core::model::ConnectTarget,
-    settings: &crate::services::store::Settings,
+    target: &mut ConnectTarget,
+    settings: &store::Settings,
     wait: Duration,
 ) -> Option<Connected> {
     app.display.set_stream(false, Fit::Contain);
@@ -569,8 +571,8 @@ fn over<'a>(
 fn stream(
     app: &mut App,
     connected: &Connected,
-    settings: &crate::services::store::Settings,
-    target: &crate::core::model::ConnectTarget,
+    settings: &store::Settings,
+    target: &ConnectTarget,
 ) -> Next {
     let Some(mut pads) = app.pads.take() else {
         tracing::error!("stream: the pads are still held by another loop");
@@ -647,10 +649,8 @@ fn stream(
         stats_tier: settings.stats_verbosity().label().into(),
         mode: (mode.width, mode.height, mode.refresh_hz),
         native_mode: (output_w, output_h, app.display.refresh().hz()),
-        addr: target.host.clone(),
-        fp_hex: pf_client_core::trust::hex(&target.fingerprint),
         pad_type: settings.gamepad_type().to_core(),
-        ..RingFacts::default()
+        ..connect::names(target)
     };
     if touch_screen {
         // The screen passes touches straight through; the trackpad model is not here yet.
@@ -679,6 +679,8 @@ fn stream(
         tracing::info!("stream: start notice: {line}");
     }
     let mut launch_told = None;
+    // Set while the host has yet to answer for a game that is to end.
+    let mut ending: Option<Receiver<Option<String>>> = None;
     // Core samples for the whole session: the log takes a window every ten seconds.
     connected.set_hud_enabled(true);
     let decoder = app.media.video.lane_name(client.codec);
@@ -736,6 +738,8 @@ fn stream(
             to_input: &input.to,
             own_pads: app.title.own_pads,
             system_keyboard: app.lifecycle.has_keyboard(),
+            target,
+            ending: &mut ending,
         };
         if let Some(n) = commands.run_all(fired, client) {
             break n;
@@ -763,9 +767,20 @@ fn stream(
         if keyboard {
             type_text(app, client, &input);
         }
-        if let Some(line) = launch_line(&mut launch_told, client.launch_outcome()) {
+        let told = client.launch_outcome();
+        if told.as_ref().is_some_and(started_nothing) {
+            facts.streamed_game = None;
+        }
+        if let Some(line) = launch_line(&mut launch_told, told) {
             tracing::info!("stream: launch notice: {line}");
             notice = Some((line, Instant::now()));
+        }
+        if let Some(stays) = ending.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            ending = None;
+            match stays {
+                None => break Next::End(StreamOutcome::ReturnToMenu(None)),
+                Some(line) => notice = Some((line, Instant::now())),
+            }
         }
         if connected.stats.decoder_dead.load(Ordering::Relaxed) {
             break Next::End(StreamOutcome::ReturnToMenu(Some(
@@ -786,6 +801,10 @@ fn stream(
             let snap = connected.hud_snapshot(decoder);
             (snap, connected.client().hud().history())
         });
+        if let Some((snap, _)) = &window {
+            facts.mode = (snap.width, snap.height, snap.refresh_hz);
+            facts.measured = snap.into();
+        }
         if let Some(core) = window.and_then(|(snap, minute)| stats.take(snap, minute)) {
             let clocks = app.clocks_window(&mut slow_cpu);
             tracing::info!("stats: {} | {core}{clocks}", perf.take_window());
@@ -883,14 +902,60 @@ fn launch_line(
         .and_then(pf_client_core::host_text::launch_notice)
 }
 
+/// The host started nothing for this stream, or it was gone again at once.
+fn started_nothing(told: &punktfunk_core::quic::LaunchOutcome) -> bool {
+    use punktfunk_core::quic::LaunchOutcomeKind;
+    matches!(
+        told.kind,
+        LaunchOutcomeKind::Refused | LaunchOutcomeKind::Failed
+    )
+}
+
+/// Asks the host to end the game that `target` plays, on a thread of its own: the host answers once
+/// the game is gone, and the picture goes on meanwhile. What comes back is [`stays`].
+fn ask_end(
+    client: &NativeClient,
+    target: &ConnectTarget,
+    app_id: String,
+    title: String,
+) -> Receiver<Option<String>> {
+    let (tx, rx) = mpsc::channel();
+    let (addr, profile) = (target.host.clone(), target.profile.clone());
+    let mgmt = match client.mgmt_port() {
+        0 => library::DEFAULT_MGMT_PORT,
+        told => told,
+    };
+    let certs = store::mgmt_certs(target.fingerprint, target.pq);
+    let asks = std::thread::Builder::new()
+        .name("pf-end-game".into())
+        .spawn(move || {
+            let answer = library::end_game((&addr, mgmt), certs, &app_id, profile.as_deref());
+            tracing::info!(app = %app_id, ?answer, "dial: end game");
+            let _ = tx.send(stays(&title, &answer));
+        });
+    if let Err(e) = asks {
+        tracing::warn!("dial: end game: {e}");
+    }
+    rx
+}
+
+/// Why the stream goes on after its game was to end: a line for the player. `None` ends it, as the
+/// game is gone.
+fn stays(title: &str, answer: &GameEnd) -> Option<String> {
+    match answer {
+        GameEnd::Ended | GameEnd::NotRunning => None,
+        _ => Some(answer.notice(title)),
+    }
+}
+
 /// Docked or undocked: a session on "Native" asks the host for the display's new mode, with the
 /// game's own lines and rate fitted to it, without a redial. A refused ask streams on at the old
 /// size, scaled by the presenter.
 fn follow_output(
     app: &App,
     connected: &Connected,
-    settings: &crate::services::store::Settings,
-    target: &crate::core::model::ConnectTarget,
+    settings: &store::Settings,
+    target: &ConnectTarget,
 ) {
     if !connect::follows_output(settings) {
         return;
@@ -978,6 +1043,9 @@ struct Commands<'a> {
     own_pads: &'a [GamepadType],
     /// The platform shows a system keyboard; without one the one over the stream types.
     system_keyboard: bool,
+    target: &'a ConnectTarget,
+    /// The answer for a game that is to end.
+    ending: &'a mut Option<Receiver<Option<String>>>,
 }
 
 impl Commands<'_> {
@@ -992,6 +1060,9 @@ impl Commands<'_> {
         match cmd {
             RingCommand::EndStream | RingCommand::DisconnectLinger => {
                 return Some(Next::End(StreamOutcome::ReturnToMenu(None)));
+            }
+            RingCommand::EndGame { app_id, title } => {
+                *self.ending = Some(ask_end(client, self.target, app_id, title));
             }
             RingCommand::CycleStats => self.stats.cycle(),
             RingCommand::CyclePadMouse => {
@@ -1355,6 +1426,26 @@ mod tests {
         assert_eq!(launch_line(&mut told, None), None);
         let started = LaunchOutcome::new(LaunchOutcomeKind::Spawned, "");
         assert_eq!(launch_line(&mut None, Some(started)), None);
+    }
+
+    /// The stream ends with its game, also where that was gone before. A host that keeps the game keeps
+    /// the stream, and the picture says why.
+    #[test]
+    fn a_stream_ends_with_its_game() {
+        assert_eq!(stays("Ember Keep", &GameEnd::Ended), None);
+        assert_eq!(stays("Ember Keep", &GameEnd::NotRunning), None);
+        let kept = GameEnd::Failed("the host is busy".into());
+        let line = stays("Ember Keep", &kept).expect("the stream goes on");
+        assert!(line.contains("Ember Keep") && line.contains("the host is busy"));
+    }
+
+    /// The menu names no game, and offers no End game, once the host said that it started none.
+    #[test]
+    fn a_refused_game_is_not_the_streams() {
+        use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind as Kind};
+        let none = |kind| started_nothing(&LaunchOutcome::new(kind, ""));
+        assert!(none(Kind::Refused) && none(Kind::Failed));
+        assert!(!none(Kind::Spawned) && !none(Kind::Adopted) && !none(Kind::SignInNeeded));
     }
 
     /// A lost link redials after 0, 1, 2, 4 and 8 s, and a dial that fails asks for the next

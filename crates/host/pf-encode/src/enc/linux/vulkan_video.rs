@@ -2275,10 +2275,10 @@ impl VulkanVideoEncoder {
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_IMAGE)
                 .descriptor_count(2 * nframes as u32),
-            // Binding 4: a LINEAR source's words.
+            // Binding 4 (a LINEAR source's words) + binding 5 (the decode tables) per set.
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(nframes as u32),
+                .descriptor_count(2 * nframes as u32),
         ];
         let csc_pool = device.create_descriptor_pool(
             &vk::DescriptorPoolCreateInfo::default()
@@ -3345,6 +3345,7 @@ impl Encoder for VulkanVideoEncoder {
                 &self.mem_props,
                 rect,
                 (self.spec.width, self.spec.height),
+                self.spec.is_hdr,
                 self.frames.len(),
             )?
         });

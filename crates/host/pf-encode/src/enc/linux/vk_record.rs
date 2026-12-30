@@ -808,7 +808,7 @@ impl VulkanVideoEncoder {
         let direct_planes = self.frames[slot].direct_planes;
         // A reframed session converts the scaled crop; the cursor went in at source size, and
         // the reframe is what read a LINEAR source's words.
-        let idle = self.words.idle();
+        let light = self.words.light();
         let (cursor_pc, rgb_view, lin) = match &self.reframe {
             Some(r) => (
                 [0; 4],
@@ -821,19 +821,13 @@ impl VulkanVideoEncoder {
                     self.frames[slot].cursor.img.view,
                     csc.cursor_pc,
                     csc.lin,
-                    idle,
+                    light,
                 ),
                 None,
             ),
             None => (csc.cursor_pc, csc.rgb_view, csc.lin),
         };
-        bind_rgb(
-            dev,
-            self.sampler,
-            csc_set,
-            rgb_view,
-            lin.map_or(idle, |l| l.buffer),
-        );
+        bind_rgb(dev, self.sampler, csc_set, rgb_view, lin, light);
 
         // GENERAL for the CSC's targets, prior contents discarded: the picture itself when its
         // planes are written directly, else Y/UV scratch plus the picture as the copies' dst.

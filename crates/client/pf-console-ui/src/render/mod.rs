@@ -45,10 +45,10 @@ pub(crate) use scroll::Axis;
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.
-pub(crate) use tree::{Align, Attr, Follow, Kind, Most, Page, Pin, Tight, Tree};
+pub(crate) use tree::{Align, Attr, Follow, Kind, Most, Page, Pin, RunsOn, Tight, Tree};
 pub(crate) use window::Span;
 
-use crate::anim::{EntranceAt, Spring};
+use crate::anim::{Entrance, EntranceAt, Spring};
 use crate::input::Key;
 use crate::pointer::PointerKind;
 use crate::theme::{Fonts, Frame};
@@ -92,12 +92,19 @@ pub(crate) enum Event {
     /// So much of its height, from its top down, stands above the lower end of its scroll, design
     /// units, and it was more or less before. What it then shows is in the same frame.
     Shows(f64),
+    /// It is a scroll that goes sideways, and so much of what it holds is past its left side, design
+    /// units, where it was more or less before. What it then shows is in the same frame.
+    Scrolled(f64),
     /// The pad's second verb, on what has focus.
     Secondary,
     /// The pad's third verb, on what has focus.
     Tertiary,
     /// ☰, on what has focus.
     Menu,
+    /// ⧉, on what has focus.
+    View,
+    /// A trigger, on what has focus: −1 the left one, 1 the right.
+    Page(isize),
     Back,
     /// The stick is held toward this sixth of a circle, from the top on clockwise, or it is let go.
     /// Who listens hears it wherever focus is, also from behind a modal node: a stick that went out
@@ -128,9 +135,12 @@ impl Event {
             Event::Range(_) => "range",
             Event::Room(_) => "room",
             Event::Shows(_) => "shows",
+            Event::Scrolled(_) => "scrolled",
             Event::Secondary => "secondary",
             Event::Tertiary => "tertiary",
             Event::Menu => "menu",
+            Event::View => "view",
+            Event::Page(_) => "page",
             Event::Back => "back",
             Event::Sector(_) => "sector",
             Event::Key(_) => "key",
@@ -188,9 +198,13 @@ pub(crate) struct Look<'a> {
     pub(crate) on: bool,
     /// How much is left of a press on it, 1–0. It fades, also under Reduce Motion.
     pub(crate) pressed: f64,
-    /// How far it, or a node around it, has arrived ([`Enter::Row`], [`Enter::Cell`],
-    /// [`Enter::Drawn`]).
+    /// How far it, or a node around it, has arrived ([`Enter::Row`], [`Enter::Drawn`]).
     pub(crate) arrived: EntranceAt,
+    /// [`Self::arrives`]
+    pub(crate) line: Option<(Entrance, f64)>,
+    /// How strong it stands, 0–1, with all around it. A painter draws as if whole, and what it draws
+    /// fades as a layer, unless it [`Painter::fades`].
+    pub(crate) strength: f32,
     /// How far the recoil of a refused move has it along the axis of the move, px
     /// ([`Recoil::Each`]).
     pub(crate) recoil: f64,
@@ -225,6 +239,8 @@ impl Look<'_> {
         on: false,
         pressed: 0.0,
         arrived: EntranceAt::SETTLED,
+        line: None,
+        strength: 1.0,
         recoil: 0.0,
         number: None,
         numbers: &[],
@@ -232,6 +248,17 @@ impl Look<'_> {
         t: 0.0,
         age: 0.0,
     };
+
+    /// How far a card has arrived that is `steps` from the first one of its row ([`Enter::Line`]).
+    pub(crate) fn arrives(&self, steps: usize) -> EntranceAt {
+        self.line
+            .map_or(EntranceAt::SETTLED, |(all, age)| all.at(steps, age))
+    }
+
+    /// `ui` as strong as it stands, for a painter that [`Painter::fades`]. `None` where it is whole.
+    pub(crate) fn faded(&self, ui: &Frame) -> Option<Frame> {
+        (self.strength < 1.0).then(|| ui.dim(self.strength))
+    }
 }
 
 /// Measures and draws one node from data it owns. It holds no state between frames, and
@@ -244,6 +271,19 @@ pub(crate) trait Painter {
     /// it the tree then draws every frame. `reduced`: under Reduce Motion a pulse answers `false` and
     /// stands still, and a spinner that is the only sign of life turns on.
     fn reads_clock(&self, _reduced: bool) -> bool {
+        false
+    }
+
+    /// It draws itself as strong as [`Look::strength`] has it. It then fades without a layer, which a page
+    /// full of covers cannot have one each of.
+    fn fades(&self) -> bool {
+        false
+    }
+
+    /// It is words, or a logo in their place: it draws the same wherever it has room. So on its way from
+    /// page to page ([`Attr::FliesAs`]) it goes to a place of any shape, and what both pages have alike is
+    /// drawn once.
+    fn is_words(&self) -> bool {
         false
     }
 

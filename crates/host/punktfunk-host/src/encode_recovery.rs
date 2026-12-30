@@ -661,6 +661,8 @@ pub(crate) fn is_permanent_build_error(chain: &str) -> bool {
         "can't name a virtual output",
         // A nested mango makes windows, not screens, for as long as it runs nested.
         "its virtual outputs are windows",
+        // An Aqueous older than 1.8.0 stays so until it is updated.
+        "can't make a virtual output",
         // The screen's one stream stays in the other session's format while that one lives.
         "shared capture is taken",
         // Another session is on the picture this build would only look at.
@@ -1250,6 +1252,10 @@ pub(crate) mod tests {
         assert!(is_permanent_build_error(
             "create virtual output: mango runs nested (WL-1): its virtual outputs are windows, not \
              screens"
+        ));
+        assert!(is_permanent_build_error(
+            "create virtual output: this Aqueous can't make a virtual output; update it to 1.8.0 \
+             or newer"
         ));
         assert!(!is_permanent_build_error(
             "create virtual output: KWin created the virtual output disabled and refused to \

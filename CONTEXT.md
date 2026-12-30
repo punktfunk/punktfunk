@@ -455,7 +455,11 @@ ring's editor.
 **Slot**: one of the ring's six places. It holds an action, or nothing. In the editor a person moves
 what a slot holds: lifts it with a controller, or carries it with a pointer.
 
-**Disc**: a circle of the ring: one for each slot, and one in the middle that opens the ring's sheet.
+**Disc**: a circle of the ring: one for each slot, and one in the middle that opens the
+stream's menu.
+
+**The stream's menu**: the sheet that takes the ring's place over a stream: every action on a tile, in
+up to six tabs. A tab with no tile is not there.
 
 **Dial**: the seven discs with the label under them, as the ring and its editor both show them.
 
@@ -540,9 +544,6 @@ plate is drawn over the ground and under what stands on it.
 **Yield**: a line yields when it gives way before anything else on a screen that is too low for all of
 it, and fades out: what a person types into is worth more than the line over it.
 
-**Blurb**: the line in small print over a form's rows that says what the form is for. On a screen with
-a keyboard it yields.
-
 **Status line**: the line under a form's rows that says what the screen waits for, or why the last try
 was refused.
 
@@ -551,8 +552,7 @@ was refused.
 **Current**: the node a list or a row goes by: the one in it that has focus, or had it last.
 
 **Rest**: a list or a row has come to rest once its current node has less than a twentieth of a step
-to go. What is left of the glide then is too small to wait for. Home asks for a host's games then,
-not for every host it passes.
+to go. What is left of the glide then is too small to wait for.
 
 **Window**: a list that knows how many items it has and how long each is, and holds only those in
 view and half a view more each way. A grid's items are its rows. It asks its owner for others as
@@ -562,11 +562,11 @@ they come near.
 what the shell draws over it there. It goes only as far as it takes to show what has focus.
 
 **Led**: a page is led when focus follows a finger on it. The finger takes the page anywhere, and once
-that rests, focus that is out of view goes to something that shows, as on Home from the hosts to their
-games.
+that rests, focus that is out of view goes to something that shows, as on Home from one row to the
+next.
 
-**Carousel**: a row whose current item keeps its place while the row goes along under it, as the hosts
-do on Home and the covers on a shelf. It glides under Reduce Motion too: a jump would not say which
+**Carousel**: a row whose current item keeps its place while the row goes along under it, as the
+covers do in the Games tab's Shelf view. It glides under Reduce Motion too: a jump would not say which
 way it went.
 
 **Hang**: a row hangs from the row before it when it belongs to that row's current node and stands
@@ -576,15 +576,19 @@ under it, as a host's buttons stand under its card.
 else that holds, and takes no room there, as the stats panel does over a stream. A pinned node can
 clear the ones before it: it stands beside them, or under them where it would come too near.
 
-**Shell tray**: a band at the top or the bottom of the screen that blurs and darkens what a list runs
-on to there, so that words over it can be read. The shell draws it. The keys of a keyboard stand on a
-tray of their own.
+**Shell tray**: a band at the top or the bottom of the screen that blurs what a list runs on to there,
+so that words over it can be read. The shell draws it. It is the page, blurred, and has no colour of its
+own on any background. The keys of a keyboard stand on a tray of their own.
+
+**Sheet tray**: a shell tray's band inside a sheet, at the top or the bottom of its card. A list with
+more rows than its sheet has room for runs on to the edges of the card, and its rows are blurred behind
+the title and the legend. One that fits has no tray.
 
 **Over**: a node stands over the shell trays when it is drawn after them, as the tabs over a list and
 the line under it are.
 
-**Run-up**: how far a shell tray starts before the words over it, so that they stand where the blur is
-under way.
+**Run-up**: how far a tray starts before the words over it, so that they stand where the blur is
+under way. It is no longer than what the list has left to scroll that way.
 
 **Tight**: how a row of words makes room for what does not fit: the space beside the words gives way
 first, evenly and down to a least share, and only then does the row scroll. Its ends fade.
@@ -619,14 +623,33 @@ person's face at the right.
 **Chip**: a mark and a name on a small piece of glass, as for the controllers in use and for the host.
 It can carry players' numbers, a battery and a dot for whether the host answers.
 
+**Host in use**: the paired host that the console is on. The bar names it, Home and Games show its
+library, and a launch opens on it. It is the stored default host, or the first paired one while none
+is. Each side of a split window has its own: a side opens on the stored one, and only the side that
+has been open longest stores what is picked there. Who plays on a host is each side's own in the same
+way.
+
+**Cut**: the titles that Games shows, in their order: those that the search, the filter and the age
+limit leave of the library of the host in use.
+
+**Coverflow**: Games' Shelf view: one row of large covers, with the one in focus in the middle and its
+name under it.
+
+**Home row**: one of the rows of titles on Home, named for why its titles are in it, such as Continue
+or Play again. Continue comes first. A person orders the others and hides them, and one without a
+title does not show.
+
+**Home layout**: how Home shows the row Continue: as covers under a heading, or low on the page under
+the picture of the title in focus, which then fills the screen.
+
 **Title line**: what stands in the place of the tabs on a page that was opened from another one: a
 mark, the name of what the page is about, and one line of its state.
 
 **Legend**: the row at the foot of a screen that says what the buttons do there. It leaves out its last
 hints where it has no room.
 
-**Foot**: the line under a list that explains the row with focus, or the whole screen. The shell
-draws its words over the tray at the bottom, and the screen leaves room for them.
+**Foot**: the line at the foot of a screen that says something about all of it. The shell draws its
+words over the tray at the bottom, and the screen leaves room for them.
 
 **Message**: what a component sends when a person acts on it.
 
@@ -640,8 +663,13 @@ message to the step.
 **Cue**: something that happened in a console menu that hands can feel and ears can hear: a step, a
 press, a refused move, a launch. The console raises it. It carries no motor numbers.
 
-**Sound font**: one set of sounds for the cues, which plays on the device's main output. The font
-Original has none: its ticks are the speaker of a controller, made from the cue's beats.
+**Sound font**: one set of sounds for the cues, which plays on the device's main output. Two fonts
+are ticks made from the cue's beats: Original on the speaker of a controller, Click on the main
+output. The others are clips, made by the `punktfunk-menu-sounds` repository and taken from it by
+`scripts/menu-sounds.sh`.
+
+**Take**: one of the four clips a sound font has of a step on one chord. The takes differ a little
+in pitch and brightness and play in turn, so a run of steps never repeats one sound.
 
 **Beat**: one event of a cue's pattern: a click or a held buzz, with a strength and a sharpness.
 

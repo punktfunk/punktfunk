@@ -34,6 +34,8 @@ pub struct Type {
 impl Type {
     /// The headline of a one-statement page, as the first start; a title's name without a logo.
     pub const DISPLAY: Type = Type::of(44.0, W::Bold);
+    /// The figure that a page is about.
+    pub const FIGURE: Type = Type::of(60.0, W::Bold);
     /// The digits of a PIN.
     pub const PIN: Type = Type::of(40.0, W::SemiBold);
     /// The one thing a takeover is about.
@@ -116,11 +118,6 @@ impl Tone {
     pub const OFF: Tone = Tone(0.30);
     /// The letters down the edge of a grid, all but the current one.
     pub const LETTERS: Tone = Tone(0.34);
-
-    /// A strength that only one surface uses, as a licence's own text.
-    pub(crate) const fn of(share: f32) -> Tone {
-        Tone(share)
-    }
 
     /// The share itself, for a picture that stands at this rank.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -281,6 +278,10 @@ pub mod size {
     pub const SECTION_H: f64 = 44.0;
     /// A menu's width.
     pub const MENU_W: f64 = 300.0;
+    /// The width of a sheet that opens from a chip in the bar, and how far under the top of the screen
+    /// it hangs: right under the chips.
+    pub const SHEET_W: f64 = 460.0;
+    pub const SHEET_HANG: f64 = 72.0;
     /// A row of a menu, or of a page about one thing.
     pub const ROW_LOW_H: f64 = 46.0;
     /// The mark at the start of a row in a sheet: a host's picture, a person's circle.
@@ -325,6 +326,8 @@ pub mod size {
     pub const SHELF_H: f64 = 225.0;
     /// A cover on the shelf under a title's picture: 136 wide.
     pub const SHELF_LOW_H: f64 = 204.0;
+    /// The tile of a collection: 285 wide.
+    pub const COLLECTION_H: f64 = 190.0;
     /// A cover of a grid is at least this wide.
     pub const GRID_COVER: f64 = 152.0;
     /// A cover of a grid on a narrow screen is at least this wide.
@@ -343,8 +346,12 @@ pub mod size {
     pub const FACE_SHEET: f64 = 44.0;
     /// A person's circle on the page that asks who plays.
     pub const FACE_PAGE: f64 = 124.0;
-    /// A background in small.
+    /// A background in small: its height, its least width, and from one to the next.
     pub const SWATCH_H: f64 = 84.0;
+    pub const SWATCH_W: f64 = 160.0;
+    pub const SWATCH_GAP: f64 = 14.0;
+    /// The fewest and the most of them side by side.
+    pub const SWATCHES: [usize; 2] = [2, 6];
 }
 
 /// Fade times, seconds. The first three are time constants for `anim::approach`.

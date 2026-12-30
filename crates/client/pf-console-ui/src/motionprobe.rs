@@ -3,7 +3,8 @@
 //!
 //! - Nothing jumps: no side of a thing changes its speed by more than a spring or a finger does. So
 //!   a spring that gets a new goal keeps its speed.
-//! - Nothing blinks, and no focus plate comes from nowhere.
+//! - Nothing blinks, and no focus plate comes from nowhere, but with the thing that it lies on.
+//! - Nothing but the end of the screen cuts a plate on its way from one scroll to another.
 //! - A plate that has come to rest on a thing stays on it, wherever that thing goes.
 //! - What rests stands on whole pixels.
 //!
@@ -15,6 +16,9 @@ use std::collections::BTreeMap;
 
 /// The step between two frames, seconds.
 pub(crate) const DT: f64 = 1.0 / 1000.0;
+
+/// [`Rules::jolt`] of a plate: it goes 800 units at the most.
+const PLATE_JOLT: f32 = 1.15;
 
 /// One thing a frame drew: a name that stays its own between frames, where it is, its opacity.
 pub(crate) type Drew = (String, Rect, f32);
@@ -55,6 +59,11 @@ impl Rules {
             now.insert(format!("plate {}", p.id), (p.rect, p.shown));
         }
         let mut broken = Vec::new();
+        for p in crate::render::drawn() {
+            if p.cut_on_its_way() {
+                broken.push((format!("plate {} is cut on its way", p.id), p.shown));
+            }
+        }
         for (name, (rect, opacity)) in &now {
             let plate = name.starts_with("plate");
             let Some((last, had)) = self.was[1].get(name) else {
@@ -62,7 +71,13 @@ impl Rules {
                     n.starts_with("plate").then(|| apart(*r, *rect))
                 };
                 let from = self.was[1].iter().filter_map(near).fold(f32::MAX, f32::min);
-                if plate && !self.reduced && from < f32::MAX && from > 40.0 * self.k {
+                // What it lies on was not to be seen before either: the two come together.
+                let came = |(n, (r, _)): (&String, &(Rect, f32))| {
+                    let there = self.was[1].get(n).is_some_and(|was| was.1 > 0.02);
+                    !n.starts_with("plate") && !there && apart(*rect, *r) < 1.0
+                };
+                let alone = plate && !self.reduced && !now.iter().any(came);
+                if alone && from < f32::MAX && from > 40.0 * self.k {
                     broken.push(("a plate comes from nowhere".into(), from));
                 }
                 continue;
@@ -71,8 +86,12 @@ impl Rules {
                 let [a, b, c] = [first, last, rect].map(|r| sides(*r));
                 let jolt = (0..4).filter(|i| !self.reduced || i % 2 == 0);
                 let jolt = most(jolt.map(|i| (c[i] - b[i]) - (b[i] - a[i])));
-                // The front edge of a plate gains 0.0012 of its way in each frame.
-                let most = if plate { self.jolt.max(1.0) } else { self.jolt };
+                // The front edge of a plate gains 0.0014 of its way in each frame.
+                let most = if plate {
+                    self.jolt.max(PLATE_JOLT)
+                } else {
+                    self.jolt
+                };
                 if jolt > most * self.k {
                     broken.push((format!("{name} jumps"), jolt));
                 }
@@ -83,11 +102,6 @@ impl Rules {
         }
         self.was = [std::mem::take(&mut self.was[1]), now];
         broken
-    }
-
-    /// Where the last frame had the thing called `name`.
-    pub(crate) fn last(&self, name: &str) -> Option<Rect> {
-        self.was[1].get(name).map(|w| w.0)
     }
 
     /// An input may take the plate elsewhere.

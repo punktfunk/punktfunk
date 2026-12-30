@@ -960,8 +960,24 @@ impl Claim {
     }
 }
 
+impl Claim {
+    /// The bindings a launch that never happened leaves in the player's emulator: its display
+    /// or its start failed, or it died on the spot, so no exit reverts them. `None` for a launch
+    /// that happened, one a newer session took over, and one with no record to tell.
+    fn unused_bindings(&self) -> Option<u64> {
+        let held = self.bindings.filter(|_| self.must_spawn())?;
+        self.key.as_ref()?;
+        let mut happened = false;
+        self.with_record(|r| happened = r.claim != self.id || r.launched);
+        (!happened).then_some(held)
+    }
+}
+
 impl Drop for Claim {
     fn drop(&mut self) {
+        if let Some(held) = self.unused_bindings() {
+            std::thread::spawn(move || crate::emulators::revert_players(Some(held)));
+        }
         self.with_record(|r| {
             r.holders = r.holders.saturating_sub(1);
             if r.holders == 0 {
@@ -998,6 +1014,29 @@ mod tests {
             compositor: None,
             ends_compositor: false,
         }
+    }
+
+    /// Bindings go back for a launch that never happened, and stay for a game that may run.
+    #[test]
+    fn only_a_launch_that_never_happened_gives_its_bindings_back() {
+        let id = Some("custom:unused-bindings");
+        let mut failed = claim(Some("fp-unused"), id, false, None);
+        assert_eq!(failed.unused_bindings(), None, "it wrote none");
+        failed.bindings = Some(7);
+        assert_eq!(failed.unused_bindings(), Some(7));
+        failed.abandon();
+        assert_eq!(failed.unused_bindings(), Some(7), "its start failed");
+        failed.bindings = None;
+
+        let mut ran = claim(Some("fp-unused"), id, false, None);
+        ran.bindings = Some(8);
+        ran.launched();
+        assert_eq!(ran.unused_bindings(), None);
+        ran.bindings = None;
+        ran.abandon();
+        let mut unkeyed = claim(None, id, false, None);
+        unkeyed.bindings = Some(9);
+        assert_eq!(unkeyed.unused_bindings(), None);
     }
 
     /// Only an unheld, launched, still-live record is left running for the player

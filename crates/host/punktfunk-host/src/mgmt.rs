@@ -224,6 +224,12 @@ pub(crate) struct MgmtState {
     pq_fingerprint: Option<[u8; 32]>,
     /// On a door, the seats it passes calls to ([`owner::pass_on`]). `None` on every other host.
     door: Option<Arc<dyn Seats>>,
+    /// The seats of a box whose own host streams too, as on Windows: a device's call about its
+    /// play on a seat goes there. `None` on a door, on a seat host and off Windows.
+    box_seats: Option<Arc<dyn Seats>>,
+    /// Whether this door has taken over (or explicitly written) `clipboard` in
+    /// `seat-defaults.json`. Always `true` off a door.
+    clipboard_adopted: std::sync::atomic::AtomicBool,
     /// A seat host's person token and the sessions it opened. `None` on every other host.
     person: Option<person_session::PersonAuth>,
 }
@@ -248,7 +254,18 @@ pub async fn run(
     // Once per process, before serving.
     crate::update::reconcile_at_boot();
     crate::plugin_host::channel::remember_runtime();
-    settings::write_seat_defaults();
+    let config_dir = pf_paths::config_dir();
+    let door_seats: Option<Arc<dyn Seats>> = pf_paths::seat::role()
+        .is_door()
+        .then(|| Arc::new(LiveSeats) as Arc<dyn Seats>);
+    let box_seats = (cfg!(windows) && !pf_paths::seat::role().is_seat_host())
+        .then(|| Arc::new(LiveSeats) as Arc<dyn Seats>);
+    let clipboard_adopted =
+        door_seats.is_none() || pf_host_config::seat_defaults::has_clipboard(&config_dir);
+    settings::write_seat_defaults_with(&config_dir, clipboard_adopted);
+    if let Some(door) = door_seats.clone().filter(|_| !clipboard_adopted) {
+        tokio::spawn(settings::adopt_clipboard_on_boot(door, config_dir.clone()));
+    }
     #[cfg(target_os = "windows")]
     crate::windows::background_input::start();
     // HKLM `Run` starts the tray only at sign-in, so without this watch an installer's stop or
@@ -297,14 +314,13 @@ pub async fn run(
         native,
         stats,
         crate::client_logs::default_dir(),
-        pf_paths::config_dir(),
+        config_dir,
         gamestream_enabled,
         fingerprints,
         browser_plane,
         pf_paths::seat::box_library_dir().is_some(),
-        pf_paths::seat::role()
-            .is_door()
-            .then(|| Arc::new(LiveSeats) as Arc<dyn Seats>),
+        door_seats,
+        box_seats,
         opts.person_token.map(|token| {
             person_session::PersonAuth::new(token, || {
                 crate::library::View::here().layer().map(str::to_string)
@@ -384,6 +400,8 @@ fn app(
     // The seats a door passes calls to; `None` on any other host. Passed in so a test can be
     // a door with seats of its choosing.
     door: Option<Arc<dyn Seats>>,
+    // The seats of a box that streams itself; `None` on any other host.
+    box_seats: Option<Arc<dyn Seats>>,
     // A seat host's person sessions; `None` on any other host.
     person: Option<person_session::PersonAuth>,
 ) -> Router {
@@ -404,8 +422,12 @@ fn app(
         access: Arc::new(crate::plugins::access::AccessStore::open(
             config_dir.clone(),
         )),
+        clipboard_adopted: std::sync::atomic::AtomicBool::new(
+            door.is_none() || pf_host_config::seat_defaults::has_clipboard(&pf_paths::config_dir()),
+        ),
         config_dir,
         door,
+        box_seats,
         person,
     });
     let person_lane = shared.person.is_some();

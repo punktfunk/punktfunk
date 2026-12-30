@@ -913,6 +913,11 @@ impl Session {
         Ok(sent)
     }
 
+    /// Host: [`Transport::follow_frame`], a moment after a frame's last packet has left.
+    pub fn follow_frame(&self) {
+        self.transport.follow_frame();
+    }
+
     /// Host: seal and send one access unit in one batched send. [`seal_frame`](Self::seal_frame)
     /// plus [`send_sealed`](Self::send_sealed) for callers that do not pace (synthetic, probe).
     pub fn submit_frame(&mut self, data: &[u8], pts_ns: u64, user_flags: u32) -> Result<()> {

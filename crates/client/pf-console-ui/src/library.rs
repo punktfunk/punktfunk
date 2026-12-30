@@ -1,11 +1,11 @@
 //! Library model — everything the overlay shares that is not Skia.
 //!
 //! Games, phase, incoming art, generation and the fetch they answer live in [`LibraryShared`].
-//! Fetch threads write; the renderer drains per frame. The sections and favorites
-//! settings helpers sit alongside. Cursor maths is [`crate::grid`], the card transform
-//! [`crate::coverflow`], the palettes [`crate::palette`]. Rendering is `screens::library`.
+//! Fetch threads write; the renderer drains per frame. The settings helper for favorites sits
+//! alongside. The card transform is [`crate::coverflow`], the palettes [`crate::palette`]. Rendering
+//! is `screens::library`.
 
-use crate::model::RequestKey;
+use crate::model::{HostRow, RequestKey};
 use pf_client_core::library::{ArtKind, Artwork};
 use skia_safe::{ConditionallySend, Image};
 use std::collections::{HashMap, VecDeque};
@@ -61,6 +61,60 @@ pub enum LibraryPhase {
     Ready,
 }
 
+impl LibraryPhase {
+    /// The list failed before its host had a chance to answer ([`HostRow::unasked`]), so it can still
+    /// come.
+    pub(crate) fn can_still_come(&self, unasked: bool) -> bool {
+        unasked && matches!(self, LibraryPhase::Error { .. })
+    }
+}
+
+/// The host of a page of titles as the page's last frame had it. It says when the host's list is to be
+/// asked for once more.
+#[derive(Default)]
+pub(crate) struct LastHost {
+    row: Option<Box<HostRow>>,
+    /// The host has come up since its list was asked for, and that did not come from there.
+    missed: bool,
+}
+
+impl LastHost {
+    pub(crate) fn row(&self) -> Option<&HostRow> {
+        self.row.as_deref()
+    }
+
+    /// A frame shows `now`, and the shared list is `list`.
+    pub(crate) fn frame(&mut self, now: Option<&HostRow>, list: &LibraryShared) {
+        if self.row() != now {
+            self.missed |= now.is_some_and(|h| self.came_up(h, list));
+            self.row = now.cloned().map(Box::new);
+        }
+    }
+
+    /// The list of `now` is to be asked for once more.
+    pub(crate) fn missed(&self, now: &HostRow, list: &LibraryShared) -> bool {
+        self.missed || self.came_up(now, list)
+    }
+
+    /// `now` was asked for its list, which may take a while to say so.
+    pub(crate) fn asked(&mut self, now: &HostRow) {
+        *self = LastHost {
+            row: Some(Box::new(now.clone())),
+            missed: false,
+        };
+    }
+
+    /// The host, `now`, is up and was not in the last frame, and `list` has nothing from it: the ask for
+    /// it failed, or went to where the host no longer is.
+    fn came_up(&self, now: &HostRow, list: &LibraryShared) -> bool {
+        let at = |h: &HostRow| (h.addr.clone(), h.port, h.mgmt_port);
+        self.row().is_some_and(|was| {
+            let up = was.key == now.key && now.online && !was.online;
+            up && list.req().host == now.fp_hex && (list.failed() || at(was) != at(now))
+        })
+    }
+}
+
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LibraryGame {
     pub id: String,
@@ -72,9 +126,7 @@ pub struct LibraryGame {
     pub icon: String,
     /// Host free-form display string (`"PC"`, `"PS2"`, …). `None` until [`crate::collate`] assigns a bucket.
     pub platform: Option<String>,
-    /// What the launch hold says about a title beyond its name. The shelf draws none of it —
-    /// a tile is a poster — so all three default, and a host or a bridge that says nothing
-    /// leaves the hold with the title and the store.
+    /// What a title's page says of it beyond its name. A host or a bridge may send none of the three.
     #[serde(default)]
     pub developer: Option<String>,
     #[serde(default)]
@@ -102,6 +154,9 @@ pub struct LibraryGame {
     /// Host play stats, for the Recent and Most played sorts.
     #[serde(default)]
     pub stats: Option<pf_client_core::library::GameStats>,
+    /// When the host first listed the title. 0 where it was there before the host kept the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen_unix_ms: Option<u64>,
     /// Already up on the host — pick resumes. From `/api/v1/status` via [`LibraryShared::set_running`].
     ///
     /// Host state, not catalog state: not on `GameEntry`, not persisted. A disk shelf cannot
@@ -125,6 +180,37 @@ pub struct LibraryGame {
 
 fn no_art(art: &Artwork) -> bool {
     *art == Artwork::default()
+}
+
+/// A title of the host's catalog in the shell's terms, for every shell that fetches in Rust.
+///
+/// `running`, `endable` and `resumable` come from `/status`, later: a catalog is also what a
+/// disk cache holds, and a cached shelf must not claim a title is up.
+impl From<&pf_client_core::library::GameEntry> for LibraryGame {
+    fn from(g: &pf_client_core::library::GameEntry) -> Self {
+        LibraryGame {
+            id: g.id.clone(),
+            title: g.title.clone(),
+            store: g.store.clone(),
+            launcher: g.is_launcher(),
+            icon: g.icon_token().unwrap_or_default().to_string(),
+            platform: g.platform.clone(),
+            developer: g.developer.clone(),
+            year: g.release_year,
+            genres: g.genres.clone(),
+            description: g.description.clone(),
+            players: g.players,
+            art: g.art.clone(),
+            age_ratings: g.age_ratings.clone(),
+            stats: g.stats,
+            first_seen_unix_ms: g.first_seen_unix_ms,
+            running: false,
+            endable: false,
+            resumable: false,
+            install: g.install.clone().map(Into::into),
+            overrides: g.overrides.clone(),
+        }
+    }
 }
 
 /// What a shell that reads `/status` itself pushes: `{"downloads": [...], "grants": 255}`.
@@ -264,9 +350,6 @@ struct Shared {
     /// Bumped when a title joins or leaves the list or the list's order moves. A generation
     /// bump without it changed only what titles show, so a screen keeps its sort.
     order: u64,
-    /// Bumped when a title leaves or joins the list in place ([`LibraryShared::drop_title`]):
-    /// the shelf keeps its place rather than arriving afresh.
-    edits: u64,
     /// The fetch the list answers, set as the shell sends it. Its host says whose list this
     /// is; a list or phase written under another key is dropped.
     req: RequestKey,
@@ -296,7 +379,6 @@ pub(crate) struct LibrarySnapshot {
     pub stale: Stale,
     pub generation: u64,
     pub order: u64,
-    pub edits: u64,
     /// The host whose list this is.
     pub host: String,
 }
@@ -347,7 +429,6 @@ impl Default for LibraryShared {
             art_scale: None,
             generation: 0,
             order: 0,
-            edits: 0,
             req: RequestKey::default(),
             states: HashMap::new(),
             downloads: std::collections::HashMap::new(),
@@ -410,6 +491,12 @@ impl LibraryShared {
     /// The fetch the list answers. Its host is whose titles these are.
     pub(crate) fn req(&self) -> RequestKey {
         self.0.lock().unwrap().req.clone()
+    }
+
+    /// The host did not answer that fetch. Titles it left before may show.
+    pub(crate) fn failed(&self) -> bool {
+        let s = self.0.lock().unwrap();
+        s.stale == Stale::Offline || matches!(s.phase, LibraryPhase::Error { .. })
     }
 
     /// [`Self::begin`] for a producer's test, which plays the shell.
@@ -584,7 +671,6 @@ impl LibraryShared {
         if !s.games.iter().any(|g| g.id != DESKTOP_ID) {
             s.phase = LibraryPhase::Empty;
         }
-        s.edits += 1;
         s.generation += 1;
         s.order += 1;
         Some(gone)
@@ -603,7 +689,6 @@ impl LibraryShared {
         if s.phase == LibraryPhase::Empty {
             s.phase = LibraryPhase::Ready;
         }
-        s.edits += 1;
         s.generation += 1;
         s.order += 1;
     }
@@ -750,7 +835,6 @@ impl LibraryShared {
             stale: s.stale,
             generation: s.generation,
             order: s.order,
-            edits: s.edits,
             host: s.req.host.clone(),
         }
     }
@@ -785,7 +869,7 @@ fn order_key(g: &LibraryGame) -> (bool, bool, bool) {
 /// The desktop tile's id and mark, and the store→label table. All live in `pf-client-core`,
 /// so the GTK and WinUI dialogs read the same ones; re-exported because the screens name
 /// them through this module.
-pub use pf_client_core::library::{initials, store_label, DESKTOP_ICON, DESKTOP_ID};
+pub use pf_client_core::library::{store_label, DESKTOP_ICON, DESKTOP_ID};
 
 /// Each installable title's download and menu row from the last `/status` read. True when
 /// one changed. The list is copied only then, and only while a screen still holds it.
@@ -841,14 +925,12 @@ fn desktop_tile() -> LibraryGame {
         resumable: false,
         install: None,
         overrides: None,
+        first_seen_unix_ms: None,
     }
 }
 
-// The Games tab's section layout, favorites and play captions, shared with the desktop
-// shell through one settings file.
-pub use pf_client_core::library_layout::{
-    ago, favorites, sections, stats_line, stored_sections, toggle_favorite, Section,
-};
+// Favorites, shared with the desktop shell through one settings file.
+pub use pf_client_core::library_layout::{favorites, toggle_favorite};
 
 #[cfg(test)]
 mod tests {

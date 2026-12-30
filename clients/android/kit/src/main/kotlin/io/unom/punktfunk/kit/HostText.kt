@@ -21,6 +21,7 @@ object HostText {
      */
     private val ORDER = mapOf(
         "launch_closed_at_once" to listOf("title", "seconds"),
+        "launch_core_not_downloaded" to listOf("title", "core"),
         "launch_download_failed_reason" to listOf("title", "reason"),
         "launch_download_refused" to listOf("title", "reason"),
         "seatline_stage_display_try" to listOf("attempt", "total"),

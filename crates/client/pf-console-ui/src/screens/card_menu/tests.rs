@@ -1,9 +1,11 @@
 use super::*;
 use crate::model::PresetChip;
 use crate::platform::Platform;
+use crate::screens::profiles::NO_PROFILES;
 use crate::screens::settings::tests::fake_home;
 use crate::screens::Nav;
 use crate::testbed::Testbed;
+use crate::view::kit::{End, Mark};
 use crate::widgets::RowSpec;
 use pf_client_core::display_targets::{DisplayTarget, Role, RoleInfo, Target, Targets};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent};
@@ -28,11 +30,7 @@ fn rows(s: &CardMenu) -> Vec<Action> {
 }
 
 fn rows_on(s: &CardMenu, device: &Device) -> Vec<Action> {
-    s.actions(
-        crate::store::file_store(),
-        &crate::screens::profiles::NO_PROFILES,
-        device,
-    )
+    s.actions(crate::store::file_store(), &NO_PROFILES, device)
 }
 
 fn label(s: &CardMenu, a: Action) -> String {
@@ -40,15 +38,39 @@ fn label(s: &CardMenu, a: Action) -> String {
 }
 
 fn details(h: &HostRow) -> CardMenu {
-    CardMenu::on(Subject::Host(Box::new(h.clone())), Mode::Details)
+    CardMenu::on(h.clone(), Mode::Details)
 }
 
-/// `h`'s details tab by tab, as the D-pad meets them.
+fn sections(h: &HostRow) -> Vec<Section> {
+    let store = crate::store::file_store();
+    let menu = details(h);
+    menu.sections(&menu.every_row(store, &NO_PROFILES, &Device::test()))
+}
+
+/// `h`'s page section by section, as the D-pad meets them.
 fn tabs(h: &HostRow) -> Vec<Vec<Action>> {
-    let n = details(h).sections(crate::store::file_store()).len();
-    (0..n)
+    (0..sections(h).len())
         .map(|tab| rows(&CardMenu { tab, ..details(h) }))
         .collect()
+}
+
+/// `h`'s page on one of its sections.
+fn on_section(h: &HostRow, section: Section) -> CardMenu {
+    let tab = sections(h).iter().position(|s| *s == section);
+    CardMenu {
+        tab: tab.unwrap_or_else(|| panic!("no {section:?}")),
+        ..details(h)
+    }
+}
+
+/// Every row that `h`'s page has on `device`.
+fn page_on(h: &HostRow, device: &Device) -> Vec<Action> {
+    details(h).every_row(crate::store::file_store(), &NO_PROFILES, device)
+}
+
+/// What the row of `a` says it is set to.
+fn value(s: &CardMenu, a: Action) -> Option<String> {
+    with_ctx(|ctx| s.row(a, ctx).value)
 }
 
 fn all_rows(h: &HostRow) -> Vec<Action> {
@@ -136,16 +158,11 @@ fn roled(may_choose: bool) -> HostRow {
     h
 }
 
-/// `h`'s Screen tab, and its rows.
-fn screen_tab(h: &HostRow) -> (CardMenu, Vec<Action>) {
-    let d = details(h);
-    let sections = d.sections(crate::store::file_store());
-    let tab = sections.iter().position(|s| *s == Section::Screen);
-    let s = CardMenu {
-        tab: tab.expect("a Screen tab"),
-        ..d
-    };
-    let rows = rows(&s);
+/// `h`'s page on Stream, and its rows for the screen.
+fn screen_rows(h: &HostRow) -> (CardMenu, Vec<Action>) {
+    let s = on_section(h, Section::Stream);
+    let mut rows = rows(&s);
+    rows.retain(|a| matches!(a, Action::Screen(_)));
     (s, rows)
 }
 
@@ -171,104 +188,25 @@ fn bed(menu: CardMenu) -> Testbed<Hosted<CardMenu>> {
     bed
 }
 
-fn game() -> LibraryGame {
-    LibraryGame {
-        id: "steam:367520".into(),
-        title: "Hollow Knight".into(),
-        store: "steam".into(),
-        icon: "steam".into(),
-        ..Default::default()
-    }
-}
-
-/// Under 600 dp of width the title card stacks its facts under the cover, and its verbs
-/// take the screen's width as every menu's do. Wider, both stand beside the cover, and so they do
-/// where the rows would lose their two under it.
-#[test]
-fn a_narrow_title_card_stacks_its_facts_under_the_cover() {
-    let mut s = bed(CardMenu::title_details_for_test(&host(), &game(), None));
-    let mut row = |w: f32, h: f32, k: f64| {
-        (s.rect, s.k) = (Rect::from_wh(w, h), k);
-        s.surface = skia_safe::surfaces::raster_n32_premul((w as i32, h as i32)).unwrap();
-        s.settle();
-        s.place("Play")
-    };
-    let edge = crate::theme::Frame::default().edge(1.0) as f32;
-    let phone = row(780.0, 1500.0, 2.0);
-    assert_eq!((phone.left, phone.right), (2.0 * edge, 780.0 - 2.0 * edge));
-    let desk = row(1280.0, 800.0, 1.0);
-    // The rows' own space starts 4 past the cover's side, and they stand in the middle of it.
-    let from = edge + 420.0 * 2.0 / 3.0 + 4.0;
-    assert_eq!(desk.center_x(), (from + 1280.0) / 2.0);
-    assert!(desk.top < 200.0 && phone.top > 500.0, "{desk:?} {phone:?}");
-    let low = row(500.0, 280.0, 1.0);
-    assert!(low.left > 2.0 * edge, "beside the cover again: {low:?}");
-}
-
-/// A cover that is not 2:3 fills the title card's poster as every other cover does,
-/// cropped about its centre: a wide cover's outer thirds stay off the card.
-#[test]
-fn the_title_card_crops_a_wide_cover() {
-    let mut art = skia_safe::surfaces::raster_n32_premul((900, 300)).unwrap();
-    let thirds = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)];
-    for (i, (r, g, b)) in thirds.into_iter().enumerate() {
-        let third = Rect::from_xywh(300.0 * i as f32, 0.0, 300.0, 300.0);
-        let ink = skia_safe::Color4f::new(r, g, b, 1.0);
-        art.canvas().draw_rect(third, &crate::theme::fill(ink));
-    }
-    let cover = Some(Cover(art.image_snapshot()));
-    let mut s = bed(CardMenu::title_details_for_test(&host(), &game(), cover));
-    // The row through the poster's middle: it stands 8 down and is 420 tall at k = 1.
-    let info = skia_safe::ImageInfo::new(
-        (1280, 1),
-        skia_safe::ColorType::RGBA8888,
-        skia_safe::AlphaType::Premul,
-        None,
-    );
-    let mut row = vec![0u8; 1280 * 4];
-    let middle = (0, s.rect.top as i32 + 8 + 210);
-    assert!(s.surface.read_pixels(&info, &mut row, 1280 * 4, middle));
-    let count = |rgb: fn(&[u8]) -> bool| row.chunks(4).filter(|p| rgb(p)).count();
-    let red = count(|p| p[0] > 200 && p[1] < 60 && p[2] < 60);
-    let green = count(|p| p[1] > 200 && p[0] < 60 && p[2] < 60);
-    let blue = count(|p| p[2] > 200 && p[0] < 60 && p[1] < 60);
-    assert!(
-        green > 200,
-        "the cover's middle fills the poster: {green} px"
-    );
-    assert_eq!(
-        (red, blue),
-        (0, 0),
-        "the cover's outer thirds reached the card"
-    );
-}
-
-/// A row that loses what the player cannot get back stands in the error tone: Forget,
-/// Unpair, End game and Remove files, by their action. Every other row keeps its ink.
+/// A row that loses what the player cannot get back stands in the error tone: Forget and
+/// Unpair, by their action. Every other row keeps its ink.
 #[test]
 fn a_destructive_row_takes_the_error_tone() {
     use Action::*;
     let host_menu = details(&host());
-    let game_menu = CardMenu::for_game(&host(), &game(), None);
     with_ctx(|ctx| {
         let danger = |s: &CardMenu, a: Action| s.row(a, ctx).danger;
         for a in [Forget, Unpair] {
             assert!(danger(&host_menu, a), "{a:?}");
         }
-        for a in [EndGame, Files(InstallAction::Remove)] {
-            assert!(danger(&game_menu, a), "{a:?}");
-        }
         for a in [Pair, Details, SendLogs, Wake] {
             assert!(!danger(&host_menu, a), "{a:?}");
-        }
-        for a in [Play, Favorite, Files(InstallAction::Install)] {
-            assert!(!danger(&game_menu, a), "{a:?}");
         }
     });
 }
 
 /// This device's own host offers no stream verb: no Connect with, presets, screen, speed
-/// test, clipboard or wake. The library, End game, links, power, logs and Forget stay.
+/// test, clipboard or wake. The library, links, power, logs and Forget stay.
 #[test]
 fn this_devices_host_offers_no_stream_verb() {
     use Action::*;
@@ -286,29 +224,7 @@ fn this_devices_host_offers_no_stream_verb() {
     let all = all_rows(&here);
     assert!(all.iter().all(|a| !CardMenu::streams(*a)), "{all:?}");
     assert!([Host(0), SendLogs, Forget].iter().all(|a| all.contains(a)));
-    let sections = details(&here).sections(crate::store::file_store());
-    assert!(!sections.contains(&Section::Presets) && !sections.contains(&Section::Screen));
-    let ended = LibraryGame {
-        endable: true,
-        ..game()
-    };
-    assert_eq!(
-        rows_on(&CardMenu::for_game(&here, &ended, None), &device),
-        vec![Favorite, TitleDetails, CopyLink, EndGame]
-    );
-    let card = CardMenu::on(
-        Subject::Game {
-            host: Box::new(here.clone()),
-            game: Rc::new(ended),
-            cover: None,
-        },
-        Mode::Details,
-    );
-    let titles = rows_on(&card, &device);
-    assert!(
-        titles.contains(&Play) && !titles.contains(&BindPreset),
-        "{titles:?}"
-    );
+    assert!(!sections(&here).contains(&Section::Stream));
     // The same rows on a host this device streams.
     assert!(all_rows(&HostRow {
         local: false,
@@ -489,55 +405,63 @@ fn a_found_host_has_no_details() {
     assert_eq!(rows(&details(&found)), Vec::new());
 }
 
-/// The details of a host joined through an invite, before and after the invite ended, hold
-/// what this device keeps for it and its removal.
+/// The page of a host joined through an invite, before and after the invite ended, asks the host
+/// nothing: it joins while the invite lasts, and keeps what this device has of it and its removal.
 #[test]
-fn an_invited_hosts_details_ask_it_nothing() {
-    for ended in [false, true] {
+fn an_invited_hosts_page_asks_it_nothing() {
+    for (ended, joins) in [
+        (false, vec![Action::Connect, Action::ConnectWith]),
+        (true, vec![]),
+    ] {
         let h = HostRow {
             invite_ended: Some(ended),
             online: false,
-            ..host()
+            ..powered()
         };
         let mut rows = all_rows(&h);
         rows.retain(|a| !matches!(a, Action::Pin(_)));
-        assert_eq!(
-            rows,
-            [Action::BindPreset, Action::Clipboard, Action::Forget]
+        let kept = [Action::BindPreset, Action::Clipboard, Action::Forget];
+        assert_eq!(rows, [joins, kept.to_vec()].concat());
+        let head = details(&h).head();
+        assert!(
+            head.online.is_none(),
+            "no dot: nothing says whether it answers"
         );
     }
 }
 
-/// Details holds the rest, one section per tab: the speed test, logs and wake need what
-/// they always needed, and removal is the last tab.
+/// The page holds all that a host offers, and each row stands in one section. The speed test, logs
+/// and wake need what they always needed, and removal comes last.
 #[test]
-fn details_holds_everything_else_in_section_tabs() {
-    let h = HostRow {
-        id: Some("rec-1".into()),
-        ..host()
-    };
-    for tab in tabs(&h) {
-        let sections: Vec<Section> = tab.iter().map(|a| CardMenu::section(*a)).collect();
-        assert!(
-            sections.windows(2).all(|w| w[0] == w[1]),
-            "one per tab: {sections:?}"
-        );
-    }
+fn the_page_holds_every_row_once() {
+    let h = powered();
     let r = all_rows(&h);
     for a in [
+        Action::Connect,
+        Action::ConnectWith,
+        Action::Browse,
         Action::BindPreset,
-        Action::Controller,
         Action::SpeedTest,
+        Action::Controller,
         Action::Clipboard,
         Action::KeepAddress,
         Action::Edit,
-        Action::MakeDefault,
+        Action::Host(0),
+        Action::Host(1),
+        Action::Host(2),
         Action::Pair,
+        Action::Unpair,
         Action::SendLogs,
+        Action::Forget,
     ] {
-        assert!(r.contains(&a), "{a:?} missing");
+        assert_eq!(r.iter().filter(|b| **b == a).count(), 1, "{a:?}");
     }
     assert_eq!(r.last(), Some(&Action::Forget));
+    assert_eq!(
+        r,
+        page_on(&h, &Device::test()),
+        "in the order of the sections"
+    );
 
     let offline = all_rows(&HostRow {
         online: false,
@@ -547,55 +471,56 @@ fn details_holds_everything_else_in_section_tabs() {
     assert!(offline.contains(&Action::Wake));
     assert!(!offline.contains(&Action::SpeedTest) && !offline.contains(&Action::SendLogs));
     assert!(!offline.contains(&Action::Controller));
-    let unpaired = all_rows(&HostRow {
-        paired: false,
-        id: Some("rec-1".into()),
-        ..host()
-    });
-    assert!(!unpaired.contains(&Action::MakeDefault));
 }
 
-/// Up from a tab's first row stands on the tabs, Right shows the next section from its
-/// top, and Down goes back to the rows.
+/// The sections in their order, and the ones that a host has no row for. The first one has facts in
+/// any case.
 #[test]
-fn the_details_tabs_walk_by_dpad() {
-    let mut s = bed(details(&host()));
-    let tab = |s: &Testbed<Hosted<CardMenu>>| (s.screen.tab, s.screen.on_tabs);
-    let first = s.focus();
-    assert!(matches!(s.go(MenuDir::Up), Some(MenuPulse::Move)));
-    assert_eq!(tab(&s), (0, true));
-    s.go(MenuDir::Right);
-    assert_eq!(tab(&s), (1, true));
-    s.go(MenuDir::Down);
-    assert_eq!(tab(&s), (1, false));
-    s.settle();
-    let at = s.focus();
-    let rows = s.with(|m, ctx, _| m.actions(ctx.store, ctx.profiles, ctx.device));
-    assert_eq!(at, rows.first().map(|a| a.id()));
-    assert_ne!(at, first);
-    s.pad(MenuEvent::JumpBack);
-    assert_eq!(tab(&s), (0, false));
-    s.settle();
-    assert_eq!(s.focus(), first);
-    // The far end wraps.
-    s.pad(MenuEvent::JumpBack);
-    let n = s.with(|m, ctx, _| m.sections(ctx.store).len());
-    assert_eq!(tab(&s), (n - 1, false));
-}
-
-/// Power is the first tab when the host offers it: sleep is a nightly row, presets are
-/// set once. A host with nothing to offer opens on Presets.
-#[test]
-fn power_leads_the_details_when_the_host_offers_it() {
-    let first = |h: &HostRow| details(h).sections(crate::store::file_store())[0];
-    assert_eq!(first(&powered()), Section::Power);
-    assert_eq!(first(&host()), Section::Presets);
+fn a_page_has_the_sections_its_host_fills() {
+    use Section::*;
+    let all = [Overview, Stream, Connection, Power, Device];
+    assert_eq!(sections(&powered()), all);
+    assert_eq!(sections(&host()), [Overview, Stream, Connection, Device]);
     let asleep = HostRow {
         online: false,
         can_wake: true,
         ..host()
     };
-    assert_eq!(first(&asleep), Section::Power);
+    assert_eq!(sections(&asleep), all);
+    let ended = HostRow {
+        invite_ended: Some(true),
+        ..host()
+    };
+    assert_eq!(sections(&ended), [Overview, Stream, Connection, Device]);
+}
+
+/// Left leads from the rows to the sections, a step along those shows the next one, and Right goes
+/// back into the rows.
+#[test]
+fn the_sections_walk_by_dpad() {
+    let mut s = bed(details(&powered()));
+    let at = |s: &Testbed<Hosted<CardMenu>>| (s.screen.tab, s.screen.on_tabs);
+    assert_eq!(s.focus(), Some(Action::Connect.id()));
+    s.go(MenuDir::Left);
+    assert_eq!(at(&s), (0, true));
+    s.settle();
+    s.go(MenuDir::Down);
+    s.settle();
+    assert_eq!(at(&s), (1, true));
+    s.go(MenuDir::Right);
+    s.settle();
+    assert_eq!(at(&s), (1, false));
+    assert_eq!(s.focus(), Some(Action::BindPreset.id()));
+    // From the sections, OK leads into the rows too. The last section is the end of them.
+    s.go(MenuDir::Left);
+    for _ in 0..4 {
+        s.go(MenuDir::Down);
+        s.settle();
+    }
+    assert_eq!(at(&s), (4, true));
+    s.pad(MenuEvent::Confirm);
+    s.settle();
+    assert_eq!((at(&s), s.focus()), ((4, false), Some(Action::Pair.id())));
 }
 
 #[test]
@@ -680,18 +605,18 @@ fn default_preset_opens_the_chooser_on_the_hosts_plain_key() {
     let mut fx = Outbox::default();
     run_action(&mut s, Action::BindPreset, &mut fx);
     match fx.nav {
-        Some(Nav::Replace(screen)) => match *screen {
+        Some(Nav::Push(screen)) => match *screen {
             Screen::BindPreset(b) => assert_eq!(b.host_name(), "Desk"),
             _ => panic!("expected the bind-preset chooser"),
         },
-        _ => panic!("expected a replace"),
+        _ => panic!("it opens over the page"),
     }
 }
 
 #[test]
 fn the_clipboard_toggle_flips_the_stored_state() {
     let mut s = details(&host());
-    assert!(label(&s, Action::Clipboard).ends_with("Off"));
+    assert_eq!(value(&s, Action::Clipboard).as_deref(), Some("Off"));
     let mut fx = Outbox::default();
     run_action(&mut s, Action::Clipboard, &mut fx);
     assert_eq!(
@@ -705,7 +630,7 @@ fn the_clipboard_toggle_flips_the_stored_state() {
         clipboard_sync: true,
         ..host()
     });
-    assert!(label(&s, Action::Clipboard).ends_with("On"));
+    assert_eq!(value(&s, Action::Clipboard).as_deref(), Some("On"));
     let mut fx = Outbox::default();
     run_action(&mut s, Action::Clipboard, &mut fx);
     assert_eq!(
@@ -720,7 +645,7 @@ fn the_clipboard_toggle_flips_the_stored_state() {
 #[test]
 fn the_keep_address_toggle_flips_the_stored_state() {
     let mut s = details(&host());
-    assert!(label(&s, Action::KeepAddress).ends_with("Off"));
+    assert_eq!(value(&s, Action::KeepAddress).as_deref(), Some("Off"));
     let mut fx = Outbox::default();
     run_action(&mut s, Action::KeepAddress, &mut fx);
     assert_eq!(
@@ -734,7 +659,7 @@ fn the_keep_address_toggle_flips_the_stored_state() {
         keep_addr: true,
         ..host()
     });
-    assert!(label(&s, Action::KeepAddress).ends_with("On"));
+    assert_eq!(value(&s, Action::KeepAddress).as_deref(), Some("On"));
     let mut fx = Outbox::default();
     run_action(&mut s, Action::KeepAddress, &mut fx);
     assert_eq!(
@@ -757,223 +682,20 @@ fn remove_needs_two_presses() {
     assert_eq!(fx.cmds, vec![ConsoleCmd::ForgetHost { key: "aa".into() }]);
 }
 
+/// The way off an armed row takes the arm along: to another row, or to the sections.
 #[test]
 fn leaving_the_remove_row_disarms_it() {
     let armed = |s: &Testbed<Hosted<CardMenu>>| s.screen.armed;
-    // Its tab has one row: the way off it is the tabs, or another section.
-    for leave in [MenuEvent::Move(MenuDir::Up), MenuEvent::JumpForward] {
-        let mut s = bed(details(&host()));
-        s.pad(MenuEvent::JumpBack);
-        s.settle();
+    for leave in [MenuEvent::Move(MenuDir::Up), MenuEvent::Move(MenuDir::Left)] {
+        let mut s = bed(on_section(&host(), Section::Device));
+        for _ in 0..3 {
+            s.go(MenuDir::Down);
+        }
         assert_eq!(s.focus(), Some(Action::Forget.id()));
         s.pad(MenuEvent::Confirm);
         assert_eq!(armed(&s), Some(Action::Forget));
         s.pad(leave);
-        assert_eq!(armed(&s), None);
-    }
-    // Another row of the same section.
-    let mut s = bed(details(&powered()));
-    let at = |s: &mut Testbed<Hosted<CardMenu>>, i: usize| {
-        _ = s.with(|m, ctx, fx| m.tell(Msg::On(i), ctx, fx));
-    };
-    s.screen.state_mut().armed = Some(Action::Host(1));
-    at(&mut s, 1);
-    assert_eq!(armed(&s), Some(Action::Host(1)), "it is on that row");
-    at(&mut s, 0);
-    assert_eq!(armed(&s), None);
-}
-
-/// The Mac's four rows: nothing the poster's own OK already does.
-#[test]
-fn a_poster_menu_is_the_macs_four_rows() {
-    let s = CardMenu::for_game(&host(), &game(), None);
-    assert_eq!(
-        rows(&s),
-        vec![
-            Action::PlayWith,
-            Action::Favorite,
-            Action::TitleDetails,
-            Action::CopyLink
-        ]
-    );
-    assert_eq!(s.title(), "Hollow Knight");
-    let details = CardMenu::on(s.subject.clone(), Mode::Details);
-    assert_eq!(
-        rows(&details),
-        vec![
-            Action::Play,
-            Action::Favorite,
-            Action::BindPreset,
-            Action::CopyLink
-        ]
-    );
-    assert_eq!(
-        label(&details, Action::BindPreset),
-        "Settings preset\u{2026}"
-    );
-}
-
-/// End game shows only on a title this device launched and the host still runs, and
-/// it arms before it asks the host.
-#[test]
-fn end_game_is_offered_on_this_devices_running_launch_and_arms_first() {
-    let mut running = game();
-    running.running = true;
-    assert!(!rows(&CardMenu::for_game(&host(), &running, None)).contains(&Action::EndGame));
-    running.endable = true;
-    let mut s = CardMenu::for_game(&host(), &running, None);
-    assert_eq!(rows(&s).last(), Some(&Action::EndGame));
-    let details = CardMenu::on(s.subject.clone(), Mode::Details);
-    assert_eq!(rows(&details).last(), Some(&Action::EndGame));
-    let mut fx = Outbox::default();
-    run_action(&mut s, Action::EndGame, &mut fx);
-    assert!(fx.cmds.is_empty(), "the first press only arms");
-    assert!(label(&s, Action::EndGame).contains("press again"));
-    run_action(&mut s, Action::EndGame, &mut fx);
-    assert_eq!(
-        fx.cmds,
-        vec![ConsoleCmd::EndGame {
-            addr: "10.0.0.5".into(),
-            mgmt: 9778,
-            fp_hex: "aa".into(),
-            app_id: "steam:367520".into(),
-            title: "Hollow Knight".into(),
-            profile: None,
-        }]
-    );
-}
-
-/// A title's files row is the one its store state allows, and Remove arms first.
-#[test]
-fn a_titles_files_row_follows_its_install_and_remove_arms_first() {
-    let installed = |action| {
-        let mut g = game();
-        g.install = Some(crate::library::TitleFiles {
-            install: pf_client_core::library::TitleInstall {
-                state: "installed".into(),
-                size_bytes: Some(26_000_000_000),
-                free_bytes: None,
-            },
-            download: None,
-            action,
-        });
-        g
-    };
-    assert!(!rows(&CardMenu::for_game(&host(), &installed(None), None))
-        .iter()
-        .any(|a| matches!(a, Action::Files(_))));
-    let remove = Action::Files(InstallAction::Remove);
-    let mut s = CardMenu::for_game(&host(), &installed(Some(InstallAction::Remove)), None);
-    assert!(rows(&s).contains(&remove));
-    assert_eq!(label(&s, remove), "Remove download \u{b7} 26 GB");
-    let mut fx = Outbox::default();
-    run_action(&mut s, remove, &mut fx);
-    assert!(fx.cmds.is_empty(), "the first press only arms");
-    run_action(&mut s, remove, &mut fx);
-    assert_eq!(
-        fx.cmds,
-        vec![ConsoleCmd::Install {
-            addr: "10.0.0.5".into(),
-            mgmt: 9778,
-            fp_hex: "aa".into(),
-            app_id: "steam:367520".into(),
-            title: "Hollow Knight".into(),
-            action: InstallAction::Remove,
-        }]
-    );
-}
-
-#[test]
-fn a_posters_menu_keeps_the_shelfs_whole_host_so_a_pinned_cards_preset_survives() {
-    let mut s = CardMenu::for_game(&pinned(), &game(), None);
-    assert_eq!(s.host_key(), "aa");
-    let mut fx = Outbox::default();
-    run_action(&mut s, Action::Preset(None), &mut fx);
-    let intent = fx.connect.expect("a launch");
-    assert_eq!(intent.launch.as_deref(), Some("steam:367520"));
-    assert_eq!(intent.preset, None, "Default settings names no preset");
-    let mut s = CardMenu::on(s.subject.clone(), Mode::Details);
-    let mut fx = Outbox::default();
-    run_action(&mut s, Action::Play, &mut fx);
-    let intent = fx.connect.expect("a launch");
-    assert_eq!(
-        intent.preset.as_deref(),
-        Some("prof-1"),
-        "the card's preset"
-    );
-    assert_eq!(intent.title, "Hollow Knight \u{b7} 4K");
-}
-
-/// The shelf's title on `host` in each state that changes what a press does: idle, left
-/// running by this device, run by another one, and run on this device's own host.
-fn title_states() -> [(HostRow, LibraryGame, &'static str, bool); 4] {
-    let up = LibraryGame {
-        running: true,
-        ..game()
-    };
-    let own = LibraryGame {
-        resumable: true,
-        ..up.clone()
-    };
-    let here = HostRow {
-        local: true,
-        ..host()
-    };
-    [
-        (host(), game(), "Play", true),
-        (host(), own, "Resume", true),
-        (host(), up.clone(), "Stream", false),
-        (here, up, "Resume", true),
-    ]
-}
-
-/// Play names the title, and the host gives this device its running copy back. Another
-/// device's title would start twice, so there Play streams the desktop and says so.
-#[test]
-fn play_resumes_a_running_title_as_its_poster_does() {
-    for (h, g, word, launches) in title_states() {
-        let launch = launches.then_some("steam:367520");
-        let mut s = CardMenu::on(
-            Subject::Game {
-                host: Box::new(h),
-                game: Rc::new(g),
-                cover: None,
-            },
-            Mode::Details,
-        );
-        assert_eq!(label(&s, Action::Play), word);
-        let mut fx = Outbox::default();
-        run_action(&mut s, Action::Play, &mut fx);
-        let intent = fx.connect.expect("a connect");
-        assert_eq!(intent.launch.as_deref(), launch);
-        assert!(matches!(fx.nav, Some(Nav::Pop)));
-    }
-}
-
-/// A preset picked for a title connects as Play does: the preset is the stream's.
-#[test]
-fn a_preset_resumes_a_running_title_as_play_does() {
-    for (h, g, word, launches) in title_states() {
-        let launch = launches.then_some("steam:367520");
-        let name = if launches { "Hollow Knight" } else { "Desk" };
-        let mut s = CardMenu::on(
-            Subject::Game {
-                host: Box::new(h),
-                game: Rc::new(g),
-                cover: None,
-            },
-            Mode::ConnectWith,
-        );
-        let title = match word {
-            "Stream" => "Connect to Desk with".to_string(),
-            _ => format!("{word} Hollow Knight with"),
-        };
-        assert_eq!(s.title(), title);
-        let mut fx = Outbox::default();
-        run_action(&mut s, Action::Preset(None), &mut fx);
-        let intent = fx.connect.expect("a connect");
-        assert_eq!(intent.launch.as_deref(), launch);
-        assert_eq!(intent.title, name);
+        assert_eq!(armed(&s), None, "{leave:?}");
     }
 }
 
@@ -1015,148 +737,11 @@ fn a_host_cards_resume_launches_this_devices_game() {
 
 #[test]
 fn copy_link_always_closes_the_menu_and_says_what_happened() {
-    for mut s in [
-        CardMenu::for_host(&host()),
-        CardMenu::for_game(&host(), &game(), None),
-    ] {
-        let mut fx = Outbox::default();
-        run_action(&mut s, Action::CopyLink, &mut fx);
-        assert!(matches!(fx.nav, Some(Nav::Pop)));
-        assert!(fx.toast.is_some());
-    }
-}
-
-/// Favorites are this device's, per host, in the settings document; the label follows.
-#[test]
-fn favorite_marks_the_title_on_this_host() {
-    let mut s = CardMenu::on(
-        CardMenu::for_game(&host(), &game(), None).subject,
-        Mode::Details,
-    );
-    let before = label(&s, Action::Favorite);
+    let mut s = CardMenu::for_host(&host());
     let mut fx = Outbox::default();
-    run_action(&mut s, Action::Favorite, &mut fx);
-    let marked = crate::library::favorites(&crate::store::file_store().load(), "aa")
-        .contains(&"steam:367520".to_string());
-    assert_ne!(label(&s, Action::Favorite), before, "the label flips");
-    assert!(fx.nav.is_none(), "the card stays up to show it");
-    run_action(&mut s, Action::Favorite, &mut fx);
-    let again = crate::library::favorites(&crate::store::file_store().load(), "aa")
-        .contains(&"steam:367520".to_string());
-    assert_ne!(marked, again, "a second press undoes the first");
-}
-
-/// Hide for the shelf's profile follows Favorite only where the profile's row says this
-/// device is its person, and pressing it asks the host, then closes the menu.
-#[test]
-fn hide_is_offered_only_where_the_box_lets_this_device() {
-    use crate::model::ProfilesAnswer;
-    use pf_client_core::profiles::{ListedProfile, ProfilePick};
-    fake_home();
-    let book = |person| {
-        let kid = ListedProfile {
-            id: "kid".into(),
-            display_name: "Kid".into(),
-            person,
-            ..Default::default()
-        };
-        let mut book = ProfileBook::new(true);
-        book.learn("aa", &ProfilesAnswer::Listed(vec![kid]));
-        book
-    };
-    let picked = HostRow {
-        profile: Some(ProfilePick {
-            id: "kid".into(),
-            display_name: "Kid".into(),
-            remember: true,
-            ..Default::default()
-        }),
-        ..host()
-    };
-    let offered = |host: &HostRow, game: &LibraryGame, book: &ProfileBook, d: &Device| {
-        let menu = CardMenu::for_game(host, game, None);
-        menu.actions(crate::store::file_store(), book, d)
-            .contains(&Action::Hide)
-    };
-    let (yes, device) = (book(true), Device::test());
-    let rows = rows_on(&CardMenu::for_game(&picked, &game(), None), &device);
-    assert!(!rows.contains(&Action::Hide), "no book, no row");
-    let rows = CardMenu::for_game(&picked, &game(), None).actions(
-        crate::store::file_store(),
-        &yes,
-        &device,
-    );
-    assert_eq!(
-        rows[..3],
-        [Action::PlayWith, Action::Favorite, Action::Hide]
-    );
-    assert!(
-        !offered(&picked, &game(), &book(false), &device),
-        "not its person"
-    );
-    assert!(!offered(&host(), &game(), &yes, &device), "no saved pick");
-    let shell = Device {
-        hides: false,
-        ..Device::test()
-    };
-    assert!(
-        !offered(&picked, &game(), &yes, &shell),
-        "an embedder without the call"
-    );
-    let desk = LibraryGame {
-        id: crate::library::DESKTOP_ID.into(),
-        ..game()
-    };
-    assert!(
-        !offered(&picked, &desk, &yes, &device),
-        "the desktop tile is the host"
-    );
-
-    let mut settings = crate::store::file_store().load();
-    let library = crate::library::LibraryShared::default();
-    let mut ctx = Ctx {
-        profiles: &yes,
-        ..Ctx::test(&mut settings, &library)
-    };
-    let mut s = CardMenu::for_game(&picked, &game(), None);
-    assert_eq!(s.label(Action::Hide, &ctx), "Hide for Kid");
-    let mut fx = Outbox::default();
-    s.run(Action::Hide, &mut ctx, &mut fx);
+    run_action(&mut s, Action::CopyLink, &mut fx);
     assert!(matches!(fx.nav, Some(Nav::Pop)));
-    match fx.cmds.as_slice() {
-        [ConsoleCmd::SetHidden {
-            profile,
-            name,
-            app_id,
-            hidden: true,
-            ..
-        }] => assert_eq!(
-            (profile.as_str(), name.as_str(), app_id.as_str()),
-            ("kid", "Kid", "steam:367520")
-        ),
-        other => panic!("one SetHidden, got {other:?}"),
-    }
-}
-
-/// The label reads back the explicit pointer; pressing the row again clears it.
-#[test]
-fn make_default_sets_then_clears_the_pointer() {
-    let saved = HostRow {
-        id: Some("rec-1".into()),
-        ..host()
-    };
-    let mut s = details(&saved);
-    assert_eq!(label(&s, Action::MakeDefault), "Default host: Off");
-    let mut fx = Outbox::default();
-    run_action(&mut s, Action::MakeDefault, &mut fx);
-    assert_eq!(
-        crate::store::file_store().load().default_host.as_deref(),
-        Some("rec-1")
-    );
-    assert_eq!(label(&s, Action::MakeDefault), "Default host: On");
-    let mut fx = Outbox::default();
-    run_action(&mut s, Action::MakeDefault, &mut fx);
-    assert_eq!(crate::store::file_store().load().default_host, None);
+    assert!(fx.toast.is_some());
 }
 
 /// A TV has no clipboard: Copy link leaves every menu, and nothing else does.
@@ -1185,15 +770,7 @@ fn a_tv_offers_shared_clipboard_only_on_android() {
             platform,
             ..Device::test()
         };
-        (0..details(&host()).sections(crate::store::file_store()).len())
-            .flat_map(|tab| {
-                let menu = CardMenu {
-                    tab,
-                    ..details(&host())
-                };
-                rows_on(&menu, &on)
-            })
-            .any(|a| a == Action::Clipboard)
+        page_on(&host(), &on).contains(&Action::Clipboard)
     };
     assert!(offers(false, Platform::Desktop));
     assert!(offers(false, Platform::Android));
@@ -1208,12 +785,6 @@ fn a_tv_offers_shared_clipboard_only_on_android() {
 /// [`Platform::ALL`]'s order.
 #[test]
 fn each_platform_answers_at_the_menus_gates() {
-    let game_card = || {
-        CardMenu::on(
-            CardMenu::for_game(&host(), &game(), None).subject,
-            Mode::Details,
-        )
-    };
     let offers = |a: Action, tv: bool| {
         let cells: Vec<&str> = Platform::ALL
             .into_iter()
@@ -1223,18 +794,7 @@ fn each_platform_answers_at_the_menus_gates() {
                     platform,
                     ..Device::test()
                 };
-                let tabs = details(&host()).sections(crate::store::file_store()).len();
-                let mut all: Vec<Action> = (0..tabs)
-                    .flat_map(|tab| {
-                        let menu = CardMenu {
-                            tab,
-                            ..details(&host())
-                        };
-                        rows_on(&menu, &device)
-                    })
-                    .collect();
-                all.extend(rows_on(&game_card(), &device));
-                if all.contains(&a) {
+                if page_on(&host(), &device).contains(&a) {
                     "yes"
                 } else {
                     "no"
@@ -1270,8 +830,6 @@ fn each_platform_answers_at_the_menus_gates() {
             "keep address on a TV: {}",
             offers(Action::KeepAddress, true)
         ),
-        format!("home screen: {}", offers(Action::HomeScreen, false)),
-        format!("home screen on a TV: {}", offers(Action::HomeScreen, true)),
         format!("network check: {}", check.join(" ")),
         format!("controller: {}", offers(Action::Controller, false)),
         format!("controller on a TV: {}", offers(Action::Controller, true)),
@@ -1281,84 +839,11 @@ fn each_platform_answers_at_the_menus_gates() {
         "clipboard on a TV: no yes no no no no no no no",
         "keep address: yes yes no no yes no no no no",
         "keep address on a TV: yes yes no no yes no no no no",
-        "home screen: no yes no no no no no no no",
-        "home screen on a TV: no no no no no no no no no",
         "network check: check speed speed speed speed speed speed speed speed",
         "controller: yes yes no no yes no no no no",
         "controller on a TV: yes yes no no no no no no no",
     ];
     assert_eq!(got.join("\n"), want.join("\n"));
-}
-
-/// An Android handheld's title card offers a home-screen shortcut and a launcher file; a
-/// TV, the desktop and the four-row poster menu do not. Each hands the OS the title's link.
-#[test]
-fn android_hands_a_titles_link_to_the_home_screen_or_a_launcher_file() {
-    use pf_client_core::trust::{KnownHost, KnownHosts, Settings};
-    let out = [Action::HomeScreen, Action::LauncherFile];
-    let card =
-        |g: &LibraryGame| CardMenu::on(CardMenu::for_game(&host(), g, None).subject, Mode::Details);
-    let phone = Device {
-        platform: Platform::Android,
-        ..Device::test()
-    };
-    let tv = Device {
-        tv: true,
-        ..phone.clone()
-    };
-    let offers = |s: &CardMenu, d: &Device| rows_on(s, d).iter().any(|a| out.contains(a));
-    assert!(out
-        .iter()
-        .all(|a| rows_on(&card(&game()), &phone).contains(a)));
-    assert!(!offers(&card(&game()), &tv));
-    assert!(!offers(&card(&game()), &Device::test()));
-    assert!(!offers(&CardMenu::for_game(&host(), &game(), None), &phone));
-
-    let store = std::sync::Arc::new(crate::store::SnapshotStore::new(
-        Settings::default(),
-        Vec::new(),
-    ));
-    store.set_known_hosts(KnownHosts {
-        hosts: vec![KnownHost {
-            name: "Desk".into(),
-            addr: "10.0.0.5".into(),
-            port: 9777,
-            fp_hex: "aa".into(),
-            paired: true,
-            ..Default::default()
-        }],
-    });
-    let mut settings = Settings::default();
-    let library = crate::library::LibraryShared::default();
-    let mut ctx = Ctx {
-        store: store.as_ref(),
-        device: &phone,
-        ..Ctx::test(&mut settings, &library)
-    };
-    let mut fx = Outbox::default();
-    card(&game()).run(Action::HomeScreen, &mut ctx, &mut fx);
-    match fx.action {
-        Some(OverlayAction::PinShortcut { url, title }) => {
-            assert!(url.starts_with("punktfunk://connect/") && url.contains("367520"));
-            assert_eq!(title, "Hollow Knight");
-        }
-        other => panic!("expected a shortcut, got {other:?}"),
-    }
-    assert!(fx.toast.is_none() && matches!(fx.nav, Some(Nav::Pop)));
-
-    let desktop = LibraryGame {
-        id: crate::library::DESKTOP_ID.into(),
-        title: "Desktop".into(),
-        ..game()
-    };
-    let mut fx = Outbox::default();
-    card(&desktop).run(Action::LauncherFile, &mut ctx, &mut fx);
-    assert!(
-        matches!(&fx.action, Some(OverlayAction::SaveLauncherFile { url, title })
-            if title == "Desk" && !url.contains("launch=")),
-        "the desktop's file is its host's link, named after it: {:?}",
-        fx.action
-    );
 }
 
 /// An Android handheld's host details offer a launcher file for every title, on the
@@ -1374,15 +859,7 @@ fn android_saves_a_launcher_file_for_every_title_of_a_host() {
         tv: true,
         ..phone.clone()
     };
-    let sections = details(&host()).sections(crate::store::file_store());
-    let tab = sections
-        .iter()
-        .position(|s| *s == Section::Connection)
-        .unwrap();
-    let connection = CardMenu {
-        tab,
-        ..details(&host())
-    };
+    let connection = on_section(&host(), Section::Connection);
     assert!(rows_on(&connection, &phone).contains(&Action::LauncherFiles));
     assert!(!rows_on(&connection, &tv).contains(&Action::LauncherFiles));
     assert!(!rows_on(&connection, &Device::test()).contains(&Action::LauncherFiles));
@@ -1409,30 +886,27 @@ fn android_saves_a_launcher_file_for_every_title_of_a_host() {
         ..Ctx::test(&mut settings, &library)
     };
     let mut fx = Outbox::default();
-    CardMenu {
-        tab,
-        ..details(&host())
-    }
-    .run(Action::LauncherFiles, &mut ctx, &mut fx);
+    details(&host()).run(Action::LauncherFiles, &mut ctx, &mut fx);
     assert!(
         matches!(&fx.action, Some(OverlayAction::SaveLauncherFiles { url })
             if url.starts_with("punktfunk://connect/") && !url.contains("launch=")),
         "the folder takes the host's link: {:?}",
         fx.action
     );
-    assert!(fx.toast.is_none() && matches!(fx.nav, Some(Nav::Pop)));
+    assert!(fx.toast.is_none() && fx.nav.is_none());
 }
 
-/// The Screen tab sits between Presets and Connection. An older host's rows come in its
-/// order; the pick carries the check; a taken or switched-off head is greyed and says why.
-#[test]
-fn the_screen_tab_lists_the_hosts_screens_and_marks_the_pick() {
-    let sections = details(&screened(false)).sections(crate::store::file_store());
-    let at = |want| sections.iter().position(|s| *s == want).unwrap();
-    assert_eq!(at(Section::Screen), at(Section::Presets) + 1);
-    assert_eq!(at(Section::Connection), at(Section::Screen) + 1);
+/// The rows of `rows` that carry the check.
+fn picked(s: &CardMenu, rows: &[Action]) -> Vec<Action> {
+    let all = rows.iter().copied();
+    all.filter(|a| s.end(*a) == End::Check).collect()
+}
 
-    let (s, rows) = screen_tab(&screened(false));
+/// An older host's rows come in its order; the pick carries the check; a taken or switched-off
+/// head is greyed and says why.
+#[test]
+fn the_page_lists_the_hosts_screens_and_marks_the_pick() {
+    let (s, rows) = screen_rows(&screened(false));
     assert_eq!(
         rows,
         (0..4).map(Action::Screen).collect::<Vec<_>>(),
@@ -1443,13 +917,12 @@ fn the_screen_tab_lists_the_hosts_screens_and_marks_the_pick() {
         names,
         ["Own screen", "LG TV", "DELL U2723QE", "Samsung Odyssey"]
     );
-    let icons: Vec<&str> = rows.iter().map(|a| s.icon(*a)).collect();
-    assert_eq!(icons, ["monitor", "check", "monitor", "monitor"]);
+    assert_eq!(picked(&s, &rows), [Action::Screen(1)]);
     let enabled: Vec<bool> = rows.iter().map(|a| s.enabled(*a)).collect();
     assert_eq!(enabled, [true, true, false, false]);
 
     for (i, why) in [(2, "Streamed by Ben's Apple TV"), (3, "Off")] {
-        let mut s = screen_tab(&screened(false)).0;
+        let mut s = screen_rows(&screened(false)).0;
         let mut fx = Outbox::default();
         run_action(&mut s, Action::Screen(i), &mut fx);
         assert!(fx.cmds.is_empty(), "no write the host would not open");
@@ -1458,20 +931,16 @@ fn the_screen_tab_lists_the_hosts_screens_and_marks_the_pick() {
 
     let mut follows = screened(false);
     follows.screens.as_mut().unwrap().yours = None;
-    let (s, _) = screen_tab(&follows);
-    assert_eq!(
-        s.icon(Action::Screen(0)),
-        "check",
-        "no row of its own: the host's default"
-    );
-    assert_eq!(s.icon(Action::Screen(1)), "monitor");
+    let (s, _) = screen_rows(&follows);
+    let default = "no pick of its own: the host's default";
+    assert_eq!(picked(&s, &rows), [Action::Screen(0)], "{default}");
 }
 
 /// A host with roles reads as one pick: the roles with their hints, then the monitors
 /// under one heading. Its own-screen row is the roles'.
 #[test]
 fn a_role_host_lists_the_roles_then_the_monitors() {
-    let (s, rows) = screen_tab(&roled(true));
+    let (s, rows) = screen_rows(&roled(true));
     assert_eq!(rows, (0..6).map(Action::Screen).collect::<Vec<_>>());
     let names: Vec<String> = rows.iter().map(|a| label(&s, *a)).collect();
     assert_eq!(
@@ -1485,11 +954,7 @@ fn a_role_host_lists_the_roles_then_the_monitors() {
             "Samsung Odyssey"
         ]
     );
-    let icons: Vec<&str> = rows.iter().map(|a| s.icon(*a)).collect();
-    assert_eq!(
-        icons,
-        ["monitor", "monitor", "check", "monitor", "monitor", "monitor"]
-    );
+    assert_eq!(picked(&s, &rows), [Action::Screen(2)]);
     let specs: Vec<RowSpec> = with_ctx(|ctx| rows.iter().map(|a| s.row(*a, ctx)).collect());
     let headers: Vec<Option<&str>> = specs.iter().map(|r| r.header).collect();
     assert_eq!(
@@ -1505,7 +970,7 @@ fn a_role_host_lists_the_roles_then_the_monitors() {
     assert_eq!(specs[4].note.as_deref(), Some("Streamed by Ben's Apple TV"));
 }
 
-/// A pick is one write of this device's row, and the menu closes on it. A role writes its
+/// A pick is one write of this device's row, and the page stays. A role writes its
 /// topology beside the own screen; the checked row writes nothing.
 #[test]
 fn picking_a_screen_writes_it_once() {
@@ -1532,7 +997,7 @@ fn picking_a_screen_writes_it_once() {
             "Only screen",
         ),
     ] {
-        let mut s = screen_tab(h).0;
+        let mut s = screen_rows(h).0;
         let mut fx = Outbox::default();
         run_action(&mut s, Action::Screen(i), &mut fx);
         assert_eq!(
@@ -1548,18 +1013,23 @@ fn picking_a_screen_writes_it_once() {
             }]
         );
         assert_eq!(fx.toast.as_deref(), Some(toast));
-        assert!(matches!(fx.nav, Some(Nav::Pop)));
+        assert!(fx.nav.is_none());
     }
     for (h, checked) in [(&follows, 0), (&roled(true), 2)] {
-        let mut s = screen_tab(h).0;
+        let mut s = screen_rows(h).0;
         let mut fx = Outbox::default();
         run_action(&mut s, Action::Screen(checked), &mut fx);
         assert!(fx.cmds.is_empty() && fx.toast.is_none() && fx.nav.is_none());
     }
 }
 
-/// A locked host, or one that keeps the choice, shows the pick greyed and why under it;
-/// nothing in the tab writes.
+/// What stands under the first of the screens.
+fn note(s: &CardMenu) -> Option<String> {
+    with_ctx(|ctx| s.row(Action::Screen(0), ctx).note)
+}
+
+/// A locked host, or one that keeps the choice, shows the pick greyed and why under it, and writes
+/// nothing.
 #[test]
 fn a_host_that_decides_shows_its_pick_and_why() {
     for (h, pick, why) in [
@@ -1574,25 +1044,23 @@ fn a_host_that_decides_shows_its_pick_and_why() {
             "Only the host's owner can change the screen for this device.",
         ),
     ] {
-        let (mut s, rows) = screen_tab(&h);
-        assert_eq!(rows, vec![Action::Screen(0), Action::ScreenNote]);
+        let (mut s, rows) = screen_rows(&h);
+        assert_eq!(rows, vec![Action::Screen(0)]);
         assert_eq!(label(&s, Action::Screen(0)), pick);
-        assert_eq!(s.icon(Action::Screen(0)), "check");
-        assert_eq!(label(&s, Action::ScreenNote), why);
-        assert!(!s.enabled(Action::Screen(0)) && !s.enabled(Action::ScreenNote));
-        for a in rows {
-            let mut fx = Outbox::default();
-            run_action(&mut s, a, &mut fx);
-            assert!(fx.cmds.is_empty());
-            assert_eq!(fx.toast.as_deref(), Some(why));
-        }
+        assert_eq!(s.end(Action::Screen(0)), End::Locked);
+        assert_eq!(note(&s).as_deref(), Some(why));
+        assert!(!s.enabled(Action::Screen(0)));
+        let mut fx = Outbox::default();
+        run_action(&mut s, Action::Screen(0), &mut fx);
+        assert!(fx.cmds.is_empty());
+        assert_eq!(fx.toast.as_deref(), Some(why));
     }
 }
 
-/// Under a default preset that pins the screen, the tab shows the preset's pick greyed with
+/// Under a default preset that pins the screen, the page shows the preset's pick greyed with
 /// whose it is, and the card's line names it. One the host can't give leaves the card's rows.
 #[test]
-fn a_preset_that_pins_the_screen_decides_the_tab() {
+fn a_preset_that_pins_the_screen_decides_the_rows() {
     let bound = |host_screen: &str| HostRow {
         bound_preset: Some(PresetChip {
             id: "couch".into(),
@@ -1603,11 +1071,11 @@ fn a_preset_that_pins_the_screen_decides_the_tab() {
         }),
         ..roled(true)
     };
-    let (mut s, rows) = screen_tab(&bound("main"));
-    assert_eq!(rows, vec![Action::Screen(0), Action::ScreenNote]);
+    let (mut s, rows) = screen_rows(&bound("main"));
+    assert_eq!(rows, vec![Action::Screen(0)]);
     assert_eq!(label(&s, Action::Screen(0)), "Main screen");
-    assert_eq!(s.icon(Action::Screen(0)), "check");
-    assert_eq!(label(&s, Action::ScreenNote), "Set by the preset Couch");
+    assert_eq!(s.end(Action::Screen(0)), End::Locked);
+    assert_eq!(note(&s).as_deref(), Some("Set by the preset Couch"));
     assert!(!s.enabled(Action::Screen(0)));
     let mut fx = Outbox::default();
     run_action(&mut s, Action::Screen(0), &mut fx);
@@ -1622,48 +1090,38 @@ fn a_preset_that_pins_the_screen_decides_the_tab() {
         Some("Main screen".into())
     );
 
-    let (_, taken) = screen_tab(&bound("monitor:DP-1"));
+    let (_, taken) = screen_rows(&bound("monitor:DP-1"));
     assert_eq!(
         taken,
-        screen_tab(&roled(true)).1,
+        screen_rows(&roled(true)).1,
         "a taken monitor is no wish now"
     );
 }
 
-/// No answer from the host, or no pairing to ask with, is no Screen tab.
+/// No answer from the host, or no pairing to ask with, is no screen to pick.
 #[test]
-fn no_screens_no_screen_tab() {
-    let has_tab = |h: &HostRow| {
-        details(h)
-            .sections(crate::store::file_store())
-            .contains(&Section::Screen)
-    };
-    assert!(!has_tab(&host()));
-    assert!(!has_tab(&HostRow {
+fn no_screens_no_screen_rows() {
+    let unpaired = HostRow {
         paired: false,
         ..screened(false)
-    }));
+    };
+    for h in [host(), unpaired] {
+        assert_eq!(screen_rows(&h).1, []);
+    }
 }
 
-/// A paired host's Pairing tab offers Unpair beside Pair again; it arms, then sends one
-/// UnpairHost. An unpaired host has nothing to forget.
+/// A paired host's page offers Unpair beside Pair again; it arms, then sends one UnpairHost. A host
+/// that is not paired is paired first, and has nothing to forget.
 #[test]
 fn unpair_arms_then_forgets_the_identity() {
-    let pairing = |h: &HostRow| -> Vec<Action> {
-        let d = details(h);
-        let sections = d.sections(crate::store::file_store());
-        let tab = sections.iter().position(|s| *s == Section::Pairing);
-        rows(&CardMenu {
-            tab: tab.expect("a Pairing tab"),
-            ..d
-        })
-    };
-    assert_eq!(pairing(&host()), vec![Action::Pair, Action::Unpair]);
+    let device = rows(&on_section(&host(), Section::Device));
+    assert_eq!(device[..2], [Action::Pair, Action::Unpair]);
     let unpaired = HostRow {
         paired: false,
         ..host()
     };
-    assert_eq!(pairing(&unpaired), vec![Action::Pair]);
+    assert_eq!(rows(&details(&unpaired)), vec![Action::Pair]);
+    assert!(!all_rows(&unpaired).contains(&Action::Unpair));
 
     let mut s = details(&host());
     let mut fx = Outbox::default();
@@ -1674,54 +1132,335 @@ fn unpair_arms_then_forgets_the_identity() {
     assert_eq!(fx.cmds, vec![ConsoleCmd::UnpairHost { key: "aa".into() }]);
 }
 
-impl CardMenu {
-    /// The title's details, as its menu's Title details row opens them.
-    pub(crate) fn title_details_for_test(
-        host: &HostRow,
-        game: &LibraryGame,
-        cover: Option<Cover>,
-    ) -> CardMenu {
-        let menu = CardMenu::for_game(host, game, cover);
-        CardMenu::on(menu.subject, Mode::Details)
+/// The page by touch and by pad: the rows, the sections, a row that arms, at each scale.
+#[test]
+fn the_page_moves_by_the_rules() {
+    let steps: [fn(&mut Testbed<Hosted<CardMenu>>); 8] = [
+        |s| _ = s.go(MenuDir::Right),
+        |s| _ = s.go(MenuDir::Left),
+        |s| _ = s.go(MenuDir::Left),
+        |s| _ = s.go(MenuDir::Down),
+        |s| _ = s.go(MenuDir::Right),
+        |s| _ = s.go(MenuDir::Down),
+        |s| _ = s.go(MenuDir::Left),
+        |s| _ = s.go(MenuDir::Down),
+    ];
+    Testbed::walk(|| bed(details(&powered())), 400, &steps);
+}
+
+/// The sizes a page has a layout for: wide, medium, narrow, and short.
+pub(crate) const ROOMS: [(f32, f32); 4] = [
+    (1280.0, 800.0),
+    (900.0, 700.0),
+    (390.0, 844.0),
+    (844.0, 390.0),
+];
+
+/// `menu` in a room of its own.
+fn bed_in(menu: CardMenu, (w, h): (f32, f32)) -> Testbed<Hosted<CardMenu>> {
+    fake_home();
+    let mut bed = Testbed::new(Hosted::of(menu), &[]);
+    bed.rect = Rect::from_wh(w, h);
+    bed.settle();
+    bed
+}
+
+/// Takes focus to `stop`, which then has to stand whole on the page with the focus plate on it.
+pub(crate) fn stands_plated<S: crate::view::Drawn>(bed: &mut Testbed<Hosted<S>>, stop: &str) {
+    let to = crate::screens::Focus::On(stop.into());
+    bed.with(|m, ctx, fx| {
+        fx.focus = Some(to);
+        m.follow(ctx, fx);
+    });
+    // Not until nothing moves: a page can have a spinner that never rests.
+    bed.frames(60);
+    assert_eq!(bed.focus().as_deref(), Some(stop));
+    let on = bed.place(stop);
+    let (plate, _) = bed
+        .screen
+        .tree()
+        .plate_rect()
+        .unwrap_or_else(|| panic!("no plate on {stop} in {:?}", bed.rect));
+    let off = (plate.center_x() - on.center_x()).abs() + (plate.center_y() - on.center_y()).abs();
+    assert!(off < 12.0, "{stop} in {:?}: {plate:?} {on:?}", bed.rect);
+    let room = bed.rect.with_outset((1.0, 1.0));
+    assert!(
+        skia_safe::Contains::contains(&room, on),
+        "{stop} at {on:?} is cut by {room:?}"
+    );
+}
+
+/// A page that types leads out of everything on it, in every room and with either keyboard: each of
+/// `stops` shows the plate, and Back leaves from it. OK on the field opens it, Back closes it to a stop
+/// that shows the plate, and the next Back leaves.
+pub(crate) fn typing_leads_out<S>(make: impl Fn() -> Testbed<Hosted<S>>, stops: &[&str])
+where
+    S: crate::view::Drawn,
+{
+    use crate::screens::ScreenView;
+    for (room, system) in ROOMS.iter().flat_map(|r| [(*r, false), (*r, true)]) {
+        let fresh = |stop: &str| {
+            let mut bed = make();
+            bed.rect = Rect::from_size(room);
+            bed.device.system_keyboard = system;
+            bed.settle();
+            bed.fx = Outbox::default();
+            stands_plated(&mut bed, stop);
+            bed
+        };
+        let words = |bed: &mut Testbed<Hosted<S>>| -> Vec<String> {
+            let hints = bed.with(|s, ctx, _| s.hints(ctx));
+            hints.into_iter().map(|h| h.label).collect()
+        };
+        for stop in stops {
+            let mut bed = fresh(stop);
+            assert_eq!(words(&mut bed), ["Select", "Cancel"], "{stop}");
+            bed.pad(MenuEvent::Back);
+            assert!(matches!(bed.fx.nav, Some(Nav::Pop)), "{stop} in {room:?}");
+        }
+        let mut bed = fresh("field");
+        bed.pad(MenuEvent::Confirm);
+        bed.frames(60);
+        assert!(bed.screen.edit_field().is_some());
+        if let Some(key) = bed.focus().filter(|on| on.starts_with("key")) {
+            stands_plated(&mut bed, &key);
+            assert_eq!(words(&mut bed), ["Type", "Delete", "Done"]);
+        } else {
+            assert!(system, "the drawn keys have focus in {room:?}");
+        }
+        bed.pad(MenuEvent::Back);
+        bed.frames(60);
+        assert!(bed.screen.edit_field().is_none() && bed.fx.nav.is_none());
+        let on = bed.focus().expect("it closes to a stop");
+        stands_plated(&mut bed, &on);
+        bed.pad(MenuEvent::Back);
+        assert!(matches!(bed.fx.nav, Some(Nav::Pop)), "in {room:?}");
     }
 }
 
-/// A host's sections stand where every strip has them, under the line that says what the host is.
+/// Every stop of the page shows the plate on what has focus, names its OK in the legend, and lets a
+/// controller out: the sections, each row of each section, and a row that is armed.
 #[test]
-fn the_sections_stand_on_the_margin() {
-    use crate::view::kit::tests::blurb::blurb_height;
-    use crate::view::kit::tests::tabs::{the_strip_stands, ROOMS};
-    let saved = |h| HostRow { saved: true, ..h };
-    for host in [powered(), saved(powered()), saved(screened(false))] {
-        let sections = details(&host).sections(crate::store::file_store());
-        let names: Vec<&str> = sections.iter().map(|s| s.name()).collect();
-        let words = details(&host).blurb();
-        for (k, w, h) in ROOMS {
-            for (tab, on_tabs) in (0..names.len()).flat_map(|t| [(t, true), (t, false)]) {
-                let menu = CardMenu {
-                    tab,
-                    on_tabs,
-                    ..details(&host)
-                };
-                let mut bed = Testbed::new(Hosted::of(menu), &[]);
-                (bed.k, bed.rect) = (k, Rect::from_ltrb(0.0, (88.0 * k as f32).round(), w, h));
-                let top = bed.rect.top + blurb_height(&bed.ui, &words, bed.rect, k) as f32;
-                the_strip_stands(bed, top, &names, (tab, on_tabs, k == 2.0));
+fn every_stop_shows_the_plate_and_leads_out() {
+    let h = HostRow {
+        screens: roled(true).screens,
+        ..powered()
+    };
+    for room in ROOMS {
+        for tab in 0..sections(&h).len() {
+            let mut s = bed_in(CardMenu { tab, ..details(&h) }, room);
+            s.settle();
+            let rows = rows(&CardMenu { tab, ..details(&h) });
+            let mut stops: Vec<String> = rows.iter().map(|a| a.id()).collect();
+            stops.push(view::SECTIONS.into());
+            for stop in stops {
+                stands_plated(&mut s, &stop);
+                assert_eq!(s.hints(), [HintKey::Confirm, HintKey::Back]);
+                s.fx = Outbox::default();
+                s.pad(MenuEvent::Back);
+                assert!(matches!(s.fx.nav, Some(Nav::Pop)), "{stop} in {room:?}");
             }
         }
     }
 }
 
-/// Host details by touch and by pad: the tabs, their rows and a row that arms, at each scale.
+/// Thirty screens of a host and thirty things that it offers to do: the first, a middle one and the last
+/// stand whole on the page as they take focus, in every room.
 #[test]
-fn the_details_move_by_the_rules() {
-    let steps: [fn(&mut Testbed<Hosted<CardMenu>>); 6] = [
-        |s| _ = s.go(MenuDir::Down),
-        |s| _ = s.go(MenuDir::Up),
-        |s| _ = s.go(MenuDir::Up),
-        |s| _ = s.go(MenuDir::Right),
-        |s| _ = s.go(MenuDir::Down),
-        |s| _ = s.pad(MenuEvent::JumpForward),
-    ];
-    Testbed::walk(|| bed(details(&powered())), 400, &steps);
+fn a_long_section_shows_what_has_focus() {
+    let mut h = powered();
+    let action = h.actions[0].clone();
+    h.actions = (0..30)
+        .map(|i| crate::model::HostAction {
+            id: format!("power.{i}"),
+            ..action.clone()
+        })
+        .collect();
+    h.screens = roled(true).screens;
+    let all = h.screens.as_mut().unwrap();
+    let one = all.targets[0].clone();
+    all.targets = (0..30)
+        .map(|i| Target {
+            id: format!("DP-{i}"),
+            ..one.clone()
+        })
+        .collect();
+    for room in ROOMS {
+        for section in [Section::Stream, Section::Power] {
+            let menu = || on_section(&h, section);
+            let rows = rows(&menu());
+            assert!(rows.len() >= 30);
+            let mut s = bed_in(menu(), room);
+            for i in [0, rows.len() / 2, rows.len() - 1] {
+                stands_plated(&mut s, &rows[i].id());
+            }
+        }
+    }
+}
+
+/// The legend's OK is what the thing in focus does.
+#[test]
+fn the_legend_names_what_ok_does() {
+    let ok = |menu: CardMenu, stop: Option<Action>| {
+        let mut s = bed(menu);
+        if let Some(stop) = stop {
+            stands_plated(&mut s, &stop.id());
+        }
+        s.with(|m, ctx, _| m.hints(ctx)[0].label.clone())
+    };
+    let runs = HostRow {
+        resume: Some(pf_client_core::library::ResumeGame {
+            id: "g1".into(),
+            title: "Harbor Lights".into(),
+        }),
+        ..host()
+    };
+    assert_eq!(ok(details(&runs), None), "Resume");
+    assert_eq!(ok(details(&host()), None), "Stream");
+    let connection = || on_section(&host(), Section::Connection);
+    assert_eq!(ok(connection(), Some(Action::KeepAddress)), "Change");
+    assert_eq!(ok(connection(), Some(Action::SpeedTest)), "Open");
+    let mut s = bed(details(&host()));
+    stands_plated(&mut s, view::SECTIONS);
+    let label = s.with(|m, ctx, _| m.hints(ctx)[0].label.clone());
+    assert_eq!(label, "Select");
+}
+
+/// The page shows its host as the console lists it now, and a row armed by its place among the
+/// host's actions is not armed once those are others. It closes when its host is gone.
+#[test]
+fn the_page_follows_its_host() {
+    fake_home();
+    let mut s = Testbed::new(
+        Hosted::of(on_section(&powered(), Section::Power)),
+        &[powered()],
+    );
+    s.settle();
+    s.go(MenuDir::Down);
+    s.pad(MenuEvent::Confirm);
+    assert_eq!(s.screen.armed, Some(Action::Host(1)));
+    s.hosts[0].actions.remove(0);
+    s.frames(1);
+    assert_eq!(s.screen.armed, None);
+    assert_eq!(s.screen.host.actions.len(), 2);
+    s.hosts[0].clipboard_sync = true;
+    s.frames(1);
+    assert_eq!(value(&s.screen, Action::Clipboard).as_deref(), Some("On"));
+    assert!(s.fx.nav.is_none());
+    s.hosts.clear();
+    s.frames(1);
+    assert!(matches!(s.fx.nav, Some(Nav::Pop)));
+    // One that the console never listed stays: it has nothing to follow.
+    let mut s = bed(details(&host()));
+    s.frames(2);
+    assert!(s.fx.nav.is_none());
+}
+
+/// The title line has the host's state with its dot, its system and its address.
+#[test]
+fn the_title_line_says_how_the_host_is() {
+    let h = HostRow {
+        os: "linux/fedora/bazzite".into(),
+        ..host()
+    };
+    let head = details(&h).head();
+    assert_eq!(head.state, ["Online", "Bazzite", "10.0.0.5"]);
+    assert_eq!(head.online, Some(true));
+    let asleep = HostRow {
+        online: false,
+        os: "something/else".into(),
+        ..host()
+    };
+    let head = details(&asleep).head();
+    assert_eq!(head.state, ["Offline", "10.0.0.5"]);
+    assert_eq!(head.online, Some(false));
+}
+
+/// Each row of the page says what it does, and a row that is off says why.
+#[test]
+fn every_row_explains_itself() {
+    let mut h = HostRow {
+        screens: roled(true).screens,
+        can_wake: true,
+        ..powered()
+    };
+    h.actions[0].available = false;
+    h.actions[0].unavailable_reason = "this machine does not support sleep".into();
+    for on in [true, false] {
+        let h = HostRow {
+            online: on,
+            ..h.clone()
+        };
+        let s = details(&h);
+        for a in page_on(&h, &Device::test()) {
+            if s.section(a) == Section::Overview {
+                continue;
+            }
+            let said = with_ctx(|ctx| s.explains(a, ctx));
+            assert!(!said.words.is_empty() && !said.title.is_empty(), "{a:?}");
+            assert!(!said.title.ends_with('\u{2026}'), "{}", said.title);
+        }
+    }
+    let why = with_ctx(|ctx| details(&h).explains(Action::Host(0), ctx).words);
+    assert_eq!(why, "this machine does not support sleep");
+}
+
+/// The page of a host that nobody has asked yet makes no claim: no word on how the host is, no Wake and a
+/// mark without a light. After a real no it has all three.
+#[test]
+fn a_host_that_nobody_has_asked_has_no_state_on_its_page() {
+    let mut h = HostRow {
+        online: false,
+        unasked: true,
+        can_wake: true,
+        ..host()
+    };
+    let says = |h: &HostRow| {
+        let head = details(h).head();
+        let Some(Mark::Host { on, .. }) = head.mark else {
+            panic!("the line starts with the host's mark");
+        };
+        let words = head.state.len();
+        (on, head.online, words, all_rows(h).contains(&Action::Wake))
+    };
+    assert_eq!(says(&h), (None, None, 1, false), "its address alone");
+    h.unasked = false;
+    assert_eq!(says(&h), (Some(false), Some(false), 2, true));
+}
+
+/// A host with an invite is never asked, so its page does not wait for an answer: the mark is a whole
+/// one, and no dot says whether the host is up.
+#[test]
+fn an_invited_host_does_not_wait_to_be_asked() {
+    for ended in [false, true] {
+        let head = details(&HostRow {
+            online: false,
+            invite_ended: Some(ended),
+            ..host()
+        })
+        .head();
+        let Some(Mark::Host { on, .. }) = head.mark else {
+            panic!("the line starts with the host's mark");
+        };
+        assert_eq!((on, head.online), (Some(true), None), "ended: {ended}");
+    }
+}
+
+/// When this device last connected counts from the time of the frame.
+#[test]
+fn the_last_connect_counts_from_the_frame() {
+    let menu = details(&HostRow {
+        last_used: Some(*crate::screens::NOW_MS / 1000 - 7200),
+        ..host()
+    });
+    let ago = |later: u64| {
+        with_ctx(|ctx| {
+            ctx.now_ms += later;
+            let facts = menu.facts(&[], ctx);
+            let mut facts = facts.into_iter().flat_map(|(_, facts)| facts);
+            let last = pf_l10n::client::player_host_sort_last_connected();
+            facts.find(|(name, _)| name == last).expect("a fact").1
+        })
+    };
+    assert_eq!([ago(0), ago(3_600_000)], ["2 h ago", "3 h ago"]);
 }

@@ -376,6 +376,7 @@ impl From<PlaysIn> for Plays {
         Plays {
             host: p.host,
             game: p.game,
+            app_id: None,
             profile: p.profile,
             fp_hex: p.fp_hex,
             profile_id: p.profile_id,

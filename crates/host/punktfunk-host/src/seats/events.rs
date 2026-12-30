@@ -5,8 +5,9 @@
 //! in the owner's session. The two kind sets are disjoint, so nothing comes back around.
 //!
 //! A seat's `game.*` also reaches the host with the plugins: the owner's on Linux, the box host
-//! itself on Windows, which tails its seats' games and library changes alone. A held launch is
-//! released on the seat once those plugins are done. An event that already names a seat is one a
+//! itself on Windows, which tails its seats' games, downloads and library changes alone. A held
+//! launch is released on the seat once those plugins are done, and a title a launch waits for is
+//! downloaded by them ([`super::install`]). An event that already names a seat is one a
 //! host relayed and is never taken back. A seat's own titles go to the library's writer when its
 //! tail starts and on each `library.changed` it sends ([`publish_own_titles`]).
 //!
@@ -143,13 +144,14 @@ fn tail(
             .insert(id.clone(), ev.seq);
         if publishes(&ev, seat.kind.is_owner()) {
             publish_own_titles(seat, &profile);
-            // The Windows box's bus carries its seats' games alone.
-            if cfg!(windows) {
-                continue;
-            }
         }
         let what = take(&ev, seat.kind.is_owner(), packaged());
-        if what == Take::Skip {
+        if let (Take::Install, EventKind::DownloadsChanged { app, .. }) = (what, &ev.kind) {
+            super::install::follow(seat.clone(), app.clone());
+            continue;
+        }
+        // The Windows box's bus carries its seats' games alone.
+        if what == Take::Skip || (cfg!(windows) && what == Take::Emit) {
             continue;
         }
         if cfg!(target_os = "linux") && levels(&ev, seat.kind.is_owner()) {
@@ -172,15 +174,25 @@ enum Take {
     Emit,
     /// Emit, and hand it to the host with the plugins.
     HandOn,
+    /// A launch on the seat waits for this title: the host with the plugins downloads it.
+    Install,
 }
 
 /// One that names a seat already was relayed there, and the door's own kinds start here: both
-/// skipped. An update is taken from the owner's row alone. A game goes on to the plugins.
+/// skipped. An update is taken from the owner's row alone. A game goes on to the plugins, and so
+/// does the title a seat wants.
 fn take(ev: &HostEvent, from_owner: bool, packaged: bool) -> Take {
     let kind = ev.kind.name();
     let update = crate::events::kind_matches("update.*", kind);
+    let wanted = matches!(&ev.kind, EventKind::DownloadsChanged { state, .. }
+        if state == crate::library::downloads::WANTED);
     if ev.seat.is_some() || relayed(kind, packaged) || (update && !from_owner) {
         Take::Skip
+    } else if wanted {
+        match from_owner {
+            true => Take::Skip,
+            false => Take::Install,
+        }
     } else if crate::events::kind_matches("game.*", kind) {
         Take::HandOn
     } else {
@@ -202,7 +214,7 @@ fn levels(ev: &HostEvent, from_owner: bool) -> bool {
 
 /// Has the supervisor copy the owner's library to the box now. One that doesn't answer in time
 /// copies it on its next tick, and the change goes out ahead of it.
-fn sync_library() {
+pub(super) fn sync_library() {
     if let Err(error) = super::call(pf_seats::ipc::Command::SyncLibrary) {
         tracing::debug!(code = ?error.code, error = %error.message, "box library not synced ahead of its change");
     }
@@ -518,6 +530,12 @@ mod tests {
         assert!(!look(), "not a library file");
         write("library-metadata/steam.json", "{}");
         assert!(look(), "the metadata folder is the library's");
+        write(pf_paths::seat::PLAY_STATS, "{}");
+        write(
+            "seat-stats/0123456789abcdef0123456789abcdef/library-stats.json",
+            "{}",
+        );
+        assert!(!look(), "play stats move once a minute");
     }
 
     /// What the door originates goes to the owner; what a seat originates comes to the door.
@@ -558,6 +576,25 @@ mod tests {
         assert!(relayed("pairing.pending", true));
         assert_eq!(take(&applied, true, false), Take::Skip, "a Deck build");
         assert!(relayed("update.applied", false));
+    }
+
+    /// Only a seat's own ask makes the box download a title, and it is no news on this bus. A
+    /// person's own account runs plugins of its own: their downloads are.
+    #[test]
+    fn a_title_a_seat_wants_is_downloaded_by_the_box() {
+        let ev = |state: &str, seat: Option<&str>| {
+            let mut ev: HostEvent =
+                serde_json::from_value(serde_json::json!({"seq": 1, "ts_ms": 1,
+                "schema": 1, "kind": "downloads.changed", "app": "epic:quail", "title": "Quail",
+                "state": state}))
+                .unwrap();
+            ev.seat = seat.map(str::to_string);
+            ev
+        };
+        assert_eq!(take(&ev("wanted", None), false, true), Take::Install);
+        assert_eq!(take(&ev("wanted", Some("kid")), false, true), Take::Skip);
+        assert_eq!(take(&ev("wanted", None), true, true), Take::Skip);
+        assert_eq!(take(&ev("downloading", None), false, true), Take::Emit);
     }
 
     /// A seat's games go on to the plugins; anything already tagged with a seat came from a

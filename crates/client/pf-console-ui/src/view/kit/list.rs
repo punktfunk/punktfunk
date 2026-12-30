@@ -219,7 +219,7 @@ fn Line(
 
 /// What finds row `i` again: its id, and for one with the id of a row above it how many there
 /// are, or its place.
-fn key(rows: &[RowSpec], i: usize) -> String {
+pub(super) fn key(rows: &[RowSpec], i: usize) -> String {
     match row_key(rows, i) {
         (Some(id), 0) => id,
         (id, n) => format!("{}#{n}", id.unwrap_or_default()),

@@ -507,8 +507,8 @@ final class MapOverlay: ConsoleViewDelegate {
     }
 
     /// A press of the stream's controller on wire pad `pad`, which the map takes as an open ring
-    /// takes it. The side's controllers are the map's while it is open; it hears only the one
-    /// it was opened for, and the compact map, while up, only its own.
+    /// takes it. The side's controllers are the map's while it is open; it hears the one it was
+    /// opened for, a keyboard's map any Back, and the compact map, while up, only its own.
     func nav(_ nav: RingNav, pad: UInt32?) {
         let who = bridge.mapWho
         let index: UInt32? = if case .pad(let handle) = who {
@@ -516,8 +516,9 @@ final class MapOverlay: ConsoleViewDelegate {
         } else {
             nil
         }
-        guard compactPad == nil, who.hears(press: pad, index: index) else { return }
-        guard let event = nav.mapEvent else { return }
+        guard compactPad == nil, let event = nav.mapEvent,
+            who.hears(press: pad, index: index, back: event == .back)
+        else { return }
         bridge.menu(event, from: .pad)
     }
 

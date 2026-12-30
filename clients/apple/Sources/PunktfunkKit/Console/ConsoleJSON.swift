@@ -131,7 +131,8 @@ public enum ConsoleJSON {
     /// The home carousel: saved hosts in store order, which is the order they were added, each
     /// followed by its pinned preset cards, then the discovered-but-unsaved by name. The console
     /// applies the player's sort on top. `autoWake` is the player's Auto-wake: off, a saved row
-    /// says so, and OK on a sleeping card dials without a wake.
+    /// says so, and OK on a sleeping card dials without a wake. `asked` holds the hosts a probe
+    /// has answered for; any other saved row says `unasked`. Nil: every host was asked.
     /// `clients/shared/host-row-vectors.json` holds this, the desktop service's `build_rows` and
     /// the Android producer to the same rows.
     public static func hostRows(
@@ -139,13 +140,18 @@ public enum ConsoleJSON {
         presets: [StreamPreset], autoWake: Bool = true,
         actions hostActions: [String: [HostAction]] = [:],
         running: [String: String] = [:], resume: [String: RunningGame] = [:],
-        screens: [String: DisplayTargets] = [:]
+        screens: [String: DisplayTargets] = [:], asked: Set<StoredHost.ID>? = nil
     ) -> String {
         var out: [[String: Any]] = []
         for host in saved {
             let advert = discovered.first { host.matches($0) }
             var base = row(host, advert: advert, online: online.contains(host.id),
                            presets: presets, hostActions: hostActions, running: running)
+            // A host with an invite is never probed: it has no online state to wait for.
+            if let asked, host.invite == nil, !online.contains(host.id), !asked.contains(host.id) {
+                base["unasked"] = true
+                base["can_wake"] = false
+            }
             base["resume"] = resume[fingerprint(host)].flatMap { g in
                 g.appID.map { ["id": $0, "title": g.title] }
             } ?? NSNull()
@@ -566,7 +572,8 @@ public enum ConsoleJSON {
 
     /// One `LibraryGame` — the desktop service's `to_model` mapping. Without `stats` the Recent
     /// and Most played sorts fall back to host order. `overrides` only when the host set some, and
-    /// `age_ratings` only when the title has one.
+    /// `age_ratings` only when the title has one. `art` only when the host names a wide picture,
+    /// header or logo: a page asks for one of those by it.
     private static func libraryGame(_ g: GameEntry) -> [String: Any] {
         var row: [String: Any] = [
             "id": g.id, "title": g.title, "store": g.store,
@@ -593,6 +600,14 @@ public enum ConsoleJSON {
         }
         if let ratings = g.ageRatings?.known, !ratings.isEmpty {
             row["age_ratings"] = ratings.map(\.name)
+        }
+        var art: [String: String] = [:]
+        art["hero"] = g.art.hero
+        art["header"] = g.art.header
+        art["logo"] = g.art.logo
+        if !art.isEmpty {
+            art["portrait"] = g.art.portrait
+            row["art"] = art
         }
         return row
     }

@@ -3,10 +3,11 @@
 
 use super::{hosts, Msg, PinHosts};
 use crate::screens::Ctx;
-use crate::view::kit::{Foot, List, Notice};
+use crate::theme::{Tone, Type};
+use crate::view::kit::{ListPage, Notice, RowCards};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::{notice::Stand, RowSpec};
-use pf_l10n::console;
+use pf_l10n::{client, console};
 
 #[component]
 pub(crate) fn View(rows: Vec<RowSpec>) -> Element {
@@ -16,12 +17,14 @@ pub(crate) fn View(rows: Vec<RowSpec>) -> Element {
         };
     }
     rsx! {
-        List {
-            rows,
-            onpick: |i| send(Msg::Flip(i)),
-            onadjust: |(i, by)| send(Msg::Set(i, by > 0)),
+        ListPage {
+            text { style: Type::BODY, tone: Tone::SECOND, {client::preset_pin_hint()} }
+            RowCards {
+                rows,
+                onpick: |i| send(Msg::Flip(i)),
+                onadjust: |(i, by)| send(Msg::Set(i, by > 0)),
+            }
         }
-        Foot {}
     }
 }
 

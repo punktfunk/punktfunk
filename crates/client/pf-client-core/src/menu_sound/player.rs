@@ -2,6 +2,7 @@
 //! mix to a host's output.
 
 use super::{Font, Sink, Sound, RATE};
+use crate::haptics::{self, Feel};
 use anyhow::{ensure, Context, Result};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
@@ -21,6 +22,9 @@ const DUCK_S: f32 = 0.07;
 const HUSH_S: f32 = 0.08;
 /// The fade once the console is gone. A stream may wait for this output, so it is over in 70 ms.
 const GONE_S: f32 = 0.01;
+/// A tick's share of its level on a controller's speaker. That speaker is small and in the
+/// hands, and a television is neither.
+const TICK_GAIN: f32 = 0.5;
 /// Under this a fading voice is silent: -60 dB.
 const SILENT: f32 = 0.001;
 /// How long the output stays open after the last sound. An open output keeps a PC awake.
@@ -30,7 +34,7 @@ const IDLE: Duration = Duration::from_secs(8);
 pub fn embedded(font: Font) -> Option<Vec<u8>> {
     Some(
         match font {
-            Font::Original => return None,
+            Font::Original | Font::Click => return None,
             Font::Tape => include_bytes!("../../assets/menu-sounds/tape.opus").as_slice(),
             Font::Chimes => include_bytes!("../../assets/menu-sounds/chimes.opus"),
             Font::Bells => include_bytes!("../../assets/menu-sounds/bells.opus"),
@@ -94,16 +98,16 @@ impl Packets {
     }
 }
 
-/// One clip that plays, decoded a packet at a time.
+/// One sound that plays: a clip, decoded a packet at a time, or a tick.
 struct Voice {
-    packets: Arc<Packets>,
-    decoder: opus::Decoder,
+    /// The font's file and the decoder of this clip. `None` for a tick: `pcm` is all of it.
+    clip: Option<(Arc<Packets>, opus::Decoder)>,
     /// The packet to decode next.
     next: usize,
     pcm: Vec<f32>,
     /// The frame of `pcm` to play next.
     at: usize,
-    /// Frames of the clip still to play.
+    /// Frames of the sound still to play.
     left: usize,
     level: f32,
     target: f32,
@@ -112,17 +116,28 @@ struct Voice {
 }
 
 impl Voice {
-    fn new(packets: Arc<Packets>, (start, frames): (u32, u32), gain: f32) -> Result<Voice> {
-        let mut voice = Voice {
-            packets,
-            decoder: opus::Decoder::new(RATE, opus::Channels::Stereo).context("Opus decoder")?,
-            next: start as usize - LEAD,
-            pcm: vec![0.0; PACKET * 2],
+    /// `pcm` at `gain`, all of it.
+    fn tick(pcm: Vec<f32>, gain: f32) -> Voice {
+        Voice {
+            clip: None,
+            next: 0,
             at: 0,
-            left: frames as usize,
+            left: pcm.len() / 2,
+            pcm,
             level: gain,
             target: gain,
             follow: follow(DUCK_S),
+        }
+    }
+
+    /// The clip at `span` of a font's file, at `gain`.
+    fn new(packets: Arc<Packets>, (start, frames): (u32, u32), gain: f32) -> Result<Voice> {
+        let decoder = opus::Decoder::new(RATE, opus::Channels::Stereo).context("Opus decoder")?;
+        let mut voice = Voice {
+            clip: Some((packets, decoder)),
+            next: start as usize - LEAD,
+            left: frames as usize,
+            ..Voice::tick(vec![0.0; PACKET * 2], gain)
         };
         for _ in 0..=LEAD {
             voice.decode()?;
@@ -132,11 +147,9 @@ impl Voice {
     }
 
     fn decode(&mut self) -> Result<()> {
-        let packet = self
-            .packets
-            .get(self.next)
-            .context("find a clip's packet")?;
-        let frames = self.decoder.decode_float(packet, &mut self.pcm, false)?;
+        let (packets, decoder) = self.clip.as_mut().context("decode a tick")?;
+        let packet = packets.get(self.next).context("find a clip's packet")?;
+        let frames = decoder.decode_float(packet, &mut self.pcm, false)?;
         ensure!(frames == PACKET, "read a 20 ms packet, not {frames} frames");
         (self.next, self.at) = (self.next + 1, 0);
         Ok(())
@@ -148,7 +161,7 @@ impl Voice {
             if self.left == 0 || (self.target == 0.0 && self.level < SILENT) {
                 return false;
             }
-            if self.at == PACKET && self.decode().is_err() {
+            if self.at * 2 == self.pcm.len() && self.decode().is_err() {
                 return false;
             }
             self.level += (self.target - self.level) * self.follow;
@@ -184,26 +197,37 @@ impl Mixer {
     }
 
     pub fn take(&mut self, sound: Sound) {
-        match sound {
-            Sound::Hush => self.hush(HUSH_S),
+        let (font, voice, leaves) = match sound {
+            Sound::Hush => return self.hush(HUSH_S),
+            // A tick is over before the next one, and ducks nothing.
+            Sound::Tick { cue, gain } => {
+                let feel = Feel {
+                    gain,
+                    ..Feel::pad(cue)
+                };
+                let tick = Voice::tick(haptics::speaker(&feel, RATE), TICK_GAIN);
+                (Font::Click, Ok(tick), 1.0)
+            }
             Sound::Play { font, clip, gain } => {
                 let Some(span) = clip.span(font) else { return };
-                let voice = (self.packets(font)).and_then(|p| Voice::new(p, span, gain));
-                match voice {
-                    Ok(voice) => {
-                        for v in &mut self.voices {
-                            v.target *= clip.leaves();
-                        }
-                        if self.voices.len() == VOICES {
-                            self.voices.remove(0);
-                        }
-                        self.voices.push(voice);
-                    }
-                    Err(e) => {
-                        let error = format!("{e:#}");
-                        tracing::warn!(font = font.id(), error, "menu sound did not play");
-                    }
+                let packets = self.packets(font);
+                let voice = packets.and_then(|p| Voice::new(p, span, gain));
+                (font, voice, clip.leaves())
+            }
+        };
+        match voice {
+            Ok(voice) => {
+                for v in &mut self.voices {
+                    v.target *= leaves;
                 }
+                if self.voices.len() == VOICES {
+                    self.voices.remove(0);
+                }
+                self.voices.push(voice);
+            }
+            Err(e) => {
+                let error = format!("{e:#}");
+                tracing::warn!(font = font.id(), error, "menu sound did not play");
             }
         }
     }
@@ -392,7 +416,7 @@ fn play(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Walk, STEPS};
+    use super::super::{Takes, CONFIRM};
     use super::*;
     use crate::menu_nav::MenuPulse;
     use std::sync::mpsc::RecvTimeoutError;
@@ -402,11 +426,11 @@ mod tests {
     }
 
     /// Every clip of every font decodes, is heard from its first 60 ms on, ends when its span
-    /// does, and never clips.
+    /// does, and never clips. A step is at its loudest in those 60 ms.
     #[test]
     fn every_clip_plays() {
         let mut mixer = Mixer::new(Box::new(embedded));
-        for font in &Font::ALL[1..] {
+        for font in &Font::ALL[2..] {
             for i in 0..=super::super::FAIL {
                 let clip = super::super::Clip(i);
                 let (_, frames) = clip.span(*font).unwrap();
@@ -421,6 +445,10 @@ mod tests {
                 let mut rest = vec![0.0; frames as usize * 2];
                 mixer.fill(&mut rest);
                 assert!(peak(&head).max(peak(&rest)) < 1.0, "{font:?} {i}");
+                assert!(
+                    i >= CONFIRM || peak(&head) > peak(&rest),
+                    "{font:?} {i} is late"
+                );
                 assert!(!mixer.fill(&mut head), "{font:?} {i} still plays");
             }
         }
@@ -430,9 +458,9 @@ mod tests {
     #[test]
     fn sounds_overlap_until_hushed() {
         let mut mixer = Mixer::new(Box::new(embedded));
-        let mut walk = Walk::default();
+        let mut takes = Takes::default();
         let mut play = |mixer: &mut Mixer, cue| {
-            let clip = walk.clip(cue, None, 0);
+            let clip = takes.clip(cue, 0);
             mixer.take(Sound::Play {
                 font: Font::Bowls,
                 clip,
@@ -453,6 +481,22 @@ mod tests {
             mixer.fill(&mut pcm);
         }
         assert!(mixer.voices.is_empty());
+    }
+
+    /// Click needs no file: a cue is the tick of a controller's speaker, quieter, and over
+    /// when the tick is.
+    #[test]
+    fn a_tick_plays_without_a_file() {
+        let mut mixer = Mixer::new(Box::new(|_| None));
+        for cue in MenuPulse::ALL {
+            mixer.take(Sound::Tick { cue, gain: 1.0 });
+            let tick = haptics::speaker(&Feel::pad(cue), RATE);
+            let mut pcm = vec![0.0; tick.len() + 2];
+            assert!(mixer.fill(&mut pcm), "{cue:?}");
+            let most = peak(&tick) * TICK_GAIN;
+            assert!((peak(&pcm) - most).abs() < most * 0.05, "{cue:?}");
+            assert!(!mixer.fill(&mut pcm), "{cue:?} still plays");
+        }
     }
 
     /// The output opens with a sound and not before, and closes once a hush has faded out.
@@ -482,7 +526,7 @@ mod tests {
         });
         let next = || rx.recv_timeout(Duration::from_secs(10)).expect("a step");
         sink(Sound::Hush);
-        let clip = super::super::Clip(STEPS[0][0]);
+        let clip = super::super::Clip(0);
         sink(Sound::Play {
             font: Font::Tape,
             clip,
@@ -502,6 +546,65 @@ mod tests {
         assert_eq!((next(), next()), ("open", "heard"));
         drop(sink);
         thread.expect("a thread").join().expect("no panic");
+    }
+
+    /// A direction held for ten seconds, a repeat every 160 ms: the last six steps are no
+    /// louder than the first six, the limiter stays idle, and no more than two steps sound at
+    /// one moment. A step sounds while it is within 20 dB of a step's loudest 10 ms.
+    #[test]
+    fn a_held_direction_stays_level() {
+        const EVERY: usize = RATE as usize * 160 / 1000 * 2;
+        const GRAIN: usize = RATE as usize / 100 * 2;
+        // What the console plays a repeat at.
+        const REPEAT: f32 = 0.6;
+        // `from` steps into a hold, `count` steps: each at `gain(i)`, the mix a step long.
+        let held = |font, screen, from: usize, count: usize, gain: &dyn Fn(usize) -> f32| {
+            let mut mixer = Mixer::new(Box::new(embedded));
+            let mut takes = Takes::default();
+            for _ in 0..from {
+                takes.clip(MenuPulse::Move, screen);
+            }
+            let mut mix = vec![0.0; count * EVERY];
+            for (i, step) in mix.chunks_exact_mut(EVERY).enumerate() {
+                let clip = takes.clip(MenuPulse::Move, screen);
+                let gain = gain(i);
+                mixer.take(Sound::Play { font, clip, gain });
+                mixer.fill(step);
+            }
+            mix
+        };
+        let power = |pcm: &[f32]| pcm.iter().map(|s| s * s).sum::<f32>() / pcm.len() as f32;
+        for font in Font::ALL.into_iter().skip(2) {
+            for screen in 0..3 {
+                let mix = held(font, screen, 0, 62, &|_| REPEAT);
+                let grew = 10.0 * (power(&mix[56 * EVERY..]) / power(&mix[..6 * EVERY])).log10();
+                assert!(grew < 0.1, "{font:?} {screen}: {grew} dB louder");
+                assert!(peak(&mix) < 0.8, "{font:?} {screen}: {}", peak(&mix));
+                // Each take by itself, under the nine steps after it: a tenth voice is dropped.
+                let alone: Vec<Vec<f32>> = (0..4)
+                    .map(|take| {
+                        let only = |i: usize| if i == 0 { REPEAT } else { 0.0 };
+                        let mix = held(font, screen, take, 10, &only);
+                        mix.chunks_exact(GRAIN).map(power).collect()
+                    })
+                    .collect();
+                let top = alone.iter().flatten().cloned().fold(0.0, f32::max);
+                let grains = EVERY / GRAIN;
+                for (now, at) in (0..4).flat_map(|now| (0..grains).map(move |at| (now, at))) {
+                    let sounds = |ago: &usize| alone[(now + 4 - ago % 4) % 4][ago * grains + at];
+                    let together = (0..10).filter(|ago| sounds(ago) > top / 100.0).count();
+                    assert!(together <= 2, "{font:?} {screen}: {together} steps at once");
+                }
+            }
+        }
+    }
+
+    /// The fonts together stay under the room the apps give them: 6 MB.
+    #[test]
+    fn the_fonts_stay_small() {
+        let fonts = Font::ALL.into_iter().filter_map(embedded);
+        let bytes: usize = fonts.map(|file| file.len()).sum();
+        assert!(bytes < 6 << 20, "{bytes} bytes");
     }
 
     #[test]

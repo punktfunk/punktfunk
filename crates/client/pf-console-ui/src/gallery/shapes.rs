@@ -29,12 +29,15 @@ const SHAPES: &[(&str, Shows, Over)] = &[
     ("list", Shows::List, Over::Title),
     ("aside", Shows::Aside, Over::Title),
     ("columns", Shows::Columns(4), Over::Tabs(4)),
+    ("sides", Shows::Sides, Over::Tabs(4)),
     ("picture", Shows::Picture, Over::Title),
     ("cover", Shows::Cover, Over::Title),
     ("home", Shows::Home, Over::Tabs(1)),
     ("typing", Shows::Typing, Over::Title),
     ("pin", Shows::Pin, Over::Title),
     ("statement", Shows::Statement, Over::Tabs(1)),
+    ("says", Shows::Says, Over::Tabs(1)),
+    ("finding", Shows::Finding, Over::Tabs(2)),
     ("tiles", Shows::Tiles, Over::Tabs(1)),
     ("hung", Shows::Hung, Over::Tabs(1)),
 ];
@@ -154,7 +157,7 @@ fn Part(kind: &'static str) -> Element {
     let host = |name: &str, on: bool| Mark::Host {
         name: name.to_owned(),
         os: "windows".into(),
-        on,
+        on: Some(on),
     };
     let players = |n: u8| (1..=n).map(Player::player).collect::<Vec<_>>();
     let state = || {
@@ -227,6 +230,8 @@ fn Part(kind: &'static str) -> Element {
                 (HintKey::Back, "Back"),
                 (HintKey::Tertiary, "Details"),
                 (HintKey::Secondary, "Options"),
+                (HintKey::View, "Search"),
+                (HintKey::Triggers, "Letter"),
                 (HintKey::Shoulders, "Tabs"),
                 (HintKey::Adjust, "Change"),
                 (HintKey::Menu, "Split screen"),

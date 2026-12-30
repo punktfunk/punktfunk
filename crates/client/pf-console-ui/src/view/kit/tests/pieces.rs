@@ -1,8 +1,8 @@
 //! The pieces a page is made of, as a pad and a pointer meet them.
 
 use super::*;
-use crate::view::kit::{Button, Card, Chip, End, Mark, Menu, Place, Row, Sections, Sheet};
-use crate::view::kit::{Statement, Swatch, Tile};
+use crate::view::kit::{Act, SaysPage, Statement, Swatch, Tile};
+use crate::view::kit::{Button, Card, Chip, End, Mark, Menu, Pairs, Place, Row, Sections, Sheet};
 use crate::widgets::sheet::Shape;
 
 /// What was asked for, in the order it was.
@@ -193,8 +193,8 @@ fn what_waits_keeps_focus_and_what_is_off_has_none() {
     assert_eq!(bed.screen.did, ["tile", "done"]);
 }
 
-/// A menu starts at its point. Where it does not fit there it moves left and up until it does, and
-/// one that is longer than the screen is cut and scrolls.
+/// A menu starts at its point. Where it does not fit there it moves left and up until it does, at the
+/// page's margin, and one that is longer than the screen is cut and scrolls.
 #[test]
 fn a_menu_stays_on_the_screen() {
     let card = |x, y, more| {
@@ -210,7 +210,7 @@ fn a_menu_stays_on_the_screen() {
         (300.0, 3.0 * 46.0 + 2.0 * 2.0 + 16.0)
     );
     let (far, area) = card(9_000.0, 9_000.0, 0);
-    assert_eq!((far.right, far.bottom), (area.right, area.bottom));
+    assert_eq!((far.right, far.bottom), (area.right - 40.0, area.bottom));
     assert_eq!((far.width(), far.height()), (at.width(), at.height()));
     let (long, area) = card(200.0, 120.0, 40);
     assert!(
@@ -234,19 +234,23 @@ fn a_sheet_hangs_under_its_band() {
     assert_eq!(bed.screen.did, ["close"]);
 }
 
-/// What `of` draws, once the focus plate rests on `id`.
-pub(super) fn at_rest(of: fn(()) -> Element, id: &str) -> Host<()> {
+fn frame(host: &mut Host<()>) {
     let fonts = crate::theme::test_fonts(&[]);
     let (ui, rect, dt) = (Frame::default(), Rect::from_wh(600.0, 600.0), 1.0 / 60.0);
     let canvas = skia_safe::utils::new_null_canvas();
+    crate::render::frame_begins();
+    let same = |_: &mut Host<()>, (): ()| ();
+    Host::frame(host, |h| h, (), &canvas, &ui, &fonts, rect, 1.0, dt, same);
+}
+
+/// Frames of `host` until all in it is at rest.
+fn frames(host: &mut Host<()>) {
+    (0..90).for_each(|_| frame(host));
+}
+
+/// What `of` draws, once the focus plate rests on `id`.
+pub(super) fn at_rest(of: fn(()) -> Element, id: &str) -> Host<()> {
     let mut host = Host::new(of);
-    let frames = |host: &mut Host<()>| {
-        for _ in 0..90 {
-            crate::render::frame_begins();
-            let same = |_: &mut Host<()>, (): ()| ();
-            Host::frame(host, |h| h, (), &canvas, &ui, &fonts, rect, 1.0, dt, same);
-        }
-    };
     frames(&mut host);
     assert!(host.tree().focus_on(id, &mut |_, _| false), "{id}");
     frames(&mut host);
@@ -323,4 +327,97 @@ fn buttons_with_long_labels_stay_in_their_row() {
             "{name}"
         );
     }
+}
+
+fn two_long_acts(_: ()) -> Element {
+    let act = |id| Act {
+        id,
+        label: "A label that is long",
+        icon: None,
+    };
+    rsx! {
+        column { width: 390.0, height: 600.0,
+            SaysPage {
+                icon: "moon", sentence: "Den sleeps", acts: vec![act("one"), act("two")], on: 0,
+                onpress: |_| (), onfocus: |_| (),
+            }
+        }
+    }
+}
+
+/// On a phone the buttons under a sentence keep to the page's margins, however long their labels are.
+#[test]
+fn buttons_under_a_sentence_keep_to_the_margins() {
+    let mut host = at_rest(two_long_acts, "one");
+    for id in ["one", "two"] {
+        let at = host.tree().rect(id).unwrap();
+        assert!(at.left >= 20.0 && at.right <= 370.0, "{id}: {at:?}");
+    }
+    assert_eq!(cut(&mut host), [""; 0]);
+}
+
+/// Rows as wide as a phone's list, with more to say than a line holds.
+fn wordy_rows(_: ()) -> Element {
+    let on_off = || Some("Switched on".to_owned());
+    rsx! {
+        column { width: 334.0,
+            Row { id: "one", label: "Rows", value: "All of them", end: End::Steps }
+            Row { id: "two", label: "Steam Controller 2 over Bluetooth", value: "Allow access" }
+            Row { id: "value", label: "Name", hint: "Optional, like the living room or the attic" }
+            Row { id: "step", label: "Start every stream on the whole screen", value: on_off(), end: End::Steps }
+            Row { id: "note", label: "Restart", note: "Someone else may be signed in, or an app may keep it from that" }
+        }
+    }
+}
+
+/// The words that `host` draws in one frame.
+pub(super) fn words(host: &mut Host<()>) -> Vec<Run> {
+    frames(host);
+    crate::textprobe::begin();
+    frame(host);
+    crate::textprobe::end()
+}
+
+/// The words that `host` cuts.
+fn cut(host: &mut Host<()>) -> Vec<String> {
+    let cut = words(host).into_iter().filter(|r| r.cut);
+    cut.map(|r| r.text).collect()
+}
+
+/// What does not fit on a row's line goes on under it, and the row is higher where that takes more than
+/// two lines. Focus, which gives a value its arrows, moves no word to another line.
+#[test]
+fn a_row_says_all_of_a_long_label_value_or_note() {
+    let mut host = at_rest(wordy_rows, "one");
+    assert_eq!(cut(&mut host), [""; 0]);
+    let high = |host: &mut Host<()>, id: &str| host.tree().rect(id).unwrap().height() as f64;
+    let two = ["one", "two", "value"].map(|id| high(&mut host, id));
+    assert_eq!(two, [size::ROW_H; 3], "two lines fit in a row");
+    let step = high(&mut host, "step");
+    assert!(step > size::ROW_H && high(&mut host, "note") > size::ROW_H);
+    assert_eq!(high(&mut at_rest(wordy_rows, "step"), "step"), step);
+}
+
+/// Two facts in a column that is too narrow for the names and the values of both.
+fn narrow_facts(_: ()) -> Element {
+    let pairs = [
+        ("Standard-Voreinstellung", "Standardeinstellungen"),
+        ("Address", "192.0.2.7"),
+    ];
+    let pairs = pairs.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    rsx! {
+        column { width: 270.0,
+            Pairs { pairs: pairs.to_vec() }
+            Row { id: "after", label: "After" }
+        }
+    }
+}
+
+/// A fact whose name or value has no room goes on over more lines, and what follows makes way.
+#[test]
+fn facts_in_a_narrow_column_are_whole() {
+    let mut host = at_rest(narrow_facts, "after");
+    assert_eq!(cut(&mut host), [""; 0]);
+    let three_lines = 3.0 * 18.0 + 9.0;
+    assert_eq!(host.tree().rect("after").unwrap().top, three_lines);
 }

@@ -85,7 +85,8 @@ pub(super) async fn as_device(
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-/// Every file under `dir`, by its path there.
+/// Every file under `dir`, by its path there, less the first-seen times: listing the library
+/// writes those, so a refused request that lists it does too.
 pub(super) fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -94,7 +95,7 @@ pub(super) fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 todo.push(path);
-            } else {
+            } else if !path.ends_with("title-first-seen.json") {
                 let bytes = std::fs::read(&path).unwrap();
                 out.insert(path.strip_prefix(dir).unwrap().to_path_buf(), bytes);
             }

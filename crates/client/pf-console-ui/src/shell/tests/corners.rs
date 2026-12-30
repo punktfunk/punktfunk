@@ -9,12 +9,10 @@ use super::{finish_motion, shell, Shell};
 use crate::console::Viewport;
 use crate::dump::Dump;
 use crate::screens::home::HomeScreen;
-use crate::screens::pad_menu::{PadMenuScreen, Row};
 use crate::screens::Screen;
 use crate::shell::Tab;
 use crate::theme::corner;
 use crate::theme::shapes::{self, Shape};
-use crate::view::Hosted;
 use pf_client_core::menu_nav::PadInfo;
 
 /// A device px of slack for the rounding between a layout and a draw.
@@ -149,20 +147,20 @@ fn scenes(size: ((i32, i32), Option<f64>)) -> Vec<(&'static str, Vec<Shape>, [us
     assert!(s.switch_tab(Tab::Players));
     finish_motion(&mut s);
     out.push(("the board", settled(&mut s, size, &pads), [1, 3]));
-    // A controller's menu: its card and its rows.
-    let rows = vec![Row::Player, Row::Identify, Row::ChangeOrder, Row::Forget];
-    let menu = Screen::PadMenu(Hosted::of(PadMenuScreen::new(&pads[1], rows)));
-    let (mut s, _c, _l) = shell(vec![Screen::Home(HomeScreen::new()), menu]);
-    s.fake_clock = Some((100.0, 1.0 / 60.0));
-    out.push(("a controller's menu", settled(&mut s, size, &pads), [1, 0]));
-    // The map's screen, its cells and their tags, with one side, two and four.
+    // The map's cells and their tags, with one side, two and four. Its title and its keys keep the
+    // cells out of the sheet's corners.
     let rig = map::Rig::new(Dump::probe(size.0, size.1));
     for (name, n) in [("the map of one side", 1), ("of two", 2), ("of four", 4)] {
-        let mut m = Case::new(n, n as u8).open(&rig);
+        // Over a stream: a console's tile under the map can hold a tag of the map's too.
+        let case = Case {
+            stream: true,
+            ..Case::new(n, n as u8)
+        };
+        let mut m = case.open(&rig);
         m.draw(map::SETTLE);
         shapes::begin();
         m.draw(1);
-        out.push((name, drawn(), [n, n]));
+        out.push((name, drawn(), [0, n]));
     }
     out
 }
@@ -192,7 +190,7 @@ fn check(judge: Judge, which: usize) -> String {
     report
 }
 
-/// A controller's menu and its rows, the map's screen and its cells, the chip and its tags.
+/// A controller's menu and its rows, the chip and its tags.
 #[test]
 fn nested_corners_share_a_centre() {
     let nested = |o: &Shape, i: &Shape| (!tag_in_a_corner(o, i)).then(|| nesting(o, i)).flatten();

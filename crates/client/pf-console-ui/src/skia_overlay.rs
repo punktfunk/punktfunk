@@ -462,6 +462,13 @@ impl Side {
             resizing: ctx.resizing,
             ring: ctx.ring,
         };
+        if self.stream.ring.open() {
+            let shell = self.shell.as_ref();
+            let plays = shell.and_then(Shell::dialed_plays);
+            let k = shell.map_or(1.0, |s| s.last_k);
+            let picture = (plays.as_ref()).and_then(|p| crate::screens::map::picture(p, k));
+            self.stream.ring.set_plays(plays.as_ref(), picture);
+        }
         let plain = crate::theme::Frame::default();
         let (look, map) = over_stream(&mut self.shell, &plain, ctx);
         let draws = self.stream.set(&facts, map, look, fonts);
@@ -785,8 +792,8 @@ impl Overlay for SkiaOverlay {
         self.shell_mut(side)?.take_map_action()
     }
 
-    fn map_asked(&mut self, side: SideId) -> bool {
-        self.shell_mut(side).is_some_and(Shell::map_asked)
+    fn map_asked(&mut self, side: SideId) -> Option<Who> {
+        self.shell_mut(side)?.map_asked()
     }
 
     fn ring_asked_map(&mut self, side: SideId) -> bool {

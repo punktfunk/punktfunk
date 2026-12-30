@@ -14,9 +14,10 @@
 //! answer `err = 0` or the kernel stalls ~5 s per command.
 
 use super::steam_proto::{
-    btn, feature_reports, parse_steam_output, sc_merge_frame, serial_reply, serialize_deck_state,
-    serialize_sc_state, ScState, SteamFeedback, SteamModel, SteamState, DECK_REPORT_PERIOD,
-    STEAMDECK_RDESC, STEAM_REPORT_LEN, STEAM_VENDOR,
+    btn, deck_serial, feature_reply, feature_reports, parse_steam_output, sc_feature_reply,
+    sc_merge_frame, sc_serial, serialize_deck_state, serialize_sc_state, ScState, SteamFeedback,
+    SteamModel, SteamState, DECK_REPORT_PERIOD, RDESC_DECK_CTRL, RDESC_SC_CTRL, STEAM_REPORT_LEN,
+    STEAM_VENDOR,
 };
 use crate::uhid_abi::{UhidDevice, UhidEvent};
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
@@ -49,21 +50,22 @@ fn try_clear_lizard_mode() {
 }
 
 /// The `CREATE2` identity of pad `index` as `model`: what this host opens, and what the seat
-/// broker builds for a seat.
+/// broker builds for a seat. The descriptor and version are those of the physical pad's
+/// controller interface.
 pub(crate) fn identity(index: u8, model: SteamModel) -> crate::uhid_abi::Identity {
-    let (name, phys, uniq) = match model {
-        SteamModel::Deck => ("Steam Deck", "steam", "steam"),
-        SteamModel::Controller => ("Steam Controller", "steamctrl", "steamctrl"),
+    let (name, tag, rdesc) = match model {
+        SteamModel::Deck => ("Steam Deck", "steam", RDESC_DECK_CTRL),
+        SteamModel::Controller => ("Steam Controller", "steamctrl", RDESC_SC_CTRL),
     };
     crate::uhid_abi::Identity {
         bus: crate::uhid_abi::BUS_USB,
         name: format!("Punktfunk {name} {index}"),
-        phys: format!("punktfunk/{phys}/{index}"),
-        uniq: format!("punktfunk-{uniq}-{index}"),
-        rdesc: STEAMDECK_RDESC,
+        phys: format!("punktfunk/{tag}/{index}"),
+        uniq: format!("punktfunk-{tag}-{index}"),
+        rdesc,
         vendor: STEAM_VENDOR,
         product: model.product(),
-        version: 0x0100,
+        version: 0x0110,
     }
 }
 
@@ -75,6 +77,9 @@ pub struct SteamDeckPad {
     created: Instant,
     /// Continuous `b9.6` hold start for [`MENU_HOLD_CAP`]; `None` while released.
     menu_hold_since: Option<Instant>,
+    /// Last feature SET, command byte first; the next GET answers it.
+    last_set: Vec<u8>,
+    serial: String,
 }
 
 impl SteamDeckPad {
@@ -98,6 +103,11 @@ impl SteamDeckPad {
             seq: 0,
             created: Instant::now(),
             menu_hold_since: None,
+            last_set: Vec::new(),
+            serial: match model {
+                SteamModel::Deck => deck_serial(index),
+                SteamModel::Controller => sc_serial(index),
+            },
         })
     }
 
@@ -141,19 +151,29 @@ impl SteamDeckPad {
         buttons
     }
 
-    /// Non-blocking. Answer GET_REPORT with the serial; `poll` acks SET_REPORT. A Deck's `0xEB`
-    /// write is rumble and its trackpad haptics go back; a Steam Controller's writes go back.
+    /// Non-blocking. Answer GET_REPORT as the pad answers its last SET; `poll` acks SET_REPORT.
+    /// A Deck's `0xEB` write is rumble and its trackpad haptics go back; a Steam Controller's
+    /// writes go back. Every frame leads with report id 0, which the kernel adds and strips.
     pub fn service(&mut self) -> SteamFeedback {
         let mut fb = SteamFeedback::default();
         let model = self.model;
-        self.dev.poll(|dev, ev| match ev {
-            UhidEvent::Output(data) | UhidEvent::SetReport(data) => match model {
-                SteamModel::Deck => fb.merge(parse_steam_output(data)),
-                // `data` leads with report id 0.
-                SteamModel::Controller => fb.forward_sc_set(data.get(1..).unwrap_or_default()),
-            },
-            UhidEvent::GetReport { id, .. } => {
-                let _ = dev.reply_get_report(id, Some(&serial_reply("PUNKTFUNK01")));
+        let (last_set, serial) = (&mut self.last_set, &self.serial);
+        self.dev.poll(|dev, ev| {
+            if let UhidEvent::SetReport(data) = &ev {
+                *last_set = data.get(1..).unwrap_or_default().to_vec();
+            }
+            match ev {
+                UhidEvent::Output(data) | UhidEvent::SetReport(data) => match model {
+                    SteamModel::Deck => fb.merge(parse_steam_output(data)),
+                    SteamModel::Controller => fb.forward_sc_set(data.get(1..).unwrap_or_default()),
+                },
+                UhidEvent::GetReport { id, .. } => {
+                    let reply = match model {
+                        SteamModel::Deck => feature_reply(last_set, serial),
+                        SteamModel::Controller => sc_feature_reply(last_set, serial),
+                    };
+                    let _ = dev.reply_get_report(id, Some(&[&[0][..], &reply].concat()));
+                }
             }
         });
         fb
@@ -291,7 +311,7 @@ impl PadProto for SteamProto {
     }
 
     fn apply_rich(&self, st: &mut SteamState, rich: RichInput) {
-        st.apply_rich(rich);
+        st.apply_rich(rich, Instant::now());
     }
 
     fn write_state(&self, pad: &mut DeckTransport, st: &SteamState) {
@@ -314,7 +334,7 @@ impl PadProto for SteamProto {
 
     /// Every write to a uhid Deck is one report. The USB transports keep the period themselves
     /// and always have the latest state.
-    fn report_period(&self, pad: &DeckTransport) -> Option<Duration> {
+    fn report_period(&self, pad: &DeckTransport, _st: &SteamState) -> Option<Duration> {
         matches!(pad, DeckTransport::Uhid(_)).then_some(DECK_REPORT_PERIOD)
     }
 }
@@ -384,8 +404,8 @@ impl ScTransport {
 /// Steam's feature writes back ([`ScState`]); any other client drives the typed mapping.
 ///
 /// Typed: one stick + two pads + two grips ([`sc_from_gamepad`]/[`serialize_sc_state`]).
-/// Wire right stick drives the right pad; left-pad contact shadows the left stick;
-/// PADDLE1/2 land on the two grips (3/4 fold via remap). No FF: the pad has no motors.
+/// Wire right stick drives the right pad; PADDLE1/2 land on the two grips (3/4 fold via
+/// remap). No FF: the pad has no motors.
 pub struct ScProto {
     /// Fold for wire paddles beyond the SC's two grips (PADDLE3/4).
     remap: crate::steam_remap::RemapConfig,
@@ -437,6 +457,11 @@ impl PadProto for ScProto {
 
     fn write_state(&self, pad: &mut ScTransport, st: &ScState) {
         pad.write_state(st);
+    }
+
+    /// The typed mapping reports at the period the pad's attributes declare.
+    fn report_period(&self, _pad: &ScTransport, st: &ScState) -> Option<Duration> {
+        (!st.mirrors()).then_some(DECK_REPORT_PERIOD)
     }
 
     /// Serial GET_REPORT, and the stack's feature SETs back to the physical pad on 0xCD. The pad
@@ -510,16 +535,19 @@ mod tests {
         let mut pad = SteamDeckPad::open(0).expect("open SteamDeckPad (/dev/uhid + input group?)");
         // Service past MODE_ENTER; hid-steam registers the gamepad before the IMU.
         let mut st = SteamState::from_gamepad(gs::BTN_A | gs::BTN_PADDLE2, 0, 0, 0, 0, 0, 0);
-        st.apply_rich(RichInput::TouchpadEx {
-            pad: 0,
-            surface: 1,
-            finger: 0,
-            touch: true,
-            click: false,
-            x: -8000,
-            y: 9000,
-            pressure: 0,
-        });
+        st.apply_rich(
+            RichInput::TouchpadEx {
+                pad: 0,
+                surface: 1,
+                finger: 0,
+                touch: true,
+                click: false,
+                x: -8000,
+                y: 9000,
+                pressure: 0,
+            },
+            Instant::now(),
+        );
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(1200) {
             let _ = pad.service();

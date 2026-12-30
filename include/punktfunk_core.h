@@ -132,6 +132,9 @@
 // mango, a dwl-based wlroots compositor, which creates named headless outputs.
 #define PUNKTFUNK_COMPOSITOR_MANGO 9
 
+// Aqueous, a River fork on wlroots, which creates virtual outputs at runtime.
+#define PUNKTFUNK_COMPOSITOR_AQUEOUS 10
+
 // Gamepad-backend preference for [`punktfunk_connect_ex2`]: which virtual pad
 // the host creates. Precedence: client choice > `PUNKTFUNK_GAMEPAD` env > X-Box 360.
 // `AUTO` (or unrecognized) = host decides. Resolved via [`punktfunk_connection_gamepad`].
@@ -686,7 +689,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 116
+#define PUNKTFUNK_ABI_VERSION 117
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.

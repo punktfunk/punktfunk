@@ -834,6 +834,61 @@ mod tests {
         }
     }
 
+    /// Two wired ends are no measured link: this client's own controller reports the floor.
+    #[test]
+    fn two_known_ports_leave_the_link_unmeasured() {
+        let (_host_tp, session) = idle_client_session(0);
+        let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
+        let port = crate::quic::LinkFacts {
+            kind: crate::transport::IFACE_KIND_ETHERNET,
+            mbps: 1_000,
+        };
+        *shared.client_link.lock().unwrap() = port;
+        let mut host = shared.host_link.lock().unwrap();
+        (host.iface_kind, host.link_mbps) = (port.kind, port.mbps);
+        drop(host);
+        let (mut pump, _ctrl, _fb) = test_pump(session, shared, crate::quic::Codec::H265);
+        let mut lp = pump.start_loop();
+        let (_, tick) = pump.feed_driver(&mut lp, 0);
+        let told = tick.actions.iter().find_map(|a| match a {
+            crate::abr::Action::LinkRate(kbps) => Some(*kbps),
+            _ => None,
+        });
+        assert_eq!(told, Some(800_000));
+    }
+
+    /// An Automatic session that opened above 70 % of this device's own wired port steps down
+    /// to it. A radio's rate and an unknown port bound nothing.
+    #[test]
+    fn automatic_keeps_under_this_devices_own_wired_port() {
+        use crate::transport::{IFACE_KIND_ETHERNET, IFACE_KIND_OTHER, IFACE_KIND_WIFI};
+        let asked = |kind, mbps| {
+            let (_host_tp, session) = idle_client_session(0);
+            let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
+            *shared.client_link.lock().unwrap() = crate::quic::LinkFacts { kind, mbps };
+            let (mut pump, _ctrl, _fb) = test_pump(session, shared, crate::quic::Codec::H265);
+            (pump.bitrate_kbps, pump.resolved_bitrate_kbps) = (0, 90_000);
+            let base = Instant::now();
+            let mut driver = pump.feed(base).driver;
+            let mut st = crate::stats::Stats::default();
+            (0..3_000u64).find_map(|ms| {
+                st.packets_received += 1;
+                st.bytes_received += 1_400;
+                driver.on_stats(&st);
+                let tick = driver.tick(base + Duration::from_millis(ms));
+                tick.actions.into_iter().find_map(|a| match a {
+                    crate::abr::Action::SetBitrate(kbps) => Some(kbps),
+                    _ => None,
+                })
+            })
+        };
+        assert_eq!(asked(IFACE_KIND_ETHERNET, 100), Some(70_000));
+        assert_eq!(asked(IFACE_KIND_ETHERNET, 1_000), None);
+        assert_eq!(asked(IFACE_KIND_ETHERNET, 0), None);
+        assert_eq!(asked(IFACE_KIND_WIFI, 100), None);
+        assert_eq!(asked(IFACE_KIND_OTHER, 100), None);
+    }
+
     /// An idle pump takes the long wait; each timer it serves keeps the 1 ms one. Not built
     /// here: a ramp and a parked partial, which need a ramping host and a lossy frame.
     #[test]

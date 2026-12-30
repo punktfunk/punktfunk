@@ -150,6 +150,7 @@ pub fn display(b: &mut Build) {
             "niri",
             "Umbriel",
             "mango",
+            "Aqueous",
             "wlroots (Sway)",
             "gamescope",
         ],

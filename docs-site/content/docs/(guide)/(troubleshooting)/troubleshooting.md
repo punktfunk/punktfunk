@@ -149,6 +149,7 @@ The host also checks itself. Open its [web console](/docs/web-console) and go to
 | [Linux on ARM, Steam Frame](/docs/linux-arm#troubleshooting) | [niri](/docs/niri#troubleshooting) |
 | | [Umbriel](/docs/umbriel#troubleshooting) |
 | | [mango](/docs/mango#troubleshooting) |
+| | [Aqueous](/docs/aqueous#troubleshooting) |
 | | [COSMIC](/docs/cosmic#troubleshooting) |
 
 ## What the health checks mean

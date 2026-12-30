@@ -26,6 +26,7 @@ mod art;
 mod custom;
 mod detect;
 pub mod downloads;
+mod first_seen;
 mod hidden;
 mod launch;
 mod metadata;
@@ -40,6 +41,7 @@ pub use age_limit::*;
 pub use art::*;
 pub use custom::*;
 pub use detect::*;
+pub(crate) use first_seen::first_seen;
 pub use hidden::*;
 pub use launch::*;
 pub use metadata::*;
@@ -298,6 +300,11 @@ pub struct GameEntry {
     /// time from `library-stats.json`, never stored on the entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stats: Option<EntryStats>,
+    /// Unix ms this host first listed the title, kept when it leaves and returns. 0 for one
+    /// listed before the host kept the time. Absent on the Game Mode tile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = u64, required = false)]
+    pub first_seen_unix_ms: Option<u64>,
     /// The stream settings this host sets for the title (`overrides.rs`), resolved: its own, a
     /// shared override's with that one's `name`, or its source's. Joined at read time.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -556,14 +563,19 @@ fn box_folders(dir: &Path) -> Vec<(PathBuf, &'static str)> {
 }
 
 /// The [`Stamps`] of the library files in `dir` that every view reads. On a door that is the
-/// box's copy of the owner's library, which the supervisor rewrites with no event.
+/// box's copy of the owner's library, which the supervisor rewrites with no event. The owner's
+/// play stats are left out: they move once a minute while a game runs, and no host announces that.
 pub(crate) fn copy_stamp(dir: &Path) -> Stamps {
-    stamps(box_folders(dir))
+    let mut stamps = stamps(box_folders(dir));
+    let stats = dir.join(pf_paths::seat::PLAY_STATS);
+    stamps.retain(|(path, ..)| *path != *stats.as_os_str());
+    stamps
 }
 
 /// Every file the list is built from is named `library*` in the library dir, or sits in its
-/// `library-metadata` folder or the view's own layer; a seat that reads the box's library adds
-/// its own play stats and own titles. A file outside that rule would leave a stale list.
+/// `library-metadata` folder or the view's own layer. A seat that reads the box's library adds
+/// its own play stats and own titles, a box its seats' play stats ([`seat_folders`]), and a door
+/// the owner's first-seen times. A file outside that rule would leave a stale list.
 fn inputs(view: &View) -> Inputs {
     let dir = pf_paths::seat::library_dir();
     let own = pf_paths::config_dir();
@@ -574,6 +586,11 @@ fn inputs(view: &View) -> Inputs {
     if let Some(layer) = view.own_dir() {
         folders.push((layer, ""));
     }
+    if pf_paths::seat::role().is_door() {
+        folders.push((dir.clone(), pf_paths::seat::FIRST_SEEN));
+    }
+    let seats = seat_folders().into_iter();
+    folders.extend(seats.map(|(_, dir)| (dir, pf_paths::seat::PLAY_STATS)));
     let writes = WRITES.load(std::sync::atomic::Ordering::Acquire);
     (dir, writes, stamps(folders))
 }
@@ -649,6 +666,8 @@ fn collect_games(view: &View) -> Vec<GameEntry> {
     // Every row of the box's passes [`source_off`]: its source's toggle and the seat rules. The
     // profile's own titles are its account's: no rule for the box's rows applies to them.
     let mut rows = load_custom();
+    // Before the toggles: a source switched off and on again is not new.
+    let seen = first_seen(rows.iter().chain(&own_entries(view)));
     rows.retain(|e| !source_off(e, &gate));
     let own = own_beside(view, &rows);
     let mut games: Vec<GameEntry> = rows
@@ -659,6 +678,7 @@ fn collect_games(view: &View) -> Vec<GameEntry> {
         .collect();
     for g in &mut games {
         g.stats = stats.get(&g.id).map(|t| t.entry(None));
+        g.first_seen_unix_ms = seen.get(&g.id).copied();
         g.overrides = overrides.resolve(&g.id);
         fills.apply(g);
     }
@@ -696,6 +716,7 @@ pub(crate) fn game_mode_entry(gamescope_session: bool, contract_seat: bool) -> O
         detect: DetectSpec::default(),
         on_window: OnWindow::default(),
         stats: None,
+        first_seen_unix_ms: None,
         // A launcher of the host's own: a game override would set a mode for Steam's UI.
         overrides: None,
         ids: BTreeMap::new(),
@@ -789,6 +810,7 @@ mod tests {
             detect: DetectSpec::default(),
             on_window: OnWindow::default(),
             stats: None,
+            first_seen_unix_ms: None,
             overrides: None,
             ids: BTreeMap::new(),
             filled: BTreeMap::new(),

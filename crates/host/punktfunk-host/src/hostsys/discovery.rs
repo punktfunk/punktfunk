@@ -83,6 +83,52 @@ pub struct Advert {
 
 const IP_RECHECK: Duration = Duration::from_secs(10);
 
+/// What the last multicast probe found. The `local_network` check reads it.
+#[cfg(target_os = "macos")]
+static LOCAL_NETWORK_REFUSED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+pub(crate) fn local_network_refused() -> bool {
+    LOCAL_NETWORK_REFUSED.load(Ordering::Relaxed)
+}
+
+/// Whether macOS lets this process send multicast on the LAN. An app without the Local Network
+/// permission gets `EHOSTUNREACH` for every such send. The probe packet has a TTL of 0 and no
+/// loopback, so no machine receives it. `None` without a LAN address or on any other error.
+#[cfg(target_os = "macos")]
+fn lan_multicast_allowed() -> Option<bool> {
+    let IpAddr::V4(ip) = crate::identity::primary_local_ip()? else {
+        return None;
+    };
+    let sock = std::net::UdpSocket::bind((ip, 0)).ok()?;
+    sock.set_multicast_ttl_v4(0).ok()?;
+    sock.set_multicast_loop_v4(false).ok()?;
+    socket2::SockRef::from(&sock)
+        .set_multicast_if_v4(&ip)
+        .ok()?;
+    // An empty DNS header.
+    match sock.send_to(&[0; 12], (Ipv4Addr::new(224, 0, 0, 251), 5353)) {
+        Ok(_) => Some(true),
+        Err(e) if e.kind() == std::io::ErrorKind::HostUnreachable => Some(false),
+        Err(e) => {
+            tracing::debug!(error = %e, "multicast probe did not send");
+            None
+        }
+    }
+}
+
+/// Probes the Local Network permission and pushes its check when the answer changed.
+#[cfg(target_os = "macos")]
+fn note_local_network() {
+    let Some(allowed) = lan_multicast_allowed() else {
+        return;
+    };
+    let refused = !allowed;
+    if LOCAL_NETWORK_REFUSED.swap(refused, Ordering::Relaxed) != refused {
+        crate::diagnostics::catalog::push_local_network();
+    }
+}
+
 /// The addresses an advert carries: the routed one first (loopback while the machine has none),
 /// then this machine's address on a Steam Frame adapter network, which no default route names.
 /// mdns-sd sends each address only on the interface that holds it.
@@ -125,6 +171,8 @@ pub(crate) fn advertise_live<F: PartialEq + std::fmt::Debug + Send + 'static>(
             stop_rx.recv_timeout(IP_RECHECK),
             Err(mpsc::RecvTimeoutError::Timeout)
         ) {
+            #[cfg(target_os = "macos")]
+            note_local_network();
             let now = facts();
             if now == announced {
                 continue;

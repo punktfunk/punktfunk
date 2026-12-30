@@ -110,6 +110,8 @@ final class TouchMouse {
     var send: ((PunktfunkInputEvent) -> Void)?
     /// View-space point → host-mode pixels through the letterbox (pointer mode's moves).
     var hostPoint: ((CGPoint) -> StreamLayerUIView.HostPoint?)?
+    /// Where a touch is in the view. The stream view answers for itself while it moves.
+    var place: (UITouch, UIView) -> CGPoint = { $0.location(in: $1) }
     /// Three-finger vertical swipe crossed the threshold: `true` = show the local soft
     /// keyboard (swipe up), `false` = dismiss it (swipe down). Fires at most once per gesture.
     var onKeyboardGesture: ((Bool) -> Void)?
@@ -180,12 +182,12 @@ final class TouchMouse {
     func began(_ touches: Set<UITouch>, in view: UIView, trackpad: Bool) {
         let starting = lastPos.isEmpty
         for touch in touches {
-            lastPos[ObjectIdentifier(touch)] = touch.location(in: view)
+            lastPos[ObjectIdentifier(touch)] = place(touch, view)
         }
         if starting, let first = touches.first {
             self.trackpad = trackpad
             sessionActive = true
-            startPoint = first.location(in: view)
+            startPoint = place(first, view)
             maxFingers = 0
             moved = false
             scrolling = false
@@ -305,7 +307,7 @@ final class TouchMouse {
     func moved(_ touches: Set<UITouch>, in view: UIView) {
         guard sessionActive else { return }
         for touch in touches where lastPos[ObjectIdentifier(touch)] != nil {
-            lastPos[ObjectIdentifier(touch)] = touch.location(in: view)
+            lastPos[ObjectIdentifier(touch)] = place(touch, view)
         }
         // Dropping below three fingers forgets the keyboard-swipe anchor, so a 3→2→3 bounce
         // re-anchors instead of reading the count change as swipe travel.
@@ -501,12 +503,13 @@ final class TouchMouse {
     /// One finger (and the gesture never became a scroll — dropping back from two fingers to
     /// one must not jerk the cursor).
     private func singleFinger(_ touch: UITouch, in view: UIView) {
-        let loc = touch.location(in: view)
+        let loc = place(touch, view)
         if abs(loc.x - startPoint.x) > Tuning.tapSlop || abs(loc.y - startPoint.y) > Tuning.tapSlop {
             moved = true
         }
         guard trackpad else {
-            if let h = hostPoint?(loc) { // pointer mode: the cursor follows the finger
+            // Pointer mode: the cursor follows the finger, but not the last one of a keyboard swipe.
+            if !kbFired, let h = hostPoint?(loc) {
                 send?(.mouseMoveAbs(x: h.x, y: h.y, surfaceWidth: h.w, surfaceHeight: h.h))
             }
             return

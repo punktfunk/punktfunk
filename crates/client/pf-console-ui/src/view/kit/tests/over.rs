@@ -4,8 +4,8 @@
 use super::*;
 use crate::icons;
 use crate::render::PLATE_OUTSET;
-use crate::theme::Type;
-use crate::view::kit::{pill, Notice, Picker, Pill, Place, Sheet};
+use crate::theme::{size, Type};
+use crate::view::kit::{pill, Menu, Notice, Picker, Pill, Place, Row, Sheet, TileSpec};
 use crate::widgets::notice::{self, Lead, Stand};
 use crate::widgets::sheet::{Shape, TITLE};
 use crate::widgets::{Look, Size, Tag};
@@ -26,6 +26,10 @@ enum Show {
         shape: Shape,
         video: bool,
     },
+    /// A menu with more rows than its screen has room for, over a stream or not.
+    Menu(bool),
+    /// A sheet with more tiles than that.
+    Tiles,
     Notice(Lead, &'static str, &'static str, Vec<&'static str>),
     /// A sheet with nothing on it that has focus, and that a press outside leaves open.
     Stays,
@@ -120,6 +124,29 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
                 List { rows: values(&["Native", "AV1"]), onpick: pick }
             }
         }),
+        Show::Menu(video) => Some(rsx! {
+            Menu { place: Place::Middle, video, onclose: close,
+                for i in 0..LONG {
+                    Row {
+                        key: "{i}",
+                        id: "entry {i}",
+                        low: true,
+                        label: format!("Entry number {i}"),
+                        onpick: move |()| pick(i),
+                    }
+                }
+            }
+        }),
+        Show::Tiles => Some(rsx! {
+            Sheet {
+                title: "Tiles",
+                width: size::SHEET_W,
+                shape: Shape::Card,
+                onclose: close,
+                tiles: (0..LONG).map(tile).collect::<Vec<_>>(),
+                ontile: pick,
+            }
+        }),
         Show::Notice(lead, title, line, buttons) => Some(rsx! {
             Notice {
                 lead, title, line,
@@ -198,6 +225,16 @@ impl Drawn for Stage {
             groups: self.groups.clone(),
             current: self.current.clone(),
         }
+    }
+}
+
+/// How many rows a [`Show::Menu`] has, and how many tiles a [`Show::Tiles`].
+const LONG: usize = 24;
+
+fn tile(i: usize) -> TileSpec {
+    TileSpec {
+        id: Some(format!("entry {i}")),
+        ..TileSpec::new(icons::by_name("monitor").unwrap(), format!("Tile {i}"))
     }
 }
 
@@ -300,7 +337,7 @@ fn a_sheet_keeps_clear_of_a_band_at_the_top() {
             bed.frames(1);
             let card = card(&mut bed);
             // What is over and under the content: the title and the air at both ends.
-            let ends = ((crate::widgets::sheet::top(Shape::Card, 1)) * k) as f32
+            let ends = ((crate::widgets::sheet::top(Shape::Card, 1, false)) * k) as f32
                 + crate::widgets::sheet::foot(Shape::Card, 0.0, k) as f32;
             let wants = (height * k) as f32 + ends;
             let under = (high - wants.min(high * 0.9)) / 2.0 < band;
@@ -314,6 +351,87 @@ fn a_sheet_keeps_clear_of_a_band_at_the_top() {
             stood.push(under);
         }
         assert!(!stood[0] && stood[10], "both ways: {stood:?}");
+    }
+}
+
+/// Every way that a body scrolls in a sheet: what has focus rests whole between the trays, which the
+/// other rows go under.
+#[test]
+fn what_has_focus_in_a_long_sheet_is_clear_of_the_trays() {
+    for (what, name) in [
+        (Show::Menu(false), "menu"),
+        (Show::Menu(true), "menu over a stream"),
+        (Show::Tiles, "tiles"),
+        (Show::Picker, "picker"),
+    ] {
+        let mut bed = stage((1280, 500), 1.0);
+        // No motion to wait for, and no frost: nothing but the trays blurs.
+        bed.ui = Frame::new(bed.ui.ink, true, true, 0.0);
+        show(&mut bed, what);
+        let mut blurred = 0;
+        for way in [[Down; LONG], [Up; LONG]].as_flattened() {
+            bed.go(*way);
+            bed.settle();
+            let on = bed.screen.tree().focused().expect("a row has focus").1;
+            let with = Shot::of(&mut bed);
+            assert_eq!(crate::render::cut_plates(), [], "{name}");
+            crate::textprobe::set_bare(true);
+            let without = Shot::of(&mut bed);
+            crate::textprobe::set_bare(false);
+            assert!(with.same(&without, on), "{name}: {on:?} is blurred");
+            blurred += usize::from(!with.same(&without, bed.rect));
+        }
+        assert!(blurred > LONG, "{name}: trays in {blurred} steps");
+    }
+}
+
+/// A card over a stream lets as much of it through where a tray lies as beside it.
+#[test]
+fn a_tray_over_a_stream_is_as_open_as_its_card() {
+    let mut bed = stage((1280, 800), 1.0);
+    show(&mut bed, Show::Menu(true));
+    (0..LONG / 2).for_each(|_| _ = bed.go(Down));
+    bed.settle();
+    let card = card(&mut bed);
+    let shot = Shot::of(&mut bed);
+    // Past the end of the rows' words, and past the card's own edge.
+    let x = card.right - 40.0;
+    let open = |y: f32| shot.at(x, y)[3];
+    let own = open(card.top + 90.0);
+    assert!((200..=208).contains(&own), "the card is open: {own}");
+    for d in 3..60 {
+        let d = d as f32;
+        for y in [card.top + d, card.bottom - d] {
+            assert!(open(y) <= own + 1, "{} at {y}, the card {own}", open(y));
+        }
+    }
+}
+
+/// A menu with more rows than its screen holds, half way down. Variables as
+/// [`Dump`](crate::dump::Dump) reads them.
+#[test]
+#[ignore]
+fn dump_long_menu() {
+    let d = crate::dump::Dump::from_env((1280, 800));
+    let palette = crate::palette::palette(d.ground_id("violet"));
+    for (what, name) in [
+        (Show::Menu(false), "menu"),
+        (Show::Menu(true), "menu-video"),
+        (Show::Tiles, "tiles"),
+    ] {
+        let video = matches!(what, Show::Menu(true));
+        let mut bed = stage((1280, 800), 1.0);
+        bed.ui = Frame::new(crate::theme::Ink::of(palette), false, false, 0.0);
+        show(&mut bed, what);
+        (0..LONG / 2).for_each(|_| _ = bed.go(Down));
+        bed.settle();
+        let ground = match video {
+            true => Color4f::new(0.0, 0.0, 0.0, 0.0),
+            false => bed.ui.card_face(1.0),
+        };
+        bed.surface.canvas().clear(ground);
+        bed.frames(1);
+        d.save(&mut bed.surface.clone(), &format!("sheet-{name}-half"));
     }
 }
 

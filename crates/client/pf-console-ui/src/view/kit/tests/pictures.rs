@@ -86,8 +86,7 @@ pub(crate) fn title(i: usize) -> Title {
         name: NAMES[i % NAMES.len()].into(),
         facts: vec![of.into(), format!("{} h played", 3 + i * 7 % 90)],
         pictured: true,
-        badge: None,
-        off: false,
+        ..Title::default()
     }
 }
 
@@ -275,6 +274,12 @@ fn next(bed: &mut Bed, at: (f32, f32)) -> Color4f {
 /// `framed` in 160 by 240 on black, or 16 to 9, with its numbers where they belong: its words, and the
 /// pixel at a share of its size.
 fn drawn(framed: Framed) -> (Vec<Run>, impl Fn(f32, f32) -> Color4f) {
+    let goals = framed.goals();
+    drawn_at(framed, &goals)
+}
+
+/// The same with its numbers `at` these.
+fn drawn_at(framed: Framed, at: &[f64]) -> (Vec<Run>, impl Fn(f32, f32) -> Color4f + use<>) {
     let fonts = crate::theme::test_fonts(&[]);
     let mut surface = surfaces::raster_n32_premul((480, 320)).unwrap();
     surface.canvas().clear(Color::BLACK);
@@ -284,8 +289,7 @@ fn drawn(framed: Framed) -> (Vec<Run>, impl Fn(f32, f32) -> Color4f) {
         (160.0, 240.0)
     };
     let rect = Rect::from_xywh(10.0, 10.0, w as f32, h);
-    let at = framed.goals().into_iter();
-    let numbers: Vec<_> = at.map(crate::anim::Spring::rest).collect();
+    let numbers: Vec<_> = at.iter().map(|n| crate::anim::Spring::rest(*n)).collect();
     let look = Look {
         numbers: &numbers,
         ..Look::STILL
@@ -311,6 +315,7 @@ fn framed(front: Front, wide: Option<Wide>) -> Framed {
         name: NAMES[1].into(),
         facts: Vec::new(),
         front,
+        mark: None,
         open: wide.is_some(),
         wide,
         large: false,
@@ -339,6 +344,27 @@ fn a_cover_falls_back_by_what_its_title_has() {
     let (words, at) = drawn(framed(pictured(), None));
     assert!(words.is_empty());
     assert!(at(0.5, 0.3).r + at(0.5, 0.3).g > 0.2);
+}
+
+/// A title with a mark shows that until its picture is there, whether one is on its way or not, and
+/// through the moment in which the picture comes.
+#[test]
+fn a_mark_stands_in_for_a_picture() {
+    let marked = |front, mark: Option<&str>| Framed {
+        mark: mark.map(str::to_owned),
+        ..framed(front, None)
+    };
+    let lit = |c: Color4f| c.r + c.g + c.b;
+    // The last one's picture has only just come.
+    for front in [Front::Waits, Front::Name, pictured()] {
+        let (words, at) = drawn_at(marked(front, Some("steam")), &[0.0; 3]);
+        assert!(words.is_empty(), "the mark says it");
+        let bright = |y: f32| (30..70).any(|x| lit(at(x as f32 / 100.0, y)) > 2.4);
+        assert!(bright(0.5) && !bright(0.2));
+    }
+    let plain = drawn(marked(pictured(), None)).1(0.5, 0.5);
+    let (_, at) = drawn(marked(pictured(), Some("steam")));
+    assert_eq!(at(0.5, 0.5), plain, "its picture covers the mark");
 }
 
 fn pictured() -> Front {
@@ -388,8 +414,8 @@ fn a_badge_stands_on_every_kind() {
     }
 }
 
-/// A picture that is there when the page opens stands in full from its first frame. One that comes
-/// later fades in, and nothing about the page is laid out for it.
+/// A picture that is there when the page opens is as strong as its cover from the first frame. One that
+/// comes later fades in, and nothing about the page is laid out for it.
 #[test]
 fn only_a_picture_that_comes_later_fades_in() {
     let mut bed = shelves();
@@ -411,8 +437,22 @@ fn only_a_picture_that_comes_later_fades_in() {
         "{coming:?}"
     );
 
+    // Over black a cover that has come by some share has that share of each colour.
     let mut bed = shelves();
-    assert_eq!(next(&mut bed, at), there);
+    bed.dt = 0.02;
+    let hue = |c: Color4f| [c.g / c.b, c.r / c.b];
+    let mut seen = 0;
+    while seen < 5 {
+        let now = next(&mut bed, at);
+        if now.b > 0.3 * there.b {
+            let off = hue(now).into_iter().zip(hue(there));
+            assert!(
+                off.into_iter().all(|(a, b)| (a - b).abs() < 0.04),
+                "{now:?}"
+            );
+            seen += 1;
+        }
+    }
 }
 
 /// The cover in focus opens to its wide picture and the others move aside; it closes once focus goes to
@@ -787,60 +827,40 @@ fn lay<P: Clone + PartialEq + 'static>(host: &mut Host<P>, props: P, fonts: &Fon
     Host::lay(host, |h| h, props, &ui, fonts, all, 1.0, DT, step);
 }
 
-/// A cover and the room of the page that it opens are one picture where both have its key: it is drawn
-/// once, whole, on its way from the one place to the other. Under two keys nothing flies.
+/// A cover and the room of the page that it opens are two pictures of two shapes. Neither turns into the
+/// other, though both are said to be of one title.
 #[test]
-fn a_cover_flies_into_the_room_it_opens() {
+fn a_cover_never_flies_into_a_room() {
     let fonts = crate::theme::test_fonts(&[]);
     let all = Rect::from_wh(400.0, 300.0);
-    let mut surface = surfaces::raster_n32_premul((400, 300)).unwrap();
-    for (key, flies) in [("title 0", 1), ("another", 0)] {
-        let tree = SharedTree::default();
-        let (mut shell, mut pages) = (Host::new(Shell), [(); 2].map(|()| Host::new(Shares)));
-        shell.join(&tree);
-        pages.iter_mut().for_each(|page| page.join(&tree));
-        let scopes = [pages[0].scope(), pages[1].scope()];
-        let mut frame = |standing: usize| {
-            crate::render::frame_begins();
-            let pages_up = scopes[..standing].to_vec();
-            lay(&mut shell, ShellProps { pages: pages_up }, &fonts, all);
-            for (i, page) in pages[..standing].iter_mut().enumerate() {
-                let props = SharesProps {
-                    opened: i == 1,
-                    flies_as: ["title 0", key][i].into(),
-                };
-                lay(page, props, &fonts, all);
-            }
-            let canvas = surface.canvas();
-            canvas.clear(Color::BLACK);
-            (shell.tree()).paint(canvas, &Frame::default(), &fonts, 1.0, DT);
-        };
-        (0..3).for_each(|_| frame(1));
-        let (k, c) = springs::NAV.kc();
-        let away = Absent {
-            speed: Speed::Spring(k, c),
-            ..Absent::FADED
-        };
-        tree.borrow_mut().share_pictures(true);
-        tree.borrow_mut().enter(scopes[0]).leave(away);
-        tree.borrow_mut().enter(scopes[1]).come(away);
-        (0..150).for_each(|_| frame(2));
-        assert_eq!(tree.borrow().in_flight().len(), flies, "{key}");
-        if flies == 0 {
-            continue;
+    let tree = SharedTree::default();
+    let (mut shell, mut pages) = (Host::new(Shell), [(); 2].map(|()| Host::new(Shares)));
+    shell.join(&tree);
+    pages.iter_mut().for_each(|page| page.join(&tree));
+    let scopes = [pages[0].scope(), pages[1].scope()];
+    let mut frame = |standing: usize| {
+        crate::render::frame_begins();
+        let pages_up = scopes[..standing].to_vec();
+        lay(&mut shell, ShellProps { pages: pages_up }, &fonts, all);
+        for (i, page) in pages[..standing].iter_mut().enumerate() {
+            let props = SharesProps {
+                opened: i == 1,
+                flies_as: "title 0".into(),
+            };
+            lay(page, props, &fonts, all);
         }
-        let shot = surface.peek_pixels().unwrap();
-        let white = |x: i32, y: i32| shot.get_color((x, y)) == Color::WHITE;
-        let across: Vec<i32> = (0..400).filter(|x| white(*x, 150)).collect();
-        let (left, right) = (across[0], across[across.len() - 1]);
-        assert_eq!(
-            across.len() as i32,
-            right - left + 1,
-            "it is one, and whole"
-        );
-        assert!(
-            (1..100).contains(&left) && (161..399).contains(&right),
-            "{left} {right}"
-        );
-    }
+        let canvas = skia_safe::utils::new_null_canvas();
+        (shell.tree()).paint(&canvas, &Frame::default(), &fonts, 1.0, DT);
+        tree.borrow().in_flight().len()
+    };
+    (0..3).for_each(|_| _ = frame(1));
+    let (k, c) = springs::NAV.kc();
+    let away = Absent {
+        speed: Speed::Spring(k, c),
+        ..Absent::FADED
+    };
+    tree.borrow_mut().share_pictures(true);
+    tree.borrow_mut().enter(scopes[0]).leave(away);
+    tree.borrow_mut().enter(scopes[1]).come(away);
+    (0..150).for_each(|_| assert_eq!(frame(2), 0));
 }
