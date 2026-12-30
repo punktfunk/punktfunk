@@ -814,11 +814,105 @@ async fn an_export_adds_the_door_s_log_to_the_owner_s_zip() {
     let app = admin_door(seats.clone());
     let (status, zip) = send_raw(&app, get_req("/api/v1/diagnostics/export?session=4")).await;
     assert_eq!(status, StatusCode::OK);
-    let zip = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
-    let mut names: Vec<_> = zip.file_names().map(Result::unwrap).collect();
-    names.sort();
-    assert_eq!(names, ["door-debug.log", "host-debug.log"]);
+    assert_eq!(files(zip), ["door-debug.log", "host-debug.log"]);
     assert!(!seats.calls()[0].1.start, "an export wakes nobody");
+}
+
+/// The names in a zip.
+fn files(zip: Vec<u8>) -> Vec<String> {
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+    let mut names: Vec<_> = zip.file_names().map(|n| n.unwrap().to_string()).collect();
+    names.sort();
+    names
+}
+
+/// A session on a seat is reported by that seat's host, on a door and on a box that streams
+/// itself. This host adds its own log. A seat's refusal keeps no type a browser renders.
+#[tokio::test]
+async fn an_export_about_a_seat_s_session_is_its_host_s() {
+    const KID: &str = "a1b2c3d4e5f6";
+    let tmp = tempfile::tempdir().unwrap();
+    let mut seat_s = crate::telemetry::export::Export::new();
+    seat_s.add("host-debug.log", b"the seat's lines").unwrap();
+    let seat_s = seat_s.finish().unwrap();
+    for door in [true, false] {
+        let seats = FakeSeats::new(box_snapshot(None))
+            .answering_bytes("diagnostics/export?session=4", 200, seat_s.clone())
+            .answering_bytes("diagnostics/export?session=5", 404, b"<script>".to_vec());
+        let state = super::profile_view::profiles_state(
+            tmp.path(),
+            serde_json::json!({"profiles": [{"id": KID, "display_name": "Kid",
+                "os_account": {"kind": "seat", "seat": KID_SEAT}}]}),
+        );
+        let app = match door {
+            true => test_app_door(state, None, seats.clone()),
+            false => test_app_box(state, None, seats.clone()),
+        };
+        let ask = |session: u32, profile: &str| {
+            let query = format!("session={session}&seat={profile}");
+            get_req(&format!("/api/v1/diagnostics/export?{query}"))
+        };
+        let (status, zip) = send_raw(&app, ask(4, KID)).await;
+        assert_eq!(status, StatusCode::OK);
+        let own = if door {
+            "door-debug.log"
+        } else {
+            "box-debug.log"
+        };
+        assert_eq!(files(zip), [own, "host-debug.log"]);
+        let (to, call) = seats.calls().remove(0);
+        assert_eq!((to, call.start), (Target::Seat(KID_SEAT.into()), false));
+
+        let mut gone = ask(5, KID);
+        let bearer = axum::http::HeaderValue::from_static("Bearer test-secret");
+        (gone.headers_mut()).insert(axum::http::header::AUTHORIZATION, bearer);
+        let gone = app.clone().oneshot(gone).await.unwrap();
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+        let policy = gone.headers().get("content-security-policy").unwrap();
+        assert_eq!(policy, "sandbox");
+        let asked = seats.calls().len();
+        let (status, _) = send_raw(&app, ask(4, "0f0f0f0f0f0f")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(seats.calls().len(), asked, "no such profile, no call");
+    }
+}
+
+/// An export about the whole box has the log of each seat that runs, page by page. A seat that is
+/// down is left out, and nothing starts it.
+#[tokio::test]
+async fn an_export_about_the_box_has_its_seats_logs() {
+    let line = |seq: u64| {
+        serde_json::json!({"seq": seq, "ts_ms": 0, "level": "INFO", "target": "seat",
+            "msg": format!("line {seq}")})
+    };
+    let page = |from: u64, to: u64| {
+        let entries: Vec<_> = (from..=to).map(line).collect();
+        serde_json::json!({"entries": entries, "next": to, "dropped": false})
+    };
+    let log = format!("seats/{KID_SEAT}.log");
+    for (door, down) in [(true, false), (false, false), (true, true)] {
+        let mut snapshot = box_snapshot(None);
+        if down {
+            snapshot.seats[1].runtime.state = pf_seats::model::RuntimeState::Stopped;
+        }
+        let seats = FakeSeats::new(snapshot)
+            .answering("logs?after=0", 200, page(1, 1000))
+            .answering("logs?after=1000", 200, page(1001, 1001));
+        let app = match door {
+            true => admin_door(seats.clone()),
+            false => test_app_box(test_state(), None, seats.clone()),
+        };
+        let (status, zip) = send_raw(&app, get_req("/api/v1/diagnostics/export")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(files(zip.clone()).contains(&log), !down);
+        assert!(seats.calls().iter().all(|(_, call)| !call.start));
+        if !down {
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+            let text = std::io::read_to_string(zip.by_name(&log).unwrap()).unwrap();
+            assert_eq!(text.lines().count(), 1001);
+            assert!(text.ends_with("line 1001\n"));
+        }
+    }
 }
 
 #[allow(clippy::await_holding_lock)]

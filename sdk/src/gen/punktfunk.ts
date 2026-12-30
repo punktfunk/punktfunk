@@ -764,14 +764,18 @@ export type GetDiagnostics200 = DiagnosticsReport
 export const GetDiagnostics200 = DiagnosticsReport
 export type GetDiagnostics401 = ApiError
 export const GetDiagnostics401 = ApiError
-export type ExportDiagnosticsParams = { readonly "session"?: number }
-export const ExportDiagnosticsParams = Schema.Struct({ "session": Schema.optionalKey(Schema.Number.annotate({ "format": "int64" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" }))) })
+export type ExportDiagnosticsParams = { readonly "session"?: number, readonly "seat"?: string }
+export const ExportDiagnosticsParams = Schema.Struct({ "session": Schema.optionalKey(Schema.Number.annotate({ "format": "int64" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" }))), "seat": Schema.optionalKey(Schema.String) })
 export type ExportDiagnostics401 = ApiError
 export const ExportDiagnostics401 = ApiError
 export type ExportDiagnostics404 = ApiError
 export const ExportDiagnostics404 = ApiError
+export type ExportDiagnostics409 = ApiError
+export const ExportDiagnostics409 = ApiError
 export type ExportDiagnostics500 = ApiError
 export const ExportDiagnostics500 = ApiError
+export type ExportDiagnostics502 = ApiError
+export const ExportDiagnostics502 = ApiError
 export type RefreshDiagnostics200 = DiagnosticsReport
 export const RefreshDiagnostics200 = DiagnosticsReport
 export type RefreshDiagnostics401 = ApiError
@@ -2725,17 +2729,19 @@ export const make = (
     }))
     ),
     "exportDiagnostics": (options: Parameters<Punktfunk["exportDiagnostics"]>[0]) => HttpClientRequest.get("/api/v1/diagnostics/export").pipe(
-      HttpClientRequest.setUrlParams({ "session": options?.params?.["session"] as any }),
+      HttpClientRequest.setUrlParams({ "session": options?.params?.["session"] as any, "seat": options?.params?.["seat"] as any }),
       withResponse(options?.config)(HttpClientResponse.matchStatus({
       "2xx": decodeBinary,
       "401": decodeError("ExportDiagnostics401", ExportDiagnostics401),
       "404": decodeError("ExportDiagnostics404", ExportDiagnostics404),
+      "409": decodeError("ExportDiagnostics409", ExportDiagnostics409),
       "500": decodeError("ExportDiagnostics500", ExportDiagnostics500),
+      "502": decodeError("ExportDiagnostics502", ExportDiagnostics502),
       orElse: unexpectedStatus
     }))
     ),
     "exportDiagnosticsStream": (options) => HttpClientRequest.get("/api/v1/diagnostics/export").pipe(
-      HttpClientRequest.setUrlParams({ "session": options?.params?.["session"] as any }),
+      HttpClientRequest.setUrlParams({ "session": options?.params?.["session"] as any, "seat": options?.params?.["seat"] as any }),
       binaryRequest
     ),
     "refreshDiagnostics": (options: Parameters<Punktfunk["refreshDiagnostics"]>[0]) => HttpClientRequest.post("/api/v1/diagnostics/refresh").pipe(
@@ -4923,11 +4929,13 @@ readonly "getDiagnostics": {
 * bitrate record and performance recording, the checks and the settings. `about.txt` in it says
 * what was cut or unreadable. The file names devices, addresses and games.
 * 
-* `session` is an `id` from `GET /session/last`. Without one the zip is about the host.
+* `session` is an `id` from `GET /session/last`. Without one the zip is about the host, with the
+* log of each seat that runs. `seat` is the profile whose seat host the session ran on, for an
+* `id` from that host's own list.
 */
 readonly "exportDiagnostics": {
-    <Config extends OperationConfig | undefined = undefined>(options: { readonly params?: typeof ExportDiagnosticsParams.Encoded | undefined; readonly config: Config }): Effect.Effect<WithOptionalResponse<Uint8Array, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"ExportDiagnostics401", typeof ExportDiagnostics401.Type> | PunktfunkError<"ExportDiagnostics404", typeof ExportDiagnostics404.Type> | PunktfunkError<"ExportDiagnostics500", typeof ExportDiagnostics500.Type>>;
-    <Config extends OperationConfig | undefined = undefined>(options: { readonly params?: typeof ExportDiagnosticsParams.Encoded | undefined; readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<Uint8Array, Config | undefined>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"ExportDiagnostics401", typeof ExportDiagnostics401.Type> | PunktfunkError<"ExportDiagnostics404", typeof ExportDiagnostics404.Type> | PunktfunkError<"ExportDiagnostics500", typeof ExportDiagnostics500.Type>>;
+    <Config extends OperationConfig | undefined = undefined>(options: { readonly params?: typeof ExportDiagnosticsParams.Encoded | undefined; readonly config: Config }): Effect.Effect<WithOptionalResponse<Uint8Array, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"ExportDiagnostics401", typeof ExportDiagnostics401.Type> | PunktfunkError<"ExportDiagnostics404", typeof ExportDiagnostics404.Type> | PunktfunkError<"ExportDiagnostics409", typeof ExportDiagnostics409.Type> | PunktfunkError<"ExportDiagnostics500", typeof ExportDiagnostics500.Type> | PunktfunkError<"ExportDiagnostics502", typeof ExportDiagnostics502.Type>>;
+    <Config extends OperationConfig | undefined = undefined>(options: { readonly params?: typeof ExportDiagnosticsParams.Encoded | undefined; readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<Uint8Array, Config | undefined>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"ExportDiagnostics401", typeof ExportDiagnostics401.Type> | PunktfunkError<"ExportDiagnostics404", typeof ExportDiagnostics404.Type> | PunktfunkError<"ExportDiagnostics409", typeof ExportDiagnostics409.Type> | PunktfunkError<"ExportDiagnostics500", typeof ExportDiagnostics500.Type> | PunktfunkError<"ExportDiagnostics502", typeof ExportDiagnostics502.Type>>;
   }
   /**
 * One zip to attach to a bug report, under 10 MB: the host's debug log, its log files and the
@@ -4935,7 +4943,9 @@ readonly "exportDiagnostics": {
 * bitrate record and performance recording, the checks and the settings. `about.txt` in it says
 * what was cut or unreadable. The file names devices, addresses and games.
 * 
-* `session` is an `id` from `GET /session/last`. Without one the zip is about the host.
+* `session` is an `id` from `GET /session/last`. Without one the zip is about the host, with the
+* log of each seat that runs. `seat` is the profile whose seat host the session ran on, for an
+* `id` from that host's own list.
 */
 readonly "exportDiagnosticsStream": (options: { readonly params?: typeof ExportDiagnosticsParams.Encoded | undefined } | undefined) => Stream.Stream<Uint8Array, HttpClientError.HttpClientError>
   /**

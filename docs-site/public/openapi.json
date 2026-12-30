@@ -951,7 +951,7 @@
           "diagnostics"
         ],
         "summary": "Export a session's diagnostics",
-        "description": "One zip to attach to a bug report, under 10 MB: the host's debug log, its log files and the\nsystem's, gamescope's, the logs the device sent since the session began, the session's\nbitrate record and performance recording, the checks and the settings. `about.txt` in it says\nwhat was cut or unreadable. The file names devices, addresses and games.\n\n`session` is an `id` from `GET /session/last`. Without one the zip is about the host.",
+        "description": "One zip to attach to a bug report, under 10 MB: the host's debug log, its log files and the\nsystem's, gamescope's, the logs the device sent since the session began, the session's\nbitrate record and performance recording, the checks and the settings. `about.txt` in it says\nwhat was cut or unreadable. The file names devices, addresses and games.\n\n`session` is an `id` from `GET /session/last`. Without one the zip is about the host, with the\nlog of each seat that runs. `seat` is the profile whose seat host the session ran on, for an\n`id` from that host's own list.",
         "operationId": "exportDiagnostics",
         "parameters": [
           {
@@ -963,6 +963,15 @@
               "type": "integer",
               "format": "int64",
               "minimum": 0
+            }
+          },
+          {
+            "name": "seat",
+            "in": "query",
+            "description": "The profile whose seat host is asked",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -984,7 +993,17 @@
             }
           },
           "404": {
-            "description": "No finished session with that id",
+            "description": "No finished session, or no profile, with that id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The profile has no seat",
             "content": {
               "application/json": {
                 "schema": {
@@ -995,6 +1014,16 @@
           },
           "500": {
             "description": "Couldn't put the export together",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The seat's host doesn't answer",
             "content": {
               "application/json": {
                 "schema": {

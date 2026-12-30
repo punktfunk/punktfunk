@@ -131,7 +131,11 @@ fn seat_no_answer() -> Response {
 /// A seat host's answer, relayed on the console's origin. Only JSON and images keep their
 /// type, SVG excepted because it runs script, and never a list of types, of which a browser
 /// renders the last; the rest is served as inert bytes, so a seat can't run a page here.
-fn seat_answer(status: StatusCode, content_type: Option<&str>, bytes: Vec<u8>) -> Response {
+pub(super) fn seat_answer(
+    status: StatusCode,
+    content_type: Option<&str>,
+    bytes: Vec<u8>,
+) -> Response {
     let passes = |c: &&str| {
         if c.contains(',') {
             return false;
