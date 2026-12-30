@@ -181,8 +181,9 @@ pub trait PadProto {
     const CREATE_HINT: &'static str;
     /// Fixed report rate for a pad whose consumers assume one: with no IMU clock in the report,
     /// SDL stamps each sample one period apart. `Some`: input only updates state and
-    /// [`UhidManager::heartbeat`] writes on deadlines. `None`: every frame writes.
-    fn report_period(&self, _pad: &Self::Pad) -> Option<Duration> {
+    /// [`UhidManager::heartbeat`] writes on deadlines. `None`: every frame writes, as for a pad
+    /// whose state is a physical pad's own reports.
+    fn report_period(&self, _pad: &Self::Pad, _st: &Self::State) -> Option<Duration> {
         None
     }
 
@@ -438,7 +439,7 @@ impl<B: PadProto> UhidManager<B> {
             let Some(pad) = self.slots.get(i) else {
                 continue;
             };
-            let period = self.backend.report_period(pad);
+            let period = self.backend.report_period(pad, &self.state[i]);
             // A stopped motion feed must not keep re-emitting its last angular velocity: heartbeat
             // re-sends the current report forever, and a real sensor clock grows dt each time —
             // the shape of phantom rotation. Zero once and stop watching until the feed returns.
@@ -553,7 +554,7 @@ impl<B: PadProto> UhidManager<B> {
         let Some(pad) = self.slots.get(idx) else {
             return;
         };
-        if self.backend.report_period(pad).is_none() {
+        if self.backend.report_period(pad, &self.state[idx]).is_none() {
             self.write(idx);
         }
     }
@@ -776,7 +777,7 @@ mod tests {
         fn service(&self, pad: &mut MockPad, idx: u8) -> PadFeedback {
             self.0.service(pad, idx)
         }
-        fn report_period(&self, _pad: &MockPad) -> Option<Duration> {
+        fn report_period(&self, _pad: &MockPad, _st: &Self::State) -> Option<Duration> {
             Some(Duration::from_secs(3600))
         }
     }

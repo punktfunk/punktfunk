@@ -30,7 +30,7 @@ pub(crate) fn identity(index: u8) -> crate::uhid_abi::Identity {
         rdesc: TRITON_RDESC,
         vendor: TRITON_VENDOR,
         product: TRITON_WIRED_PRODUCT,
-        version: 0x0100,
+        version: 0x0111, // the physical pad's `bcdHID`
     }
 }
 

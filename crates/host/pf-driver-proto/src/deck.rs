@@ -2,6 +2,7 @@
 //! 15) and by `pf-inject` over the Linux gadget and usbip transports. Their one feature report is
 //! unnumbered and Steam drives it as command and response.
 
+use crate::gamepad::REPORT_PERIOD_US;
 use crate::triton::{ID_GET_ATTRIBUTES_VALUES, ID_GET_STRING_ATTRIBUTE};
 
 /// Captured controller-interface report descriptor (interface 2 of a real `28DE:1205`): one
@@ -60,14 +61,14 @@ pub fn feature_reply(last_set: &[u8], serial: &str) -> [u8; 64] {
             }
         }
         ID_GET_STRING_ATTRIBUTE => {
-            // [0xAE, len, attr, ascii…]. Steam asks for the board (0x00) and unit (0x01)
-            // serials; both get the unit serial. Steam logs any board serial as invalid, and
-            // that line is benign.
+            // [0xAE, 20, attr, ascii…]: always 20, the attribute and 19 padded characters. hid-steam
+            // keeps one character less than the length. Steam asks for the board (0x00) and unit
+            // (0x01) serials; both get the unit serial, and Steam's log line about it is benign.
             let attr = last_set.get(2).copied().unwrap_or(ATTRIB_STR_UNIT_SERIAL);
             let b = serial.as_bytes();
-            let len = b.len().clamp(1, 20);
+            let len = b.len().min(19);
             r[0] = ID_GET_STRING_ATTRIBUTE;
-            r[1] = len as u8;
+            r[1] = 20;
             r[2] = attr;
             r[3..3 + len].copy_from_slice(&b[..len]);
         }
@@ -111,13 +112,16 @@ pub fn sc_feature_reply(last_set: &[u8], serial: &str) -> [u8; 64] {
         return feature_reply(last_set, serial);
     }
     // (attribute id, u32 LE), ids per SDL's controller_constants.h.
-    let attrs: [(u8, u32); 6] = [
+    let attrs: [(u8, u32); 7] = [
         (0x00, 0),                // ATTRIB_UNIQUE_ID
         (0x01, 0x1102),           // ATTRIB_PRODUCT_ID
         (0x02, 0x03),             // ATTRIB_CAPABILITIES
         (0x0A, 0x55D2_926D),      // ATTRIB_BOOTLOADER_BUILD_TIME (2015-08-18)
         (0x04, SC_FW_BUILD_TIME), // ATTRIB_FIRMWARE_BUILD_TIME
         (0x09, 0x0A),             // ATTRIB_BOARD_REVISION
+        // ATTRIB_CONNECTION_INTERVAL_IN_US: the period of the host's own reports. Without it SDL
+        // and hid-steam count 9 ms per report.
+        (0x0B, REPORT_PERIOD_US as u32),
     ];
     let mut r = [0u8; 64];
     r[0] = ID_GET_ATTRIBUTES_VALUES;
@@ -162,10 +166,11 @@ mod tests {
     fn steam_controller_feature_replies() {
         let serial = gamepad::pad_serial(gamepad::DEVTYPE_STEAMCONTROLLER, 1);
         let r = sc_feature_reply(&[0x83], &serial);
-        assert_eq!(r[..2], [0x83, 30]);
+        assert_eq!(r[..2], [0x83, 35]);
+        assert_eq!(r[32..37], [0x0B, 0xA0, 0x0F, 0, 0], "4 ms per report");
         assert_eq!(r[7..12], [0x01, 0x02, 0x11, 0, 0], "product id 0x1102");
         let r = sc_feature_reply(&[0xAE, 0x15, 0x01], &serial);
-        assert_eq!(r[..3], [0xAE, 12, 0x01]);
+        assert_eq!(r[..3], [0xAE, 20, 0x01]);
 
         let mut recorded = [0u8; 64];
         recorded[..5].copy_from_slice(&[0x00, 0xAE, 0x02, 0x01, b'F']);
@@ -173,7 +178,7 @@ mod tests {
         let r = sc_mirror_reply(lookup, &[0xAE, 0x15, 0x01], &serial);
         assert_eq!(r[..4], [0xAE, 0x02, 0x01, b'F']);
         let r = sc_mirror_reply(lookup, &[0x83], &serial);
-        assert_eq!(r[..2], [0x83, 30], "an unrecorded query");
+        assert_eq!(r[..2], [0x83, 35], "an unrecorded query");
         assert_eq!(SC_NEUTRAL_REPORT[..4], [0x01, 0x00, 0x01, 0x3C]);
     }
 
@@ -197,10 +202,10 @@ mod tests {
 
         for requested in [0x00, 0x01] {
             let r = feature_reply(&[0xAE, 0x00, requested], &serial);
-            assert_eq!(r[..3], [0xAE, serial.len() as u8, requested]);
+            assert_eq!(r[..3], [0xAE, 20, requested]);
             assert_eq!(&r[3..3 + serial.len()], serial.as_bytes());
         }
-        assert_eq!(feature_reply(&[], &serial)[..3], [0xAE, 12, 0x01]);
+        assert_eq!(feature_reply(&[], &serial)[..3], [0xAE, 20, 0x01]);
 
         // The driver latches a zeroed 64-byte buffer; before any SET it echoes zeros.
         assert_eq!(feature_reply(&[0u8; 64], &serial), [0u8; 64]);
