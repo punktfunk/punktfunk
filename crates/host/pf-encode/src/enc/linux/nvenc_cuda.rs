@@ -445,8 +445,8 @@ fn buffer_format(buf: &cuda::DeviceBuffer, fmt: pf_frame::PixelFormat) -> nv::NV
     }
 }
 
-/// A session's input layout as its depth sees it: 10-bit (packed RGB or a producer's P010),
-/// packed 8-bit RGB, or a planar 8-bit surface.
+/// A session's input layout as its depth sees it: 10-bit (packed RGB or P010), packed 8-bit RGB,
+/// or a planar 8-bit surface.
 fn input_of(fmt: nv::NV_ENC_BUFFER_FORMAT) -> Input {
     use nv::NV_ENC_BUFFER_FORMAT as F;
     match fmt {
@@ -589,14 +589,16 @@ fn direct_buffer_format(fmt: pf_frame::PixelFormat) -> Option<nv::NV_ENC_BUFFER_
 }
 
 /// The NVENC layout a raw dmabuf is copied or converted into when NVENC does not read it in
-/// place. Packed RGB stays packed where NVENC converts it to full chroma itself: packed 10-bit
-/// always, and 8-bit RGB in a 10-bit SDR session, whose depth NVENC widens only from packed
-/// RGB. Other 4:4:4 frames convert to planar YUV444, which is 8-bit, as the CUDA import does
-/// for an HDR session. A producer's NV12 or P010 is copied as is. `nv12_knob` is the
-/// `PUNKTFUNK_NV12` convert, which only an 8-bit session takes.
+/// place. Packed 10-bit RGB converts to P010, whose chroma sits where the stream says. It stays
+/// packed at 4:4:4, which NVENC converts to full chroma itself, and in a session that `reframes`:
+/// that pass scales packed words. 8-bit RGB stays packed in a 10-bit SDR session, whose depth
+/// NVENC widens only from packed RGB. Other 4:4:4 frames convert to planar YUV444, which is
+/// 8-bit, as the CUDA import does for an HDR session. A producer's NV12 or P010 is copied as is.
+/// `nv12_knob` is the `PUNKTFUNK_NV12` convert, which only an 8-bit session takes.
 fn raw_copy_format(
     fmt: pf_frame::PixelFormat,
     chroma_444: bool,
+    reframes: bool,
     facts: &Facts,
     nv12_knob: bool,
 ) -> nv::NV_ENC_BUFFER_FORMAT {
@@ -605,6 +607,7 @@ fn raw_copy_format(
     let (ten_bit, hdr) = (facts.depth_asked >= 10, facts.hdr_asked);
     let planar = matches!(fmt, F::Nv12 | F::P010);
     match fmt {
+        F::X2Rgb10 | F::X2Bgr10 if !chroma_444 && !reframes => N::NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
         F::X2Rgb10 => N::NV_ENC_BUFFER_FORMAT_ARGB10,
         F::X2Bgr10 => N::NV_ENC_BUFFER_FORMAT_ABGR10,
         _ if chroma_444 && (planar || !ten_bit || hdr) => N::NV_ENC_BUFFER_FORMAT_YUV444,
@@ -1445,7 +1448,9 @@ impl NvencCudaEncoder {
     }
 
     /// The slot layout a raw dmabuf session encodes: the producer's own when NVENC reads it in
-    /// place ([`Self::direct_input`]), else [`raw_copy_format`].
+    /// place ([`Self::direct_input`]), else [`raw_copy_format`]. A buffer NVENC can read in place
+    /// keeps its layout while a pointer sends it through the worker: a pointer that comes and goes
+    /// must not rebuild the session.
     fn raw_buffer_format(
         &self,
         captured: &CapturedFrame,
@@ -1457,6 +1462,7 @@ impl NvencCudaEncoder {
         raw_copy_format(
             captured.format,
             self.chroma_444_asked,
+            self.reframe.is_some(),
             &self.facts,
             pf_zerocopy::nv12_enabled(),
         )

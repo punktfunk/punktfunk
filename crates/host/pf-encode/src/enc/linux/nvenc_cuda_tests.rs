@@ -484,7 +484,7 @@ fn a_ten_bit_session_keeps_packed_rgb_at_444() {
         (PixelFormat::X2Bgr10, F::NV_ENC_BUFFER_FORMAT_ABGR10),
     ] {
         assert_eq!(
-            raw_copy_format(fmt, true, &session_facts(10, true), false),
+            raw_copy_format(fmt, true, false, &session_facts(10, true), false),
             want
         );
         assert!(full_chroma_input(want), "{fmt:?} must keep 4:4:4");
@@ -508,12 +508,106 @@ fn a_ten_bit_session_keeps_packed_rgb_at_444() {
         (PixelFormat::P010, false, 10, false, true, p010),
     ] {
         assert_eq!(
-            raw_copy_format(fmt, chroma_444, &session_facts(depth, hdr), nv12_knob),
+            raw_copy_format(
+                fmt,
+                chroma_444,
+                false,
+                &session_facts(depth, hdr),
+                nv12_knob
+            ),
             want,
             "{fmt:?} 444={chroma_444} depth={depth} hdr={hdr} nv12={nv12_knob}"
         );
     }
     assert!(full_chroma_input(argb));
+}
+
+/// A held packed 10-bit frame, `modifier` 0 for a LINEAR one, with a pointer that shows or not.
+fn ten_bit_dmabuf(fmt: PixelFormat, modifier: u64, pointer: bool) -> CapturedFrame {
+    CapturedFrame {
+        provenance: Default::default(),
+        width: 128,
+        height: 128,
+        pts_ns: 0,
+        format: fmt,
+        payload: FramePayload::Dmabuf(DmabufFrame {
+            fd: std::fs::File::open("/dev/null").expect("a file").into(),
+            fourcc: pf_frame::drm_fourcc(fmt).expect("a fourcc"),
+            modifier,
+            plane1: None,
+            offset: 0,
+            stride: 512,
+            hold: None,
+            health: pf_zerocopy::zero_copy_health(0x5010),
+            rebuild: Default::default(),
+        }),
+        cursor: pointer.then(|| pf_frame::CursorOverlay {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            rgba: std::sync::Arc::new(vec![0xFF; 4]),
+            serial: 1,
+            hot_x: 0,
+            hot_y: 0,
+            visible: true,
+        }),
+    }
+}
+
+/// The worker's pass writes P010 for a packed 10-bit frame of a 4:2:0 session. A frame NVENC can
+/// read in place, a 4:4:4 session and one that reframes keep the producer's packed layout, and a
+/// pointer changes none of them.
+#[test]
+fn the_worker_converts_packed_ten_bit_rgb_to_p010() {
+    use nv::NV_ENC_BUFFER_FORMAT as F;
+    const TILED: u64 = 0x0300_0000_0060_6010;
+    let p010 = F::NV_ENC_BUFFER_FORMAT_YUV420_10BIT;
+    for (fmt, packed) in [
+        (PixelFormat::X2Rgb10, F::NV_ENC_BUFFER_FORMAT_ARGB10),
+        (PixelFormat::X2Bgr10, F::NV_ENC_BUFFER_FORMAT_ABGR10),
+    ] {
+        // (modifier, in-place lane, 4:4:4, reframes) → slot
+        for (modifier, in_place, chroma_444, reframes, want) in [
+            (TILED, true, false, false, p010),
+            (TILED, false, false, false, p010),
+            (0, false, false, false, p010),
+            (0, true, false, false, packed),
+            (0, true, true, false, packed),
+            (0, false, true, false, packed),
+            (TILED, true, true, false, packed),
+            (TILED, true, false, true, packed),
+            (0, true, false, true, packed),
+        ] {
+            for (hdr, pointer) in [(true, false), (true, true), (false, false), (false, true)] {
+                let mut enc = stub::closed(Facts {
+                    direct_wanted: in_place,
+                    ..session_facts(10, hdr)
+                });
+                enc.chroma_444_asked = chroma_444;
+                enc.reframe = reframes.then(|| NvReframe {
+                    crop: [0, 0, 128, 128],
+                    out: (64, 64),
+                    src: (128, 128),
+                    staging: Vec::new(),
+                });
+                let frame = ten_bit_dmabuf(fmt, modifier, pointer);
+                let FramePayload::Dmabuf(d) = &frame.payload else {
+                    unreachable!()
+                };
+                let slot = enc.raw_buffer_format(&frame, d);
+                assert_eq!(
+                    slot, want,
+                    "{fmt:?} modifier={modifier:#x} in_place={in_place} 444={chroma_444} \
+                     reframes={reframes} hdr={hdr} pointer={pointer}"
+                );
+                // The stream's depth and colour are what the packed layout gives it.
+                enc.take_input_format(&frame, slot);
+                assert_eq!((enc.s.bit_depth, enc.s.hdr), (10, hdr));
+                assert_eq!(enc.s.chroma_444, chroma_444);
+            }
+        }
+    }
 }
 
 /// What `resolve_split_mode` actually reads (`query_caps` latch).
@@ -4485,6 +4579,81 @@ fn nvenc_cuda_convert_lane_444_keeps_the_session_depth() {
             "{depth}-bit: the session must encode 4:4:4"
         );
         assert_red_blue_columns(&stream, &format!("convert-lane-444-{depth}.h265"), W, H);
+    }
+}
+
+/// Hardware: packed 10-bit RGB through the worker reaches NVENC as P010, HDR and SDR. A red line
+/// on an odd column is a quarter of the light of the chroma sample on each side of it, so both
+/// come back the same. A converter that averages a column pair leaves the right one neutral. Run
+/// alone: it sets process env.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver with 10-bit encode, and ffmpeg"]
+fn nvenc_cuda_convert_lane_ten_bit_chroma_is_left_sited() {
+    const W: u32 = 1280;
+    const H: u32 = 720;
+    let env = env_guard(&[
+        ("PUNKTFUNK_ZEROCOPY_INPROC", "1"),
+        ("PUNKTFUNK_NVENC_DIRECT", "0"),
+    ]);
+    let bytes: Vec<u8> = (0..W * H)
+        .flat_map(|i| (if i % 4 == 1 { 769u32 << 20 } else { 0 }).to_le_bytes())
+        .collect();
+    let buf = LinearDmabuf::new(&bytes);
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    let mut results = Vec::new();
+    for hdr in [true, false] {
+        let mut enc = NvencCudaEncoder::open(
+            Codec::H265,
+            PixelFormat::X2Rgb10,
+            W,
+            H,
+            60,
+            80_000_000,
+            false,
+            10,
+            hdr,
+            ChromaFormat::Yuv420,
+            false,
+            1,
+            true,
+            &Knobs::from_env(),
+        )
+        .expect("open NVENC CUDA session");
+        let mut stream = Vec::new();
+        for i in 0..3 {
+            let frame = buf.frame(PixelFormat::X2Rgb10, b"XR30", W, H, W * 4, i);
+            enc.submit_indexed(&frame, i).expect("submit");
+            while let Some(au) = enc.poll().expect("poll") {
+                stream.extend_from_slice(&au.data);
+            }
+        }
+        results.push((hdr, enc, stream));
+    }
+    drop(env);
+    for (hdr, enc, stream) in results {
+        assert!(enc.worker.is_some(), "no frame went through the worker");
+        assert_eq!(
+            enc.s.buffer_fmt,
+            nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV420_10BIT
+        );
+        assert_eq!((enc.s.bit_depth, enc.s.hdr), (10, hdr));
+        let out = decode_first(&stream, "convert-lane-10bit.h265", "p010le");
+        // Cr of the chroma samples at columns 400 and 402, either side of the line at 401.
+        let cr = |x: u32| {
+            let i = 2 * (W * H + H / 4 * W + x + 1) as usize;
+            u32::from(u16::from_le_bytes([out[i], out[i + 1]]) >> 6)
+        };
+        assert!(
+            cr(400) > 600,
+            "hdr={hdr}: the line has no colour: {}",
+            cr(400)
+        );
+        close(
+            cr(402),
+            cr(400),
+            16,
+            &format!("hdr={hdr}: right of the line"),
+        );
     }
 }
 
