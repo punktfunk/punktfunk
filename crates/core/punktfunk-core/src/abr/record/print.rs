@@ -298,11 +298,12 @@ pub fn timeline(record: &Record) -> String {
 
 /// One row per frame the host sent, the client's facts joined. A field is empty where nothing was
 /// measured. `runs` lists each run as `start:bytes:fed`. The client's times are of its own clock.
+/// A new column goes last, so that a reader that counts columns still finds the others.
 pub fn csv(record: &Record) -> String {
     let mut out = String::from(
         "index,sent_us,key,repeat,queued,bytes,packets,refused,parity_pct,encode_us,\
          encode_wait_us,pace_kbps,target_kbps,runs,first_read_us,span_us,later_bytes,\
-         longest_gap_us,packets_received,last_quarter,handed_us,picture_us\n",
+         longest_gap_us,packets_received,last_quarter,handed_us,picture_us,encode_stay_us\n",
     );
     fn or_empty(v: Option<impl std::fmt::Display>) -> String {
         v.map_or(String::new(), |v| v.to_string())
@@ -317,7 +318,7 @@ pub fn csv(record: &Record) -> String {
         let a = f.arrival.unwrap_or_default();
         let _ = writeln!(
             out,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             s.index,
             f.sent_us,
             u8::from(s.key),
@@ -340,6 +341,7 @@ pub fn csv(record: &Record) -> String {
             or_empty(a.last_quarter),
             or_empty(f.handed_us),
             or_empty(f.picture_us),
+            or_empty(s.encode_stay_us),
         );
     }
     out
@@ -375,6 +377,7 @@ mod tests {
                     pace_kbps: 900_000,
                     target_kbps: 20_000,
                     encode_us: Some(4_000),
+                    encode_stay_us: (i == 3).then_some(9_000),
                     runs,
                     ..Sent::default()
                 }),
@@ -461,11 +464,11 @@ the file breaks off at byte ";
         assert_eq!(
             rows[1],
             "4294967295,100,1,0,0,250000,180,0,10,4000,,900000,20000,0:250000:100,\
-             3600000100,1500,200000,100,180,45,3600001900,3600006000"
+             3600000100,1500,200000,100,180,45,3600001900,3600006000,"
         );
         assert_eq!(
             rows[4],
-            "2,1500100,0,0,0,250000,180,0,10,4000,,900000,20000,0:250000:100,,,,,,,,"
+            "2,1500100,0,0,0,250000,180,0,10,4000,,900000,20000,0:250000:100,,,,,,,,,9000"
         );
     }
 }
