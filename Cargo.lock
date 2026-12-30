@@ -2264,7 +2264,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "hermir"
 version = "0.1.0"
-source = "git+https://github.com/unom-io/hermir?rev=b52f3825e6012c41e935e2006b24a8ee9c5c0cff#b52f3825e6012c41e935e2006b24a8ee9c5c0cff"
+source = "git+https://github.com/unom-io/hermir?rev=1ae110b615a39cc2a438d5b15d6746f879764ec9#1ae110b615a39cc2a438d5b15d6746f879764ec9"
 dependencies = [
  "flate2",
  "lzma-rust2 0.22.0",

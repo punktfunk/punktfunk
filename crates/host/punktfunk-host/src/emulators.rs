@@ -670,11 +670,34 @@ const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// The first pass waits out the host's start; a pass that finds someone playing waits this long.
 const UPDATE_WAIT: Duration = Duration::from_secs(15 * 60);
 
-/// Held by an update and by a launch's prepare: a launch never starts a copy being replaced.
-static UPDATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The emulator whose archive copy an update replaces now. A launch of that one waits
+/// ([`not_updating`]); every other launch goes on through its download.
+static UPDATING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static UPDATED: std::sync::Condvar = std::sync::Condvar::new();
 
-fn updating() -> std::sync::MutexGuard<'static, ()> {
-    UPDATING.lock().unwrap_or_else(|e| e.into_inner())
+/// Clears [`UPDATING`] when the update ends, a panic included.
+struct Updating;
+
+impl Updating {
+    fn begin(id: &str) -> Self {
+        *UPDATING.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.into());
+        Self
+    }
+}
+
+impl Drop for Updating {
+    fn drop(&mut self) {
+        *UPDATING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        UPDATED.notify_all();
+    }
+}
+
+/// Waits for an update of `id` to end. No other starts while the guard lives.
+fn not_updating(id: &str) -> std::sync::MutexGuard<'static, Option<String>> {
+    let now = UPDATING.lock().unwrap_or_else(|e| e.into_inner());
+    UPDATED
+        .wait_while(now, |u| u.as_deref() == Some(id))
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// Keeps every managed copy on its channel's newest release: a pass a day, never while a stream
@@ -698,9 +721,9 @@ pub fn keep_updated() {
 /// One pass over the managed copies. A box-wide copy updates through the seat supervisor, any
 /// other copy through hermir, an archive through [`update_archive`]. An AppImage or archive waits
 /// while a process runs from its folder, whose files the update replaces; a Flatpak updates
-/// beside a running copy. On a Linux box with seats an archive copy of this account's own moves
-/// box-wide, so every seat can play it. The prefix's grant comes first: its first walk over every
-/// copy must not hold a launch back.
+/// beside a running copy. A copy whose program is gone stays gone. On a Linux box with seats an
+/// archive copy of this account's own moves box-wide, so every seat can play it. The prefix's
+/// grant comes first: its first walk over every copy must not hold a launch back.
 fn update_all() {
     #[cfg(windows)]
     grant_store();
@@ -713,7 +736,7 @@ fn update_all() {
         let Ok(emulator) = h.emulator(id) else {
             continue;
         };
-        let row = match emulator.managed() {
+        let row = match emulator.managed_here() {
             Ok(Some(row)) => row,
             Ok(None) => continue,
             Err(error) => {
@@ -721,7 +744,8 @@ fn update_all() {
                 continue;
             }
         };
-        let _held = updating();
+        let archive = matches!(row.exe, hermir::Exe::Path(_));
+        let _held = archive.then(|| Updating::begin(id));
         let updated = match &row.exe {
             hermir::Exe::FlatpakRun(app)
                 if row.installation == Some(hermir::FlatpakInstallation::System) =>
@@ -2377,8 +2401,8 @@ pub(crate) fn prepare_launch(
         update_check: Some(false),
         ..Default::default()
     };
-    // An update in flight finishes first: its copy is half replaced until then.
-    let _held = updating();
+    // An update of this copy finishes first: the copy is half replaced until then.
+    let _held = not_updating(&spec.value);
     match prepare_as(
         Some(library_id),
         &mut held,
