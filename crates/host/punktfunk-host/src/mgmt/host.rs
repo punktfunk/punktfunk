@@ -851,20 +851,25 @@ pub(crate) async fn get_host_info(
 
 /// `own` as this host answers, with every seat's sessions, pad sessions, games and downloads in
 /// it on a box with seats: a seat's host plays them and the client asks here, so without them it
-/// sees no game to resume and the console no session. `caller` is the device asking on the cert lane, which sees the others'
-/// rows without their identity, as on one host.
+/// sees no game to resume and the console no session. `caller` is the device asking on the cert
+/// lane, which sees the others' rows without their identity, as on one host.
 async fn with_seats(st: &MgmtState, own: RuntimeStatus, caller: Option<String>) -> Response {
     let snapshot = st.seats_snapshot().await;
     if snapshot.statuses.is_empty() {
         return Json(own).into_response();
     }
     let profiles = st.app.profiles.get().map(|p| p.list()).unwrap_or_default();
-    let seats: Vec<(Option<String>, &serde_json::Value)> = snapshot
+    let seats: Vec<SeatStatus> = snapshot
         .seats
         .iter()
         .filter_map(|seat| {
-            let status = snapshot.statuses.get(seat.id.as_str())?;
-            Some((crate::seats::profile_on(seat, &profiles), status))
+            let id = seat.id.as_str();
+            Some(SeatStatus {
+                profile: crate::seats::profile_on(seat, &profiles),
+                reached: (caller.as_deref())
+                    .is_none_or(|fp| super::owner::placed_on(st, &snapshot, fp, id)),
+                status: snapshot.statuses.get(id)?,
+            })
         })
         .collect();
     let Ok(own) = serde_json::to_value(own) else {
@@ -876,12 +881,23 @@ async fn with_seats(st: &MgmtState, own: RuntimeStatus, caller: Option<String>) 
     Json(merged_status(own, &seats, caller.as_deref())).into_response()
 }
 
-/// [`with_seats`] on the wire shapes: `seats` in ledger order with the profile each plays as,
-/// `caller` the device's fingerprint. Another device's row loses what `get_status` withholds
-/// from it: who plays, and whether this caller may end it. Only the operator learns the seat.
+/// One seat in [`merged_status`].
+struct SeatStatus<'a> {
+    /// The profile that plays there.
+    profile: Option<String>,
+    /// Whether a call of the caller about its play reaches this seat's host.
+    reached: bool,
+    /// Its host's `/status`.
+    status: &'a serde_json::Value,
+}
+
+/// [`with_seats`] on the wire shapes: `seats` in ledger order, `caller` the device's fingerprint.
+/// Another device's row loses what `get_status` withholds from it: who plays, and whether this
+/// caller may end it. Its own game can't be ended either while no call reaches the seat, as once
+/// it left a person's own account. Only the operator learns the seat.
 fn merged_status(
     mut own: serde_json::Value,
-    seats: &[(Option<String>, &serde_json::Value)],
+    seats: &[SeatStatus<'_>],
     caller: Option<&str>,
 ) -> serde_json::Value {
     use serde_json::Value;
@@ -892,7 +908,12 @@ fn merged_status(
                 .is_some_and(|c| !c.is_empty() && fp.starts_with(c))
         })
     };
-    for (profile, seat) in seats {
+    for SeatStatus {
+        profile,
+        reached,
+        status: seat,
+    } in seats
+    {
         for key in ["sessions", "games", "controllers"] {
             let rows = seat
                 .get(key)
@@ -916,6 +937,8 @@ fn merged_status(
                         o.insert("client".into(), Value::String(String::new()));
                         o.remove("client_name");
                         o.remove("profile");
+                    }
+                    if theirs || !reached {
                         o.remove("endable");
                     }
                     if let (None, Some(profile)) = (caller, profile) {
@@ -1385,7 +1408,12 @@ mod tests {
             "games": [{"session_id": 3, "client": "aa11bb22cc33", "title": "Hades",
                        "endable": true}],
         });
-        let seats = [(Some("kid".to_string()), &seat)];
+        let of_kid = |reached| SeatStatus {
+            profile: Some("kid".into()),
+            reached,
+            status: &seat,
+        };
+        let seats = [of_kid(true)];
         let admin = merged_status(serde_json::json!({}), &seats, None);
         assert_eq!(admin["sessions"][0]["seat"], "kid");
         assert_eq!(admin["controllers"][0]["seat"], "kid");
@@ -1402,6 +1430,13 @@ mod tests {
         }
         let own = merged_status(serde_json::json!({}), &seats, Some("aa11bb22cc33dd"));
         assert_eq!(own["games"][0]["endable"], true, "its own game");
+        let left = [of_kid(false)];
+        let left = merged_status(serde_json::json!({}), &left, Some("aa11bb22cc33dd"));
+        assert_eq!(left["games"][0]["title"], "Hades");
+        assert!(
+            left["games"][0].get("endable").is_none(),
+            "no call gets there"
+        );
         assert!(own["games"][0].get("seat").is_none());
     }
 

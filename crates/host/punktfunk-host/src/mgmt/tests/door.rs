@@ -1651,3 +1651,26 @@ fn the_box_keeps_a_player_number_picked_on_a_seat() {
     assert_eq!(pick(true, route, "{}"), None);
     assert_eq!(np.pad_slot_of(&other), None);
 }
+
+/// A device's own game on a seat can be ended while its call gets there: on the box's record that
+/// it sent the device, never on the seat's word. Once that record ends, as after the device left a
+/// person's own account, the game is still listed and End game isn't offered.
+#[tokio::test]
+async fn end_game_is_offered_only_where_the_call_gets_through() {
+    let fp = "c9".repeat(32);
+    let mut snapshot = box_snapshot(Some(&fp));
+    let status = snapshot.statuses.get_mut(KID_SEAT).unwrap();
+    status["games"][0]["endable"] = true.into();
+    let seats = FakeSeats::new(snapshot).sent(&fp, KID_SEAT);
+    let gone = seats.snapshot();
+    let gone = FakeSeats::new((*gone).clone());
+    for (seats, endable) in [(seats, true), (gone, false)] {
+        let app = test_app_door(test_state(), Some(paired(&[fp.as_str()])), seats);
+        let mut req = get_req("/api/v1/status");
+        (req.extensions_mut()).insert(PeerCertFingerprint(Some(fp.clone())));
+        let (_, body) = send(&app, req).await;
+        let games = body["games"].as_array().unwrap();
+        let hades = games.iter().find(|g| g["title"] == "Hades").unwrap();
+        assert_eq!(hades["endable"] == true, endable, "{hades}");
+    }
+}
