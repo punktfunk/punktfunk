@@ -14,6 +14,90 @@ short; the version-bump commit retitles it. Older sections stay as they are.
 
 ---
 
+## v1.0.0
+
+3,586 commits since v0.49.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 117**. The
+break of #2664: a host refuses every P-256 device credential and an app offers none, so both ends
+need 0.49.0 or later. New on the wire: friend invites, sessions that carry only controllers, file
+transfer and drag, VR, a pause for the video, taking over a profile, and a bitrate the host decides.
+gamescope moves to `+pfhdr59`.
+Deep dive: `git log v0.49.0..v1.0.0`
+
+### Versions
+
+| | v0.49.0 | v1.0.0 | Notes |
+|---|---|---|---|
+| Wire protocol | punktfunk/2 | **punktfunk/2** | ALPN unchanged. ClientHello 40 monitor size in millimetres, 41 the headset, 42 frame reports, 43 the ask to take a profile over; ServerHello 33 the VR answer. Reconfigure 6 monitor size, 7 HDR ask; Reconfigured 5. Messages `PAD_HELLO` 0x09, `HOST_LOAD` 0x2A, `START_STATUS` 0x3C, `SESSION_CAPS` 0x3D, `RATE_LINE` 0x3E, `AUDIO_WANTED` 0x3F, `FILE_*` and `DRAG_*` 0x45 to 0x4C, `VIDEO_PAUSE` 0x60. Features 61 video pause, 62 taken-over close, 63 device code. Close 0x77 is taken over. `ROLLOVER` is no longer read. Pad arrival flag bit 10 is a placed pad. A refusal reaches a native client on a one-way stream. Invite packets share the host's QUIC socket. Each is behind a feature bit; an older peer never sees it |
+| C ABI | 85 | **117** | 86 monitor size; 87 `punktfunk_redial_*`, `punktfunk_end_class`; 88 refusal texts; 89 `PUNKTFUNK_COMPOSITOR_MANGO`; 90 `PUNKTFUNK_TAP_RELEASE` and start status; 92 prefixed names; 93 placed pads; 94 VR and the Sense controllers; 95 `punktfunk_connection_host_offers_vr`; 96 `set_input_masked`; 98 PS VR2 hands and the Razer Kishi kinds; 100 `punktfunk_connection_caps_seq`; 101 `PUNKTFUNK_KEY_BY_CHARACTER`; 102 `report_picture_out` and hands without a file; 104 `next_pad_pcm`; 105 invites and the PyroWave-only 4:4:4 bit; 106 gaze time; 108 picture shape; 109 `hud_panel`, `hud_battery` and pad sessions; 110 file sending; 111 `clipboard_files*`, `request_audio`; 113 `drag_ask`, `drag_end`; 114 `punktfunk_connection_set_video_paused`; 115 `take_over` in the connect options, `PUNKTFUNK_STATUS_REJECTED_TAKEN_OVER`; 116 the device code in `on_pending`, no P-256-only pairing; 117 `PUNKTFUNK_COMPOSITOR_AQUEOUS` |
+| Rust edition / MSRV | 2024 / 1.85 | **2024 / 1.85** | unchanged |
+| Workspace crate dirs | 47 | **60** | `pf-vr`, `pf-vr-proto`, `pf-psvr2`, `pf-invite`, `pf-filemount`, `pf-bluetooth`, `pf-console-app`, `pf-amcodec`, `pf-video-codec`, `pf-installer-fetch` and vendored crates |
+| Virtual-display driver protocol | 11 | **11** | unchanged, floor stays 9 |
+| Windows virtual-gamepad channel | 3 | **3** | unchanged |
+| Plugin index schema | 1 | **1** | unchanged |
+| Host event schema | 1 | **1** | unchanged |
+| `api/openapi.json` | 0.49.0 | **1.0.0** | New: `/invites` with its path, delete and knock routes, `/library/accounts`, `/library/provider/{provider}/accounts`, `/library/age-limit`, `/library/allowed/{id}`, `GET /diagnostics/export`. A plugin install is queued: job states `starting` and `started`, 409 only at 64 unfinished jobs. An emulator install or removal that takes over five seconds answers 202, and the row carries `change`, `install_error`, `remove_error` and `purgeable`. End game takes `as=`. New fields: `pq_fingerprint` in `GET /host`, `in_use` on a profile, `bluetooth` on a lent controller, `device` in an unlock challenge, `gpu` and `encoder` of the host, `first_seen_unix_ms` of a title. Event `access.refused`. No route is gone |
+| gamescope patch level (`+pfhdrN`) | 45 | **59** | 51 moves to upstream 3.17.3. 46 the limiter holds a game before its frame; 52 window size on the server; 53 high GPU priority on NVIDIA; 54 the overlay adds no frames; 55 a larger game is filtered; 56 focus stays on a client's own menu; 57 a capture that attaches again gets a frame; 58 scrolling goes on after the cursor hides; 59 P010 chroma averages light, a BT.709 grey is neutral. No new capability |
+| `@punktfunk/host` (SDK) | 0.8.0 | **0.8.0** | unchanged |
+| `@punktfunk/plugin-kit` | 0.17.0 | **0.19.1** | 0.18.0 age-rating names; 0.19.0 launcher accounts; 0.19.1 Legacy Steam Runtime is no game |
+
+### Breaking
+
+- **P-256 device credentials.** A 1.0.0 host closes an app that offers one with
+  `WireVersionMismatch`, and management calls answer `client_update_required`. A browser whose
+  device key is P-256 pairs again. An embedder pairs and connects with the ML-DSA-87 identity.
+- **C ABI 117.** Re-pin and rebuild against the new header.
+- **Pairing calls, ABI 116.** `punktfunk_pair` and `punktfunk_request_access` are gone. Call
+  `punktfunk_pair_pq` and `punktfunk_request_access_pq` with both identities in a
+  `PunktfunkPairIdentity`. `on_pending` takes the device code: show that one, never your own.
+- **Hot-desk preset.** A second device ends the first one's stream. **Is told it's busy** under
+  **Customize** keeps the old answer.
+- **C names, ABI 92.** `PAD_AUDIO_*`, `CLIENT_CAP_PAD_AUDIO`, `HOST_CAP_PAD_AUDIO` and each
+  `*_CLOSE_CODE` gain the prefix `PUNKTFUNK_`. `PUNKTFUNK_GAMEPAD_BTN_PADDLE1` to `4` and `_MISC1`
+  are `PUNKTFUNK_BTN_*`; `PUNKTFUNK_TRIGGER_EFFECT_MAX` is `PUNKTFUNK_HID_EFFECT_MAX`.
+- **`punktfunk_redial_delay_ms`** is gone. Hold a `punktfunk_redial_new` budget, ask
+  `punktfunk_redial_next_ms`, and class an end with `punktfunk_end_class`.
+- **Rust:** `NativeClient::host_caps()`, `host_caps2()` and `resolved_compositor()` replace the
+  fields of those names. A `Reconfigure` or `ClientHello` literal names `monitor_mm`.
+- **`punktfunk-session` stdout.** `ready`, `awaiting_approval`, `error` and `ended` carry an object,
+  and `stats-json` with its text line is one `stats` message. See the docs page Embed the player.
+- **`POST /api/v1/auth/person/session`** needs the seat host's admin bearer. Packages refuse a web
+  console older than the host.
+- **Display identity** is per device by default, Moonlight devices included. Hyprland, niri, Umbriel
+  and mango name the outputs `PF-1`, `PF-2`; `PF-0` stays under **Shared**.
+- **Seats:** restart each running seat once after the update. Every seat follows the box's
+  **Shared clipboard** setting; a seat's own host refuses a write to it.
+- **Plugins.** A write grant on a folder that runs programs at sign-in no longer binds. A plugin id
+  matches `[a-z][a-z0-9-]{0,63}`.
+
+### Packaging
+
+- **deb, rpm, Arch, Nix** ship the SteamVR driver folder. The Nix driver builds for glibc 2.31.
+- **gamescope** gets `CAP_SYS_NICE` on every channel, on Nix through a wrapper.
+- **Fedora, Debian, Arch:** removal undoes what the install loaded, the SELinux module included.
+- **openSUSE Tumbleweed:** the guided installer sets the host up.
+- **Flathub:** the client talks to `org.bluez` to pair controllers and to
+  `org.freedesktop.ScreenSaver` to hold the screen saver off.
+- **Windows:** installer flags `/RELAUNCH` and `/RELAUNCH=CONSOLE`. A silent uninstall keeps the
+  data. The update feed carries the client installers.
+- **Kodi:** the first tag that fills `punktfunk-kodi/latest/`, which the add-on repository reads.
+- **SteamVR:** the host adds its driver to SteamVR's list at the first VR connect.
+
+### Knobs
+
+- New rows: `PUNKTFUNK_HOST_ABR` (default on), `PUNKTFUNK_SEAT_TAKEOVER` (default on),
+  `PUNKTFUNK_INVITE_SERVER`,
+  `PUNKTFUNK_VR_GAME_ON_SCREEN` (Linux, default off).
+- New: `PUNKTFUNK_VR=0` turns the VR offer off. `PUNKTFUNK_ABR_RECORD=0` writes no session records.
+  `PUNKTFUNK_PACKET_LOG=<dir>` logs the time of every video packet. Mac client:
+  `PUNKTFUNK_VR_SHAPE=0`.
+- Gone: `PUNKTFUNK_NVENC_MAX_SESSIONS`, `PUNKTFUNK_OH264_THREADS`.
+- `PUNKTFUNK_VBV_FRAMES` applies to QSV and Media Foundation too.
+- CLI: `punktfunk join <invite>`, `punktfunk-host abr-record`, `punktfunk-host ctl console-url
+  --devices`, `punktfunk-session --controller`, `--redial`, `--sound` and `--ctl-stdin`, and
+  `--delete-data` on uninstall.
+- Client settings: `home_layout` picks the layout of Home. `audio_output` replaces `keep_host_audio`; a stored `keep_host_audio` reads as
+  both.
+
 ## v0.49.0
 
 932 commits since v0.48.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 85**. The

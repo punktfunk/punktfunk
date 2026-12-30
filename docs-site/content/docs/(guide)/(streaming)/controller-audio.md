@@ -37,8 +37,8 @@ what this page lists, start a stream and play.
 On a Mac there is no separate setting. Turning off **Controller rumble** stops the haptics too.
 
 To make one controller's speaker quieter, open the **Controllers** tab of the [controller
-interface](/docs/clients#the-controller-interface), select the controller's card and set **Speaker
-volume**. At 100 % you hear what the game sends.
+interface](/docs/clients#the-controller-interface) and set **Speaker volume** below the
+controller. At 100 % you hear what the game sends.
 
 ## Nothing happens
 

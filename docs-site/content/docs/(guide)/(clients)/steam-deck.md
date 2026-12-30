@@ -167,7 +167,7 @@ the stream. If the message comes back, [send the logs](/docs/report-an-issue).
 
 Without a message, the host gets the controls but the game doesn't use them. Open the game's
 controller settings in Steam on the host and assign them. To see what the Deck sends, tap **Open
-Punktfunk**, open the menu of the Deck's card under **Controllers** and choose **Test controller**.
+Punktfunk**, go to **Controllers** and choose **Test controller** below the Deck's own controls.
 
 ### Other problems
 

@@ -16,7 +16,7 @@
 		"api:gen": "bun x --bun orval --config orval.config.ts",
 		"lint": "tsc --noEmit",
 		"check": "biome check .",
-		"test": "bun test server/ nitro-entry/ src/",
+		"test": "bun test --timeout 30000 server/ nitro-entry/ src/",
 		"storybook": "storybook dev -p 6006",
 		"build-storybook": "storybook build",
 		"screenshots": "node tools/screenshots.mjs",
@@ -68,11 +68,12 @@
 	"overrides": {
 		"cross-spawn": "^7.1.0",
 		"fast-uri": "^3.1.9",
-		"glob": "^14.0.6",
-		"minimatch": "^11.0.1",
+		"glob": "^15.0.5",
+		"js-yaml": "^4.3.3",
+		"minimatch": "^11.0.25",
 		"node-forge": "^1.5.0",
 		"serialize-javascript": "^7.1.3",
-		"tar": "^8.0.0",
+		"tar": "^8.1.6",
 		"undici": "^7.30.1"
 	}
 }

@@ -1616,11 +1616,11 @@ dependencies = [
 
 [[package]]
 name = "pf-l10n"
-version = "0.49.0"
+version = "1.0.0"
 
 [[package]]
 name = "pf-paths"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "pf-paths-win",
  "tracing",
@@ -1628,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "pf-paths-win"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "tracing",
  "windows",
@@ -1636,7 +1636,7 @@ dependencies = [
 
 [[package]]
 name = "pf-seats"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "aws-lc-rs",
  "hex",

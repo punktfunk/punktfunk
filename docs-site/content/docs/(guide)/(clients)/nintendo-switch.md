@@ -118,7 +118,7 @@ SD card:
 - The same name with `.log.1` at the end is the time before that. After a crash, that's the one to
   send if you have opened the app again since.
 
-You can also send the log to the host: open the host's options, then **Host details… → Logs → Send
+You can also send the log to the host: open the host's options, then **Host details… → Send
 logs to host**. You find it in the web console under **Diagnostics** → **Troubleshooting**.
 
 A log names your hosts and their addresses, so read it before you share it.

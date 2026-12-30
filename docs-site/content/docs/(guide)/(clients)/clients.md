@@ -44,8 +44,19 @@ it depends on the device:
 To change when it opens by itself, use **Controller interface** and **Show it** in the app's
 [settings](/docs/client-settings).
 
+The bar at the top has four tabs, and shows the host in use and who plays there:
+
+| In the bar | What it is for |
+|---|---|
+| **Home** | Your games in rows: **Continue** with the desktop and what you played last, then rows such as **Not played yet** and **Recently added** |
+| **Games** | Every game of the host, with search, filters and **Sort** |
+| **Controllers** | [Who is Player 1](/docs/players), and Bluetooth pairing |
+| **Settings** | The app's [settings](/docs/client-settings), with **Home layout** and **Home rows** under **General** |
+| The host's name | Opens **Hosts**: use another host, or **Add host**. **Y** on a host opens its options, with **Host details…** |
+| The person's name | Who plays, on a host with two or more [profiles](/docs/profiles) |
+
 On Linux and Windows, press **B** on the main screen until **Power** opens. There you put the device
-in front of you to sleep, restart it, shut it down or leave the app. If your default host is on and
+in front of you to sleep, restart it, shut it down or leave the app. If the host in use is on and
 [lets this device put it to sleep](/docs/host-power), one row sleeps both. In Steam's Gaming Mode, use
 Steam's own power menu.
 
@@ -67,7 +78,7 @@ Open **Host details…** in the menu of the host's card. **Addresses** lists eac
   address doesn't answer. To move to another one, choose **Use this address** beside it.
 
 These settings are in the Linux, Windows, Apple and Android apps. In the controller interface of the
-same apps, **Keep this address** is in the host's options.
+same apps, **Keep this address** is in **Host details…** under **Connection**.
 
 To reach your host over a VPN, follow [Play away from home](/docs/away-from-home).
 
