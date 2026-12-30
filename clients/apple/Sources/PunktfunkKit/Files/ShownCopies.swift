@@ -23,6 +23,8 @@ public final class ShownCopies: CopyShow, @unchecked Sendable {
     /// its folders isn't hidden, and the copies are. Unnamed, it gets the extension's name.
     private let listing = NSFileProviderDomain(
         identifier: NSFileProviderDomainIdentifier("\(getpid())-listing"), displayName: "")
+    /// Runs while `listing` is there, and takes it away at its end.
+    private var listed: Task<Void, Never>?
 
     init(connection: PunktfunkConnection, host: String) {
         self.connection = connection
@@ -45,15 +47,35 @@ public final class ShownCopies: CopyShow, @unchecked Sendable {
     func stop() {
         let all = lock.withLock {
             defer { copies = nil }
+            listed?.cancel()
             return copies
         }
         all?.forEach { $0.remove() }
-        Task { [listing] in try? await NSFileProviderManager.remove(listing) }
     }
 
+    /// The folder goes when the person leaves System Settings with the switch on. Any earlier, its
+    /// row there would vanish under the pointer.
     func list() async {
         try? await NSFileProviderManager.add(listing)
-        if lock.withLock({ copies == nil }) { try? await NSFileProviderManager.remove(listing) }
+        lock.withLock {
+            guard listed == nil else { return }
+            listed = Task { [self] in
+                for await app in NSWorkspace.shared.notificationCenter
+                    .notifications(named: NSWorkspace.didDeactivateApplicationNotification)
+                    .map({ $0.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication })
+                where app?.bundleIdentifier == "com.apple.systempreferences" {
+                    if await Self.isOn() { break }
+                }
+                try? await NSFileProviderManager.remove(listing)
+                lock.withLock { listed = nil }
+            }
+            if copies == nil { listed?.cancel() }
+        }
+    }
+
+    /// Whether the person has turned the extension on.
+    fileprivate static func isOn() async -> Bool {
+        ((try? await NSFileProviderManager.domains()) ?? []).contains(where: \.userEnabled)
     }
 
     /// Removes the copies of app processes that ended without a stop. Call it once, at launch.
@@ -142,8 +164,7 @@ private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
     private func turnedOn() async -> Bool {
         for await _ in NotificationCenter.default
             .notifications(named: .fileProviderDomainDidChange).map({ _ in () }) {
-            let domains = (try? await NSFileProviderManager.domains()) ?? []
-            if domains.contains(where: \.userEnabled) { return true }
+            if await ShownCopies.isOn() { return true }
         }
         return false
     }

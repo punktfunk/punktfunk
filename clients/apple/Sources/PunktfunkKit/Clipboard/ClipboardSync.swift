@@ -75,7 +75,7 @@ protocol CopyShow: AnyObject {
     /// Shows the files of host copy `seq`. `shown` runs on any thread, never when they can't be
     /// shown, and a second time when the person turns an `.off` on.
     func show(_ seq: UInt32, _ shown: @escaping @Sendable (ShownFiles) -> Void)
-    /// Makes the system's settings list the app's switch, until `stop`.
+    /// Makes the system's settings list the app's switch, until it is on or `stop` runs.
     func list() async
     /// Takes every copy away. Nothing is shown after it.
     func stop()
@@ -280,7 +280,8 @@ public final class ClipboardSync: NSObject, @unchecked Sendable {
         copies?.stop()
     }
 
-    /// Makes the system's settings list the switch that `onFilesOff` is about, until `stop`.
+    /// Makes the system's settings list the switch that `onFilesOff` is about, until it is on or
+    /// `stop` runs.
     public func listFiles() async { await copies?.list() }
 
     private func drain() {
