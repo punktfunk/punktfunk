@@ -45,10 +45,10 @@ pub(crate) fn Facts(
 }
 
 #[derive(PartialEq)]
-struct Line {
-    facts: Vec<String>,
-    style: Type,
-    tone: Tone,
+pub(super) struct Line {
+    pub(super) facts: Vec<String>,
+    pub(super) style: Type,
+    pub(super) tone: Tone,
 }
 
 impl Painter for Line {

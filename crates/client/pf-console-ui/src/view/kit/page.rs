@@ -29,7 +29,9 @@ use crate::theme::{
     Width, EDGE_INSET, EDGE_INSET_NARROW,
 };
 use crate::view::prelude::*;
-use crate::widgets::framed::{Front, TALL};
+#[cfg(test)]
+use crate::widgets::framed::LOGOS;
+use crate::widgets::framed::{Front, Words as Under, TALL};
 use crate::widgets::TRAY_LEAD;
 use pf_client_core::library::ArtKind;
 use pf_client_core::menu_nav::MenuDir;
@@ -769,6 +771,7 @@ pub(crate) fn PicturePage(
                     // On a low screen it ends over the legend, as the words do.
                     height: (COVER_W / TALL).min(area().h - foot),
                     large: true,
+                    words: Under::Never,
                     flies_as: on_cover,
                 }
                 column { width: COVER_GAP }
@@ -888,11 +891,15 @@ impl Painter for Dim {
 
 /// A title's logo, as large as it fits the room.
 #[derive(PartialEq)]
-struct Logo(Pic, (f64, f64));
+pub(super) struct Logo(pub(super) Pic, pub(super) (f64, f64));
 
 impl Painter for Logo {
     fn is_words(&self) -> bool {
         true
+    }
+
+    fn says(&self, _: f64) -> Option<String> {
+        Some(format!("logo {}", self.0 .0.unique_id()))
     }
 
     fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
@@ -906,6 +913,11 @@ impl Painter for Logo {
         paint.set_alpha_f(ui.opacity);
         let sampling = art_sampling();
         canvas.draw_image_rect_with_sampling_options(&self.0 .0, None, rect, sampling, &paint);
+        #[cfg(test)]
+        {
+            let on = canvas.local_to_device_as_3x3().map_rect(rect).0;
+            LOGOS.with_borrow_mut(|all| all.push((String::new(), on, ui.opacity)));
+        }
     }
 }
 

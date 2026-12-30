@@ -58,15 +58,15 @@ fn on(s: &Shell) -> Option<String> {
 }
 
 /// X on a cover opens the title's page, and Back leaves a person on the cover. What both pages show flies
-/// there and back again: the cover of a title without a wide picture, the wide picture that an open cover
-/// has, and that with the shade on it where Home has those behind it, with the name and the line under that.
-/// Under Reduce Motion nothing flies.
+/// there and back again: the cover of a title without a wide picture, or the wide picture that an open cover
+/// has, or that with the shade on it where Home has those behind it, each with the name and the line. Under
+/// Reduce Motion nothing flies.
 #[test]
 fn a_cover_opens_the_page_and_back() {
     let d = Dump::blind((1280, 800), None);
     for (bare, picture, reduced, flying) in [
-        (&[][..], false, false, 1),
-        (&[0], false, false, 1),
+        (&[][..], false, false, 3),
+        (&[0], false, false, 3),
         (&[], true, false, 4),
         (&[0], true, false, 3),
         (&[0], false, true, 0),

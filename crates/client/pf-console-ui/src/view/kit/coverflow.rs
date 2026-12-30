@@ -6,6 +6,7 @@
 //! spring and lies where its cover is drawn, so it is found there by a press and by the focus plate. That
 //! of the current cover draws it, so that it can fly to another page; the others draw nothing.
 
+use super::aloft::{lends, InMiddle};
 use super::statement::Words as Said;
 use super::Title;
 use crate::anim::{ENTER_RISE, ENTER_SCALE, ENTER_TURN_DEG, SPRING_C, SPRING_K};
@@ -14,7 +15,7 @@ use crate::coverflow::{
     project, shelf_matrix, POSTER_H, RECEDE_FADE, RECEDE_SCALE, ROTATE_DEG, SHELF_CORNER,
     SHELF_COVER_MIN, SHELF_EYE, SHELF_SPACING,
 };
-use crate::render::{Enter, Look, Painted, Painter};
+use crate::render::{Enter, Lends, Look, Painted, Painter};
 use crate::theme::{space, Fonts, Frame, Tone, Type};
 use crate::view::prelude::*;
 use crate::widgets::framed::{Framed, Over, Under, Words, TALL};
@@ -66,6 +67,10 @@ pub(crate) fn Coverflow(
     };
     // A drawn face stays with its tile.
     let flies_as = flies_as.filter(|_| at < count && !strip.framed(at).drawn());
+    let [named, line] = match flies_as.as_deref().map(lends) {
+        Some(Lends([name, line, _])) => [Some(name), Some(line)],
+        None => [None, None],
+    };
     // A face that is the name says it. A space is exactly as high as a name, so the line under it stays
     // as low; no words at all are a pixel higher.
     let name = match at < count && strip.framed(at).typed() {
@@ -122,8 +127,17 @@ pub(crate) fn Coverflow(
                         }
                     }
                 }
-                Said { words: name, style: Type::NAME, tone: Tone::FULL, middle: true }
-                Said { words: current.facts.join(" \u{b7} "), style: Type::BODY, middle: true }
+                for (words, style, tone, key) in [
+                    (name, Type::NAME, Tone::FULL, named),
+                    (current.facts.join(" \u{b7} "), Type::BODY, Tone::SECOND, line),
+                ] {
+                    column { key: "{style.size}", fill: true, grow: true, least: 0.0,
+                        Said { words: words.clone(), style, tone, middle: true, lands_with: key.clone() }
+                        if let Some(flies_as) = key {
+                            InMiddle { words, style, flies_as }
+                        }
+                    }
+                }
                 column { height: space::CARD_GAP }
             }
         }

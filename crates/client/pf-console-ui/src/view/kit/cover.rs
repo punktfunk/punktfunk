@@ -4,6 +4,7 @@
 //! A screen keeps its titles in one `Rc<[Title]>` and its pictures in [`Shown`], so that a picture that
 //! arrives builds no title anew.
 
+use super::aloft::{lends, OnCover};
 use crate::anim::{springs, Spring};
 use crate::art::pictures::{Named, Wide};
 use crate::art::Shown;
@@ -78,8 +79,9 @@ pub(crate) fn Cover(
     large: bool,
     #[props(default)] words: Words,
     /// The name that the title's cover has on every page that shows it: from one page to the next it then
-    /// goes as one picture. So does the wide picture of an open one, under a name of its own ([`wide_key`]).
-    /// A page has a name once. A drawn face and a header stay with their tile.
+    /// goes as one picture. So do the wide picture of an open one ([`wide_key`]) and the words of either
+    /// ([`lends`]), each under a name of its own. A page has a name once. A drawn face and a header stay with
+    /// their tile.
     flies_as: Option<String>,
     /// How it arrives with its page.
     enter: Option<Enter>,
@@ -114,6 +116,12 @@ pub(crate) fn Cover(
         air: 0.0,
     };
     let flies_as = flies_as.filter(|_| !framed.drawn());
+    let lent = flies_as.as_deref().map(lends);
+    let words = lent.clone().map(|keys| {
+        rsx! {
+            OnCover { framed: framed.clone(), height, keys }
+        }
+    });
     let flies_as = match framed.wide.as_ref().filter(|_| open).map(|w| &w.name) {
         Some(Named::Drawn) => None,
         Some(Named::Logo(_) | Named::Set) => flies_as.map(|key| wide_key(&key)),
@@ -158,7 +166,14 @@ pub(crate) fn Cover(
                 numbers: numbers.clone(),
                 painter: Painted::new(picture),
             }
-            paint { pin: all, numbers, painter: Painted::new(Over(framed)), lands_with: flies_as }
+            paint {
+                pin: all,
+                numbers,
+                painter: Painted::new(Over(framed)),
+                lands_with: flies_as,
+                lends: lent,
+            }
+            {words}
         }
     }
 }
@@ -179,12 +194,16 @@ impl Painter for Flown {
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
         let goals: Vec<Spring> = self.1.iter().copied().map(Spring::rest).collect();
+        let aloft = look.numbers.is_empty();
         let numbers = match look.numbers {
             [] => &goals,
             own => own,
         };
         let look = Look { numbers, ..*look };
         self.0.paint(canvas, ui, fonts, rect, k, &look);
+        if aloft {
+            self.0.shade_aloft(canvas, ui, rect, k);
+        }
     }
 }
 

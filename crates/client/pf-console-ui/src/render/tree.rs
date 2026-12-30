@@ -10,7 +10,7 @@
 //! node's rectangle lies in the content of the scroll around it, so scrolling moves no
 //! rectangle and needs no layout.
 
-use super::flight::Flights;
+use super::flight::{Flights, Lends};
 use super::motion::{laid_out, Absent, Enter, Motion, Moved, Moves, Numbers, Recoil, To};
 use super::move_children::Noted;
 use super::places::Places;
@@ -489,6 +489,10 @@ pub(crate) enum Attr {
     /// The key of the picture that stands in this node's place, for what belongs to that picture: its
     /// shadow, its edge, the words on it. While the picture flies, this shows as far as it is there.
     LandsWith(Option<String>),
+    /// The painter has the name and the line of a title among other things, and the shade on its picture. It
+    /// leaves out what of those is in the air ([`super::Look::lent`]): another node keeps the place of each
+    /// ([`Attr::FliesAs`]).
+    Lends(Option<Lends>),
 }
 
 pub(super) struct Node {
@@ -540,6 +544,8 @@ pub(super) struct Node {
     pub(super) flies_as: Option<String>,
     /// [`Attr::LandsWith`]
     pub(super) lands_with: Option<String>,
+    /// [`Attr::Lends`]
+    pub(super) lends: Option<Lends>,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
     /// [`Attr::Whole`]
@@ -1080,6 +1086,7 @@ pub(super) fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         crossfades: false,
         flies_as: None,
         lands_with: None,
+        lends: None,
         aims: false,
         whole: None,
         modal: false,
@@ -1508,6 +1515,7 @@ impl Tree {
             Attr::Crossfades(on) => self.node_mut(node).crossfades = on,
             Attr::FliesAs(key) => self.node_mut(node).flies_as = key,
             Attr::LandsWith(key) => self.node_mut(node).lands_with = key,
+            Attr::Lends(keys) => self.node_mut(node).lends = keys,
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
         }

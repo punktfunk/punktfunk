@@ -223,7 +223,8 @@ fn focus_that_rests_asks_for_the_pictures_of_the_page() {
 }
 
 /// From either view of Games the cover in focus flies to its place on the page of a title that has no
-/// wide picture, and Back flies it home. Once it is there nothing is in the air.
+/// wide picture, with its name and its line, and Back flies them home. Once they are there nothing is in the
+/// air.
 #[test]
 fn a_cover_of_games_flies_to_its_page_and_back() {
     let d = Dump::blind((1280, 800), None);
@@ -232,7 +233,7 @@ fn a_cover_of_games_flies_to_its_page_and_back() {
         for key in [MenuEvent::Tertiary, MenuEvent::Back] {
             s.handle_menu(key);
             draw(&mut s, &d, &mut d.surface(), 4);
-            assert_eq!(in_flight(&s), 1, "in a line: {line}, {key:?}");
+            assert_eq!(in_flight(&s), 3, "in a line: {line}, {key:?}");
             settle(&mut s, &d, &mut Pictures::default());
             assert_eq!(in_flight(&s), 0, "in a line: {line}, {key:?}");
         }
@@ -298,7 +299,7 @@ fn cancel(s: &mut Shell) {
 }
 
 /// OK on a cover starts its title: where that has no wide picture the cover flies to its place on the
-/// wait, and back from there, on Home and on Games.
+/// wait with its name, and back from there, on Home and on Games.
 #[test]
 fn a_cover_flies_to_its_wait_and_back() {
     let d = Dump::blind((1280, 800), None);
@@ -308,21 +309,39 @@ fn a_cover_flies_to_its_wait_and_back() {
         ("shelf", on_games(&d, &ALL, true)),
     ] {
         launch(&mut s, &d);
-        assert_eq!(in_flight(&s), 1, "{name}, there");
+        assert_eq!(in_flight(&s), 2, "{name}, there");
         settle(&mut s, &d, &mut Pictures::default());
         assert_eq!(in_flight(&s), 0, "{name}, there");
         cancel(&mut s);
         draw(&mut s, &d, &mut d.surface(), 1);
-        assert_eq!(in_flight(&s), 1, "{name}, back");
+        assert_eq!(in_flight(&s), 2, "{name}, back");
         settle(&mut s, &d, &mut Pictures::default());
         assert_eq!(in_flight(&s), 0, "{name}, back");
     }
 }
 
-/// From an open cover on Home the wide picture goes to the wait and to the title's page, and back from both.
-/// Until it is there it is in one place, which goes one way. After that Home has its own under the wait.
+/// What one frame has of the title in focus: each place of its wide picture, and each of its name, in type
+/// or as a logo.
+fn pictured(s: &mut Shell, d: &Dump, title: &str) -> [Vec<Rect>; 2] {
+    DREW.take();
+    LOGOS.take();
+    textprobe::begin();
+    draw(s, d, &mut d.surface(), 1);
+    let typed = textprobe::end().into_iter();
+    let typed = typed.filter(|r| r.text == title).map(|r| (r.on, r.ink));
+    let names = typed.chain(LOGOS.take().into_iter().map(|l| (l.1, l.2)));
+    let names = names.filter(|n| n.1 > 0.02).map(|n| n.0);
+    let wide = DREW.take().into_iter();
+    let wide = wide.filter(|p| p.0.width > p.0.height).map(|p| p.1);
+    [wide.collect(), names.collect()]
+}
+
+/// From an open cover on Home the wide picture and the name on it go to the wait and to the title's page,
+/// and back from both. Until each is there it is in one place, which goes one way. After that Home has its
+/// own under the wait. A tall page has the title's cover for its picture, so only the name goes there.
 #[test]
 fn an_open_cover_goes_to_its_pages_as_one_picture() {
+    const NAME: &str = "Harbour Lights";
     type Act = fn(&mut Shell, &Dump);
     let way: [(&str, Act); 4] = [
         ("to the wait", launch),
@@ -332,35 +351,53 @@ fn an_open_cover_goes_to_its_pages_as_one_picture() {
             _ = s.handle_menu(MenuEvent::Back)
         }),
     ];
-    for size in [(1422, 800), (1280, 800)] {
-        let d = Dump::blind(size, None);
+    // The last is how far its size may be from its way. A phone's page has a name in type in a lighter face,
+    // which is narrower.
+    for (size, scale, logo, goes, near) in [
+        ((1422, 800), None, true, 0..2, 0.05),
+        ((1422, 800), None, false, 0..2, 0.05),
+        ((1280, 800), None, true, 0..2, 0.05),
+        ((780, 1688), Some(2.0), true, 1..2, 0.05),
+        ((780, 1688), Some(2.0), false, 1..2, 0.2),
+    ] {
+        let d = Dump::blind(size, scale);
         let (mut s, _console) = on_home(&d, &[], false);
-        let wide = |s: &mut Shell, at: &str| {
-            DREW.take();
-            draw(s, &d, &mut d.surface(), 1);
-            let all = DREW.take().into_iter();
-            let all: Vec<Rect> = all
-                .filter(|p| p.0.width > p.0.height)
-                .map(|p| p.1)
-                .collect();
-            let same = all.iter().all(|at| *at == all[0]);
-            assert!(same || in_flight(s) == 0, "{size:?} {at}: {all:?}");
-            *all.last().expect("a picture")
+        let mut games = gallery::games(&[]);
+        for game in &mut games {
+            game.art.logo = game.art.logo.take().filter(|_| logo);
+        }
+        s.library.set_games(&s.library.req(), games);
+        settle(&mut s, &d, &mut Pictures::default());
+        let one = |s: &mut Shell, at: &str| {
+            let all = pictured(s, &d, NAME);
+            for all in &all[goes.clone()] {
+                let far = |r: &Rect| (r.left - all[0].left).abs() + (r.top - all[0].top).abs();
+                let same = all.iter().all(|r| far(r) < 1.0);
+                let at = format!("{size:?}, logo {logo}, {at}: {all:?}");
+                assert!(!all.is_empty() && (same || in_flight(s) == 0), "{at}");
+            }
+            all.map(|all| all.last().copied().unwrap_or_default())
         };
         for (name, act) in way {
-            let from = wide(&mut s, name);
+            let from = one(&mut s, name);
             act(&mut s, &d);
-            let first = wide(&mut s, name);
-            assert_eq!(in_flight(&s), 1, "{size:?} {name}");
-            let way: Vec<Rect> = (0..60)
-                .map(|i| wide(&mut s, &format!("{name}, {i}")))
+            let first = one(&mut s, name);
+            assert!(in_flight(&s) >= goes.len(), "{size:?} {name}");
+            let way: Vec<_> = (0..60)
+                .map(|i| one(&mut s, &format!("{name}, {i}")))
                 .collect();
-            let to = way[59];
-            assert!((from.width() - to.width()).abs() > 400.0, "{name}: {to:?}");
-            let part = |at: &Rect| (at.width() - from.width()) / (to.width() - from.width());
-            assert!(part(&first) < 0.4, "{size:?} {name}: {first:?}");
-            let on = way.windows(2).all(|w| part(&w[1]) > part(&w[0]) - 0.01);
-            assert!(on, "{size:?} {name}: {way:?}");
+            for of in goes.clone() {
+                let (from, to) = (from[of], way[59][of]);
+                let wide = to.width() - from.width();
+                assert!(wide.abs() > 15.0, "{name}: {to:?}");
+                let part = |at: &[Rect; 2]| (at[of].width() - from.width()) / wide;
+                let gone = (first[of].left - from.left) / (to.left - from.left);
+                let at = format!("{size:?}, logo {logo}, {name}, {of}: {from:?} {first:?} {way:?}");
+                // It is as far in its size as on its way: a size of its own there would be a step.
+                assert!(gone < 0.45 && (part(&first) - gone).abs() < near, "{at}");
+                let on = way.windows(2).all(|w| part(&w[1]) > part(&w[0]) - 0.02);
+                assert!(on, "{at}");
+            }
         }
     }
 }
