@@ -165,3 +165,7 @@ workspace. See `docs/agents/domain.md`.
   views takes (Pascal on Linux, which we do not own). The script runs pf-vkdecode's tests that way.
 - On NVIDIA an H.264 decode faults inside the driver under the layer (615.78), and that ends its
   test binary. Run those tests bare, and the layer with `--skip h264`.
+- Validation layer 1.4.341 reports six import errors in pf-zerocopy's
+  `fused_convert_matches_the_cpu_reference`, each against a recorded `allocationSize (0)`. The
+  record is the layer's own, of a semaphore descriptor whose number the slot memory reuses.
+  Layer 1.4.350 keeps no such record.

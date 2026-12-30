@@ -26,6 +26,13 @@ use std::os::fd::{FromRawFd as _, OwnedFd};
 /// Bitmap edge clamp (px); same value as [`cuda::CURSOR_MAX`] and the capture side.
 pub const CURSOR_MAX: u32 = cuda::CURSOR_MAX;
 
+/// What a slot buffer is created for, on this device and on the convert worker's. A dedicated
+/// import names a buffer created exactly as the exporter's, so the two share this.
+/// `TRANSFER_DST`: the worker copies a producer NV12/P010 in, where it does not convert.
+pub const SLOT_USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
+    vk::BufferUsageFlags::STORAGE_BUFFER.as_raw() | vk::BufferUsageFlags::TRANSFER_DST.as_raw(),
+);
+
 /// `cursor_blend.comp` MODE count: one pipeline per mode, indexed by [`SlotFormat::mode`]
 /// (P010 has none). Bump with the shader MODE list.
 const PIPELINE_MODES: u32 = 5;
@@ -570,7 +577,7 @@ impl VkSlotBlend {
                 .create_buffer(
                     &vk::BufferCreateInfo::default()
                         .size(size)
-                        .usage(vk::BufferUsageFlags::STORAGE_BUFFER)
+                        .usage(SLOT_USAGE)
                         .push_next(&mut ext_info),
                     None,
                 )
