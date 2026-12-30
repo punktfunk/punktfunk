@@ -232,8 +232,8 @@ pub(crate) struct BitrateController {
     /// settles it ([`set_ceiling`](Self::set_ceiling),
     /// [`no_link_evidence`](Self::no_link_evidence)).
     pub(super) ceiling_kbps: u32,
-    /// `PUNKTFUNK_ABR_MAX_MBPS` in kbps, injected so tests never touch the env.
-    /// `None` = no cap.
+    /// `PUNKTFUNK_ABR_MAX_MBPS` in kbps, injected so tests never touch the env, or what this
+    /// device's own port allows where that is lower. `None` = no cap.
     ceiling_cap_kbps: Option<u32>,
     /// The ceiling is still the rate the Welcome resolved blind — nothing has
     /// been measured and nothing has ruled a measurement out. The first of
@@ -428,6 +428,15 @@ impl BitrateController {
             self.ceiling_kbps = kbps.max(self.floor_kbps);
         }
         self.blind = false;
+    }
+
+    /// Bound every ceiling, learned or negotiated, as the operator's cap does; the lower of
+    /// the two stands. Never under the floor of the mode it is set in.
+    pub(crate) fn cap_ceiling(&mut self, kbps: u32) {
+        let operator = self.ceiling_cap_kbps.unwrap_or(u32::MAX);
+        let kbps = kbps.max(self.floor_kbps).min(operator);
+        self.ceiling_cap_kbps = Some(kbps);
+        self.ceiling_kbps = self.ceiling_kbps.min(kbps);
     }
 
     /// Nothing will be measured this session: the probe is off, the host

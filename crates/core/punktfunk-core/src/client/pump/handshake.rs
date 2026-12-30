@@ -477,9 +477,10 @@ async fn dial(
             .open_bi()
             .await
             .map_err(|e| PunktfunkError::Io(std::io::Error::other(e.to_string())))?;
-        // Every dial says what its OS knows about this end of the path.
-        let link = conn
-            .local_ip()
+        // Every dial says what its OS knows about this end of the path. quinn's `local_ip` is
+        // `None` on the dialing end, so the route to the host names the address.
+        let local_ip = crate::transport::ifinfo::local_ip_toward(conn.remote_address().ip());
+        let link = local_ip
             .map(crate::transport::ifinfo::link_facts)
             .unwrap_or_default();
         use crate::quic::v2::hello::{ClientHello, PadHello, Ready, ServerHello};
@@ -675,7 +676,7 @@ async fn dial(
             frame_parts,
         };
         if p.pad_only {
-            *args.shared.local_ip.lock().unwrap() = conn.local_ip();
+            *args.shared.local_ip.lock().unwrap() = local_ip;
             *args.shared.client_link.lock().unwrap() = link;
             let media = Media::Pad(Box::new(media));
             let landed = (media, send, recv, negotiated(false, None));
@@ -690,13 +691,10 @@ async fn dial(
             *args.shared.data_sock.lock().unwrap() = Some(sock);
         }
         *args.shared.demux.lock().unwrap() = Some(media.stats().clone());
-        *args.shared.local_ip.lock().unwrap() = conn.local_ip();
+        *args.shared.local_ip.lock().unwrap() = local_ip;
         *args.shared.client_link.lock().unwrap() = link;
         *args.shared.wifi_scan.lock().unwrap() = (link.kind == crate::transport::IFACE_KIND_WIFI)
-            .then(|| {
-                conn.local_ip()
-                    .and_then(crate::transport::ifinfo::iface_for)
-            })
+            .then(|| local_ip.and_then(crate::transport::ifinfo::iface_for))
             .flatten()
             .and_then(|iface| crate::transport::wifi_scan::ScanWatch::start(&iface));
         tracing::info!(kind = link.kind, mbps = link.mbps, "this end's link facts");
@@ -2152,6 +2150,40 @@ mod tests {
             "{got:?}"
         );
         host.abort();
+    }
+
+    /// The dialing end stores the address its data arrives at, and its hello carries the facts of
+    /// the interface with that address. The test reads the stored address itself, because
+    /// `NativeClient::local_ip` asks the data socket first. An Apple OS states no facts for
+    /// loopback, so there the hello says "unknown" either way.
+    #[test]
+    fn a_dial_names_its_own_end_of_the_path() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (door, _media, pin) = media_box();
+        let port = door.local_addr().unwrap().port();
+        let host = rt.spawn(async move {
+            let (conn, mut tx, _r, h) = hello(&door).await;
+            crate::quic::v2::io::send(&mut tx, &vr_hello(None))
+                .await
+                .unwrap();
+            conn.closed().await;
+            h.link
+        });
+        let five = Duration::from_secs(5);
+        let client = crate::client::NativeClient::connect(ConnectParams {
+            pin: Some(pin),
+            ..ConnectParams::new("127.0.0.1", port, mode(), five)
+        })
+        .unwrap();
+        let loopback = std::net::Ipv4Addr::LOCALHOST.into();
+        assert_eq!(*client.shared.local_ip.lock().unwrap(), Some(loopback));
+        drop(client);
+        let told = rt
+            .block_on(tokio::time::timeout(five, host))
+            .unwrap()
+            .unwrap();
+        assert_eq!(told, crate::transport::ifinfo::link_facts(loopback));
     }
 
     /// Under the mask the host gets controllers at rest, touchpads lifted and nothing else,

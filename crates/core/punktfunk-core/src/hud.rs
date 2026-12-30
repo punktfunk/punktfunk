@@ -1342,8 +1342,9 @@ fn extras(
 }
 
 /// The link every frame is paced at, in one line a player can read, with why: both ends'
-/// ports, a measurement, or nothing yet. `shape` names the wake shape when it is on;
-/// `small_buffer_kb` the receive buffer while the socket drops packets.
+/// ports, a measurement, or nothing yet. Never more than this device's own wired port.
+/// `shape` names the wake shape when it is on; `small_buffer_kb` the receive buffer while the
+/// socket drops packets.
 #[cfg(any(test, feature = "l10n"))]
 pub fn link_line(
     host: crate::quic::LinkFacts,
@@ -1367,7 +1368,13 @@ pub fn link_line(
             format!("{mbps} Mbit/s Ethernet")
         }
     };
-    let rate = rate(link_kbps);
+    let wired = client.kind == crate::transport::IFACE_KIND_ETHERNET && client.mbps > 0;
+    let own_port_kbps = if wired {
+        client.mbps.saturating_mul(1_000)
+    } else {
+        u32::MAX
+    };
+    let rate = rate(link_kbps.min(own_port_kbps));
     let mut out = match source {
         LinkSource::Ports => m::overlay_link_ports(&rate, port(host.mbps), port(client.mbps)),
         LinkSource::Measured if client.kind == crate::transport::IFACE_KIND_WIFI => {
@@ -3085,6 +3092,10 @@ mod tests {
         assert_eq!(
             link_line(f(0, 0), f(0, 0), (800_000, Floor), Auto, None),
             "Link 800 Mbit/s, not measured yet"
+        );
+        assert_eq!(
+            link_line(f(ETH, 1_000), f(ETH, 100), (800_000, Floor), Auto, None),
+            "Link 100 Mbit/s, not measured yet"
         );
     }
 
