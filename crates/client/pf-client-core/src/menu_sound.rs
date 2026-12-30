@@ -1,11 +1,11 @@
 //! The console's menu sounds: the sound fonts a player picks from, and which of a font's clips a
 //! cue plays.
 //!
-//! A sound font is one voice for every cue, 44 clips long. [`Font::Original`] has no clips: it
-//! is the ticks [`crate::haptics::speaker`] makes on a DualSense's own speaker. Every other font
-//! plays on the device's main output. The console hands each [`Sound`] to its host's [`Sink`],
-//! and a host without one offers no fonts. The `menu-sounds` feature adds [`player`], which
-//! mixes the clips for a host.
+//! A sound font is one voice for every cue. Two fonts are the ticks that
+//! [`crate::haptics::speaker`] makes: [`Font::Original`] on a DualSense's own speaker,
+//! [`Font::Click`] on the device's main output. Every other font is 44 clips on the main
+//! output. The console hands each [`Sound`] to its host's [`Sink`], and a host without one
+//! offers no fonts. The `menu-sounds` feature adds [`player`], which mixes the sounds for a host.
 
 use crate::menu_nav::{MenuDir, MenuPulse};
 use std::sync::Arc;
@@ -22,6 +22,7 @@ pub const RATE: u32 = 48_000;
 pub enum Font {
     #[default]
     Original,
+    Click,
     Tape,
     Chimes,
     Bells,
@@ -33,8 +34,9 @@ pub enum Font {
 
 impl Font {
     /// Every font, in the order a picker lists them.
-    pub const ALL: [Font; 8] = [
+    pub const ALL: [Font; 9] = [
         Font::Original,
+        Font::Click,
         Font::Tape,
         Font::Chimes,
         Font::Bells,
@@ -47,6 +49,7 @@ impl Font {
     pub fn id(self) -> &'static str {
         match self {
             Font::Original => "original",
+            Font::Click => "click",
             Font::Tape => "tape",
             Font::Chimes => "chimes",
             Font::Bells => "bells",
@@ -64,8 +67,9 @@ impl Font {
     }
 
     /// How loud the font's launch cue is over its length, in percent: the font's picture.
+    /// Click plays what Original plays.
     pub fn shape(self) -> &'static [u8] {
-        &clips::SHAPES[self as usize]
+        &clips::SHAPES[(self as usize).saturating_sub(1)]
     }
 }
 
@@ -103,9 +107,9 @@ impl Clip {
     }
 
     /// Where the clip starts in `font`'s file, in 20 ms packets, and its length in frames.
-    /// `None` for [`Font::Original`].
+    /// `None` for a font of ticks.
     pub fn span(self, font: Font) -> Option<(u32, u32)> {
-        let fonts = (font as usize).checked_sub(1)?;
+        let fonts = (font as usize).checked_sub(2)?;
         Some(clips::SPANS[fonts][usize::from(self.0)])
     }
 }
@@ -167,6 +171,8 @@ impl Walk {
 pub enum Sound {
     /// Plays `clip` over what still rings. `gain` is 0..=1.
     Play { font: Font, clip: Clip, gain: f32 },
+    /// Plays `cue` as a controller's speaker ticks it. `gain` is 0..=1.
+    Tick { cue: MenuPulse, gain: f32 },
     /// Fades everything out: a stream owns the output from here.
     Hush,
 }
@@ -208,6 +214,14 @@ mod tests {
         assert_eq!(first(MenuDir::Up), Clip(1));
     }
 
+    /// The fonts with clips stand behind the two of ticks, and a font's picture is its own.
+    #[test]
+    fn a_font_of_ticks_has_no_clips() {
+        assert_eq!(Font::Click.shape(), Font::Original.shape());
+        assert_ne!(Font::Tape.shape(), Font::Original.shape());
+        assert_ne!(Font::Signal.shape(), Font::Eternal.shape());
+    }
+
     /// Every cue on every screen names a clip of its own kind, inside the font's file.
     #[test]
     fn every_cue_has_a_clip() {
@@ -217,7 +231,8 @@ mod tests {
             for (i, clip) in clips.iter().enumerate() {
                 assert!(!clips[..i].contains(clip), "{clip:?} twice on {screen}");
                 assert_eq!(clip.span(Font::Original), None);
-                for font in &Font::ALL[1..] {
+                assert_eq!(clip.span(Font::Click), None);
+                for font in &Font::ALL[2..] {
                     let (_, frames) = clip.span(*font).expect("a clip");
                     assert!((480..RATE * 8).contains(&frames), "{font:?} {clip:?}");
                 }

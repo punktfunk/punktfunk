@@ -2,6 +2,7 @@
 //! mix to a host's output.
 
 use super::{Font, Sink, Sound, RATE};
+use crate::haptics::{self, Feel};
 use anyhow::{ensure, Context, Result};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
@@ -21,6 +22,9 @@ const DUCK_S: f32 = 0.07;
 const HUSH_S: f32 = 0.08;
 /// The fade once the console is gone. A stream may wait for this output, so it is over in 70 ms.
 const GONE_S: f32 = 0.01;
+/// A tick's share of its level on a controller's speaker. That speaker is small and in the
+/// hands, and a television is neither.
+const TICK_GAIN: f32 = 0.5;
 /// Under this a fading voice is silent: -60 dB.
 const SILENT: f32 = 0.001;
 /// How long the output stays open after the last sound. An open output keeps a PC awake.
@@ -30,7 +34,7 @@ const IDLE: Duration = Duration::from_secs(8);
 pub fn embedded(font: Font) -> Option<Vec<u8>> {
     Some(
         match font {
-            Font::Original => return None,
+            Font::Original | Font::Click => return None,
             Font::Tape => include_bytes!("../../assets/menu-sounds/tape.opus").as_slice(),
             Font::Chimes => include_bytes!("../../assets/menu-sounds/chimes.opus"),
             Font::Bells => include_bytes!("../../assets/menu-sounds/bells.opus"),
@@ -94,16 +98,16 @@ impl Packets {
     }
 }
 
-/// One clip that plays, decoded a packet at a time.
+/// One sound that plays: a clip, decoded a packet at a time, or a tick.
 struct Voice {
-    packets: Arc<Packets>,
-    decoder: opus::Decoder,
+    /// The font's file and the decoder of this clip. `None` for a tick: `pcm` is all of it.
+    clip: Option<(Arc<Packets>, opus::Decoder)>,
     /// The packet to decode next.
     next: usize,
     pcm: Vec<f32>,
     /// The frame of `pcm` to play next.
     at: usize,
-    /// Frames of the clip still to play.
+    /// Frames of the sound still to play.
     left: usize,
     level: f32,
     target: f32,
@@ -112,17 +116,28 @@ struct Voice {
 }
 
 impl Voice {
-    fn new(packets: Arc<Packets>, (start, frames): (u32, u32), gain: f32) -> Result<Voice> {
-        let mut voice = Voice {
-            packets,
-            decoder: opus::Decoder::new(RATE, opus::Channels::Stereo).context("Opus decoder")?,
-            next: start as usize - LEAD,
-            pcm: vec![0.0; PACKET * 2],
+    /// `pcm` at `gain`, all of it.
+    fn tick(pcm: Vec<f32>, gain: f32) -> Voice {
+        Voice {
+            clip: None,
+            next: 0,
             at: 0,
-            left: frames as usize,
+            left: pcm.len() / 2,
+            pcm,
             level: gain,
             target: gain,
             follow: follow(DUCK_S),
+        }
+    }
+
+    /// The clip at `span` of a font's file, at `gain`.
+    fn new(packets: Arc<Packets>, (start, frames): (u32, u32), gain: f32) -> Result<Voice> {
+        let decoder = opus::Decoder::new(RATE, opus::Channels::Stereo).context("Opus decoder")?;
+        let mut voice = Voice {
+            clip: Some((packets, decoder)),
+            next: start as usize - LEAD,
+            left: frames as usize,
+            ..Voice::tick(vec![0.0; PACKET * 2], gain)
         };
         for _ in 0..=LEAD {
             voice.decode()?;
@@ -132,11 +147,9 @@ impl Voice {
     }
 
     fn decode(&mut self) -> Result<()> {
-        let packet = self
-            .packets
-            .get(self.next)
-            .context("find a clip's packet")?;
-        let frames = self.decoder.decode_float(packet, &mut self.pcm, false)?;
+        let (packets, decoder) = self.clip.as_mut().context("decode a tick")?;
+        let packet = packets.get(self.next).context("find a clip's packet")?;
+        let frames = decoder.decode_float(packet, &mut self.pcm, false)?;
         ensure!(frames == PACKET, "read a 20 ms packet, not {frames} frames");
         (self.next, self.at) = (self.next + 1, 0);
         Ok(())
@@ -148,7 +161,7 @@ impl Voice {
             if self.left == 0 || (self.target == 0.0 && self.level < SILENT) {
                 return false;
             }
-            if self.at == PACKET && self.decode().is_err() {
+            if self.at * 2 == self.pcm.len() && self.decode().is_err() {
                 return false;
             }
             self.level += (self.target - self.level) * self.follow;
@@ -184,26 +197,37 @@ impl Mixer {
     }
 
     pub fn take(&mut self, sound: Sound) {
-        match sound {
-            Sound::Hush => self.hush(HUSH_S),
+        let (font, voice, leaves) = match sound {
+            Sound::Hush => return self.hush(HUSH_S),
+            // A tick is over before the next one, and ducks nothing.
+            Sound::Tick { cue, gain } => {
+                let feel = Feel {
+                    gain,
+                    ..Feel::pad(cue)
+                };
+                let tick = Voice::tick(haptics::speaker(&feel, RATE), TICK_GAIN);
+                (Font::Click, Ok(tick), 1.0)
+            }
             Sound::Play { font, clip, gain } => {
                 let Some(span) = clip.span(font) else { return };
-                let voice = (self.packets(font)).and_then(|p| Voice::new(p, span, gain));
-                match voice {
-                    Ok(voice) => {
-                        for v in &mut self.voices {
-                            v.target *= clip.leaves();
-                        }
-                        if self.voices.len() == VOICES {
-                            self.voices.remove(0);
-                        }
-                        self.voices.push(voice);
-                    }
-                    Err(e) => {
-                        let error = format!("{e:#}");
-                        tracing::warn!(font = font.id(), error, "menu sound did not play");
-                    }
+                let packets = self.packets(font);
+                let voice = packets.and_then(|p| Voice::new(p, span, gain));
+                (font, voice, clip.leaves())
+            }
+        };
+        match voice {
+            Ok(voice) => {
+                for v in &mut self.voices {
+                    v.target *= leaves;
                 }
+                if self.voices.len() == VOICES {
+                    self.voices.remove(0);
+                }
+                self.voices.push(voice);
+            }
+            Err(e) => {
+                let error = format!("{e:#}");
+                tracing::warn!(font = font.id(), error, "menu sound did not play");
             }
         }
     }
@@ -406,7 +430,7 @@ mod tests {
     #[test]
     fn every_clip_plays() {
         let mut mixer = Mixer::new(Box::new(embedded));
-        for font in &Font::ALL[1..] {
+        for font in &Font::ALL[2..] {
             for i in 0..=super::super::FAIL {
                 let clip = super::super::Clip(i);
                 let (_, frames) = clip.span(*font).unwrap();
@@ -453,6 +477,22 @@ mod tests {
             mixer.fill(&mut pcm);
         }
         assert!(mixer.voices.is_empty());
+    }
+
+    /// Click needs no file: a cue is the tick of a controller's speaker, quieter, and over
+    /// when the tick is.
+    #[test]
+    fn a_tick_plays_without_a_file() {
+        let mut mixer = Mixer::new(Box::new(|_| None));
+        for cue in MenuPulse::ALL {
+            mixer.take(Sound::Tick { cue, gain: 1.0 });
+            let tick = haptics::speaker(&Feel::pad(cue), RATE);
+            let mut pcm = vec![0.0; tick.len() + 2];
+            assert!(mixer.fill(&mut pcm), "{cue:?}");
+            let most = peak(&tick) * TICK_GAIN;
+            assert!((peak(&pcm) - most).abs() < most * 0.05, "{cue:?}");
+            assert!(!mixer.fill(&mut pcm), "{cue:?} still plays");
+        }
     }
 
     /// The output opens with a sound and not before, and closes once a hush has faded out.
