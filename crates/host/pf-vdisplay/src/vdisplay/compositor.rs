@@ -1638,7 +1638,13 @@ mod tests {
                 "{c:?}"
             );
             if c != Gamescope {
-                assert!(resolve_gamescope_route(c, false).is_none(), "{c:?}");
+                for own in [
+                    OwnGamescope::Never,
+                    OwnGamescope::NotWithSteam,
+                    OwnGamescope::Always,
+                ] {
+                    assert!(resolve_gamescope_route(c, own).is_none(), "{c:?} {own:?}");
+                }
             }
         }
         assert!(!admission::shares_capture(None));

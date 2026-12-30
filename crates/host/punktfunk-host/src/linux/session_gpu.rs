@@ -46,9 +46,10 @@ fn starts_gamescope(
     }
 }
 
-/// Whether a connect that launches nothing most likely takes over the box's Game Mode, which the
-/// host then starts itself. A box with one GPU answers no: the answer only places an encoder.
-pub(crate) fn takes_over_game_mode() -> bool {
+/// Whether a connect to a box in Game Mode most likely gets a gamescope that the host starts:
+/// Game Mode itself, taken over, or one of the launch's `own`. A box with one GPU answers no: the
+/// answer only places an encoder.
+pub(crate) fn replaces_game_mode(own: crate::vdisplay::OwnGamescope) -> bool {
     if pf_gpu::enumerate().len() < 2 {
         return false;
     }
@@ -56,7 +57,7 @@ pub(crate) fn takes_over_game_mode() -> bool {
     crate::vdisplay::compositor_for_kind(active.kind)
         .filter(|c| c.session().is_nested())
         .is_some_and(|c| {
-            let route = crate::vdisplay::resolve_gamescope_route(c, false);
+            let route = crate::vdisplay::resolve_gamescope_route(c, own);
             starts_gamescope(Some(c), route.as_ref())
         })
 }

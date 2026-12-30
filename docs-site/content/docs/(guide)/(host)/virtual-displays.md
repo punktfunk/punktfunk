@@ -172,7 +172,8 @@ This is the last question in **Customize**:
   this is how a game streams in HDR. By default the game keeps running when you disconnect
   ([When a game ends](/docs/when-a-game-ends)).
 - **Auto**: a game opens in whatever the host shows at that moment: your desktop, Steam's Game Mode
-  or another gamescope.
+  or another gamescope. Game Mode shows only the games that Steam starts, so any other game gets a
+  gamescope of its own there.
 
 Steam can run only once for each account. So a Steam game with **Dedicated** affects the Steam that
 runs already:

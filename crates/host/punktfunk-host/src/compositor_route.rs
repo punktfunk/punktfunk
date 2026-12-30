@@ -17,6 +17,7 @@
 //! `design/gamescope-multiuser.md`.
 
 use crate::lifecycle::Lifecycle;
+use crate::vdisplay::OwnGamescope;
 use anyhow::Result;
 use punktfunk_core::config::CompositorPref;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -322,15 +323,41 @@ pub(crate) fn aim_vr_input(stopped: impl Fn() -> bool) {
     }
 }
 
+/// What a launch's `own` gamescope comes to. An operator's compositor pin (`pinned`) outranks
+/// it. A session that starts no title now (`starts` is false) keeps only a dedicated one.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub(crate) fn own_granted(own: OwnGamescope, pinned: bool, starts: bool) -> OwnGamescope {
+    match own {
+        _ if pinned => OwnGamescope::Never,
+        OwnGamescope::NotWithSteam if !starts => OwnGamescope::Never,
+        own => own,
+    }
+}
+
+/// The operator's compositor pin outranks a gamescope of the launch's own. The console still
+/// says which game session the operator chose, so only this line tells why there is none.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn say_pin_outranks_launch() {
+    tracing::warn!(
+        pin = pf_host_config::config()
+            .compositor
+            .as_deref()
+            .unwrap_or("-"),
+        "dedicated game session skipped: PUNKTFUNK_COMPOSITOR pins this host to a backend, so \
+         the game launches into the pinned session. Unset it for dedicated sessions"
+    );
+}
+
 /// Blocking session probes around [`pick_compositor`]. Call off the async
-/// reactor (`spawn_blocking`). `isolation_capable` is false for a plane with
-/// no per-session injector (GameStream): it always publishes the shared input
-/// backend, even for a spawn [`session_is_isolated`] would isolate. `revive` is
-/// false on a capture-loss rebuild: it follows a live session and never stands
-/// one up, so no managed takeover and no recovery hook mid-switch.
+/// reactor (`spawn_blocking`). `own` says when the launch gets a gamescope of
+/// its own. `isolation_capable` is false for a plane with no per-session
+/// injector (GameStream): it always publishes the shared input backend, even
+/// for a spawn [`session_is_isolated`] would isolate. `revive` is false on a
+/// capture-loss rebuild: it starts no title, follows a live session and never
+/// stands one up, so no managed takeover and no recovery hook mid-switch.
 pub(crate) fn resolve_compositor(
     pref: CompositorPref,
-    dedicated_launch: bool,
+    own: OwnGamescope,
     isolation_capable: bool,
     revive: bool,
 ) -> Result<(
@@ -342,12 +369,12 @@ pub(crate) fn resolve_compositor(
     // session-detection state machine.
     #[cfg(target_os = "windows")]
     {
-        let _ = (pref, dedicated_launch, isolation_capable, revive);
+        let _ = (pref, own, isolation_capable, revive);
         Ok((Compositor::Windows, None))
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = (pref, dedicated_launch, isolation_capable, revive);
+        let _ = (pref, own, isolation_capable, revive);
         Ok((Compositor::MacOs, None))
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -362,22 +389,13 @@ pub(crate) fn resolve_compositor(
         // a headless gamescope spawn at the client's mode. Env was already
         // retargeted above; pin the backend + input to the spawn. An operator
         // compositor pin still outranks — and must say so, not veto silently.
-        if dedicated_launch {
+        let granted = own_granted(own, overridden, revive);
+        if own == OwnGamescope::Always {
             if overridden {
-                // Pin still wins, but never silently: the console still shows
-                // `game_session=dedicated` while launches land in the pinned
-                // session. The warn below is the only evidence of the veto.
-                tracing::warn!(
-                    pin = pf_host_config::config()
-                        .compositor
-                        .as_deref()
-                        .unwrap_or("-"),
-                    "dedicated game session skipped: PUNKTFUNK_COMPOSITOR pins this host to a \
-                     backend, so the game launches into the pinned session. Unset it for \
-                     dedicated sessions"
-                );
+                say_pin_outranks_launch();
             } else {
-                let route = crate::vdisplay::resolve_gamescope_route(Compositor::Gamescope, true);
+                let route =
+                    crate::vdisplay::resolve_gamescope_route(Compositor::Gamescope, granted);
                 // Isolated input goes to its own pinned injector. Do not
                 // retarget the shared last-write-wins slot — that steals
                 // input from a concurrent shared-desktop viewer.
@@ -420,7 +438,11 @@ pub(crate) fn resolve_compositor(
         // Resolve the gamescope route on both paths, before input publish: a
         // pin skips the retarget below but still needs a route, and an
         // isolated spawn must not touch the shared injector.
-        let route = crate::vdisplay::resolve_gamescope_route(chosen, false);
+        let route = crate::vdisplay::resolve_gamescope_route(chosen, granted);
+        let shares = !matches!(route, None | Some(crate::vdisplay::GamescopeRoute::Spawn));
+        if own == OwnGamescope::NotWithSteam && overridden && revive && shares {
+            say_pin_outranks_launch();
+        }
         // Publish input as a value, not `PUNKTFUNK_INPUT_BACKEND`. Skip on a
         // pin (operator knob stays in charge) and on isolated (own injector).
         if !overridden && !isolated(chosen, route.as_ref()) {
@@ -539,6 +561,57 @@ pub(crate) mod tests {
         // Unpinned: the auto path already reaches `pick_compositor`'s `None`
         // arm via `compositor_for_kind(ActiveKind::None)`.
         assert!(!dead(false, Mutter, ActiveKind::None));
+    }
+
+    /// A launch keeps the gamescope it asks for, unless the operator pinned a compositor. A
+    /// rebuild starts no title, so an app that Steam doesn't start asks for none there.
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[test]
+    fn an_operator_pin_outranks_a_launchs_own_gamescope() {
+        use super::own_granted;
+        use crate::vdisplay::OwnGamescope::*;
+        for own in [Never, NotWithSteam, Always] {
+            assert_eq!(own_granted(own, false, true), own, "a connect");
+            assert_eq!(own_granted(own, true, true), Never, "{own:?} under a pin");
+            assert_eq!(own_granted(own, true, false), Never, "{own:?} under a pin");
+        }
+        assert_eq!(own_granted(NotWithSteam, false, false), Never, "a rebuild");
+        assert_eq!(own_granted(Always, false, false), Always, "a rebuild");
+    }
+
+    /// A desktop shows every app, so one that Steam doesn't start stays there. In Game Mode it
+    /// goes where an operator's gamescope knob points, as every launch does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_and_a_gamescope_knob_take_an_app_steam_does_not_start() {
+        use crate::vdisplay::{ActiveKind, Compositor, GamescopeRoute, OwnGamescope};
+        const TEST: &str = "a_desktop_and_a_gamescope_knob_take_an_app_steam_does_not_start";
+        let home = tempfile::tempdir().expect("a home");
+        let home = home.path().to_str().expect("a plain path");
+        let vars = [
+            ("HOME", home),
+            ("XDG_RUNTIME_DIR", home),
+            ("PUNKTFUNK_GAMESCOPE_ATTACH", "1"),
+        ];
+        if !crate::test_support::in_scratch_child_with(module_path!(), TEST, &vars) {
+            return;
+        }
+        let route = |kind, own| {
+            *LIVE.lock().unwrap() = Some(kind);
+            super::resolve_compositor(CompositorPref::Auto, own, true, true).expect("a session")
+        };
+        let node = "auto".to_owned();
+        let attach = Some(GamescopeRoute::Attach { node });
+        for own in [OwnGamescope::Never, OwnGamescope::NotWithSteam] {
+            let desktop = route(ActiveKind::DesktopKde, own);
+            assert_eq!(desktop, (Compositor::Kwin, None), "{own:?}");
+            let game_mode = route(ActiveKind::Gaming, own);
+            assert_eq!(
+                game_mode,
+                (Compositor::Gamescope, attach.clone()),
+                "{own:?}"
+            );
+        }
     }
 
     #[test]

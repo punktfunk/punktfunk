@@ -120,7 +120,7 @@ pub use routing::{
     reclaim_topology_journal, release_autologin_mask, resolve_gamescope_route,
     restore_managed_session, restore_takeover_now, restore_takeover_on_startup, session_left,
     start_restore_worker, takeover_privilege_verdict, wants_dedicated_game_session, GamescopeRoute,
-    SessionMark, TakeoverInapplicable, TakeoverVerdict,
+    OwnGamescope, SessionMark, TakeoverInapplicable, TakeoverVerdict,
 };
 #[cfg(target_os = "linux")]
 pub use routing::{
@@ -802,9 +802,9 @@ pub fn gamescope_sdr10_capture(route: Option<&GamescopeRoute>) -> bool {
 /// and the monitor-pin mirror would otherwise answer "ours".
 ///
 /// Pass the session's own `route` ([`GamescopeRoute::captured`]). A caller without
-/// one gets the host-wide screen and the ladder re-run with `dedicated_launch =
-/// false`, which calls a dedicated spawn an attach as soon as any other gamescope
-/// runs on the box. `create_managed_session` can still degrade `Managed` to Attach
+/// one gets the host-wide screen and the ladder re-run with
+/// [`OwnGamescope::Never`], which calls a launch's own spawn an attach as soon as
+/// any other gamescope runs on the box. `create_managed_session` can still degrade `Managed` to Attach
 /// after this answer is due. `gamescope::cursor_args` never asks it, so the host
 /// checks [`gamescope_captured_pointer`] before it draws a pointer of its own.
 fn gamescope_ours_and(
@@ -819,7 +819,7 @@ fn gamescope_ours_and(
             return false;
         }
         let foreign = session_is_a_foreign_gamescope(capture_monitor().is_some(), route, || {
-            resolve_gamescope_route(Compositor::Gamescope, false)
+            resolve_gamescope_route(Compositor::Gamescope, OwnGamescope::Never)
         });
         if foreign {
             tracing::info!(

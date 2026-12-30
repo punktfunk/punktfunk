@@ -16,6 +16,7 @@ use crate::native::bitrate::{
 use crate::native::caps::{pen_reaches, LiveCaps};
 use crate::native::geometry::{Intent, Tenure};
 use crate::vdisplay::policy::{DisplayTarget, Topology};
+use crate::vdisplay::{AppKind, OwnGamescope};
 use punktfunk_core::abr::budget::FEC_ADAPTIVE_START;
 use punktfunk_core::quic::v2::hello::{Role, RoleEcho, RoleReason, ScreenEcho, ScreenWish};
 use punktfunk_core::quic::CodecPreference;
@@ -705,11 +706,15 @@ pub(super) async fn negotiate(
     #[cfg(target_os = "linux")]
     let mut encoder = {
         let routed = matches!(n.source, Punktfunk1Source::Virtual) && !super::plays_seat_mode();
-        let spawns = routed && dedicated_launch(&n, &hello, launch_game_mode_pref(&n, &hello));
+        let own = match routed {
+            true => own_gamescope(&n, &hello, launch_game_mode_pref(&n, &hello)),
+            false => OwnGamescope::Never,
+        };
         tokio::task::spawn_blocking(move || {
-            use crate::session_gpu::{encoder_on, observe_live, takes_over_game_mode};
+            use crate::session_gpu::{encoder_on, observe_live, replaces_game_mode};
             observe_live();
-            probed(encoder_on(spawns || (routed && takes_over_game_mode())))
+            let spawns = own == OwnGamescope::Always;
+            probed(encoder_on(spawns || (routed && replaces_game_mode(own))))
         })
         .await
         .context("session GPU task")?
@@ -2075,13 +2080,11 @@ async fn negotiate_compositor(
                 );
             }
             let pref = game_mode.unwrap_or(hello.compositor);
-            let dedicated = dedicated_launch(n, hello, game_mode);
+            let own = own_gamescope(n, hello, game_mode);
             Some(
-                tokio::task::spawn_blocking(move || {
-                    resolve_compositor(pref, dedicated, true, true)
-                })
-                .await
-                .context("resolve compositor task")??,
+                tokio::task::spawn_blocking(move || resolve_compositor(pref, own, true, true))
+                    .await
+                    .context("resolve compositor task")??,
             )
         }
         Punktfunk1Source::Synthetic
@@ -2105,25 +2108,31 @@ async fn negotiate_compositor(
     Ok((compositor, gamescope_route))
 }
 
-/// Whether a virtual-display connect gets a dedicated gamescope. Only a launch id that resolves
+/// When a virtual-display connect gets a gamescope of its own. Only a launch id that resolves
 /// to a command does: an unknown id must not spawn a blank "sleep infinity" gamescope.
-/// `launch_is_resolvable`, not `resolve_launch`: a plugin command is loopback I/O and this is
-/// the async path. A seat profile's bare connect opens its home, which is a launch too. A
-/// launch into Game Mode (`game_mode`, [`launch_game_mode_pref`]) is never a dedicated spawn.
-fn dedicated_launch(n: &Negotiation<'_>, hello: &Hello, game_mode: Option<CompositorPref>) -> bool {
+/// `launch_kind`, not `resolve_launch`: a plugin command is loopback I/O and this is the async
+/// path. A seat profile's bare connect opens its home, which is a launch too. A launch into
+/// Game Mode (`game_mode`, [`launch_game_mode_pref`]) never gets one.
+fn own_gamescope(
+    n: &Negotiation<'_>,
+    hello: &Hello,
+    game_mode: Option<CompositorPref>,
+) -> OwnGamescope {
+    if game_mode.is_some() {
+        return OwnGamescope::Never;
+    }
     let profile = &n.resolved;
-    let has_resolvable_launch = hello
-        .launch
-        .as_deref()
-        .is_some_and(crate::library::launch_is_resolvable)
-        || (hello.launch.is_none() && super::opens_big_picture(profile));
+    let launch = match hello.launch.as_deref() {
+        Some(id) => crate::library::launch_kind(id),
+        None => super::opens_big_picture(profile).then_some(AppKind::SteamMode),
+    };
     let seat_profile = matches!(profile.os_account, crate::profiles::OsAccount::Seat { .. });
-    game_mode.is_none()
-        && crate::vdisplay::wants_dedicated_game_session(
-            has_resolvable_launch,
-            n.conn.peer_fingerprint(),
-            seat_profile,
-        )
+    let dedicated = crate::vdisplay::wants_dedicated_game_session(
+        launch.is_some(),
+        n.conn.peer_fingerprint(),
+        seat_profile,
+    );
+    OwnGamescope::of(dedicated, launch)
 }
 
 /// What a launch into Game Mode asks for: gamescope, which the routing ladder takes over where

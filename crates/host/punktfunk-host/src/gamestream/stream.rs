@@ -23,6 +23,7 @@ use crate::session_plan::{
     encoder_bps_for_budget, open_session_encoder, settled_within, WireFraming,
 };
 use crate::session_status::session_client_label;
+use crate::vdisplay::{AppKind, OwnGamescope};
 use anyhow::{Context, Result};
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -787,8 +788,8 @@ fn prepare_gs_launch(
     prep_env.extend(crate::hooks::prep_mode_env(
         cfg.width, cfg.height, cfg.fps, cfg.hdr,
     ));
-    let launches = (target.as_ref()).is_some_and(|t| t.command.is_some());
-    let nests = gs_nests(app.and_then(|a| a.compositor), launches);
+    let command = target.as_ref().and_then(|t| t.command.as_deref());
+    let nests = gs_nests(app.and_then(|a| a.compositor), command.map(AppKind::of));
     let ask = crate::session_launch::LaunchAsk {
         target,
         client: client_label.to_owned(),
@@ -869,7 +870,7 @@ fn open_gs_mirror_source(
     // Mirror streams an existing head: no gamescope sub-mode, and no session to stand up.
     let (compositor, _) = crate::compositor_route::resolve_compositor(
         punktfunk_core::config::CompositorPref::Auto,
-        false,
+        OwnGamescope::Never,
         false,
         false,
     )?;
@@ -1039,31 +1040,40 @@ struct GsSource {
     lease: Option<crate::capture::OutputLease>,
 }
 
-/// Whether a session asks for a gamescope of its own: an unpinned entry that launches, by host
-/// policy only, as a Moonlight cert is not a console device.
-fn gs_nests(pin: Option<crate::vdisplay::Compositor>, has_launch: bool) -> bool {
-    pin.is_none() && crate::vdisplay::wants_dedicated_game_session(has_launch, None, false)
+/// Whether a session's launch goes into a gamescope of its own, on the route it opens.
+fn gs_nests(pin: Option<crate::vdisplay::Compositor>, launch: Option<AppKind>) -> bool {
+    #[cfg(target_os = "linux")]
+    return launch.is_some()
+        && super::launch_route(pin, launch)
+            .is_some_and(|(_, route)| route == Some(crate::vdisplay::GamescopeRoute::Spawn));
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pin, launch);
+        false
+    }
 }
 
 /// The compositor and gamescope route of a session on its own display, as
 /// [`crate::compositor_route::resolve_compositor`] picks them for both planes. It also sends
 /// input there and keeps a pending Game Mode hand-back from ending the stream. An entry's `pin`
 /// is a request like a native client's: one that is not available falls back to the live
-/// session. A pinned entry takes no dedicated spawn.
+/// session. Whether the launch is a dedicated one is host policy only, as a Moonlight cert is not
+/// a console device, and a pinned entry takes no dedicated spawn.
 fn gs_route(
     pin: Option<crate::vdisplay::Compositor>,
-    has_launch: bool,
+    launch: Option<AppKind>,
     revive: bool,
 ) -> Result<(
     crate::vdisplay::Compositor,
     Option<crate::vdisplay::GamescopeRoute>,
 )> {
     use punktfunk_core::config::CompositorPref;
-    let dedicated = gs_nests(pin, has_launch);
+    let dedicated = pin.is_none()
+        && crate::vdisplay::wants_dedicated_game_session(launch.is_some(), None, false);
     // No per-session injector on this plane: input always takes the shared backend.
     crate::compositor_route::resolve_compositor(
         pin.map_or(CompositorPref::Auto, |c| c.as_pref()),
-        dedicated,
+        OwnGamescope::of(dedicated, launch),
         false,
         revive,
     )
@@ -1071,8 +1081,8 @@ fn gs_route(
 
 /// Virtual-display source at the client's mode, or the monitor `device` streams. A joiner
 /// shares the owner's display where the owner's row says it runs now, on its compositor and
-/// route, at its mode. Else [`gs_route`] picks, on the app's own `compositor` and on whether
-/// `command` resolved, so an unresolvable entry routes as a desktop. Only a connect (`revive`)
+/// route, at its mode. Else [`gs_route`] picks, on the app's own `compositor` and on what
+/// `command` starts, so an unresolvable entry routes as a desktop. Only a connect (`revive`)
 /// may revive a session, and only its display starts the launch: a rebuild never
 /// starts the game again. A connect's encoder is its route's session GPU's, which [`GsSource`]
 /// returns. Re-run on mid-stream capture loss to follow a Desktop↔Game switch. The display it
@@ -1096,7 +1106,11 @@ fn open_gs_virtual_source(
     let (compositor, gamescope_route) = if let Some(owner) = owner {
         owner
     } else {
-        gs_route(app.and_then(|a| a.compositor), command.is_some(), revive)?
+        gs_route(
+            app.and_then(|a| a.compositor),
+            command.map(AppKind::of),
+            revive,
+        )?
     };
     // A connect encodes on its route's session GPU when that GPU encodes the stream's codec and
     // depth. A rebuild keeps the stream's encoder; a producer on another GPU is then copied.
@@ -5109,7 +5123,8 @@ mod tests {
                 return;
             }
             set_backend_id("kwin");
-            let (compositor, _) = gs_route(Some(Compositor::Gamescope), true, false).unwrap();
+            let steam = Some(AppKind::SteamMode);
+            let (compositor, _) = gs_route(Some(Compositor::Gamescope), steam, false).unwrap();
             assert_eq!(compositor, Compositor::Gamescope);
             assert_eq!(default_backend(), Backend::GamescopeEi);
         }
