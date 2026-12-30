@@ -171,14 +171,35 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # A lookup that meets a stalled disk on the cache server is a 500. Ask again after the stall.
+      - id: x86_64
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            punktfunk-setup_x86_64
+            punktfunk-setup_x86_64.sha256
+          key: punktfunk-setup-x86_64-${{ github.run_id }}
+      - if: steps.x86_64.outputs.cache-hit != 'true'
+        run: sleep 30
+      - if: steps.x86_64.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             punktfunk-setup_x86_64
             punktfunk-setup_x86_64.sha256
           key: punktfunk-setup-x86_64-${{ github.run_id }}
           fail-on-cache-miss: true
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: aarch64
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            punktfunk-setup_aarch64
+            punktfunk-setup_aarch64.sha256
+          key: punktfunk-setup-aarch64-${{ github.run_id }}
+      - if: steps.aarch64.outputs.cache-hit != 'true'
+        run: sleep 30
+      - if: steps.aarch64.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             punktfunk-setup_aarch64
