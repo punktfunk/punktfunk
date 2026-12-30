@@ -586,11 +586,22 @@ fn opens_desktop_window(app: &str) -> bool {
     !rest.contains(&"-gamepadui") && rest.contains(&DESKTOP_WINDOW)
 }
 
-/// Whether gamescope runs `app` with `--steam`. It then shows only the apps on
+/// [`AppKind::of`]. With `--steam` gamescope shows only the apps on
 /// `GAMESCOPECTRL_BASELAYER_APPID`, and only Steam's Big Picture adds a game to that list: one
-/// started from the desktop window would play unseen. Without the flag the newest window shows.
+/// started from the desktop window, or by anything but Steam, would play unseen.
+pub(crate) fn app_kind(app: &str) -> AppKind {
+    if !is_steam_launch(app) {
+        AppKind::Other
+    } else if opens_desktop_window(app) {
+        AppKind::SteamWindow
+    } else {
+        AppKind::SteamMode
+    }
+}
+
+/// Whether gamescope runs `app` with `--steam`.
 pub(super) fn wants_steam_mode(app: &str) -> bool {
-    is_steam_launch(app) && !opens_desktop_window(app)
+    app_kind(app) == AppKind::SteamMode
 }
 
 /// A Steam launch gets the words its first shell command's kind needs, each missing one right

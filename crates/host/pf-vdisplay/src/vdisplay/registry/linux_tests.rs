@@ -1026,32 +1026,39 @@ fn a_reconnect_in_the_other_range_keeps_a_gamescope_a_game_runs_in() {
     });
 }
 
-/// A launch that needs `--steam` retires a kept gamescope without it, one that needs none
-/// retires a kept gamescope with it, both retire one with no Steam in it, and each gets one made
-/// for it. Every other launch takes the kept one as it runs, and the pool says how that is.
+/// A Steam launch retires a kept gamescope made for the other kind of Steam or for no Steam. Any
+/// other app retires only one with `--steam`, which would hide it. Each gets a gamescope made for
+/// it. A request that names no launch takes the kept one as it runs, and the pool says how that is.
 #[test]
-fn a_launch_retires_a_kept_gamescope_in_the_other_steam_mode() {
-    let name = "a_launch_retires_a_kept_gamescope_in_the_other_steam_mode";
+fn a_launch_retires_a_kept_gamescope_it_cannot_start_in() {
+    use crate::AppKind::{Other, SteamMode, SteamWindow};
+    let name = "a_launch_retires_a_kept_gamescope_it_cannot_start_in";
     in_child(name, KEPT, || {
-        for (made, needs, reused) in [
-            (Some(false), Some(true), false),
-            (Some(true), Some(false), false),
-            (Some(true), Some(true), true),
-            (Some(false), Some(false), true),
-            (Some(false), None, true),
-            (Some(true), None, true),
-            (None, Some(true), false),
-            (None, Some(false), false),
-            (None, None, true),
+        for (made, launches, reused) in [
+            (SteamWindow, Some(SteamMode), false),
+            (SteamMode, Some(SteamWindow), false),
+            (SteamMode, Some(SteamMode), true),
+            (SteamWindow, Some(SteamWindow), true),
+            (Other, Some(SteamMode), false),
+            (Other, Some(SteamWindow), false),
+            // An app that Steam doesn't start: never beside a Steam that hides it.
+            (SteamMode, Some(Other), false),
+            (SteamWindow, Some(Other), true),
+            (Other, Some(Other), true),
+            // No launch, or a game that runs in the kept one.
+            (SteamWindow, None, true),
+            (SteamMode, None, true),
+            (Other, None, true),
         ] {
-            let case = format!("made with --steam {made:?}, needs {needs:?}");
-            let made_with = made == Some(true);
+            let case = format!("made for {made:?}, launches {launches:?}");
+            let made_with = made == SteamMode;
             let fake = spawning("gamescope");
-            fake.script(|s| (s.sole_instance, s.steam_mode) = (true, made));
+            fake.script(|s| (s.sole_instance, s.made_for) = (true, made));
             drop(acquire(&fake, MODE, false));
             fake.take_calls();
 
-            fake.script(|s| (s.needs_steam_mode, s.steam_mode) = (needs, Some(!made_with)));
+            let next = if made_with { Other } else { SteamMode };
+            fake.script(|s| (s.launches, s.made_for) = (launches, next));
             let out = acquire(&fake, MODE, false);
             assert_eq!(out.reused_gen.is_some(), reused, "{case}");
             let calls = fake.take_calls();
@@ -1060,6 +1067,9 @@ fn a_launch_retires_a_kept_gamescope_in_the_other_steam_mode() {
                 !reused,
                 "{case}"
             );
+            let at = |call| calls.iter().position(|c| *c == call);
+            let ended_first = at(Call::KeepaliveDropped(1)) < at(Call::Create(MODE));
+            assert_eq!(ended_first, !reused, "{case}: the old one ends first");
             let runs = registry::steam_mode_for(out.pool_gen.expect("a pooled display"));
             assert_eq!(runs, made_with == reused, "{case}");
             drop(out);

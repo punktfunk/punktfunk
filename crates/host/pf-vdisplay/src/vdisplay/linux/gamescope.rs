@@ -10,7 +10,7 @@
 //! Needs PipeWire + libei in gamescope, and a usable Vulkan device. Input: `inject/linux/libei.rs`.
 //! Takeover: `design/gamemode-and-dedicated-sessions.md`.
 
-use super::{DisplayOwnership, Mode, VirtualDisplay, VirtualOutput};
+use super::{AppKind, DisplayOwnership, Mode, VirtualDisplay, VirtualOutput};
 use crate::gamescope_launch as launch;
 use crate::topology_journal::TakeoverStep;
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -61,7 +61,7 @@ pub use spawn::{logs, GpuNeedsReset, NoVulkanDriver};
 pub(crate) use splash::run as splash_run;
 pub use steam_launch::SteamStillRunning;
 pub(crate) use steam_launch::{
-    flatpak_with_args, home_steam_pid, is_steam_launch, launch_into_session,
+    app_kind, flatpak_with_args, home_steam_pid, is_steam_launch, launch_into_session,
 };
 #[cfg(test)]
 pub(crate) use takeover::hold_box_session;
@@ -298,16 +298,16 @@ impl VirtualDisplay for GamescopeDisplay {
         self.game_kept = on;
     }
 
-    fn needs_steam_mode(&self) -> Option<bool> {
+    fn launches(&self) -> Option<AppKind> {
         // Not `PUNKTFUNK_GAMESCOPE_APP`: a request with no launch goes back to what is kept.
-        let cmd = self.cmd.as_deref().filter(|_| !self.game_kept)?;
-        is_steam_launch(cmd).then(|| wants_steam_mode(cmd))
+        let cmd = self.cmd.as_deref().filter(|cmd| !cmd.trim().is_empty())?;
+        (!self.game_kept).then(|| AppKind::of(cmd))
     }
 
-    fn steam_mode(&self) -> Option<bool> {
+    fn made_for(&self) -> AppKind {
         // As `spawn` decides it, for the same app.
-        let app = resolved_spawn_app(self.cmd.as_deref())?;
-        is_steam_launch(&app).then(|| wants_steam_mode(&app))
+        let app = resolved_spawn_app(self.cmd.as_deref());
+        app.map_or(AppKind::Other, |app| AppKind::of(&app))
     }
 
     fn hold_through_create(&self) -> Option<std::sync::Arc<dyn Send + Sync>> {
@@ -1936,29 +1936,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&fake);
     }
 
-    /// A Steam game and Big Picture need `--steam`, and Steam's desktop window needs none, unless
-    /// a game runs in the kept gamescope. Another app and a request that launches nothing take any
-    /// kept gamescope, and one made for them runs no Steam. A new gamescope has the flag its launch
-    /// needs, whatever was kept.
+    /// Each launch names its kind, unless a game runs in the kept gamescope. A request that
+    /// launches nothing names none, and its gamescope runs no Steam. A new gamescope is made for
+    /// its launch, whatever was kept.
     #[test]
-    fn a_launch_says_whether_it_needs_steam_mode() {
+    fn a_launch_names_the_kind_of_its_app() {
         let asks = |cmd: Option<&str>, game_kept| {
             let mut display = GamescopeDisplay::default();
             display.set_launch_command(cmd.map(Into::into));
             display.set_game_kept(game_kept);
-            (display.needs_steam_mode(), display.steam_mode())
+            (display.launches(), display.made_for())
         };
-        for (steam, on) in [
-            ("steam steam://rungameid/570", true),
-            ("steam -gamepadui", true),
-            ("steam", true),
-            ("steam steam://open/main", false),
+        for (app, kind) in [
+            ("steam steam://rungameid/570", AppKind::SteamMode),
+            ("steam -gamepadui", AppKind::SteamMode),
+            ("steam", AppKind::SteamMode),
+            ("steam steam://open/main", AppKind::SteamWindow),
+            ("vkcube", AppKind::Other),
+            ("'retroarch' '-L' 'snes9x' '/roms/a b.sfc'", AppKind::Other),
         ] {
-            assert_eq!(asks(Some(steam), false), (Some(on), Some(on)), "{steam}");
-            assert_eq!(asks(Some(steam), true), (None, Some(on)), "{steam}");
+            assert_eq!(asks(Some(app), false), (Some(kind), kind), "{app}");
+            assert_eq!(asks(Some(app), true), (None, kind), "{app}");
         }
-        for either in [Some("vkcube"), None] {
-            assert_eq!(asks(either, false), (None, None), "{either:?}");
+        for nothing in [Some(" "), None] {
+            let asked = asks(nothing, false);
+            assert_eq!(asked, (None, AppKind::Other), "{nothing:?}");
         }
     }
 

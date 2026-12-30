@@ -66,8 +66,8 @@ pub struct GameHooks {
 #[path = "vdisplay/backend.rs"]
 pub(crate) mod backend;
 pub use backend::{
-    AudioHold, AudioNodes, DisplayAudio, DisplayOwnership, IdleWatch, Placing, SessionIsolation,
-    SessionParams, StartReport, VirtualDisplay, VirtualOutput,
+    AppKind, AudioHold, AudioNodes, DisplayAudio, DisplayOwnership, IdleWatch, Placing,
+    SessionIsolation, SessionParams, StartReport, VirtualDisplay, VirtualOutput,
 };
 #[cfg(target_os = "linux")]
 pub use backend::{DeferredCast, SessionCast, SessionCastParts};

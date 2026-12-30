@@ -435,7 +435,7 @@ pub fn seat_for(pool_gen: u64) -> Option<String> {
 }
 
 /// Whether the pooled display with this `pool_gen` is a gamescope with `--steam`
-/// ([`super::VirtualDisplay::steam_mode`]). `true` for a display the pool doesn't hold.
+/// ([`super::VirtualDisplay::made_for`]). `true` for a display the pool doesn't hold.
 #[cfg(target_os = "linux")]
 pub fn steam_mode_for(pool_gen: u64) -> bool {
     linux::steam_mode_for(pool_gen)
@@ -588,9 +588,9 @@ mod pool {
         pub(super) hdr: bool,
         /// [`crate::VirtualDisplay::ends_with_app`] at create.
         pub(super) ends_with_app: bool,
-        /// [`crate::VirtualDisplay::steam_mode`] at create. A running gamescope can't change it:
-        /// a launch that needs it the other way retires a kept one.
-        pub(super) steam_mode: Option<bool>,
+        /// [`crate::VirtualDisplay::made_for`] at create. A launch that can't start in a gamescope
+        /// made for this retires a kept one.
+        pub(super) made_for: crate::AppKind,
         /// The last release left a game running in it.
         pub(super) for_game: Option<ForGame>,
         /// Pre-warmed for a seat, with no session yet ([`super::park`]). It outlives the
@@ -1180,7 +1180,7 @@ mod pool {
                 hw_cursor: false,
                 hdr: false,
                 ends_with_app: false,
-                steam_mode: None,
+                made_for: crate::AppKind::Other,
                 for_game: None,
                 parked: false,
             }
@@ -2417,8 +2417,8 @@ mod linux {
         ensure_timer();
         let backend = vd.name();
         // Reuse keys: isolation must match; epoch is current. The launch command is not one, only
-        // the `--steam` a Steam launch needs: a kept spawn serves any other title. Keyed on it,
-        // each game would spawn a second compositor, which breaks the socket lock and Steam.
+        // its `AppKind`: keyed on the command, each game would spawn a second compositor, which
+        // breaks the socket lock and Steam.
         let isolation = vd.isolation_key();
         let cur_epoch = crate::session_epoch();
         let r = reg();
@@ -2512,7 +2512,7 @@ mod linux {
     /// Reuse a kept display that matches this acquire and that the backend accepts (who may take
     /// it is [`VirtualDisplay::accepts_kept`]'s answer), resizing it in place when the mode is
     /// the only mismatch. `None` means create: nothing matched, the kept one refused the mode,
-    /// can't run this Steam launch ([`VirtualDisplay::needs_steam_mode`]), was made under another
+    /// this launch can't start in it ([`VirtualDisplay::launches`]), it was made under another
     /// topology (retired here, so its group's restore gives the monitors back first), its
     /// compositor was dead (torn down here, restore handed on), or the recast failed.
     ///
@@ -2656,8 +2656,8 @@ mod linux {
 
     /// Whether an acquire of `vd` in the range `hdr` may take the kept entry `e`. A backend that
     /// can move a kept display to another mode is offered one whose only mismatch is the mode;
-    /// every other key has to match exactly. A Steam launch also needs a gamescope made for Steam,
-    /// with the `--steam` it asks for.
+    /// every other key has to match exactly. A launch also needs a gamescope it can start in
+    /// ([`crate::AppKind::starts_in`]).
     fn takes(
         vd: &dyn VirtualDisplay,
         e: &Entry,
@@ -2678,9 +2678,7 @@ mod linux {
                 vd.can_resize_kept(),
             )
             && pin_current(e)
-            && vd
-                .needs_steam_mode()
-                .is_none_or(|on| e.steam_mode == Some(on))
+            && vd.launches().is_none_or(|app| app.starts_in(e.made_for))
             && vd.accepts_kept(e.identity_slot, e.output_name.as_deref())
     }
 
@@ -2902,7 +2900,7 @@ mod linux {
             hw_cursor: vd.hw_cursor(),
             hdr: vd.hdr(),
             ends_with_app: vd.ends_with_app(),
-            steam_mode: vd.steam_mode(),
+            made_for: vd.made_for(),
             for_game: None,
             parked: park,
         };
@@ -3280,7 +3278,7 @@ mod linux {
         let es = r.entries.lock().unwrap();
         es.iter()
             .find(|e| e.generation == pool_gen)
-            .is_none_or(|e| e.steam_mode == Some(true))
+            .is_none_or(|e| e.made_for == crate::AppKind::SteamMode)
     }
 
     pub(super) fn compositor_pid_for(pool_gen: u64) -> Option<u32> {
