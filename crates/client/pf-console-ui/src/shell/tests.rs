@@ -484,6 +484,19 @@ fn original_plays_nothing_on_the_main_output() {
     }
 }
 
+/// Click is the same tick on the main output, so the pad's speaker is silent.
+#[test]
+fn click_ticks_on_the_main_output() {
+    let (mut s, played) = heard("click");
+    s.note_input_source(crate::console::InputSource::Pad);
+    assert!(!s.feel(MenuPulse::Move, None).expect("felt").ticks);
+    let tick = Sound::Tick {
+        cue: MenuPulse::Move,
+        gain: 1.0,
+    };
+    assert_eq!(*played.lock().unwrap(), [tick]);
+}
+
 /// A stream has the output to itself: the menu fades as it starts and is silent until it ends.
 #[test]
 fn a_stream_hushes_the_menu() {

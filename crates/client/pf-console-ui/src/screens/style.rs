@@ -52,6 +52,7 @@ impl StyleScreen {
 pub(crate) fn font_name(font: Font) -> &'static str {
     match font {
         Font::Original => client::player_menu_sounds_original(),
+        Font::Click => client::player_menu_sounds_click(),
         Font::Tape => client::player_menu_sounds_tape(),
         Font::Chimes => client::player_menu_sounds_chimes(),
         Font::Bells => client::player_menu_sounds_bells(),
@@ -221,7 +222,7 @@ mod tests {
         let foot = |bed: &mut Testbed<Hosted<StyleScreen>>| bed.with(|s, ctx, _| s.foot(ctx));
         let silent = foot(&mut bed);
         assert_eq!(bed.go(MenuDir::Right), Some(MenuPulse::Move));
-        assert_eq!(bed.fx.font.take(), Some(Font::Tape));
+        assert_eq!(bed.fx.font.take(), Some(Font::Click));
         assert_ne!(foot(&mut bed), silent);
         assert_eq!(
             bed.store.load().menu_sounds,
@@ -229,12 +230,17 @@ mod tests {
             "heard, not picked"
         );
         assert_eq!(bed.pad(MenuEvent::Confirm), Some(MenuPulse::Confirm));
-        assert_eq!(bed.store.load().menu_sounds, "tape");
+        assert_eq!(bed.store.load().menu_sounds, "click");
         assert_eq!(bed.pad(MenuEvent::Confirm), Some(MenuPulse::Boundary));
         bed.go(MenuDir::Down);
-        assert_eq!(bed.fx.font.take(), Some(Font::Nebula), "the card under it");
-        bed.go(MenuDir::Down);
-        assert_eq!(bed.focus().as_deref(), Some(PALETTES[1].id));
+        assert_eq!(bed.fx.font.take(), Some(Font::Bowls), "the card under it");
+        // The ninth font stands alone in the last row, on the way down or not.
+        while bed.focus().is_some_and(|id| id.starts_with("sound-")) {
+            bed.go(MenuDir::Down);
+        }
+        assert!(PALETTES
+            .iter()
+            .any(|p| Some(p.id) == bed.focus().as_deref()));
         assert_eq!(
             bed.fx.font.take(),
             None,

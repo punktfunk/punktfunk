@@ -898,6 +898,7 @@
 	"player_menu_sounds": "Sons des menus",
 	"player_menu_sounds_hint": "Ce que fait entendre l’interface manette quand vous naviguez et validez.",
 	"player_menu_sounds_original": "Original",
+	"player_menu_sounds_click": "Clic",
 	"player_menu_sounds_tape": "Bande",
 	"player_menu_sounds_chimes": "Carillon",
 	"player_menu_sounds_bells": "Cloches",

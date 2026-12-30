@@ -898,6 +898,7 @@
 	"player_menu_sounds": "Suoni dei menu",
 	"player_menu_sounds_hint": "I suoni dell’interfaccia per controller quando ti sposti e selezioni.",
 	"player_menu_sounds_original": "Originale",
+	"player_menu_sounds_click": "Clic",
 	"player_menu_sounds_tape": "Nastro",
 	"player_menu_sounds_chimes": "Carillon",
 	"player_menu_sounds_bells": "Campane",

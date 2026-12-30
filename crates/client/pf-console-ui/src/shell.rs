@@ -1531,8 +1531,12 @@ impl Shell {
         let font = self.trying.unwrap_or_else(stored);
         let screen = self.tab.index() + self.stack.len() - 1;
         let clip = self.walk.clip(cue, dir, screen);
-        if font != Font::Original && !self.in_stream {
-            sink(Sound::Play { font, clip, gain });
+        match font {
+            _ if self.in_stream => {}
+            // The controller's own speaker plays it, from the cue's feel.
+            Font::Original => {}
+            Font::Click => sink(Sound::Tick { cue, gain }),
+            _ => sink(Sound::Play { font, clip, gain }),
         }
         font
     }
