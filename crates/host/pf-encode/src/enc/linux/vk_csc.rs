@@ -59,16 +59,29 @@ pub(crate) struct WordsCache {
 const WORDS_MAX: usize = 16;
 const VENDOR_NVIDIA: u32 = 0x10DE;
 
-/// What a code stands for, as the shaders' `Light` buffer holds it: 10-bit PQ in nits. A buffer,
-/// because a compiler may copy a constant array at every read of it.
+/// What a code stands for, as the shaders' `Light` buffer holds it: 10-bit PQ in nits, then sRGB
+/// from 10 bits and from 8 bits as light in 0..1. A buffer, because a compiler may copy a
+/// constant array at every read of it.
 fn light_tables() -> Vec<u32> {
     fn pq(e: f64) -> f64 {
         let p = e.powf(1.0 / 78.84375);
         let y = (p - 0.8359375).max(0.0) / (18.8515625 - 18.6875 * p);
         10_000.0 * y.powf(1.0 / 0.1593017578125)
     }
-    (0..1024)
-        .map(|code| (pq(f64::from(code) / 1023.0) as f32).to_bits())
+    fn srgb(e: f64) -> f64 {
+        if e <= 0.04045 {
+            e / 12.92
+        } else {
+            ((e + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let table = |light: fn(f64) -> f64, top: u32| {
+        (0..=top).map(move |code| light(f64::from(code) / f64::from(top)) as f32)
+    };
+    table(pq, 1023)
+        .chain(table(srgb, 1023))
+        .chain(table(srgb, 255))
+        .map(f32::to_bits)
         .collect()
 }
 

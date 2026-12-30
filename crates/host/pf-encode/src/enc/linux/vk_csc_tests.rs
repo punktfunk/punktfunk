@@ -21,6 +21,18 @@ const HDR: Shader = Shader {
     bits: 10,
     pq: true,
 };
+const SDR_10: Shader = Shader {
+    name: "rgb2yuv10_709",
+    spv: include_bytes!("rgb2yuv10_709.spv"),
+    pq: false,
+    ..HDR
+};
+const SDR: Shader = Shader {
+    name: "rgb2yuv",
+    spv: include_bytes!("rgb2yuv.spv"),
+    bits: 8,
+    ..SDR_10
+};
 
 /// The code of 203-nit white in 10-bit PQ.
 const PQ_WHITE: u32 = 594;
@@ -447,4 +459,11 @@ fn chroma_is_the_average_of_light(shader: &Shader) {
 #[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
 fn hdr_chroma_is_the_average_of_light() {
     chroma_is_the_average_of_light(&HDR);
+}
+
+#[test]
+#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+fn sdr_chroma_is_the_average_of_light() {
+    chroma_is_the_average_of_light(&SDR);
+    chroma_is_the_average_of_light(&SDR_10);
 }
