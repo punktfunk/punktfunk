@@ -905,6 +905,30 @@ fn a_shrunk_cursor_keeps_its_colour_at_a_soft_edge() {
     assert_eq!(out, vec![255, 0, 0, 127]);
 }
 
+/// A reframed PQ pointer shrinks as sRGB: white beside black gives sRGB mid grey, not the far
+/// darker mean of their PQ codes.
+#[test]
+fn a_shrunk_pq_cursor_averages_srgb() {
+    let ov = pf_frame::CursorOverlay {
+        x: 0,
+        y: 0,
+        w: 2,
+        h: 1,
+        rgba: std::sync::Arc::new(vec![255, 255, 255, 255, 0, 0, 0, 255]),
+        serial: 1,
+        hot_x: 0,
+        hot_y: 0,
+        visible: true,
+    };
+    let grey = pf_frame::hdr::srgb_rgba_to_pq(&[127, 127, 127, 255]);
+    assert_eq!(*blend_bitmap(&ov, Some((1, 1)), true), grey);
+    assert_eq!(
+        *blend_bitmap(&ov, Some((1, 1)), false),
+        [127, 127, 127, 255]
+    );
+    assert_eq!(blend_bitmap(&ov, None, false), ov.rgba);
+}
+
 /// Hardware: a reframed session encodes the crop at half size. The decoded picture's edges
 /// hold the crop's own colours, none of the frame around it.
 #[test]

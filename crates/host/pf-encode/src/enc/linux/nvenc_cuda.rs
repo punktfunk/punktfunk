@@ -680,6 +680,28 @@ fn shrink_rgba(rgba: &[u8], w: u32, h: u32, tw: u32, th: u32) -> Vec<u8> {
     out
 }
 
+/// The pointer bitmap a slot blend uploads: shrunk to `to` for a reframed picture, PQ-encoded
+/// for a PQ one. It shrinks as sRGB and encodes after, because a mean of PQ codes darkens the
+/// pointer's edge.
+fn blend_bitmap(
+    ov: &pf_frame::CursorOverlay,
+    to: Option<(u32, u32)>,
+    pq: bool,
+) -> std::sync::Arc<Vec<u8>> {
+    match to {
+        Some((w, h)) => {
+            let small = shrink_rgba(&ov.rgba, ov.w, ov.h, w, h);
+            std::sync::Arc::new(if pq {
+                pf_frame::hdr::srgb_rgba_to_pq(&small)
+            } else {
+                small
+            })
+        }
+        None if pq => ov.pq_rgba(),
+        None => ov.rgba.clone(),
+    }
+}
+
 fn slot_fmt_of(fmt: nv::NV_ENC_BUFFER_FORMAT) -> SlotFormat {
     match fmt {
         nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV444 => SlotFormat::Yuv444,
@@ -2337,13 +2359,9 @@ impl NvencCudaEncoder {
             pq,
         };
         if self.cursor.decide(key) == Verdict::Upload {
-            let src = if pq { ov.pq_rgba() } else { ov.rgba.clone() };
-            let scaled = self
-                .reframe
-                .is_some()
-                .then(|| shrink_rgba(&src, ov.w, ov.h, cw, ch));
+            let rgba = blend_bitmap(ov, self.reframe.is_some().then_some((cw, ch)), pq);
             // Quiesces in-flight ordered blends before touching staging.
-            vk.upload_cursor(scaled.as_deref().unwrap_or(&src), cw, ch, pq);
+            vk.upload_cursor(&rgba, cw, ch, pq);
         }
         // `surfW` = content width. Pixels past content land in cropped padding.
         let (fmt, width) = (slot_fmt_of(self.s.buffer_fmt), self.s.width);
