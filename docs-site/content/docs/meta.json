@@ -1,5 +1,6 @@
 {
-  "title": "Documentation",
+  "title": "Punktfunk Docs",
+  "description": "Low-latency desktop and game streaming from a Linux, Windows or macOS host to any of your devices.",
   "pages": [
     "(guide)",
     "(reference)",
