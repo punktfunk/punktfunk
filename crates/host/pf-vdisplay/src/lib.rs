@@ -74,7 +74,7 @@ pub use backend::{DeferredCast, SessionCast, SessionCastParts};
 /// A screen the registry asks a backend for: its mode, its glass, whose it is.
 #[path = "vdisplay/screen.rs"]
 mod screen;
-pub use screen::{Glass, Screen};
+pub use screen::{size_from_page, Glass, Screen};
 /// What a backend changed on the desk, journaled before the step so teardown — or the next
 /// host, after a crash — takes it back ([`VirtualDisplay::undo`]).
 #[path = "vdisplay/topology_journal.rs"]

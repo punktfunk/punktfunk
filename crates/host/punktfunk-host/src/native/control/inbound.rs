@@ -191,7 +191,7 @@ impl ControlTask {
         self.send(&ack).await?;
         if let Some(asked) = accepted {
             let sizes = crate::native::wiring::SizesOnGlass {
-                picture: req.display_mm.held(),
+                picture: (req.display_mm.held()).map(|mm| self.task.conn.picture_mm(mm)),
                 monitor: req.monitor_mm.held(),
             };
             if sizes != Default::default() {

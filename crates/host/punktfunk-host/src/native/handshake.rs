@@ -945,7 +945,8 @@ pub(super) async fn negotiate(
     // AC-3 codes 7.1 as 5.1: Welcome, capture and encoder all take the plane's count.
     let (audio_plane, audio_channels) =
         negotiate_audio_plane(&n, &hello, audio_channels, held_rate, bitrate_kbps).await?;
-    let (display_mm, monitor_mm) = (n.first.display_mm, n.first.monitor_mm);
+    let display_mm = n.conn.picture_mm(n.first.display_mm);
+    let monitor_mm = n.first.monitor_mm;
     let caps = LiveCaps::on(
         compositor,
         gamescope_route.as_ref(),

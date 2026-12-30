@@ -19,6 +19,7 @@ mod panel_scale;
 mod scale_map;
 
 use crate::{DisplayKind, Mode};
+pub use panel_scale::size_from_page;
 use panel_scale::{backing_for_panel, for_panel, same};
 use scale_map::{scale_key, scales, sized_scale_key};
 
