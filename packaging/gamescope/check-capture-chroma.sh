@@ -1,20 +1,27 @@
 #!/bin/sh
 # Runs the capture's colour arithmetic, cut from a patched gamescope tree, on the CPU in float32.
-# Fails when P010 chroma is not the average of light, or when a flat footprint changes its code.
+# Fails when a grey misses the neutral chroma code (128, or 512 at 10 bits), when P010 chroma is
+# not the average of light, or when a flat footprint changes its code.
 # usage: check-capture-chroma.sh <patched gamescope source>
 set -eu
 src="$1/src"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+sed -n '/^enum EStreamColorspace/,/^};/p' "$src/rendervulkan.hpp" > "$work/matrix.inc"
+# From the first matrix to the last function that picks one.
+sed -n '/^static constexpr mat3x4 g_rgb2yuv/,/^PFN_vkGetInstanceProcAddr/p' "$src/rendervulkan.cpp" |
+  sed '$d' >> "$work/matrix.inc"
 for name in srgbToLinear linearToSrgb nitsToPq pqToNits pqToScRGBEncoding scRGBEncodingToPQ \
   colorspace_blend_tf colorspace_output_tf encodeOutputColor averageChroma; do
   cat "$src/shaders/colorimetry.h" "$src/shaders/composite.h" | sed -n "/^vec3 $name(vec3/,/^}/p"
 done > "$work/shader.inc"
+grep -q capture_conversion_matrix "$work/matrix.inc" || { echo "no capture matrices in $src" >&2; exit 1; }
 grep -q averageChroma "$work/shader.inc" || { echo "no averageChroma in $src/shaders" >&2; exit 1; }
 
 cat > "$work/check.cpp" <<'CPP'
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <sys/types.h>
@@ -43,6 +50,19 @@ enum { EOTF_Gamma22 = 0, EOTF_PQ = 1 };
 static uint c_output_eotf;
 #include "shader.inc"
 
+using mat3x4 = std::array<std::array<float, 4>, 3>;
+namespace gamescope { template <typename T> using Rc = const T *; }
+enum EStreamColorspace : int;
+struct CVulkanTexture {
+  bool tenBit;
+  int colorspace;
+  bool isYcbcr10() const { return tenBit; }
+  EStreamColorspace streamColorspace() const { return EStreamColorspace(colorspace); }
+};
+#include "matrix.inc"
+
+static float row(vec3 c, const std::array<float, 4> &m) { return c.x * m[0] + c.y * m[1] + c.z * m[2] + m[3]; }
+
 // The reference curves, in double and written apart from the shader's.
 static double light(double code, bool pq) {
   if (!pq)
@@ -64,6 +84,32 @@ static void report(const char *name, double worst, double limit) {
 }
 
 int main() {
+  struct { const char *name; bool tenBit; EStreamColorspace colorspace; } streams[] = {
+    { "grey, NV12 BT.709 limited", false, k_EStreamColorspace_BT709 },
+    { "grey, NV12 BT.709 full", false, k_EStreamColorspace_BT709_Full },
+    { "grey, P010 BT.709 limited", true, k_EStreamColorspace_BT709 },
+    { "grey, P010 BT.709 full", true, k_EStreamColorspace_BT709_Full },
+    { "grey, P010 BT.2020 limited", true, k_EStreamColorspace_Unknown },
+    { "grey, P010 BT.2020 full", true, k_EStreamColorspace_BT2020_Full },
+  };
+  for (const auto &s : streams) {
+    const CVulkanTexture texture = { s.tenBit, s.colorspace };
+    const mat3x4 &matrix = capture_conversion_matrix(&texture);
+    const float top = s.tenBit ? 1023.0f : 255.0f;
+    double worst = 0;
+    // The composite's greys: every 8-bit one, and every 10-bit one its texture can hold.
+    for (int depth : { 255, 1023 })
+      for (int code = 0; code <= depth; code++) {
+        vec3 grey(code / float(depth));
+        if (!s.tenBit)
+          grey = linearToSrgb(srgbToLinear(grey));
+        for (int plane : { 1, 2 })
+          worst = std::max(worst, std::fabs(double(row(grey, matrix[plane]) * top) - (s.tenBit ? 512 : 128)));
+      }
+    // Half a code is where the rounding of the store decides.
+    report(s.name, worst, 0.25);
+  }
+
   for (bool pq : { true, false }) {
     c_output_eotf = pq ? EOTF_PQ : EOTF_Gamma22;
     double flat = 0, average = 0;

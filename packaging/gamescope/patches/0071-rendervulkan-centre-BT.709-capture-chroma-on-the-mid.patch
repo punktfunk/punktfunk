@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Wed, 30 Dec 2026 02:26:21 +0100
+Subject: [PATCH] rendervulkan: centre BT.709 capture chroma on the mid code
+
+The BT.709 matrices add 0.5 to chroma, which is 127.5 of 255 and 511.5 of
+1023. The neutral code is 128, and 512 at 10 bits (H.273). Every chroma
+sample came out half a code low, a grey landed on 127 or 128 by the
+driver's rounding, and 127 decodes with a faint green cast.
+
+Write the centre as the code it is. A 10-bit SDR stream at full range
+borrowed the 8-bit matrix; it gets its own, because one constant cannot
+name both centres.
+---
+ src/rendervulkan.cpp | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+index 699447ce..3ef2eb0d 100644
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -78,16 +78,17 @@ static constexpr mat3x4 g_rgb2yuv_srgb_to_bt601 = {{
+   { 0.500f, -0.419f, -0.081f, 0.5f },
+ }};
+ 
++// Chroma is centred on code 128 of 255 (H.273). 0.5 is half a code lower and tints every grey.
+ static constexpr mat3x4 g_rgb2yuv_srgb_to_bt709_limited = {{
+   { 0.1826f, 0.6142f, 0.0620f, 0.0625f },
+-  { -0.1006f, -0.3386f, 0.4392f, 0.5f },
+-  { 0.4392f, -0.3989f, -0.0403f, 0.5f },
++  { -0.1006f, -0.3386f, 0.4392f, 0.5020f },
++  { 0.4392f, -0.3989f, -0.0403f, 0.5020f },
+ }};
+ 
+ static constexpr mat3x4 g_rgb2yuv_srgb_to_bt709_full = {{
+   { 0.2126f, 0.7152f, 0.0722f, 0.0f },
+-  { -0.1146f, -0.3854f, 0.5000f, 0.5f },
+-  { 0.5000f, -0.4542f, -0.0458f, 0.5f },
++  { -0.1146f, -0.3854f, 0.5000f, 0.5020f },
++  { 0.5000f, -0.4542f, -0.0458f, 0.5020f },
+ }};
+ 
+ // P010 capture: BT.2020 limited range applied to PQ codes as they are, never linearised, with
+@@ -113,6 +114,13 @@ static constexpr mat3x4 g_rgb2yuv_srgb_to_bt709_limited10 = {{
+   { 0.4379f, -0.3978f, -0.0402f, 0.5005f },
+ }};
+ 
++// The same at full range: luma over 0..1023, chroma about 512.
++static constexpr mat3x4 g_rgb2yuv_srgb_to_bt709_full10 = {{
++  { 0.2126f, 0.7152f, 0.0722f, 0.0f },
++  { -0.1146f, -0.3854f, 0.5000f, 0.5005f },
++  { 0.5000f, -0.4542f, -0.0458f, 0.5005f },
++}};
++
+ static const mat3x4& colorspace_to_conversion_from_srgb_matrix(EStreamColorspace colorspace) {
+ 	switch (colorspace) {
+ 		default:
+@@ -131,7 +139,7 @@ static const mat3x4& capture_conversion_matrix( const gamescope::Rc<CVulkanTextu
+ 		return colorspace_to_conversion_from_srgb_matrix( pYUV->streamColorspace() );
+ 	switch ( pYUV->streamColorspace() ) {
+ 		case k_EStreamColorspace_BT709:			return g_rgb2yuv_srgb_to_bt709_limited10;
+-		case k_EStreamColorspace_BT709_Full:	return g_rgb2yuv_srgb_to_bt709_full;
++		case k_EStreamColorspace_BT709_Full:	return g_rgb2yuv_srgb_to_bt709_full10;
+ 		case k_EStreamColorspace_BT2020_Full:	return g_rgb2yuv_pq_to_bt2020_full;
+ 		default:								return g_rgb2yuv_pq_to_bt2020_limited;
+ 	}
+-- 
+2.54.0 (Apple Git-157)
+
