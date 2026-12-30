@@ -60,6 +60,7 @@ mod profile_view;
 mod profiles;
 mod routes;
 mod seat_plugins;
+mod seat_stats;
 mod sessions;
 mod tunnel;
 #[cfg(target_os = "linux")]

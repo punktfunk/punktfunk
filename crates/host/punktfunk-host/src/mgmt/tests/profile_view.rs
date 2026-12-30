@@ -113,7 +113,7 @@ fn listed(json: &serde_json::Value) -> Vec<(String, bool)> {
         .collect()
 }
 
-fn row<'a>(json: &'a serde_json::Value, title: &str) -> &'a serde_json::Value {
+pub(super) fn row<'a>(json: &'a serde_json::Value, title: &str) -> &'a serde_json::Value {
     json.get("items")
         .unwrap_or(json)
         .as_array()
@@ -1015,7 +1015,7 @@ fn run_seat_child(
 }
 
 /// The box's answer to [`SEAT_P`]'s seat for `?as=`, read the way a client reads it.
-async fn box_lists(app: &Router, profile: &str) -> serde_json::Value {
+pub(super) async fn box_lists(app: &Router, profile: &str) -> serde_json::Value {
     let (s, json) = send(app, get_req(&format!("/api/v1/library?as={profile}"))).await;
     assert_eq!(s, StatusCode::OK, "{json}");
     json

@@ -83,7 +83,7 @@ from systemd; seats keep running meanwhile.
 | `/var/lib/punktfunk-seats/seats/password-failures.json` | Each account's recent wrong passwords, kept across a restart | root |
 | `/var/lib/punktfunk-seats/seats/<id>/` | A made seat's home and private folders | That seat |
 | `/var/lib/punktfunk-seats/trust/<id>/` | The seat's read-only copy of the box's pairing store and profiles | That seat |
-| `/var/lib/punktfunk-seats/library/` | Root's copy of the owner's game library | The door, every seat's copy |
+| `/var/lib/punktfunk-seats/library/` | Root's copy of the owner's game library, and of the owner's and every seat's play stats | The door. Every seat's copy, without the play stats |
 | `/var/lib/punktfunk-seats/games/` | One Steam library every seat shares | Every seat |
 | `/run/punktfunk/seats/<account>.env` | The environment a seat host starts with | That seat |
 | `/run/punktfunk/seats/<seat id>.env` | The same for the host in a person's own login at the desk (`punktfunk-seat-desk@<seat id>`), there only while that host runs | That person |

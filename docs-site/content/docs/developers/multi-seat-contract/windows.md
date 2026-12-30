@@ -262,6 +262,13 @@ So no host ever removes another host's monitors.
 Games, store launches and hook commands run as the signed-in user of the host's own Windows
 session, not the console's.
 
+### Its play stats are its own
+
+A seat host counts what it plays in `library-stats.json` in its own config directory,
+`%ProgramData%\punktfunk\seats\hosts\<seat id>`, which only SYSTEM and administrators can write.
+A device reads its library from the console host. For each title, that host adds the numbers of every
+seat's file to its own. A seat's file counts for a profile only when that profile plays on that seat.
+
 ### Its audio devices are its own
 
 A seat host creates `Punktfunk Speakers [seat <id>]` and `Punktfunk Microphone [seat <id>]`. It

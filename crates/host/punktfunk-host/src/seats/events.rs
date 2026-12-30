@@ -518,6 +518,12 @@ mod tests {
         assert!(!look(), "not a library file");
         write("library-metadata/steam.json", "{}");
         assert!(look(), "the metadata folder is the library's");
+        write(pf_paths::seat::PLAY_STATS, "{}");
+        write(
+            "seat-stats/0123456789abcdef0123456789abcdef/library-stats.json",
+            "{}",
+        );
+        assert!(!look(), "play stats move once a minute");
     }
 
     /// What the door originates goes to the owner; what a seat originates comes to the door.

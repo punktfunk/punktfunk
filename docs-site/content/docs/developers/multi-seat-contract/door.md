@@ -49,6 +49,9 @@ A cover in that library can name a file in the owner's home, which the door can'
 asks the owner's host for the picture, over that host's loopback API. While that host is down, the
 cover answers 404. Asking for a cover never starts the owner's session.
 
+A title's play stats are the owner's and every seat's, added up from the
+[copies beside the library](/docs/developers/multi-seat-contract/linux#play-stats).
+
 ## Which calls the door answers
 
 | Calls | Who answers |
