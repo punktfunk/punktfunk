@@ -369,6 +369,57 @@ fn device_seat(
     }
 }
 
+/// Whether the box itself placed `fp` on `seat`: one of its redirect records says so, or the
+/// profile that `fp` opens with nothing asked plays there.
+pub(super) fn placed_on(
+    st: &MgmtState,
+    ledger: &crate::seats::Snapshot,
+    fp: &str,
+    seat: &str,
+) -> bool {
+    let sent = st.seats().map(|s| s.sent_to(fp)).unwrap_or_default();
+    sent.iter().any(|s| s.seat == seat) || opened_seat(st, ledger, fp).as_deref() == Some(seat)
+}
+
+/// [`device_seat`], by the ledger and the device's redirect records as they are now.
+async fn reach(
+    st: &MgmtState,
+    seats: &Arc<dyn Seats>,
+    fp: &str,
+    named: Option<&str>,
+    side: Side,
+) -> Reach {
+    let (ledger, sent) = {
+        let (seats, fp) = (seats.clone(), fp.to_string());
+        tokio::task::spawn_blocking(move || (seats.recent_ledger(), seats.sent_to(&fp)))
+            .await
+            .unwrap_or_default()
+    };
+    device_seat(st, &ledger, sent, fp, named, side)
+}
+
+/// On a door, the answer of the host whose seat `fp` plays on to `method` `rest`, asked as that
+/// device. `None` where this host answers: no door, no device or a device with no seat. A seat
+/// that sleeps is not woken.
+pub(super) async fn ask_its_seat(
+    st: &MgmtState,
+    fp: Option<&str>,
+    method: &str,
+    rest: String,
+) -> Option<Answer> {
+    let (seats, fp) = (st.door.clone()?, fp?);
+    let Reach::Seat(seat) = reach(st, &seats, fp, None, Side::Seat).await else {
+        return None;
+    };
+    let call = Forwarded {
+        method: method.into(),
+        device: Some(fp.into()),
+        ..Forwarded::get(rest)
+    };
+    let caller = Caller::Device(fp.into());
+    Some(call_seat(seats, Target::Seat(seat), caller, call).await)
+}
+
 /// Whether a call of `fp` for `side` is about its play on this host: a game it launched here for
 /// a `game/end` ([`Side::Desk`]), else a live session here.
 fn plays_here(fp: &str, side: Side) -> bool {
@@ -379,6 +430,12 @@ fn plays_here(fp: &str, side: Side) -> bool {
             .any(|g| crate::gamelease::launched_by(g.launched_by.as_deref(), Some(fp)));
     }
     snapshot().iter().any(|s| is_client(&s.client, fp)) || pads::held_by(fp)
+}
+
+/// The paired device `req` comes from.
+fn device_of(req: &Request) -> Option<axum::Extension<PairedDevice>> {
+    let device = req.extensions().get::<PairedDevice>().cloned();
+    device.map(axum::Extension)
 }
 
 /// Whether a device's call for `side` is the owner's host's; `local` for one from this machine.
@@ -460,13 +517,7 @@ pub(crate) async fn pass_on(
             if for_owner(side, local) {
                 Target::Owner
             } else {
-                let (ledger, sent) = {
-                    let (seats, fp) = (seats.clone(), fp.clone());
-                    tokio::task::spawn_blocking(move || (seats.recent_ledger(), seats.sent_to(&fp)))
-                        .await
-                        .unwrap_or_default()
-                };
-                match device_seat(&st, &ledger, sent, &fp, named.as_deref(), side) {
+                match reach(&st, &seats, &fp, named.as_deref(), side).await {
                     Reach::Seat(id) => Target::Seat(id),
                     Reach::Here => return next.run(req).await,
                     Reach::Refused => return super::person::refused(),
@@ -475,6 +526,16 @@ pub(crate) async fn pass_on(
         }
         _ => return next.run(req).await,
     };
+    // The owner's host removes the files and can't see who plays on another seat.
+    if let (&Method::DELETE, Some(id), Some(lane)) =
+        (req.method(), rest.strip_prefix("library/install/"), lane)
+        && super::downloads::manages(&st, lane, device_of(&req).as_ref())
+    {
+        let id = crate::webtransport::mgmt::percent_decode(id);
+        if let Some(refused) = super::downloads::played_on_a_seat(&st, &id).await {
+            return refused;
+        }
+    }
     let (parts, body) = req.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, BODY_LIMIT).await else {
         return api_error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
