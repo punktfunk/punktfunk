@@ -1536,15 +1536,23 @@ pub fn end_game(
     profile: Option<&str>,
 ) -> GameEnd {
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
-    let https = match api.agent() {
-        Ok(a) => a,
-        Err(e) => return GameEnd::Failed(e.to_string()),
-    };
-    let body = serde_json::json!({ "app_id": app_id, "streaming": true }).to_string();
-    let json = Some(("application/json", body.as_bytes()));
-    match api.call(&https, "POST", &named("/api/v1/game/end", profile), json) {
-        Ok(r) => GameEnd::from_reply(r.status, &r.body),
-        Err(e) => GameEnd::Failed(e.to_string()),
+    let answer = (api.agent()).and_then(|https| api.end_game(&https, app_id, profile));
+    answer.unwrap_or_else(|e| GameEnd::Failed(e.to_string()))
+}
+
+#[cfg(fetch)]
+impl HostApi {
+    /// [`end_game`] on the caller's agent.
+    pub fn end_game(
+        &self,
+        https: &ureq::Agent,
+        app_id: &str,
+        profile: Option<&str>,
+    ) -> Result<GameEnd, LibraryError> {
+        let body = serde_json::json!({ "app_id": app_id, "streaming": true }).to_string();
+        let json = Some(("application/json", body.as_bytes()));
+        let reply = self.call(https, "POST", &named("/api/v1/game/end", profile), json)?;
+        Ok(GameEnd::from_reply(reply.status, &reply.body))
     }
 }
 

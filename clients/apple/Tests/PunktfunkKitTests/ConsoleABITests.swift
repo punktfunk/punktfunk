@@ -122,6 +122,17 @@ final class ConsoleABITests: XCTestCase {
         }
     }
 
+    /// ⧉ and the triggers do nothing on a page with no use for them, as an unknown code does.
+    /// None of them is the system's.
+    func testAKeyThePageHasNoUseForIsStillTheConsoles() {
+        let page: [ConsoleBridge.Menu] = [.view, .pageBack, .pageForward]
+        for code in page.map(\.rawValue) + [99] {
+            XCTAssertTrue(punktfunk_console_menu(console, code, 1), "code \(code)")
+        }
+        XCTAssertNil(punktfunk_console_next_event(console), "and raises nothing")
+        XCTAssertFalse(punktfunk_console_at_root(console), "focus stays on the card")
+    }
+
     /// A pad's Back on a card climbs to its tab, and Back there raises no Quit: where the app
     /// can quit the console asks first, and where it cannot the press is the system's
     /// (`at_root` hands Menu to tvOS).

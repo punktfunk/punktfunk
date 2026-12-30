@@ -1429,6 +1429,24 @@ fn a_host_that_nobody_has_asked_has_no_state_on_its_page() {
     assert_eq!(says(&h), (Some(false), Some(false), 2, true));
 }
 
+/// A host with an invite is never asked, so its page does not wait for an answer: the mark is a whole
+/// one, and no dot says whether the host is up.
+#[test]
+fn an_invited_host_does_not_wait_to_be_asked() {
+    for ended in [false, true] {
+        let head = details(&HostRow {
+            online: false,
+            invite_ended: Some(ended),
+            ..host()
+        })
+        .head();
+        let Some(Mark::Host { on, .. }) = head.mark else {
+            panic!("the line starts with the host's mark");
+        };
+        assert_eq!((on, head.online), (Some(true), None), "ended: {ended}");
+    }
+}
+
 /// When this device last connected counts from the time of the frame.
 #[test]
 fn the_last_connect_counts_from_the_frame() {

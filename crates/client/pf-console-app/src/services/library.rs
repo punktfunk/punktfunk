@@ -1,7 +1,7 @@
 //! The console's side of a host's management API, whose requests are `pf_client_core::library`'s:
 //! the terms a console calls a host on, the sentence it shows for each failure, the thread that
 //! loads the game library, and the fetch of a cover on a public address.
-use pf_client_core::library::{agent_within, fetch_host_art, HostApi};
+use pf_client_core::library::{agent_within, fetch_host_art, GameEnd, HostApi};
 
 use crate::services::budget;
 
@@ -48,6 +48,20 @@ pub fn host_api(addr: &str, mgmt_port: u16, identity: &(String, String), pin: [u
         body_cap: BODY_CAP,
         ..HostApi::new(addr, mgmt_port, 0, identity, Some(pin))
     }
+}
+
+/// Asks a paired host to end the title `app_id` that this console streams, as `profile` where the
+/// stream is one's. `identity` and `pin` are [`host_api`]'s. Blocks until the host answers.
+pub fn end_game(
+    (addr, mgmt_port): (&str, u16),
+    (identity, pin): (&(String, String), [u8; 32]),
+    app_id: &str,
+    profile: Option<&str>,
+) -> GameEnd {
+    let api = host_api(addr, mgmt_port, identity, pin);
+    agent_within(identity, pin, budget::limits(budget::REQUEST))
+        .and_then(|https| api.end_game(&https, app_id, profile))
+        .unwrap_or_else(|e| GameEnd::Failed(phrase(&sentence(&e))))
 }
 
 /// One host's library as [`load_games_async`] read it, with what its covers are fetched by.

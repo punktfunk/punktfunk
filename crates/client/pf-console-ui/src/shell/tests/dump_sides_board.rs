@@ -257,6 +257,7 @@ fn plays(host: &str, game: Option<&str>, profile: Option<&str>) -> Plays {
     Plays {
         host: host.into(),
         game: game.map(str::to_string),
+        app_id: None,
         profile: profile.map(str::to_string),
         fp_hex: "aa11".into(),
         profile_id: profile.map(str::to_lowercase),

@@ -188,21 +188,28 @@ impl Shell {
     /// What this console's stream plays, for the other sides: [`Self::dialed_plays`] from the
     /// host's answer to the stream's end. The run loop tells the sides at the answer, while the
     /// connect card is still up, and not again at the first picture.
-    #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
     pub(crate) fn plays(&self) -> Option<crate::Plays> {
         self.dialed_plays()
             .filter(|_| self.dialed.as_ref().is_some_and(|d| d.streamed))
     }
 
     /// What this console dialed, for the map and the mixer: the host's name as listed, the
-    /// game when the dial launched one, the profile it plays as. `None` with no dial.
-    #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
+    /// game and its id when the dial launched one, the profile it plays as. `None` with no dial.
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
     pub(crate) fn dialed_plays(&self) -> Option<crate::Plays> {
         let intent = &self.dialed.as_ref()?.intent;
         let listed = self.hosts.iter().find(|h| h.fp_hex == intent.fp_hex);
         Some(crate::Plays {
             host: listed.map_or_else(|| intent.title.clone(), |h| h.name.clone()),
             game: intent.launch.as_ref().map(|_| intent.title.clone()),
+            app_id: intent.launch.clone(),
             profile: (intent.seat.as_ref()).map(|s| s.row.display_name.clone()),
             fp_hex: intent.fp_hex.clone(),
             profile_id: intent.profile.clone(),

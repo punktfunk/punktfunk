@@ -2274,7 +2274,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
 /// Mbit/s below 1 Gbit/s, Gbit/s above. One decimal only when the value is 0.05 or more from
 /// a whole number (12.5 Mbit/s, 1.5 Gbit/s). Off-ladder rates are real (typed field, desktop
 /// spinner).
-pub(super) fn bitrate_label(kbps: u32) -> String {
+pub(crate) fn bitrate_label(kbps: u32) -> String {
     let number = |v: f64| {
         if (v - v.round()).abs() < 0.05 {
             format!("{}", v.round())

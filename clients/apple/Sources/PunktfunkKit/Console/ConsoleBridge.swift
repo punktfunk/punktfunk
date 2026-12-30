@@ -56,6 +56,10 @@ public final class ConsoleBridge {
         case okDown = 10, okUp = 11
         /// ☰, the Menu or Start button.
         case menu = 12
+        /// ⧉, the button across from ☰: View, Create or −, by brand.
+        case view = 13
+        /// The triggers, L2 and R2.
+        case pageBack = 14, pageForward = 15
     }
 
     /// Which device the event came from — it picks the glyph legend.

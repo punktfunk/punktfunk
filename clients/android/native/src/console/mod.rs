@@ -213,11 +213,11 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleSetV
     })
 }
 
-/// `NativeBridge.nativeConsolePadSample(handle, buttons, lx, ly, dpad)` — the raw pad, whenever
-/// it changes: `buttons` bit i = a, b, x, y, l1, r1, ☰ held; `lx`/`ly` the left stick in wire
-/// units (±32767, +y = down); `dpad` bit i = up, down, left, right held. The shared
-/// `MenuNav` turns it into menu events with the same dead zone, repeat cadence and hysteresis
-/// as the desktop.
+/// `NativeBridge.nativeConsolePadSample(handle, buttons, lx, ly, dpad, lt, rt)` — the raw pad,
+/// whenever it changes: `buttons` bit i = a, b, x, y, l1, r1, ☰, ⧉ held; `lx`/`ly` the left stick
+/// in wire units (±32767, +y = down); `dpad` bit i = up, down, left, right held; `lt`/`rt` how far
+/// down L2 and R2 are (0..32767). The shared `MenuNav` turns it into menu events with the same
+/// dead zone, repeat cadence and hysteresis as the desktop.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePadSample(
     _env: EnvUnowned,
@@ -227,6 +227,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePadS
     lx: jint,
     ly: jint,
     dpad: jint,
+    lt: jint,
+    rt: jint,
 ) {
     jni_guard((), || {
         if let Some(h) = CONSOLES.get(handle) {
@@ -240,7 +242,9 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePadS
                     bit(buttons, 4),
                     bit(buttons, 5),
                     bit(buttons, 6),
+                    bit(buttons, 7),
                 ],
+                triggers: [lt, rt].map(|v| v.clamp(0, 32767) as i16),
                 lx: lx.clamp(-32767, 32767) as i16,
                 ly: ly.clamp(-32767, 32767) as i16,
                 dpad: [bit(dpad, 0), bit(dpad, 1), bit(dpad, 2), bit(dpad, 3)],
@@ -253,7 +257,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePadS
 /// already an event on the Kotlin side (a TV remote's D-pad `KeyEvent`s, the touch escape hatch):
 /// 0..3 = move up/down/left/right, 4 confirm, 5 back, 6 secondary (Y), 7 tertiary (X),
 /// 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up (acts on release, held
-/// it is the card's menu), 12 ☰.
+/// it is the card's menu), 12 ☰, 13 ⧉, 14 page back (L2), 15 page forward (R2).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleMenu(
     _env: EnvUnowned,

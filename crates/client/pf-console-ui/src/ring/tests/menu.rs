@@ -6,6 +6,7 @@ use super::*;
 use crate::dump::Dump;
 use crate::view::kit::tests::pictures;
 use pf_client_core::host_actions::ActionInfo;
+use pf_client_core::ring::Measured;
 use skia_safe::Contains;
 
 /// Wide, a phone held sideways, and one held upright: px and the scale.
@@ -17,6 +18,11 @@ fn all() -> RingFacts {
     RingFacts {
         mode: (3840, 2160, 120),
         native_mode: (3840, 2160, 120),
+        measured: Measured {
+            hdr: true,
+            bitrate_kbps: Some(38_240),
+            latency_us: Some(6_200),
+        },
         streamed_game: Some(("ember".into(), "Ember Keep".into())),
         host_name: "Living Room PC".into(),
         windowed: true,
@@ -546,12 +552,14 @@ fn no_word_is_cut_in_any_language() {
 fn the_head_says_what_is_known() {
     let mut r = menu(&all(), SCREENS[0]);
     let runs = rests(&mut r, SCREENS[0]);
-    for words in ["Ember Keep", "Living Room PC", "4K", "120 Hz"] {
+    let known = ["Ember Keep", "Living Room PC", "4K", "120 Hz"];
+    for words in known.into_iter().chain(["HDR", "38 Mbit/s", "6 ms"]) {
         assert!(says(&runs, words), "{words}: {runs:?}");
     }
     let new = RingFacts {
         mode: (0, 0, 0),
         native_mode: (0, 0, 0),
+        measured: Measured::default(),
         ..all()
     };
     let mut r = menu(&new, SCREENS[0]);
@@ -561,6 +569,10 @@ fn the_head_says_what_is_known() {
         .iter()
         .find(|run| run.text.contains('×') || run.text.contains("Hz"));
     assert!(size.is_none(), "{size:?}");
+    let early = |run: &crate::textprobe::Run| {
+        run.text == "HDR" || run.text.contains("bit/s") || run.text.ends_with(" ms")
+    };
+    assert!(!runs.iter().any(early), "not measured yet: {runs:?}");
     // The side's own console knows the host by the name that its person gave it.
     let plays = Plays {
         host: "Office Tower".into(),
@@ -573,6 +585,24 @@ fn the_head_says_what_is_known() {
     assert!(says(&runs, "Office Tower") && says(&runs, "Tidebound"));
     let runs = rests(&mut r, SCREENS[0]);
     assert!(says(&runs, "Living Room PC"), "another side has its own");
+}
+
+/// A desktop that stands still sends next to nothing, and a host beside this device answers within
+/// a millisecond: small is not zero.
+#[test]
+fn a_small_value_is_not_zero() {
+    let head = |bitrate_kbps, latency_us| {
+        let measured = Measured {
+            hdr: false,
+            bitrate_kbps: Some(bitrate_kbps),
+            latency_us: Some(latency_us),
+        };
+        let r = menu(&RingFacts { measured, ..all() }, SCREENS[0]);
+        r.state.picture().split_off(2)
+    };
+    assert_eq!(head(12, 200), ["0.1 Mbit/s", "1 ms"]);
+    assert_eq!(head(4_260, 1_499), ["4.3 Mbit/s", "1 ms"]);
+    assert_eq!(head(1_200_400, 23_500), ["1.2 Gbit/s", "24 ms"]);
 }
 
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_stream_menu`. The menu over

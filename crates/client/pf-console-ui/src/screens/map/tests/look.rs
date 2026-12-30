@@ -12,10 +12,12 @@ const SCREENS: [((i32, i32), f64); 3] = [((1280, 800), 1.0), ((844, 390), 0.9), 
 /// A game with a picture that a console has loaded at the scale `k`.
 fn with_picture(host: &str, game: &str, seed: usize, k: f64) -> Plays {
     let picture = pictures::picture(seed, (300, 450)).0;
-    crate::art::share_cover("aa", game, k, &picture, 16);
+    let id = format!("steam:{seed}");
+    crate::art::share_cover("aa", &id, k, &picture, 16);
     Plays {
         host: host.into(),
         game: Some(game.into()),
+        app_id: Some(id),
         fp_hex: "aa".into(),
         ..Plays::default()
     }
@@ -82,7 +84,12 @@ fn a_cell_shows_what_its_side_shows() {
             (false, "In the menu", None),
         ]
     );
-    let split = Split::of(&w.two, w.a, |_| Some(game()));
+    let split = Split::of(&w.two, w.a, |_| {
+        Some(Plays {
+            app_id: Some("steam:9".into()),
+            ..game()
+        })
+    });
     let mut map = Map::open(&w.two, &split, Who::Pad(1));
     let runs = rests(&mut map, SCREENS[0], 0.0);
     let picture = map.host.shown().as_ref().expect("drawn").cells[0]

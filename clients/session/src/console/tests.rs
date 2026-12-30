@@ -573,6 +573,7 @@ fn open_shelf(library: &LibraryShared, req: &RequestKey) {
         art: Default::default(),
         age_ratings: Vec::new(),
         stats: None,
+        first_seen_unix_ms: None,
         running: false,
         endable: false,
         resumable: false,

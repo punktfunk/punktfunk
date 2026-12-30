@@ -186,7 +186,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
             let event = ev.name();
             let data: Rc<dyn Any> = match ev {
                 Did::Move(dir) => Rc::new(dir),
-                Did::Jump(by) | Did::Wheel(by) => Rc::new(by),
+                Did::Jump(by) | Did::Page(by) | Did::Wheel(by) => Rc::new(by),
                 Did::Range(span) => Rc::new(span),
                 Did::Room(size) => Rc::new(size),
                 Did::Shows(high) => Rc::new(high),
@@ -204,6 +204,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 | Did::Secondary
                 | Did::Tertiary
                 | Did::Menu
+                | Did::View
                 | Did::Back => Rc::new(()),
             };
             // The tree has chosen the node; the virtual DOM asks no other.
@@ -775,6 +776,8 @@ pub(crate) mod dioxus_elements {
         onsecondary: ()
         ontertiary: ()
         onmenu: ()
+        onview: ()
+        onpage: isize
         onback: ()
         onsector: Option<u8>
         onkey: Key

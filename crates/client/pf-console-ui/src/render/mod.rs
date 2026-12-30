@@ -101,6 +101,10 @@ pub(crate) enum Event {
     Tertiary,
     /// ☰, on what has focus.
     Menu,
+    /// ⧉, on what has focus.
+    View,
+    /// A trigger, on what has focus: −1 the left one, 1 the right.
+    Page(isize),
     Back,
     /// The stick is held toward this sixth of a circle, from the top on clockwise, or it is let go.
     /// Who listens hears it wherever focus is, also from behind a modal node: a stick that went out
@@ -135,6 +139,8 @@ impl Event {
             Event::Secondary => "secondary",
             Event::Tertiary => "tertiary",
             Event::Menu => "menu",
+            Event::View => "view",
+            Event::Page(_) => "page",
             Event::Back => "back",
             Event::Sector(_) => "sector",
             Event::Key(_) => "key",

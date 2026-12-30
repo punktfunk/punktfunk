@@ -249,12 +249,13 @@ pub(super) fn run(
                         port,
                         fp_hex,
                         launch,
+                        title,
                         preset,
                         profile,
                         take_over,
                         overrides,
                     };
-                    let what = format!("{title} on {}:{}", want.addr, want.port);
+                    let what = format!("{} on {}:{}", want.title, want.addr, want.port);
                     let overlay = app.test_run.as_ref().and_then(|run| run.settings.as_ref());
                     let pad = batch.first().map(|s| s.kind);
                     // Drops what an ended or cancelled session published after its stream left.

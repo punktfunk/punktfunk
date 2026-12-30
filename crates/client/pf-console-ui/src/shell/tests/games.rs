@@ -7,6 +7,7 @@ use crate::library::{DecodedPoster, LibraryGame};
 use crate::screens::home::tests::gallery;
 use crate::screens::library::{Choice, Filter, Msg};
 use crate::view::kit::tests::pictures::picture;
+use crate::view::shell::Shows;
 
 fn tell(s: &mut Shell, msg: Msg) {
     let mut fx = Outbox::default();
@@ -193,6 +194,90 @@ fn the_legend_names_back_where_it_does_something() {
     tell(&mut s, Msg::Sheet(Choice::Sort));
     settle(&mut s);
     assert_eq!(named(&s), [true, true], "Back shuts the sheet");
+}
+
+/// From what a controller of each family holds to what the page does: a pull of R2 goes a letter on, one
+/// of L2 back, and ⧉ opens the search. The legend has all of them.
+#[test]
+fn every_controller_reaches_the_search_and_the_letters() {
+    use pf_client_core::menu_nav::{MenuNav, MenuSample};
+    let d = Dump::blind((1280, 800), None);
+    let fonts = crate::theme::build_fonts().unwrap();
+    let t = Instant::now();
+    for pref in [
+        GamepadPref::Xbox360,
+        GamepadPref::DualSense,
+        GamepadPref::SwitchPro,
+    ] {
+        let (mut s, _console) = games(&d, 300, "grid");
+        let (mut surface, mut nav) = (d.surface(), MenuNav::new());
+        let pad = PadInfo {
+            name: "In hand".into(),
+            pref,
+            number: Some(1),
+            ..Default::default()
+        };
+        let mut hold = |s: &mut Shell, view: bool, triggers: [i16; 2]| {
+            let mut sample = MenuSample {
+                triggers,
+                ..Default::default()
+            };
+            sample.buttons[7] = view;
+            let mut events = Vec::new();
+            nav.poll(&sample, t, &mut events);
+            for ev in events {
+                s.handle_menu(ev);
+            }
+            for _ in 0..30 {
+                let (canvas, viewport) = (surface.canvas(), d.viewport());
+                let pads = std::slice::from_ref(&pad);
+                s.render_in(canvas, &viewport, &fonts, Some("In hand"), Some(pref), pads);
+            }
+            let said = s.focus_announcement().unwrap_or_default();
+            said.chars().next()
+        };
+        // The first title opens a launcher and has no letter.
+        hold(&mut s, false, [0, 0]);
+        let first = hold(&mut s, false, [0, i16::MAX]);
+        hold(&mut s, false, [0, 0]);
+        let hints = |shown: &Shows| -> Vec<HintKey> {
+            let words = shown.screens.iter().flat_map(|w| &w.hints);
+            words.map(|h| h.key).collect()
+        };
+        let keys = s.picture.shown().as_ref().map(hints).unwrap();
+        for key in [HintKey::View, HintKey::Triggers] {
+            assert!(keys.contains(&key), "{pref:?}: {keys:?}");
+        }
+        hold(&mut s, false, [0, 12_000]);
+        let next = hold(&mut s, false, [0, i16::MAX]);
+        assert!(next > first, "{pref:?}: {first:?} to {next:?}");
+        assert_eq!(hold(&mut s, false, [0, 12_000]), next, "one pull");
+        hold(&mut s, false, [0, 0]);
+        assert_eq!(hold(&mut s, false, [i16::MAX, 0]), first);
+        assert!(!s.editing());
+        hold(&mut s, true, [0, 0]);
+        assert!(s.editing(), "{pref:?}");
+    }
+}
+
+/// A page that has no use for ⧉ and the triggers is as it was after each of them.
+#[test]
+fn other_pages_leave_view_and_the_triggers_be() {
+    let (mut s, _console) = console(home(), 2);
+    for tab in TABS.into_iter().filter(|tab| *tab != Tab::Games) {
+        s.switch_tab(tab);
+        settle(&mut s);
+        let state = |s: &mut Shell| {
+            let over = (s.editing(), s.sheet.is_some(), s.on_bar());
+            (s.tab, s.stack.len(), s.focus_announcement(), over)
+        };
+        let was = state(&mut s);
+        for ev in [MenuEvent::View, MenuEvent::PageBack, MenuEvent::PageForward] {
+            assert_eq!(s.handle_menu(ev), None, "{tab:?}: {ev:?}");
+            settle(&mut s);
+            assert_eq!(state(&mut s), was, "{tab:?}: {ev:?}");
+        }
+    }
 }
 
 /// A tab is a step away from every state of Games, and Games is as it was left on the way back.

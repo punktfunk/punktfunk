@@ -166,7 +166,8 @@ mod tests {
         assert!(matches!(pulse, Some(MenuPulse::Boundary)), "already hidden");
         assert_eq!(
             bed.settings.library_sections,
-            "desktops,recent,favorites,-together,not_played,play_again,collections,launchers,genres,games"
+            "desktops,recent,recently_added,-together,favorites,not_played,play_again,collections,\
+             launchers,genres,games"
         );
     }
 
@@ -210,8 +211,9 @@ mod tests {
                 rows.map(|r| (r.name, r.on)).collect::<Vec<_>>()
             })
         };
-        bed.go(MenuDir::Down);
-        bed.go(MenuDir::Down);
+        for _ in 0..3 {
+            bed.go(MenuDir::Down);
+        }
         let row = |on| (name(HomeRow::NotPlayed).to_owned(), on);
         assert!(shown(&mut bed).contains(&row(true)));
         bed.go(MenuDir::Left);

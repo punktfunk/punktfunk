@@ -2641,8 +2641,8 @@ fn speed_cue(speed: &Option<SpeedStatus>) -> Option<MenuPulse> {
     }
 }
 
-/// What a press on a legend entry sends: the entries that name an action. Shoulders and
-/// Adjust name a direction already under the pointer.
+/// What a press on a legend entry sends: the entries that name an action. Shoulders, Triggers
+/// and Adjust name two directions, and the pointer has its own way to both.
 fn hint_event(key: crate::glyphs::HintKey) -> Option<MenuEvent> {
     use crate::glyphs::HintKey;
     match key {
@@ -2650,6 +2650,7 @@ fn hint_event(key: crate::glyphs::HintKey) -> Option<MenuEvent> {
         HintKey::Back => Some(MenuEvent::Back),
         HintKey::Secondary => Some(MenuEvent::Secondary),
         HintKey::Tertiary => Some(MenuEvent::Tertiary),
+        HintKey::View => Some(MenuEvent::View),
         _ => None,
     }
 }
@@ -2690,6 +2691,7 @@ fn stand_in_games() -> Vec<crate::library::LibraryGame> {
         resumable: false,
         install: None,
         overrides: None,
+        first_seen_unix_ms: None,
     };
     let stores = ["steam", "lutris", "gog", "epic", "custom", "heroic"];
     let mut out: Vec<_> = (0..12)

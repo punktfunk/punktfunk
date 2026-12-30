@@ -378,7 +378,7 @@ fn a_shelf_title_carries_every_field_the_host_sends() {
         "genres":["Puzzle"],"description":"A lamp.","players":4,
         "art":{"portrait":"/p","hero":"/h","header":"/d","logo":"/l"},
         "age_ratings":["PEGI 12"],
-        "stats":{"last_played_unix_ms":7,"play_time_ms":60000},
+        "stats":{"last_played_unix_ms":7,"play_time_ms":60000},"first_seen_unix_ms":9,
         "install":{"state":"missing"},"overrides":{"hz":60}}]"#;
     let games: Vec<GameEntry> = serde_json::from_str(wire).unwrap();
     let LibraryGame {
@@ -396,6 +396,7 @@ fn a_shelf_title_carries_every_field_the_host_sends() {
         art,
         age_ratings,
         stats,
+        first_seen_unix_ms,
         running,
         endable,
         resumable,
@@ -407,6 +408,7 @@ fn a_shelf_title_carries_every_field_the_host_sends() {
         ("custom:1", "Lantern", "custom")
     );
     assert_eq!((launcher, icon.as_str()), (true, "steam"));
+    assert_eq!(first_seen_unix_ms, Some(9));
     assert_eq!(platform.as_deref(), Some("PS2"));
     assert_eq!((developer.as_deref(), year), (Some("Mara"), Some(2004)));
     assert_eq!(genres, ["Puzzle"]);

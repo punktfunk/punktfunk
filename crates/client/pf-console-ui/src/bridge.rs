@@ -429,7 +429,8 @@ pub enum MenuCode {
 }
 
 /// 0..3 move up/down/left/right, 4 confirm, 5 back, 6 secondary (Y), 7 tertiary (X),
-/// 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up, 12 ☰.
+/// 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up, 12 ☰, 13 ⧉,
+/// 14 page back (L2), 15 page forward (R2). A trigger's repeats are the caller's to send.
 pub fn menu_code(code: u8) -> Option<MenuCode> {
     Some(MenuCode::Menu(match code {
         0 => MenuEvent::Move(MenuDir::Up),
@@ -444,6 +445,9 @@ pub fn menu_code(code: u8) -> Option<MenuCode> {
         9 => MenuEvent::JumpForward,
         10 | 11 => return Some(MenuCode::Ok(code == 10)),
         12 => MenuEvent::Menu,
+        13 => MenuEvent::View,
+        14 => MenuEvent::PageBack,
+        15 => MenuEvent::PageForward,
         _ => return None,
     }))
 }
@@ -1049,6 +1053,9 @@ mod tests {
                 "ok_down" => MenuCode::Ok(true),
                 "ok_up" => MenuCode::Ok(false),
                 "menu" => MenuCode::Menu(MenuEvent::Menu),
+                "view" => MenuCode::Menu(MenuEvent::View),
+                "page_back" => MenuCode::Menu(MenuEvent::PageBack),
+                "page_forward" => MenuCode::Menu(MenuEvent::PageForward),
                 _ => panic!("menu code {code} names {name}"),
             };
             assert_eq!(menu_code(code as u8), Some(want), "menu {code}");

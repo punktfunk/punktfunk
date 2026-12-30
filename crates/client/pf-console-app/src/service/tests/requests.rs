@@ -3,7 +3,7 @@
 //! says what the player sees. A sentence is compared to its message, never to its wording.
 use std::time::Duration;
 
-use pf_client_core::library::{agent_within, fetch_host_art, HostApi};
+use pf_client_core::library::{agent_within, fetch_host_art, GameEnd, HostApi};
 use pf_client_core::profiles::start_seat;
 use pf_client_core::trust;
 use pf_console_ui::SnapshotStore;
@@ -12,7 +12,7 @@ use punktfunk_core::quic::endpoint::{fingerprint_of_pem, generate_identity};
 use serde_json::json;
 
 use super::*;
-use crate::services::library::{host_api, phrase, IMAGE_TYPES};
+use crate::services::library::{end_game, host_api, phrase, IMAGE_TYPES};
 use crate::services::test_host::{json, reply, Asked, TestHost};
 use crate::services::{budget, power, store};
 
@@ -646,6 +646,31 @@ fn a_connection_that_fails_reads_as_its_kind() {
         (body.as_str(), can_retry),
         (console::console_lib_tls(), false)
     );
+}
+
+/// The game of a stream is ended by its id, for the profile that plays, and a host that does not end
+/// it says why in the sentence of any other request.
+#[test]
+fn a_streams_game_is_ended_on_its_host() {
+    let desk = Paired::with(TestHost::start(|_| json(200, "{}")));
+    let certs = store::mgmt_certs(desk.host.pin, None);
+    let end = |port, profile| end_game(("127.0.0.1", port), certs, "steam:1", profile);
+    assert_eq!(end(desk.host.port, Some("p1")), GameEnd::Ended);
+    assert_eq!(end(desk.host.port, None), GameEnd::Ended);
+    let asked = desk.host.asked();
+    let lines: Vec<_> = asked.iter().map(|a| a.line.as_str()).collect();
+    assert_eq!(
+        lines,
+        ["POST /api/v1/game/end?as=p1", "POST /api/v1/game/end"]
+    );
+    let said: serde_json::Value = serde_json::from_str(&asked[0].body).expect("JSON");
+    assert_eq!(said["app_id"], "steam:1");
+    assert_eq!(asked[0].device, Some(desk.device()));
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = gone.local_addr().expect("its number").port();
+    drop(gone);
+    let why = phrase(console::console_lib_unreachable());
+    assert_eq!(end(port, None), GameEnd::Failed(why));
 }
 
 /// Every request a console makes of a host goes to the management port. The stream port of the

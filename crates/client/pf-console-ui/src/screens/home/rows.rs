@@ -9,8 +9,8 @@ use crate::library::{LibraryGame, DESKTOP_ID};
 use pf_client_core::library_layout::HomeRow;
 use pf_client_core::library_rows;
 
-/// Play again holds what nobody has started for this long: 30 days, from which on a span is told in
-/// months ([`pf_client_core::library_layout::ago`]).
+/// Play again holds what nobody has started for this long, and Recently added what came within it: 30
+/// days, from which on a span is told in months ([`pf_client_core::library_layout::ago`]).
 const LONG_AGO_MS: u64 = 30 * 86_400_000;
 /// As many controllers, and as many players, as playing together takes.
 const TOGETHER: usize = 2;
@@ -39,6 +39,7 @@ pub(crate) fn name(row: HomeRow) -> &'static str {
     use pf_l10n::{client as c, console as m};
     match row {
         HomeRow::Together => m::console_home_together(),
+        HomeRow::RecentlyAdded => m::console_home_recently_added(),
         HomeRow::Favorites => c::lib_section_favorites(),
         HomeRow::NotPlayed => m::console_home_not_played(),
         HomeRow::PlayAgain => m::console_home_play_again(),
@@ -108,6 +109,14 @@ pub(crate) fn rows(of: &Of) -> Vec<Row> {
                     note: Some(pf_l10n::console::console_home_together_note(of.pads as u64)),
                     ..own(if on { titles(&several) } else { Vec::new() })
                 }
+            }
+            HomeRow::RecentlyAdded => {
+                // A title with no time, or 0, can be years old.
+                let since = of.now_ms.saturating_sub(LONG_AGO_MS).max(1);
+                let seen = |g: &LibraryGame| g.first_seen_unix_ms.unwrap_or(0);
+                let mut titles = titles(&|g| seen(g) >= since);
+                titles.sort_by_key(|&i| std::cmp::Reverse(seen(&games[i])));
+                own(titles)
             }
             HomeRow::Favorites => {
                 let sort = SortKey::HostOrder;
@@ -289,6 +298,38 @@ mod tests {
         let given = Given::new(games);
         assert_eq!(given.row("play_again").unwrap(), ["year", "month"]);
         assert_eq!(given.row("not_played").unwrap(), ["never"]);
+    }
+
+    /// Newest first. A title that was there before its host kept the time has 0 or no time at all, and
+    /// none of those is new.
+    #[test]
+    fn a_title_is_new_for_a_month_after_its_host_first_had_it() {
+        let seen = |id: &str, at| LibraryGame {
+            first_seen_unix_ms: at,
+            ..game(id)
+        };
+        let launcher = LibraryGame {
+            launcher: true,
+            ..seen("launcher", Some(NOW))
+        };
+        let old = [
+            seen("before", Some(0)),
+            seen("untold", None),
+            seen("last month", Some(NOW - 31 * DAY)),
+            launcher,
+        ];
+        let mut given = Given::new(old.clone());
+        assert_eq!(given.row("recently_added"), None, "nothing is new");
+        given.games.extend([
+            seen("month", Some(NOW - 30 * DAY)),
+            seen("today", Some(NOW)),
+            seen("week", Some(NOW - 7 * DAY)),
+        ]);
+        let new = given.row("recently_added").unwrap();
+        assert_eq!(new, ["today", "week", "month"]);
+        assert_eq!(given.read()[1].0, "recently_added", "right under Continue");
+        given.stored = "-recently_added";
+        assert_eq!(given.row("recently_added"), None, "switched off");
     }
 
     #[test]

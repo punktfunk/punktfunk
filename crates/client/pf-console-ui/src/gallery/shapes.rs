@@ -230,6 +230,8 @@ fn Part(kind: &'static str) -> Element {
                 (HintKey::Back, "Back"),
                 (HintKey::Tertiary, "Details"),
                 (HintKey::Secondary, "Options"),
+                (HintKey::View, "Search"),
+                (HintKey::Triggers, "Letter"),
                 (HintKey::Shoulders, "Tabs"),
                 (HintKey::Adjust, "Change"),
                 (HintKey::Menu, "Split screen"),

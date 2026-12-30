@@ -70,6 +70,8 @@ pub(crate) struct Library {
     title: Option<String>,
     /// The title that a jump by letter went to: its letter shows large while it has focus.
     jumped: Option<String>,
+    /// How many titles on a screenful leads, by what the last frame showed.
+    screenful: usize,
     /// The list whose failure Retry was pressed on: it loads until another comes.
     retried: Option<u64>,
     /// Counts the covers that turned out not to load.
@@ -176,6 +178,7 @@ pub(crate) struct Seen {
     shows: Vec<String>,
     /// Where the options of what has focus stand.
     spot: Option<title_menu::Spot>,
+    screenful: usize,
 }
 
 pub(crate) enum Msg {
@@ -208,7 +211,7 @@ pub(crate) enum Msg {
     Letter(usize),
     /// Focus goes to what is called so in the tree.
     Go(String),
-    /// So many letters on, back below 0.
+    /// So many letters on, or screenfuls where no letters lead the titles. Back below 0.
     Jump(isize),
     /// So many covers along the line, back below 0.
     Step(isize),
@@ -263,6 +266,7 @@ impl Library {
             on: None,
             title: None,
             jumped: None,
+            screenful: 1,
             retried: None,
             failed: 0,
             covers: Box::default(),
@@ -574,13 +578,17 @@ impl Library {
         pulse
     }
 
-    /// Focus goes `by` letters on, back below 0: first to the start of its own.
+    /// Focus goes `by` letters on, back below 0: first to the start of its own. Where no letters lead
+    /// the titles it goes that many screenfuls.
     fn jump(&mut self, by: isize, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         let Page::Titles(cut) = self.page(ctx) else {
             return None;
         };
-        if self.typing.is_some() || cut.letters.is_empty() {
+        if self.typing.is_some() {
             return None;
+        }
+        if cut.letters.is_empty() {
+            return self.step_by(by * self.screenful as isize, ctx, fx);
         }
         match cut.jump(self.stands(&cut), by) {
             Some(to) => self.jump_to(&cut, to, fx),
@@ -638,6 +646,7 @@ impl Library {
     /// Takes in the covers that are done and asks for those that are wanted, by what the last frame
     /// showed.
     fn frame(&mut self, seen: Seen, ctx: &Ctx) {
+        self.screenful = seen.screenful;
         let host = ctx.hosts.iter().find(|h| h.key == self.host.key);
         self.last_host.frame(host, ctx.library);
         let Page::Titles(cut) = self.page(ctx) else {
@@ -1027,6 +1036,17 @@ impl ScreenState for Library {
                         hint(HintKey::Confirm, common::common_open());
                     }
                     _ => hint(HintKey::Confirm, common::common_select()),
+                }
+                let pad = ctx.device.platform.facts();
+                if self.rooted() && pad.pad_view {
+                    hint(HintKey::View, m::console_hint_search());
+                }
+                if !cut.titles.is_empty() && pad.pad_triggers {
+                    let words = match cut.letters.is_empty() {
+                        true => m::console_hint_page(),
+                        false => m::console_hint_letter(),
+                    };
+                    hint(HintKey::Triggers, words);
                 }
             }
         }

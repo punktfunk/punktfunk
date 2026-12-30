@@ -7,6 +7,7 @@
 use super::spec::Slots;
 use crate::icons::{self, Icon};
 use crate::model::ConsoleCmd;
+use crate::screens::settings::rows::bitrate_label;
 use crate::view::kit::TileSpec;
 use pf_client_core::host_actions::ActionInfo;
 use pf_client_core::lucide;
@@ -711,15 +712,27 @@ impl State {
         preset(w, h).map_or_else(|| format!("{w}×{h}"), str::to_owned)
     }
 
-    /// What the menu says of the picture beside what plays, as far as it is known.
+    /// What the menu says of the stream beside what plays, as far as it is known: its size, rate
+    /// and HDR, then what it takes of the network and how late it is.
     pub(super) fn picture(&self) -> Vec<String> {
-        let (w, h, hz) = self.slots.facts().mode;
-        let size = match (w, h) {
-            (0, _) | (_, 0) => return Vec::new(),
-            (3840, 2160) => "4K".to_owned(),
-            _ => preset(w, h).map_or_else(|| format!("{w}×{h}"), str::to_owned),
+        let (mode, now) = (self.slots.facts().mode, self.slots.facts().measured);
+        let mut all = match mode {
+            (0, ..) | (_, 0, _) => Vec::new(),
+            (3840, 2160, hz) => vec!["4K".to_owned(), common_hz(hz)],
+            (w, h, hz) => {
+                let size = preset(w, h).map_or_else(|| format!("{w}×{h}"), str::to_owned);
+                vec![size, common_hz(hz)]
+            }
         };
-        vec![size, common_hz(hz)]
+        all.extend(now.hdr.then(|| "HDR".to_owned()));
+        // A whole number from 10 Mbit/s on, which stands still for longer. Neither rounds to zero.
+        all.extend(now.bitrate_kbps.map(|kbps| match kbps {
+            10_000.. => bitrate_label((kbps + 500) / 1000 * 1000),
+            _ => bitrate_label(kbps.max(100)),
+        }));
+        let ms = |us: u32| format!("{} ms", ((us + 500) / 1000).max(1));
+        all.extend(now.latency_us.map(ms));
+        all
     }
 }
 

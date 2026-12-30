@@ -12,7 +12,7 @@ use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Point, Rect};
 use MenuDir::{Down, Left, Right, Up};
-use MenuEvent::{Back, Confirm, Secondary, Tertiary};
+use MenuEvent::{Back, Confirm, PageBack, PageForward, Secondary, Tertiary};
 
 mod covers;
 mod rules;
@@ -523,7 +523,7 @@ fn the_age_limit_holds_for_every_filter_and_can_be_lifted() {
     assert!(bed.screen.tree().stands(AGE).is_none());
 }
 
-/// Under a sort by name L1 and R1 go to the next letter and the last, first to the start of its own, and
+/// Under a sort by name L2 and R2 go to the last letter and the next, first to the start of its own, and
 /// the letter shows large until focus moves on. Launchers have no letter. A tap on a letter goes to it.
 #[test]
 fn a_jump_goes_by_letters() {
@@ -555,11 +555,138 @@ fn a_jump_goes_by_letters() {
     bed.settle();
     let on = bed.focus().unwrap();
     assert!(bed.screen.tree().drawn(&on).is_some(), "it scrolled there");
+}
 
-    bed.tell(Msg::Pick(Pick::Sort(SortKey::Platform)));
-    let was = bed.focus();
-    bed.tell(Msg::Jump(1));
-    assert_eq!(bed.focus(), was, "no letters lead another sort");
+/// Where no letters lead the titles L2 and R2 go by screenfuls: over whole rows of the grid, or along the
+/// line of covers. They pass over no title that has not shown, and stop at both ends.
+#[test]
+fn without_letters_a_jump_goes_by_screenfuls() {
+    for view in [LibraryView::Grid, LibraryView::Shelf] {
+        let make = || {
+            let mut bed = Bed::unseen(LibraryScreen::new(&host()), view, many(200));
+            bed.settings.library_sort = SortKey::Platform.id().to_string();
+            // Under Reduce Motion a scroll is at once where it goes.
+            bed.jumps = true;
+            bed
+        };
+        let mut bed = make();
+        bed.press(MenuEvent::Move(Right));
+        bed.settle();
+        let shown = |bed: &mut Bed| -> Vec<usize> {
+            let (cut, tree) = (bed.cut(), bed.screen.peek());
+            tree.shows().filter_map(|name| cut.place(name)).collect()
+        };
+        let stands = |bed: &mut Bed| {
+            let on = bed.focus().unwrap();
+            (bed.cut().place(&on).unwrap(), bed.place(&on).left)
+        };
+        let ((from, left), before) = (stands(&mut bed), shown(&mut bed));
+        bed.press(PageForward);
+        bed.settle();
+        let ((to, now), after) = (stands(&mut bed), shown(&mut bed));
+        assert!(to > from + 2, "{view:?}: {from} to {to}");
+        assert!(after.iter().min() <= before.iter().max().map(|i| i + 1).as_ref());
+        assert!((now - left).abs() < 1.0, "{view:?}: the same column");
+        for _ in 0..2 {
+            bed.press(PageBack);
+            bed.settle();
+        }
+        assert_eq!(stands(&mut bed).0, 0);
+        assert_eq!(bed.pad(PageBack), Some(MenuPulse::Boundary));
+        let last = bed.cut().titles.last().unwrap().id.clone();
+        bed.stand(&last);
+        assert_eq!(bed.pad(PageForward), Some(MenuPulse::Boundary));
+        let acts: [fn(&mut Bed); 3] = [
+            |b| _ = b.pad(PageForward),
+            |b| _ = b.pad(PageBack),
+            |b| _ = b.pad(PageForward),
+        ];
+        // Along the line of covers a second pull on the way goes further than the rules of motion judge
+        // a plate.
+        let ms = if view == LibraryView::Shelf { 700 } else { 250 };
+        Testbed::walk(make, ms, &acts);
+    }
+}
+
+/// ⧉ opens the search over all titles from wherever focus is. While the field is open ⧉ and the triggers do
+/// nothing, whichever keyboard types.
+#[test]
+fn view_opens_the_search_from_anywhere() {
+    for system in [false, true] {
+        for from in ["steam:40", "\0sort", COLLECTIONS] {
+            let mut bed = grid(many(104));
+            bed.device.system_keyboard = system;
+            bed.stand(from);
+            if from == COLLECTIONS {
+                bed.press(Confirm);
+                bed.press(MenuEvent::Move(Down));
+                assert!(bed.names().is_empty(), "the tiles");
+            }
+            bed.press(MenuEvent::View);
+            assert!(bed.screen.editing(), "{from:?}");
+            assert_eq!(bed.names().len(), 104);
+            bed.text("b");
+            bed.frames(2);
+            let was = (bed.focus(), bed.names());
+            for ev in [MenuEvent::View, PageBack, PageForward] {
+                bed.press(ev);
+                assert!(bed.screen.editing(), "{ev:?}");
+                assert_eq!((bed.focus(), bed.names()), was, "{ev:?}");
+            }
+            bed.press(Back);
+            assert!(!bed.screen.editing());
+            assert_eq!(bed.focus().as_deref(), Some(SEARCH));
+        }
+    }
+}
+
+/// A collection has no search, and its titles have the jump. What stands over the page has neither.
+#[test]
+fn view_and_the_triggers_do_nothing_where_the_legend_has_none() {
+    let mut page = LibraryScreen::new(&host());
+    page.set_filter(GroupKey::Platform("SNES".into()), "SNES".into());
+    let mut list = many(104);
+    for g in &mut list {
+        g.platform = Some("SNES".into());
+    }
+    let mut bed = Bed::of(page, LibraryView::Grid, list);
+    let keys = bed.hints();
+    assert!(!keys.contains(&HintKey::View) && keys.contains(&HintKey::Triggers));
+    assert_eq!(bed.pad(MenuEvent::View), Some(MenuPulse::Boundary));
+    let first = bed.focus();
+    bed.press(PageForward);
+    assert_ne!(bed.focus(), first);
+    for over in [Msg::Options, Msg::Sheet(Choice::Sort)] {
+        let mut bed = tab(LibraryView::Grid);
+        bed.tell(over);
+        bed.settle();
+        assert_eq!(bed.hints(), [HintKey::Confirm, HintKey::Back]);
+        let on = bed.focus();
+        for ev in [MenuEvent::View, PageBack, PageForward] {
+            assert!(bed.press(ev).nav.is_none());
+            assert!(!bed.screen.editing());
+        }
+        assert_eq!(bed.focus(), on);
+    }
+}
+
+/// A key that the device does not hand on is named neither in the legend nor in the search.
+#[test]
+fn a_key_the_device_keeps_is_not_named() {
+    use crate::platform::Platform;
+    for (platform, view, triggers) in [
+        (Platform::Desktop, true, true),
+        (Platform::Ps5, false, true),
+        (Platform::WebOS, false, false),
+    ] {
+        let mut bed = tab(LibraryView::Grid);
+        bed.device.platform = platform;
+        let keys = bed.hints();
+        let named = [HintKey::View, HintKey::Triggers].map(|key| keys.contains(&key));
+        assert_eq!(named, [view, triggers], "{platform:?}");
+        let field = bed.with(|s, ctx, _| s.props(ctx).find.unwrap().key);
+        assert_eq!(field, view.then_some(HintKey::View), "{platform:?}");
+    }
 }
 
 /// `#` stands before A for what begins with a digit or a sign, one mark after Z for all other writing,
@@ -660,7 +787,9 @@ fn ok_on_a_title_that_is_up_resumes_only_this_devices_own() {
 #[test]
 fn x_and_y_open_what_the_legend_says() {
     let mut bed = tab(LibraryView::Grid);
-    let keys = [HintKey::Confirm, HintKey::Tertiary, HintKey::Secondary];
+    let every = [HintKey::View, HintKey::Triggers];
+    let title = [HintKey::Confirm, HintKey::Tertiary, HintKey::Secondary];
+    let keys = [&title[..], &every].concat();
     assert_eq!(bed.hints(), keys);
     let title = bed.focus();
     let page = bed.press(Tertiary).nav;
@@ -674,9 +803,9 @@ fn x_and_y_open_what_the_legend_says() {
     }
     assert_eq!(bed.focus(), on, "the page has none of them");
     assert!(bed.press(Back).nav.is_none(), "it closes the options");
-    assert_eq!((bed.focus(), bed.hints()), (title, keys.into()));
+    assert_eq!((bed.focus(), bed.hints()), (title, keys));
     bed.pill("\0sort");
-    assert_eq!(bed.hints(), [HintKey::Confirm]);
+    assert_eq!(bed.hints(), [&[HintKey::Confirm], &every[..]].concat());
     assert!(bed.press(Tertiary).nav.is_none());
     assert!(bed.press(Secondary).nav.is_none());
 }

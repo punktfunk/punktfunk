@@ -16,8 +16,12 @@ pub struct ConnectTarget {
     /// The ML-DSA-87 pin the host is held to: its record's, or its advert's when it has no
     /// record. A dial that changes it updates this.
     pub pq: Option<PqPin>,
+    /// The host's name in the console's list.
+    pub host_name: String,
     /// Library entry id to launch, or `None` for desktop.
     pub launch: Option<String>,
+    /// What was picked: the game that `launch` names, else the host.
+    pub title: String,
     /// The host profile to play as; `None` lets the host choose.
     pub profile: Option<String>,
     /// The dial takes the profile over. A redial of a lost link clears it.

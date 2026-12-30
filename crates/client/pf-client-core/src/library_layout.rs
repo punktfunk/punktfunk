@@ -97,6 +97,7 @@ pub fn stored_sections(sections: &[(Section, bool)]) -> String {
 pub enum HomeRow {
     /// Titles for two or more at once.
     Together,
+    RecentlyAdded,
     Favorites,
     NotPlayed,
     PlayAgain,
@@ -107,8 +108,9 @@ pub enum HomeRow {
 }
 
 impl HomeRow {
-    pub const ALL: [HomeRow; 7] = [
+    pub const ALL: [HomeRow; 8] = [
         HomeRow::Together,
+        HomeRow::RecentlyAdded,
         HomeRow::Favorites,
         HomeRow::NotPlayed,
         HomeRow::PlayAgain,
@@ -120,6 +122,7 @@ impl HomeRow {
     pub fn id(self) -> &'static str {
         match self {
             HomeRow::Together => "together",
+            HomeRow::RecentlyAdded => "recently_added",
             HomeRow::Favorites => Section::Favorites.id(),
             HomeRow::NotPlayed => "not_played",
             HomeRow::PlayAgain => "play_again",
@@ -371,7 +374,8 @@ mod tests {
         }
         assert_eq!(
             stored_home_rows("", &home_rows("")),
-            "desktops,recent,together,favorites,not_played,play_again,collections,launchers,genres,games"
+            "desktops,recent,together,recently_added,favorites,not_played,play_again,collections,\
+             launchers,genres,games"
         );
     }
 
@@ -385,6 +389,7 @@ mod tests {
             home_rows("desktops,recent,-favorites,launchers,-collections,games"),
             [
                 (Together, true),
+                (RecentlyAdded, true),
                 (Favorites, false),
                 (NotPlayed, true),
                 (PlayAgain, true),
@@ -411,8 +416,8 @@ mod tests {
         rows.insert(0, (launchers.0, false));
         assert_eq!(
             stored_home_rows(stored, &rows),
-            "games,-launchers,-newer,desktops,together,favorites,-recent,not_played,play_again,\
-             collections,genres"
+            "games,-launchers,-newer,desktops,together,recently_added,favorites,-recent,not_played,\
+             play_again,collections,genres"
         );
     }
 

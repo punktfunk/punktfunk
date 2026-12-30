@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result};
 use pf_client_core::library::GameOverrides;
+use pf_client_core::ring::RingFacts;
 use pf_client_core::settings::StreamSurface;
 use punktfunk_core::client::PqPin;
 use punktfunk_core::config::{CompositorPref, Mode};
@@ -186,6 +187,8 @@ pub(super) struct Launch {
     /// The ML-DSA-87 fingerprint in the host's advert, for a host with no record.
     pub advert_pq: Option<[u8; 32]>,
     pub launch: Option<String>,
+    /// What was picked: the game that `launch` names, else the host.
+    pub title: String,
     pub preset: Option<String>,
     pub profile: Option<String>,
     pub take_over: bool,
@@ -263,11 +266,19 @@ fn target(state: &Persisted, want: Launch) -> Result<ConnectTarget> {
         .and_then(crate::core::model::KnownHost::fingerprint)
         .or_else(|| shared::parse_fp(&want.fp_hex))
         .context("that host isn't paired with this console yet")?;
+    let named = known.map(|h| &h.name).filter(|n| !n.is_empty());
+    let host_name = match (named, &want.launch) {
+        (Some(name), _) => name.clone(),
+        (None, None) => want.title.clone(),
+        (None, Some(_)) => want.addr.clone(),
+    };
     Ok(ConnectTarget {
         host: want.addr,
         port: want.port,
         fingerprint,
+        host_name,
         launch: want.launch,
+        title: want.title,
         profile: want.profile,
         take_over: want.take_over,
         pq: match state.named(&fingerprint) {
@@ -276,6 +287,19 @@ fn target(state: &Persisted, want: Launch) -> Result<ConnectTarget> {
         },
         overrides: want.overrides,
     })
+}
+
+/// What the ring says of a stream of `target` before the session tells it more: its host, and the
+/// game that it plays.
+pub(super) fn names(target: &ConnectTarget) -> RingFacts {
+    let game = target.launch.clone().map(|id| (id, target.title.clone()));
+    RingFacts {
+        addr: target.host.clone(),
+        fp_hex: pf_client_core::trust::hex(&target.fingerprint),
+        host_name: target.host_name.clone(),
+        streamed_game: game,
+        ..RingFacts::default()
+    }
 }
 
 /// What to do on the way out to `host`, the one streamed last: only a host that answered its
@@ -325,6 +349,7 @@ mod tests {
             fp_hex,
             advert_pq: Some([9; 32]),
             launch: None,
+            title: "Living Room PC".into(),
             preset: None,
             profile: None,
             take_over: false,
@@ -350,6 +375,41 @@ mod tests {
         let unsaved = target(&state, want("10.0.0.9", hex(&[0x33; 32]))).unwrap();
         let advert = Some(PqPin::Pending([9; 32]));
         assert_eq!((unsaved.fingerprint, unsaved.pq), ([0x33; 32], advert));
+    }
+
+    /// A stream is of the host as this console lists it, and of the game that was picked. A stream of
+    /// the desktop plays no game, and the preset of a card is no part of its host's name.
+    #[test]
+    fn a_stream_names_its_host_and_its_game() {
+        let mut state = Persisted {
+            known_hosts: vec![record("10.0.0.2", 1)],
+            ..Persisted::default()
+        };
+        state.known_hosts[0].name = "Living Room PC".into();
+        let says = |state: &Persisted, launch: Option<&str>, title: &str| {
+            let want = Launch {
+                launch: launch.map(str::to_owned),
+                title: title.into(),
+                ..want("10.0.0.2", hex(&[1; 32]))
+            };
+            let facts = names(&target(state, want).unwrap());
+            (facts.host_name, facts.streamed_game)
+        };
+        let game = Some(("steam:1".to_owned(), "Ember Keep".to_owned()));
+        assert_eq!(
+            says(&state, Some("steam:1"), "Ember Keep"),
+            ("Living Room PC".into(), game.clone())
+        );
+        assert_eq!(
+            says(&state, None, "Living Room PC \u{b7} Couch"),
+            ("Living Room PC".into(), None)
+        );
+        let unsaved = Persisted::default();
+        assert_eq!(says(&unsaved, None, "Den PC"), ("Den PC".into(), None));
+        assert_eq!(
+            says(&unsaved, Some("steam:1"), "Ember Keep"),
+            ("10.0.0.2".into(), game)
+        );
     }
 
     /// A row's pin finds its record wherever the row says it is. Another pin at the record's

@@ -220,6 +220,10 @@ pub enum HintKey {
     /// A pad's Menu button (☰): the map of the screen's sides. A keyboard and a remote have
     /// none, so they show no glyph for it.
     Menu,
+    /// The button across from ☰, by its mark on the pad. Only a pad has it.
+    View,
+    /// L2 and R2. Only a pad has them.
+    Triggers,
     Key(&'static str),
 }
 
@@ -261,6 +265,11 @@ const CIRCLE: Icon = Icon("M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0 -16z");
 const SQUARE: Icon = Icon("M5 5h14v14h-14z");
 const TRIANGLE: Icon = Icon("M12 3.5l9.5 16h-19z");
 const LEFT_RIGHT: Icon = Icon("M9 7l-5 5l5 5M15 7l5 5l-5 5");
+/// The mark on the button across from ☰: two windows on most pads, three rays on a PlayStation pad
+/// and a minus on a Nintendo one.
+const WINDOWS: Icon = Icon(pf_client_core::lucide::COPY);
+const RAYS: Icon = Icon("M12 14v-8M6.5 16l-4 -6M17.5 16l4 -6");
+const MINUS: Icon = Icon("M6 12h12");
 
 /// What stands on one key.
 #[derive(Clone, Copy)]
@@ -308,10 +317,15 @@ impl Cap {
 
 /// The keys that `key` is on a device of this `style`: none where it has no such key.
 pub(crate) fn caps(key: HintKey, style: GlyphStyle) -> Vec<Cap> {
-    use GlyphStyle::{Keyboard, Remote, Shapes};
+    use GlyphStyle::{Keyboard, Letters, Nintendo, Remote, Shapes};
     let icon = |icon| vec![Cap::Icon(icon)];
     match (key, style) {
         (HintKey::Secondary | HintKey::Tertiary | HintKey::Menu, Remote) => Vec::new(),
+        (HintKey::View | HintKey::Triggers, Keyboard | Remote) => Vec::new(),
+        (HintKey::View, Letters) => icon(WINDOWS),
+        (HintKey::View, Shapes) => icon(RAYS),
+        (HintKey::View, Nintendo) => icon(MINUS),
+        (HintKey::Triggers, _) => vec![Cap::Word("L2"), Cap::Word("R2")],
         (HintKey::Up, _) | (HintKey::Shoulders, Remote) => icon(icons::CHEVRON_UP),
         (HintKey::Down, _) => icon(icons::CHEVRON_DOWN),
         (HintKey::Adjust, _) => icon(LEFT_RIGHT),
@@ -412,7 +426,7 @@ pub(crate) fn hint_places<'h>(
 fn glyph_width(fonts: &Fonts, key: HintKey, style: GlyphStyle, k: f64) -> Option<f64> {
     Some(match resolved(key, style)? {
         Resolved::Badge(_) | Resolved::Adjust => BADGE_D * k,
-        Resolved::Shoulders => 2.0 * shoulder_w(fonts, k) + 3.0 * k,
+        Resolved::Pair(_) => 2.0 * shoulder_w(fonts, k) + 3.0 * k,
         Resolved::Up | Resolved::Down | Resolved::Ok | Resolved::BackArrow | Resolved::Menu => {
             BADGE_D * k
         }
@@ -430,7 +444,8 @@ fn keycap_w(fonts: &Fonts, text: &str, k: f64) -> f64 {
 
 enum Resolved {
     Badge(Face),
-    Shoulders,
+    /// Two buttons that go one way and the other.
+    Pair([&'static str; 2]),
     Adjust,
     /// Style-free: a direction, not a pad-labelled button.
     Up,
@@ -468,6 +483,7 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
             HintKey::Down => Resolved::Down,
             // No key is ☰: the badge is there for the mouse to click.
             HintKey::Menu => Resolved::Menu,
+            HintKey::View | HintKey::Triggers => return None,
             HintKey::Key(t) => Resolved::Key(t),
         });
     }
@@ -481,7 +497,7 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
             HintKey::Adjust => Some(Resolved::Adjust),
             HintKey::Up => Some(Resolved::Up),
             HintKey::Down => Some(Resolved::Down),
-            HintKey::Menu => None,
+            HintKey::Menu | HintKey::View | HintKey::Triggers => None,
             HintKey::Key(t) => Some(Resolved::Key(t)),
         };
     }
@@ -490,11 +506,17 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
         HintKey::Back => Resolved::Badge(Face::B),
         HintKey::Tertiary => Resolved::Badge(Face::X),
         HintKey::Secondary => Resolved::Badge(Face::Y),
-        HintKey::Shoulders => Resolved::Shoulders,
+        HintKey::Shoulders => Resolved::Pair(["L1", "R1"]),
+        HintKey::Triggers => Resolved::Pair(["L2", "R2"]),
         HintKey::Adjust => Resolved::Adjust,
         HintKey::Down => Resolved::Down,
         HintKey::Up => Resolved::Up,
         HintKey::Menu => Resolved::Menu,
+        HintKey::View => Resolved::Key(match style {
+            GlyphStyle::Shapes => "Create",
+            GlyphStyle::Nintendo => "Minus",
+            _ => "Select",
+        }),
         HintKey::Key(t) => Resolved::Key(t),
     })
 }
@@ -515,7 +537,7 @@ fn face_letter(face: Face, style: GlyphStyle) -> &'static str {
 
 /// What a sentence calls `key` in `style`: the letter or shape on a pad, the keycap or the
 /// remote key the hint bar draws. A remote has no X or Y, so those keep the pad's letter.
-/// A direction or the shoulder pair is no one button and names none. A shape's name is a
+/// A direction or a pair of buttons is no one button and names none. A shape's name is a
 /// word, so it is a message.
 pub fn button_name(key: HintKey, style: GlyphStyle) -> &'static str {
     match resolved(key, style).or_else(|| resolved(key, GlyphStyle::Letters)) {
@@ -530,7 +552,7 @@ pub fn button_name(key: HintKey, style: GlyphStyle) -> &'static str {
         Some(Resolved::BackArrow) => "Back",
         Some(Resolved::Key(text)) => text,
         Some(
-            Resolved::Shoulders | Resolved::Adjust | Resolved::Up | Resolved::Down | Resolved::Menu,
+            Resolved::Pair(_) | Resolved::Adjust | Resolved::Up | Resolved::Down | Resolved::Menu,
         )
         | None => "",
     }
@@ -617,9 +639,9 @@ fn draw_glyph(
         }
         Resolved::BackArrow => badge_icon(canvas, ui, crate::icons::CORNER_DOWN_LEFT, x, cy, k),
         Resolved::Menu => badge_icon(canvas, ui, crate::icons::MENU, x, cy, k),
-        Resolved::Shoulders => {
+        Resolved::Pair(labels) => {
             let mut pen = x;
-            for label in ["L1", "R1"] {
+            for label in labels {
                 let w = shoulder_w(fonts, k);
                 let h = 15.0 * k;
                 let rect = Rect::from_xywh(pen as f32, (cy - h / 2.0) as f32, w as f32, h as f32);
@@ -1004,6 +1026,8 @@ mod tests {
             HintKey::Up,
             HintKey::Down,
             HintKey::Menu,
+            HintKey::View,
+            HintKey::Triggers,
             HintKey::Key("Tab"),
         ];
         for style in [
@@ -1161,6 +1185,19 @@ mod tests {
         assert_eq!(face_letter(Face::X, GlyphStyle::Nintendo), "Y");
         assert_eq!(face_letter(Face::Y, GlyphStyle::Nintendo), "X");
         assert_eq!(face_letter(Face::A, GlyphStyle::Letters), "A");
+    }
+
+    /// ⧉ is drawn and named as the pad in hand has it.
+    #[test]
+    fn the_view_button_is_the_pads_own() {
+        use GlyphStyle::{Letters, Nintendo, Shapes};
+        let of = |style| match caps(HintKey::View, style)[..] {
+            [Cap::Icon(icon)] => (icon.0, button_name(HintKey::View, style)),
+            _ => panic!("{style:?} has one mark for it"),
+        };
+        assert_eq!(of(Letters), (WINDOWS.0, "Select"));
+        assert_eq!(of(Shapes), (RAYS.0, "Create"));
+        assert_eq!(of(Nintendo), (MINUS.0, "Minus"));
     }
 
     #[test]

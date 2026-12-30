@@ -154,6 +154,9 @@ pub struct LibraryGame {
     /// Host play stats, for the Recent and Most played sorts.
     #[serde(default)]
     pub stats: Option<pf_client_core::library::GameStats>,
+    /// When the host first listed the title. 0 where it was there before the host kept the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen_unix_ms: Option<u64>,
     /// Already up on the host — pick resumes. From `/api/v1/status` via [`LibraryShared::set_running`].
     ///
     /// Host state, not catalog state: not on `GameEntry`, not persisted. A disk shelf cannot
@@ -200,6 +203,7 @@ impl From<&pf_client_core::library::GameEntry> for LibraryGame {
             art: g.art.clone(),
             age_ratings: g.age_ratings.clone(),
             stats: g.stats,
+            first_seen_unix_ms: g.first_seen_unix_ms,
             running: false,
             endable: false,
             resumable: false,
@@ -921,6 +925,7 @@ fn desktop_tile() -> LibraryGame {
         resumable: false,
         install: None,
         overrides: None,
+        first_seen_unix_ms: None,
     }
 }
 

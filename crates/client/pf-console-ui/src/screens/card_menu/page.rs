@@ -16,13 +16,13 @@ pub(super) fn answers(host: &HostRow) -> Option<bool> {
     (host.invite_ended.is_none() && !host.unasked).then_some(host.online)
 }
 
-/// The mark of `host` in a title line: dimmed while it does not answer, an outline where nothing says
-/// whether it does.
+/// The mark of `host` in a title line: dimmed while it does not answer, an outline while it has yet to
+/// be asked. A host with an invite is never asked, so its mark waits for nothing.
 pub(crate) fn host_mark(host: &HostRow) -> Mark {
     Mark::Host {
         name: host.name.clone(),
         os: host.os.clone(),
-        on: answers(host),
+        on: answers(host).or(host.invite_ended.map(|_| true)),
     }
 }
 

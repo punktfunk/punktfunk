@@ -36,6 +36,8 @@ pub(crate) const SCREEN: (u32, u32) = (1600, 900);
 pub struct Plays {
     pub host: String,
     pub game: Option<String>,
+    /// The game's id in its host's library, which its picture goes by.
+    pub app_id: Option<String>,
     pub profile: Option<String>,
     /// The host's pin, and the id of the profile the side dialed as: what a side on the same
     /// host is told of it.
@@ -583,33 +585,7 @@ impl Map {
 
 /// The picture of what `plays`, where a console has loaded it at the scale `k`.
 pub(crate) fn picture(plays: &Plays, k: f64) -> Option<Pic> {
-    let title = title_of(plays)?;
-    crate::art::shared_cover(&plays.fp_hex, &title, k).map(Pic)
-}
-
-/// The id of the game that `plays`, as its host's library has it: the host says what it runs for this
-/// device.
-#[cfg(all(not(test), feature = "desktop", any(target_os = "linux", windows)))]
-fn title_of(plays: &Plays) -> Option<String> {
-    let game = plays.game.as_ref()?;
-    let ours = pf_client_core::library::running(&plays.fp_hex).into_iter();
-    let ours: Vec<_> = ours.filter(|g| g.streamed_here()).collect();
-    // Two sides can play on one host, so the name says which game is this side's.
-    let named = ours.iter().find(|g| g.title == *game);
-    let only = (ours.len() == 1).then(|| &ours[0]);
-    named.or(only)?.app_id.clone()
-}
-
-/// A test names a cover as its game is called.
-#[cfg(test)]
-fn title_of(plays: &Plays) -> Option<String> {
-    plays.game.clone()
-}
-
-/// Elsewhere nothing asks a host what it runs.
-#[cfg(not(any(test, all(feature = "desktop", any(target_os = "linux", windows)))))]
-fn title_of(_: &Plays) -> Option<String> {
-    None
+    crate::art::shared_cover(&plays.fp_hex, plays.app_id.as_ref()?, k).map(Pic)
 }
 
 /// The controller with this handle.

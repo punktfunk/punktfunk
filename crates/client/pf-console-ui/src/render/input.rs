@@ -67,6 +67,9 @@ impl Tree {
             MenuEvent::Secondary => self.told(Event::Secondary, fire),
             MenuEvent::Tertiary => self.told(Event::Tertiary, fire),
             MenuEvent::Menu => self.told(Event::Menu, fire),
+            MenuEvent::View => self.told(Event::View, fire),
+            MenuEvent::PageBack => self.told(Event::Page(-1), fire),
+            MenuEvent::PageForward => self.told(Event::Page(1), fire),
             MenuEvent::Back => self.told(Event::Back, fire),
             MenuEvent::Sector(at) => {
                 let hears = self.find(self.root(), &|n| n.listens.contains(&"sector"));

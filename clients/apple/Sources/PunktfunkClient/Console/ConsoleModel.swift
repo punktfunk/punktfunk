@@ -549,6 +549,10 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         pads.onShoulder = { [weak self] forward in
             self?.fromPad(forward ? .jumpForward : .jumpBack)
         }
+        pads.onView = { [weak self] in self?.fromPad(.view) }
+        pads.onTrigger = { [weak self] forward in
+            self?.fromPad(forward ? .pageForward : .pageBack)
+        }
         // In a window with sides ☰ opens their map for that controller.
         pads.onMenu = { [weak self] pad in
             guard let self else { return }

@@ -6,7 +6,7 @@ use super::says::Says;
 use super::{Choice, Library, Msg, Page, Pick, Place, Seen, HIDDEN, SEARCH};
 use crate::art::Shown;
 use crate::collate::SortKey;
-use crate::glyphs::GlyphStyle;
+use crate::glyphs::HintKey;
 use crate::icons::by_name;
 use crate::library::LibraryView;
 use crate::render::Tree;
@@ -97,7 +97,8 @@ pub(crate) fn View(
             },
             onsecondary: |_| send(Msg::Options),
             ontertiary: |_| send(Msg::Details),
-            onjump: |e: Event<isize>| send(Msg::Jump(*e.data())),
+            onview: |_| send(Msg::Search),
+            onpage: |e: Event<isize>| send(Msg::Jump(*e.data())),
             onback: move |_| if clears { send(Msg::Clear) },
             onmove: move |e: Event<MenuDir>| match (*e.data(), &leaves) {
                 (MenuDir::Down, _) if comes => send(Msg::Down),
@@ -446,9 +447,8 @@ impl Drawn for Library {
             props.find = Some(Query {
                 hint: c::lib_search_titles().into(),
                 text: self.query.clone(),
-                // No event of a pad leads here from elsewhere on the page.
-                key: None,
-                glyphs: GlyphStyle::Letters,
+                key: (ctx.device.platform.facts().pad_view).then_some(HintKey::View),
+                glyphs: ctx.ui.glyphs,
                 typing: self.typing,
                 found: m::console_lib_search_found(cut.view.len(), cut.total),
             });
@@ -490,11 +490,33 @@ impl Drawn for Library {
     fn on_frame(&self, k: f64, tree: &Tree) -> Option<Msg> {
         let shows = tree.shows().map(str::to_owned).collect();
         let spot = self.menu.spot(PAGE, k, tree);
-        Some(Msg::Frame(Seen { k, shows, spot }))
+        let screenful = self.screenful(tree);
+        Some(Msg::Frame(Seen {
+            k,
+            shows,
+            spot,
+            screenful,
+        }))
     }
 }
 
 impl Library {
+    /// How many titles on a screenful leads: the rows that show but one, so that no title is passed
+    /// over unseen. The line of covers is one row.
+    fn screenful(&self, tree: &Tree) -> usize {
+        let Some(cut) = self.last().filter(|cut| cut.letters.is_empty()) else {
+            return 1;
+        };
+        let mut shown: Vec<usize> = tree.shows().filter_map(|name| cut.place(name)).collect();
+        shown.sort_unstable();
+        // A row ends where the next cover stands no further to the right.
+        let left = |i: usize| tree.drawn(&cut.titles[i].id).map(|at| at.left);
+        let goes_on = |two: &&[usize]| left(two[0]) < left(two[1]);
+        let across = 1 + shown.windows(2).take_while(goes_on).count();
+        let rows = shown.len().div_ceil(across);
+        across * rows.saturating_sub(1).max(1)
+    }
+
     /// The launch hold over this page draws `id`'s cover ([`Covers::keep_cover`]).
     pub(crate) fn keep_cover(&mut self, id: &str) {
         if let Some(cut) = self.last() {

@@ -190,7 +190,8 @@ fn b_leaves_what_a_finger_opened() {
 }
 
 /// The legend has a key for what is in focus at every stop, none twice, and none that a controller does
-/// not send to a page: over the Games tab the shoulders change the tab.
+/// not send to a page: over the Games tab the shoulders change the tab. It has ⧉ where there is a search
+/// to open and the triggers where there are titles to go along.
 #[test]
 fn the_legend_names_keys_that_work() {
     use HintKey::{Back as B, Confirm as A, Secondary as Y, Tertiary as X};
@@ -207,9 +208,19 @@ fn the_legend_names_keys_that_work() {
                     bed.focus()
                 );
                 assert!(
-                    keys.iter().all(|k| [A, B, X, Y].contains(k)),
+                    keys.iter()
+                        .all(|k| [A, B, X, Y, HintKey::View, HintKey::Triggers].contains(k)),
                     "{name}: {keys:?}"
                 );
+                let page = &bed.screen;
+                let bare = page.sheet.is_none() && page.typing.is_none() && !page.menu.is_up();
+                let finds = page.peek().stands(SEARCH).is_some();
+                assert_eq!(keys.contains(&HintKey::View), bare && finds, "{name}");
+                let titles = bed.with(|s, ctx, _| match s.page(ctx) {
+                    Page::Titles(cut) => !cut.titles.is_empty(),
+                    Page::Says(_) => false,
+                });
+                assert_eq!(keys.contains(&HintKey::Triggers), bare && titles, "{name}");
                 let title = bed.focus().is_some_and(|on| bed.cut().place(&on).is_some());
                 let titled =
                     title && bed.screen.sheet.is_none() && bed.screen.hidden_of().is_none();
