@@ -4011,6 +4011,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-wlr",
  "windows 0.62.2",
+ "wtransport",
  "x11rb",
 ]
 

@@ -2,18 +2,158 @@
 //!
 //! Wire protocol and the client half live in `punktfunk-core`
 //! (`punktfunk_core::quic` + `punktfunk_core::clipboard`). This crate opens the
-//! per-OS backends in [`host`] and bridges them to the QUIC clipboard plane
-//! through [`host::session`]. A file a device sends goes to [`receive`], on a
+//! per-OS backends in [`host`] and bridges them to the QUIC and WebTransport
+//! clipboard planes through [`host::session`]. A file a device sends goes to [`receive`], on a
 //! connection of its own, with or without a clipboard.
 //!
 //! The orchestrator uses only this portable facade so its control loop compiles
 //! on every host platform; the OS split is behind [`start`]. Evidence:
 //! `design/clipboard-and-file-transfer.md`.
 
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
-use punktfunk_core::quic::{ClipOffer, GRANT_CLIPBOARD};
+use punktfunk_core::quic::{clipstream, ClipFetch, ClipOffer, GRANT_CLIPBOARD};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+
+/// The session connection carrying clipboard fetch bi-streams, whichever transport carries the
+/// session. Native clients ride `quinn`. Browsers ride WebTransport and take no copied files.
+#[derive(Clone)]
+pub enum ClipConn {
+    Quic(quinn::Connection),
+    Web(wtransport::Connection),
+}
+
+pub(crate) enum ClipSend {
+    Quic(quinn::SendStream),
+    Web(wtransport::SendStream),
+}
+
+pub(crate) enum ClipRecv {
+    Quic(quinn::RecvStream),
+    Web(wtransport::RecvStream),
+}
+
+impl ClipSend {
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "windows", target_os = "macos")),
+        allow(dead_code)
+    )]
+    pub(crate) fn set_priority(&self, priority: i32) {
+        match self {
+            ClipSend::Quic(s) => {
+                let _ = s.set_priority(priority);
+            }
+            ClipSend::Web(s) => s.set_priority(priority),
+        }
+    }
+
+    pub(crate) fn reset(&mut self, code: u32) {
+        match self {
+            ClipSend::Quic(s) => {
+                let _ = s.reset(quinn::VarInt::from_u32(code));
+            }
+            ClipSend::Web(s) => {
+                let _ = s.reset(wtransport::VarInt::from_u32(code));
+            }
+        }
+    }
+}
+
+impl AsyncWrite for ClipSend {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            ClipSend::Quic(s) => AsyncWrite::poll_write(Pin::new(s), cx, buf),
+            ClipSend::Web(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            ClipSend::Quic(s) => AsyncWrite::poll_flush(Pin::new(s), cx),
+            ClipSend::Web(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            ClipSend::Quic(s) => AsyncWrite::poll_shutdown(Pin::new(s), cx),
+            ClipSend::Web(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
+impl AsyncRead for ClipRecv {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            ClipRecv::Quic(s) => AsyncRead::poll_read(Pin::new(s), cx, buf),
+            ClipRecv::Web(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl ClipConn {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn as_quic(&self) -> Option<&quinn::Connection> {
+        match self {
+            ClipConn::Quic(c) => Some(c),
+            ClipConn::Web(_) => None,
+        }
+    }
+
+    pub(crate) async fn accept_bi(&self) -> Result<(ClipSend, ClipRecv), ()> {
+        match self {
+            ClipConn::Quic(c) => c
+                .accept_bi()
+                .await
+                .map(|(s, r)| (ClipSend::Quic(s), ClipRecv::Quic(r)))
+                .map_err(|_| ()),
+            ClipConn::Web(c) => c
+                .accept_bi()
+                .await
+                .map(|(s, r)| (ClipSend::Web(s), ClipRecv::Web(r)))
+                .map_err(|_| ()),
+        }
+    }
+
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "windows", target_os = "macos")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn open_fetch(
+        &self,
+        req: &ClipFetch,
+    ) -> std::io::Result<(ClipSend, ClipRecv)> {
+        let (mut send, recv) = match self {
+            ClipConn::Quic(c) => {
+                let (s, r) = c.open_bi().await.map_err(std::io::Error::other)?;
+                (ClipSend::Quic(s), ClipRecv::Quic(r))
+            }
+            ClipConn::Web(c) => {
+                let (s, r) = c
+                    .open_bi()
+                    .await
+                    .map_err(std::io::Error::other)?
+                    .await
+                    .map_err(std::io::Error::other)?;
+                (ClipSend::Web(s), ClipRecv::Web(r))
+            }
+        };
+        send.set_priority(-1);
+        clipstream::write_fetch_request(&mut send, req).await?;
+        Ok((send, recv))
+    }
+}
 
 /// Sync runs only while the session holds `GRANT_CLIPBOARD` and its device turned sync on. Every
 /// clipboard gate calls this at use, so a revoke by any path stops both directions. It takes the
@@ -202,7 +342,7 @@ impl GamescopeXwayland {
 /// session's live grant mask, read by [`sync_permitted`]. `files` is the session's copied
 /// files, which its device's file connection shares ([`receive::Receiver::plane`]).
 pub async fn start(
-    conn: quinn::Connection,
+    conn: ClipConn,
     clip_enabled: Arc<AtomicBool>,
     grants: Arc<AtomicU32>,
     target: ClipTarget,
@@ -224,7 +364,7 @@ pub async fn start(
 /// `CLIP_FETCH_UNAVAILABLE` instead of hanging. Exactly one consumer of
 /// `accept_bi` runs (this or the coordinator). The control stream is already
 /// accepted, so this loop only sees clipboard fetch streams.
-pub fn spawn_decline_loop(conn: quinn::Connection) {
+pub fn spawn_decline_loop(conn: ClipConn) {
     tokio::spawn(async move {
         while let Ok((send, recv)) = conn.accept_bi().await {
             tokio::spawn(decline_fetch(send, recv));
@@ -232,21 +372,28 @@ pub fn spawn_decline_loop(conn: quinn::Connection) {
     });
 }
 
+/// Answer one clipboard fetch with a non-OK status header and finish the send half.
+pub(crate) async fn write_decline(send: &mut ClipSend, status: u8) {
+    let hdr = punktfunk_core::quic::ClipFetchHdr {
+        status,
+        total_size: 0,
+    };
+    if clipstream::write_fetch_hdr(send, &hdr).await.is_ok() {
+        let _ = send.shutdown().await;
+    }
+}
+
 /// Read one fetch and answer that there is no clipboard to read.
-async fn decline_fetch(mut send: quinn::SendStream, mut recv: quinn::RecvStream) {
-    use punktfunk_core::quic::{clipstream, ClipFetchHdr, CLIP_FETCH_UNAVAILABLE};
+async fn decline_fetch(mut send: ClipSend, mut recv: ClipRecv) {
+    use punktfunk_core::quic::CLIP_FETCH_UNAVAILABLE;
     if clipstream::read_stream_header(&mut recv).await.is_err() {
-        let _ = send.reset(clipstream::cancelled_code());
+        send.reset(clipstream::CLIP_CANCELLED_CODE);
         return;
     }
     if clipstream::read_fetch(&mut recv).await.is_err() {
         return;
     }
-    let none = ClipFetchHdr {
-        status: CLIP_FETCH_UNAVAILABLE,
-        total_size: 0,
-    };
-    let _ = clipstream::write_fetch_hdr(&mut send, &none).await;
+    write_decline(&mut send, CLIP_FETCH_UNAVAILABLE).await;
 }
 
 #[cfg(test)]

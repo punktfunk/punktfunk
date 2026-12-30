@@ -1649,4 +1649,288 @@ mod tests {
         sent.unwrap();
         assert_eq!(got, to);
     }
+
+    /// A live browser session with clipboard configured as `files` advertises `HOST_CAP_CLIPBOARD`
+    /// without `FEATURE_FILES`, answers `ClipControl` with text-only policy (`CLIP_POLICY_TEXT`),
+    /// and declines a bi-stream fetch cleanly when no display backend exists.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_browser_session_advertises_text_clipboard_and_declines_fetches() {
+        const CHILD: &str = "PF_TEST_WEB_CLIPBOARD_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let test = "webtransport::session::tests::a_browser_session_advertises_text_clipboard_and_declines_fetches";
+            let mut child =
+                std::process::Command::new(std::env::current_exe().expect("this test binary"));
+            child.args(["--exact", test, "--nocapture"]);
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("PUNKTFUNK_") {
+                    child.env_remove(key);
+                }
+            }
+            let out = child
+                .env(CHILD, "1")
+                .env("PUNKTFUNK_CLIPBOARD", "files")
+                .output()
+                .expect("run the child");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{stdout}{stderr}");
+            assert!(stdout.contains("1 passed"), "no test ran: {stdout}");
+            return;
+        }
+
+        use punktfunk_core::quic::v2::hello::{Ready, ServerHello};
+        use punktfunk_core::quic::v2::msg::V2Message;
+        use punktfunk_core::quic::v2::registry::FEATURE_FILES;
+        use punktfunk_core::quic::{
+            clipstream, ClipControl, ClipFetch, ClipState, CLIP_FETCH_UNAVAILABLE,
+            CLIP_FILE_INDEX_NONE, CLIP_FLAG_FILES, CLIP_POLICY_TEXT,
+            CLIP_REASON_BACKEND_UNAVAILABLE, HOST_CAP_CLIPBOARD, QUIT_CLOSE_CODE,
+        };
+
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let np = store("web-clip");
+        let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
+        np.add("Test Browser", &fp_hex).unwrap();
+        let mut s = serving(np);
+        // Outlive the ClipControl + ClipFetch exchange instead of exiting after 0 synthetic frames.
+        Arc::get_mut(&mut s.host.opts).unwrap().frames = 600;
+        let s = Arc::new(s);
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let (server, dial) = loopback();
+
+        let host_task = tokio::spawn({
+            let s = s.clone();
+            async move {
+                let conn = server.accept().await.await.unwrap().accept().await.unwrap();
+                let pool = Arc::new(super::super::Unadmitted::default());
+                let (unadmitted, _evict) = pool.take(conn.remote_address().ip()).unwrap();
+                let _ = run(conn, s, sem, Arc::new(Via::DIRECT), unadmitted).await;
+            }
+        });
+
+        let (browser, mut tx, mut rx) = dial.await;
+        let first = hello("Test Browser", None);
+        tx.write_all(&first).await.unwrap();
+        let (ty, body) = rx.read_frame().await.unwrap();
+        let nonce = decode::<AuthChallenge>(ty, &body).unwrap().nonce;
+        v2io::send(&mut tx, &respond(&key, &s.cert_hash, &nonce))
+            .await
+            .unwrap();
+
+        let server_hello = loop {
+            let (ty, body) = rx.read_frame().await.unwrap();
+            if ty == ServerHello::TYPE {
+                break ServerHello::from_body(&body).unwrap();
+            }
+        };
+        assert_ne!(
+            server_hello.welcome.host_caps & HOST_CAP_CLIPBOARD,
+            0,
+            "browser welcome advertises HOST_CAP_CLIPBOARD"
+        );
+        assert!(
+            !server_hello.features.has(FEATURE_FILES),
+            "browser welcome must not advertise FEATURE_FILES"
+        );
+
+        v2io::send(&mut tx, &Ready {}).await.unwrap();
+        v2io::send(
+            &mut tx,
+            &ClipControl {
+                enabled: true,
+                flags: CLIP_FLAG_FILES,
+            },
+        )
+        .await
+        .unwrap();
+
+        let state = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let (ty, body) = rx.read_frame().await.unwrap();
+                if ty == ClipState::TYPE {
+                    break ClipState::from_body(&body).unwrap();
+                }
+            }
+        })
+        .await
+        .expect("host replies with ClipState");
+        assert!(!state.enabled);
+        assert_eq!(state.policy, CLIP_POLICY_TEXT);
+        assert_eq!(state.reason, CLIP_REASON_BACKEND_UNAVAILABLE);
+
+        // Fetch on a bi-stream is declined cleanly by spawn_decline_loop(ClipConn::Web).
+        let (mut fetch_tx, mut fetch_rx) = browser.open_bi().await.unwrap().await.unwrap();
+        clipstream::write_fetch_request(
+            &mut fetch_tx,
+            &ClipFetch {
+                seq: 1,
+                file_index: CLIP_FILE_INDEX_NONE,
+                mime: "text/plain;charset=utf-8".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let hdr = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            clipstream::read_fetch_hdr(&mut fetch_rx),
+        )
+        .await
+        .expect("fetch reply arrives")
+        .unwrap();
+        assert_eq!(hdr.status, CLIP_FETCH_UNAVAILABLE);
+
+        browser.close(wtransport::VarInt::from_u32(QUIT_CLOSE_CODE), b"");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), host_task).await;
+
+        // The bridge of a page server carries no fetch stream, so its browser is not offered the
+        // clipboard.
+        {
+            let (srv, dial) = loopback();
+            let relayed = tokio::spawn({
+                let s = s.clone();
+                async move {
+                    let conn = srv.accept().await.await.unwrap().accept().await.unwrap();
+                    let pool = Arc::new(super::super::Unadmitted::default());
+                    let (unadmitted, _evict) = pool.take(conn.remote_address().ip()).unwrap();
+                    let via = Via {
+                        relay: Relay::Unnamed,
+                        ..Via::DIRECT
+                    };
+                    let sem = Arc::new(tokio::sync::Semaphore::new(1));
+                    let _ = run(conn, s, sem, Arc::new(via), unadmitted).await;
+                }
+            });
+            let (browser, mut tx, mut rx) = dial.await;
+            tx.write_all(&hello("Test Browser", None)).await.unwrap();
+            let welcome = loop {
+                let (ty, body) = rx.read_frame().await.unwrap();
+                if ty == ServerHello::TYPE {
+                    break ServerHello::from_body(&body).unwrap().welcome;
+                }
+                let nonce = decode::<AuthChallenge>(ty, &body).unwrap().nonce;
+                v2io::send(&mut tx, &respond(&key, &s.cert_hash, &nonce))
+                    .await
+                    .unwrap();
+            };
+            assert_eq!(welcome.host_caps & HOST_CAP_CLIPBOARD, 0);
+            browser.close(wtransport::VarInt::from_u32(QUIT_CLOSE_CODE), b"");
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), relayed).await;
+        }
+
+        // With a non-None target, `start_clipboard` on SessionLink::Web spawns the live
+        // coordinator (cmd_tx stays open) instead of returning an inert handle, and keeps drags
+        // off for browsers.
+        {
+            let (srv2, dial2) = loopback();
+            let (host_conn, browser_conn) = tokio::join!(
+                async { srv2.accept().await.await.unwrap().accept().await.unwrap() },
+                async {
+                    let (conn, _tx, _rx) = dial2.await;
+                    conn
+                }
+            );
+            let link = crate::native::link::SessionLink::Web(
+                host_conn,
+                None,
+                Arc::new(crate::native::link::V2Session::new()),
+                Arc::new(Via::DIRECT),
+            );
+            let coord = crate::native::start_clipboard(
+                &link,
+                Arc::new(std::sync::atomic::AtomicU32::new(
+                    punktfunk_core::quic::GRANT_ALL,
+                )),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                pf_clipboard::ClipTarget::Session,
+                Arc::new(|| None),
+            )
+            .await;
+            assert!(coord.drags.is_none());
+            assert!(
+                coord
+                    .cmd_tx
+                    .send(pf_clipboard::ClipCoordCmd::SetEnabled(true))
+                    .is_ok(),
+                "start_clipboard on WebTransport must spawn the coordinator, not an inert handle"
+            );
+            browser_conn.close(wtransport::VarInt::from_u32(QUIT_CLOSE_CODE), b"");
+        }
+
+        // With an available backend, a browser asking for CLIP_FLAG_FILES still gets
+        // CLIP_POLICY_TEXT + CLIP_REASON_NO_FILES and dispatches WantsFiles(false).
+        {
+            use pf_clipboard::{ClipCoord, ClipCoordCmd};
+            use punktfunk_core::quic::CLIP_REASON_NO_FILES;
+            let (_avail_tx, available) = tokio::sync::watch::channel(true);
+            let (cmd_tx, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+            let (_offers_tx, offer_rx) = tokio::sync::mpsc::unbounded_channel();
+            crate::native::tests::script_clipboard(ClipCoord {
+                available,
+                cmd_tx,
+                offer_rx,
+                drags: None,
+            });
+
+            let sem2 = Arc::new(tokio::sync::Semaphore::new(1));
+            let (srv3, dial3) = loopback();
+            let host_task3 = tokio::spawn({
+                let s = s.clone();
+                async move {
+                    let conn = srv3.accept().await.await.unwrap().accept().await.unwrap();
+                    let pool = Arc::new(super::super::Unadmitted::default());
+                    let (unadmitted, _evict) = pool.take(conn.remote_address().ip()).unwrap();
+                    let _ = run(conn, s, sem2, Arc::new(Via::DIRECT), unadmitted).await;
+                }
+            });
+
+            let (browser3, mut tx3, mut rx3) = dial3.await;
+            tx3.write_all(&hello("Test Browser", None)).await.unwrap();
+            let (ty, body) = rx3.read_frame().await.unwrap();
+            let nonce = decode::<AuthChallenge>(ty, &body).unwrap().nonce;
+            v2io::send(&mut tx3, &respond(&key, &s.cert_hash, &nonce))
+                .await
+                .unwrap();
+            loop {
+                let (ty, _) = rx3.read_frame().await.unwrap();
+                if ty == ServerHello::TYPE {
+                    break;
+                }
+            }
+            v2io::send(&mut tx3, &Ready {}).await.unwrap();
+            v2io::send(
+                &mut tx3,
+                &ClipControl {
+                    enabled: true,
+                    flags: CLIP_FLAG_FILES,
+                },
+            )
+            .await
+            .unwrap();
+
+            let state = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let (ty, body) = rx3.read_frame().await.unwrap();
+                    if ty == ClipState::TYPE {
+                        break ClipState::from_body(&body).unwrap();
+                    }
+                }
+            })
+            .await
+            .expect("host replies with ClipState");
+            assert!(state.enabled);
+            assert_eq!(state.policy, CLIP_POLICY_TEXT);
+            assert_eq!(state.reason, CLIP_REASON_NO_FILES);
+            assert!(matches!(
+                cmds.try_recv(),
+                Ok(ClipCoordCmd::WantsFiles(false))
+            ));
+            assert!(matches!(
+                cmds.try_recv(),
+                Ok(ClipCoordCmd::SetEnabled(true))
+            ));
+
+            browser3.close(wtransport::VarInt::from_u32(QUIT_CLOSE_CODE), b"");
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), host_task3).await;
+        }
+    }
 }

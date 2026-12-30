@@ -411,10 +411,11 @@ struct SendState {
 impl Sends {
     /// The state of `send`. A new one past [`SENDS_KEPT`] takes the oldest's place.
     fn of(&mut self, send: u32) -> &mut SendState {
-        if !self.0.contains_key(&send) && self.0.len() >= SENDS_KEPT {
-            if let Some(oldest) = self.0.keys().min().copied() {
-                self.0.remove(&oldest);
-            }
+        if !self.0.contains_key(&send)
+            && self.0.len() >= SENDS_KEPT
+            && let Some(oldest) = self.0.keys().min().copied()
+        {
+            self.0.remove(&oldest);
         }
         self.0.entry(send).or_default()
     }
@@ -1114,7 +1115,13 @@ mod tests {
         let r = rig("live", true, true).await;
         let (conn, enabled, grants) = (r.host_conn.clone(), r.enabled.clone(), r.grants.clone());
         let target = ClipTarget::Session;
-        let clip = crate::host::session::start(conn, enabled, grants, target, r.plane.clone());
+        let clip = crate::host::session::start(
+            crate::ClipConn::Quic(conn),
+            enabled,
+            grants,
+            target,
+            r.plane.clone(),
+        );
         let mut clip = clip.await;
         assert!(*clip.available.borrow(), "no data-control compositor");
 

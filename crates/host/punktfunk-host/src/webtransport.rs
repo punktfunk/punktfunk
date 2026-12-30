@@ -1,7 +1,7 @@
 //! The browser plane: a WebTransport endpoint for `clients/web`
 //! (`design/web-client-implementation-plan.md` Phase 1). Datagrams carry media, one bidirectional
-//! stream carries control — the same split the native plane uses, because WebTransport *is* QUIC
-//! and a browser cannot open ours.
+//! stream carries control, and additional bidirectional streams carry clipboard fetches — the same
+//! split the native plane uses, because WebTransport *is* QUIC and a browser cannot open ours.
 //!
 //! **Off unless asked for** (`--webtransport` / `PUNKTFUNK_WEBTRANSPORT=1`), the stance
 //! `--gamestream` takes: a new externally-reachable transport does not appear on an upgrade.

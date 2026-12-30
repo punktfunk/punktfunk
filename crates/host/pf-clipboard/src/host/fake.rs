@@ -10,14 +10,14 @@ use super::{ClipEvent, WIRE_FILES, WIRE_TEXT};
 /// One compositor's clipboard: what a host app copied there, and what the session put on it.
 #[derive(Default)]
 pub struct Board {
-    copied: Vec<u8>,
-    /// The copy is files, and `copied` their `text/uri-list`.
-    files: bool,
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
+    copied: Vec<u8>,
+    /// The copy is files, and `copied` their `text/uri-list`.
+    files: bool,
     events: Option<UnboundedSender<ClipEvent>>,
     offer: Option<String>,
     offers: Vec<String>,
@@ -29,18 +29,68 @@ impl Board {
     /// A clipboard a host app copied `text` to; empty text is an empty clipboard.
     pub(crate) fn holding(text: &[u8]) -> Arc<Board> {
         Arc::new(Board {
-            copied: text.to_vec(),
-            ..Board::default()
+            state: Mutex::new(State {
+                copied: text.to_vec(),
+                ..State::default()
+            }),
         })
     }
 
     /// A clipboard a file manager copied `paths` to.
     pub(crate) fn holding_files(paths: &[std::path::PathBuf]) -> Arc<Board> {
         Arc::new(Board {
-            copied: pf_filemount::uri_list(paths).into_bytes(),
-            files: true,
-            ..Board::default()
+            state: Mutex::new(State {
+                copied: pf_filemount::uri_list(paths).into_bytes(),
+                files: true,
+                ..State::default()
+            }),
         })
+    }
+
+    /// Simulate a host app copying `text` onto the clipboard.
+    pub(crate) fn copy_text(&self, text: &[u8]) {
+        let mut s = self.state.lock().unwrap();
+        s.copied = text.to_vec();
+        s.files = false;
+        s.offer = None;
+        let mimes = (!text.is_empty())
+            .then(|| WIRE_TEXT.to_string())
+            .into_iter()
+            .collect();
+        if let Some(events) = &s.events {
+            let _ = events.send(ClipEvent::Selection { mimes });
+        }
+    }
+
+    /// Simulate a host app pasting `mime` from the client's active offer.
+    pub(crate) async fn paste(&self, mime: &str) -> Vec<u8> {
+        let events = self
+            .state
+            .lock()
+            .unwrap()
+            .events
+            .clone()
+            .expect("the board is open");
+        #[cfg(target_os = "linux")]
+        {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = events.send(ClipEvent::Paste {
+                mime: mime.to_string(),
+                responder: super::PasteResponder::Channel(tx),
+            });
+            rx.await.expect("paste responder answered")
+        }
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _ = events.send(ClipEvent::Paste {
+                mime: mime.to_string(),
+                responder: super::PasteResponder::Sync(tx),
+            });
+            tokio::task::spawn_blocking(move || rx.recv().expect("paste responder answered"))
+                .await
+                .expect("paste join")
+        }
     }
 
     /// The compositor ends.
@@ -97,8 +147,9 @@ impl FakeClipboard {
     }
 
     pub(super) fn current_wire_mimes(&self) -> Vec<String> {
-        let held = !self.0.copied.is_empty();
-        let kind = if self.0.files { WIRE_FILES } else { WIRE_TEXT };
+        let s = self.0.state.lock().unwrap();
+        let held = !s.copied.is_empty();
+        let kind = if s.files { WIRE_FILES } else { WIRE_TEXT };
         held.then(|| kind.to_string()).into_iter().collect()
     }
 
@@ -122,7 +173,7 @@ impl FakeClipboard {
     }
 
     pub(super) fn read_current(&self) -> anyhow::Result<Vec<u8>> {
-        Ok(self.0.copied.clone())
+        Ok(self.0.state.lock().unwrap().copied.clone())
     }
 }
 

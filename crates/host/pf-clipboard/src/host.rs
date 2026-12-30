@@ -416,10 +416,10 @@ pub fn offer_wire_mimes(raw: &[String]) -> Vec<&'static str> {
         return out;
     }
     for m in raw {
-        if let Some(wire) = wayland_to_wire(m) {
-            if !out.contains(&wire) {
-                out.push(wire);
-            }
+        if let Some(wire) = wayland_to_wire(m)
+            && !out.contains(&wire)
+        {
+            out.push(wire);
         }
     }
     out

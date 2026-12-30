@@ -1203,6 +1203,10 @@ pub(super) fn scripted_clipboard() -> Option<pf_clipboard::ClipCoord> {
     CLIPBOARD.lock().unwrap_or_else(|p| p.into_inner()).take()
 }
 
+pub(crate) fn script_clipboard(coord: pf_clipboard::ClipCoord) {
+    *CLIPBOARD.lock().unwrap_or_else(|p| p.into_inner()) = Some(coord);
+}
+
 const GAME_MODE: crate::vdisplay::Compositor = crate::vdisplay::Compositor::Gamescope;
 const DESKTOP: crate::vdisplay::Compositor = crate::vdisplay::Compositor::Kwin;
 
