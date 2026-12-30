@@ -68,7 +68,8 @@
 	"overrides": {
 		"cross-spawn": "^7.1.0",
 		"fast-uri": "^3.1.9",
-		"glob": "^14.0.6",
+		"glob": "^15.0.5",
+		"js-yaml": "^4.3.3",
 		"minimatch": "^11.0.25",
 		"node-forge": "^1.5.0",
 		"serialize-javascript": "^7.1.3",
