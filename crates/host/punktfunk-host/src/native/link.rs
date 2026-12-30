@@ -492,6 +492,16 @@ impl SessionLink {
     pub(crate) fn is_web(&self) -> bool {
         matches!(self, SessionLink::Web(..))
     }
+
+    /// The picture size this client states, in millimetres. A page can't measure one and states
+    /// its scale that way ([`size_from_page`](crate::vdisplay::size_from_page)).
+    pub(crate) fn picture_mm(&self, stated: Option<(u16, u16)>) -> Option<(u16, u16)> {
+        if self.is_web() {
+            crate::vdisplay::size_from_page(stated)
+        } else {
+            stated
+        }
+    }
 }
 
 /// [`SessionLink::refuse_said`] on a native connection.

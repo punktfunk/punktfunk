@@ -1914,6 +1914,8 @@ pub(crate) mod seen {
 pub(crate) mod launch_rows {
     use super::seen;
     use crate::events::Plane;
+    // Only tests that build on Linux alone reach the second one through here.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
     pub(crate) use crate::test_support::{in_scratch_child, in_scratch_child_with};
     use punktfunk_core::config::GamepadPref;
     use punktfunk_core::quic::LaunchOutcomeKind as Told;
