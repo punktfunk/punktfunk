@@ -10,7 +10,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use crate::cursor_cache::{copy_rows, CursorCache, Key, Verdict};
-use crate::vk_util::{color_range, make_host_buffer, make_plain_image};
+use crate::vk_util::{color_range, make_host_buffer, make_plain_image, make_table_buffer};
 use anyhow::{ensure, Context, Result};
 use ash::vk;
 use pf_zerocopy::vkdev::{MappedMemory, VkBufferAlloc, VkImageAlloc};
@@ -45,12 +45,13 @@ pub(crate) fn linear_words(d: &pf_frame::DmabufFrame, width: u32) -> Option<(u32
 }
 
 /// Buffer imports of the LINEAR dmabufs a session reads as words, keyed like the image cache
-/// (`(st_dev, st_ino)`), and the buffer a sampled source binds in their place. Off where the
-/// driver reads a LINEAR image at the pitch it is given. [`Default`] is off and all-null.
+/// (`(st_dev, st_ino)`), and the session's [`light_tables`], which a sampled source also binds in
+/// their place. Off where the driver reads a LINEAR image at the pitch it is given. [`Default`]
+/// is off and all-null.
 #[derive(Default)]
 pub(crate) struct WordsCache {
     on: bool,
-    idle: VkBufferAlloc,
+    light: VkBufferAlloc,
     bufs: HashMap<(u64, u64), (VkBufferAlloc, u64)>,
 }
 
@@ -58,25 +59,38 @@ pub(crate) struct WordsCache {
 const WORDS_MAX: usize = 16;
 const VENDOR_NVIDIA: u32 = 0x10DE;
 
+/// What a code stands for, as the shaders' `Light` buffer holds it: 10-bit PQ in nits. A buffer,
+/// because a compiler may copy a constant array at every read of it.
+fn light_tables() -> Vec<u32> {
+    fn pq(e: f64) -> f64 {
+        let p = e.powf(1.0 / 78.84375);
+        let y = (p - 0.8359375).max(0.0) / (18.8515625 - 18.6875 * p);
+        10_000.0 * y.powf(1.0 / 0.1593017578125)
+    }
+    (0..1024)
+        .map(|code| (pq(f64::from(code) / 1023.0) as f32).to_bits())
+        .collect()
+}
+
 impl WordsCache {
-    /// The idle buffer, and the lane's switch for this device. On failure nothing is left to
+    /// The decode tables, and the lane's switch for this device. On failure nothing is left to
     /// destroy.
     pub(crate) unsafe fn new(
         dev: &ash::Device,
         mem_props: &vk::PhysicalDeviceMemoryProperties,
         vendor_id: u32,
     ) -> Result<Self> {
-        let idle = make_host_buffer(dev, mem_props, 16, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+        let light = make_table_buffer(dev, mem_props, &light_tables())?;
         Ok(Self {
             on: vendor_id == VENDOR_NVIDIA,
-            idle,
+            light,
             bufs: HashMap::new(),
         })
     }
 
-    /// The buffer a sampled source binds: the shaders never read it.
-    pub(crate) fn idle(&self) -> vk::Buffer {
-        self.idle.buffer
+    /// The [`light_tables`] buffer.
+    pub(crate) fn light(&self) -> vk::Buffer {
+        self.light.buffer
     }
 
     /// `d` as words when this device needs it, importing its buffer on first sight. The import
@@ -129,7 +143,7 @@ impl WordsCache {
         }))
     }
 
-    /// Drop every import and keep the idle buffer. The device must be idle.
+    /// Drop every import and keep the decode tables. The device must be idle.
     pub(crate) unsafe fn clear(&mut self, dev: &ash::Device) {
         for (_, (b, _)) in self.bufs.drain() {
             b.destroy(dev);
@@ -139,7 +153,7 @@ impl WordsCache {
     /// Destroy every handle. The device must be idle.
     pub(crate) unsafe fn destroy(&mut self, dev: &ash::Device) {
         self.clear(dev);
-        std::mem::take(&mut self.idle).destroy(dev);
+        std::mem::take(&mut self.light).destroy(dev);
     }
 }
 
@@ -318,23 +332,27 @@ impl CursorPlane {
     }
 }
 
-/// Point a CSC set's binding 0 at this frame's RGB view and binding 4 at `words`: a LINEAR
-/// source's buffer, or [`WordsCache::idle`]. The set must not be bound by a PENDING command
-/// buffer (VUID-vkUpdateDescriptorSets-None-03047).
+/// Point a CSC set's binding 0 at this frame's RGB view, binding 5 at `light`
+/// ([`WordsCache::light`]) and binding 4 at the words of a LINEAR source, or at `light` where no
+/// shader reads it. The set must not be bound by a PENDING command buffer
+/// (VUID-vkUpdateDescriptorSets-None-03047).
 pub(crate) unsafe fn bind_rgb(
     dev: &ash::Device,
     sampler: vk::Sampler,
     set: vk::DescriptorSet,
     view: vk::ImageView,
-    words: vk::Buffer,
+    lin: Option<LinearSrc>,
+    light: vk::Buffer,
 ) {
     let ii = [vk::DescriptorImageInfo::default()
         .sampler(sampler)
         .image_view(view)
         .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
-    let bi = [vk::DescriptorBufferInfo::default()
-        .buffer(words)
-        .range(vk::WHOLE_SIZE)];
+    let bi = [lin.map_or(light, |l| l.buffer), light].map(|buffer| {
+        vk::DescriptorBufferInfo::default()
+            .buffer(buffer)
+            .range(vk::WHOLE_SIZE)
+    });
     dev.update_descriptor_sets(
         &[
             vk::WriteDescriptorSet::default()
@@ -370,8 +388,8 @@ pub(crate) fn csc_push(cursor_pc: [i32; 4], lin: Option<LinearSrc>) -> [u8; CSC_
 }
 
 /// The layout every `rgb2yuv*.comp` shader reads: bindings 0 (RGB) and 3 (cursor) sampled, 1–2
-/// the storage planes, 4 a LINEAR source's words, and the [`csc_push`] constant, whose
-/// `size.x <= 0` disables the blend. On failure nothing is left to destroy.
+/// the storage planes, 4 a LINEAR source's words, 5 the [`light_tables`], and the [`csc_push`]
+/// constant, whose `size.x <= 0` disables the blend. On failure nothing is left to destroy.
 pub(crate) unsafe fn csc_layout(
     dev: &ash::Device,
 ) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout)> {
@@ -388,6 +406,7 @@ pub(crate) unsafe fn csc_layout(
         sb(2, vk::DescriptorType::STORAGE_IMAGE),
         sb(3, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
         sb(4, vk::DescriptorType::STORAGE_BUFFER),
+        sb(5, vk::DescriptorType::STORAGE_BUFFER),
     ];
     let dsl = dev.create_descriptor_set_layout(
         &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
@@ -411,6 +430,11 @@ pub(crate) unsafe fn csc_layout(
         }
     }
 }
+
+// The shaders on a real GPU, their planes read back.
+#[cfg(test)]
+#[path = "vk_csc_tests.rs"]
+mod gpu_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1188,10 +1188,10 @@ impl PyroWaveEncoder {
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_IMAGE)
                 .descriptor_count(2),
-            // Binding 4: a LINEAR source's words.
+            // Binding 4: a LINEAR source's words. Binding 5: the decode tables.
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(1),
+                .descriptor_count(2),
         ];
         self.csc_pool = dev.create_descriptor_pool(
             &vk::DescriptorPoolCreateInfo::default()
@@ -1636,7 +1636,7 @@ impl PyroWaveEncoder {
             };
             // A reframed session converts the scaled crop; the cursor went in at source size, and
             // the reframe is what read a LINEAR source's words.
-            let idle = self.words.idle();
+            let light = self.words.light();
             let (cursor_pc, rgb_view, lin) = match &self.reframe {
                 Some(r) => (
                     [0; 4],
@@ -1649,20 +1649,14 @@ impl PyroWaveEncoder {
                         self.slot.cursor.img.view,
                         cursor_pc,
                         lin,
-                        idle,
+                        light,
                     ),
                     None,
                 ),
                 None => (cursor_pc, rgb_view, lin),
             };
             // `submit` retired the frame before, so the GPU reads neither the set nor the planes.
-            bind_rgb(
-                &dev,
-                self.sampler,
-                self.slot.csc_set,
-                rgb_view,
-                lin.map_or(self.words.idle(), |l| l.buffer),
-            );
+            bind_rgb(&dev, self.sampler, self.slot.csc_set, rgb_view, lin, light);
 
             // y/uv → GENERAL for CSC storage writes. The wait that retired the frame before is
             // the execution barrier pyrowave asks for.

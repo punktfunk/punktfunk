@@ -1,11 +1,10 @@
 #version 450
 // The 10-bit HDR twin of `rgb2yuv.comp`: packed 2:10:10:10 RGB -> 10-bit 4:2:0 (BT.2020 NCL,
-// full or studio range), for an HEVC Main10 session off a gamescope HDR capture.
+// full or studio range), for a 10-bit HDR session.
 //
-// The source samples are ALREADY PQ-encoded BT.2020 R'G'B' (gamescope composites into the PQ
-// container; see packaging/gamescope), so this is a pure 3x3 matrix on the code values — there is
-// no transfer function to apply here, and applying one would be wrong. That is the whole
-// difference from the SDR shader besides the coefficients and the store width.
+// The source samples are PQ-encoded BT.2020 R'G'B', and BT.2020 NCL defines its 3x3 matrix on
+// those coded values, so luma takes no transfer function. The 4:2:0 average is of light: PQ
+// codes averaged as they are darken thin coloured detail and shift its hue.
 //
 // STORE LAYOUT. The scratch planes are `r16`/`rg16` and get `vkCmdCopyImage`d into the
 // `G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16` picture, whose plane texels put the 10-bit value in
@@ -24,6 +23,8 @@ layout(binding = 1, r16)  uniform writeonly image2D yImg;   // full-res Y  (10-b
 layout(binding = 2, rg16) uniform writeonly image2D uvImg;  // half-res UV (interleaved)
 layout(binding = 3) uniform sampler2D cursorTex;            // straight-alpha RGBA cursor (top-left)
 layout(std430, binding = 4) readonly buffer Lin { uint linWords[]; }; // a LINEAR source's bytes
+// Light by code, for every code of a depth (`vk_csc.rs::light_tables`).
+layout(std430, binding = 5) readonly buffer Light { float pqNits[1024]; };
 
 layout(push_constant) uniform Push {
     ivec2 curOrigin;   // top-left of the cursor in frame pixels (position - hotspot)
@@ -66,6 +67,12 @@ float lumaY(vec3 c) {
     return 268.7421*c.r + 693.5940*c.g + 60.6639*c.b;
 }
 
+// Light in nits to the PQ (ST 2084) signal in 0..1.
+vec3 nitsToPq(vec3 n) {
+    vec3 p = pow(clamp(n / 10000.0, 0.0, 1.0), vec3(0.1593017578125));
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));
+}
+
 // Blend the cursor over `col` at frame pixel `p`, when `p` falls inside the cursor rectangle.
 // The host uploads the cursor PQ-encoded (`CursorOverlay::pq_rgba`), so this mixes PQ codes.
 vec3 withCursor(ivec2 p, vec3 col) {
@@ -74,6 +81,13 @@ vec3 withCursor(ivec2 p, vec3 col) {
     if (cp.x < 0 || cp.y < 0 || cp.x >= pc.curSize.x || cp.y >= pc.curSize.y) return col;
     vec4 c = texelFetch(cursorTex, cp, 0);
     return mix(col, c.rgb, c.a);
+}
+
+// A chroma tap's light from the host's table, which costs less than `pow`. A tap of a scaled
+// picture takes the nearest code.
+vec3 tapNits(vec3 c) {
+    ivec3 code = min(ivec3(c * 1023.0 + 0.5), ivec3(1023));
+    return vec3(pqNits[code.r], pqNits[code.g], pqNits[code.b]);
 }
 
 // Source may be SMALLER than the coded (16-aligned) Y plane — clamp every fetch to the source
@@ -96,7 +110,12 @@ void main() {
     ivec2 pl = max(p + ivec2(-1, 0), ivec2(0));
     vec3 cl0 = withCursor(pl,               srcTexel(min(pl,               rmax)));
     vec3 cl1 = withCursor(pl + ivec2(0, 1), srcTexel(min(pl + ivec2(0, 1), rmax)));
-    vec3 a = (cl0 + 2.0 * c00 + c10 + cl1 + 2.0 * c01 + c11) * 0.125;
+    // Averaged as light. Six equal taps are their own average and keep their code.
+    vec3 a = c00;
+    if (cl0 != a || c10 != a || cl1 != a || c01 != a || c11 != a) {
+        a = nitsToPq((tapNits(cl0) + 2.0 * tapNits(c00) + tapNits(c10) +
+                      tapNits(cl1) + 2.0 * tapNits(c01) + tapNits(c11)) * 0.125);
+    }
     float U, V;
     if (!FULL_RANGE) {
         U = 512.0 - 125.1085*a.r - 322.8915*a.g + 448.0000*a.b;
