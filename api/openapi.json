@@ -3273,7 +3273,7 @@
           "gpu"
         ],
         "summary": "Set the GPU preference",
-        "description": "`auto` = env pin else max VRAM on Windows, NVIDIA else the encode render node on Linux;\n`manual` pins capture+encode. Applies to the next session.\nAn absent preferred GPU falls back to auto rather than failing the session.",
+        "description": "`auto` = env pin else max VRAM on Windows, NVIDIA else the encode render node on Linux;\n`manual` pins capture+encode. Applies to the next session.\nAn absent preferred GPU falls back to auto rather than failing the session. A seat's host\nfollows the box's preference and refuses one of its own.",
         "operationId": "setGpuPreference",
         "requestBody": {
           "content": {
@@ -3308,6 +3308,16 @@
           },
           "401": {
             "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A seat's host: the box picks the GPU",
             "content": {
               "application/json": {
                 "schema": {
