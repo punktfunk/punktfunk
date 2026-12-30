@@ -66,6 +66,12 @@ pub(crate) fn Coverflow(
     };
     // A drawn face stays with its tile.
     let flies_as = flies_as.filter(|_| at < count && !strip.framed(at).drawn());
+    // A face that is the name says it. A space is exactly as high as a name, so the line under it stays
+    // as low; no words at all are a pixel higher.
+    let name = match at < count && strip.framed(at).typed() {
+        true => "\u{a0}".into(),
+        false => current.name,
+    };
     rsx! {
         column {
             fill: true,
@@ -116,7 +122,7 @@ pub(crate) fn Coverflow(
                         }
                     }
                 }
-                Said { words: current.name, style: Type::NAME, tone: Tone::FULL, middle: true }
+                Said { words: name, style: Type::NAME, tone: Tone::FULL, middle: true }
                 Said { words: current.facts.join(" \u{b7} "), style: Type::BODY, middle: true }
                 column { height: space::CARD_GAP }
             }

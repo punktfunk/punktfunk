@@ -73,8 +73,8 @@ pub(crate) enum Front {
     Picture(Pic),
 }
 
-/// When the name and the facts stand under a cover. One that is open says its name itself, and has the
-/// facts alone there.
+/// When the name and the facts stand under a cover. One that says its name itself has the facts alone
+/// there: one that is open, and one whose face is its name ([`Framed::typed`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Words {
     Never,
@@ -112,12 +112,14 @@ pub(crate) fn logo_room(high: f64) -> (f64, f64) {
 pub(crate) const TALL: f64 = 2.0 / 3.0;
 pub(crate) const WIDE: f64 = 16.0 / 9.0;
 
-/// How far a cover's own picture has come, how far it is open, how far its logo has come, 0–1 each.
+/// How far a cover's own picture has come, how far it is open, how far its logo has come, how far its
+/// face is its name, 0–1 each.
 #[derive(Clone, Copy)]
 struct Stage {
     come: f32,
     open: f32,
     logo: f32,
+    typed: f32,
 }
 
 impl Stage {
@@ -131,18 +133,33 @@ impl Stage {
             come: at(0),
             open: at(1),
             logo: at(2),
+            typed: at(3),
         }
     }
 
     /// Nothing of it changes in the next frame: its look is worth keeping.
     fn rests(self) -> bool {
-        [self.come, self.open, self.logo]
+        [self.come, self.open, self.logo, self.typed]
             .iter()
             .all(|n| n.fract() == 0.0)
     }
 
-    fn bits(self) -> [u32; 3] {
-        [self.come, self.open, self.logo].map(f32::to_bits)
+    /// How much there is of the words of a closed cover and of those of an open one, 0–1 each, where both
+    /// are `shown` so strong. They say the same in the same place, so the ones are gone before the others
+    /// show. A cover that closes as focus leaves it does not say its name again.
+    fn words(self, shown: f32) -> [f32; 2] {
+        let by = 2.0 * self.open;
+        [shown - by, shown * (by - 1.0)].map(|share| share.max(0.0))
+    }
+
+    /// How much there is of the name under a closed cover and of the one on its face, in the same way.
+    fn named(self) -> [f32; 2] {
+        let by = 2.0 * self.typed;
+        [1.0 - by, by - 1.0].map(|share| share.max(0.0))
+    }
+
+    fn bits(self) -> [u32; 4] {
+        [self.come, self.open, self.logo, self.typed].map(f32::to_bits)
     }
 }
 
@@ -175,9 +192,14 @@ impl Framed {
     pub(crate) fn goals(&self) -> Vec<f64> {
         let logo = matches!(&self.wide, Some(w) if matches!(w.name, Named::Logo(Some(_))));
         let front = matches!(self.front, Front::Picture(_));
-        [front, self.open, logo]
+        [front, self.open, logo, self.typed()]
             .map(|on| f64::from(u8::from(on)))
             .into()
+    }
+
+    /// Its face is its name in type: it has no picture, and no mark to show for one.
+    pub(crate) fn typed(&self) -> bool {
+        self.front == Front::Name && self.mark.is_none()
     }
 
     /// A face is drawn in place of its picture: the mark or the name.
@@ -222,8 +244,9 @@ impl Framed {
         covered < 1.0
     }
 
-    /// The face that stands in for a picture, with the mark on it, or with the name.
-    fn stand_in(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rr: RRect, k: f64) {
+    /// The face that stands in for a picture, with the mark on it, or with the name, `named` of its
+    /// strength.
+    fn stand_in(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rr: RRect, named: f32, k: f64) {
         let rect = *rr.rect();
         let mut face = shaded();
         let ends = (
@@ -241,7 +264,8 @@ impl Framed {
         let room = f64::from(rect.width()) - 2.0 * pad;
         let small = f64::from(rect.width()) < NARROW * k;
         let style = if small { Type::CONTROL } else { Type::TILE };
-        let (weight, size, ink) = (style.weight, style.size * k, ui.ink(Tone::FULL));
+        let (weight, size) = (style.weight, style.size * k);
+        let ink = ui.dim(named).ink(Tone::FULL);
         let high = fonts.title_height(&self.name, weight, size, ink, room);
         let (x, y) = (
             f64::from(rect.left) + pad,
@@ -272,6 +296,12 @@ impl Framed {
                 paint.set_alpha_f(come * ui.opacity);
                 let sampling = art_sampling();
                 (canvas).draw_image_rect_with_sampling_options(&logo.0, None, at, sampling, &paint);
+                #[cfg(test)]
+                {
+                    let on = canvas.local_to_device_as_3x3().map_rect(at).0;
+                    let drawn = (self.name.clone(), on, come * ui.opacity);
+                    LOGOS.with_borrow_mut(|all| all.push(drawn));
+                }
             }
             Some(Named::Set) => {
                 let mut shade = shaded();
@@ -292,7 +322,7 @@ impl Framed {
         }
     }
 
-    /// The name and the facts under it, `shown` of their strength.
+    /// The name and the facts under it, `shown` of their strength. Without the name the facts are as low.
     #[allow(clippy::too_many_arguments)]
     fn words_below(
         &self,
@@ -301,24 +331,28 @@ impl Framed {
         fonts: &Fonts,
         rect: Rect,
         shown: f32,
-        open: f32,
+        at: Stage,
         k: f64,
     ) {
         let (x, room) = (f64::from(rect.left), f64::from(rect.width()));
         let top = f64::from(rect.bottom) + space::COVER_WORDS * k;
         let high = |style: Type| style.size * LEADING * k;
-        if shown * (1.0 - open) > 0.0 {
-            let ui = &ui.dim(shown * (1.0 - open));
-            let name = fonts.at(Type::STRONG, k);
-            let base = top + high(Type::STRONG) / 2.0 + name.size() * HALF_CAP;
-            name.draw_clipped(canvas, &self.name, x, base, ui.ink(Tone::FULL), room);
+        let ([closed, open], [named, _]) = (at.words(shown), at.named());
+        if closed > 0.0 {
+            let ui = &ui.dim(closed);
+            if named > 0.0 {
+                let name = fonts.at(Type::STRONG, k);
+                let base = top + high(Type::STRONG) / 2.0 + name.size() * HALF_CAP;
+                let ink = ui.dim(named).ink(Tone::FULL);
+                name.draw_clipped(canvas, &self.name, x, base, ink, room);
+            }
             let next = top + high(Type::STRONG) + space::LINE_GAP * k;
             let at = (x, next + high(Type::FINE) / 2.0);
             let ink = ui.ink(Tone::SECOND);
             draw_facts(canvas, fonts, &self.facts, Type::FINE, ink, at, room, k);
         }
-        if shown * open > 0.0 {
-            let ui = &ui.dim(shown * open);
+        if open > 0.0 {
+            let ui = &ui.dim(open);
             let at = (x, top + high(Type::BODY) / 2.0);
             let ink = ui.ink(Tone::SECOND);
             draw_facts(canvas, fonts, &self.facts, Type::BODY, ink, at, room, k);
@@ -352,7 +386,8 @@ impl Painter for Under {
                 drop_shadow(canvas, ui, rect, corner, k as f32, SHADOW * there);
             }
             if bare {
-                framed.stand_in(canvas, ui, fonts, rr, k);
+                let ui = &ui.dim(at.words(1.0)[0]);
+                framed.stand_in(canvas, ui, fonts, rr, at.named()[1], k);
             } else if there < 1.0 {
                 line(canvas, ui, rr, OUTLINE, rect.height(), k);
             }
@@ -402,6 +437,10 @@ impl Picture {
 thread_local! {
     /// How large each picture is that was drawn since a test last took these, and the place that it filled.
     pub(crate) static DREW: std::cell::RefCell<Vec<(skia_safe::ISize, Rect)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Whose logo each is that was drawn since a test last took these, its place on the screen, and how
+    /// strong it was.
+    pub(crate) static LOGOS: std::cell::RefCell<Vec<(String, Rect, f32)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -468,10 +507,11 @@ impl Painter for Over {
         let off = dimmed(ui, framed.off, look.strength);
         let ui = off.as_ref().unwrap_or(ui);
         let rr = rounded(rect, corners(framed.large), at.open, k);
-        if at.open > 0.0 {
+        let named = at.words(1.0)[1];
+        if named > 0.0 {
             canvas.save();
             canvas.clip_rrect(rr, None, true);
-            framed.name_on_picture(canvas, &ui.dim(at.open), fonts, rect, at.logo, k);
+            framed.name_on_picture(canvas, &ui.dim(named), fonts, rect, at.logo, k);
             canvas.restore();
         }
         let there = framed.there(at);
@@ -487,7 +527,7 @@ impl Painter for Over {
             Words::Focus => look.focus as f32,
             Words::Always => 1.0,
         };
-        framed.words_below(canvas, ui, fonts, rect, shown, at.open, k);
+        framed.words_below(canvas, ui, fonts, rect, shown, at, k);
     }
 }
 

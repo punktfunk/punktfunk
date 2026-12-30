@@ -6,7 +6,9 @@ use super::title::on_home;
 use super::*;
 use crate::library::DecodedPoster;
 use crate::screens::home::tests::gallery::{self, Pictures};
-use crate::widgets::framed::DREW;
+use crate::textprobe;
+use crate::view::kit::tests::pictures::picture;
+use crate::widgets::framed::{DREW, LOGOS};
 use pf_client_core::library::ArtKind;
 use skia_safe::{Color, IRect};
 
@@ -614,6 +616,196 @@ fn a_name_goes_to_its_page_and_back_as_one() {
     }
 }
 
+/// Words on the screen, where they are, and how strong.
+type Said = (String, Rect, f32);
+
+/// All that the next frame says. A logo says a name, and one that is cut short is the whole name.
+fn words(s: &mut Shell, d: &Dump) -> Vec<Said> {
+    let games = gallery::games(&[]);
+    let whole = |text: String| {
+        let cut = text.strip_suffix('\u{2026}').map(str::trim_end);
+        let of = cut.and_then(|cut| games.iter().find(|g| g.title.starts_with(cut)));
+        of.map_or(text.clone(), |g| g.title.clone())
+    };
+    LOGOS.take();
+    textprobe::begin();
+    draw(s, d, &mut d.surface(), 1);
+    let words = textprobe::end().into_iter();
+    let words = words.map(|r| (whole(r.text), r.on, r.ink));
+    let all = words.chain(LOGOS.take());
+    all.filter(|w| w.2 > 0.01 && !w.0.trim().is_empty())
+        .collect()
+}
+
+/// The names and facts of titles in the next frame of Home, on covers and under them.
+fn said(s: &mut Shell, d: &Dump) -> Vec<Said> {
+    let names = gallery::games(&[]);
+    let ours =
+        |w: &str| names.iter().any(|g| g.title == w) || w.contains("ago") || w.contains("total");
+    let all = words(s, d).into_iter();
+    all.filter(|w| ours(&w.0)).collect()
+}
+
+/// A cover that opens, and one that closes, says each thing in one place at a time: its name is under it
+/// or on its picture, its facts are in the small line or in the large one. No two of its words meet. So it
+/// is where a cover's own picture is broken: that has its name for a face, which comes back as it closes.
+/// Any other cover that focus left says its name ever weaker, and not once more under it.
+#[test]
+fn an_opening_cover_says_nothing_twice() {
+    let wide = ((1280, 800), None);
+    // The broken ones first: a cover that is there once is there for each console of the thread.
+    for ((size, k), logo, whole) in [
+        (wide, false, false),
+        (wide, true, true),
+        (((710, 800), None), true, true),
+        (((960, 540), Some(0.9)), true, true),
+        (((780, 1688), Some(2.0)), true, true),
+        (((2130, 2400), Some(3.0)), true, true),
+        (wide, false, true),
+    ] {
+        let d = Dump::blind(size, k);
+        let (mut s, _console) = super::bar::console(super::bar::home(), 4);
+        d.ground(&mut s.settings);
+        s.sync();
+        let mut games = gallery::games(&[]);
+        for game in &mut games {
+            game.art.logo = game.art.logo.take().filter(|_| logo);
+        }
+        s.library.set_games(&s.library.req(), games.clone());
+        match whole {
+            true => gallery::covers(&s.library),
+            false => (0..ALL.len()).for_each(|i| s.library.push_art(gallery::id(i), vec![0])),
+        }
+        let mut shots = Pictures::default();
+        let mut next = |s: &mut Shell, at: &str| {
+            shots.serve(&s.library);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            let all = said(s, &d);
+            for (n, a) in all.iter().enumerate() {
+                for b in &all[n + 1..] {
+                    let across = a.1.left < b.1.right && b.1.left < a.1.right;
+                    let meet = across && a.1.top < b.1.bottom && b.1.top < a.1.bottom;
+                    assert!(!meet, "{at}: {a:?} is on {b:?}");
+                    let twice = across && a.0 == b.0;
+                    assert!(!twice, "{at}: twice {a:?} {b:?}");
+                }
+            }
+            all
+        };
+        // Focus rests on the first cover before its wide picture comes.
+        draw(&mut s, &d, &mut d.surface(), 60);
+        let at = format!("{size:?}, logo {logo}, whole {whole}");
+        let small = said(&mut s, &d).into_iter().map(|w| w.1.height());
+        let small = small.fold(0.0, f32::max);
+        let opened = (0..400).any(|_| {
+            let all = next(&mut s, &at);
+            all.iter().any(|w| w.1.height() > small && w.2 > 0.99)
+        });
+        assert!(opened || !whole, "{at}: it did not open");
+        settle(&mut s, &d, &mut Pictures::default());
+        for dir in [MenuDir::Right, MenuDir::Left, MenuDir::Down, MenuDir::Up] {
+            let was = on_page(&s);
+            let left = games.iter().find(|g| was.ends_with(&g.id)).unwrap();
+            let mut before = 1.0;
+            s.handle_menu(MenuEvent::Move(dir));
+            for i in 0..40 {
+                let at = format!("{at}, {dir:?} from {was}, {i}");
+                let all = next(&mut s, &at);
+                let name = all.iter().filter(|w| whole && w.0 == left.title);
+                let ink = name.map(|w| w.2).fold(0.0, f32::max);
+                assert!(ink <= before, "{at}: once more {all:?}");
+                before = ink;
+            }
+        }
+    }
+}
+
+/// Home in rows over titles that have a cover alone, but for the second one: that has no picture at all.
+fn with_a_typed_face(d: &Dump) -> (Shell, ConsoleShared) {
+    let (mut s, console) = super::bar::console(super::bar::home(), 4);
+    d.ground(&mut s.settings);
+    s.sync();
+    let mut games = gallery::games(&ALL);
+    let bare = games.iter_mut().find(|g| g.id == gallery::id(1));
+    bare.unwrap().art.portrait = None;
+    s.library.set_games(&s.library.req(), games);
+    for i in (0..ALL.len()).filter(|i| *i != 1) {
+        let cover = DecodedPoster::new(picture(i, (300, 450)).0).unwrap();
+        s.library.push_decoded(gallery::id(i), cover);
+    }
+    settle(&mut s, d, &mut Pictures::default());
+    (s, console)
+}
+
+/// Focus goes to title `i`, one of the first two, on Home or in one of the two views of Games.
+fn go_to(s: &mut Shell, d: &Dump, view: &str, i: usize) {
+    use MenuDir::{Down, Left, Right};
+    if view != "home" {
+        s.settings.library_view = view.into();
+        s.switch_tab(Tab::Games);
+        settle(s, d, &mut Pictures::default());
+    }
+    let go = |s: &mut Shell, dir| {
+        s.handle_menu(MenuEvent::Move(dir));
+        draw(s, d, &mut d.surface(), 60);
+    };
+    // From the bar to the covers.
+    while !super::arrivals::covers(s).contains_key(&on_page(s)) {
+        go(s, Down);
+    }
+    // Both ways along the row: the shelf may have kept focus on a later title.
+    for dir in [Right, Right, Left, Left, Left, Left] {
+        if on_page(s).ends_with(&gallery::id(i)) {
+            return;
+        }
+        go(s, dir);
+    }
+    panic!("nothing leads to title {i} on {view}: {}", on_page(s));
+}
+
+/// A title whose cover is its name in type has that name once, and under it the line alone, as low as any
+/// other cover has its line. When its picture comes the name goes under it, and is never in both places.
+#[test]
+fn a_typed_face_is_not_named_again() {
+    const NAMES: [&str; 2] = ["Harbour Lights", "Northwind Trader"];
+    for (size, k) in [((1280, 800), 1.0), ((780, 1688), 2.0)] {
+        let d = Dump::blind(size, Some(k));
+        let (mut s, _console) = with_a_typed_face(&d);
+        for view in ["home", "grid", "shelf"] {
+            let [there, typed] = [0, 1].map(|i| {
+                go_to(&mut s, &d, view, i);
+                let (all, cover) = (words(&mut s, &d), super::arrivals::covers(&s));
+                let named = all.iter().filter(|w| w.0 == NAMES[i]).count();
+                assert_eq!(named, 1, "{size:?}, {view}: {all:?}");
+                let cover = cover[&on_page(&s)].0;
+                let under = all.iter().filter(|w| {
+                    let across = w.1.left < cover.right && cover.left < w.1.right;
+                    across && w.1.top >= cover.bottom && w.0 != NAMES[i]
+                });
+                let line = under.map(|w| w.1.top - cover.bottom).reduce(f32::min);
+                line.expect("a line under it")
+            });
+            let level = (there - typed).abs() < 0.5;
+            assert!(level, "{size:?}, {view}: {there} {typed}");
+        }
+        s.switch_tab(Tab::Hosts);
+        settle(&mut s, &d, &mut Pictures::default());
+        go_to(&mut s, &d, "home", 1);
+        let library = s.library.clone();
+        let mut name = || {
+            let all = said(&mut s, &d).into_iter();
+            let all: Vec<_> = all.filter(|w| w.0 == NAMES[1]).collect();
+            assert!(all.len() < 2, "{size:?}: twice {all:?}");
+            all.first().map(|w| w.1.top)
+        };
+        let typed = name().expect("focus is on it");
+        library.set_games(&library.req(), gallery::games(&ALL));
+        gallery::covers(&library);
+        let under = (0..60).map(|_| name()).last().flatten();
+        assert!(under.unwrap() > typed + 10.0, "{size:?}: {typed} {under:?}");
+    }
+}
+
 /// Writes the frames of [`LOOKS`] after `act`, each as `name` and its time. The pictures that are asked
 /// for come after a quarter of a second.
 pub(super) fn film(s: &mut Shell, d: &Dump, name: &str, act: impl FnOnce(&mut Shell)) {
@@ -703,6 +895,43 @@ fn dump_arrivals() {
     film(&mut s, &d, "settings", |s| _ = s.switch_tab(Tab::Settings));
     let (mut s, _console) = super::home::with_titles(&d.unseen(), &[]);
     film(&mut s, &d, "home", |_| ());
+}
+
+/// How the cover in focus opens on Home, and how it closes while the next one opens, for a look. Variables
+/// as [`Dump`] reads them.
+#[test]
+#[ignore]
+fn dump_openings() {
+    let d = Dump::from_env((1280, 800));
+    let (mut s, _console) = with_titles(&d.unseen(), &[]);
+    draw(&mut s, &d.unseen(), &mut d.unseen().surface(), 60);
+    film(&mut s, &d, "opens", |s| {
+        let inks = |s: &mut Shell| -> Vec<_> {
+            let all = said(s, &d.unseen()).into_iter();
+            all.map(|w| w.2).collect()
+        };
+        let (closed, mut shots) = (inks(s), Pictures::default());
+        while inks(s) == closed {
+            shots.serve(&s.library);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    });
+    film(&mut s, &d, "closes", |s| {
+        s.handle_menu(MenuEvent::Move(MenuDir::Right));
+    });
+}
+
+/// A focused title that has no picture, on Home and in both views of Games, for a look. Variables as
+/// [`Dump`] reads them.
+#[test]
+#[ignore]
+fn dump_typed_faces() {
+    let d = Dump::from_env((1280, 800));
+    let (mut s, _console) = with_a_typed_face(&d.unseen());
+    for view in ["home", "grid", "shelf"] {
+        go_to(&mut s, &d.unseen(), view, 1);
+        super::home::save(&mut s, &d, view);
+    }
 }
 
 /// Each flight of a cover for a look. Variables as [`Dump`] reads them.

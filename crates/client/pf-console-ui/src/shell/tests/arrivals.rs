@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 const RATE: f64 = 200.0;
 
 /// Where each cover or collection of the page in front is and how strong it is there, by its name.
-fn covers(s: &Shell) -> BTreeMap<String, (Rect, f32)> {
+pub(super) fn covers(s: &Shell) -> BTreeMap<String, (Rect, f32)> {
     let mut tree = s.picture.tree().borrow_mut();
     let around = tree.entered();
     let page = *s.picture.standing().last().unwrap();

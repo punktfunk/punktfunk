@@ -538,7 +538,8 @@ impl Fonts {
                 let left = offsets.first().map_or(pen as f32, |o| o.x);
                 let run = (at.x + left, pen as f32 - left);
                 let rows = (at.y - size as f32 * 0.8, at.y + size as f32 * 0.25);
-                crate::textprobe::run(canvas, part, run, rows, None, glyphs.contains(&0));
+                let missing = glyphs.contains(&0);
+                crate::textprobe::run(canvas, part, run, rows, color.a, None, missing);
             }
         }
         pen as f32
@@ -619,6 +620,7 @@ impl Fonts {
                     (baseline - size * 0.8) as f32,
                     (baseline + size * 0.25) as f32,
                 ),
+                color.a,
                 boxed.map(|b| b as f32),
                 missing,
             );
@@ -707,7 +709,15 @@ impl Fonts {
                 let rows = (at.y, at.y + entry.para.height());
                 let missing = entry.para.unresolved_glyphs().is_some_and(|n| n > 0);
                 let run = (at.x + lead, line);
-                crate::textprobe::run(canvas, text, run, rows, Some(max_w as f32), missing);
+                crate::textprobe::run(
+                    canvas,
+                    text,
+                    run,
+                    rows,
+                    color.a,
+                    Some(max_w as f32),
+                    missing,
+                );
             }
         }
         let size = (
