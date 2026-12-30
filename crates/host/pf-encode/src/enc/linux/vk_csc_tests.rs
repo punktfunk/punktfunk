@@ -1,11 +1,13 @@
 //! The colour shaders on the box GPU: a small picture through the session's own pipeline
-//! layout and cursor plane, its planes read back with no encoder behind them. Every expected code
-//! is computed here in f64.
+//! layout, cursor plane and reframe, its planes read back with no encoder behind them. Every
+//! expected code is computed here in f64.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use super::*;
+use crate::vk_reframe::Reframe;
 use crate::vk_util::{box_node, select_physical_device};
+use pf_frame::CursorOverlay;
 
 /// One `rgb2yuv*.comp`. A `pq` one is BT.2020 over PQ codes, the others BT.709 over sRGB codes.
 struct Shader {
@@ -13,6 +15,8 @@ struct Shader {
     spv: &'static [u8],
     bits: u32,
     pq: bool,
+    /// 4:2:0, stored as whole codes. The 4:4:4 shaders store the fraction.
+    halved: bool,
 }
 
 const HDR: Shader = Shader {
@@ -20,6 +24,13 @@ const HDR: Shader = Shader {
     spv: include_bytes!("rgb2yuv10.spv"),
     bits: 10,
     pq: true,
+    halved: true,
+};
+const HDR_444: Shader = Shader {
+    name: "rgb2yuv444_10",
+    spv: include_bytes!("rgb2yuv444_10.spv"),
+    halved: false,
+    ..HDR
 };
 const SDR_10: Shader = Shader {
     name: "rgb2yuv10_709",
@@ -160,17 +171,20 @@ impl Gpu {
         })
     }
 
-    /// `picture` (`size.0` codes a row) through `shader`.
+    /// `picture` (`size.0` codes a row) through `shader`, scaled to `out` first when that is
+    /// given, with `pointer` drawn as a session of the shader's colour draws it.
     unsafe fn convert(
         &self,
         shader: &Shader,
         full: bool,
         size: (u32, u32),
         picture: &[[u32; 3]],
+        pointer: Option<&CursorOverlay>,
+        out: Option<(u32, u32)>,
     ) -> Result<Planes> {
         let dev = &self.dev;
-        let (w, h) = size;
-        let div = 2;
+        let (w, h) = out.unwrap_or(size);
+        let div = 1 + u32::from(shader.halved);
         let ten = shader.bits == 10;
         let (rgb, luma, chroma) = if ten {
             (
@@ -219,6 +233,10 @@ impl Gpu {
         let (dsl, layout) = csc_layout(dev)?;
         let set = self.csc_set(dsl, [y.view, uv.view], cursor.img.view)?;
         let pipe = self.pipeline(shader.spv, layout, full)?;
+        let mut reframe = Reframe::default();
+        if let Some(out) = out {
+            reframe = Reframe::new(dev, &self.mem, [0, 0, size.0, size.1], out, shader.pq, 1)?;
+        }
 
         let cmd = dev.allocate_command_buffers(
             &vk::CommandBufferAllocateInfo::default()
@@ -232,8 +250,23 @@ impl Gpu {
         dev.cmd_copy_buffer_to_image(cmd, up.buffer, src.image, dst, &[region(0, size)]);
         let read = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         self.barrier(cmd, src.image, dst, read);
-        let cursor_pc = cursor.prep(dev, cmd, None, shader.pq)?;
-        bind_rgb(dev, self.sampler, set, src.view, None, self.light);
+        let mut cursor_pc = cursor.prep(dev, cmd, pointer, shader.pq)?;
+        let mut view = src.view;
+        if out.is_some() {
+            view = reframe.record(
+                dev,
+                cmd,
+                0,
+                self.sampler,
+                view,
+                cursor.img.view,
+                cursor_pc,
+                None,
+                self.light,
+            );
+            cursor_pc = [0; 4];
+        }
+        bind_rgb(dev, self.sampler, set, view, None, self.light);
         self.barrier(cmd, y.image, undefined, general);
         self.barrier(cmd, uv.image, undefined, general);
         let compute = vk::PipelineBindPoint::COMPUTE;
@@ -425,7 +458,8 @@ fn chroma_is_the_average_of_light(shader: &Shader) {
     let gpu = unsafe { Gpu::open() }.expect("a Vulkan compute device");
     for full in [true, false] {
         // SAFETY: as above; `picture` holds `W * H` pixels.
-        let got = unsafe { gpu.convert(shader, full, (W, H), &picture) }.expect("convert");
+        let got =
+            unsafe { gpu.convert(shader, full, (W, H), &picture, None, None) }.expect("convert");
         let what = format!("{} full {full}", shader.name);
         for (i, (&got, codes)) in got.y.iter().zip(&picture).enumerate() {
             let want = shader.ycc(full, codes.map(|c| f64::from(c) / shader.top()))[0];
@@ -466,4 +500,71 @@ fn hdr_chroma_is_the_average_of_light() {
 fn sdr_chroma_is_the_average_of_light() {
     chroma_is_the_average_of_light(&SDR);
     chroma_is_the_average_of_light(&SDR_10);
+}
+
+/// A pointer from clear to solid, black and white, over black and over white. Its coverage
+/// mixes light on a PQ picture and codes on an SDR one, in the converter and in the reframe.
+#[test]
+#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+fn the_pointer_mixes_light_over_a_pq_picture() {
+    const SIDE: u32 = 16;
+    const COVERAGE: [u8; 4] = [0, 77, 128, 255];
+    // Black and white pointer rows; black and white picture columns.
+    let ink = |y: u32| if y < SIDE / 2 { 0u8 } else { 255 };
+    let lit = |x: u32| x >= SIDE / 2;
+    let rgba: Vec<u8> = (0..SIDE * SIDE)
+        .flat_map(|i| {
+            let ink = ink(i / SIDE);
+            [ink, ink, ink, COVERAGE[(i % SIDE % 4) as usize]]
+        })
+        .collect();
+    let pointer = CursorOverlay {
+        x: 0,
+        y: 0,
+        w: SIDE,
+        h: SIDE,
+        rgba: std::sync::Arc::new(rgba.clone()),
+        serial: 1,
+        hot_x: 0,
+        hot_y: 0,
+        visible: true,
+    };
+    // SAFETY: a device of this test's own, driven from this thread alone.
+    let gpu = unsafe { Gpu::open() }.expect("a Vulkan compute device");
+    for shader in [&HDR, &HDR_444, &SDR_10, &SDR] {
+        let uploaded = if shader.pq {
+            pf_frame::hdr::srgb_rgba_to_pq(&rgba)
+        } else {
+            rgba.clone()
+        };
+        let picture: Vec<_> = (0..SIDE * SIDE)
+            .map(|i| [if lit(i % SIDE) { shader.white() } else { 0 }; 3])
+            .collect();
+        for out in [None, Some((SIDE, SIDE))] {
+            // SAFETY: as above; `picture` holds `SIDE * SIDE` pixels.
+            let got =
+                unsafe { gpu.convert(shader, true, (SIDE, SIDE), &picture, Some(&pointer), out) }
+                    .expect("convert");
+            for (i, got) in got.y.iter().enumerate() {
+                let under = f64::from(picture[i][0]) / shader.top();
+                let over = f64::from(uploaded[i * 4]) / 255.0;
+                let a = f64::from(rgba[i * 4 + 3]) / 255.0;
+                let mix = |over: f64, under: f64| under + (over - under) * a;
+                let want = if shader.pq && a > 0.0 && a < 1.0 {
+                    shader.signal(mix(shader.light(over), shader.light(under)))
+                } else {
+                    mix(over, under)
+                };
+                // Half a code of rounding. The reframe's half floats may cut half a code more.
+                let slack = if out.is_some() { 1.1 } else { 0.6 };
+                assert!(
+                    (got - want * shader.top()).abs() < slack,
+                    "{} reframed {}: pixel {i} is {got}, want {:.2}",
+                    shader.name,
+                    out.is_some(),
+                    want * shader.top()
+                );
+            }
+        }
+    }
 }

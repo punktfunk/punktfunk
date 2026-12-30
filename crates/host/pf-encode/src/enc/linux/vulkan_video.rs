@@ -3345,6 +3345,7 @@ impl Encoder for VulkanVideoEncoder {
                 &self.mem_props,
                 rect,
                 (self.spec.width, self.spec.height),
+                self.spec.is_hdr,
                 self.frames.len(),
             )?
         });

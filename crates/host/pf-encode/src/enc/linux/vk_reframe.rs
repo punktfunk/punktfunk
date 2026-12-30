@@ -40,12 +40,14 @@ pub(crate) struct Reframe {
 }
 
 impl Reframe {
-    /// Build the stage for `slots` ring slots. On error everything built so far is released.
+    /// Build the stage for `slots` ring slots. `pq` says the source and the cursor hold PQ codes:
+    /// they are blended as light. On error everything built so far is released.
     pub(crate) unsafe fn new(
         device: &ash::Device,
         mem_props: &vk::PhysicalDeviceMemoryProperties,
         crop: [u32; 4],
         out: (u32, u32),
+        pq: bool,
         slots: usize,
     ) -> Result<Reframe> {
         let mut me = Reframe {
@@ -53,7 +55,7 @@ impl Reframe {
             out,
             ..Default::default()
         };
-        match me.build(device, mem_props, slots) {
+        match me.build(device, mem_props, pq, slots) {
             Ok(()) => Ok(me),
             Err(e) => {
                 me.destroy(device);
@@ -66,6 +68,7 @@ impl Reframe {
         &mut self,
         device: &ash::Device,
         mem_props: &vk::PhysicalDeviceMemoryProperties,
+        pq: bool,
         slots: usize,
     ) -> Result<()> {
         let binding = |b: u32, t: vk::DescriptorType| {
@@ -98,6 +101,12 @@ impl Reframe {
         let spv = ash::util::read_spv(&mut std::io::Cursor::new(REFRAME_SPV))?;
         let shader =
             device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spv), None)?;
+        // `PQ` is constant 0: an SDR session's pipeline holds none of the PQ code.
+        let pq = vk::Bool32::from(pq).to_ne_bytes();
+        let entry = [vk::SpecializationMapEntry::default().size(pq.len())];
+        let spec = vk::SpecializationInfo::default()
+            .map_entries(&entry)
+            .data(&pq);
         let pipe = device.create_compute_pipelines(
             vk::PipelineCache::null(),
             &[vk::ComputePipelineCreateInfo::default()
@@ -106,7 +115,8 @@ impl Reframe {
                     vk::PipelineShaderStageCreateInfo::default()
                         .stage(vk::ShaderStageFlags::COMPUTE)
                         .module(shader)
-                        .name(c"main"),
+                        .name(c"main")
+                        .specialization_info(&spec),
                 )],
             None,
         );

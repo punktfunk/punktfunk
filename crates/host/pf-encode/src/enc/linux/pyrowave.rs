@@ -2028,6 +2028,7 @@ impl Encoder for PyroWaveEncoder {
                 &self.mem_props,
                 rect,
                 (self.width, self.height),
+                self.pq,
                 1,
             )?;
             if let Some(mut old) = self.reframe.replace(fresh) {

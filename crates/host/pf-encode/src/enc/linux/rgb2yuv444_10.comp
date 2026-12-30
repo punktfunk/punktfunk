@@ -4,9 +4,8 @@
 // Same coefficients and store layout (the wavelet clients' planar CSC decodes both layouts
 // identically), same cursor-as-metadata blend, same source-edge clamp for the coded extent.
 //
-// The source samples are ALREADY PQ-encoded BT.2020 R'G'B' (gamescope composites into the PQ
-// container; see packaging/gamescope), so this is a pure 3x3 matrix on the code values — there
-// is no transfer function to apply here, and applying one would be wrong.
+// The source samples are PQ-encoded BT.2020 R'G'B', and BT.2020 NCL defines its 3x3 matrix on
+// those coded values, so the matrix takes no transfer function. The cursor blend mixes light.
 //
 // STORE LAYOUT. `r16`/`rg16` planes carry the 10-bit value in the HIGH bits (`code10 << 6`,
 // the P010-style layout pyrowave's encoder contract wants) — the `CODE10` factor below. See
@@ -48,14 +47,27 @@ const float CODE10 = 64.0 / 65535.0;
 //   Cr = 512 + 1023*(R' - Y')/1.4746
 float lumaY(vec3 c) { return 268.7421*c.r + 693.5940*c.g + 60.6639*c.b; }
 
+// PQ (ST 2084) signal in 0..1 to light in nits, and back.
+vec3 pqToNits(vec3 e) {
+    vec3 p = pow(max(e, vec3(0.0)), vec3(1.0 / 78.84375));
+    return 10000.0 * pow(max(p - 0.8359375, vec3(0.0)) / (18.8515625 - 18.6875 * p), vec3(1.0 / 0.1593017578125));
+}
+vec3 nitsToPq(vec3 n) {
+    vec3 p = pow(clamp(n / 10000.0, 0.0, 1.0), vec3(0.1593017578125));
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));
+}
+
 // Blend the cursor over `col` at frame pixel `p`, when `p` falls inside the cursor rectangle.
-// The host uploads the cursor PQ-encoded (`CursorOverlay::pq_rgba`), so this mixes PQ codes.
+// The picture and the uploaded cursor are both PQ (`CursorOverlay::pq_rgba`): a partly covered
+// pixel mixes their light.
 vec3 withCursor(ivec2 p, vec3 col) {
     if (pc.curSize.x <= 0) return col;
     ivec2 cp = p - pc.curOrigin;
     if (cp.x < 0 || cp.y < 0 || cp.x >= pc.curSize.x || cp.y >= pc.curSize.y) return col;
     vec4 c = texelFetch(cursorTex, cp, 0);
-    return mix(col, c.rgb, c.a);
+    if (c.a <= 0.0) return col;
+    if (c.a >= 1.0) return c.rgb;
+    return nitsToPq(mix(pqToNits(col), pqToNits(c.rgb), c.a));
 }
 
 // Clamp every fetch to the source edge, as the 4:2:0 siblings do. The planes here are the
