@@ -63,8 +63,9 @@
 #
 # The Mac app carries the files extension io.unom.punktfunk.files, which needs its own two
 # profiles on the runner: "Punktfunk macOS Files App Store Distribution" and "Punktfunk macOS
-# Files Developer ID", each with App Groups. Without the second, the DMG ships without the
-# extension and the host's copied files don't paste.
+# Files Developer ID", each with App Groups. Without the first, the App Store export fails and no
+# Mac build reaches TestFlight. Without the second, the DMG ships without the extension and the
+# host's copied files don't paste.
 #
 # Signing setup (no keychain secrets): the runner is a system-domain LaunchDaemon run as the CI
 # user (scripts/ci/setup-macos-runner.sh), and it signs from that user's **login keychain**
@@ -293,6 +294,15 @@ jobs:
         working-directory: clients/apple
         run: swift test
 
+      # The package has no files extension, so `swift test` skips it, and `distribute` builds the
+      # Mac app only after the merge.
+      - name: Build the Mac app's files extension
+        working-directory: clients/apple
+        run: |
+          xcodebuild -project Punktfunk.xcodeproj -scheme PunktfunkFilesExtension \
+            -destination 'generic/platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO build
+
       # `swift build`/`swift test` above compile for the HOST only, so nothing in an
       # `#if os(iOS)` or `#if os(tvOS)` region is type-checked by them (StreamViewIOS, TouchMouse,
       # SiriRemotePointer and VirtualPadLayer among them). The jobs that build those platforms for
@@ -301,14 +311,6 @@ jobs:
       # Simulator destinations and CODE_SIGNING_ALLOWED=NO: this asks the type-checker the question,
       # not the signing stack. The failure mode being caught is Swift's "unable to type-check this
       # expression in reasonable time", which is expensive to bisect once it is on main.
-      # Not in the package, and `distribute` runs its Mac steps after the merge.
-      - name: Build the Mac app's files extension
-        working-directory: clients/apple
-        run: |
-          xcodebuild -project Punktfunk.xcodeproj -scheme PunktfunkFilesExtension \
-            -destination 'generic/platform=macOS' \
-            CODE_SIGNING_ALLOWED=NO build
-
       - name: Build the iOS app (type-check the os(iOS) regions)
         working-directory: clients/apple
         run: |
