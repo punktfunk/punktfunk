@@ -60,6 +60,7 @@ The patches here add the missing half, and nothing else. See
 | `0067-steamcompmgr-let-a-client-keep-the-X-focus-on-its-ow.patch` | The FocusOut handler takes the X focus back when it leaves the keyboard target's window, and counts a menu of that same window as elsewhere. Steam's desktop client focuses each menu as it maps and closes one that loses focus, so its menus closed at once. The focus now stays on an override-redirect window of the same app and is taken back when the menu closes. Overlays, `GAMESCOPE_NO_FOCUS` windows (`0008`) and Proton's windows (`_WINE_HWND_STYLE`) keep upstream's rule | **Yes** — any client that focuses its own menus is affected |
 | `0068-pipewire-paint-a-first-frame-for-a-consumer-that-att.patch` | The capture pushes a frame when a commit it shows changed since its last push, whoever that push went to. A host that came back to a kept session whose app stood still got no frame, took the display for dead and closed it, and the app with it. Each start of a stream now repaints once | **Yes** — upstream keeps the same memory across consumers |
 | `0069-wlserver-scroll-at-the-pointer-after-Steam-s-cursor-.patch` | gamescope tells Steam the pointer is in the corner of its window when the cursor hides, so a scroll without a motion landed there and moved nothing. A wheel turn over Steam now gives it the real position first and shows the cursor, and scrolling keeps a visible cursor from hiding. A cursor hidden over a game stays hidden | **Yes** — upstream sends the wheel to that corner too |
+| `0070-shaders-average-P010-capture-chroma-as-light.patch` | The P010 passes averaged a chroma sample's taps as the codes the composite holds. The mean of two PQ codes is far darker than the mean of their light, so thin coloured detail in an HDR stream lost its colour and coloured text got fringes. The taps are now decoded, averaged and encoded once, as the NV12 passes do through their sRGB view. The curve is the composite's own: PQ for HDR, sRGB for 10-bit SDR. A flat area keeps its codes | **Yes** — with `0015`, whose pass it corrects |
 
 ### Why the headless patch matters
 
@@ -497,6 +498,16 @@ PATH="$STAGE/usr/lib/punktfunk/gamescope:$PATH" "$STAGE/usr/bin/punktfunk-gamesc
 ```
 
 `+pfhdr57`, and Bazzite's own gamescope, send the wheel to (1279, 719).
+
+### Capture chroma regression
+
+`check-capture-chroma.sh` cuts the chroma average and its curves out of a patched gamescope tree and
+runs them on the CPU in float32. It fails when P010 chroma is not the average of light, or when a flat
+area changes its code. It needs a C++ compiler and no GPU:
+
+```sh
+sh "$PF/packaging/gamescope/check-capture-chroma.sh" /path/to/patched/gamescope
+```
 
 ## Rebase policy
 
