@@ -313,6 +313,10 @@ pub(crate) fn prepare_serve(args: ServeArgs) -> Result<(mgmt::Options, native::N
     let role = pf_paths::seat::role();
     let gamestream =
         pf_host_config::config().gamestream && !role.is_door() && !role.follows_contract();
+    // A host that ended during a game left the session's controllers in the player's emulator.
+    if !role.is_door() {
+        std::thread::spawn(|| crate::emulators::revert_players(None));
+    }
     // One host per box keeps the managed emulators current: the one that installs them.
     if !role.is_door() && !role.follows_contract() {
         crate::emulators::keep_updated();

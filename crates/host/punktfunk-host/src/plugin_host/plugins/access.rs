@@ -1847,18 +1847,21 @@ impl AccessStore {
 
     /// A plugin asks for an emulator. The row carries the folder the install lands in, so the
     /// operator's yes installs first and then grants it like any folder; the folder need not
-    /// exist yet, which is why this skips the path rules a plain request goes through.
+    /// exist yet, which is why this skips the path rules a plain request goes through. The grant
+    /// outlives a removal, so it answers only while the emulator is `installed`.
     pub fn request_emulator(
         &self,
         id: &str,
         emulator: &str,
+        installed: bool,
         path: &Path,
         reason: Option<String>,
     ) -> io::Result<Mutation<RequestOutcome>> {
-        self.request_managed(id, path, reason, Some(emulator), None, false)
+        self.request_managed(id, path, reason, Some(emulator), None, false, installed)
     }
 
-    /// A plugin asks for a libretro core: the row's folder is RetroArch's cores folder.
+    /// A plugin asks for a libretro core that isn't there: the row's folder is RetroArch's cores
+    /// folder, whose grant says nothing about this core.
     pub fn request_core(
         &self,
         id: &str,
@@ -1866,7 +1869,7 @@ impl AccessStore {
         path: &Path,
         reason: Option<String>,
     ) -> io::Result<Mutation<RequestOutcome>> {
-        self.request_managed(id, path, reason, None, Some(core), false)
+        self.request_managed(id, path, reason, None, Some(core), false, false)
     }
 
     /// A plugin asks to move emulator saves: one row on the folder the grant lands on.
@@ -1876,9 +1879,11 @@ impl AccessStore {
         path: &Path,
         reason: Option<String>,
     ) -> io::Result<Mutation<RequestOutcome>> {
-        self.request_managed(id, path, reason, None, None, true)
+        self.request_managed(id, path, reason, None, None, true, true)
     }
 
+    /// `granted` is whether a grant on `path` answers the request.
+    #[allow(clippy::too_many_arguments, reason = "one row's fields")]
     fn request_managed(
         &self,
         id: &str,
@@ -1887,6 +1892,7 @@ impl AccessStore {
         emulator: Option<&str>,
         core: Option<&str>,
         saves: bool,
+        granted: bool,
     ) -> io::Result<Mutation<RequestOutcome>> {
         let _guard = self.exclusive()?;
         let access = self.load_access()?;
@@ -1909,13 +1915,14 @@ impl AccessStore {
             outcome: o.into(),
             network: false,
         };
-        let answer = if entry.grants.iter().any(|g| same(&g.path)) {
+        let holds = entry.grants.iter().any(|g| same(&g.path));
+        let answer = if holds && granted {
             outcome("granted")
         } else if entry.denied.iter().any(|d| same(d)) {
             outcome("denied")
         } else if seen {
             outcome("pending")
-        } else if entry.grants.len() >= MAX_GRANTS {
+        } else if !holds && entry.grants.len() >= MAX_GRANTS {
             outcome("refused:grant_limit")
         } else if pending.len() >= MAX_PENDING {
             outcome("refused:pending_limit")
@@ -3539,7 +3546,7 @@ mod tests {
         let app = root.join("linkhome/u/.local/share/punktfunk/emulators/azahar/app");
         let store = f.store();
         store
-            .request_emulator("demo", "azahar", &app, None)
+            .request_emulator("demo", "azahar", false, &app, None)
             .unwrap();
         std::fs::create_dir_all(&app).unwrap();
         let snap = store
@@ -3549,6 +3556,17 @@ mod tests {
         assert!(snap.pending.is_empty());
         let real = app.canonicalize().unwrap();
         assert_eq!(snap.grants[0].path, real.to_string_lossy());
+        // The grant answers while the emulator is there, and a removed one is asked for again.
+        let ask = |installed| {
+            let asked = store.request_emulator("demo", "azahar", installed, &app, None);
+            asked.unwrap().value.outcome
+        };
+        assert_eq!(
+            (ask(true), ask(false)),
+            ("granted".into(), "pending".into())
+        );
+        let core = store.request_core("demo", "snes9x", &app, None).unwrap();
+        assert_eq!(core.value.outcome, "pending");
     }
 
     /// One emulator asked for under both spellings of a linked home is one row, and a second
@@ -3566,7 +3584,10 @@ mod tests {
             root.join("var/home").join(tail),
         );
         let store = f.store();
-        let ask = |p: &Path| store.request_emulator("demo", "cemu", p, None).unwrap();
+        let ask = |p: &Path| {
+            let asked = store.request_emulator("demo", "cemu", false, p, None);
+            asked.unwrap()
+        };
         assert!(ask(&linked).changed);
         let again = ask(&real);
         assert_eq!(

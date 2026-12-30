@@ -521,6 +521,12 @@ pub fn offered(id: &str) -> hermir::Result<bool> {
     Ok(entry.channels.get(h.os()).is_some())
 }
 
+/// Whether this host has a copy of `id`, its own or one it found.
+pub fn installed(id: &str) -> bool {
+    let copies = open().and_then(|h| h.emulator(id)?.copies());
+    copies.is_ok_and(|c| !c.is_empty())
+}
+
 /// Installs (or reinstalls) `id` and makes its folder exist, so the grant that follows has a
 /// directory to land on even when the copy itself is a Flatpak. On a Linux box with seats every
 /// copy is box-wide: a Flatpak through [`install_box_wide`], an AppImage or archive through
@@ -534,7 +540,7 @@ pub fn install(id: &str, progress: &dyn hermir::progress::Progress) -> hermir::R
     crate::plugins::open_for_players(&home);
     let row = match box_flatpak(emulator.entry()).filter(|_| box_wide()) {
         Some(app) => install_box_wide(&h, id, app)?,
-        None if box_wide() => install_box_archive(&h, id)?,
+        None if box_wide() => install_box_archive(&h, id, true)?,
         None => as_store(id, || emulator.install(progress))?,
     };
     std::fs::create_dir_all(&home).map_err(|e| hermir::Error::Io {
@@ -546,21 +552,112 @@ pub fn install(id: &str, progress: &dyn hermir::progress::Progress) -> hermir::R
     Ok(row)
 }
 
+/// An emulator's settings and saves, where they are this account's alone.
+#[derive(Debug, PartialEq)]
+enum OwnData {
+    /// They go with the copy: a Flatpak deletes its own, a portable copy keeps them inside.
+    InCopy,
+    /// This folder, once the copy is gone.
+    Folder(PathBuf),
+}
+
+/// Whether a removal can delete the settings and saves of the managed copy `row` too.
+/// `copies` are this machine's ([`Hermir::installs`]).
+pub fn purgeable(row: &Installed, copies: &[hermir::Install]) -> bool {
+    own_data(row, copies).is_some()
+}
+
+fn own_data(row: &Installed, copies: &[hermir::Install]) -> Option<OwnData> {
+    let one_for_all =
+        cfg!(windows) && (pf_paths::seat::role().is_seat_host() || crate::seats::enabled());
+    own_data_in(
+        row,
+        copies,
+        &home_of(&row.emulator),
+        box_wide(),
+        one_for_all,
+    )
+}
+
+/// `None` where deleting them would take more than this account's: another copy reads the same
+/// folder, or `one_for_all` accounts play the copy in `home`. Also `None` for data outside
+/// `home` on Windows and macOS: a Windows host is SYSTEM and deletes nothing in a player's
+/// profile, and ScummVM's folder on macOS is all of `~/Library`.
+fn own_data_in(
+    row: &Installed,
+    copies: &[hermir::Install],
+    home: &Path,
+    box_wide: bool,
+    one_for_all: bool,
+) -> Option<OwnData> {
+    let same = copies.iter().filter(|c| c.emulator == row.emulator);
+    let (mine, others): (Vec<_>, Vec<_>) = same.partition(|c| c.exe == row.exe);
+    let root = mine.first()?.config_root.as_deref()?;
+    if !root.has_root()
+        || others
+            .iter()
+            .any(|c| c.config_root.as_deref() == Some(root))
+    {
+        return None;
+    }
+    match &row.exe {
+        hermir::Exe::FlatpakRun(app) if box_wide => {
+            let data = Path::new(".var/app").join(app);
+            let folder = root.ancestors().find(|dir| dir.ends_with(&data))?;
+            Some(OwnData::Folder(folder.into()))
+        }
+        hermir::Exe::FlatpakRun(_) => Some(OwnData::InCopy),
+        hermir::Exe::Path(_) if root.starts_with(home) => (!one_for_all).then_some(OwnData::InCopy),
+        hermir::Exe::Path(_) => cfg!(target_os = "linux").then(|| OwnData::Folder(root.into())),
+        _ => None,
+    }
+}
+
 /// Removes the managed copy where its row says it went: a box-wide copy through the seat
-/// supervisor, which purges root's data of a Flatpak and never a person's. A purge deletes the
-/// emulator's folder whole and never through a link in it. Any other remove opens `app` to
-/// players again first, so a folder moved in with its own ACL is theirs, then runs as
-/// [`as_store`] lets it.
+/// supervisor. With seats turned off no supervisor runs, and a system Flatpak goes as this
+/// account may remove it. Any other remove opens `app` to players again first, so a folder moved
+/// in with its own ACL is theirs, then runs as [`as_store`] lets it. `purge` also deletes the
+/// settings and saves, never through a link in them, and is refused before anything goes when
+/// they aren't this account's alone ([`own_data`]).
 pub fn remove(id: &str, purge: bool) -> hermir::Result<()> {
     let h = open()?;
     let emulator = h.emulator(id)?;
-    match emulator.managed()? {
+    let row = emulator.managed()?;
+    let own =
+        match row.as_ref().filter(|_| purge) {
+            Some(row) => Some(own_data(row, &h.installs()?).ok_or_else(|| {
+                place(id, "its settings and saves can't be deleted with it".into())
+            })?),
+            None => None,
+        };
+    remove_copy(&h, &emulator, row, purge)?;
+    let Some(OwnData::Folder(dir)) = own else {
+        return Ok(());
+    };
+    match std::fs::remove_dir_all(&dir) {
+        Err(source) if source.kind() != std::io::ErrorKind::NotFound => Err(hermir::Error::Io {
+            op: "delete",
+            path: dir,
+            source,
+        }),
+        _ => Ok(()),
+    }
+}
+
+fn remove_copy(
+    h: &Hermir,
+    emulator: &hermir::EmulatorHandle<'_>,
+    row: Option<Installed>,
+    purge: bool,
+) -> hermir::Result<()> {
+    let id = emulator.entry().id.as_str();
+    match row {
         Some(Installed {
             exe: hermir::Exe::FlatpakRun(app),
             installation: Some(hermir::FlatpakInstallation::System),
             ..
-        }) => {
-            supervisor(id, Command::RemoveFlatpak { id: app, purge })?;
+        }) if box_wide() => {
+            supervisor(id, Command::RemoveFlatpak { id: app })?;
             let _lock = h.store().lock()?;
             h.store().forget(id)
         }
@@ -615,11 +712,16 @@ fn install_box_wide(h: &Hermir, id: &str, app: &str) -> hermir::Result<Installed
     Ok(row)
 }
 
-/// `id`'s archive build installed for every account by the seat supervisor, or updated when it
-/// is there, and recorded here as the supervisor answered it, so it updates and shows like a
-/// copy of this account's own. This account's own copy goes; its data is in this account's home.
-fn install_box_archive(h: &Hermir, id: &str) -> hermir::Result<Installed> {
-    let row = match supervisor(id, Command::InstallEmulator { id: id.into() })? {
+/// `id`'s archive build installed for every account by the seat supervisor, updated when it is
+/// there, or placed again with `reinstall`. Recorded here as the supervisor answered it, so it
+/// updates and shows like a copy of this account's own. This account's own copy goes; its data
+/// is in this account's home.
+fn install_box_archive(h: &Hermir, id: &str, reinstall: bool) -> hermir::Result<Installed> {
+    let install = Command::InstallEmulator {
+        id: id.into(),
+        reinstall,
+    };
+    let row = match supervisor(id, install)? {
         CommandResult::Emulator { row: Some(row), .. } => row,
         other => return Err(place(id, format!("the seat supervisor answered {other:?}"))),
     };
@@ -670,11 +772,34 @@ const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// The first pass waits out the host's start; a pass that finds someone playing waits this long.
 const UPDATE_WAIT: Duration = Duration::from_secs(15 * 60);
 
-/// Held by an update and by a launch's prepare: a launch never starts a copy being replaced.
-static UPDATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The emulator whose archive copy an update replaces now. A launch of that one waits
+/// ([`not_updating`]); every other launch goes on through its download.
+static UPDATING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static UPDATED: std::sync::Condvar = std::sync::Condvar::new();
 
-fn updating() -> std::sync::MutexGuard<'static, ()> {
-    UPDATING.lock().unwrap_or_else(|e| e.into_inner())
+/// Clears [`UPDATING`] when the update ends, a panic included.
+struct Updating;
+
+impl Updating {
+    fn begin(id: &str) -> Self {
+        *UPDATING.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.into());
+        Self
+    }
+}
+
+impl Drop for Updating {
+    fn drop(&mut self) {
+        *UPDATING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        UPDATED.notify_all();
+    }
+}
+
+/// Waits for an update of `id` to end. No other starts while the guard lives.
+fn not_updating(id: &str) -> std::sync::MutexGuard<'static, Option<String>> {
+    let now = UPDATING.lock().unwrap_or_else(|e| e.into_inner());
+    UPDATED
+        .wait_while(now, |u| u.as_deref() == Some(id))
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// Keeps every managed copy on its channel's newest release: a pass a day, never while a stream
@@ -698,9 +823,9 @@ pub fn keep_updated() {
 /// One pass over the managed copies. A box-wide copy updates through the seat supervisor, any
 /// other copy through hermir, an archive through [`update_archive`]. An AppImage or archive waits
 /// while a process runs from its folder, whose files the update replaces; a Flatpak updates
-/// beside a running copy. On a Linux box with seats an archive copy of this account's own moves
-/// box-wide, so every seat can play it. The prefix's grant comes first: its first walk over every
-/// copy must not hold a launch back.
+/// beside a running copy. A copy whose program is gone stays gone. On a Linux box with seats an
+/// archive copy of this account's own moves box-wide, so every seat can play it. The prefix's
+/// grant comes first: its first walk over every copy must not hold a launch back.
 fn update_all() {
     #[cfg(windows)]
     grant_store();
@@ -713,7 +838,7 @@ fn update_all() {
         let Ok(emulator) = h.emulator(id) else {
             continue;
         };
-        let row = match emulator.managed() {
+        let row = match emulator.managed_here() {
             Ok(Some(row)) => row,
             Ok(None) => continue,
             Err(error) => {
@@ -721,10 +846,11 @@ fn update_all() {
                 continue;
             }
         };
-        let _held = updating();
+        let archive = matches!(row.exe, hermir::Exe::Path(_));
+        let _held = archive.then(|| Updating::begin(id));
         let updated = match &row.exe {
             hermir::Exe::FlatpakRun(app)
-                if row.installation == Some(hermir::FlatpakInstallation::System) =>
+                if box_wide() && row.installation == Some(hermir::FlatpakInstallation::System) =>
             {
                 update_box_wide(&h, id, app, &row)
             }
@@ -789,7 +915,7 @@ fn update_box_wide(
 /// A box-wide archive copy's update, which the seat supervisor holds back while anyone plays
 /// it; `Some` when the release moved or the copy moved box-wide.
 fn update_box_archive(h: &Hermir, id: &str, row: &Installed) -> hermir::Result<Option<Installed>> {
-    let fresh = install_box_archive(h, id)?;
+    let fresh = install_box_archive(h, id, false)?;
     let moved = !boxed(row) || fresh.release != row.release || fresh.version != row.version;
     Ok(moved.then_some(fresh))
 }
@@ -805,8 +931,11 @@ fn in_use(id: &str) -> bool {
         .is_empty()
 }
 
-/// One Flatpak change by the seat supervisor; its refusal is `id`'s, in its words.
+/// One box-wide change by the seat supervisor, which refuses a second one meanwhile: this host's
+/// wait their turn here. Its refusal is `id`'s, in its words.
 fn supervisor(id: &str, command: Command) -> hermir::Result<CommandResult> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     crate::seats::call(command).map_err(|e| place(id, e.message))
 }
 
@@ -853,32 +982,26 @@ pub fn install_core(
 
 /// Whether RetroArch's cores folder `dir` already holds `core`, under the name hermir gives it.
 pub fn has_core(dir: &Path, core: &str) -> bool {
-    core_file(dir, core).is_file()
-}
-
-fn core_file(dir: &Path, core: &str) -> PathBuf {
-    dir.join(format!(
-        "{core}_libretro.{}",
-        std::env::consts::DLL_EXTENSION
-    ))
+    let ext = std::env::consts::DLL_EXTENSION;
+    dir.join(format!("{core}_libretro.{ext}")).is_file()
 }
 
 /// A core moved in from an admin-only folder keeps that folder's ACL, and the player's RetroArch
 /// can't load it. The cores folder is the player's, so the core gets the player's read and
 /// execute ACE through one handle that refuses a link on the way, never a copy by path.
 #[cfg(windows)]
-fn open_core(dir: &Path, core: &str) {
+fn open_core(path: &Path) {
     use pf_paths_win::player::{grant_on_file, READ_EXECUTE};
-    let path = core_file(dir, core);
-    if !path.is_file() || !pf_paths_win::admin_only_acl(&path) {
+    if !path.is_file() || !pf_paths_win::admin_only_acl(path) {
         return;
     }
     let Some(sid) = crate::windows::theme::session_sid() else {
         return;
     };
-    match grant_on_file(&path, &sid, READ_EXECUTE) {
-        Ok(()) => tracing::debug!(core, path = %path.display(), "core opened to the player"),
-        Err(error) => tracing::warn!(core, %error, "core left unreadable to the player"),
+    let core = path.display();
+    match grant_on_file(path, &sid, READ_EXECUTE) {
+        Ok(()) => tracing::debug!(%core, "core opened to the player"),
+        Err(error) => tracing::warn!(%core, %error, "core left unreadable to the player"),
     }
 }
 
@@ -2307,14 +2430,60 @@ pub fn in_catalog(id: &str) -> bool {
     .any(|known| known == id)
 }
 
-/// Before an `emulator` entry starts: the RetroArch core it names when this host's RetroArch
-/// lacks it, and on Windows readable by the player, every copy past its first-run questions, the
-/// platform's firmware from the plugin's `firmware/<platform>` when it staged some, and the
-/// launch's `pads` as players (a session's, or the desk's from `desk_pads`). The emulator's own
-/// update check goes off, and a stream's `screen` sets the render scale of a copy still at 1×.
-/// Only this launch's exit reverts them: their count comes back, for [`revert_players`]. What it
-/// did goes to the log. A stream's launch waits for the client's pads, at most [`SETTLE_ALL`],
-/// and never on the rest to succeed.
+/// The argument `name` of an `emulator` launch.
+fn launch_arg<'a>(spec: &'a crate::library::LaunchSpec, name: &str) -> Option<&'a str> {
+    let mut args = spec.args.iter().flatten();
+    args.find(|a| a.name == name).map(|a| a.value.as_str())
+}
+
+/// Whether `library_id` starts in a catalog emulator.
+pub(crate) fn runs(library_id: &str) -> bool {
+    let launch = crate::library::entry_for_library_id(library_id).and_then(|e| e.launch);
+    launch.is_some_and(|s| s.kind == "emulator")
+}
+
+/// The RetroArch core `library_id`'s launch runs in, named by the entry or the platform's own
+/// from the catalog, when this host's RetroArch lacks it. A core that is there is readable by
+/// the player after this, on Windows.
+pub(crate) fn missing_core(library_id: &str) -> Option<String> {
+    let entry = crate::library::entry_for_library_id(library_id)?;
+    let spec = entry.launch.filter(|s| s.kind == "emulator")?;
+    let (platform, file) = (launch_arg(&spec, "platform")?, launch_arg(&spec, "file")?);
+    let core = launch_arg(&spec, "core").filter(|c| valid_core(c));
+    let launch = launch_spec(&spec.value, platform, Path::new(file), core).ok()?;
+    #[cfg(windows)]
+    if let Some(core) = launch.args.iter().find(|a| a.ends_with("_libretro.dll")) {
+        open_core(Path::new(core));
+    }
+    launch.missing_core
+}
+
+/// Downloads the core `library_id`'s launch lacks ([`missing_core`]), about 10 MB, and answers
+/// whether it is there now. Another download of the same core is waited out. Blocks.
+pub(crate) fn fetch_core(library_id: &str) -> bool {
+    while let Some(core) = missing_core(library_id) {
+        match install_core(&core, &hermir::progress::Quiet) {
+            Ok(path) => {
+                tracing::info!(core, path = %path.display(), "core installed for the launch");
+                return missing_core(library_id).is_none();
+            }
+            Err(hermir::Error::Locked(_)) => std::thread::sleep(Duration::from_millis(500)),
+            Err(error) => {
+                tracing::warn!(core, %error, "core not installed for the launch");
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Before an `emulator` entry starts: every copy past its first-run questions, the platform's
+/// firmware from the plugin's `firmware/<platform>` when it staged some, and the launch's `pads`
+/// as players (a session's, or the desk's from `desk_pads`). The emulator's own update check
+/// goes off, and a stream's `screen` sets the render scale of a copy still at 1×. Only this
+/// launch's exit reverts them: their count comes back, for [`revert_players`]. What it did goes
+/// to the log. A stream's launch waits for the client's pads, at most [`SETTLE_ALL`], and never
+/// on the rest to succeed.
 pub(crate) fn prepare_launch(
     library_id: &str,
     pads: &Pads,
@@ -2322,28 +2491,7 @@ pub(crate) fn prepare_launch(
 ) -> Option<u64> {
     let entry = crate::library::entry_for_library_id(library_id)?;
     let spec = entry.launch.as_ref().filter(|s| s.kind == "emulator")?;
-    let arg = |name: &str| {
-        spec.args
-            .iter()
-            .flatten()
-            .find(|a| a.name == name)
-            .map(|a| a.value.as_str())
-    };
-    let platform = arg("platform");
-    if let Some(core) = arg("core").filter(|c| valid_core(c))
-        && let Some(dir) = cores_dir().ok().flatten()
-    {
-        if !has_core(&dir, core) {
-            match install_core(core, &hermir::progress::Quiet) {
-                Ok(path) => {
-                    tracing::info!(core, path = %path.display(), "core installed for the launch")
-                }
-                Err(error) => tracing::warn!(core, %error, "core not installed for the launch"),
-            }
-        }
-        #[cfg(windows)]
-        open_core(&dir, core);
-    }
+    let platform = launch_arg(spec, "platform");
     let staged = entry
         .provider
         .as_deref()
@@ -2358,8 +2506,8 @@ pub(crate) fn prepare_launch(
         update_check: Some(false),
         ..Default::default()
     };
-    // An update in flight finishes first: its copy is half replaced until then.
-    let _held = updating();
+    // An update of this copy finishes first: the copy is half replaced until then.
+    let _held = not_updating(&spec.value);
     match prepare_as(
         Some(library_id),
         &mut held,
@@ -3004,6 +3152,59 @@ pub(crate) mod handover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A purge takes this account's own data and nobody else's, wherever the copy keeps it.
+    #[test]
+    fn a_purge_takes_only_this_accounts_own_data() {
+        let copy = |exe: &hermir::Exe, root: &str| hermir::Install {
+            emulator: "rpcs3".into(),
+            kind: hermir::InstallKind::Managed,
+            exe: exe.clone(),
+            version: None,
+            config_root: Some(root.into()),
+        };
+        let row = |exe: &hermir::Exe| Installed {
+            emulator: "rpcs3".into(),
+            channel: "github".into(),
+            exe: exe.clone(),
+            version: None,
+            release: None,
+            sha256: None,
+            verified: hermir::Verified::None,
+            kept: Vec::new(),
+            installation: None,
+            shared: false,
+            installed_at: String::new(),
+        };
+        let home = Path::new("/p/emulators/rpcs3/app");
+        let folder = |dir: &str| Some(OwnData::Folder(dir.into()));
+        let of = |exe: &hermir::Exe, copies: &[hermir::Install], box_wide, one_for_all| {
+            own_data_in(&row(exe), copies, home, box_wide, one_for_all)
+        };
+
+        let flatpak = hermir::Exe::FlatpakRun("net.rpcs3.RPCS3".into());
+        let data = [copy(&flatpak, "/u/.var/app/net.rpcs3.RPCS3/config/rpcs3")];
+        let own = folder("/u/.var/app/net.rpcs3.RPCS3");
+        assert_eq!(of(&flatpak, &data, true, false), own);
+        assert_eq!(of(&flatpak, &data, false, false), Some(OwnData::InCopy));
+
+        let managed = hermir::Exe::Path(home.join("AppRun"));
+        let portable = [copy(&managed, "/p/emulators/rpcs3/app")];
+        assert_eq!(of(&managed, &portable, false, false), Some(OwnData::InCopy));
+        assert_eq!(of(&managed, &portable, false, true), None, "everyone's");
+        assert_eq!(of(&managed, &[], false, false), None, "the copy is gone");
+
+        let theirs = hermir::Exe::Path("/usr/bin/rpcs3".into());
+        let mut outside = vec![copy(&managed, "/u/.config/rpcs3")];
+        let own = folder("/u/.config/rpcs3").filter(|_| cfg!(target_os = "linux"));
+        assert_eq!(of(&managed, &outside, true, false), own);
+        outside.push(copy(&theirs, "/u/.config/rpcs3"));
+        assert_eq!(
+            of(&managed, &outside, true, false),
+            None,
+            "a second copy reads it"
+        );
+    }
 
     /// A made seat's installer run goes without the document portal; anything else passes as is.
     #[cfg(target_os = "linux")]

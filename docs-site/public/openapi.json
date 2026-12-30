@@ -1967,7 +1967,7 @@
             }
           },
           "409": {
-            "description": "Another install holds the prefix",
+            "description": "Another install or removal of it is under way",
             "content": {
               "application/json": {
                 "schema": {
@@ -2172,7 +2172,7 @@
           "emulators"
         ],
         "summary": "Install an emulator",
-        "description": "Fetches the emulator through its own release channel (Flatpak on Linux, the official\nportable build on Windows), verifies it, and places it under the host's emulator prefix.\nReinstalls an existing copy. Admin lane only.",
+        "description": "Fetches the emulator through its own release channel (Flatpak on Linux, the official\nportable build on Windows), verifies it, and places it under the host's emulator prefix.\nReinstalls an existing copy. An install that takes longer than a few seconds answers 202 and\nruns on: the emulator's row in the list shows it, then its failure if it has one. Admin lane\nonly.",
         "operationId": "installEmulator",
         "parameters": [
           {
@@ -2196,6 +2196,9 @@
               }
             }
           },
+          "202": {
+            "description": "Still installing; the emulator's row in the list shows it"
+          },
           "400": {
             "description": "Not offered on this OS, or never installed by policy",
             "content": {
@@ -2216,6 +2219,16 @@
               }
             }
           },
+          "403": {
+            "description": "A Linux seat's host: the box's owner installs its emulators",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Not in the catalog",
             "content": {
@@ -2227,7 +2240,7 @@
             }
           },
           "409": {
-            "description": "Another install holds the prefix",
+            "description": "Another install or removal of it is under way",
             "content": {
               "application/json": {
                 "schema": {
@@ -2363,7 +2376,7 @@
           "emulators"
         ],
         "summary": "Remove a managed emulator",
-        "description": "Takes the release's files away and keeps the emulator's own data unless `purge` is set.\nA Flatpak is uninstalled. Grants on its folder stay until the operator forgets them.",
+        "description": "Takes the release's files away and keeps the emulator's own data unless `purge` is set.\nA Flatpak is uninstalled. Grants on its folder stay until the operator forgets them. A\nremoval that takes longer than a few seconds answers 202 and runs on: the emulator's row in\nthe list shows it, then its failure if it has one.",
         "operationId": "removeEmulator",
         "parameters": [
           {
@@ -2387,11 +2400,24 @@
           "required": true
         },
         "responses": {
+          "202": {
+            "description": "Still removing; the emulator's row in the list shows it"
+          },
           "204": {
             "description": "Removed"
           },
           "401": {
             "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A Linux seat's host: the box's owner removes its emulators",
             "content": {
               "application/json": {
                 "schema": {
@@ -2411,7 +2437,7 @@
             }
           },
           "409": {
-            "description": "Another install holds the prefix",
+            "description": "Another install or removal of it is under way",
             "content": {
               "application/json": {
                 "schema": {
@@ -13095,7 +13121,7 @@
     "schemas": {
       "AccessFailure": {
         "type": "object",
-        "description": "An install a row asked for that did not land, until the row's next try.",
+        "description": "An install a row asked for that did not land, until the row's next try or until another\ninstall of the same thing lands.",
         "required": [
           "path",
           "error"
@@ -16046,6 +16072,17 @@
           "home"
         ],
         "properties": {
+          "change": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccessWalk",
+                "description": "The install under way, whether the operator or a plugin's request started it, or the\nremoval under way."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "detected": {
             "type": "array",
             "items": {
@@ -16058,6 +16095,13 @@
           },
           "id": {
             "type": "string"
+          },
+          "install_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the operator's last install did not land, until the next try."
           },
           "managed": {
             "oneOf": [
@@ -16082,6 +16126,17 @@
               "type": "string"
             },
             "description": "Platform ids the emulator plays."
+          },
+          "purgeable": {
+            "type": "boolean",
+            "description": "Whether removing the managed copy can delete its settings and saves too. `false` when they\naren't this account's alone, as with one save folder for every seat on Windows."
+          },
+          "remove_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the operator's last removal failed, until the next try."
           }
         }
       },
@@ -21987,7 +22042,7 @@
         "properties": {
           "purge": {
             "type": "boolean",
-            "description": "Also delete the emulator's own data (config, saves)."
+            "description": "Also delete the emulator's own data (config, saves). Refused, with nothing removed, for\nan emulator whose row says `purgeable: false`."
           }
         }
       },

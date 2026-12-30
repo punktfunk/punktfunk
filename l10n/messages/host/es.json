@@ -623,6 +623,7 @@
 	"launch_closed_at_once": "No se pudo iniciar {title}: se cerró de nuevo a los {seconds} s",
 	"launch_command_missing": "No se pudo iniciar {title} — el host no encuentra su comando de inicio",
 	"launch_command_not_runnable": "No se pudo iniciar {title} — el host no puede ejecutar su comando de inicio",
+	"launch_core_not_downloaded": "No se pudo iniciar {title}: no se descargó el core {core} de RetroArch. Inícialo de nuevo para volver a intentarlo.",
 	"launch_download_cancelled": "Se canceló la descarga de {title}.",
 	"launch_download_failed": "No se descargó {title}.",
 	"launch_download_failed_reason": "No se descargó {title}: {reason}",

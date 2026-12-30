@@ -126,6 +126,11 @@ pub(crate) fn api_error_coded(status: StatusCode, code: &str) -> Response {
     ApiError::coded(code).respond(status)
 }
 
+/// How long an answer waits for work that may take minutes, a folder's ACL on a large Windows tree
+/// or an install, before it says 202. The console's server gives a request two minutes, and the
+/// proxy to a seat's host 30 s.
+pub(super) const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Runs `f` off the async worker. A worker that never finishes is logged and answers 500
 /// `apierr_worker_<worker>_stopped`; the panic text stays in the log.
 pub(super) async fn blocking<T, F>(worker: &'static str, f: F) -> Result<T, Response>

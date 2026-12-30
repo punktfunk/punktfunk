@@ -166,6 +166,17 @@ fn output(program: &str, args: &[&str]) -> std::io::Result<std::process::Output>
 /// Runs `program`, returning its stdout. A failure names the program, its first argument and its
 /// stderr under `code`.
 fn run(code: &str, program: &str, args: &[&str]) -> Result<String, BackendError> {
+    let named = format!("{program} {}", args.first().unwrap_or(&""));
+    run_named(code, &named, program, args)
+}
+
+/// [`run`], whose failure says `named`: for a program that only starts another.
+fn run_named(
+    code: &str,
+    named: &str,
+    program: &str,
+    args: &[&str],
+) -> Result<String, BackendError> {
     let output =
         output(program, args).map_err(|error| err(code, format!("run {program}: {error}")))?;
     if output.status.success() {
@@ -176,10 +187,7 @@ fn run(code: &str, program: &str, args: &[&str]) -> Result<String, BackendError>
         "" => output.status.to_string(),
         text => text.to_owned(),
     };
-    Err(err(
-        code,
-        format!("{program} {}: {cause}", args.first().unwrap_or(&"")),
-    ))
+    Err(err(code, format!("{named}: {cause}")))
 }
 
 pub struct LinuxBackend {
@@ -1001,12 +1009,12 @@ impl PlatformBackend for LinuxBackend {
         flatpak::install(id)
     }
 
-    fn remove_flatpak(&self, id: &str, purge: bool) -> Result<(), BackendError> {
-        flatpak::remove(id, purge)
+    fn remove_flatpak(&self, id: &str) -> Result<(), BackendError> {
+        flatpak::remove(id)
     }
 
-    fn install_emulator(&self, id: &str) -> Result<String, BackendError> {
-        emulators::install(id)
+    fn install_emulator(&self, id: &str, reinstall: bool) -> Result<String, BackendError> {
+        emulators::install(id, reinstall)
     }
 
     fn remove_emulator(&self, id: &str) -> Result<(), BackendError> {

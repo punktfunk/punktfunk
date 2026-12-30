@@ -686,6 +686,7 @@
 	"launch_closed_at_once": "Couldn't start {title} — it closed again after {seconds} s",
 	"launch_command_missing": "Couldn't start {title} — the host can't find its launch command",
 	"launch_command_not_runnable": "Couldn't start {title} — the host can't run its launch command",
+	"launch_core_not_downloaded": "Couldn't start {title} — the RetroArch core {core} didn't download. Start it again to try once more.",
 	"launch_download_cancelled": "{title}'s download was canceled.",
 	"launch_download_failed": "{title} didn't download.",
 	"launch_download_failed_reason": "{title} didn't download — {reason}",

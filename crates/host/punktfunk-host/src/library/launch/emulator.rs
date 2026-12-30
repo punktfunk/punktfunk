@@ -51,9 +51,11 @@ pub fn spec_is_valid(manifest: &PluginManifest, spec: &LaunchSpec) -> Result<(),
     args(Some(manifest), spec).map(|_| ())
 }
 
-/// The command for `entry` from the emulator's best copy. `None`, with one warning naming the
-/// reason, when an argument is wrong or this host has no copy. A Linux seat has no manifest: the
-/// owner's host held the entry to its plugin's roots at publish, and the copy it reads is root's.
+/// The command for `entry` from the emulator's best copy. It may name a RetroArch core that isn't
+/// there: a launch downloads that before it starts (`emulators::fetch_core`). `None`, with one
+/// warning naming the reason, when an argument is wrong or this host has no copy. A Linux seat has
+/// no manifest: the owner's host held the entry to its plugin's roots at publish, and the copy it
+/// reads is root's.
 pub fn recipe(entry: &GameEntry) -> Option<ExecRecipe> {
     let spec = entry.launch.as_ref().filter(|s| s.kind == "emulator")?;
     let provider = entry.provider.as_deref()?;
@@ -192,5 +194,31 @@ mod tests {
         );
         let no_file = spec(&[("platform", "snes")]);
         assert!(args(None, &no_file).is_err());
+    }
+
+    /// The launch downloads its core, so the command may name an absent file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_may_name_a_core_that_is_not_there_yet() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::test_support::tempdir().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let test = "a_launch_may_name_a_core_that_is_not_there_yet";
+        let vars = [("HOME", home), ("PATH", home)];
+        if !crate::test_support::in_scratch_child_with(module_path!(), test, &vars) {
+            return;
+        }
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let (exe, game) = (home.join("retroarch"), home.join("game.iso"));
+        std::fs::write(&exe, "").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&game, "").unwrap();
+        let game = game.to_str().unwrap();
+        let named = spec(&[("platform", "psp"), ("file", game), ("core", "ppsspp")]);
+        let unnamed = spec(&[("platform", "psp"), ("file", game)]);
+        for entry in [named, unnamed] {
+            let args = build(None, &entry).unwrap().args;
+            assert!(args.iter().any(|a| a.ends_with("ppsspp_libretro.so")));
+        }
     }
 }

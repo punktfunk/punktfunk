@@ -12,10 +12,6 @@ use crate::plugins::access::{with_listeners, AskedPath, Decision, Mutation, Plug
 use crate::plugins::netpath::NetRefusal;
 use axum::Extension;
 
-/// How long a decision waits for a folder's ACL before it answers. A large Windows tree takes
-/// minutes and the console's server gives a request two.
-const DECISION_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// Plugin-authored text: it lands on the console as a caption, so controls and bidi marks go,
 /// as in a device name, and it is capped like a catalog string.
 fn sanitize_reason(s: &str) -> Option<String> {
@@ -224,10 +220,13 @@ pub(crate) async fn request_plugin_access(
             network: false,
         };
         let outcome = match crate::emulators::offered(emulator) {
-            Ok(true) => match st
-                .access
-                .request_emulator(&id, emulator, &path, reason.clone())
-            {
+            Ok(true) => match st.access.request_emulator(
+                &id,
+                emulator,
+                crate::emulators::installed(emulator),
+                &path,
+                reason.clone(),
+            ) {
                 Ok(m) => {
                     changed |= m.changed;
                     m.value
@@ -471,9 +470,13 @@ pub(crate) async fn decide_plugin_access(
         }
         (Decision::Allow, None) => {
             // On a person's own account installs stay the box's: only a folder is theirs to grant.
-            // A Windows seat host installs as SYSTEM, so its person gets the same answer.
-            let installs = st.access.pending_emulator(&plugin, &req.path).is_some()
-                || !st.access.pending_cores(&plugin, &req.path).is_empty();
+            // A Windows seat host installs as SYSTEM, so its person gets the same answer. A made
+            // Linux seat installs a core into its own home, and no emulator.
+            let emulator = st.access.pending_emulator(&plugin, &req.path).is_some();
+            if emulator && let Some(refused) = super::emulators::made_seat_refusal() {
+                return refused;
+            }
+            let installs = emulator || !st.access.pending_cores(&plugin, &req.path).is_empty();
             let windows_person = cfg!(windows)
                 && pf_paths::seat::role().is_seat_host()
                 && lane == super::auth::AuthLane::Person;
@@ -525,7 +528,7 @@ where
     async move {
         let meter = walk.meter();
         let done = blocking("emulator_manager", move || {
-            // hermir refuses a second install at once, so the next row waits for its turn here.
+            // hermir refuses a second install of one emulator or core: the next row waits here.
             static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(id) = &emulator {
@@ -539,6 +542,7 @@ where
         .await?;
         match done {
             Ok((emulator, cores)) => {
+                crate::plugins::walks::landed(&path);
                 if let Some(id) = emulator {
                     emit(EventKind::EmulatorsChanged { id });
                 }
@@ -559,7 +563,7 @@ where
     }
 }
 
-/// Answer with `work`'s outcome, or with a 202 listing the walk once [`DECISION_WAIT`] is up.
+/// Answer with `work`'s outcome, or with a 202 listing the walk once [`ANSWER_WAIT`] is up.
 /// `work` runs to its end either way, and what it changed reaches the runner and the console.
 async fn settle<F>(st: &Arc<MgmtState>, plugin: String, said: Code, work: F) -> Response
 where
@@ -581,7 +585,7 @@ where
             tracing::warn!(plugin = %id, error = %e, "folder decision not recorded");
         }
     });
-    let Ok(outcome) = tokio::time::timeout(DECISION_WAIT, answered).await else {
+    let Ok(outcome) = tokio::time::timeout(ANSWER_WAIT, answered).await else {
         return match st.access.snapshot_for(&plugin) {
             Ok(snap) => (StatusCode::ACCEPTED, Json(snap)).into_response(),
             Err(e) => store_err(e, "read the access requests"),

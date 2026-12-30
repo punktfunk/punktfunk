@@ -165,6 +165,7 @@
 	"launch_closed_at_once": "{title} is the game's title. {seconds} is a number with one decimal, formatted by the app.",
 	"launch_command_missing": "{title} is the game's title.",
 	"launch_command_not_runnable": "{title} is the game's title.",
+	"launch_core_not_downloaded": "{title} is the game's title. {core} is the core's own name, such as ppsspp.",
 	"launch_download_cancelled": "{title} is the game's title.",
 	"launch_download_failed": "{title} is the game's title.",
 	"launch_download_failed_reason": "{title} is the game's title. {reason} is the plugin's download error, its words, shown as is.",

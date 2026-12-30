@@ -623,6 +623,7 @@
 	"launch_closed_at_once": "Impossible de lancer {title} — le jeu s’est refermé après {seconds} s",
 	"launch_command_missing": "Impossible de lancer {title} — l’hôte ne trouve pas sa commande de lancement",
 	"launch_command_not_runnable": "Impossible de lancer {title} — l’hôte ne peut pas exécuter sa commande de lancement",
+	"launch_core_not_downloaded": "Impossible de lancer {title} — le cœur RetroArch {core} n’a pas été téléchargé. Relancez le jeu pour réessayer.",
 	"launch_download_cancelled": "Le téléchargement du jeu {title} a été annulé.",
 	"launch_download_failed": "Le téléchargement du jeu {title} a échoué.",
 	"launch_download_failed_reason": "Le téléchargement du jeu {title} a échoué — {reason}",
