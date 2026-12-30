@@ -39,6 +39,7 @@ pub mod ids {
     pub const SCREEN_RECORDING: &str = "screen_recording";
     pub const INPUT_CONTROL: &str = "input_control";
     pub const VIRTUAL_CONTROLLERS: &str = "virtual_controllers";
+    pub const LOCAL_NETWORK: &str = "local_network";
 }
 
 /// Probe result. `Inapplicable` is not `Ok`: "never on this box" and "works here" are different
@@ -589,6 +590,7 @@ mod tests {
             ids::SCREEN_RECORDING,
             ids::INPUT_CONTROL,
             ids::VIRTUAL_CONTROLLERS,
+            ids::LOCAL_NETWORK,
         ] {
             assert!(
                 ids.iter().any(|i| i == expected),

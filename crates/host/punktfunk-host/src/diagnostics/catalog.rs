@@ -56,6 +56,7 @@ pub(crate) fn register_all(reg: &Diagnostics, door: bool) {
     device(ids::SCREEN_RECORDING, screen_recording);
     device(ids::INPUT_CONTROL, input_control);
     device(ids::VIRTUAL_CONTROLLERS, virtual_controllers);
+    reg.register(local_network);
     let no_plugins = (
         "diag_plugin_sandbox_door_summary",
         "Plugins run in your own session, which isn't running right now.",
@@ -1003,6 +1004,34 @@ const VIRTUAL_CONTROLLERS: MacGrant = MacGrant {
     ),
 };
 
+/// Multicast on the LAN. Without it the mDNS advert reaches no device.
+const LOCAL_NETWORK: MacGrant = MacGrant {
+    id: ids::LOCAL_NETWORK,
+    severity: Severity::Warning,
+    na: (
+        "diag_local_network_na_not_macos",
+        "Local Network permission is a macOS feature.",
+    ),
+    ok: (
+        "diag_local_network_ok_summary",
+        "Punktfunk Host may use the local network.",
+    ),
+    summary: (
+        "diag_local_network_summary",
+        "Punktfunk Host isn't allowed to use the local network",
+    ),
+    impact: (
+        "diag_local_network_impact",
+        "Devices on your network can't find this host.",
+    ),
+    remedy: (
+        "diag_local_network_remedy",
+        "In System Settings, open Privacy & Security, turn on Punktfunk Host under Local \
+         Network, then restart Punktfunk Host. If the switch is already on, turn it off and on \
+         again.",
+    ),
+};
+
 /// `granted` is `None` off macOS.
 fn mac_grant(row: &MacGrant, granted: Option<bool>) -> HostCheck {
     match granted {
@@ -1036,6 +1065,9 @@ mod mac_probe {
     pub(super) fn virtual_controllers() -> Option<bool> {
         Some(crate::inject::hid_device_probe() == crate::inject::HidDeviceVerdict::Ready)
     }
+    pub(super) fn local_network() -> Option<bool> {
+        Some(!crate::discovery::local_network_refused())
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1047,6 +1079,9 @@ mod mac_probe {
         None
     }
     pub(super) fn virtual_controllers() -> Option<bool> {
+        None
+    }
+    pub(super) fn local_network() -> Option<bool> {
         None
     }
 }
@@ -1061,6 +1096,22 @@ fn input_control() -> HostCheck {
 
 fn virtual_controllers() -> HostCheck {
     mac_grant(&VIRTUAL_CONTROLLERS, mac_probe::virtual_controllers())
+}
+
+fn local_network() -> HostCheck {
+    mac_grant(&LOCAL_NETWORK, mac_probe::local_network())
+}
+
+/// Show the `local_network` verdict the moment macOS starts or stops refusing the advert.
+#[cfg(target_os = "macos")]
+pub(crate) fn push_local_network() {
+    let check = local_network();
+    if check.status.needs_attention() {
+        tracing::warn!("mDNS advert refused by macOS");
+    } else {
+        tracing::info!("mDNS advert allowed by macOS");
+    }
+    crate::diagnostics::registry().set(check);
 }
 
 /// The Windows virtual-display driver answers, or the host has no video at all. A driver whose
@@ -1887,6 +1938,7 @@ mod tests {
             ids::SERVER_CONFLICT,
             ids::OMARCHY_UPDATES,
             ids::RESTART_PENDING,
+            ids::LOCAL_NETWORK,
         ];
         for check in reg.report().checks {
             if probed.contains(&check.id.as_str()) {
@@ -1992,7 +2044,12 @@ mod tests {
     /// A missing grant fails and names its fix; a held one is fine; off macOS the row says why.
     #[test]
     fn a_missing_mac_grant_fails_with_its_remedy() {
-        for row in [&SCREEN_RECORDING, &INPUT_CONTROL, &VIRTUAL_CONTROLLERS] {
+        for row in [
+            &SCREEN_RECORDING,
+            &INPUT_CONTROL,
+            &VIRTUAL_CONTROLLERS,
+            &LOCAL_NETWORK,
+        ] {
             let missing = mac_grant(row, Some(false));
             assert_eq!(missing.status, CheckStatus::Fail, "{}", row.id);
             assert_eq!(missing.remedy_id.as_deref(), Some(row.remedy.0));
