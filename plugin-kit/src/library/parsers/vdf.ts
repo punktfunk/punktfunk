@@ -63,11 +63,14 @@ export const parseAppManifest = (text: string): AppManifest | undefined => {
 /**
  * Steam installs runtimes and redistributables as "apps" too. A *game* library must not list them,
  * and the parity harness compares entry sets, so a stray Proton row would fail it.
+ *
+ * This list only knows the tools named here. A compatibility tool also has a `toolmanifest.vdf` in
+ * its install folder: check for that too where the folder can be read.
  */
 export const isSteamTool = (appid: number, name: string): boolean => {
 	// Steamworks Common Redistributables; Steam Linux Runtime 1.0 (scout), 2.0 (soldier),
-	// 3.0 (sniper); Proton Experimental.
-	const TOOL_IDS = [228980, 1070560, 1391110, 1628350, 1493710];
+	// 3.0 (sniper); Proton Experimental; Legacy Steam Runtime.
+	const TOOL_IDS = [228980, 1070560, 1391110, 1628350, 1493710, 4690330];
 	if (TOOL_IDS.includes(appid)) return true;
 	const n = name.toLowerCase();
 	return (
