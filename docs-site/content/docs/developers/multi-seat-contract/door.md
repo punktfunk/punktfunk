@@ -157,7 +157,8 @@ certificate with those.
 - A logout on the owner's row's desktop starts the row again. Any other Linux seat stays stopped
   after a logout.
 - When an update replaced the seat host's program, the seat host restarts once nobody plays on it. The
-  seat's session then starts the new program.
+  seat's session then starts the new program. So an update ends no play on a seat but the owner's,
+  and only the owner's host asks before it starts one.
 
 ## Display settings and hooks
 
