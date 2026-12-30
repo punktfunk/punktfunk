@@ -16840,7 +16840,7 @@
               },
               "state": {
                 "type": "string",
-                "description": "The download's state, or `removed` after an uninstall."
+                "description": "The download's state, or `removed` after an uninstall. On a seat's host `wanted`: a\nlaunch there waits for the box to download the title."
               },
               "title": {
                 "type": "string"

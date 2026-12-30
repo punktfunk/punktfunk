@@ -1190,6 +1190,21 @@ async fn a_seat_host_keeps_its_own_titles_and_the_box_lists_their_names() {
     std::fs::write(&out, own.to_string()).unwrap();
 }
 
+/// The box tells a seat's host how a download goes that a launch there waits for. The plugin's
+/// titles stay the box's to write.
+#[tokio::test]
+async fn a_seat_host_takes_a_download_report_and_no_title() {
+    let app = test_app_on(test_state(), None, true);
+    let titles = "/api/v1/library/provider/epic";
+    let (s, j) = send(&app, json_req(Method::PUT, titles, serde_json::json!([]))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{j}");
+    assert_eq!(j["code"], "seat_library_read_only");
+    let report = serde_json::json!({"downloads": []});
+    let put = json_req(Method::PUT, &format!("{titles}/downloads"), report);
+    let (s, j) = send(&app, put).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+}
+
 /// The box's half of `a_seat_host_keeps_its_own_titles_and_the_box_lists_their_names`.
 async fn run_own_titles() {
     let tmp = ConfigDirOverride::new();

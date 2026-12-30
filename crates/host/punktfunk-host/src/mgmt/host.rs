@@ -953,7 +953,13 @@ fn merged_status(
                 own["downloads"] = Value::Array(Vec::new());
             }
             if let Some(into) = own["downloads"].as_array_mut() {
-                into.extend(rows.iter().cloned());
+                for row in rows {
+                    // A seat that waits for a title repeats the row of the host that downloads it.
+                    let app = &row["app_id"];
+                    if app.is_null() || into.iter().all(|r| r["app_id"] != *app) {
+                        into.push(row.clone());
+                    }
+                }
             }
         }
         for flag in ["video_streaming", "audio_streaming"] {
@@ -1396,6 +1402,22 @@ mod tests {
             Some("stale".into()),
         ));
         assert_eq!(probe_door(&last, || None), None);
+    }
+
+    /// A title that downloads for a launch on a seat is one download, listed by both hosts.
+    #[test]
+    fn a_download_a_seat_waits_for_is_listed_once() {
+        let status = |app: &str| serde_json::json!({"downloads": [{"app_id": app}]});
+        let (owner, kid) = (status("epic:quail"), status("epic:quail"));
+        let ben = status("epic:hades");
+        let seats = [&owner, &kid, &ben].map(|status| SeatStatus {
+            profile: None,
+            reached: true,
+            status,
+        });
+        let merged = merged_status(serde_json::json!({}), &seats, None);
+        let listed: Vec<_> = merged["downloads"].as_array().unwrap().iter().collect();
+        assert_eq!(listed, [&owner["downloads"][0], &ben["downloads"][0]]);
     }
 
     /// The operator learns which seat runs each row; a device sees another's row without who

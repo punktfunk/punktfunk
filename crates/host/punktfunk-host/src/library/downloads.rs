@@ -2,6 +2,9 @@
 //! and time left, serves them to the console and clients, and holds a launch here until the
 //! title it starts is on disk. Rows live in memory: a plugin restates its live set on every
 //! report, so a host restart refills the table.
+//!
+//! A seat host runs none of the box's plugins. A launch there asks the box ([`ask_box`]), which
+//! repeats the plugin's reports to the seat ([`crate::seats::install`]).
 
 use super::*;
 use std::collections::{HashMap, VecDeque};
@@ -151,6 +154,8 @@ pub struct Download {
 
 struct Row {
     view: Download,
+    /// On a seat host: the box downloads it, and says so on its own event bus.
+    from_box: bool,
     /// Last report, or the host's own start.
     reported: Instant,
     /// Last change of `done_bytes`.
@@ -160,6 +165,32 @@ struct Row {
 }
 
 impl Row {
+    /// `app`, asked for at `now` and not reported yet.
+    fn queued(app: &str, title: &str, by: Option<String>, now: Instant) -> Row {
+        let stamp = now_rfc3339();
+        Row {
+            view: Download {
+                app_id: app.to_string(),
+                title: title.to_string(),
+                state: DownloadState::Queued,
+                done_bytes: 0,
+                total_bytes: None,
+                rate_bps: None,
+                eta_s: None,
+                phase: None,
+                error: None,
+                started_at: stamp.clone(),
+                updated_at: stamp,
+                by,
+            },
+            from_box: false,
+            reported: now,
+            moved: now,
+            samples: VecDeque::new(),
+            terminal_at: None,
+        }
+    }
+
     fn stalled(&self, now: Instant) -> bool {
         self.view.state.live()
             && (now.duration_since(self.reported) > SILENCE
@@ -278,18 +309,29 @@ fn changed(app: &str, title: &str, state: &str) {
 }
 
 /// The titles of `provider` that `reports` name, by `external_id`: library id and title. Only
-/// published entries resolve, so a report can't name a title it doesn't own.
+/// published entries resolve, so a report can't name a title it doesn't own. On a person's own
+/// account the provider's rows are that account's, and a title the box was asked for is the box's.
 fn owned_by(provider: &str, reports: &[DownloadReport]) -> HashMap<String, (String, String)> {
-    let named = |id: &&str| reports.iter().any(|r| r.external_id == *id);
-    super::map_provider_rows(provider, |e| {
-        let external = e.external_id.as_deref().filter(named)?;
-        Some((
-            external.to_owned(),
-            (super::library_id_for(e), e.title.clone()),
-        ))
-    })
-    .into_iter()
-    .collect()
+    let named = |e: &CustomEntry| {
+        let external = e.external_id.as_deref()?;
+        let named = reports.iter().any(|r| r.external_id == external);
+        named.then(|| {
+            (
+                external.to_owned(),
+                (super::library_id_for(e), e.title.clone()),
+            )
+        })
+    };
+    let mut owned: HashMap<_, _> = super::map_provider_rows(provider, named)
+        .into_iter()
+        .collect();
+    let rows = rows();
+    let asked = |app: &String| rows.by_app.get(app).is_some_and(|r| r.from_box);
+    if rows.by_app.values().any(|r| r.from_box) {
+        let of_box = super::map_box_rows(provider, named).into_iter();
+        owned.extend(of_box.filter(|(_, (app, _))| asked(app)));
+    }
+    owned
 }
 
 /// Apply `provider`'s report. Returns how many rows matched one of its titles; the rest are
@@ -308,25 +350,10 @@ pub fn report(provider: &str, reports: Vec<DownloadReport>) -> usize {
                 continue;
             };
             matched += 1;
-            let row = rows.by_app.entry(app.clone()).or_insert_with(|| Row {
-                view: Download {
-                    app_id: app.clone(),
-                    title: title.clone(),
-                    state: rep.state,
-                    done_bytes: rep.done_bytes,
-                    total_bytes: None,
-                    rate_bps: None,
-                    eta_s: None,
-                    phase: None,
-                    error: None,
-                    started_at: stamp.clone(),
-                    updated_at: stamp.clone(),
-                    by: None,
-                },
-                reported: now,
-                moved: now,
-                samples: VecDeque::new(),
-                terminal_at: None,
+            let row = rows.by_app.entry(app.clone()).or_insert_with(|| {
+                let mut row = Row::queued(app, title, None, now);
+                row.view.state = rep.state;
+                row
             });
             let was = row.view.state;
             if was.terminal() && !rep.state.terminal() {
@@ -361,7 +388,7 @@ pub fn report(provider: &str, reports: Vec<DownloadReport>) -> usize {
                 (true, at) => at,
                 (false, _) => None,
             };
-            if was != rep.state {
+            if was != rep.state && !row.from_box {
                 events.push((app.clone(), title.clone(), rep.state.as_str()));
             }
         }
@@ -397,29 +424,8 @@ pub fn begin(app: &str, title: &str, by: Option<String>) {
                 true
             }
             None => {
-                rows.by_app.insert(
-                    app.to_string(),
-                    Row {
-                        view: Download {
-                            app_id: app.to_string(),
-                            title: title.to_string(),
-                            state: DownloadState::Queued,
-                            done_bytes: 0,
-                            total_bytes: None,
-                            rate_bps: None,
-                            eta_s: None,
-                            phase: None,
-                            error: None,
-                            started_at: stamp.clone(),
-                            updated_at: stamp,
-                            by,
-                        },
-                        reported: now,
-                        moved: now,
-                        samples: VecDeque::new(),
-                        terminal_at: None,
-                    },
-                );
+                rows.by_app
+                    .insert(app.to_string(), Row::queued(app, title, by, now));
                 true
             }
         };
@@ -430,6 +436,55 @@ pub fn begin(app: &str, title: &str, by: Option<String>) {
     if fresh {
         changed(app, title, DownloadState::Queued.as_str());
     }
+}
+
+/// The state in a seat's `downloads.changed` while a launch there waits for the box to download
+/// the title.
+pub const WANTED: &str = "wanted";
+
+/// Asks the box for `app`, from a seat host: a `queued` row, and an event the box follows. A row
+/// an earlier launch left is replaced, so the wait on this one starts now.
+fn ask_box(app: &str, title: &str, by: Option<String>) {
+    let mut row = Row::queued(app, title, by, Instant::now());
+    row.from_box = true;
+    {
+        let mut rows = rows();
+        rows.by_app.insert(app.to_string(), row);
+        rows.settle_inhibit();
+    }
+    table().changed.notify_all();
+    changed(app, title, WANTED);
+}
+
+/// Starts or resumes `app`'s download for a launch: through the plugin that lists it, or on a
+/// seat host without that plugin through the box. Blocking.
+pub fn start(
+    provider: &str,
+    app: &str,
+    external_id: &str,
+    title: &str,
+    by: Option<String>,
+) -> Result<(), Refusal> {
+    let of_box = pf_paths::seat::box_library_dir().is_some() && !super::is_own_id(app);
+    start_from(of_box, provider, app, external_id, title, by)
+}
+
+/// [`start`], with `of_box` saying that `app` is the box's title on a seat host.
+fn start_from(
+    of_box: bool,
+    provider: &str,
+    app: &str,
+    external_id: &str,
+    title: &str,
+    by: Option<String>,
+) -> Result<(), Refusal> {
+    if of_box {
+        ask_box(app, title, by);
+        return Ok(());
+    }
+    call(provider, app, external_id, Action::Start)?;
+    begin(app, title, by);
+    Ok(())
 }
 
 /// Every row, live ones first.
@@ -701,9 +756,41 @@ mod tests {
             },
             reported: now - Duration::from_secs(reported_ago),
             moved: now - Duration::from_secs(moved_ago),
+            from_box: false,
             samples: VecDeque::new(),
             terminal_at: None,
         }
+    }
+
+    /// The launch gets a row to wait on and the box an event to follow, on every ask: a second
+    /// launch after a download that stopped asks again.
+    #[test]
+    fn a_seat_asks_the_box_for_a_title_and_waits_on_its_reports() {
+        let mut events = crate::events::bus().subscribe_live();
+        let app = "seat-ask:quail";
+        let mut asked = || {
+            start_from(true, "seat-ask", app, "quail", "Quail", Some("Deck".into())).unwrap();
+            let states =
+                std::iter::from_fn(|| events.try_recv().ok()).filter_map(|e| match e.kind {
+                    crate::events::EventKind::DownloadsChanged { app: a, state, .. }
+                        if a == app =>
+                    {
+                        Some(state)
+                    }
+                    _ => None,
+                });
+            states.collect::<Vec<_>>()
+        };
+        assert_eq!(asked(), [WANTED]);
+        assert_eq!(get(app).unwrap().state, DownloadState::Queued);
+        rows().by_app.get_mut(app).unwrap().reported -= SILENCE * 2;
+        assert_eq!(wait(app, &|| false), Waited::Stalled);
+        assert_eq!(asked(), [WANTED]);
+        assert_eq!(wait(app, &|| true), Waited::Gone, "a new wait");
+        rows().by_app.remove(app);
+        // A title this host's own plugin lists is asked for here, where no such plugin runs.
+        let here = start_from(false, "seat-ask", app, "quail", "Quail", None);
+        assert_eq!(here, Err(Refusal::NotServed));
     }
 
     #[test]
