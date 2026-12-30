@@ -369,11 +369,11 @@ fn reclaim(owner: &LaunchOwner, id: Option<&str>) {
 
 /// Before the display opens, so a nested gamescope that starts the game with it already
 /// knows whether this session spawns: [`reclaim`] the copy a dropped session left, claim and
-/// name the launch record, wait for a title that isn't installed to
-/// download, run the prep steps (HDR toggle, sink switch), then hold `game.launching` when
-/// this session will spawn, a seat's saves crossing to the owner's plugins and back around it,
-/// and prepare an emulator for `owner`'s pads. `gone` reports the session ending during the
-/// wait. Blocking: prep and holds run operator code, and a download takes as long as it takes.
+/// name the launch record, wait for a missing title or RetroArch core to download, run the
+/// prep steps (HDR toggle, sink switch), then hold `game.launching` when this session will
+/// spawn, a seat's saves crossing to the owner's plugins and back around it, and prepare an
+/// emulator for `owner`'s pads. `gone` reports the session ending during the title's download.
+/// Blocking: prep and holds run operator code, and a download takes as long as it takes.
 pub(in crate::game) fn prepare(
     target: Option<&LaunchTarget>,
     owner: &LaunchOwner,
@@ -398,7 +398,7 @@ pub(in crate::game) fn prepare(
     // Before prep: an HDR toggle must not stay applied through a download.
     let mut waiting = None;
     if let Some(t) = target.filter(|_| claim.as_ref().is_some_and(|c| c.must_spawn())) {
-        match await_files(t, owner, gone) {
+        match await_files(t, owner, gone).and_then(|row| need_core(t).map(|()| row)) {
             Ok(row) => waiting = row,
             Err(refusal) => {
                 // A retry must start the title, not adopt a launch that never happened.
@@ -444,6 +444,18 @@ pub(in crate::game) fn prepare(
         declined: None,
         waiting,
     }
+}
+
+/// The RetroArch core `t` runs in, downloaded when this host lacks it. `Err` is the player's
+/// refusal.
+fn need_core(t: &LaunchTarget) -> Result<(), LaunchOutcome> {
+    let id = t.game.id.as_deref();
+    if id.is_none_or(crate::emulators::ensure_core) {
+        return Ok(());
+    }
+    let (message, sentence) = crate::library::NOT_ON_DESKTOP;
+    let refused = punktfunk_core::quic::LaunchOutcomeKind::Refused;
+    Err(LaunchOutcome::new(refused, sentence).worded(message, &[]))
 }
 
 /// A title that isn't installed downloads now, through the plugin that lists it. `Ok` once

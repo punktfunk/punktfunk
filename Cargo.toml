@@ -197,7 +197,7 @@ ash = "0.38"
 cros-codecs = { path = "crates/codec/pf-bitstream/vendor/cros-codecs" }
 # Managed emulators, for the host and the seat supervisor's box-wide installs. Pinned to a commit
 # until it is on crates.io.
-hermir = { git = "https://github.com/unom-io/hermir", rev = "eb27825ec4afd57be8738c6215ac7f8e61231ead" }
+hermir = { git = "https://github.com/unom-io/hermir", rev = "b52f3825e6012c41e935e2006b24a8ee9c5c0cff" }
 
 # The `unsafe` discipline the `packaging/windows/drivers/*` crates also run, extended to the
 # workspace. `unsafe fn` marks a CONTRACT the caller must uphold; it is not a licence for the whole

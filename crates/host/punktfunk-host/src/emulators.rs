@@ -2307,14 +2307,43 @@ pub fn in_catalog(id: &str) -> bool {
     .any(|known| known == id)
 }
 
-/// Before an `emulator` entry starts: the RetroArch core it names when this host's RetroArch
-/// lacks it, and on Windows readable by the player, every copy past its first-run questions, the
-/// platform's firmware from the plugin's `firmware/<platform>` when it staged some, and the
-/// launch's `pads` as players (a session's, or the desk's from `desk_pads`). The emulator's own
-/// update check goes off, and a stream's `screen` sets the render scale of a copy still at 1×.
-/// Only this launch's exit reverts them: their count comes back, for [`revert_players`]. What it
-/// did goes to the log. A stream's launch waits for the client's pads, at most [`SETTLE_ALL`],
-/// and never on the rest to succeed.
+/// The argument `name` of an `emulator` launch.
+fn launch_arg<'a>(spec: &'a crate::library::LaunchSpec, name: &str) -> Option<&'a str> {
+    let mut args = spec.args.iter().flatten();
+    args.find(|a| a.name == name).map(|a| a.value.as_str())
+}
+
+/// Before a RetroArch entry starts: the core it names, downloaded when this host's RetroArch
+/// lacks it, and on Windows readable by the player. `false` when it isn't there after that, so
+/// the game can't start. Blocks for the download, about 10 MB.
+pub(crate) fn ensure_core(library_id: &str) -> bool {
+    let launch = crate::library::entry_for_library_id(library_id).and_then(|e| e.launch);
+    let launch = launch.filter(|s| s.kind == "emulator" && s.value == "retroarch");
+    let named = launch.as_ref().and_then(|s| launch_arg(s, "core"));
+    let (Some(core), Some(dir)) = (named.filter(|c| valid_core(c)), cores_dir().ok().flatten())
+    else {
+        return true;
+    };
+    if !has_core(&dir, core) {
+        match install_core(core, &hermir::progress::Quiet) {
+            Ok(path) => {
+                tracing::info!(core, path = %path.display(), "core installed for the launch")
+            }
+            Err(error) => tracing::warn!(core, %error, "core not installed for the launch"),
+        }
+    }
+    #[cfg(windows)]
+    open_core(&dir, core);
+    has_core(&dir, core)
+}
+
+/// Before an `emulator` entry starts: every copy past its first-run questions, the platform's
+/// firmware from the plugin's `firmware/<platform>` when it staged some, and the launch's `pads`
+/// as players (a session's, or the desk's from `desk_pads`). The emulator's own update check
+/// goes off, and a stream's `screen` sets the render scale of a copy still at 1×. Only this
+/// launch's exit reverts them: their count comes back, for [`revert_players`]. What it did goes
+/// to the log. A stream's launch waits for the client's pads, at most [`SETTLE_ALL`], and never
+/// on the rest to succeed.
 pub(crate) fn prepare_launch(
     library_id: &str,
     pads: &Pads,
@@ -2322,28 +2351,7 @@ pub(crate) fn prepare_launch(
 ) -> Option<u64> {
     let entry = crate::library::entry_for_library_id(library_id)?;
     let spec = entry.launch.as_ref().filter(|s| s.kind == "emulator")?;
-    let arg = |name: &str| {
-        spec.args
-            .iter()
-            .flatten()
-            .find(|a| a.name == name)
-            .map(|a| a.value.as_str())
-    };
-    let platform = arg("platform");
-    if let Some(core) = arg("core").filter(|c| valid_core(c))
-        && let Some(dir) = cores_dir().ok().flatten()
-    {
-        if !has_core(&dir, core) {
-            match install_core(core, &hermir::progress::Quiet) {
-                Ok(path) => {
-                    tracing::info!(core, path = %path.display(), "core installed for the launch")
-                }
-                Err(error) => tracing::warn!(core, %error, "core not installed for the launch"),
-            }
-        }
-        #[cfg(windows)]
-        open_core(&dir, core);
-    }
+    let platform = launch_arg(spec, "platform");
     let staged = entry
         .provider
         .as_deref()

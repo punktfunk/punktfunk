@@ -126,6 +126,12 @@ pub fn held_back(view: &View, id: &str) -> bool {
         || source_id_for(e).is_some_and(|src| disabled_scanners(view).contains(src))
 }
 
+/// The refusal, as [`launch_refusal`] gives one, of a title this desktop can't start.
+pub const NOT_ON_DESKTOP: (&str, &str) = (
+    "launch_title_not_on_desktop",
+    "Couldn't start that game — this desktop doesn't have its emulator, launcher or game files",
+);
+
 /// The message id and sentence a launch of `id` that [`resolve_launch`] found nothing for in
 /// `view` is refused with. A host that reads the box's library tells a title held back in `view`
 /// from one this desktop can't start, and names one that belongs to the owner's own launcher. Any
@@ -155,11 +161,7 @@ pub fn launch_refusal(view: &View, id: &str) -> (&'static str, &'static str) {
                  PC. Add the game to this profile's library to play it here.",
             );
         }
-        (
-            "launch_title_not_on_desktop",
-            "Couldn't start that game — this desktop doesn't have its emulator, launcher or game \
-             files",
-        )
+        NOT_ON_DESKTOP
     } else {
         (
             "launch_title_not_in_library",
