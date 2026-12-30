@@ -101,6 +101,7 @@ final class ClipboardFilesTests: XCTestCase {
         func show(_ seq: UInt32, _ shown: @escaping @Sendable (ShownFiles) -> Void) {
             lock.withLock { asked[seq] = shown }
         }
+        func list() async {}
         func stop() { lock.withLock { ended = true } }
         /// Answers for offer `seq` once the sync has asked.
         func answer(_ seq: UInt32, _ files: ShownFiles) {

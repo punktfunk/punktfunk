@@ -1819,7 +1819,11 @@ final class SessionModel: ObservableObject {
         notices.filesOff.clear()
         let page = "x-apple.systempreferences:com.apple.ExtensionsPreferences"
             + "?extensionPointIdentifier=com.apple.fileprovider-nonui"
-        if let url = URL(string: page) { NSWorkspace.shared.open(url) }
+        guard let url = URL(string: page) else { return }
+        Task {
+            await clipboardSync?.listFiles()
+            NSWorkspace.shared.open(url)
+        }
     }
 
     /// Take the notice about the host's files down for good.
@@ -1959,7 +1963,8 @@ final class SessionModel: ObservableObject {
     /// Flip clipboard sync mid-session (the Stream menu), by `ClipboardWish.press`. Off → on
     /// requires the host cap; on → off tears the bridge down (off-main — the drain join must not
     /// block the main actor) and tells the host, which drops any selection we own there. While the
-    /// host refuses, the bridge stays and asks again. No-op on tvOS or while idle.
+    /// host refuses, the bridge stays and asks again. Turning it on brings a muted notice about the
+    /// host's files back. No-op on tvOS or while idle.
     func toggleClipboardSync() {
         #if !os(tvOS)
         guard let conn = connection, phase == .streaming else { return }
@@ -1972,6 +1977,10 @@ final class SessionModel: ObservableObject {
             Task.detached { sync.stop() }
         case .ask: sync?.ask()
         case .start:
+            #if os(macOS)
+            UserDefaults.standard.removeObject(forKey: DefaultsKey.filesOffMuted)
+            notices.filesOffSaid = false
+            #endif
             if conn.hostSupportsClipboard, conn.canUseClipboard { startClipboardSync(conn) }
         }
         #endif

@@ -121,13 +121,16 @@ clipboard** set to **Text and files**.
 macOS keeps files of other apps out of the Finder until you allow the app that brings them. The
 first time you copy files on the host, a line over the stream says so. To allow it:
 
-1. Choose **Open System Settings** in that line. Or open **System Settings → General → Login
-   Items & Extensions** and choose ⓘ beside **File Providers**.
-2. Turn on **Punktfunk**. It is in that list only while the stream runs and after you copied files
-   on the host.
+1. Choose **Open System Settings** in that line. This also adds Punktfunk to the list you need, until
+   the stream ends. An empty **Punktfunk** folder shows in the Finder's sidebar for that time.
+2. Choose ⓘ beside **File Providers** if the list isn't open yet.
+3. Turn on **Punktfunk**.
 
 The files you copied paste right away. You do this once for each Mac. Until then, a paste gets the
 files' paths as text, and you can still [drag files out of the host](#drag-files-out-of-the-host).
+
+You chose **Don't warn again** and want to allow it now? Turn **Stream → Share Clipboard** off and on
+again, then copy files on the host.
 
 ## Drag files out of the host
 
