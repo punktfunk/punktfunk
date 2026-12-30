@@ -148,7 +148,16 @@ jobs:
       - name: Prepare the container
         run: printf 'Server = %sfastly.mirror.pkgbuild.com/$repo/os/$arch\n' http://192.168.1.58:8090/ https:// > /etc/pacman.d/mirrorlist && pacman -Syu --noconfirm --needed curl git nodejs && (pacman-key --init >/dev/null 2>&1 || true)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # A lookup that meets a stalled disk on the cache server is a 500. Ask again after the stall.
+      - id: installer
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/x86_64-unknown-linux-musl/release/punktfunk-setup
+          key: punktfunk-setup-musl-${{ github.run_id }}
+      - if: steps.installer.outputs.cache-hit != 'true'
+        run: sleep 30
+      - if: steps.installer.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/x86_64-unknown-linux-musl/release/punktfunk-setup
           key: punktfunk-setup-musl-${{ github.run_id }}
@@ -221,6 +230,14 @@ jobs:
         run: ${{ matrix.prep }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch the installer binary built from this tree
+        id: installer
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/x86_64-unknown-linux-musl/release/punktfunk-setup
+          key: punktfunk-setup-musl-${{ github.run_id }}
+      - if: steps.installer.outputs.cache-hit != 'true'
+        run: sleep 30
+      - if: steps.installer.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/x86_64-unknown-linux-musl/release/punktfunk-setup
