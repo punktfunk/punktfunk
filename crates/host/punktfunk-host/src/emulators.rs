@@ -521,6 +521,12 @@ pub fn offered(id: &str) -> hermir::Result<bool> {
     Ok(entry.channels.get(h.os()).is_some())
 }
 
+/// Whether this host has a copy of `id`, its own or one it found.
+pub fn installed(id: &str) -> bool {
+    let copies = open().and_then(|h| h.emulator(id)?.copies());
+    copies.is_ok_and(|c| !c.is_empty())
+}
+
 /// Installs (or reinstalls) `id` and makes its folder exist, so the grant that follows has a
 /// directory to land on even when the copy itself is a Flatpak. On a Linux box with seats every
 /// copy is box-wide: a Flatpak through [`install_box_wide`], an AppImage or archive through

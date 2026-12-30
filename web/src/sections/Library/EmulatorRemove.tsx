@@ -23,18 +23,14 @@ import { m } from "@/paraglide/messages";
  */
 export const EmulatorRemove: FC<{
 	emulator: EmulatorStatus;
-	/** It is gone: read the list again. */
-	onRemoved: () => void;
+	/** It is gone, still going, or its row says why not: read the list again. */
+	onSettled: () => void;
 	onClose: () => void;
-}> = ({ emulator: { id, name }, onRemoved, onClose }) => {
+}> = ({ emulator: { id, name }, onSettled, onClose }) => {
 	const [purge, setPurge] = useState(false);
 	const [asking, setAsking] = useState(false);
 	const person = usePerson() !== null;
-	const remove = useRemoveEmulator();
-	const removed = () => {
-		onRemoved();
-		onClose();
-	};
+	const remove = useRemoveEmulator({ mutation: { onSettled } });
 	const submit = () => {
 		if (purge && !person) {
 			setAsking(true);
@@ -43,7 +39,7 @@ export const EmulatorRemove: FC<{
 		remove.mutate(
 			{ id, data: { purge } },
 			{
-				onSuccess: removed,
+				onSuccess: onClose,
 				onError: () => toast.error(m.apierr_emulator_not_removed()),
 			},
 		);
@@ -102,7 +98,7 @@ export const EmulatorRemove: FC<{
 					// The console's server reads the password from the body and strips it.
 					const data = { purge: true, password } as RemoveEmulatorRequest;
 					await remove.mutateAsync({ id, data });
-					removed();
+					onClose();
 				}}
 				onClose={() => setAsking(false)}
 			/>

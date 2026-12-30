@@ -220,10 +220,13 @@ pub(crate) async fn request_plugin_access(
             network: false,
         };
         let outcome = match crate::emulators::offered(emulator) {
-            Ok(true) => match st
-                .access
-                .request_emulator(&id, emulator, &path, reason.clone())
-            {
+            Ok(true) => match st.access.request_emulator(
+                &id,
+                emulator,
+                crate::emulators::installed(emulator),
+                &path,
+                reason.clone(),
+            ) {
                 Ok(m) => {
                     changed |= m.changed;
                     m.value
@@ -467,9 +470,13 @@ pub(crate) async fn decide_plugin_access(
         }
         (Decision::Allow, None) => {
             // On a person's own account installs stay the box's: only a folder is theirs to grant.
-            // A Windows seat host installs as SYSTEM, so its person gets the same answer.
-            let installs = st.access.pending_emulator(&plugin, &req.path).is_some()
-                || !st.access.pending_cores(&plugin, &req.path).is_empty();
+            // A Windows seat host installs as SYSTEM, so its person gets the same answer. A made
+            // Linux seat installs a core into its own home, and no emulator.
+            let emulator = st.access.pending_emulator(&plugin, &req.path).is_some();
+            if emulator && let Some(refused) = super::emulators::made_seat_refusal() {
+                return refused;
+            }
+            let installs = emulator || !st.access.pending_cores(&plugin, &req.path).is_empty();
             let windows_person = cfg!(windows)
                 && pf_paths::seat::role().is_seat_host()
                 && lane == super::auth::AuthLane::Person;
@@ -521,7 +528,7 @@ where
     async move {
         let meter = walk.meter();
         let done = blocking("emulator_manager", move || {
-            // hermir refuses a second install at once, so the next row waits for its turn here.
+            // hermir refuses a second install of one emulator or core: the next row waits here.
             static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(id) = &emulator {
@@ -535,6 +542,7 @@ where
         .await?;
         match done {
             Ok((emulator, cores)) => {
+                crate::plugins::walks::landed(&path);
                 if let Some(id) = emulator {
                     emit(EventKind::EmulatorsChanged { id });
                 }

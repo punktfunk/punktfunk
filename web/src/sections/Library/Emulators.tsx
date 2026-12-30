@@ -121,18 +121,18 @@ const Adopt: FC<{ id: string; onDone: () => void }> = ({ id, onDone }) => {
  * Every emulator the host knows: installed by punktfunk or found on the box first, the rest one
  * tap away. Installing and pointing at the operator's own copy are the operator's acts here; a
  * plugin's own ask lands in its source's Access rows instead. Of the operator's views only the
- * owner's library shows them. A person's own console shows their seat host's; on their own
- * account that host takes only a copy of theirs, so no install is offered there.
+ * owner's library shows them. A person's own console shows their seat host's, which takes only a
+ * copy of theirs: the box's owner alone installs emulators, so none is offered there.
  */
 export const EmulatorsCard: FC = () => {
 	const qc = useQueryClient();
 	const me = usePerson();
-	const installs = me?.own !== true;
-	// A long install outlasts the answer to its click: its row follows it from here.
+	const installs = !me;
+	// A long install or removal outlasts the answer to its click: its row follows it from here.
 	const rows = useGetEmulators({
 		query: {
 			refetchInterval: (query) =>
-				query.state.data?.some((e) => e.install) ? 2000 : false,
+				query.state.data?.some((e) => e.change) ? 2000 : false,
 		},
 	});
 	const refresh = () =>
@@ -143,7 +143,8 @@ export const EmulatorsCard: FC = () => {
 			onError: () => toast.error(m.apierr_emulator_not_installed()),
 		},
 	});
-	const busy = install.isPending || !!rows.data?.some((e) => e.install);
+	const busy = (e: EmulatorStatus) =>
+		!!e.change || (install.isPending && install.variables.id === e.id);
 	const [adopting, setAdopting] = useState<string>();
 	const [saves, setSaves] = useState<{
 		of: EmulatorStatus;
@@ -160,7 +161,7 @@ export const EmulatorsCard: FC = () => {
 	if (list.length === 0) return null;
 	const factsOf = (e: EmulatorStatus) =>
 		registry?.emulators?.find((row) => row.id === e.id);
-	const present = list.filter((e) => here(e) || e.install || e.install_error);
+	const present = list.filter((e) => here(e) || e.change || e.install_error);
 	const absent = list.filter((e) => !present.includes(e));
 	// With nothing on the box, the list is the offer itself.
 	const shown =
@@ -170,11 +171,9 @@ export const EmulatorsCard: FC = () => {
 			icon={<Cpu className="size-4" />}
 			title={m.emulators_title()}
 			description={
-				!me
+				installs
 					? m.emulators_description()
-					: installs
-						? m.person_emulators_description()
-						: m.person_emulators_description_own()
+					: m.person_emulators_description_own()
 			}
 		>
 			<Stagger gap={ROW_GAP} className="divide-y">
@@ -190,14 +189,14 @@ export const EmulatorsCard: FC = () => {
 								{installs && !here(e) && e.offered && (
 									<Button
 										size="sm"
-										disabled={busy}
+										disabled={busy(e)}
 										onClick={() => install.mutate({ id: e.id })}
 									>
 										<Download className="size-3.5" />
 										{m.emulators_install()}
 									</Button>
 								)}
-								<RowMenu label={m.common_more_actions()} disabled={busy}>
+								<RowMenu label={m.common_more_actions()} disabled={busy(e)}>
 									{installs && here(e) && e.offered && (
 										<MenuItem onSelect={() => install.mutate({ id: e.id })}>
 											{e.managed
@@ -238,17 +237,22 @@ export const EmulatorsCard: FC = () => {
 							</>
 						}
 					>
-						{e.install && (
+						{e.change && (
 							<div className="mt-2">
-								<WalkLine walk={e.install} />
+								<WalkLine walk={e.change} emulator />
 							</div>
 						)}
-						{e.install_error && !e.install && (
+						{!e.change && (e.install_error || e.remove_error) && (
 							<p className="mt-2 break-words text-xs text-destructive">
-								{m.plugin_access_install_failed({
-									name: e.name,
-									cause: e.install_error,
-								})}
+								{e.install_error
+									? m.plugin_access_install_failed({
+											name: e.name,
+											cause: e.install_error,
+										})
+									: m.emulators_remove_failed({
+											name: e.name,
+											cause: e.remove_error ?? "",
+										})}
 							</p>
 						)}
 						{here(e) && (
@@ -305,7 +309,7 @@ export const EmulatorsCard: FC = () => {
 			{removing && (
 				<EmulatorRemove
 					emulator={removing}
-					onRemoved={refresh}
+					onSettled={refresh}
 					onClose={() => setRemoving(undefined)}
 				/>
 			)}

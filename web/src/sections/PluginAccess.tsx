@@ -296,11 +296,13 @@ const Mode: FC<{ write: boolean; files?: boolean }> = ({ write, files }) => (
 );
 
 /** A folder whose access is still changing, which takes minutes on a large Windows folder, or
- * the install a row asked for, with its download once its size is known. */
-export const WalkLine: FC<{ walk: AccessWalk; named?: boolean }> = ({
-	walk,
-	named,
-}) => (
+ * the install a row asked for, with its download once its size is known. On an `emulator`'s own
+ * row, what is being removed is the emulator. */
+export const WalkLine: FC<{
+	walk: AccessWalk;
+	named?: boolean;
+	emulator?: boolean;
+}> = ({ walk, named, emulator }) => (
 	<div className="flex items-center gap-2 text-xs text-muted-foreground">
 		<Spinner className="size-3.5 shrink-0" />
 		<span className="min-w-0 break-all">
@@ -310,7 +312,9 @@ export const WalkLine: FC<{ walk: AccessWalk; named?: boolean }> = ({
 					? m.plugin_access_walk_download({ percent: walk.percent })
 					: m.plugin_access_walk_install({ seconds: walk.seconds })
 				: walk.removing
-					? m.plugin_access_walk_back({ seconds: walk.seconds })
+					? emulator
+						? m.emulators_removing({ seconds: walk.seconds })
+						: m.plugin_access_walk_back({ seconds: walk.seconds })
 					: m.plugin_access_walk({ seconds: walk.seconds })}
 		</span>
 	</div>

@@ -211,7 +211,7 @@ const absent = (id: string, name: string, platform: string) => ({
 	home: `${HOME}/${id}`,
 });
 
-/** One emulator installing, and one whose last install did not land. */
+/** One emulator installing, one being removed, and one each whose last try did not land. */
 export const Installing: Story = {
 	render: () => (
 		<Host
@@ -219,13 +219,23 @@ export const Installing: Story = {
 				...EMULATORS,
 				{
 					...absent("ppsspp", "PPSSPP", "psp"),
-					install: {
+					change: {
 						path: `${HOME}/ppsspp`,
 						removing: false,
 						installing: true,
 						seconds: 48,
 						percent: 62,
 					},
+				},
+				{
+					...absent("cemu", "Cemu", "wiiu"),
+					...managed("Cemu.AppImage", "2.6"),
+					change: { path: `${HOME}/cemu`, removing: true, seconds: 12 },
+				},
+				{
+					...absent("xemu", "xemu", "xbox"),
+					...managed("xemu.AppImage", "0.8.110"),
+					remove_error: "remove xemu.AppImage: permission denied",
 				},
 				{
 					...absent("melonds", "melonDS", "nds"),

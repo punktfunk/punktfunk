@@ -2,8 +2,8 @@
 //! reports nothing until it ends, minutes on a large tree, and an emulator a row asks for
 //! downloads first, so whoever asked can see it is still running: the console through [`of`],
 //! the CLI and a store job through [`current`]. An install that failed stays listed in
-//! [`failures_of`] until its next try. The console's own emulator installs are listed too
-//! ([`OPERATOR`]).
+//! [`failures_of`] until its next try. The console's own emulator installs and removals are
+//! listed too ([`OPERATOR`]).
 
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -29,12 +29,16 @@ pub struct AccessWalk {
     pub percent: Option<u8>,
 }
 
-/// An install a row asked for that did not land, until the row's next try.
+/// An install a row asked for that did not land, until the row's next try or until another
+/// install of the same thing lands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
 pub struct AccessFailure {
     pub path: String,
     /// What went wrong, as the installer said it.
     pub error: String,
+    /// The removal of an emulator failed, not an install.
+    #[serde(skip)]
+    pub removing: bool,
 }
 
 /// [`Row::percent`] before the download's size is known.
@@ -77,8 +81,8 @@ fn failed_rows() -> std::sync::MutexGuard<'static, Vec<(String, AccessFailure)>>
     FAILED.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-/// The `plugin` of an install the operator started from the emulator list. No plugin has an
-/// empty id.
+/// The `plugin` of an install or removal the operator started from the emulator list. No plugin
+/// has an empty id.
 pub(crate) const OPERATOR: &str = "";
 
 /// Listed until it drops.
@@ -114,6 +118,17 @@ pub(crate) fn install(plugin: &str, path: &str) -> Walk {
     push(Some(plugin), path, false, true)
 }
 
+/// The operator's removal of the emulator in `path`; its last failure is dropped.
+pub(crate) fn removal(path: &str) -> Walk {
+    failed_rows().retain(|(p, f)| !(p == OPERATOR && f.path == path));
+    push(Some(OPERATOR), path, true, false)
+}
+
+/// What is wanted at `path` is there, or gone: nobody's earlier failure there stands.
+pub(crate) fn landed(path: &str) {
+    failed_rows().retain(|(_, f)| f.path != path);
+}
+
 impl Walk {
     /// The install's progress sink: the download's share, from its size when the server gives
     /// one, else from the size the channel resolved.
@@ -141,11 +156,21 @@ impl Drop for Walk {
 
 /// `plugin`'s install on `path` did not land.
 pub(crate) fn failed(plugin: &str, path: &str, error: String) {
+    keep_failure(plugin, path, error, false);
+}
+
+/// The operator's removal of the emulator in `path` failed.
+pub(crate) fn not_removed(path: &str, error: String) {
+    keep_failure(OPERATOR, path, error, true);
+}
+
+fn keep_failure(plugin: &str, path: &str, error: String, removing: bool) {
     let mut all = failed_rows();
     all.retain(|(p, f)| !(p == plugin && f.path == path));
     let failure = AccessFailure {
         path: path.to_string(),
         error,
+        removing,
     };
     all.push((plugin.to_string(), failure));
     let over = all.len().saturating_sub(FAILURES_KEPT);
@@ -170,10 +195,11 @@ pub(crate) fn failures_of(plugin: &str) -> Vec<AccessFailure> {
         .collect()
 }
 
-/// The install under way into `path`, whoever asked for it.
-pub(crate) fn installing_at(path: &str) -> Option<AccessWalk> {
+/// The install into `path`, whoever asked for it, or the removal from it, that is under way.
+pub(crate) fn changing_at(path: &str) -> Option<AccessWalk> {
     let rows = rows();
-    let row = rows.iter().find(|r| r.installing && r.path == path);
+    let changes = |r: &&Row| r.installing || r.plugin.as_deref() == Some(OPERATOR);
+    let row = rows.iter().filter(changes).find(|r| r.path == path);
     row.map(Row::walk)
 }
 
@@ -217,14 +243,23 @@ mod tests {
             done: 90,
             total: Some(100),
         });
-        assert_eq!(installing_at("/emu").unwrap().percent, Some(90));
-        assert_eq!(installing_at("/other"), None);
+        assert_eq!(changing_at("/emu").unwrap().percent, Some(90));
+        assert_eq!(changing_at("/other"), None);
         let listed = of("walks-install").remove(0);
         assert!(listed.installing && listed.percent == Some(90));
         drop(walk);
         failed("walks-install", "/emu", "no network".into());
         assert_eq!(failures_of("walks-install")[0].error, "no network");
-        let _again = install("walks-install", "/emu");
+        let again = install("walks-install", "/emu");
         assert!(failures_of("walks-install").is_empty());
+        drop(again);
+        // Another asker's install of it lands: this one's failure is over.
+        failed("walks-install", "/emu", "no network".into());
+        landed("/emu");
+        assert!(failures_of("walks-install").is_empty());
+        let removal = removal("/emu");
+        assert!(changing_at("/emu").unwrap().removing);
+        drop(removal);
+        assert_eq!(changing_at("/emu"), None);
     }
 }
