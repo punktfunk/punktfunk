@@ -15,8 +15,8 @@
 
 use super::steam_proto::{
     btn, feature_reports, parse_steam_output, sc_merge_frame, serial_reply, serialize_deck_state,
-    serialize_sc_state, ScState, SteamFeedback, SteamModel, SteamState, STEAMDECK_RDESC,
-    STEAM_REPORT_LEN, STEAM_VENDOR,
+    serialize_sc_state, ScState, SteamFeedback, SteamModel, SteamState, DECK_REPORT_PERIOD,
+    STEAMDECK_RDESC, STEAM_REPORT_LEN, STEAM_VENDOR,
 };
 use crate::uhid_abi::{UhidDevice, UhidEvent};
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
@@ -185,13 +185,6 @@ impl DeckTransport {
             DeckTransport::Usbip(u) => u.service(),
         }
     }
-    fn in_mode_entry(&self) -> bool {
-        match self {
-            // Steam Input hidraw-reads promoted transports and bypasses hid-steam's evdev mode gate.
-            DeckTransport::Uhid(p) => p.in_mode_entry(),
-            DeckTransport::Gadget(_) | DeckTransport::Usbip(_) => false,
-        }
-    }
 }
 
 /// InputPlumber hidraw-grabs managed pads and re-emits them under another identity.
@@ -259,8 +252,7 @@ fn open_transport(idx: u8) -> Result<DeckTransport> {
 }
 
 /// Deck [`PadProto`]: [`open_transport`], [`SteamState`] mappers, handshake `service`.
-/// Slot table / unplug / heartbeat / rumble dedup live in [`UhidManager`]. Mode-entry
-/// pulse rides [`force_heartbeat`](PadProto::force_heartbeat).
+/// Slot table / unplug / heartbeat / rumble dedup live in [`UhidManager`].
 #[derive(Default)]
 pub struct SteamProto;
 
@@ -320,9 +312,10 @@ impl PadProto for SteamProto {
         }
     }
 
-    /// Keep writing while the create-time `b9.6` pulse is still running.
-    fn force_heartbeat(&self, pad: &DeckTransport) -> bool {
-        pad.in_mode_entry()
+    /// Every write to a uhid Deck is one report. The USB transports keep the period themselves
+    /// and always have the latest state.
+    fn report_period(&self, pad: &DeckTransport) -> Option<Duration> {
+        matches!(pad, DeckTransport::Uhid(_)).then_some(DECK_REPORT_PERIOD)
     }
 }
 

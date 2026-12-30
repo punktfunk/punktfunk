@@ -96,7 +96,7 @@ impl PadProto for HoriProto {
         PadFeedback::default()
     }
 
-    fn report_period(&self) -> Option<Duration> {
+    fn report_period(&self, _pad: &Self::Pad) -> Option<Duration> {
         Some(REPORT_PERIOD)
     }
 }

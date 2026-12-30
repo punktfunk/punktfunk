@@ -59,9 +59,11 @@ pub struct UsbDevice {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) pace_deadlines: Arc<Mutex<HashMap<u8, tokio::time::Instant>>>,
 
-    /// Pace interrupt-IN polls on that ledger too (punktfunk addition). Off, a poll sleeps
-    /// `bInterval` from its submission and timer slop stretches the period: 4 ms serves near 5.
-    pub absolute_interrupt_pacing: bool,
+    /// How often the device has an interrupt-IN report, paced on that ledger (punktfunk
+    /// addition). It may be longer than `bInterval`, as firmware that NAKs in between. `None`: a
+    /// poll sleeps `bInterval` from its submission and timer slop stretches it, 4 ms to near 5.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub interrupt_report_period: Option<std::time::Duration>,
 
     pub usb_version: Version,
 
