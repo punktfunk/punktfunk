@@ -3,9 +3,10 @@
 //! ([`Filter::Upscale`]: FSR 1, `easu.frag` then `rcas.frag`).
 //!
 //! The ladder's pass one filters x from the frame into an RGBA16F intermediate
-//! `dst_w × frame_h` (float keeps Lanczos overshoot for the second pass). Pass two filters
-//! y into the destination rect and clears the bars. Whole-number scales on both axes never
-//! reach the ladder: a NEAREST blit is exact and costs nothing extra.
+//! `dst_w × frame_h` (float keeps Lanczos overshoot for the second pass, and holds nits when
+//! that pass averages the light of a PQ picture). Pass two filters y into the destination
+//! rect and clears the bars. Whole-number scales on both axes never reach the ladder: a
+//! NEAREST blit is exact and costs nothing extra.
 //!
 //! The upscaler's pass one draws the frame's visible region into the same intermediate at
 //! `dst_w × dst_h`, and pass two sharpens it into the destination rect. Without the sharpen
@@ -34,11 +35,13 @@ struct Params {
     kernel: i32,
     size: i32,
     other_size: i32,
+    src_pq: i32,
+    dst_pq: i32,
 }
 
 impl Params {
     /// The push-constant bytes, in declaration order.
-    fn to_ne_bytes(self) -> [[u8; 4]; 8] {
+    fn to_ne_bytes(self) -> [[u8; 4]; 10] {
         [
             self.origin.to_ne_bytes(),
             self.step.to_ne_bytes(),
@@ -48,6 +51,8 @@ impl Params {
             self.kernel.to_ne_bytes(),
             self.size.to_ne_bytes(),
             self.other_size.to_ne_bytes(),
+            self.src_pq.to_ne_bytes(),
+            self.dst_pq.to_ne_bytes(),
         ]
     }
 }
@@ -99,6 +104,12 @@ fn kernel_id(k: Kernel) -> i32 {
         Kernel::CatmullRom => 1,
         Kernel::Lanczos => 2,
     }
+}
+
+/// Whether the ladder's intermediate holds a PQ picture as nits, not codes: Lanczos averages
+/// light, so its y pass reads nits.
+fn mid_holds_nits(p: &Placement) -> bool {
+    p.kernel_y() == Kernel::Lanczos
 }
 
 impl ScalePass {
@@ -268,7 +279,9 @@ impl ScalePass {
     /// Record `filter`'s passes after [`ScalePass::prepare`] for the same placement and
     /// filter. `frame` is the source image's size. `target` is a framebuffer compatible with
     /// the output pass (an overlay framebuffer) over `extent`; it ends in
-    /// COLOR_ATTACHMENT_OPTIMAL with the bars cleared black.
+    /// COLOR_ATTACHMENT_OPTIMAL with the bars cleared black. `pq`: the source and the target
+    /// hold PQ codes, which the ladder filters by the HDR rule in `scale.frag`; the upscaler
+    /// draws codes of either kind alike.
     ///
     /// # Safety
     /// `cmd` is recording, the source is in SHADER_READ_ONLY_OPTIMAL, and `target` is live.
@@ -282,11 +295,12 @@ impl ScalePass {
         target: vk::Framebuffer,
         extent: vk::Extent2D,
         filter: Filter,
+        pq: bool,
     ) {
         // SAFETY: the caller's recording contract, passed on whole.
         unsafe {
             match filter {
-                Filter::Ladder => self.record_ladder(device, cmd, frame, p, target, extent),
+                Filter::Ladder => self.record_ladder(device, cmd, frame, p, target, extent, pq),
                 Filter::Upscale(u) => self.record_upscale(device, cmd, frame, p, target, extent, u),
             }
         }
@@ -414,6 +428,7 @@ impl ScalePass {
     ///
     /// # Safety
     /// Same as [`ScalePass::record`].
+    #[allow(clippy::too_many_arguments)]
     unsafe fn record_ladder(
         &self,
         device: &ash::Device,
@@ -422,8 +437,10 @@ impl ScalePass {
         p: &Placement,
         target: vk::Framebuffer,
         extent: vk::Extent2D,
+        pq: bool,
     ) {
         let Some(mid) = &self.mid else { return };
+        let mid_pq = pq && !mid_holds_nits(p);
         let mid_rect = vk::Rect2D {
             offset: vk::Offset2D::default(),
             extent: vk::Extent2D {
@@ -440,6 +457,8 @@ impl ScalePass {
             kernel: kernel_id(p.kernel_x()),
             size: frame.0 as i32,
             other_size: frame.1 as i32,
+            src_pq: pq.into(),
+            dst_pq: mid_pq.into(),
         };
         let layout = self.pass.pipeline_layout;
         // SAFETY: the caller's recording contract; the intermediate is live (`prepare`).
@@ -466,6 +485,8 @@ impl ScalePass {
             kernel: kernel_id(p.kernel_y()),
             size: frame.1 as i32,
             other_size: mid.width as i32,
+            src_pq: mid_pq.into(),
+            dst_pq: pq.into(),
         };
         // SAFETY: the caller's recording contract; `target` is live.
         unsafe {
@@ -625,12 +646,33 @@ pub(crate) mod tests {
         [v & 1023, v >> 10 & 1023, v >> 20 & 1023]
     }
 
-    /// `scale.frag`'s arithmetic on the CPU, pass for pass. Pixel centres sit at +0.5, as
-    /// `gl_FragCoord` does.
+    /// [`ladder`] of an SDR picture.
     fn reference(src: &[Px], frame: (u32, u32), view: (u32, u32), p: &Placement) -> Vec<Px> {
-        fn axis(kernel: i32, s: f32, step: f32, size: i32, fetch: impl Fn(i32) -> Px) -> Px {
+        ladder(src, frame, view, p, false)
+    }
+
+    /// `scale.frag`'s arithmetic on the CPU, pass for pass, on a picture in PQ codes when `pq`.
+    /// Pixel centres sit at +0.5, as `gl_FragCoord` does.
+    fn ladder(src: &[Px], frame: (u32, u32), view: (u32, u32), p: &Placement, pq: bool) -> Vec<Px> {
+        fn rgb(t: Px, f: fn(f64) -> f64) -> Px {
+            let [r, g, b] = [t[0], t[1], t[2]].map(|c| f(f64::from(c)) as f32);
+            [r, g, b, t[3]]
+        }
+        fn axis(
+            kernel: i32,
+            s: f32,
+            step: f32,
+            size: i32,
+            (src_pq, dst_pq): (bool, bool),
+            fetch: impl Fn(i32) -> Px,
+        ) -> Px {
+            let store = |c: Px| match (src_pq && kernel != 2, dst_pq) {
+                (true, false) => rgb(c, pq_to_nits),
+                (false, true) => rgb(c, nits_to_pq),
+                _ => c,
+            };
             if kernel == 0 {
-                return fetch((s.floor() as i32).clamp(0, size - 1));
+                return store(fetch((s.floor() as i32).clamp(0, size - 1)));
             }
             let stretch = if kernel == 2 {
                 step.clamp(1.0, 10.0)
@@ -641,6 +683,7 @@ pub(crate) mod tests {
             let first = (s - support - 0.5).floor() as i32 + 1;
             let last = (((s + support - 0.5).ceil() as i32) - 1).min(first + 63);
             let (mut acc, mut total) = ([0f32; 4], 0f32);
+            let (mut lo, mut hi) = ([f32::MAX; 4], [f32::MIN; 4]);
             for i in first..=last {
                 let x = ((i as f32 + 0.5 - s) / stretch).abs();
                 let w = if kernel == 2 {
@@ -659,14 +702,28 @@ pub(crate) mod tests {
                 } else {
                     0.0
                 };
-                let t = fetch(i.clamp(0, size - 1));
+                let mut t = fetch(i.clamp(0, size - 1));
+                if src_pq && kernel == 2 {
+                    t = rgb(t, pq_to_nits);
+                }
                 for c in 0..4 {
                     acc[c] += w * t[c];
+                    if kernel == 2 || x < 1.0 {
+                        lo[c] = lo[c].min(t[c]);
+                        hi[c] = hi[c].max(t[c]);
+                    }
                 }
                 total += w;
             }
-            [acc[0] / total, acc[1] / total, acc[2] / total, 1.0]
+            let mut out = [acc[0] / total, acc[1] / total, acc[2] / total, 1.0];
+            if src_pq || dst_pq {
+                for c in 0..3 {
+                    out[c] = out[c].clamp(lo[c], hi[c]);
+                }
+            }
+            store(out)
         }
+        let mid_pq = pq && !mid_holds_nits(p);
         let (fw, fh) = (frame.0 as i32, frame.1 as i32);
         let mid_w = p.dst_w as i32;
         let (kx, ky) = (kernel_id(p.kernel_x()), kernel_id(p.kernel_y()));
@@ -674,7 +731,8 @@ pub(crate) mod tests {
         for my in 0..fh {
             for mx in 0..mid_w {
                 let s = p.src_x as f32 + (mx as f32 + 0.5) * (1.0 / p.scale_x) as f32;
-                mid[(my * mid_w + mx) as usize] = axis(kx, s, (1.0 / p.scale_x) as f32, fw, |i| {
+                let step = (1.0 / p.scale_x) as f32;
+                mid[(my * mid_w + mx) as usize] = axis(kx, s, step, fw, (pq, mid_pq), |i| {
                     src[(my * fw + i) as usize]
                 });
             }
@@ -685,7 +743,8 @@ pub(crate) mod tests {
                 let d = y as f32 + 0.5 - p.dst_y as f32;
                 let s = p.src_y as f32 + d * (1.0 / p.scale_y) as f32;
                 let col = (x - p.dst_x) as i32;
-                out[(y * view.0 + x) as usize] = axis(ky, s, (1.0 / p.scale_y) as f32, fh, |i| {
+                let step = (1.0 / p.scale_y) as f32;
+                out[(y * view.0 + x) as usize] = axis(ky, s, step, fh, (mid_pq, pq), |i| {
                     mid[(i * mid_w + col) as usize]
                 });
             }
@@ -748,6 +807,101 @@ pub(crate) mod tests {
         // Copy on both axes never reaches the shader, but the pass must still be exact.
         assert!(!needs_filter(&p));
         assert_eq!(reference(&src, frame, frame, &p), src);
+    }
+
+    /// The ladder on 10-bit PQ codes, as a test asks for it: source, frame, view, placement.
+    type Hdr<'a> = &'a dyn Fn(&[[u32; 3]], (u32, u32), (u32, u32), &Placement) -> Vec<[u32; 3]>;
+
+    fn hdr_reference(
+        src: &[[u32; 3]],
+        frame: (u32, u32),
+        view: (u32, u32),
+        p: &Placement,
+    ) -> Vec<[u32; 3]> {
+        let px: Vec<Px> = (src.iter())
+            .map(|t| [t[0], t[1], t[2], 1023].map(|c| c as f32 / 1023.0))
+            .collect();
+        (ladder(&px, frame, view, p, true).iter())
+            .map(|t| [t[0], t[1], t[2]].map(|c| (c.clamp(0.0, 1.0) * 1023.0).round() as u32))
+            .collect()
+    }
+
+    /// 10-bit codes from `low` up to `low + span`, a different one in every channel.
+    fn hdr_pattern(frame: (u32, u32), low: u32, span: u32) -> Vec<[u32; 3]> {
+        (0..frame.0 * frame.1)
+            .map(|i| {
+                let h = i.wrapping_mul(2_654_435_761);
+                [h >> 22, h >> 12, h >> 2].map(|v| low + (v & 1023) % (span + 1))
+            })
+            .collect()
+    }
+
+    /// An HDR upscale never leaves the range of the source texels nearest to it.
+    fn an_hdr_upscale_overshoots_nothing(run: Hdr<'_>) {
+        let frame = (64u32, 36u32);
+        let strokes: Vec<_> = (0..frame.0 * frame.1)
+            .map(|i| [if i % frame.0 % 6 < 2 { 0 } else { 594 }; 3])
+            .collect();
+        for src in [hdr_pattern(frame, 0, 1023), strokes] {
+            for view in [(80, 45), (96, 54), (150, 85)] {
+                let p = place(VideoFit::Stretch, view, frame);
+                assert_eq!(p.kernel_x(), Kernel::CatmullRom);
+                let nearest = |d: u32, scale: f64, size: u32| {
+                    let at = (f64::from(d) + 0.5) / scale - 0.5;
+                    let edge = f64::from(size - 1);
+                    [at.floor(), at.floor() + 1.0].map(|i| i.clamp(0.0, edge) as u32)
+                };
+                let out = run(&src, frame, view, &p);
+                for (i, got) in out.iter().enumerate() {
+                    let (x, y) = (i as u32 % view.0, i as u32 / view.0);
+                    let columns = nearest(x, p.scale_x, frame.0);
+                    let taps = nearest(y, p.scale_y, frame.1)
+                        .map(|y| columns.map(|x| src[(y * frame.0 + x) as usize]));
+                    for c in 0..3 {
+                        let taps = taps.as_flattened().iter().map(|t| t[c]);
+                        let (lo, hi) = (taps.clone().min().unwrap(), taps.max().unwrap());
+                        assert!(
+                            got[c] + 1 >= lo && got[c] <= hi + 1,
+                            "{view:?} ({x}, {y}) channel {c}: {} outside {lo}..={hi}",
+                            got[c]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// An HDR downscale of 1 px lines keeps their light and puts nothing above them.
+    fn an_hdr_downscale_keeps_the_light_of_thin_lines(run: Hdr<'_>) {
+        let frame = (96u32, 96u32);
+        // 594 is SDR white, 203 nits.
+        for (line, field) in [(594, 0), (0, 594)] {
+            for upright in [true, false] {
+                let src: Vec<_> = (0..frame.0 * frame.1)
+                    .map(|i| if upright { i % frame.0 } else { i / frame.0 })
+                    .map(|at| [if at % 4 == 1 { line } else { field }; 3])
+                    .collect();
+                for view in [(64, 64), (48, 48)] {
+                    let p = place(VideoFit::Fit, view, frame);
+                    let out = run(&src, frame, view, &p);
+                    let light = |px: &[[u32; 3]]| {
+                        let nits = px.iter().map(|t| pq_to_nits(f64::from(t[0]) / 1023.0));
+                        nits.sum::<f64>() / px.len() as f64
+                    };
+                    let kept = light(&out) / light(&src);
+                    let peak = out.iter().map(|t| t[0]).max().unwrap();
+                    let what = format!("{line} on {field}, upright {upright}, {view:?}");
+                    assert!((0.8..=1.2).contains(&kept), "{what}: kept {kept:.2}");
+                    assert!(peak <= 595, "{what}: peak {peak}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_hdr_picture_scales_inside_its_taps() {
+        an_hdr_upscale_overshoots_nothing(&hdr_reference);
+        an_hdr_downscale_keeps_the_light_of_thin_lines(&hdr_reference);
     }
 
     #[test]
@@ -880,6 +1034,48 @@ pub(crate) mod tests {
         }
     }
 
+    /// The HDR rule on a real Vulkan device: the promises above, then [`hdr_reference`] to the
+    /// code. Needs an ICD, as the test above.
+    #[test]
+    #[ignore = "needs a Vulkan device"]
+    fn the_shader_scales_an_hdr_picture_as_the_reference_on_a_device() {
+        let gpu = gpu::Gpu::new().expect("a Vulkan device");
+        let run = |src: &[[u32; 3]], frame, view, p: &Placement| {
+            let src: Vec<_> = src.iter().copied().map(pack10).collect();
+            let out = gpu.run_hdr(&src, frame, view, p).expect("scale pass ran");
+            out.into_iter().map(unpack10).collect()
+        };
+        an_hdr_upscale_overshoots_nothing(&run);
+        an_hdr_downscale_keeps_the_light_of_thin_lines(&run);
+
+        let frame = (64, 36);
+        let cases = [
+            (VideoFit::Fit, (96, 64)),      // Catmull-Rom, letterboxed
+            (VideoFit::Fit, (48, 27)),      // Lanczos
+            (VideoFit::Fit, (20, 12)),      // Lanczos, 20-tap footprint
+            (VideoFit::Stretch, (96, 27)),  // Catmull-Rom x, Lanczos y
+            (VideoFit::Stretch, (48, 54)),  // Lanczos x, Catmull-Rom y
+            (VideoFit::Stretch, (48, 36)),  // Lanczos x, copied y
+            (VideoFit::Stretch, (64, 27)),  // copied x, Lanczos y
+            (VideoFit::Stretch, (128, 45)), // nearest x, Catmull-Rom y
+        ];
+        // 75 to 700 nits. In a wider range the float intermediate's step on a bright tap is more
+        // than a code of a dark result.
+        let src = hdr_pattern(frame, 500, 200);
+        for (fit, view) in cases {
+            let p = place(fit, view, frame);
+            let got = run(&src, frame, view, &p);
+            let want = hdr_reference(&src, frame, view, &p);
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                let near = (0..3).all(|c| g[c].abs_diff(w[c]) <= 2);
+                assert!(
+                    near,
+                    "{fit:?} {view:?} pixel {i}: gpu {g:?} reference {w:?}"
+                );
+            }
+        }
+    }
+
     /// A headless device, one frame at a time, for the tests of the passes that draw into the
     /// swapchain image. Test-only; nothing here is reused by the presenter.
     pub(crate) mod gpu {
@@ -890,6 +1086,7 @@ pub(crate) mod tests {
         use punktfunk_core::video_fit::Placement;
 
         const FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+        const HDR_FORMAT: vk::Format = vk::Format::A2B10G10R10_UNORM_PACK32;
 
         /// An image of 4-byte texels: what it holds, its size and its format.
         pub struct Texels<'a> {
@@ -1058,18 +1255,41 @@ pub(crate) mod tests {
                 p: &Placement,
                 filter: Filter,
             ) -> Result<Vec<[u8; 4]>> {
+                self.run_in(FORMAT, src, frame, view, p, filter)
+            }
+
+            /// [`Gpu::run`] of the ladder on a PQ picture, in the formats of an HDR10 session.
+            pub fn run_hdr(
+                &self,
+                src: &[[u8; 4]],
+                frame: (u32, u32),
+                view: (u32, u32),
+                p: &Placement,
+            ) -> Result<Vec<[u8; 4]>> {
+                self.run_in(HDR_FORMAT, src, frame, view, p, Filter::Ladder)
+            }
+
+            fn run_in(
+                &self,
+                format: vk::Format,
+                src: &[[u8; 4]],
+                frame: (u32, u32),
+                view: (u32, u32),
+                p: &Placement,
+                filter: Filter,
+            ) -> Result<Vec<[u8; 4]>> {
                 let d = &self.device;
-                let mut scale = ScalePass::new(d, FORMAT)?;
+                let mut scale = ScalePass::new(d, format)?;
                 let mut fb = vk::Framebuffer::null();
                 let src = Texels {
                     px: src,
                     size: frame,
-                    format: FORMAT,
+                    format,
                 };
                 let target = Texels {
                     px: &[],
                     size: view,
-                    format: FORMAT,
+                    format,
                 };
                 let end = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
                 let out = self.draw(&src, &target, end, |cmd, src_view, (_, dst_view)| {
@@ -1079,8 +1299,9 @@ pub(crate) mod tests {
                         width: view.0,
                         height: view.1,
                     };
+                    let pq = format == HDR_FORMAT;
                     // SAFETY: test harness; `cmd` is recording and `fb` lives past the wait.
-                    unsafe { scale.record(d, cmd, frame, p, fb, extent, filter) };
+                    unsafe { scale.record(d, cmd, frame, p, fb, extent, filter, pq) };
                     Ok(())
                 })?;
                 // SAFETY: test harness; `draw` waited the queue idle.

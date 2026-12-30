@@ -1132,6 +1132,9 @@ impl Presenter {
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             );
+            // The video image holds PQ codes only for an HDR10 swapchain: without one the CSC
+            // pass tone-maps PQ to SDR.
+            let pq = self.hdr_active;
             // SAFETY: `cmd_buf` is recording (`# Safety` above); `plan` prepared the pass.
             unsafe {
                 self.scale.record(
@@ -1142,6 +1145,7 @@ impl Presenter {
                     self.targets.overlay.framebuffers[index as usize],
                     self.targets.extent,
                     filter,
+                    pq,
                 )
             };
             barrier(
