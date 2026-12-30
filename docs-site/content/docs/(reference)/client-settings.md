@@ -70,7 +70,7 @@ next stream on. Where to find it depends on the app:
 |---|---|
 | Mac, iPhone, iPad, Apple TV, Apple Vision Pro, Windows | The host card's menu, and the host's page |
 | Linux, Android | The host's page: **Host details…** in the host card's menu |
-| Controller interface | **Host details…** in the host card's menu, then the **Screen** tab |
+| Controller interface | **Host details…** in the host's options, then **Stream** |
 | Steam Deck panel | The **▾** beside the host ([Steam Deck](/docs/steam-deck#use-it)) |
 | Browser | The host card's **⋯** menu |
 
@@ -252,7 +252,7 @@ microphone and so on. It also lists what touch and a TV remote do on this device
 
 | Setting | Default | What it does | Where |
 |---|---|---|---|
-| **Start in** | Host list | What you see when you open the app: the **Host list**, the **Library** of your default host, or its desktop as a **Stream**. With several paired hosts, choose one with **Default host** on its page (controller interface: **Host details…** → **Connection**) or with `punktfunk default-host`. | All |
+| **Start in** | Host list | What you see when you open the app: the **Host list** (controller interface: **Home**), the **Library** of your default host, or its desktop as a **Stream**. With several paired hosts, choose one with **Default host** on its page or with `punktfunk default-host`. In the controller interface it is the host you use in the bar at the top. | All |
 | **Auto-wake on connect** | On | Wakes a sleeping host with [Wake-on-LAN](/docs/wake-on-lan) when you connect, and waits for it. Turn it off if hosts you reach over a VPN show as offline. | All |
 | **Stay on one Wi-Fi access point** | Off | Prevents a stutter of a few seconds, which comes from the Wi-Fi scanning for networks. See [below](#stay-on-one-wi-fi-access-point). | Linux and Steam Deck |
 | **Start streams fullscreen** | On | Streams open fullscreen instead of in a window. **F11** or **Alt+Enter** leaves fullscreen. | Windows. Linux and Mac call it **Fullscreen** and add **Always**, which keeps the app fullscreen between streams. |
@@ -289,7 +289,8 @@ These settings change the app itself, not the stream.
 | **Reduce motion** | Off | Stops the moving background and replaces animations with simple fades. Apple devices, Windows, GNOME and KDE Plasma have this choice in their own settings; the app follows it and hides the row. | Controller interface |
 | **Reduce interface resolution** | On for a TV, off for a phone or tablet | Draws the menus at 1080p. They move much more smoothly on a 4K TV and look a little softer. The stream isn't affected. | Controller interface on Android and LG TV |
 | **Library view** | Grid (Apple: Shelf) | How your games are shown. **Shelf** is one row of large covers. **Grid** shows more at once. | Controller interface, Apple |
-| **Library sections** | All shown | Which sections the **Games** tab shows, and in what order. | Controller interface |
+| **Home layout** | Rows | **Rows** shows your games in rows. **Picture** fills the screen with the picture of the game you select. | Controller interface |
+| **Home rows** | All shown | Which rows **Home** shows, and in what order. An empty row stays hidden. | Controller interface |
 | **Host order** | Date added | The order of your hosts: **Date added**, **Name** or **Last connected**. | Controller interface |
 | **Group hosts by** | None | Splits your hosts into groups by **Preset**, or by **Status**: online hosts first, then offline ones. | Controller interface |
 | **Follow system theme** | On | The app takes its colors from your Omarchy theme and changes with it. | Linux on Omarchy |
@@ -330,7 +331,7 @@ have fewer settings than the apps above. The ones they have do the same and are 
 | **Statistics position**, **Statistics size** | Yes | — | — | — | Yes |
 | **Exit hint** | Yes | Yes | Yes | — | Yes |
 | **Interface size** | Yes | Yes | Yes | — | — |
-| **Start in**, **Background**, **Reduce motion**, **Library view**, **Library sections**, **Host order**, **Group hosts by** | Yes | Yes | Yes | Yes | ³ |
+| **Start in**, **Background**, **Reduce motion**, **Library view**, **Home layout**, **Home rows**, **Host order**, **Group hosts by** | Yes | Yes | Yes | Yes | ³ |
 | **Menu sounds** | Yes | Yes | Yes | — | — |
 | **Auto-wake on connect** | Yes | Yes | Yes | — | ³ |
 | **Presets** | Yes | Yes | Yes | — | — |

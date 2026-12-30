@@ -27,7 +27,7 @@ that line and **Allow** the folders. If one reads **Stopped**, see
 | Linux, Windows | **Library** in the window, or a host card's menu → **Browse library** |
 | Mac | **Library** in the window's sidebar |
 | iPhone, iPad, Apple TV, Android (touch) | The **Library** tab |
-| Controller interface (TV, [Steam Deck](/docs/steam-deck), an app with a controller) | The **Games** tab, or the host's options (**Y**) → **Browse games** |
+| Controller interface (TV, [Steam Deck](/docs/steam-deck), an app with a controller) | **Home**, or the **Games** tab for every game |
 | Moonlight | Turn on GameStream ([Moonlight](/docs/moonlight)). Games appear in Moonlight's app list beside **Desktop**; an entry with no launch command is left out. |
 | A link | `punktfunk://connect/couch-pc?launch=steam:570`. See [Punktfunk links](/docs/punktfunk-links). |
 | Command line | `punktfunk library couch-pc` lists the games and their ids, such as `steam:570`; `punktfunk launch couch-pc --game steam:570` streams one. See [the `punktfunk` CLI](/docs/clients#scripting-the-punktfunk-cli). |
@@ -57,6 +57,11 @@ the **Desktop** tile and start the game there.
   groups by **Platform** or **Store**.
 - **Customize** picks which sections the library shows, such as **Recently played** and
   **Launchers**, and in what order.
+
+In the controller interface, **Games** has a search field at the top and a button for each filter:
+**All**, **Favorites**, **Collections** and each store. **Sort**, **View** and **Age rating** stand
+beside them. **Home rows** in the settings picks what **Home** shows. **X** on a game opens its page,
+and **Y** its options.
 
 ## Games that aren't on the host yet
 

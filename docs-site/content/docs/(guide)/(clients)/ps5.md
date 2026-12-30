@@ -122,7 +122,7 @@ Connect the console with a network cable and leave **Bitrate** on **Automatic**.
 
 ### Report a problem
 
-Send the app's log to the host first: open the host's options, then **Host details… → Logs → Send
+Send the app's log to the host first: open the host's options, then **Host details… → Send
 logs to host**. You find it in the web console under **Diagnostics** → **Troubleshooting**. It names
 your hosts and their addresses, so read it before you share it. Then open an issue on
 [GitHub](https://github.com/punktfunk/client-ps5/issues).

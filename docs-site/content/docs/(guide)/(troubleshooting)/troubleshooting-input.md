@@ -19,7 +19,7 @@ controller. The page lights up everything that reaches the host.
 
    | App | Where |
    |---|---|
-   | Controller interface | **Controllers** → the controller's card → **Test controller** |
+   | Controller interface | **Controllers** → **Test controller**, below the controller |
    | Mac, iPhone, iPad, Apple TV | **Settings** → **Controllers** → **Test controller…** |
    | Android | **Settings** → **Connected controllers** → **Test inputs** |
 
