@@ -1,6 +1,6 @@
 //! The hosts sheet with more hosts than it shows: its rows run on behind the title and the legend.
 
-use super::bar::{console, draw, go, home, open, settle};
+use super::bar::{console, draw, go, home, open, press, settle};
 use super::*;
 use crate::theme::corner;
 
@@ -25,7 +25,14 @@ fn hosts_sheet(n: usize, palette: &str, plain: bool) -> Shell {
     let key = crate::platform::Platform::Desktop.facts().reduce_ui_key;
     s.settings.extra.insert(key.into(), plain.into());
     s.store.save(&s.settings);
-    let first = s.hosts[0].clone();
+    console.set_hosts(many(n, &s.hosts[0]));
+    s.sync();
+    open(&mut s, "host");
+    s
+}
+
+/// `first`, and other hosts like it: `n` in all.
+fn many(n: usize, first: &HostRow) -> Vec<HostRow> {
     let host = |(i, name): (usize, &&str)| HostRow {
         key: if i == 0 {
             first.key.clone()
@@ -36,10 +43,7 @@ fn hosts_sheet(n: usize, palette: &str, plain: bool) -> Shell {
         online: i % 3 != 1,
         ..first.clone()
     };
-    console.set_hosts(NAMES[..n].iter().enumerate().map(host).collect());
-    s.sync();
-    open(&mut s, "host");
-    s
+    NAMES[..n].iter().enumerate().map(host).collect()
 }
 
 fn down(s: &mut Shell, steps: usize) {
@@ -214,6 +218,110 @@ fn a_tray_takes_no_light_from_around_its_card() {
     }
     // Two steps a channel: the card's own light runs down it.
     assert!(inside <= 6, "the corner is {inside} lighter");
+}
+
+/// The menu of a preset over Settings, where it was opened from.
+fn preset_menu() -> Shell {
+    use crate::screens::preset::PresetMenu;
+    let (mut s, _console) = console(home(), 2);
+    settle(&mut s);
+    s.switch_tab(Tab::Settings);
+    settle(&mut s);
+    down(&mut s, 2);
+    let menu = PresetMenu::new("p1".into(), "Couch".into());
+    s.push_screen(Screen::PresetMenu(Hosted::of(menu)));
+    s
+}
+
+/// A sheet that was pushed as a screen stands over the page that it was opened from. That stays where it
+/// is, dimmed, and keeps its place, but nothing reaches it: no step and no press. On the way there is one
+/// focus plate, which goes to the sheet and back.
+#[test]
+fn a_pushed_sheet_stands_over_its_page() {
+    let mut s = preset_menu();
+    let page = s.stack[0].view().scope();
+    let on = |s: &Shell| match &s.stack[0] {
+        Screen::Settings(page) => page.peek().focused().map(|on| on.0),
+        _ => unreachable!("Settings is under it"),
+    };
+    let was = on(&s);
+    let d = Dump::blind(SIZE, None);
+    for _ in 0..40 {
+        crate::render::frame_begins();
+        draw(&mut s, &d, &mut d.surface(), 1);
+        assert_eq!(s.picture.strength(page), 1.0);
+        let plates = crate::render::drawn();
+        assert_eq!(plates.iter().filter(|p| p.shown > 0.0).count(), 1);
+    }
+    assert_eq!(s.picture.standing().len(), 2);
+    assert_eq!(s.blur.get().strength, 0.0, "its frost has the blur");
+    assert!(crate::blur::stacked() <= 2);
+    down(&mut s, 1);
+    for ev in [MenuEvent::JumpForward, MenuEvent::Move(MenuDir::Up)] {
+        press(&mut s, ev);
+        press(&mut s, ev);
+        assert!(!s.on_bar() && s.tab == Tab::Settings, "{ev:?}");
+    }
+    assert_eq!(on(&s), was);
+    // A press on the tabs is one beside the card: it closes the sheet.
+    s.pointer(Pointer {
+        x: 60.0,
+        y: 40.0,
+        kind: PointerKind::Press,
+    });
+    settle(&mut s);
+    assert_eq!((s.stack.len(), s.tab), (1, Tab::Settings));
+    assert_eq!(s.picture.standing(), [page]);
+    assert_eq!(on(&s), was);
+}
+
+/// No point of the screen carries more than two blurs. A sheet and the tray in it are two already, so
+/// what lies under such a one has none: a page, the options of a title, another sheet.
+#[test]
+fn no_point_has_a_third_blur() {
+    let mut seen = Vec::new();
+    for (size, k) in [
+        ((1280, 800), 1.0),
+        ((640, 400), 0.9),
+        ((534, 450), 0.9),
+        ((640, 800), 1.0),
+    ] {
+        let d = Dump::blind(size, Some(k));
+        let mut rests = |s: &mut Shell, name: &'static str| {
+            draw(s, &d, &mut d.surface(), 60);
+            seen.push((name, size, crate::blur::stacked()));
+        };
+        let mut s = hosts_sheet(9, "violet", false);
+        rests(&mut s, "hosts");
+        down(&mut s, 4);
+        rests(&mut s, "hosts, scrolled");
+        press(&mut s, MenuEvent::Secondary);
+        rests(&mut s, "a host's options over the hosts");
+        down(&mut s, 3);
+        rests(&mut s, "a host's options, scrolled");
+
+        let (mut s, console) = super::title::on_home(&d, &[], false);
+        console.set_hosts(many(9, &s.hosts[0]));
+        s.sync();
+        s.handle_menu(MenuEvent::Secondary);
+        rests(&mut s, "options");
+        down(&mut s, 3);
+        rests(&mut s, "options, scrolled");
+        // A mouse reaches the bar over them.
+        let chip = s.picture.around().stands("host").expect("the chip");
+        s.pointer(Pointer {
+            x: chip.center_x().into(),
+            y: chip.center_y().into(),
+            kind: PointerKind::Press,
+        });
+        assert!(s.sheet.is_some(), "{size:?}");
+        rests(&mut s, "hosts over the options");
+        down(&mut s, 4);
+        rests(&mut s, "hosts over the options, scrolled");
+    }
+    let third: Vec<_> = seen.iter().filter(|s| s.2 > 2).collect();
+    assert!(third.is_empty(), "{third:#?}");
+    assert!(seen.iter().any(|s| s.2 == 2), "{seen:#?}");
 }
 
 /// The hosts sheet with nine hosts at its start, half way down and at its end. Variables as [`Dump`]

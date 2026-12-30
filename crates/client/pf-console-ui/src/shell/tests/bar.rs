@@ -138,6 +138,30 @@ fn the_bar_is_one_row_of_focus() {
     assert_eq!(s.stack.len(), 1, "Back leaves the page");
 }
 
+/// Down from the last of the few rows of a section stays there: the section's own label lies lower than
+/// that row, but beside it.
+#[test]
+fn down_from_the_last_row_stays_out_of_the_sections() {
+    use super::shots::focus_row;
+    use crate::screens::settings::rows::{RowId, Section};
+    let (mut s, _console) = console(home(), 2);
+    settle(&mut s);
+    s.switch_tab(Tab::Settings);
+    settle(&mut s);
+    focus_row(&mut s, Section::Presets, RowId::NewPreset);
+    settle(&mut s);
+    let on = |s: &Shell| match s.stack.last() {
+        Some(Screen::Settings(page)) => page.peek().focused().map(|on| on.0),
+        _ => unreachable!("Settings is in front"),
+    };
+    let last = on(&s);
+    assert!(last.is_some());
+    for _ in 0..2 {
+        go(&mut s, MenuDir::Down);
+        assert_eq!(on(&s), last);
+    }
+}
+
 /// With focus on a chip the legend names the chip's OK, and no other key of the page but Back. The
 /// page's own words are there again once focus is back in it.
 #[test]

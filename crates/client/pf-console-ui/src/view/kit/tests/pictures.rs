@@ -856,8 +856,9 @@ fn a_cover_flies_into_the_room_it_opens() {
             continue;
         }
         let shot = surface.peek_pixels().unwrap();
-        let white = |x: i32, y: i32| shot.get_color((x, y)) == Color::WHITE;
-        let across: Vec<i32> = (0..400).filter(|x| white(*x, 150)).collect();
+        // The room's veil lies on it on the way too.
+        let light = |x: i32| shot.get_color((x, 150)).r() > 127;
+        let across: Vec<i32> = (0..400).filter(|x| light(*x)).collect();
         let (left, right) = (across[0], across[across.len() - 1]);
         assert_eq!(
             across.len() as i32,

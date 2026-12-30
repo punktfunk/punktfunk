@@ -794,3 +794,42 @@ fn leaving_the_controller_card_names_its_pad_session() {
     assert_eq!(bus.drain(), vec![ConsoleCmd::LeavePadSession { req }]);
     assert!(s.pad_session.is_none());
 }
+
+/// A takeover that ends fades out over the page, as it came. Its card has no keys then and takes no input.
+/// A takeover that comes meanwhile goes on from there, and a stream ends it at once.
+#[test]
+fn the_card_of_a_takeover_leaves_as_it_came() {
+    let (mut s, _console) = super::bar::console(super::bar::home(), 1);
+    super::bar::settle(&mut s);
+    let d = Dump::blind((SIZE.0 as i32, SIZE.1 as i32), None);
+    let up = |s: &mut Shell| {
+        super::bar::draw(s, &d, &mut d.surface(), 1);
+        let shown = s.picture.shown();
+        let card = shown.as_ref().unwrap().card.as_ref();
+        card.map(|card| (card.appear, card.keys.len()))
+    };
+    let end = |s: &mut Shell| s.connect = Connect::Idle;
+    connecting(&mut s);
+    assert_eq!((0..60).filter_map(|_| up(&mut s)).last().unwrap().1, 1);
+    end(&mut s);
+    let mut was = 1.0;
+    for n in 0..5 {
+        let (now, keys) = up(&mut s).expect("it is still there");
+        assert!(now < was && now > 0.1, "{n}: {now} after {was}");
+        assert_eq!((keys, s.takeover()), (0, None));
+        was = now;
+    }
+    connecting(&mut s);
+    assert!(up(&mut s).unwrap().0 > was, "it turns round");
+    end(&mut s);
+    assert!(
+        (0..60).any(|_| up(&mut s).is_none()),
+        "it is gone in the end"
+    );
+    connecting(&mut s);
+    super::bar::settle(&mut s);
+    end(&mut s);
+    s.enter_stream();
+    s.in_stream = false;
+    assert_eq!(up(&mut s), None, "nothing of it is left after a stream");
+}

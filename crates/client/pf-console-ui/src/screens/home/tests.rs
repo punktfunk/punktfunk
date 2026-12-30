@@ -481,7 +481,7 @@ fn a_state_comes_and_goes_with_its_cause() {
         "Living Room PC is asleep. Wake it to see its games."
     );
     assert_eq!(acts, [Act::Wake, Act::Details]);
-    assert_eq!(bed.focus(), Some(Act::Wake.id()));
+    assert_eq!(bed.focus().as_deref(), Some(Act::Wake.id()));
     let woken = press(&mut bed, MenuEvent::Confirm);
     assert!(matches!(
         &woken.cmds[..],

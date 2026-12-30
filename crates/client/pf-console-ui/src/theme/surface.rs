@@ -15,6 +15,7 @@
 use super::frame::Frame;
 use super::paint::{fill, shaded, shaded_stroke, soft_shadow, stroke};
 use super::tokens::{Tone, HAIRLINE};
+use crate::anim::ambient;
 use crate::blur::{self, Band};
 use skia_safe::{gradient, Canvas, Color4f, MaskFilter, PathEffect, Point, RRect, Rect, TileMode};
 
@@ -544,7 +545,7 @@ pub fn spinner(canvas: &Canvas, ui: &Frame, cx: f64, cy: f64, r: f64, t: f64) {
 
 /// The spinner in an ink of its caller's.
 pub(crate) fn spinner_in(canvas: &Canvas, ink: Color4f, (cx, cy): (f64, f64), r: f64, t: f64) {
-    let start = (t * 300.0) % 360.0;
+    let start = (t * ambient::SPINNER).fract() * 360.0;
     let line = r * SPINNER_LINE;
     let on = (r - line / 2.0) as f32;
     let (cx, cy) = (cx as f32, cy as f32);

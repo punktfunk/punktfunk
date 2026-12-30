@@ -15,17 +15,16 @@ use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Color4f, Point, Rect};
 use MenuDir::{Down, Left, Right, Up};
 
-pub(crate) mod blurb;
 mod card;
 mod cards;
 mod coverflow;
-mod foot;
 mod key_tray;
 mod over;
 pub(crate) mod pictures;
 mod pieces;
 mod pill;
 mod prose;
+mod rows;
 pub(crate) mod shapes;
 mod tabs;
 mod typing;

@@ -2,8 +2,9 @@
 //!
 //! It stands where a [`Grid`](super::Grid) can. One painter draws all the covers, from the place of the
 //! current one on its spring: a cover shrinks, fades and turns about the edge that faces the middle by
-//! how far it is from there. The nodes that take focus draw nothing. Each goes along on the same spring
-//! and lies where its cover is drawn, so it is found there by a press and by the focus plate.
+//! how far it is from there. Over them stand the nodes that take focus. Each goes along on the same
+//! spring and lies where its cover is drawn, so it is found there by a press and by the focus plate. That
+//! of the current cover draws it, so that it can fly to another page; the others draw nothing.
 
 use super::statement::Words as Said;
 use super::Title;
@@ -39,6 +40,8 @@ pub(crate) fn Coverflow(
     on: bool,
     /// The height of its page, design units.
     room: f64,
+    /// [`Cover`](super::Cover)'s, for the title in the middle.
+    flies_as: Option<String>,
     onpick: EventHandler<usize>,
     onfocus: EventHandler<usize>,
     /// So many covers on, back below 0.
@@ -98,6 +101,7 @@ pub(crate) fn Coverflow(
                                 focusable: SHELF_CORNER,
                                 autofocus: on && i == at,
                                 aims: true,
+                                flies_as: flies_as.clone().filter(|_| i == at),
                                 painter: Painted::new(Place { strip: strip.clone(), i }),
                                 onfocus: move |_| onfocus.call(i),
                                 onpress: move |e: Event<()>| {
@@ -123,7 +127,7 @@ fn reach(avail: f64, pitch: f64) -> f64 {
     (avail / 2.0 + PLATE_AIR) / pitch + 1.0
 }
 
-/// The place of cover `i`, which the strip draws.
+/// The place of cover `i`. The strip draws that one, but for the current one.
 #[derive(PartialEq)]
 struct Place {
     strip: Strip,
@@ -142,8 +146,8 @@ impl Painter for Place {
             return Rect::from_ltrb(look.room.left, rect.top, look.room.right, rect.bottom);
         }
         let at = (look.room.center_x().into(), rect.center_y().into());
-        let c = self.strip.cover(self.i, at, k, look);
         let (w, h) = (self.strip.size.0 * k, self.strip.size.1 * k);
+        let c = self.strip.cover(self.i, at, (w, h), k, look);
         let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(x, y)| project(&c.at, x, y));
         let side = |of: fn(&(f64, f64)) -> f64, most: fn(f64, f64) -> f64| {
             corners.iter().map(of).reduce(most).unwrap_or_default() as f32
@@ -156,7 +160,13 @@ impl Painter for Place {
         )
     }
 
-    fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, _: &Look) {}
+    /// In the air `rect` is where the cover is on its way.
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        if self.i == self.strip.at {
+            let at = Rect::from_ltrb(look.room.left, rect.top, look.room.right, rect.bottom);
+            self.strip.draw(canvas, ui, fonts, self.i, at, k, look);
+        }
+    }
 }
 
 /// All the covers in reach. The current one on its spring is the number of the row around it.
@@ -180,7 +190,8 @@ impl Painter for Strip {
         (0.0, 0.0)
     }
 
-    /// The farthest from the middle first, so that nearer covers draw over them.
+    /// The farthest from the middle first, so that nearer covers draw over them. The current one has a
+    /// node of its own over these.
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, _: Rect, k: f64, look: &Look) {
         let pos = look.number.unwrap_or(self.at as f64);
         let pitch = self.size.0 + SHELF_SPACING;
@@ -189,9 +200,14 @@ impl Painter for Strip {
         for off in (0..=reach.ceil() as usize).rev() {
             let sides = [middle.checked_sub(off), middle.checked_add(off)];
             for i in sides.into_iter().take(1 + off.min(1)).flatten() {
-                if i < self.titles.len() {
+                if i < self.titles.len() && i != self.at {
                     let x = f64::from(look.room.center_x()) + (i as f64 - pos) * pitch * k;
-                    self.draw(canvas, ui, fonts, i, x, k, look);
+                    let y = f64::from(look.room.center_y());
+                    let (w, h) = (self.size.0 * k, self.size.1 * k);
+                    let [left, top] = [x - w / 2.0, y - h / 2.0];
+                    let at = [left, top, w, h].map(|side| side as f32);
+                    let at = Rect::from_xywh(at[0], at[1], at[2], at[3]);
+                    self.draw(canvas, ui, fonts, i, at, k, look);
                 }
             }
         }
@@ -199,11 +215,17 @@ impl Painter for Strip {
 }
 
 impl Strip {
-    /// Cover `i`, whose place has its middle at `x`, `y`, with the shelf at the look's number. One step
-    /// off the middle a cover shrinks, fades and turns about the edge facing that; further ones hold
-    /// that pose. While the shelf arrives all of them turn into it.
-    fn cover(&self, i: usize, (x, y): (f64, f64), k: f64, look: &Look) -> Turned {
-        let (w, h) = (self.size.0 * k, self.size.1 * k);
+    /// Cover `i`, `w` by `h` px large, whose place has its middle at `x`, `y`, with the shelf at the
+    /// look's number. One step off the middle a cover shrinks, fades and turns about the edge facing
+    /// that; further ones hold that pose. While the shelf arrives all of them turn into it.
+    fn cover(
+        &self,
+        i: usize,
+        (x, y): (f64, f64),
+        (w, h): (f64, f64),
+        k: f64,
+        look: &Look,
+    ) -> Turned {
         let v = (i as f64 - look.number.unwrap_or(self.at as f64)).clamp(-1.0, 1.0);
         let (off, come) = (v.abs(), look.arrived);
         let away = 1.0 - come.travel;
@@ -221,7 +243,7 @@ impl Strip {
         }
     }
 
-    /// Draws cover `i` through its transform, as a cover of a grid is drawn.
+    /// Draws cover `i`, whose place is `rect`, through its transform, as a cover of a grid is drawn.
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
@@ -229,12 +251,13 @@ impl Strip {
         ui: &Frame,
         fonts: &Fonts,
         i: usize,
-        x: f64,
+        rect: Rect,
         k: f64,
         look: &Look,
     ) {
         let title = &self.titles[i];
-        let c = self.cover(i, (x, look.room.center_y().into()), k, look);
+        let (at, size) = (rect.center(), (rect.width().into(), rect.height().into()));
+        let c = self.cover(i, (at.x.into(), at.y.into()), size, k, look);
         let framed = Rc::new(Framed {
             name: title.name.clone(),
             facts: Vec::new(),
@@ -257,7 +280,7 @@ impl Strip {
             ..*look
         };
         let ui = &ui.dim(c.fade as f32);
-        let cover = Rect::from_wh((self.size.0 * k) as f32, (self.size.1 * k) as f32);
+        let cover = Rect::from_wh(rect.width(), rect.height());
         canvas.save();
         canvas.concat_44(&M44::row_major(&c.at.map(|x| x as f32)));
         Under(framed.clone()).paint(canvas, ui, fonts, cover, k, &look);

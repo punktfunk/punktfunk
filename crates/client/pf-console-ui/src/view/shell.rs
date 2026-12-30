@@ -24,7 +24,6 @@ pub(crate) use field::{Scene, TrayBlur};
 pub(crate) use picture::{Passage, Picture};
 pub(crate) use toast::Toast;
 
-use crate::art::pictures::Behind;
 use crate::glyphs::{GlyphStyle, Hint, HintKey};
 use crate::render::{Look, Painted, Painter, ScopeKey};
 use crate::screens::title::view::Face;
@@ -35,6 +34,8 @@ use crate::view::prelude::*;
 use crate::widgets::notice::{self, Lead, Stand};
 use crate::widgets::{self, Toward};
 use skia_safe::{Canvas, Rect};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// All of the node around it.
 const ALL: Pin = Pin {
@@ -80,6 +81,8 @@ pub(crate) struct Shows {
     pub(crate) nobody: bool,
     pub(crate) card: Option<Card>,
     pub(crate) wait: Option<WaitCard>,
+    /// What of a wait is drawn: also of one that is over and still leaves.
+    pub(crate) held: Option<Holds>,
     pub(crate) toast: Option<Toast>,
     /// Reduce Motion.
     pub(crate) still: bool,
@@ -126,16 +129,17 @@ pub(crate) struct Shown {
     /// It has a title's picture behind it.
     pub(crate) on_picture: bool,
     pub(crate) foot: Option<Foot>,
+    /// It is a sheet over the page before it, and over the bar.
+    pub(crate) sheet: bool,
+    /// It is the page under such a sheet. Its legend makes way for that of the sheet.
+    pub(crate) under: bool,
 }
 
-/// What the shell writes over its tray for a screen ([`widgets::Foot`]).
-#[derive(Clone, Default, PartialEq)]
+/// The line that the shell writes over its tray for a screen ([`widgets::foot_line`]).
+#[derive(Clone, PartialEq)]
 pub(crate) struct Foot {
     pub(crate) high: f64,
-    pub(crate) title: Option<String>,
-    pub(crate) subtitle: Option<String>,
-    pub(crate) note: Option<String>,
-    pub(crate) detail: Option<String>,
+    pub(crate) words: String,
 }
 
 /// A takeover's card: the whole screen, over all that the console shows.
@@ -156,8 +160,19 @@ pub(crate) struct WaitCard {
     pub(crate) ground: f64,
     /// How far the wait itself is, on a ground of its own.
     pub(crate) up: f64,
+    /// The title's picture on every page that shows it.
+    pub(crate) picture: String,
     pub(crate) face: Face,
     pub(crate) state: hold::State,
+    pub(crate) keys: Vec<Hint>,
+}
+
+/// The scope of a wait for a title, and what the shell shows for it.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Holds {
+    pub(crate) scope: ScopeKey,
+    /// Its legend stands on a picture.
+    pub(crate) dark: bool,
     pub(crate) keys: Vec<Hint>,
 }
 
@@ -175,10 +190,12 @@ fn ShellView(shows: Shows) -> Element {
         nobody,
         card,
         wait,
+        held,
         toast,
         still,
     } = shows;
     let insets = scene.insets.map(|px| f64::from(px) / k);
+    let (sheets, screens): (Vec<_>, Vec<_>) = screens.into_iter().partition(|s| s.sheet);
     let titles = screens
         .iter()
         .filter_map(|s| Some((s.key, s.title.clone()?)));
@@ -202,7 +219,7 @@ fn ShellView(shows: Shows) -> Element {
                 column { key: "{s.key:?}", pin: ALL, fades_as: FadesAs(vec![s.key]),
                     column { grow: true }
                     if let Some(foot) = s.foot.clone() {
-                        paint { fill: true, height: foot.high, painter: Painted::new(foot) }
+                        paint { fill: true, height: foot.high, crossfades: true, painter: Painted::new(foot) }
                     }
                     column { height: s.bottom }
                 }
@@ -220,15 +237,27 @@ fn ShellView(shows: Shows) -> Element {
             column { pin: ALL, Over { top, titles } }
             for s in screens {
                 column { key: "{s.key:?}", pin: ALL, fades_as: FadesAs(vec![s.key]),
-                    column { pin: ALL, dark: s.on_picture,
-                        Keys { hints: s.hints, style, yields: true }
-                    }
+                    Keys { hints: s.hints, style, yields: true, dark: s.on_picture, under: s.under }
                 }
             }
             if nobody {
                 paint { pin: ALL, painter: Painted::new(Nobody) }
             }
         })}
+        for s in sheets {
+            column { key: "{s.key:?}", pin: ALL,
+                {safe(insets, rsx! {
+                    column { pin: ALL,
+                        column { height: TOP_BAND }
+                        mount { scope: Mounted::Whole(s.key), grow: true }
+                        column { height: s.bottom }
+                    }
+                    column { pin: ALL, fades_as: FadesAs(vec![s.key]),
+                        Keys { hints: s.hints, style, yields: true }
+                    }
+                })}
+            }
+        }
         if let Some(opened) = sheet {
             {safe(insets, rsx! {
                 column { pin: ALL,
@@ -256,22 +285,22 @@ fn ShellView(shows: Shows) -> Element {
                 })}
             }
         }
-        if let Some(WaitCard { ground, up, face, state, keys }) = wait {
+        if let Some(WaitCard { ground, up, .. }) = wait {
             if up < ground {
                 column { pin: ALL, held: (ground < 0.999).then_some(ground),
                     paint { pin: ALL, painter: Painted::new(field::Ground(scene.clone())) }
                 }
             }
-            // It comes as one: over the page of the same title that one's picture stays as it is.
-            column { pin: ALL, held: (up < 0.999).then_some(up), fades_whole: true,
-                paint { pin: ALL, painter: Painted::new(field::Ground(scene.clone())) }
-                {safe(insets, rsx! {
-                    column { pin: ALL, dark: face.behind != Behind::Nothing,
-                        hold::Wait { face: face.clone(), state, past: insets }
-                        Keys { hints: keys, style }
-                    }
-                })}
+        }
+        if let Some(Holds { scope, dark, keys }) = held {
+            column { pin: ALL,
+                mount { scope: Mounted::Whole(scope), grow: true }
             }
+            {safe(insets, rsx! {
+                column { pin: ALL, dark, fades_as: FadesAs(vec![scope]),
+                    Keys { hints: keys, style }
+                }
+            })}
         }
         if let Some(toast) = toast {
             {safe(insets, rsx! {
@@ -328,12 +357,26 @@ fn safe(insets: [f64; 4], held: Element) -> Element {
     }
 }
 
-/// The legend of a screen or a takeover. A press on a hint is its key.
+/// The legend of a screen or a takeover. A press on a hint is its key. With `under`, that of a page: it
+/// leaves while the page is under a sheet, comes back after it, and comes with the page itself.
 #[component]
-fn Keys(hints: Vec<Hint>, style: GlyphStyle, #[props(default)] yields: bool) -> Element {
+fn Keys(
+    hints: Vec<Hint>,
+    style: GlyphStyle,
+    #[props(default)] yields: bool,
+    #[props(default)] dark: bool,
+    under: Option<bool>,
+) -> Element {
+    let left = use_hook(|| Rc::new(Cell::new(false)));
+    let gone = under == Some(true);
+    left.set(left.get() || gone);
+    let goes = under.map(|_| Absent::FADED);
+    let enter = goes.filter(|_| left.get()).map(Enter::From);
     rsx! {
-        column { pin: FOOT,
-            Legend { hints, glyphs: style, yields, onhint: |key| send(Hit::Key(key)) }
+        if !gone {
+            column { pin: FOOT, dark, exit: goes, enter,
+                Legend { hints, glyphs: style, yields, onhint: |key| send(Hit::Key(key)) }
+            }
         }
     }
 }
@@ -350,14 +393,7 @@ impl Painter for Foot {
             f64::from(look.room.left) + edge,
             f64::from(look.room.right) - edge,
         );
-        let foot = widgets::Foot {
-            title: self.title.as_deref(),
-            subtitle: self.subtitle.as_deref(),
-            note: self.note.as_deref(),
-            detail: self.detail.as_deref(),
-            ..widgets::Foot::default()
-        };
-        foot.paint(canvas, ui, fonts, rect, across, k);
+        widgets::foot_line(canvas, ui, fonts, rect, across, &self.words, k);
     }
 }
 

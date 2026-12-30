@@ -892,10 +892,9 @@ impl Screen {
 
     /// What the shell writes at the screen's foot, over its tray.
     pub(crate) fn foot(&self, ctx: &Ctx) -> Option<Foot> {
-        self.view().foot(ctx).map(|detail| Foot {
+        self.view().foot(ctx).map(|words| Foot {
             high: crate::widgets::FOOT_DETAIL_H,
-            detail: Some(detail.into_owned()),
-            ..Foot::default()
+            words: words.into_owned(),
         })
     }
 
@@ -914,6 +913,14 @@ impl Screen {
             | Screen::ChangeOrder(_) => Bg::Aurora,
             _ => Bg::Form,
         }
+    }
+
+    /// It is a sheet over the page that it was opened from, which stays drawn under it and takes no input.
+    pub(crate) fn is_sheet(&self) -> bool {
+        matches!(
+            self,
+            Screen::Prompt(_) | Screen::PresetMenu(_) | Screen::PresetStarter(_)
+        )
     }
 
     /// The bar stays drawn over this page as over the tab under it, in place of a title, and is held:

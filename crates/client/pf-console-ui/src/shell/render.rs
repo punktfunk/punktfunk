@@ -313,6 +313,14 @@ impl Shell {
         }
     }
 
+    /// The page that `front` lies over, where that is a sheet.
+    fn under(&self, front: &Screen) -> Option<&Screen> {
+        let at = self.stack.iter().position(|s| std::ptr::eq(s, front));
+        let below = &self.stack[..at.unwrap_or(self.stack.len() - 1)];
+        let mut pages = below.iter().rev().filter(|s| !s.is_sheet());
+        pages.next().filter(|_| front.is_sheet())
+    }
+
     /// How the screen in front takes the place of the one before it, on a screen `w` design units wide.
     /// A push: it rises into place over the other, which steps back. A pop: it steps forward, and the
     /// other sinks away over it. A tab: both slide a quarter of the width, towards the side it is on.
@@ -369,7 +377,9 @@ impl Shell {
     ) {
         let (t, now_ms, w) = (self.t(), self.now_ms(), safe.size.0);
         let Safe { insets, k, .. } = *safe;
-        let bg_target = match self.stack.last().expect("non-empty").background() {
+        let page = self.stack.iter().rfind(|s| !s.is_sheet());
+        let page = page.unwrap_or_else(|| self.front());
+        let bg_target = match page.background() {
             Bg::Aurora => 0.0,
             Bg::Form => 1.0,
         };
@@ -386,10 +396,12 @@ impl Shell {
             .chain(self.parked.iter_mut().flatten());
         on_stage.for_each(|s| s.view_mut().join(&tree));
         let root = self.stack.len() == 1;
-        let (front, how) = (self.front().view().scope(), self.passage(w / k));
+        let (front, how) = (self.front(), self.passage(w / k));
+        let under = self.under(front).map(|page| page.view().scope());
+        let front = front.view().scope();
         let opens = matches!(self.motion, Motion::Nav { .. });
         tree.borrow_mut().share_pictures(opens);
-        self.picture.stage(front, how);
+        self.picture.stage(front, under, how);
         let gone = |s: &Screen| !self.picture.standing().contains(&s.view().scope());
         self.parting.retain(|s| !gone(s));
         let parked = self.parked.iter().flatten();
@@ -408,6 +420,7 @@ impl Shell {
             style: self.glyphs,
             show: show_hints,
             chip: self.on_bar() && self.on_chip(),
+            under,
         };
         let scene = Scene {
             backdrop: self.backdrop.clone(),
@@ -417,6 +430,8 @@ impl Shell {
             reach: self.reach.clone(),
             blur: self.blur.clone(),
         };
+        let covered = card.is_some() || wait.as_ref().is_some_and(|w| w.ground > 0.0);
+        let held = self.picture.hold(wait.as_ref(), &scene, k, covered);
         let edge = self.ui.edge(k);
         let still = self.ui.reduce_motion;
         let top = Top {
@@ -434,6 +449,7 @@ impl Shell {
             nobody: self.nobody_here(),
             card,
             wait,
+            held,
             toast: self.toast_line(t),
             still,
             scene,
@@ -533,6 +549,7 @@ impl Shell {
         });
         canvas.save();
         canvas.translate((insets[0], insets[1]));
+        ctx.ui.dimmed.set(0.0);
         picture.paint(canvas, ctx.ui, fonts, k, dt);
         canvas.restore();
         #[cfg(test)]
@@ -647,6 +664,8 @@ struct Legends {
     show: bool,
     /// Focus is on a chip of the bar, which takes OK. The page keeps Back alone.
     chip: bool,
+    /// This page has a sheet over it, which has all the keys.
+    under: Option<ScopeKey>,
 }
 
 impl Legends {
@@ -657,9 +676,14 @@ impl Legends {
             key,
             bottom: self.band,
             // A title's page has its name on its picture.
-            title: (!root && !screen.keeps_bar() && !matches!(screen, Screen::Title(_)))
-                .then(|| view.titled(ctx)),
+            title: (!root
+                && !screen.keeps_bar()
+                && !screen.is_sheet()
+                && !matches!(screen, Screen::Title(_)))
+            .then(|| view.titled(ctx)),
             hints: self.hints(screen, root, ctx),
+            sheet: screen.is_sheet() && !root,
+            under: self.under == Some(key),
             on_picture: screen.on_picture(),
             foot: screen.foot(ctx),
         }

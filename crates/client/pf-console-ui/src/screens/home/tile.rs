@@ -6,21 +6,19 @@ use crate::model::HostRow;
 use crate::os_marks::os_mark;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{
-    card, corner, fill, space, surface, wash, CardState, Fonts, Frame, PanelStroke, Tone, Type,
-    ACCENT,
+    card, corner, fill, space, surface, CardState, Fonts, Frame, PanelStroke, Tone, Type,
 };
+use crate::view::kit::IconMark;
 use crate::view::prelude::*;
 use crate::widgets::avatar::{draw_badge, BADGE, BADGE_CORNER};
 use crate::widgets::framed::TALL;
 use pf_client_core::host_status::{Status, Tile};
-use skia_safe::{Canvas, RRect, Rect};
+use skia_safe::{Canvas, Rect};
 
-/// The desktop's mark, and the one over a sentence.
-pub(super) const MARK: f64 = 56.0;
-pub(super) const MARK_LARGE: f64 = 76.0;
-/// Of a mark's side: its corner and its icon.
-const MARK_CORNER: f64 = 0.27;
-const MARK_ICON: f64 = 0.46;
+/// Of a badge's side: the mark in it.
+const BADGE_ICON: f64 = 0.46;
+/// The desktop's mark.
+const MARK: f64 = 56.0;
 /// From the mark to the name, and from the name to its line.
 const NAME_AIR: f64 = 16.0;
 
@@ -32,34 +30,6 @@ pub(super) const HOST_CORNER: f64 = corner::nest(corner::BLOCK, space::CARD_INSE
 const WORDS_LEFT: f64 = 16.0;
 const NAME_BASE: f64 = -3.0;
 const LINE_BASE: f64 = 20.0;
-
-/// A square in the accent with an icon on it, or a grey one for what is asleep.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct Mark {
-    pub(super) icon: &'static str,
-    pub(super) lit: bool,
-}
-
-impl Painter for Mark {
-    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
-        (0.0, 0.0)
-    }
-
-    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let (face, ink) = match self.lit {
-            true => (ui.accent(ACCENT), ui.on_accent()),
-            false => (ui.fg(wash::TAB), ui.ink(Tone::SECOND)),
-        };
-        let side = rect.width();
-        let round = side * MARK_CORNER as f32;
-        canvas.draw_rrect(RRect::new_rect_xy(rect, round, round), &fill(face));
-        let Some(icon) = by_name(self.icon) else {
-            return;
-        };
-        let (at, icon_px) = (rect.center(), side * MARK_ICON as f32);
-        draw_icon(canvas, icon, at.x, at.y, icon_px, k as f32, ink);
-    }
-}
 
 /// A tile as high as the covers beside it: a mark, a name and a line.
 #[component]
@@ -98,7 +68,7 @@ pub(super) fn MarkTile(
             onactivate: move |_| onpick.call(()),
             paint { pin: all, painter: Painted::new(Glass(on_picture)) }
             column { grow: true }
-            paint { width: MARK, height: MARK, painter: Painted::new(Mark { icon, lit: true }) }
+            paint { width: MARK, height: MARK, painter: Painted::new(IconMark { icon, quiet: false }) }
             column { height: NAME_AIR }
             text { style: Type::TILE, tone: Tone::FULL, "{name}" }
             column { height: space::LINE_GAP }
@@ -233,7 +203,7 @@ impl Painter for HostCard {
 impl HostCard {
     /// What stands in a dashed badge: a plus, or the host's own mark, else its initial.
     fn offered(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, badge: Rect, k: f64) {
-        let (at, px) = (badge.center(), badge.width() * MARK_ICON as f32);
+        let (at, px) = (badge.center(), badge.width() * BADGE_ICON as f32);
         if let Some(plus) = by_name("plus").filter(|_| self.adds) {
             draw_icon(canvas, plus, at.x, at.y, px, k as f32, ui.ink(Tone::SECOND));
             return;

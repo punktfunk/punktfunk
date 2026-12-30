@@ -517,7 +517,7 @@ pub(crate) fn one_of_many(
         let share = rect.height() / size::SHELF_H as f32;
         drop_shadow(canvas, ui, rect, round / share, share, SHADOW);
     }
-    canvas.draw_rrect(rr, &fill(placeholder_face(ui, false)));
+    canvas.draw_rrect(rr, &fill(placeholder_face(ui)));
     if let Some(pic) = pic.filter(|_| come > 0.0) {
         draw_cover(canvas, &pic.0, rect, rr, come * ui.opacity);
     }

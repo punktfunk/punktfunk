@@ -544,9 +544,6 @@ plate is drawn over the ground and under what stands on it.
 **Yield**: a line yields when it gives way before anything else on a screen that is too low for all of
 it, and fades out: what a person types into is worth more than the line over it.
 
-**Blurb**: the line in small print over a form's rows that says what the form is for. On a screen with
-a keyboard it yields.
-
 **Status line**: the line under a form's rows that says what the screen waits for, or why the last try
 was refused.
 
@@ -651,8 +648,8 @@ mark, the name of what the page is about, and one line of its state.
 **Legend**: the row at the foot of a screen that says what the buttons do there. It leaves out its last
 hints where it has no room.
 
-**Foot**: the line under a list that explains the row with focus, or the whole screen. The shell
-draws its words over the tray at the bottom, and the screen leaves room for them.
+**Foot**: the line at the foot of a screen that says something about all of it. The shell draws its
+words over the tray at the bottom, and the screen leaves room for them.
 
 **Message**: what a component sends when a person acts on it.
 

@@ -153,6 +153,9 @@ workspace. See `docs/agents/domain.md`.
   such dumps frame by frame and exits 0 only when every frame is equal or listed.
 - `python3 scripts/console-token-census.py . --check` fails when a directory types more text
   sizes, ink strengths, outlines, fade times or colours than `scripts/ci/console-token-census.txt`.
+- `sh scripts/ci/check-console-motion.sh` fails on a spring or a motion's time outside `anim.rs`, and
+  on a page that reads the system's clock. `sh scripts/ci/check-console-painters.sh` fails on a new
+  painter under `screens/`.
 
 ## Vulkan verification
 

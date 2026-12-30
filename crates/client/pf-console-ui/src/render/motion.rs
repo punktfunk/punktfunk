@@ -9,9 +9,10 @@
 //! read that.
 
 use super::tree::{Follow, Kind, Node, Tree};
-use super::{Axis, Event, Fire, Swap};
+use super::{Axis, Event, Fire, Painted, Swap};
 use crate::anim::{approach, entrances, Entrance, EntranceAt, Spring};
 use crate::anim::{springs, BUMP_V, ENTER_RISE, ENTER_SCALE, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
+use crate::theme::fade;
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Matrix, Point, Rect};
 use taffy::{NodeId, TaffyTree};
@@ -300,11 +301,37 @@ pub(super) struct Motion {
     /// [`super::Attr::Lifts`]
     pub(super) lifts: Option<String>,
     pub(super) setting: Option<Setting>,
+    /// [`super::Attr::Crossfades`]
+    pub(super) former: Option<Former>,
     /// [`super::Attr::Numbers`], and where each of them is.
     numbers: Option<(Numbers, Vec<Spring>)>,
 }
 
+/// The painter that a node had before, on its way out.
+pub(super) struct Former {
+    pub(super) painter: Painted,
+    /// How wide and high it was laid out, px.
+    pub(super) size: (f32, f32),
+    /// How strong it still is, 1–0. The new one has the rest.
+    pub(super) left: f64,
+}
+
 impl Motion {
+    /// `was` makes way for the painter that the node has now. One that comes while most of the last is
+    /// still there makes way itself.
+    pub(super) fn make_way(&mut self, was: Painted, size: (f32, f32)) {
+        let steps = |s: &Setting| s.stepped != 0 || s.was.is_some();
+        if self.setting.as_ref().is_some_and(steps) {
+            self.former = None;
+        } else if self.former.as_ref().is_none_or(|f| f.left < 0.5) {
+            self.former = Some(Former {
+                painter: was,
+                size,
+                left: 1.0,
+            });
+        }
+    }
+
     /// Gives its painter's numbers their goals. One more than there were starts on its own.
     pub(super) fn count(&mut self, to: Option<Numbers>) {
         let had = self.numbers.take().map_or_else(Vec::new, |n| n.1);
@@ -557,6 +584,7 @@ impl Motion {
             && self.sides_left() == [Spring::default(); 4]
             && self.bent.is_none()
             && self.setting.as_ref().is_none_or(|s| s.was.is_none())
+            && self.former.is_none()
             && self.coming.is_none()
             && self.tracks.iter().flatten().all(Track::still)
             && (self.numbers.iter()).all(|(to, now)| {
@@ -863,6 +891,10 @@ impl Tree {
             if let Some(setting) = &mut motion.setting {
                 setting.step(dt, fresh || reduced);
             }
+            if let Some(former) = &mut motion.former {
+                former.left = approach(former.left, 0.0, dt, fade::STATE);
+            }
+            (motion.former).take_if(|f| fresh || f.left < 0.01);
             motion.behind.step(0.0, spring.0, spring.1, dt);
             motion.behind.settle(0.0, 0.25, 4.0);
             let along = |v: f64| match axis {

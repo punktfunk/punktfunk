@@ -37,15 +37,14 @@ pub(crate) enum Lead {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Trail {
     /// The pill opens a choice.
-    #[cfg_attr(not(test), allow(dead_code))] // No screen has one yet.
+    #[cfg_attr(not(test), allow(dead_code))] // Only the gallery draws it.
     Chevron,
-    #[cfg_attr(not(test), allow(dead_code))] // Only the gallery draws it, and the tags.
+    #[cfg_attr(not(test), allow(dead_code))] // Only the gallery draws it.
     Battery(PadBattery),
     Switch(bool),
     #[cfg_attr(not(test), allow(dead_code))]
     Tags(Vec<Tag>),
     /// How many a choice holds.
-    #[allow(dead_code)] // No screen counts yet.
     Count(String),
 }
 

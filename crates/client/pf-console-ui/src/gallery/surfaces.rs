@@ -14,10 +14,10 @@ use crate::screens::Outbox;
 use crate::theme::{corner, fill, size, space, surface, test_fonts, Fonts, Frame, Ink, Tone, Type};
 use crate::view::kit::tests::pictures::{covers, title, titles};
 use crate::view::kit::{
-    Blurb, Button, Card, Chip, Choices, Cover, Divider, End, Explainer, Face, Facts, Field, Foot,
-    Grid, Heading, KeyTray, Keyboard, Lead, List, Looks, Mark as ChipMark, Menu, Notice, Pairs,
-    Passage, Picker, Pill, Place, Prose, Row, RowCards, Scene, Search, Sections, Sheet, SheetRow,
-    Statement, Status, Swatch, Switch, Tabs, Tag, Tile, Trail, Typed, Typing,
+    Button, Card, Chip, Choices, Cover, Divider, End, Explainer, Face, Facts, Field, Grid, Heading,
+    KeyTray, Keyboard, Lead, List, Looks, Mark as ChipMark, Menu, Notice, Pairs, Passage, Picker,
+    Pill, Place, Prose, Row, RowCards, Scene, Search, Sections, Sheet, SheetRow, Statement, Status,
+    Swatch, Switch, Tabs, Tag, Tile, Trail, Typed, Typing,
 };
 use crate::view::{prelude::*, Host};
 use crate::widgets::sheet::Shape;
@@ -708,18 +708,6 @@ fn One(kind: &'static str) -> Element {
         "field long" => rsx! { Field { label: "Name", text: long, typing: Typing::default() } },
         "field pin" => rsx! { Field { label: "PIN", text: "", pin: true, typing: Typing::pin() } },
 
-        "blurb" => {
-            rsx! { column { Blurb { words: "Games you add here stand on Home. A host that sleeps wakes when you start one of them, and the console waits for it." } } }
-        }
-        "foot" => {
-            rsx! { column { Foot { words: "Rows keeps your background and shows more titles at once." } } }
-        }
-        "foot mark" => {
-            rsx! { column { Foot { words: "Rows keeps your background and shows more titles at once.", mark: "house" } } }
-        }
-        "foot under" => {
-            rsx! { column { Foot { words: "The rows run on under this line.", under: true } } }
-        }
         "status waits" => rsx! { column { Status { waits: "Waiting for the host" } } },
         "status error" => {
             rsx! { column { Status { error: "That PIN didn't match. Look at the host and try again." } } }
@@ -931,11 +919,7 @@ fn states(on: With) -> (f64, f64) {
 
 /// What says something in words, on a wide screen, a medium one and a narrow one.
 fn lines(on: With) -> (f64, f64) {
-    let kinds: [(&str, f64); 13] = [
-        ("blurb", 80.0),
-        ("foot", 50.0),
-        ("foot mark", 50.0),
-        ("foot under", 70.0),
+    let kinds: [(&str, f64); 9] = [
         ("status waits", 34.0),
         ("status error", 50.0),
         ("facts cut", 24.0),

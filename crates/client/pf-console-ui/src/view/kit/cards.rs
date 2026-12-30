@@ -140,6 +140,8 @@ fn Line(
         _ => None,
     };
     let seeks = onseek.filter(|_| track.is_some());
+    // What is typed or dragged is there at once.
+    let crossfades = track.is_none() && !row.caret;
     let stepped = row.value.clone().filter(|_| row.adjustable);
     let (value, hint) = match row.value_dim {
         true => (None, row.value),
@@ -172,6 +174,7 @@ fn Line(
             label,
             value: stepped,
             number: knob,
+            crossfades,
             enter,
             painter: Painted::new(drawing),
             input,

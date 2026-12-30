@@ -5,10 +5,7 @@
 //! handler it was given, and the screen's handler [`send`](super::prelude::send)s.
 
 mod bar;
-#[cfg_attr(not(test), allow(dead_code))] // No screen draws it.
-mod blurb;
 mod button;
-#[allow(dead_code)] // No screen draws it yet, nor any below that says so.
 mod card;
 mod cards;
 mod choices;
@@ -17,11 +14,8 @@ mod cover;
 mod coverflow;
 mod explainer;
 mod face;
-#[allow(dead_code)]
 mod facts;
 mod field;
-#[cfg_attr(not(test), allow(dead_code))] // No screen draws it.
-mod foot;
 mod grid;
 mod heading;
 mod key_tray;
@@ -32,67 +26,54 @@ mod looks;
 mod notice;
 mod pad_art;
 mod pad_column;
-#[allow(dead_code)]
 mod page;
 mod pill;
 mod prose;
-#[cfg_attr(not(test), allow(dead_code))]
 mod room;
 mod row;
-#[allow(dead_code)]
 mod rows;
 mod says;
 mod search;
 mod sections;
 mod sheet;
-#[cfg_attr(not(test), allow(dead_code))]
 mod shelf;
 mod small;
-#[allow(dead_code)]
 mod statement;
 mod status;
-#[cfg_attr(not(test), allow(dead_code))]
 mod swatch;
-#[allow(dead_code)]
+#[cfg_attr(not(test), allow(dead_code))] // Only the gallery draws it.
 mod switch;
 mod tabs;
-#[allow(dead_code)]
+#[cfg_attr(not(test), allow(dead_code))] // Only the gallery draws it.
 mod tag;
 #[cfg(test)]
 pub(crate) mod tests;
 mod tile;
 mod typing;
 
-#[cfg(test)]
-pub(crate) use blurb::Blurb;
 pub(crate) use button::Button;
 pub(crate) use cards::RowCards;
 pub(crate) use choices::Choices;
 #[cfg(test)]
 pub(crate) use collection::COLLECTION;
 pub(crate) use collection::{tiles_across, CollectionTile};
-#[cfg(test)]
-pub(crate) use foot::Foot;
 pub(crate) use key_tray::{named, KeyTray, Named};
 pub(crate) use keyboard::Keyboard;
 pub use keyboard::{KeyMsg, Keyed};
 pub(crate) use list::List;
 pub(crate) use looks::{Looks, Scene};
-#[allow(unused_imports)] // No screen names the props.
-pub(crate) use notice::{Notice, NoticeProps};
-#[allow(unused_imports)] // No screen that needs it is drawn from a component yet.
-pub(crate) use pill::{Lead, Pill, PillProps, Shrinks, Trail};
+pub(crate) use notice::Notice;
+pub(crate) use pill::{Lead, Pill, Trail};
 pub(crate) use prose::{Passage, Prose};
 pub(crate) use sheet::{Picker, Sheet};
 pub(crate) use small::{SmallRow, SmallRows, Thumb};
 pub(crate) use status::Status;
 pub(crate) use tabs::Tabs;
 pub(crate) use typing::{Typed, Typing};
-#[allow(unused_imports)] // No screen draws one yet.
 pub(crate) use {
     card::Card,
     explainer::Explainer,
-    facts::{Facts, FactsProps, Pairs},
+    facts::{Facts, Pairs},
     field::Field,
     heading::Heading,
     rows::{broken, Divider, End, Row, SheetRow},
@@ -100,41 +81,34 @@ pub(crate) use {
     sections::{Sections, HANG},
     sheet::{Menu, Place},
     statement::{Statement, Words},
-    switch::Switch,
-    tag::Tag,
     tile::Tile,
 };
 
-// The pieces that no screen draws yet.
-#[allow(unused_imports)]
-pub(crate) use cover::{opened_size, Cover, CoverProps, Title};
-#[allow(unused_imports)]
-pub(crate) use coverflow::{Coverflow, CoverflowProps};
-#[allow(unused_imports)]
-pub(crate) use face::{Face, FaceProps};
-#[allow(unused_imports)]
-pub(crate) use grid::{Grid, GridProps, Letters, LettersProps};
-#[allow(unused_imports)] // No screen names the props.
-pub(crate) use pad_art::{PadArt, PadArtProps};
+pub(crate) use cover::{opened_size, Cover, Title};
+pub(crate) use coverflow::Coverflow;
+pub(crate) use face::Face;
+pub(crate) use grid::{Grid, Letters};
+pub(crate) use pad_art::PadArt;
 pub(crate) use pad_column::{
     ColumnNotes, ColumnSays, ColumnWaits, PadColumn, PadName, PadRow, SideHead,
 };
-#[allow(unused_imports)]
-pub(crate) use room::{room_size, Room, RoomProps};
-#[allow(unused_imports)]
-pub(crate) use says::{Act, SaysPage};
-#[allow(unused_imports)]
-pub(crate) use shelf::{cover_height, on_shelf, Shelf, ShelfProps};
-#[allow(unused_imports)]
-pub(crate) use swatch::{light, Swatch, SwatchProps};
-#[allow(unused_imports)]
+pub(crate) use room::{room_size, Room};
+pub(crate) use says::{Act, IconMark, SaysPage};
+pub(crate) use shelf::{cover_height, on_shelf, Shelf};
+pub(crate) use swatch::{light, Swatch};
 pub(crate) use {
-    bar::{Bar, Chip, Mark, OnHost, Pads, Person, TitleLine},
+    bar::{Bar, Mark, OnHost, Pads, Person, TitleLine},
     explainer::ExplainerProps,
-    legend::{legend_middle, Legend},
+    legend::{legend_middle, legend_top, Legend},
     page::{
         filters_high, logo_size, page_edge, AtFoot, Blocks, BrowsePage, ColumnsPage, Index,
-        Leading, ListPage, PicturePage, Query, Root, SectionsPage, StatementPage, TypingPage,
+        Leading, ListPage, PicturePage, Query, SectionsPage, StatementPage, TypingPage,
     },
     sheet::TileSpec,
+};
+// What only the tests and the gallery name.
+#[cfg(test)]
+pub(crate) use {
+    bar::Chip, facts::FactsProps, notice::NoticeProps, pad_art::PadArtProps, page::Root,
+    pill::PillProps, switch::Switch, tag::Tag,
 };

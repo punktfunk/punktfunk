@@ -7,7 +7,7 @@ use crate::art::ArtBudget;
 use crate::core::Events;
 use crate::library::LibraryGame;
 use crate::screens::title::view::Face;
-use crate::screens::title::{Large, Pictures};
+use crate::screens::title::{self, Large, Pictures};
 use crate::screens::Screen;
 use crate::theme::fade;
 
@@ -19,6 +19,13 @@ pub(super) struct Wait {
     /// a screen, which shows until the picture covers it.
     pub(super) ground: f64,
     large: Large,
+}
+
+impl Wait {
+    /// The title's picture on every page that shows it.
+    pub(super) fn picture(&self) -> String {
+        title::flies_as(&self.game.id)
+    }
 }
 
 impl Shell {

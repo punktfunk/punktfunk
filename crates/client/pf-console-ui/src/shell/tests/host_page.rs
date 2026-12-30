@@ -525,3 +525,33 @@ fn dump_speed_test() {
     console.set_speed(Some(test));
     save(&mut s, &d, "speed-failed");
 }
+
+/// The rows of a section that takes the place of another one arrive from the first one on, as in Settings.
+#[test]
+fn the_rows_of_another_section_arrive() {
+    let d = Dump::probe((1280, 800), Some(1.0));
+    let (mut s, _console) = full(&d);
+    s.sync();
+    let page = CardMenu::host_details(&s.hosts[0]);
+    s.push_screen(Screen::CardMenu(Hosted::of(page)));
+    super::bar::settle(&mut s);
+    go(&mut s, &[MenuDir::Left, MenuDir::Down]);
+    let mut surface = d.surface();
+    // How many points of white words there are at the labels of the rows.
+    let mut words = |s: &mut Shell| {
+        super::bar::draw(s, &d, &mut surface, 1);
+        let shot = surface.image_snapshot();
+        let map = shot.peek_pixels().unwrap();
+        let all = (120..700).flat_map(|y| (330..620).map(move |x| (x, y)));
+        all.filter(|at| map.get_color(*at).g() > 200).count()
+    };
+    s.handle_menu(MenuEvent::Move(MenuDir::Down));
+    let way: Vec<usize> = (0..60).map(|_| words(&mut s)).collect();
+    let there = way[59];
+    assert!(there > 200, "{way:?}");
+    assert!(way[2] < there / 2, "they are there at once: {way:?}");
+    let some = way
+        .iter()
+        .filter(|n| **n > there / 10 && **n < there * 9 / 10);
+    assert!(some.count() >= 3, "one after the other: {way:?}");
+}

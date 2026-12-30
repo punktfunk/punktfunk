@@ -161,6 +161,9 @@ pub fn set_style_override(style: Option<Style>) {
     OVERRIDE.with(|o| o.set(style));
 }
 
+/// The share of a band, as long as it notionally is, that its ramp takes.
+const RAMP: f32 = 0.6;
+
 /// Where the band is and how hard it blurs, device px.
 #[derive(Clone, Copy, Debug)]
 pub struct Band {
@@ -171,15 +174,25 @@ pub struct Band {
     /// Full-strength σ asked for; `Band::peak` holds it to what the band's depth carries.
     pub sigma: f32,
     /// How far past `edge` the band notionally runs on. The ramp reaches full strength
-    /// 60 % into that longer span, a gentler rise than a ramp cut at the glass.
+    /// 60 % into that longer span, a gentler rise than a ramp cut at the glass. Under 0 the
+    /// span ends before `edge`, and the rest of the band is at full strength.
     pub over: f32,
 }
 
 impl Band {
+    /// The band at full strength from the row `y` on, which is as far into it as the ramp takes.
+    pub(crate) fn full_from(self, y: f32) -> Band {
+        let (ramp, depth) = ((self.clear - y).abs(), (self.clear - self.edge).abs());
+        Band {
+            over: ramp / RAMP - depth,
+            ..self
+        }
+    }
+
     /// The depth, as a fraction of the visible band, where σ peaks.
     fn full(self) -> f32 {
         let depth = (self.clear - self.edge).abs().max(1.0);
-        0.6 * (depth + self.over) / depth
+        RAMP * (depth + self.over) / depth
     }
 
     /// The σ the band reaches at full strength: `sigma`, held to a third of the depth where
@@ -225,9 +238,13 @@ pub(crate) fn backdrop_on(
     band: Band,
     card: Option<&RRect>,
 ) {
-    if ui.in_layer.get() {
+    let sigma = band.sigma * ui.blurs.get();
+    if ui.in_layer.get() || sigma <= 0.0 {
         return;
     }
+    let band = Band { sigma, ..band };
+    #[cfg(test)]
+    note(canvas, ui.part, rect, band, card);
     #[cfg(test)]
     if crate::textprobe::bare() {
         return;
@@ -238,6 +255,58 @@ pub(crate) fn backdrop_on(
         Style::Pixel => pixel(canvas, ui.part, rect, band, true),
         Style::PixelFlat => pixel(canvas, ui.part, rect, band, false),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Each blur of this thread's window frame, and where it lies, device px.
+    static DREW: std::cell::RefCell<Vec<(IRect, Band)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn note(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band, card: Option<&RRect>) {
+    let mut on = rect;
+    if card.is_some_and(|card| !on.intersect(card.rect())) {
+        return;
+    }
+    let dev = place(canvas, part, on).map(|at| at.0);
+    let dev = dev.and_then(|dev| IRect::intersect(&dev, &canvas.device_clip_bounds()?));
+    if let Some(dev) = dev {
+        DREW.with_borrow_mut(|all| all.push((dev, band)));
+    }
+}
+
+/// A window frame begins: the blurs of the one before are forgotten.
+#[cfg(test)]
+pub(crate) fn frame_begins() {
+    DREW.with_borrow_mut(Vec::clear);
+}
+
+/// The most blurs of this window frame that lie on one point.
+#[cfg(test)]
+pub(crate) fn stacked() -> usize {
+    DREW.with_borrow(|all| {
+        let corners = (all.iter()).flat_map(|a| all.iter().map(|b| (a.0.left, b.0.top)));
+        let on = |at| all.iter().filter(|(r, _)| holds(r, at)).count();
+        corners.map(on).max().unwrap_or(0)
+    })
+}
+
+#[cfg(test)]
+fn holds(r: &IRect, (x, y): (i32, i32)) -> bool {
+    (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)
+}
+
+/// The strongest blur of this window frame on the point `at`, its σ, px. The frame is drawn at its own
+/// size.
+#[cfg(test)]
+pub(crate) fn sigma_at(at: (i32, i32)) -> f32 {
+    DREW.with_borrow(|all| {
+        let on = all.iter().filter(|(r, _)| holds(r, at));
+        let sigma = |(_, band): &(IRect, Band)| band.strength(at.1 as f32) * band.peak();
+        on.map(sigma).fold(0.0, f32::max)
+    })
 }
 
 /// The device rect the band covers, inside the console's `part` of the surface, and the

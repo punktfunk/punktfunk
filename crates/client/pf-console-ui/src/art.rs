@@ -11,8 +11,6 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
-// No screen draws one yet.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod pictures;
 
 /// Covers a screen keeps decoded, and how many places past the first drawn one it decodes.
@@ -309,11 +307,9 @@ impl PartialEq for Pic {
 
 /// A screen's covers as its components take them ([`Covers::shown`]). They are the same ones as long
 /// as none came or went.
-#[cfg_attr(not(test), allow(dead_code))] // No screen hands it on yet.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Shown(pub(crate) Rc<Decoded>);
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Shown {
     pub(crate) fn get(&self, id: &str) -> Option<Pic> {
         self.0.get(id).cloned().map(Pic)
@@ -471,13 +467,11 @@ impl Covers {
     }
 
     /// What this screen's components draw their covers from.
-    #[cfg_attr(not(test), allow(dead_code))] // No screen hands it on yet.
     pub(crate) fn shown(&self) -> Shown {
         Shown(self.art.clone())
     }
 
     /// `game` has a cover, here or on its way: its host names one, and it has not failed to decode.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn pictured(&self, game: &LibraryGame) -> bool {
         game.art.has(pf_client_core::library::ArtKind::Cover) && !self.art_failed.contains(&game.id)
     }

@@ -1,7 +1,7 @@
 //! What the Games page looks like: the search field, the filters and the options over a grid of covers, a
 //! line of large ones or the tiles of the collections, or one sentence in their place.
 
-use super::cut::{Cut, Pill as Shelved};
+use super::cut::Cut;
 use super::says::Says;
 use super::{Choice, Library, Msg, Page, Pick, Place, Seen, HIDDEN, SEARCH};
 use crate::art::Shown;
@@ -10,7 +10,7 @@ use crate::glyphs::HintKey;
 use crate::icons::by_name;
 use crate::library::LibraryView;
 use crate::render::Tree;
-use crate::screens::{title_menu, Ctx};
+use crate::screens::{title, title_menu, Ctx};
 use crate::theme::{size, space, Width};
 use crate::view::kit::{
     filters_high, tiles_across, BrowsePage, CollectionTile, Coverflow, End, Grid, Heading, Index,
@@ -158,18 +158,6 @@ fn Titles(
     let finds = find.is_some();
     let typing = find.as_ref().is_some_and(|f| f.typing.is_some());
     let titled = on.as_ref().is_some_and(|on| cut.place(on).is_some());
-    let past = beside(&cut, &options, hides.is_some(), Width::of(room.0)).filter(|_| finds);
-    let from = on.clone();
-    let onmove = move |e: Event<MenuDir>| {
-        let past = past.as_ref().map(|[first, last]| match *e.data() {
-            MenuDir::Left => Some(first),
-            MenuDir::Right => Some(last),
-            MenuDir::Up | MenuDir::Down => None,
-        });
-        if let Some((_, to)) = past.flatten().filter(|(end, _)| *end == from) {
-            send(Msg::Go((*to).to_owned()));
-        }
-    };
     let filters = finds.then(|| {
         rsx! { Filters { cut: cut.clone(), on: on.clone(), hides } }
     });
@@ -186,69 +174,50 @@ fn Titles(
         }
     });
     let lettered = index.is_some();
+    // The cover in focus goes with a person to the title's page.
+    let flies = cut.titles.get(at).filter(|_| titled);
+    let flies = flies.map(|t| title::flies_as(&t.id));
     let none = cut.titles.is_empty() && cut.decks.is_empty();
     rsx! {
-        column { fill: true, grow: true, least: 0.0, onmove,
-            BrowsePage {
-                search: find,
-                filters,
-                options,
-                more,
-                letters: index,
-                onsearch: |()| send(Msg::Search),
-                onsearchfocus: |()| send(Msg::Reached(SEARCH.into())),
-                ontyped: |typed| send(Msg::Typed(typed)),
-                onletter: |i| send(Msg::Letter(i)),
-                if room.1 <= 0.0 {
-                    // Its covers go by its height.
-                } else if none {
-                    Nothing { cut }
-                } else if !cut.decks.is_empty() {
-                    Decks { cut, covers, on, width: room.0 }
-                } else if line && !typing {
-                    Coverflow {
-                        titles: cut.titles.clone(), covers, at, on: titled, room: room.1,
-                        onpick: |_| send(Msg::Open),
-                        onfocus: |i| send(Msg::At(i)),
-                        onstep: |by| send(Msg::Step(by)),
-                    }
-                } else {
-                    Grid {
-                        titles: cut.titles.clone(),
-                        covers,
-                        on: titled.then_some(at),
-                        letters: lettered,
-                        high: room.1,
-                        words: if typing { Words::Always } else { Words::Focus },
-                        onpick: |_| send(Msg::Open),
-                        onfocus: |i| send(Msg::At(i)),
-                    }
+        BrowsePage {
+            search: find,
+            filters,
+            options,
+            more,
+            letters: index,
+            onsearch: |()| send(Msg::Search),
+            onsearchfocus: |()| send(Msg::Reached(SEARCH.into())),
+            ontyped: |typed| send(Msg::Typed(typed)),
+            onletter: |i| send(Msg::Letter(i)),
+            if room.1 <= 0.0 {
+                // Its covers go by its height.
+            } else if none {
+                Nothing { cut }
+            } else if !cut.decks.is_empty() {
+                Decks { cut, covers, on, width: room.0 }
+            } else if line && !typing {
+                Coverflow {
+                    titles: cut.titles.clone(), covers, at, on: titled, room: room.1,
+                    flies_as: flies,
+                    onpick: |_| send(Msg::Open),
+                    onfocus: |i| send(Msg::At(i)),
+                    onstep: |by| send(Msg::Step(by)),
+                }
+            } else {
+                Grid {
+                    titles: cut.titles.clone(),
+                    covers,
+                    on: titled.then_some(at),
+                    letters: lettered,
+                    high: room.1,
+                    words: if typing { Words::Always } else { Words::Focus },
+                    flies_as: flies,
+                    onpick: |_| send(Msg::Open),
+                    onfocus: |i| send(Msg::At(i)),
                 }
             }
         }
     }
-}
-
-/// The first and the last filter, and what stands beside each of them: the search field and the first
-/// option. The filters scroll, and a step past their end goes nowhere by itself. On a narrow page they
-/// have a row of their own.
-fn beside(
-    cut: &Cut,
-    options: &[Set],
-    hides: bool,
-    width: Width,
-) -> Option<[(Option<String>, &'static str); 2]> {
-    let name = |pill: Option<&Shelved>| pill.map(|p| p.filter.name());
-    let last = match hides {
-        true => Some(HIDDEN.to_owned()),
-        false => name(cut.pills.last()),
-    };
-    let next = match width {
-        Width::Wide => options.first()?.of,
-        Width::Medium => Choice::All,
-        Width::Narrow => return None,
-    };
-    Some([(name(cut.pills.first()), SEARCH), (last, next.name())])
 }
 
 /// The pills that narrow the page, and the one that leads to what is hidden for a profile.

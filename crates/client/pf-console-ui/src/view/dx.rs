@@ -662,6 +662,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "scope" => Attr::Scope(own(name, value)),
         "fades_as" => Attr::FadesAs(own(name, value)),
         "fades_whole" => Attr::FadesWhole(on()),
+        "crossfades" => Attr::Crossfades(on()),
         "flies_as" => Attr::FliesAs(words()),
         "number" => Attr::Send(Moves::Number, own(name, value)),
         "numbers" => Attr::Numbers(own(name, value)),
@@ -729,7 +730,7 @@ pub(crate) mod dioxus_elements {
         paint {
             painter value width max_width most height fill grow least focusable bare outset flush outlined autofocus
             current aims input label id at pin cut flies_as
-            shift_x shift_y scale opacity number numbers enter exit shown lifts glides
+            shift_x shift_y scale opacity number numbers enter exit shown lifts glides crossfades
         }
         mount { scope grow }
         text { style tone width max_width grow yields shift_x shift_y scale opacity exit shown }

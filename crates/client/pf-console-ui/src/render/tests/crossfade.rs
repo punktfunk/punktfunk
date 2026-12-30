@@ -1,0 +1,94 @@
+//! A node whose painter is another one ([`Attr::Crossfades`]).
+
+use super::*;
+use skia_safe::Color;
+
+/// Half of it is always as dark, and the other half as bright as it says. So wide, design units.
+#[derive(PartialEq)]
+struct Halves(u8, f32);
+
+impl Painter for Halves {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (self.1, 50.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, _: &Frame, _: &Fonts, rect: Rect, _: f64, _: &Look) {
+        let grey = |g| crate::theme::fill(Color::from_rgb(g, g, g).into());
+        canvas.draw_rect(rect, &grey(self.0));
+        canvas.draw_rect(Rect::from_xywh(rect.left, rect.top, 40.0, 50.0), &grey(100));
+    }
+}
+
+/// How bright the next frame is in the half that stays, in the one that changes, and past both.
+fn frame_of(tree: &mut Tree, reduced: bool) -> [u8; 3] {
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    let ui = Frame::new(Frame::default().ink, reduced, false, 0.0);
+    let rect = Rect::from_wh(400.0, 300.0);
+    FONTS.with(|fonts| {
+        let fire: Fire = &mut |_, _| false;
+        tree.frame(surface.canvas(), &ui, fonts, rect, 1.0, 1.0 / 60.0, fire);
+    });
+    let map = surface.peek_pixels().unwrap();
+    [20, 60, 120].map(|x| map.get_color((x, 25)).r())
+}
+
+fn halves(crossfades: bool) -> (Tree, NodeId) {
+    let mut tree = Tree::default();
+    let node = tree.create(Kind::Paint(None));
+    tree.set(node, Attr::Crossfades(crossfades));
+    tree.set(node, Attr::Painter(Some(Painted::new(Halves(0, 150.0)))));
+    let row = tree.create(Kind::Row);
+    tree.append(row, node);
+    tree.append(tree.root(), row);
+    (tree, node)
+}
+
+/// What differs goes over in some frames, and what both draw stays as it is. It is a fade, so Reduce
+/// Motion keeps it. After it the tree is at rest.
+#[test]
+fn another_painter_takes_over_by_a_crossfade() {
+    for reduced in [false, true] {
+        let (mut tree, node) = halves(true);
+        assert_eq!(frame_of(&mut tree, reduced)[1], 0);
+        tree.set(node, Attr::Painter(Some(Painted::new(Halves(200, 90.0)))));
+        let mut was = 0;
+        let mut frames = 0;
+        while was < 200 {
+            let [same, now, past] = frame_of(&mut tree, reduced);
+            assert!(now > was, "{now} after {was}");
+            assert!(same.abs_diff(100) <= 1, "{same}");
+            assert_eq!(past, 0);
+            (was, frames) = (now, frames + 1);
+        }
+        assert!((5..30).contains(&frames), "{frames}");
+        frame_of(&mut tree, reduced);
+        assert!(!tree.animating());
+    }
+}
+
+/// Another one while the last is still on its way does not start over from what nobody saw.
+#[test]
+fn a_change_during_a_crossfade_goes_on_from_what_shows() {
+    let (mut tree, node) = halves(true);
+    frame_of(&mut tree, false);
+    tree.set(node, Attr::Painter(Some(Painted::new(Halves(200, 150.0)))));
+    let was = frame_of(&mut tree, false)[1];
+    tree.set(node, Attr::Painter(Some(Painted::new(Halves(0, 150.0)))));
+    let now = frame_of(&mut tree, false)[1];
+    assert!(now <= was, "{now} after {was}");
+}
+
+/// Nothing fades where nobody asks for it, nor before the first frame, nor where a step on the node set
+/// its value: that one slides.
+#[test]
+fn a_painter_is_another_at_once_without_it() {
+    let (mut tree, node) = halves(false);
+    frame_of(&mut tree, false);
+    let bright = || Attr::Painter(Some(Painted::new(Halves(200, 150.0))));
+    tree.set(node, bright());
+    assert_eq!(frame_of(&mut tree, false)[1], 200);
+
+    let (mut tree, node) = halves(true);
+    tree.set(node, bright());
+    assert_eq!(frame_of(&mut tree, false)[1], 200);
+}

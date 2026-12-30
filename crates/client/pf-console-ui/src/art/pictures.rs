@@ -35,6 +35,7 @@ const MOST_PIXELS: i64 = 7680 * 4320;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     /// Behind a page.
+    #[cfg_attr(not(test), allow(dead_code))] // Only the tests ask for it.
     Wide,
     /// A cover that has opened to the shape of a wide picture.
     Opened,

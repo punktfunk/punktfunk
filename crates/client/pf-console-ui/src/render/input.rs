@@ -12,6 +12,7 @@
 //!
 //! What leaves takes no input and hears nothing. A tree that leaves as a whole answers none.
 
+use super::focus::score;
 use super::motion::{along, stands, LEFT};
 use super::places::{nearest, Placed};
 use super::tree::{id, Kind, Node, Scrolled, Surface, Tree};
@@ -695,6 +696,7 @@ impl Tree {
                 .filter(|to| self.keeps(from, *to, dir)),
             None => self.next(from, dir),
         };
+        let to = to.or_else(|| self.past_row(from, dir));
         let to = match self.list_around(from) {
             Some(own) if along(dir).0 == Axis::Vertical && self.strays(from, own) => to
                 .filter(|to| self.list_around(*to) == Some(own))
@@ -823,15 +825,52 @@ impl Tree {
         }
     }
 
-    /// Whether a step `dir` may go from `from` to `to`: left and right stay in a sideways scroll and
-    /// in a line ([`super::Attr::Line`]), up and down leave the scroll.
+    /// Where a step `dir` goes from the last target of the sideways scroll around `from`: to the
+    /// nearest one that stands beside the scroll in what holds that. What only lies over or under the
+    /// scroll does not count.
+    fn past_row(&self, from: NodeId, dir: MenuDir) -> Option<NodeId> {
+        let row = self.row(from)?;
+        let (holds, view) = (self.nodes.parent(row)?, self.on_screen(row));
+        if along(dir).0 != Axis::Horizontal || self.line(from) != self.line(row) {
+            return None;
+        }
+        let beside = |n: &NodeId| {
+            let mut up = self.up(*n).take_while(|n| *n != row);
+            let (_, gap, off) = score(view, self.on_screen(*n), dir).filter(|s| s.0 == 0)?;
+            up.any(|n| n == holds).then_some(((gap, off), *n))
+        };
+        let all = self.reach().iter().filter_map(beside);
+        let near = |a: &(f32, f32), b: &(f32, f32)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1));
+        let (_, to) = all.min_by(|a, b| near(&a.0, &b.0))?;
+        Some(NodeId::from(self.places.lands(id(from), id(to)).0))
+    }
+
+    /// Whether a step `dir` may go from `from` to `to`: left and right stay in a sideways scroll, but
+    /// for [`Self::past_row`], and in a line ([`super::Attr::Line`]). Up and down leave the scroll, but
+    /// down not for what stands beside a list.
     fn keeps(&self, from: NodeId, to: NodeId, dir: MenuDir) -> bool {
         let sideways = along(dir).0 == Axis::Horizontal;
         if sideways && self.line(from).is_some_and(|l| self.line(to) != Some(l)) {
             return false;
         }
+        if dir == MenuDir::Down && self.beside_list(from, to) {
+            return false;
+        }
         let stays = self.around(to) == self.around(from);
         self.row(from).is_none() || stays == sideways
+    }
+
+    /// `to` stands beside a list that `from` is in: at the height of that, and to the side of `from`.
+    fn beside_list(&self, from: NodeId, to: NodeId) -> bool {
+        let (at, on) = (self.on_screen(from), self.on_screen(to));
+        if on.left < at.right && at.left < on.right {
+            return false;
+        }
+        let mut lists = std::iter::successors(self.list_around(from), |l| self.list_around(*l));
+        lists.any(|list| {
+            let view = self.on_screen(list);
+            (view.top..view.bottom).contains(&on.center_y()) && !self.up(to).any(|n| n == list)
+        })
     }
 
     /// The line `node` stands in.

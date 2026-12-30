@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::fmt::Write;
 use taffy::{NodeId, TraversePartialTree};
 
+mod crossfade;
 mod drawn;
 mod flight;
 mod headed;
@@ -15,6 +16,7 @@ mod keys;
 mod modal;
 mod moving;
 mod page;
+mod reduced;
 mod scopes;
 mod sheet;
 mod trays;
@@ -1250,6 +1252,7 @@ impl Look<'_> {
             on: self.on,
             pressed: self.pressed,
             arrived: self.arrived,
+            strength: self.strength,
             recoil: self.recoil,
             number: self.number,
             numbers: &[],
@@ -1544,6 +1547,97 @@ fn page(count: usize, follow: Follow) -> (Tree, [NodeId; 2], Vec<NodeId>) {
         row
     });
     (tree, rows, all)
+}
+
+/// Beside a list stands the label of what it shows, lower than the last of its few rows. Down from there
+/// stays out of the label, which is a step aside. What stands under the list is still a step down.
+#[test]
+fn a_step_down_a_list_does_not_go_to_what_stands_beside_it() {
+    use MenuDir::{Down, Left};
+    let mut tree = Tree::default();
+    let target = |tree: &mut Tree, name: &str, high: f32, into: NodeId| {
+        let node = block(tree, high);
+        tree.set(node, Attr::Width(Some(100.0)));
+        tree.set(node, Attr::Id(Some(name.into())));
+        tree.append(into, node);
+    };
+    let beside = tree.create(Kind::Row);
+    tree.append(tree.root(), beside);
+    let labels = tree.create(Kind::Column);
+    tree.append(beside, labels);
+    let above = tree.create(Kind::Column);
+    tree.set(above, Attr::Height(Some(120.0)));
+    tree.append(labels, above);
+    target(&mut tree, "label", 30.0, labels);
+    let list = tree.create(Kind::Scroll(Default::default()));
+    tree.set(list, Attr::Height(Some(200.0)));
+    tree.append(beside, list);
+    target(&mut tree, "first", 40.0, list);
+    target(&mut tree, "last", 40.0, list);
+    let go = |tree: &mut Tree, from: &str, dir| {
+        assert!(tree.focus_on(from, &mut |_, _| false));
+        frame(tree);
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        let on = tree.focus.unwrap();
+        tree.node(on).id.clone().unwrap()
+    };
+    frame(&mut tree);
+    assert_eq!(go(&mut tree, "last", Down), "last");
+    assert_eq!(go(&mut tree, "last", Left), "label");
+    let under = tree.create(Kind::Row);
+    tree.append(tree.root(), under);
+    target(&mut tree, "aside", 30.0, under);
+    target(&mut tree, "under", 30.0, under);
+    frame(&mut tree);
+    assert_eq!(go(&mut tree, "last", Down), "under");
+}
+
+/// A row of pills that scrolls, between a field and a button, over cards. A step from its last pill goes
+/// on to the button and one from its first to the field, also while it still scrolls. The cards that lie
+/// under its line are not beside it, and a row with nothing beside it refuses the step.
+#[test]
+fn a_step_past_the_end_of_a_row_goes_to_what_stands_beside_it() {
+    use MenuDir::{Down, Left, Right};
+    let mut tree = Tree::default();
+    let target = |tree: &mut Tree, name: &str, into: NodeId| {
+        let node = block(tree, 30.0);
+        tree.set(node, Attr::Width(Some(90.0)));
+        tree.set(node, Attr::Id(Some(name.into())));
+        tree.append(into, node);
+    };
+    let pills = |tree: &mut Tree, into: NodeId, name: &str| {
+        let row = tree.create(Kind::Scroll(Default::default()));
+        tree.set(row, Attr::Sideways(true));
+        tree.set(row, Attr::Grow(true));
+        tree.set(row, Attr::Least(Some(0.0)));
+        tree.append(into, row);
+        (0..6).for_each(|i| target(tree, &format!("{name}{i}"), row));
+    };
+    let line = tree.create(Kind::Row);
+    tree.set(line, Attr::Fill(true));
+    tree.append(tree.root(), line);
+    target(&mut tree, "field", line);
+    pills(&mut tree, line, "pill");
+    target(&mut tree, "button", line);
+    let cards = tree.create(Kind::Column);
+    tree.append(tree.root(), cards);
+    pills(&mut tree, cards, "card");
+    frame(&mut tree);
+    let mut go = |from: &str, dir, frames: usize| {
+        assert!(tree.focus_on(from, &mut |_, _| false));
+        (0..frames).for_each(|_| frame(&mut tree));
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        let on = tree.focus.unwrap();
+        tree.node(on).id.clone().unwrap()
+    };
+    for frames in [0, 1, 90] {
+        assert_eq!(go("pill5", Right, frames), "button");
+        assert_eq!(go("pill0", Left, frames), "field");
+        assert_eq!(go("pill2", Right, frames), "pill3");
+        assert_eq!(go("card5", Right, frames), "card5");
+        assert_eq!(go("card0", Left, frames), "card0");
+    }
+    assert!(go("pill0", Down, 90).starts_with("card"));
 }
 
 fn rest_after(tree: &mut Tree, dirs: &[MenuDir]) {

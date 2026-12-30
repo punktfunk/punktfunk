@@ -16,6 +16,8 @@ use crate::view::{prelude::*, Drawn};
 use crate::widgets::framed::{Badge, Front, Words, WIDE};
 use crate::widgets::RowSpec;
 use pf_client_core::menu_nav::MenuDir;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// The least room in which the actions stand beside the picture of what runs. In less they stand
 /// under it.
@@ -58,6 +60,8 @@ pub(crate) fn View(
     page: Option<Page>,
     rows: Vec<Line>,
 ) -> Element {
+    let first = page.as_ref().map(|page| page.at);
+    let anew = use_hook(|| Rc::new(Cell::new(first)));
     let Some(page) = page else {
         return rsx! {
             ListPage {
@@ -69,6 +73,9 @@ pub(crate) fn View(
         };
     };
     let leads = !page.on_tabs;
+    // Rows that take the place of another section's arrive one after the other.
+    anew.set(anew.get().filter(|first| *first == page.at));
+    let anew = anew.get().is_none();
     let explains = page.explains.map(|e| {
         let facts = (!e.facts.is_empty()).then(|| rsx! { Pairs { pairs: e.facts } });
         ExplainerProps {
@@ -91,16 +98,21 @@ pub(crate) fn View(
             if let Some((runs, facts)) = page.overview {
                 Overview { runs, facts, rows, on: page.on, leads }
             } else {
-                Rows { rows, on: page.on, leads }
+                Rows { rows, on: page.on, leads, anew }
             }
         }
     }
 }
 
 /// The rows in a card for each group, the first of which may have no heading. `on` has focus, and
-/// with `leads` that starts on the first one.
+/// with `leads` that starts on the first one. They take the place of others where they come `anew`.
 #[component]
-fn Rows(rows: Vec<Line>, #[props(default)] on: Option<Action>, leads: bool) -> Element {
+fn Rows(
+    rows: Vec<Line>,
+    #[props(default)] on: Option<Action>,
+    leads: bool,
+    #[props(default)] anew: bool,
+) -> Element {
     let last = rows.last().map(|row| row.action);
     // The current section can lie lower than the last row, and is a step aside from it.
     let step = move |e: Event<MenuDir>| {
@@ -108,23 +120,23 @@ fn Rows(rows: Vec<Line>, #[props(default)] on: Option<Action>, leads: bool) -> E
             e.prevent_default();
         }
     };
-    let mut groups: Vec<Vec<Line>> = Vec::new();
-    for row in rows {
-        match groups.last_mut().filter(|_| row.spec.header.is_none()) {
+    let mut groups: Vec<Vec<(usize, Line)>> = Vec::new();
+    for row in rows.into_iter().enumerate() {
+        match groups.last_mut().filter(|_| row.1.spec.header.is_none()) {
             Some(group) => group.push(row),
             None => groups.push(vec![row]),
         }
     }
-    let first = groups.first().map(|g| g[0].action);
+    let first = groups.first().map(|g| g[0].1.action);
     rsx! {
         column { fill: true, gap: space::CARD_GAP, onmove: step,
             for group in groups {
-                column { key: "{group[0].action.id()}", fill: true,
-                    if let Some(words) = group[0].spec.header {
+                column { key: "{group[0].1.action.id()}", fill: true,
+                    if let Some(words) = group[0].1.spec.header {
                         Heading { words }
                     }
                     Card {
-                        for Line { action, spec, end } in group {
+                        for (i, Line { action, spec, end }) in group {
                             Row {
                                 key: "{action.id()}",
                                 id: action.id(),
@@ -137,6 +149,7 @@ fn Rows(rows: Vec<Line>, #[props(default)] on: Option<Action>, leads: bool) -> E
                                 low: true,
                                 danger: spec.danger,
                                 autofocus: leads && first == Some(action),
+                                enter: anew.then_some(Enter::Anew(i)),
                                 onpick: move |()| send(Msg::Choose(action)),
                                 onfocus: move |()| send(Msg::On(action)),
                             }

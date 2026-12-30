@@ -7,8 +7,8 @@
 use super::cut::{Cut, Item};
 use super::layout::Layout;
 use super::rows::{Holds, Key};
-use super::state::{leads, names, Head, Home, Lead, Msg, Page, Says, Seen, ADD};
-use super::tile::{HostCard, Mark, MarkTile, HOST_CORNER, HOST_H, HOST_W, MARK_LARGE};
+use super::state::{leads, names, Act, Head, Home, Lead, Msg, Page, Says, Seen, ADD};
+use super::tile::{HostCard, MarkTile, HOST_CORNER, HOST_H, HOST_W};
 use crate::art::pictures::{Behind, Wide};
 use crate::art::Shown;
 use crate::library::LibraryPhase;
@@ -17,8 +17,8 @@ use crate::screens::title::{flies_as, Pictures};
 use crate::screens::{title_menu, Ctx, Titles};
 use crate::theme::{size, space, Tone, Type};
 use crate::view::kit::{
-    cover_height, on_shelf, BrowsePage, Button, CollectionTile, Facts, Leading, PicturePage, Shelf,
-    Statement, StatementPage, Title,
+    self, cover_height, on_shelf, BrowsePage, CollectionTile, Facts, Leading, PicturePage,
+    SaysPage, Shelf, Statement, StatementPage, Title,
 };
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::framed::Words;
@@ -257,34 +257,25 @@ fn Decks(cut: Rc<Cut>, row: usize, covers: Shown, on: Option<Item>, height: f64)
 
 #[component]
 fn OneSentence(says: Says, on: Option<String>) -> Element {
-    let mark = Mark {
-        icon: says.mark,
-        lit: says.mark != "moon",
-    };
+    let acts = says.acts.iter().map(|a| kit::Act {
+        id: a.id(),
+        label: a.label(),
+        icon: a.icon(),
+    });
+    let on = (says.acts.iter()).position(|a| on.as_deref() == Some(a.id()));
+    let does: Rc<[Act]> = says.acts.clone().into();
+    let reached = does.clone();
     rsx! {
-        StatementPage { middle: true,
-            Statement {
-                sentence: says.sentence,
-                line: says.line,
-                style: Type::NAME,
-                middle: true,
-                loading: says.waits,
-                mark: Painted::new(mark),
-                mark_size: MARK_LARGE,
-                for (i, act) in says.acts.into_iter().enumerate() {
-                    Button {
-                        key: "{act.id()}",
-                        id: act.id(),
-                        label: act.label(),
-                        icon: act.icon().and_then(crate::icons::by_name),
-                        first: i == 0,
-                        large: true,
-                        autofocus: on == Some(act.id()),
-                        onpress: move |()| send(Msg::Do(act)),
-                        onfocus: move |()| send(Msg::Reached(act.id())),
-                    }
-                }
-            }
+        SaysPage {
+            icon: says.mark,
+            quiet: says.mark == "moon",
+            sentence: says.sentence,
+            line: says.line,
+            waits: says.waits,
+            acts: acts.collect::<Vec<_>>(),
+            on,
+            onpress: move |i: usize| send(Msg::Do(does[i])),
+            onfocus: move |i: usize| send(Msg::Reached(reached[i].id().to_owned())),
         }
     }
 }

@@ -60,6 +60,7 @@ pub(crate) fn Tile(
             flush: true,
             autofocus,
             enter,
+            crossfades: true,
             label: spoken,
             number: To(f64::from(u8::from(on)), springs::FOCUS.kc()),
             painter: Painted::new(Face { icon, label, value, flat, on, ending, opened, off, loading }),

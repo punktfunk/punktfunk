@@ -70,8 +70,16 @@ pub(crate) enum Act {
 
 impl Act {
     /// What its button is called in the tree.
-    pub(super) fn id(self) -> String {
-        format!("{self:?}")
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Act::Wake => "Wake",
+            Act::Connect => "Connect",
+            Act::Retry => "Retry",
+            Act::PairAgain => "PairAgain",
+            Act::Desktop => "Desktop",
+            Act::Games => "Games",
+            Act::Details => "Details",
+        }
     }
 
     pub(super) fn label(self) -> &'static str {
@@ -269,7 +277,7 @@ impl ScreenState for Home {
             }
             Page::Says(says) => {
                 let on = self.at(ctx);
-                let act = says.acts.iter().find(|a| on == Some(a.id()));
+                let act = says.acts.iter().find(|a| on.as_deref() == Some(a.id()));
                 if let Some(act) = act {
                     hint(HintKey::Confirm, act.label());
                 }
@@ -551,8 +559,8 @@ impl Home {
                 Some(on.unwrap_or(first).to_owned())
             }
             Page::Says(says) => {
-                let on = says.acts.iter().find(|a| on == Some(&a.id()));
-                Some(on.or(says.acts.first())?.id())
+                let on = says.acts.iter().find(|a| on.is_some_and(|on| on == a.id()));
+                Some(on.or(says.acts.first())?.id().to_owned())
             }
             Page::Rows(cut) => {
                 let leads = names(&leads(ctx));

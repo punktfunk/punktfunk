@@ -201,6 +201,8 @@ pub(crate) struct Look<'a> {
     /// How far it, or a node around it, has arrived ([`Enter::Row`], [`Enter::Cell`],
     /// [`Enter::Drawn`]).
     pub(crate) arrived: EntranceAt,
+    /// How strong it stands, 0–1, with all around it. It draws as if whole: it fades as a layer.
+    pub(crate) strength: f32,
     /// How far the recoil of a refused move has it along the axis of the move, px
     /// ([`Recoil::Each`]).
     pub(crate) recoil: f64,
@@ -235,6 +237,7 @@ impl Look<'_> {
         on: false,
         pressed: 0.0,
         arrived: EntranceAt::SETTLED,
+        strength: 1.0,
         recoil: 0.0,
         number: None,
         numbers: &[],

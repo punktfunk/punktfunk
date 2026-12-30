@@ -197,6 +197,7 @@ fn StreamMenu(menu: Menu, still: bool) -> Element {
                 }
             },
             tiles,
+            list: tab,
             ontile: move |i: usize| send(Msg::Pick(items[i].clone())),
             column { fill: true,
                 row { fill: true, center: true, gap: HEAD_GAP,

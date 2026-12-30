@@ -58,12 +58,6 @@ mod wait;
 
 use backdrop::Backdrop;
 
-/// Reduced-motion nav: 0.22 s, critically damped. `render.rs` draws it as a
-/// crossfade (no slide, no scale). Instant swap would drop the only spatial cue.
-const REDUCED_NAV: crate::anim::SpringSpec = crate::anim::SpringSpec {
-    response: 0.22,
-    damping: 1.0,
-};
 /// Push/pop slide, design units. Named so a test can pin it; a paint-site
 /// literal cannot.
 const NAV_SLIDE_DP: f64 = 36.0;
@@ -369,6 +363,8 @@ pub(crate) struct Shell {
     /// How far a takeover's field was up in the last frame drawn, 0 with none. The next
     /// phase of a connect starts from it.
     field_up: f64,
+    /// The card of the takeover that was up last, without its keys, for as long as it fades out.
+    parting_card: Option<overlays::Card>,
     /// The wake under way, with its card and the connect it is for ([`Self::connect_awake`]).
     wake: Wake,
     /// The pad session's takeover. [`Self::send_cmd`] seeds the shared slot with it. Dropping it ends
@@ -513,6 +509,7 @@ impl Shell {
             last_connect_title: None,
             wait: None,
             field_up: 0.0,
+            parting_card: None,
             wake: Wake::default(),
             pad_session: None,
             toast: None,
@@ -1364,9 +1361,9 @@ impl Shell {
         on.is_some_and(|on| CHIPS.contains(&on.as_str()))
     }
 
-    /// The page on top holds the bar ([`Screen::keeps_bar`]).
+    /// The page on top holds the bar ([`Screen::keeps_bar`]), or is a sheet over it.
     fn bar_held(&self) -> bool {
-        self.stack.last().is_some_and(Screen::keeps_bar)
+        (self.stack.last()).is_some_and(|s| s.keeps_bar() || s.is_sheet())
     }
 
     /// Focus goes up into the bar: to the tab over a root, else to a chip. `false` where the bar has
@@ -1702,6 +1699,9 @@ impl Shell {
     /// The stream shows from here on, and what still rings of the menu fades.
     fn enter_stream(&mut self) {
         self.in_stream = true;
+        self.wait = None;
+        self.parting_card = None;
+        self.picture.end_wait();
         if let Some(sink) = &self.sounds {
             sink(Sound::Hush);
         }
@@ -2019,6 +2019,13 @@ impl Shell {
             _ => {}
         }
         let (taken, hit) = self.picture.pointer(p);
+        // What a sheet lies over takes no press: that is for the sheet, as one beside its card.
+        let over = self.stack.last().is_some_and(Screen::is_sheet);
+        let (taken, hit) = match hit {
+            hit @ Some(Hit::Key(_)) => (taken, hit),
+            _ if over => (false, None),
+            hit => (taken, hit),
+        };
         match hit {
             // Under a toast the bar has left.
             Some(Hit::Key(_)) if self.toast_on_bar(self.t()) > 0.999 => {}
@@ -2443,11 +2450,11 @@ impl Shell {
 
     /// Spring for the next push/pop. Sampled at nav time so a mid-flight
     /// settings change cannot retune the in-progress transition.
-    /// Reduced motion stays a spring (`REDUCED_NAV`); `render.rs` flattens
+    /// Reduced motion stays a spring ([`springs::NAV_REDUCED`](crate::anim::springs::NAV_REDUCED)); `render.rs` flattens
     /// geometry into the crossfade the setting promises.
     fn nav_spec(&self) -> crate::anim::SpringSpec {
         if self.reduce_motion() {
-            REDUCED_NAV
+            crate::anim::springs::NAV_REDUCED
         } else {
             springs::NAV
         }

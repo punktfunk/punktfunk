@@ -124,11 +124,28 @@ pub mod springs {
         response: 0.42,
         damping: 0.88,
     };
+    /// A push or a pop under Reduce Motion, which is a crossfade: short, and it lands without a bounce.
+    pub const NAV_REDUCED: SpringSpec = SpringSpec {
+        response: 0.22,
+        damping: 1.0,
+    };
     /// Focus travel: the plate, and the scrolls that follow focus. Damping 0.78 leaves a
     /// slight overshoot on arrival; that is the pop.
     pub const FOCUS: SpringSpec = SpringSpec {
         response: 0.32,
         damping: 0.78,
+    };
+    /// The leading edge of the focus plate, quicker than [`FOCUS`]: it covers most of the hop first.
+    pub const LEAD: SpringSpec = SpringSpec {
+        response: 0.18,
+        damping: 0.85,
+    };
+    /// The trailing edge, softer: it lags, then runs a little past its target into the front.
+    /// One motion stretches the plate on the way and squashes it on arrival: on a one-card hop
+    /// about 1.35× at 50 ms, 0.92× at 220 ms, settled by 0.55 s.
+    pub const TRAIL: SpringSpec = SpringSpec {
+        response: 0.36,
+        damping: 0.62,
     };
     /// OK down: the pressed element dips to [`super::PRESS_SCALE`] and springs back. Damping
     /// 0.65 so a press reads as a press, not a fade.
@@ -147,9 +164,9 @@ pub mod springs {
         response: 0.38,
         damping: 0.72,
     };
-    /// The launch hold's cover leaving its shelf tile. Long and loose next to the
-    /// rest: it crosses the whole screen and turns once on the way, and a tighter
-    /// spring finishes both before the eye has followed either.
+    /// A picture on its way from the page that leaves to the one that comes, as a cover to its title's
+    /// page and to the wait for a launch. Long and loose next to the rest: it crosses much of the
+    /// screen and changes its size on the way, and the eye has to follow both.
     pub const LAUNCH: SpringSpec = SpringSpec {
         response: 0.75,
         damping: 0.72,
@@ -158,6 +175,26 @@ pub mod springs {
 
 /// How far a press dips the pressed element.
 pub const PRESS_SCALE: f64 = 0.97;
+
+/// A scroll that a finger let go of.
+pub mod coast {
+    /// The speed of a released fling falls to 1/e every this many seconds.
+    pub const FLING_TAU: f32 = 0.4;
+    /// Past an end, a pan moves the content at most this fraction of the finger...
+    pub const RUBBER: f32 = 0.5;
+    /// ...halving again once the stretch reaches this fraction of the viewport.
+    pub const RUBBER_SPAN: f32 = 0.25;
+}
+
+/// What goes round for as long as it shows, turns a second.
+pub mod ambient {
+    /// The arc of a spinner.
+    pub const SPINNER: f64 = 5.0 / 6.0;
+    /// The part of a bar that runs along it while nobody knows how much is done.
+    pub const BAR: f64 = 0.6;
+    /// The ring that spreads from the newest point of a live curve.
+    pub const PULSE: f64 = 1.4;
+}
 
 /// `k`/`c` come from [`SPRING_K`]/[`SPRING_C`], [`BUMP_K`]/[`BUMP_C`], [`TRAY_K`]/[`TRAY_C`]
 /// or [`SpringSpec::kc`].

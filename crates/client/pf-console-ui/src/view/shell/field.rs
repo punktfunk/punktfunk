@@ -5,11 +5,13 @@
 //! The field moves by itself, and so do the trays' depths: their painters read both as they paint, so
 //! that no frame edits the tree for them.
 
+use crate::glyphs::GlyphStyle;
 use crate::render::{Look, Painter};
 use crate::shell::backdrop::{Backdrop, Detail};
 use crate::shell::TOP_BAND;
 use crate::theme::{self, space, Fonts, Frame};
-use crate::widgets::{tray, Toward};
+use crate::view::kit::legend_top;
+use crate::widgets::{tray, tray_under, Toward};
 use skia_safe::{colors::BLACK, gradient, BlendMode, Canvas, Color4f, Point, Rect, TileMode};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -102,7 +104,8 @@ impl Painter for Field {
 }
 
 /// A tray, out to the canvas's edges on its side of the screen: what is under it, blurred, and no
-/// colour of its own. The top of a title's picture stays sharp until rows come up over it.
+/// colour of its own. From the top edge of the legend on the blur is whole. The top of a title's picture
+/// stays sharp until rows come up over it.
 #[derive(PartialEq)]
 pub(super) struct Tray(pub(super) Scene, pub(super) Toward);
 
@@ -126,6 +129,12 @@ impl Painter for Tray {
             picture,
             scrolled,
         } = scene.blur.get();
+        // A remote has no legend: at its foot stands one line at the most, further from the glass.
+        let legend = *toward == Toward::Bottom && ui.glyphs != GlyphStyle::Remote;
+        if legend {
+            let high = legend_top(f64::from(safe.width()) / k) * k;
+            return tray_under(canvas, ui, to, safe.bottom - high as f32, k, strength);
+        }
         let strength = match toward {
             Toward::Top => strength * (1.0 - picture * (1.0 - scrolled)),
             Toward::Bottom => strength,
@@ -134,9 +143,9 @@ impl Painter for Tray {
     }
 }
 
-/// The field again over a title band: whole behind the title's words and fading out above the
-/// content's top, so that what scrolls up under the band fades before it reaches them. A title on two
-/// lines or with a facts line reaches past the whole part.
+/// The field again over a title band, as dim as a sheet of the page has the rest of it: whole behind
+/// the title's words and fading out above the content's top, so that what scrolls up under the band
+/// fades before it reaches them. A title on two lines or with a facts line reaches past the whole part.
 #[derive(PartialEq)]
 pub(super) struct Cover(pub(super) Scene);
 
@@ -149,7 +158,7 @@ impl Painter for Cover {
         !reduced
     }
 
-    fn paint(&self, canvas: &Canvas, _: &Frame, _: &Fonts, rect: Rect, k: f64, look: &Look) {
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, look: &Look) {
         let gap = (space::CARD_GAP * k) as f32;
         let clear = self.0.safe(rect).top + (TOP_BAND * k) as f32 - gap / 2.0;
         let edges = canvas.local_clip_bounds().unwrap_or(rect);
@@ -158,6 +167,7 @@ impl Painter for Cover {
         canvas.clip_rect(band, None, false);
         theme::save_layer_alpha(canvas, band, 1.0);
         self.0.draw(canvas, rect, look.t);
+        theme::surface::veil(canvas, &ui.dim(ui.dimmed.get()), band);
         let alpha = |a: f32| Color4f { a, ..BLACK };
         let mut p = theme::fill(alpha(1.0));
         p.set_blend_mode(BlendMode::DstIn);

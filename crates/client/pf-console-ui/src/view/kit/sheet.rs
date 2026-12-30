@@ -30,6 +30,8 @@ use crate::widgets::sheet::{VIDEO_FOOT, VIDEO_RISE, VIDEO_SHARE, WIDTH_SHARE};
 use crate::widgets::{RowSpec, Tag, HEADER_H, TRAY_LEAD};
 use pf_client_core::overlay_actions::CatalogueGroup;
 use skia_safe::{Canvas, Rect};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// A card as wide as its title may come out of the layout's sums a hair narrower than that, px.
 const HAIR: f64 = 0.5;
@@ -53,7 +55,6 @@ pub(crate) struct TileSpec {
     pub(crate) loading: bool,
 }
 
-#[allow(dead_code)] // No screen draws one yet.
 impl TileSpec {
     pub(crate) fn new(icon: Icon, label: impl Into<String>) -> TileSpec {
         TileSpec {
@@ -86,11 +87,9 @@ pub(crate) enum Place {
     #[default]
     Middle,
     /// At the right margin, right under the band that [`SheetProps::clear`] keeps in sight.
-    #[allow(dead_code)] // No screen hangs one yet, nor puts one at a point.
     Hung,
     /// With its top left corner at this point of the screen, design units. Where it does not fit
     /// there it moves left, to the page's margin, or up.
-    #[allow(dead_code)]
     At(f64, f64),
     /// At the foot, where it covers little of a picture and rises into its place.
     Foot,
@@ -139,6 +138,9 @@ pub(crate) fn Sheet(
     /// Under the children, as many in a row as the screen has room for.
     #[props(default)]
     tiles: Vec<TileSpec>,
+    /// Which tiles these are, where others can take their place, as those of a tab: they arrive then.
+    #[props(default)]
+    list: usize,
     /// OK, a click or a tap on one of them.
     ontile: Option<EventHandler<usize>>,
     children: Element,
@@ -155,7 +157,10 @@ pub(crate) fn Sheet(
         _ => clear,
     };
     let (across, flat) = tiles_across(room);
-    let tiles = rows_of(tiles, across, flat, ontile);
+    let first = use_hook(|| Rc::new(Cell::new(Some(list))));
+    first.set(first.get().filter(|first| *first == list));
+    let anew = first.get().is_none();
+    let tiles = rows_of(tiles, across, flat, (list, anew), ontile);
     let children = rsx! {
         {children}
         {tiles}
@@ -301,11 +306,13 @@ pub(crate) fn Sheet(
 }
 
 /// `tiles` in rows of `across`, all of one width. They scroll where the sheet has no room for them,
-/// and the one in focus rests clear of the trays.
+/// and the one in focus rests clear of the trays. Those of another `list` that come `anew` arrive from
+/// the first one on.
 fn rows_of(
     tiles: Vec<TileSpec>,
     across: usize,
     flat: bool,
+    (list, anew): (usize, bool),
     ontile: Option<EventHandler<usize>>,
 ) -> Option<Element> {
     if tiles.is_empty() {
@@ -329,6 +336,7 @@ fn rows_of(
                         opened: tile.opened,
                         off: tile.off,
                         loading: tile.loading,
+                        enter: anew.then_some(Enter::Anew(r + i)),
                         onpick: move |()| ontile.iter().for_each(|f| f.call(r * across + i)),
                     }
                 }
@@ -340,8 +348,14 @@ fn rows_of(
         }
     };
     Some(rsx! {
-        scroll { least: 0.0, gap: space::TILE_GAP, follow: Follow::Shown(TRAY_LEAD as f32),
-            {tiles.chunks(across).enumerate().map(row)}
+        for list in [list] {
+            scroll {
+                key: "{list}",
+                least: 0.0,
+                gap: space::TILE_GAP,
+                follow: Follow::Shown(TRAY_LEAD as f32),
+                {tiles.chunks(across).enumerate().map(row)}
+            }
         }
     })
 }
@@ -404,8 +418,9 @@ impl Painter for Scrim {
         (0.0, 0.0)
     }
 
-    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, _: f64, _: &Look) {
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, _: f64, look: &Look) {
         surface::veil(canvas, ui, rect);
+        ui.dimmed.set(ui.dimmed.get().max(look.strength));
     }
 }
 

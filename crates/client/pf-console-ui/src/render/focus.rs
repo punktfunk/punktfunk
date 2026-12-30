@@ -11,6 +11,7 @@
 //! out. Under Reduce Motion it jumps and fades.
 
 use super::places::Id;
+use crate::anim::springs::{LEAD, TRAIL};
 use crate::anim::{Spring, SpringSpec};
 use crate::theme::{fade, shaded, shaded_stroke, soft_shadow, Frame};
 use pf_client_core::menu_nav::MenuDir;
@@ -101,18 +102,6 @@ pub(crate) fn score(from: Rect, to: Rect, dir: MenuDir) -> Option<(u8, f32, f32)
 
 /// The plate's travel: the focus spring. The size it morphs through rides it too.
 const TRAVEL: SpringSpec = crate::anim::springs::FOCUS;
-/// The leading edge, quicker than [`TRAVEL`]: it covers most of the hop first.
-const LEAD: SpringSpec = SpringSpec {
-    response: 0.18,
-    damping: 0.85,
-};
-/// The trailing edge, softer: it lags, then runs a little past its target into the front.
-/// One motion stretches the plate on the way and squashes it on arrival: on a one-card hop
-/// about 1.35× at 50 ms, 0.92× at 220 ms, settled by 0.55 s.
-const TRAIL: SpringSpec = SpringSpec {
-    response: 0.36,
-    damping: 0.62,
-};
 /// An axis leads and trails only when the hop's unit direction moves along it this much.
 const AXIS_MIN: f64 = 0.3;
 /// How far a free plate stands past its target where that names no outset, and at most, design
@@ -656,6 +645,36 @@ impl Plate {
         canvas.restore();
     }
 
+    /// Draws what of the plate lies outside `clip`, where that cut it off, but for what lies on `later`.
+    pub(crate) fn draw_past(
+        &mut self,
+        canvas: &Canvas,
+        clip: Rect,
+        later: Option<RRect>,
+        k: f32,
+        ui: &Frame,
+    ) {
+        let out = self.lines(k).0 + SHADOW_REACH * k;
+        let reaches = self.rect().map(|(r, _)| r.with_outset((out, out)));
+        if reaches.is_none_or(|r| Rect::join2(r, clip) == clip) {
+            return;
+        }
+        #[cfg(test)]
+        DRAWN.with_borrow_mut(|all| {
+            for (_, d) in all.iter_mut().filter(|e| e.0 == self.id) {
+                let on = canvas.device_clip_bounds();
+                d.clip = on.map_or_else(Rect::new_empty, Rect::from_irect);
+            }
+        });
+        canvas.save();
+        canvas.clip_rect(clip, ClipOp::Difference, true);
+        if let Some(later) = later {
+            canvas.clip_rrect(later, ClipOp::Difference, true);
+        }
+        self.paint(canvas, None, k, ui.reduced_ui, ui);
+        canvas.restore();
+    }
+
     /// Draws what of the plate lies on `card`, the surface it left, where [`Self::draw`] kept that out.
     pub(crate) fn draw_part(
         &mut self,
@@ -882,6 +901,7 @@ pub(crate) fn cut_plates() -> Vec<PlateDrawn> {
 /// A window frame begins: the plates drawn before it are forgotten.
 #[cfg(test)]
 pub(crate) fn frame_begins() {
+    crate::blur::frame_begins();
     DRAWN.with_borrow_mut(Vec::clear);
 }
 

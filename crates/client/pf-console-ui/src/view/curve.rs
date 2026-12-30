@@ -3,7 +3,7 @@
 //! Samples land a few times a second. [`Eased`] is the curve between them, and the page steps it once
 //! a frame.
 
-use crate::anim::approach;
+use crate::anim::{ambient, approach};
 use crate::model::SpeedStatus;
 use crate::render::{Look, Painter};
 use crate::theme::{fade, fill, space, Fonts, Frame, Tone, Type};
@@ -257,7 +257,7 @@ impl Curve {
             }
             None if self.live => {
                 // The newest sample breathes while more are coming.
-                let pulse = (t * 1.4).fract() as f32;
+                let pulse = (t * ambient::PULSE).fract() as f32;
                 let halo = ui.fg(HALO * (1.0 - pulse));
                 canvas.draw_circle(last, (4.0 + 10.0 * pulse) * kf, &fill(halo));
                 canvas.draw_circle(last, 4.0 * kf, &fill(ui.fg(HEAD)));

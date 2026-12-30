@@ -95,6 +95,15 @@ impl Dump {
         }
     }
 
+    /// The same look on a surface that keeps no pixels, for the frames before the one that is written.
+    pub(crate) fn unseen(&self) -> Dump {
+        Dump {
+            dir: None,
+            blind: true,
+            ..*self
+        }
+    }
+
     /// A dump at `size`, whatever the variables say.
     pub(crate) fn fixed(size: (i32, i32)) -> Dump {
         Dump {

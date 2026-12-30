@@ -477,6 +477,9 @@ pub(crate) enum Attr {
     /// It fades as one, in a layer as large as the surface: what it holds does not show through what
     /// lies on it. Else each painter fades by itself.
     FadesWhole(bool),
+    /// Another painter of the node takes the place of the one before by a crossfade, where no step on the
+    /// node made the change ([`Attr::Value`]). What it says to an input is new at once.
+    Crossfades(bool),
     /// The key of a painter's picture. Where a page opens another one, or goes back to one, and both
     /// have a painter with the same key in view, that is one picture: it goes over from its place in the
     /// page that leaves to its place in the one that comes, and neither page draws it meanwhile. Its
@@ -527,6 +530,8 @@ pub(super) struct Node {
     pub(super) fades_as: Option<FadesAs>,
     /// [`Attr::FadesWhole`]
     pub(super) fades_whole: bool,
+    /// [`Attr::Crossfades`]
+    crossfades: bool,
     /// [`Attr::FliesAs`]
     pub(super) flies_as: Option<String>,
     /// [`Attr::Aims`]
@@ -879,6 +884,8 @@ pub(crate) struct Scope {
     pub(super) carried: Carried,
     /// The console's focus is in another scope: this one keeps its own, and shows no plate.
     pub(super) rests: bool,
+    /// [`Tree::be_sheet`]
+    pub(super) sheet: bool,
     /// What the walk that draws it goes by ([`super::paint`]).
     pub(super) seen: Seen,
     /// What of the canvas the last frame could draw on, px, from the root's corner.
@@ -942,6 +949,8 @@ pub(super) struct Order {
     pub(super) targets: Vec<NodeId>,
     /// The modal node on top, and which of the targets are in it.
     pub(super) modal: Option<(NodeId, Range<usize>)>,
+    /// Each modal node as they are drawn, also one on its way out.
+    pub(super) modals: Vec<NodeId>,
     pub(super) scrolls: Vec<NodeId>,
     /// The scrolls in what leaves. They go on to where they were going and follow nothing.
     pub(super) coasting: Vec<NodeId>,
@@ -1004,6 +1013,7 @@ impl Scope {
             plate: Plate::default(),
             carried: Carried::default(),
             rests: false,
+            sheet: false,
             seen: Seen::default(),
             canvas: None,
             plate_off: 0.0,
@@ -1058,6 +1068,7 @@ pub(super) fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         over: false,
         fades_as: None,
         fades_whole: false,
+        crossfades: false,
         flies_as: None,
         aims: false,
         whole: None,
@@ -1431,7 +1442,16 @@ impl Tree {
                 self.node_mut(node).id = id;
             }
             Attr::Painter(painter) => {
-                self.node_mut(node).kind = Kind::Paint(painter);
+                let was = std::mem::replace(&mut self.node_mut(node).kind, Kind::Paint(painter));
+                let n = self.node(node);
+                let drawn = n.crossfades && n.born.is_some() && !n.gone();
+                if let Kind::Paint(Some(was)) = was {
+                    if drawn {
+                        let rect = n.rect;
+                        self.motion(node)
+                            .make_way(was, (rect.width(), rect.height()));
+                    }
+                }
                 if !self.sized(node) {
                     self.filled.push(node);
                 }
@@ -1475,6 +1495,7 @@ impl Tree {
             }
             Attr::FadesAs(of) => self.node_mut(node).fades_as = of,
             Attr::FadesWhole(on) => self.node_mut(node).fades_whole = on,
+            Attr::Crossfades(on) => self.node_mut(node).crossfades = on,
             Attr::FliesAs(key) => self.node_mut(node).flies_as = key,
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
@@ -2285,6 +2306,9 @@ impl Tree {
         }
         if n.motion.is_some() {
             order.moving.push(node);
+        }
+        if n.modal {
+            order.modals.push(node);
         }
         if !leaves && (n.listens.iter()).any(|l| matches!(*l, "room" | "shows" | "scrolled")) {
             order.rooms.push(node);

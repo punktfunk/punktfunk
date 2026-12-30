@@ -881,6 +881,13 @@ jobs:
       # Dioxus in one file of the console UI, and nothing that draws in a screen's state and step.
       - name: Console layer gate
         run: sh scripts/ci/check-console-layers.sh
+      # Springs and the times of a motion in one file of the console UI, and no page that reads the
+      # system's clock.
+      - name: Console motion gate
+        run: sh scripts/ci/check-console-motion.sh
+      # A screen puts pieces of the kit together. A painter of its own is in the gate's list.
+      - name: Console painter gate
+        run: sh scripts/ci/check-console-painters.sh
       # Touched Rust and Swift comments fail at 6 (`//`) / 24 (`//!`/`///`). Self-test plants
       # those failures before the live tree is checked.
       - name: Writing-style gates

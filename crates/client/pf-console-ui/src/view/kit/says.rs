@@ -58,7 +58,7 @@ pub(crate) fn SaysPage(
                     style: Type::NAME,
                     middle: true,
                     loading: waits,
-                    mark: Painted::new(Mark { icon, quiet }),
+                    mark: Painted::new(IconMark { icon, quiet }),
                     mark_size: MARK,
                     for (i, act) in acts.into_iter().enumerate() {
                         Button {
@@ -81,12 +81,12 @@ pub(crate) fn SaysPage(
 
 /// A square in the accent with an icon on it, or a grey one.
 #[derive(PartialEq)]
-struct Mark {
-    icon: &'static str,
-    quiet: bool,
+pub(crate) struct IconMark {
+    pub(crate) icon: &'static str,
+    pub(crate) quiet: bool,
 }
 
-impl Painter for Mark {
+impl Painter for IconMark {
     fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
         (0.0, 0.0)
     }

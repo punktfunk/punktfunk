@@ -6,7 +6,6 @@
 
 pub(crate) mod avatar;
 pub(crate) mod cover;
-#[cfg_attr(not(test), allow(dead_code))] // No screen draws one yet.
 pub(crate) mod framed;
 pub mod heading;
 mod keyboard;

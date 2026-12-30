@@ -12,7 +12,7 @@ use pf_client_core::trust::JoinWords;
 
 /// A takeover's card: its fade, its words and its legend. One that waits for a title is drawn on
 /// that title's picture ([`super::wait`]), any other on the takeover's own ground.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Card {
     /// How far the field is up, 0 → 1. A card the service raised is up at once.
     pub(crate) appear: f64,
@@ -249,7 +249,7 @@ impl Shell {
     }
 
     /// Takes the takeover that is up a step of `dt` seconds on: the card comes, with the pictures of the
-    /// title that it waits for on a `screen` of that size, px, and that scale.
+    /// title that it waits for on a `screen` of that size, px, and that scale. After it the card goes.
     pub(in crate::shell) fn step_cards(&mut self, screen: ((f32, f32), f64), dt: f64) {
         match &mut self.connect {
             Connect::Connecting(c) | Connect::Asking { card: Some(c), .. } => {
@@ -261,10 +261,18 @@ impl Shell {
         }
         let (front, hold) = self.raised();
         let up = hold.as_ref().or(front.as_ref());
-        let field_up = up.map_or(0.0, |c| c.appear);
         let about = up.and_then(|c| c.about.clone());
         self.step_wait(about, screen, dt);
-        self.field_up = field_up;
+        let was = self.parting_card.take().filter(|c| c.appear > 0.01);
+        let goes = was.map(|c| Card {
+            appear: approach(c.appear, 0.0, dt, fade::APPEAR),
+            keys: Vec::new(),
+            ..c
+        });
+        let last = hold.or(front).or(goes);
+        self.field_up = last.as_ref().map_or(0.0, |c| c.appear);
+        // A wait on a title's picture leaves in a scope of its own.
+        self.parting_card = last.filter(|_| self.wait.is_none());
     }
 
     /// The card in front, and the launch hold's over it: one raised under the hold shows through the
@@ -284,7 +292,7 @@ impl Shell {
         let (front, wait) = match (&self.wait, hold) {
             (Some(wait), Some(hold)) => (front, Some((wait, hold))),
             (Some(wait), None) => (None, front.map(|card| (wait, card))),
-            (None, hold) => (hold.or(front), None),
+            (None, hold) => (hold.or(front).or_else(|| self.parting_card.clone()), None),
         };
         let front = front.map(|c| shell::Card {
             appear: c.appear,
@@ -296,6 +304,7 @@ impl Shell {
         let wait = wait.map(|(wait, c)| shell::WaitCard {
             ground: wait.ground,
             up: wait.up,
+            picture: wait.picture(),
             face: self.wait_face(wait),
             keys: c.keys,
             state: State {

@@ -283,6 +283,36 @@ fn arrows_alone_reach_every_tab() {
     assert_eq!((other.state.tab(), on(&mut other)), (Tab::Stream, there));
 }
 
+/// The tiles of another tab arrive one after the other. Focus stays with the tab that a person turned to.
+#[test]
+fn the_tiles_of_another_tab_arrive() {
+    let screen = SCREENS[0];
+    let mut r = menu(&all(), screen);
+    r.menu(MenuEvent::Move(MenuDir::Up));
+    rests(&mut r, screen);
+    r.menu(MenuEvent::Move(MenuDir::Right));
+    // How many points of the first tile and of the last one beside it are as bright as a word.
+    let words = |r: &mut Ring| {
+        let mut shot = draw(r, screen.0, screen.1, 1);
+        let map = shot.peek_pixels().unwrap();
+        let card = r.host.tree().modal_rect().unwrap();
+        let (from, wide) = (card.center_y() as i32 - 40, card.width() as i32 / 4);
+        [card.left as i32, card.right as i32 - wide].map(|left| {
+            let all = (from..from + 50).flat_map(|y| (left..left + wide).map(move |x| (x, y)));
+            all.filter(|at| map.get_color(*at).g() > 200).count()
+        })
+    };
+    let way: Vec<[usize; 2]> = (0..70).map(|_| words(&mut r)).collect();
+    let [first, last] = way[69];
+    assert!(first > 50 && last > 50, "{way:?}");
+    let between = |n: &&[usize; 2]| n[0] > first * 9 / 10 && n[1] == 0;
+    assert!(
+        way.iter().filter(between).count() >= 2,
+        "one after the other: {way:?}"
+    );
+    assert_eq!(on(&mut r), TABS);
+}
+
 /// A controller without a pad's tiles has the tab to stand on.
 #[test]
 fn a_tab_whose_tiles_are_all_off_has_focus_itself() {

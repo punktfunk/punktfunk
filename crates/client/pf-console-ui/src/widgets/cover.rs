@@ -45,17 +45,12 @@ pub(crate) fn draw_cover(canvas: &Canvas, img: &Image, front: Rect, rr: RRect, a
     canvas.draw_rrect(rr, &p);
 }
 
-/// Accent mixed into an opaque face ([`crate::theme::card_face`]). Launcher is louder.
+/// Accent mixed into an opaque face ([`crate::theme::card_face`]).
 const FACE_TINT: f32 = 0.20;
-const LAUNCHER_FACE_TINT: f32 = 0.38;
 
 /// Own function so the contrast test asserts this colour, not a re-derived one.
-pub(super) fn placeholder_face(ui: &Frame, launcher: bool) -> Color4f {
-    ui.card_face(if launcher {
-        LAUNCHER_FACE_TINT
-    } else {
-        FACE_TINT
-    })
+pub(super) fn placeholder_face(ui: &Frame) -> Color4f {
+    ui.card_face(FACE_TINT)
 }
 
 /// A mark's share of the shorter side of the face it stands on: a launcher's own, and an icon.
@@ -91,12 +86,10 @@ mod tests {
     fn a_coverless_card_reads_on_every_palette() {
         for p in &crate::palette::PALETTES {
             let ui = &crate::theme::Frame::new(crate::theme::Ink::of(p), false, false, 0.0);
-            for launcher in [false, true] {
-                let face = placeholder_face(ui, launcher);
-                assert_eq!(face.a, 1.0, "{} face is translucent", p.id);
-                let c = contrast(over(ui.fg(0.85), face), face);
-                assert!(c > 3.0, "the monogram is unreadable on {}: {c:.2}:1", p.id);
-            }
+            let face = placeholder_face(ui);
+            assert_eq!(face.a, 1.0, "{} face is translucent", p.id);
+            let c = contrast(over(ui.fg(0.85), face), face);
+            assert!(c > 3.0, "the monogram is unreadable on {}: {c:.2}:1", p.id);
         }
     }
 }

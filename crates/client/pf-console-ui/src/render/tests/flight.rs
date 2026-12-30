@@ -57,6 +57,8 @@ enum Page {
     Title(usize, bool),
     /// Its picture at another place, or a second one of the same.
     Wait(usize, bool),
+    /// Its picture as the room, which comes and goes as one with a shade, and a green word on it.
+    Worded(usize),
 }
 
 const COVERS: usize = 0;
@@ -107,6 +109,60 @@ fn Shown(page: Page) -> Element {
                 }
             }
         },
+        Page::Worded(i) => {
+            let all = Pin {
+                x: Align::Fill,
+                y: Align::Fill,
+                air: 0.0,
+            };
+            rsx! {
+                column { grow: true,
+                    column { pin: all, fades_whole: true,
+                        paint { height: 240.0, painter: art("title", i, BLUE), flies_as: "title {i}" }
+                        paint { height: 1.0, painter: Painted::new(Green::Foot) }
+                    }
+                    column { height: f64::from(WORD.top) }
+                    row {
+                        column { width: f64::from(WORD.left) }
+                        paint {
+                            width: f64::from(WORD.right - WORD.left),
+                            height: f64::from(WORD.bottom - WORD.top),
+                            painter: Painted::new(Green::Word),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where a [`Page::Worded`] has its word, design units.
+const WORD: Rect = Rect {
+    left: 100.0,
+    top: 80.0,
+    right: 140.0,
+    bottom: 160.0,
+};
+
+/// The word of a [`Page::Worded`], or what shades the last 30 units of all that shows.
+#[derive(PartialEq)]
+enum Green {
+    Word,
+    Foot,
+}
+
+impl Painter for Green {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, _: &Frame, _: &Fonts, rect: Rect, _: f64, _: &Look) {
+        let mut on = rect;
+        if *self == Green::Foot {
+            on = canvas.local_clip_bounds().unwrap_or(rect);
+            on.top = on.bottom - 30.0;
+        }
+        canvas.draw_rect(on, &crate::theme::fill(Color4f::new(0.0, 1.0, 0.0, 1.0)));
     }
 }
 
@@ -494,6 +550,47 @@ fn a_flight_goes_on_to_a_third_page() {
         p.lands();
         assert_eq!(p.run(5), p.stands(COVERS));
     }
+}
+
+/// What stands on the picture of the page that opens stands on it while it flies there and back: as strong
+/// as that page is, and never under the picture.
+#[test]
+fn a_picture_flies_under_the_words_on_it() {
+    let mut p = Pages::new(1.0);
+    p.shows[TITLE] = Page::Worded(4);
+    // The page moves with its word, whose middle is in it all the way.
+    let word = WORD.center();
+    let mut on_it = 0;
+    for (to, over) in [(TITLE, true), (COVERS, false)] {
+        p.pass(to, over, true);
+        for ms in 0..500 {
+            let at = p.frame();
+            let title = p.hosts[TITLE].scope();
+            let there = p.tree.borrow_mut().enter(title).strength();
+            if p.flies() == 0 || !at.contains(word) || there < 0.02 {
+                continue;
+            }
+            on_it += 1;
+            let green = f32::from(p.pixel(word.x, word.y).g()) / 255.0;
+            assert!(
+                (green - there).abs() < 0.02,
+                "{green} of {there} after {ms}"
+            );
+            assert!(is_blue(p.pixel(word.x + 60.0, word.y)), "{ms}");
+            // The page under it is white, or the red of a cover.
+            let foot = f32::from(p.pixel(399.0, 296.0).r()) / 255.0;
+            assert!(
+                (1.0 - foot - there).abs() < 0.02,
+                "{foot}, {there} after {ms}"
+            );
+        }
+    }
+    assert!(on_it > 200, "{on_it}");
+}
+
+/// Nothing but the picture shows there.
+fn is_blue(c: Color) -> bool {
+    c.g() < 3 && c.r() < 210
 }
 
 /// Without the key in the page that comes nothing flies, and each page takes its own picture along.

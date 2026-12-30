@@ -28,10 +28,15 @@ const GAP: [f64; 2] = [20.0, 14.0];
 const GLASS: Color4f = Color4f::new(0.035, 0.024, 0.133, 0.62);
 const GLASS_PALE: Color4f = Color4f::new(1.0, 1.0, 1.0, 0.72);
 
-/// How far the middle of the capsule is from the foot of a screen `width` design units wide.
-pub(crate) fn legend_middle(width: f64) -> f64 {
+/// How far the top edge of the capsule is from the foot of a screen `width` design units wide.
+pub(crate) fn legend_top(width: f64) -> f64 {
     let step = usize::from(Width::of(width) == Width::Narrow);
-    FOOT[step] + HIGH / 2.0
+    FOOT[step] + HIGH
+}
+
+/// How far the middle of the capsule is from there.
+pub(crate) fn legend_middle(width: f64) -> f64 {
+    legend_top(width) - HIGH / 2.0
 }
 
 /// The capsule with the hints, in the band under a page. Without one that shows it leaves the page's
@@ -79,6 +84,7 @@ pub(crate) fn Legend(
                     column { width: LEFT[step] }
                     paint {
                         id: "legend",
+                        crossfades: true,
                         painter: Painted::new(row),
                         onpointer: move |e: Event<Touched>| {
                             let on = e.data().part.filter(|_| e.data().kind == PointerKind::Press);

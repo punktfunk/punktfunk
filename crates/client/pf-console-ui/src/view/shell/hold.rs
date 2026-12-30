@@ -1,6 +1,12 @@
 //! The wait for a title: its page without anything to do on it. Where the page has the title's facts and
 //! its buttons, one line says what is waited for, or why that ended.
+//!
+//! It stands in a scope of its own over the screens, so that the title's picture goes there from the one
+//! it was started on as it does between two pages, and back.
 
+use super::{field, safe, Scene, ALL};
+use crate::anim::ambient;
+use crate::art::pictures::Behind;
 use crate::render::{Look, Painted, Painter};
 use crate::screens::title::view::Face;
 use crate::shell::BOTTOM_BAND;
@@ -34,9 +40,52 @@ pub(crate) struct State {
     pub(crate) more: String,
 }
 
+/// The wait as it stands over the screens.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Held {
+    pub(crate) scene: Scene,
+    /// From each side of the surface to the safe area, design units: left, top, right and bottom.
+    pub(crate) insets: [f64; 4],
+    /// The title's picture on every page that shows it.
+    pub(crate) picture: String,
+    pub(crate) face: Face,
+    pub(crate) state: State,
+}
+
+impl Held {
+    /// Its words stand on a picture.
+    pub(crate) fn dark(&self) -> bool {
+        self.face.behind != Behind::Nothing
+    }
+}
+
+/// The wait on a ground of its own. The shell has its legend.
+#[allow(non_snake_case)]
+pub(crate) fn HeldView(held: Held) -> Element {
+    let dark = held.dark();
+    let Held {
+        scene,
+        insets,
+        picture,
+        face,
+        state,
+    } = held;
+    rsx! {
+        paint { pin: ALL, painter: Painted::new(field::Ground(scene)) }
+        {safe(insets, rsx! {
+            for picture in [picture] {
+                column { key: "{picture}", pin: ALL, dark,
+                    Wait { picture, face: face.clone(), state: state.clone(), past: insets }
+                }
+            }
+        })}
+    }
+}
+
 /// The wait on a whole screen, whose legend stands at its foot.
 #[component]
-pub(crate) fn Wait(
+fn Wait(
+    picture: String,
     face: Face,
     state: State,
     /// How far the screen goes on past the left, the top, the right and the foot of this.
@@ -73,6 +122,7 @@ pub(crate) fn Wait(
             PicturePage {
                 behind,
                 past: [left, top, right, foot + BOTTOM_BAND],
+                flies_as: picture,
                 name,
                 logo,
                 cover,
@@ -177,7 +227,7 @@ impl Painter for Bar {
         canvas.draw_rrect(round(rect), &fill(ui.fg(TRACK)));
         let (from, part) = match self.0 {
             Some(done) => (0.0, done as f32),
-            None => (((look.t * 0.6).fract() * 0.75) as f32, 0.25),
+            None => (((look.t * ambient::BAR).fract() * 0.75) as f32, 0.25),
         };
         let left = rect.left + rect.width() * from;
         let done = Rect::from_xywh(left, rect.top, rect.width() * part, rect.height());

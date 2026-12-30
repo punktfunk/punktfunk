@@ -24,8 +24,8 @@ pub(crate) fn Choices(
     onclose: EventHandler<()>,
 ) -> Element {
     rsx! {
-        // Its page is bare field, which needs no dimming.
-        Sheet { title, width: size::SHEET_W, shape: Shape::Rows, dims: false, onclose,
+        // It is a screen of its own, which comes and leaves as a whole.
+        Sheet { title, width: size::SHEET_W, shape: Shape::Rows, at_once: true, onclose,
             scroll { least: 0.0, gap: space::LIST_ROW_GAP,
                 if !words.is_empty() {
                     row { fill: true,

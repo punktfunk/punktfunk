@@ -1,6 +1,8 @@
 //! A picture that two pages share flies from the one to the other ([`super::Attr::FliesAs`]). While
-//! one page takes the place of the other the tree draws the picture once, over both, on its way from
-//! where the one that leaves had it to where the one that comes has it. Neither draws its own copy.
+//! one page takes the place of the other the tree draws the picture once, on its way from where the one
+//! that leaves had it to where the one that comes has it. Neither draws its own copy. It is drawn as a
+//! part of the page that lies over the other, in the turn of that one's own copy: over all of the lower
+//! page, and under the words that stand on it. Once that page is gone it is over everything.
 //!
 //! [`Tree::leave`] writes down where the page that leaves shows its pictures. Once the other page is
 //! laid out, [`Tree::fly`] looks for the same keys in it and has a [`Flight`] for each that it finds.
@@ -9,10 +11,11 @@
 
 use super::motion::{stands, Moved};
 use super::tree::{Kind, Scope, Tree};
-use super::{Look, Painted, ScopeKey};
+use super::{Look, Mounted, Painted, ScopeKey};
 use crate::anim::{springs, Spring, TRAY_C, TRAY_K};
 use crate::theme::{save_layer_alpha, Fonts, Frame};
-use skia_safe::{Canvas, RRect, Rect};
+use skia_safe::{Canvas, Picture, PictureRecorder, RRect, Rect};
+use std::cell::OnceCell;
 use taffy::{NodeId, TraversePartialTree};
 
 /// The left, top, right and bottom side of a picture on screen, and its corner, px.
@@ -37,9 +40,17 @@ pub(super) struct Flight {
     goal: Place,
     /// What the pages draw of it, each over the ones before.
     drawings: Vec<Drawing>,
+    /// The page that lay over the other as it was last sent, and the node there that it is drawn for,
+    /// while both are there.
+    over: Option<ScopeKey>,
+    pub(super) at: Option<NodeId>,
+    /// That node, and each around it up to the page's root.
+    around: Vec<NodeId>,
     /// No page has a place for it any more: it goes on to its last one and fades out.
     lost: bool,
     strength: Spring,
+    /// What this frame draws of it, which it can draw twice ([`super::Attr::FadesWhole`]).
+    drawn: OnceCell<Picture>,
 }
 
 /// What one page draws of a picture. The painter and its look are the last ones that the page had,
@@ -63,8 +74,12 @@ impl Flight {
             now: at.map(Spring::rest),
             goal: at,
             drawings: vec![Drawing { there, ..drawing }],
+            over: None,
+            at: None,
+            around: Vec::new(),
             lost: false,
             strength: Spring::rest(1.0),
+            drawn: OnceCell::new(),
         }
     }
 
@@ -81,10 +96,15 @@ impl Flight {
         Rect::from_ltrb(left, top, right.max(left), bottom.max(top))
     }
 
-    /// Whether it is drawn in place of `node`, which has `key`: that is the node it goes to, or stands
-    /// in a page that `leaves`.
+    /// Whether the node that it is drawn for is `node`, or in it.
+    pub(super) fn is_in(&self, node: NodeId) -> bool {
+        self.around.contains(&node)
+    }
+
+    /// Whether it is drawn in place of `node`, which has `key`: that is a node it came from or goes to,
+    /// or stands in a page that `leaves`.
     pub(super) fn replaces(&self, node: NodeId, key: &str, leaves: bool) -> bool {
-        self.to().node == node || (leaves && self.key == key)
+        self.drawings.iter().any(|d| d.node == node) || (leaves && self.key == key)
     }
 
     /// Sends it to `goal`, where `new` is drawn. A drawing that it still has goes on from as strong as
@@ -101,6 +121,7 @@ impl Flight {
     }
 
     fn step(&mut self, dt: f64) {
+        self.drawn.take();
         for (now, goal) in self.now.iter_mut().zip(self.goal) {
             now.step_spec(goal, springs::LAUNCH, dt);
             now.settle(goal, 0.25, 4.0);
@@ -130,14 +151,20 @@ impl Flight {
     }
 
     /// Draws it in a tree that fills `view` and has the time `t`.
-    pub(super) fn draw(
-        &self,
-        canvas: &Canvas,
-        (ui, fonts): (&Frame, &Fonts),
-        k: f64,
-        t: f64,
-        view: Rect,
-    ) {
+    pub(super) fn draw(&self, canvas: &Canvas, with: (&Frame, &Fonts), k: f64, t: f64, view: Rect) {
+        let picture = self.drawn.get_or_init(|| {
+            let (rect, mut recorder) = (self.rect(), PictureRecorder::new());
+            // A shadow falls past it.
+            let all = rect.with_outset((rect.width(), rect.height()));
+            self.record(recorder.begin_recording(all, false), with, k, t, view);
+            recorder
+                .finish_recording_as_picture(None)
+                .expect("a recording")
+        });
+        canvas.draw_picture(picture, None, None);
+    }
+
+    fn record(&self, canvas: &Canvas, (ui, fonts): (&Frame, &Fonts), k: f64, t: f64, view: Rect) {
         if self.strength.pos <= 0.0 {
             return;
         }
@@ -278,14 +305,32 @@ impl Tree {
         let has = |key: &str| shown.iter().copied().find(|n| self.has(*n, key));
         for (key, at, drawing) in noted {
             let flies = flights.air.iter().any(|f| f.key == key);
-            if !flies && has(&key).is_some() {
+            let to = has(&key).filter(|to| !self.stays(*to, page, at, k));
+            if !flies && to.is_some() {
                 flights.air.push(Flight::new(key, at, drawing));
             }
         }
+        let mounts = self.order.as_ref().map_or(&[][..], |o| &o.mounts);
+        let over = mounts.iter().rev().find_map(|n| match self.node(*n).kind {
+            Kind::Mount(Some(Mounted::Whole(key))) => Some(key),
+            _ => None,
+        });
         for f in &mut flights.air {
             let to = has(&f.key);
+            f.over = over;
             self.send(f, to, page, k);
         }
+    }
+
+    /// The picture is at `at` already where `to` of `page` has it, and that page only fades in: it has
+    /// nowhere to fly, and each of the two pages draws its own.
+    fn stays(&self, to: NodeId, page: ScopeKey, at: Place, k: f64) -> bool {
+        let near = |to: Place| to.iter().zip(at).all(|(to, at)| (to - at).abs() < 0.5);
+        self.scope(page).is_some_and(|on| {
+            let within = [Some(on.root), None];
+            let places = within.map(|within| self.place_of(to, on, within, k));
+            places.into_iter().all(near)
+        })
     }
 
     /// Sends `f` to the node `to` of `page`, or has it lost.
@@ -320,6 +365,15 @@ impl Tree {
             let to = shown.find(|n| self.has(*n, &f.key));
             self.send(f, to, page, k);
         }
+        f.at = None;
+        if let Some(over) = f.over.filter(|_| !f.lost) {
+            let there = self.scope(over).is_some_and(|s| !self.node(s.root).gone());
+            let own = f.drawings.iter().rfind(|d| d.page == over);
+            let own = own.map(|d| d.node).filter(|n| self.has(*n, &f.key));
+            f.at = own.filter(|_| there);
+        }
+        f.around.clear();
+        f.around.extend(f.at.iter().flat_map(|n| self.up(*n)));
         true
     }
 

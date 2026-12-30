@@ -1075,12 +1075,10 @@ fn a_finger_drags_the_row() {
     assert_eq!(b.focus(), on, "focus stays where it was");
 }
 
-/// [`Testbed::walk`] without the wait for the page to rest, as a search never does. `jolt` is the most a
-/// side changes its speed by: 0.5 there, and 1.25 as a controller goes out of a row that moves. Each
-/// column stands on whole pixels, so one can be a pixel off as the others close up.
-fn walk(make: impl Fn() -> Bed, ms: usize, jolt: f32, acts: &[fn(&mut Bed)]) {
+/// [`Testbed::walk`] without the wait for the page to rest, as a search never does.
+fn walk(make: impl Fn() -> Bed, ms: usize, acts: &[fn(&mut Bed)]) {
     use crate::motionprobe::{Rules, DT};
-    for (k, reduced, jolt) in [(1.35, false, jolt), (1.0, true, f32::MAX)] {
+    for (k, reduced, jolt) in [(1.35, false, 0.5), (1.0, true, f32::MAX)] {
         let mut bed = make();
         (bed.k, bed.dt) = (k, DT);
         bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
@@ -1144,20 +1142,14 @@ fn it_moves_by_the_rules() {
     };
     let shorter: fn(&mut Bed) = |b| drop(b.pads.pop());
     for ms in [50, 100, 200, 300] {
-        walk(make, ms, 1.25, &[longer, down, shorter, longer]);
+        walk(make, ms, &[longer, down, shorter, longer]);
+        walk(make, ms, &[right, comes, down, right, goes, left, left]);
         walk(
             make,
             ms,
-            1.25,
-            &[right, comes, down, right, goes, left, left],
-        );
-        walk(
-            make,
-            ms,
-            0.5,
             &[right, right, searches, finds, left, right, right],
         );
         let sides = [right, opens, right, right, closes, left, goes, left];
-        walk(split, ms, 1.25, &sides);
+        walk(split, ms, &sides);
     }
 }

@@ -213,6 +213,24 @@ pub fn tray(canvas: &Canvas, ui: &Frame, rect: Rect, toward: Toward, k: f64, str
     tray_on(canvas, ui, None, rect, toward, k, strength);
 }
 
+/// The [`tray`] at a screen's foot, under words that stand close to the glass: `words` is their top
+/// edge, and from there on the blur is whole.
+pub(crate) fn tray_under(
+    canvas: &Canvas,
+    ui: &Frame,
+    rect: Rect,
+    words: f32,
+    k: f64,
+    strength: f32,
+) {
+    if rect.height() < 1.0 || strength <= 0.0 {
+        return;
+    }
+    let mut band = tray_band(rect, Toward::Bottom, k).full_from(words);
+    band.sigma *= strength;
+    crate::blur::backdrop(canvas, ui, rect, band);
+}
+
 /// [`tray`] on the whole screen, or within the shape of a `card`.
 fn tray_on(
     canvas: &Canvas,
@@ -279,156 +297,34 @@ fn tray_band(rect: Rect, toward: Toward, k: f64) -> crate::blur::Band {
     }
 }
 
-/// The band at a screen's foot, on the shell's bottom tray: a focused title with its
-/// provenance, or one detail line led by a mark. The shell's tray reaches in by the band's
-/// height ([`crate::screens::Screen::foot`]), so one tray serves every screen.
-#[derive(Default)]
-pub struct Foot<'a> {
-    /// Centred, bold: the focused game.
-    pub title: Option<&'a str>,
-    /// Under the title, as written: where it comes from.
-    pub subtitle: Option<&'a str>,
-    /// A short note on the leading margin, on the subtitle's line.
-    pub note: Option<&'a str>,
-    /// One explainer line at the band's top.
-    pub detail: Option<&'a str>,
-    /// Icon name leading `detail`.
-    pub mark: Option<&'a str>,
-    /// A scrim deepening toward the foot: posters are too bright for white on blur alone.
-    pub deep: bool,
-}
-
-/// Band heights, design units: a title with its line, or one detail line.
-pub const FOOT_TITLE_H: f64 = 66.0;
+/// The height of the line at a screen's foot, design units, and where its words start in it.
 pub const FOOT_DETAIL_H: f64 = 34.0;
+const FOOT_DETAIL_TOP: f64 = 6.0;
 /// A tray's run-up into rows that bleed under pinned text, design units: the ramp starts
 /// this far before the text, which then sits at 40 % of full blur or more.
 pub const TRAY_LEAD: f64 = 30.0;
-/// The detail line's top, in from its band's.
-const FOOT_DETAIL_TOP: f64 = 6.0;
-/// The detail's words start this far in when a mark leads them.
-const FOOT_MARK_LEAD: f64 = 22.0;
 
-impl Foot<'_> {
-    /// Over `band`, the tray already under it; the detail runs from `left` to `right`. On a remote,
-    /// which has no hint bar, it leaves for a toast as that does ([`Frame::foot`]).
-    pub fn paint(
-        &self,
-        canvas: &Canvas,
-        ui: &Frame,
-        fonts: &Fonts,
-        band: Rect,
-        across: (f64, f64),
-        k: f64,
-    ) {
-        let leaves = ui.foot < 1.0 && ui.glyphs == crate::glyphs::GlyphStyle::Remote;
-        if leaves {
-            crate::theme::save_layer_alpha(canvas, None, ui.foot);
-        }
-        self.words(canvas, ui, fonts, band, across, k);
-        if leaves {
-            canvas.restore();
-        }
+/// The line at a screen's foot, `words` over `band` from `left` to `right`, with the shell's tray
+/// already under it. On a remote, which has no hint bar, it leaves for a toast as that does
+/// ([`Frame::foot`]).
+pub(crate) fn foot_line(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    band: Rect,
+    (left, right): (f64, f64),
+    words: &str,
+    k: f64,
+) {
+    let leaves = ui.foot < 1.0 && ui.glyphs == crate::glyphs::GlyphStyle::Remote;
+    if leaves {
+        crate::theme::save_layer_alpha(canvas, None, ui.foot);
     }
-
-    fn words(
-        &self,
-        canvas: &Canvas,
-        ui: &Frame,
-        fonts: &Fonts,
-        band: Rect,
-        (left, right): (f64, f64),
-        k: f64,
-    ) {
-        if self.deep {
-            let clip = canvas.local_clip_bounds().unwrap_or(band);
-            let back = Rect::from_ltrb(
-                clip.left.min(band.left),
-                band.top,
-                clip.right.max(band.right),
-                clip.bottom.max(band.bottom),
-            );
-            let deep = band.top + (FOOT_TITLE_H * 0.45 * k) as f32;
-            let colors = [ui.shade(0.0), ui.shade(0.42)];
-            let mut scrim = crate::theme::shaded();
-            scrim.set_shader(gradient::shaders::linear_gradient(
-                (
-                    skia_safe::Point::new(band.left, band.top),
-                    skia_safe::Point::new(band.left, deep),
-                ),
-                &gradient::Gradient::new(
-                    gradient::Colors::new_evenly_spaced(&colors, skia_safe::TileMode::Clamp, None),
-                    gradient::Interpolation::default(),
-                ),
-                None,
-            ));
-            canvas.draw_rect(back, &scrim);
-        }
-        let cx = f64::from(band.center_x());
-        let max_w = f64::from(band.width()) - 2.0 * ui.edge(k);
-        let third = ui.ink(Tone::THIRD);
-        if let Some(title) = self.title {
-            let words = fonts.at(Type::SECTION, k);
-            let tw = f64::from(words.measure(title)).min(max_w);
-            let base = f64::from(band.top) + 32.0 * k;
-            words.draw_clipped(
-                canvas,
-                title,
-                cx - tw / 2.0,
-                base,
-                ui.ink(Tone::FULL),
-                max_w,
-            );
-        }
-        let base = f64::from(band.top) + 53.0 * k;
-        if let Some(note) = self.note {
-            let x = f64::from(band.left) + ui.edge(k);
-            fonts
-                .at(Type::FINE, k)
-                .draw_clipped(canvas, note, x, base, third, max_w / 3.0);
-        }
-        if let Some(sub) = self.subtitle {
-            let words = fonts.at(Type::BADGE, k);
-            let tw = f64::from(words.measure(sub));
-            words.draw(canvas, sub, cx - tw / 2.0, base, third);
-        }
-        if let Some(detail) = self.detail.filter(|d| !d.is_empty()) {
-            let top = f64::from(band.top) + FOOT_DETAIL_TOP * k;
-            let mark = self.mark.and_then(crate::icons::by_name);
-            let lead = self.mark_lead(k);
-            let ink = third;
-            let (x, w) = (left + lead, right - left - lead);
-            fonts
-                .at(Type::CAPTION, k)
-                .leading(canvas, detail, ink, x, top, w);
-            if let Some(mark) = mark {
-                let (cx, cy) = ((left + 7.0 * k) as f32, (top + 8.0 * k) as f32);
-                crate::icons::draw_icon(canvas, mark, cx, cy, (14.0 * k) as f32, k as f32, ink);
-            }
-        }
-    }
-
-    /// The band [`paint`](Self::paint) takes for the detail across `left..right`, px: one
-    /// line's band, and a line more for each line the detail wraps onto.
-    pub fn detail_band(&self, ui: &Frame, fonts: &Fonts, (left, right): (f64, f64), k: f64) -> f64 {
-        let band = FOOT_DETAIL_H * k;
-        let Some(detail) = self.detail.filter(|d| !d.is_empty()) else {
-            return band;
-        };
-        let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
-        let w = right - left - self.mark_lead(k);
-        let first = detail.chars().next().map_or(0, char::len_utf8);
-        let all = words.leading_height(detail, ink, w);
-        let line = words.leading_height(&detail[..first], ink, w);
-        band + (all - line).max(0.0)
-    }
-
-    /// Where the detail's words start after its mark, px.
-    fn mark_lead(&self, k: f64) -> f64 {
-        match self.mark.and_then(crate::icons::by_name) {
-            Some(_) => FOOT_MARK_LEAD * k,
-            None => 0.0,
-        }
+    let top = f64::from(band.top) + FOOT_DETAIL_TOP * k;
+    let (font, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
+    font.leading(canvas, words, ink, left, top, right - left);
+    if leaves {
+        canvas.restore();
     }
 }
 
@@ -440,9 +336,6 @@ pub const ROW_MAX_W: f64 = 620.0;
 /// The least height a list keeps when a tray takes the screen's foot, dp: two rows and the
 /// gap between them.
 pub const LIST_FLOOR: f64 = 2.0 * ROW_H + space::ROW_GAP;
-/// Air over a form's blurb, and between it and the first row, dp: the plate's outset and then some.
-pub(crate) const BLURB_TOP: f64 = 2.0;
-pub(crate) const BLURB_GAP: f64 = 20.0;
 
 /// The gutter a status dot takes at the end of every row's value field, when any row has one.
 pub(crate) fn dot_gutter(rows: &[RowSpec], k: f64) -> f64 {
