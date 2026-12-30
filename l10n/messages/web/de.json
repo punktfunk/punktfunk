@@ -607,6 +607,7 @@
 	"emulators_remove": "Entfernen",
 	"emulators_remove_title": "{name} entfernen?",
 	"emulators_remove_body": "Einstellungen und Spielstände bleiben auf dem Host, außer du löschst sie mit.",
+	"emulators_remove_body_kept": "Einstellungen und Spielstände bleiben auf dem Host.",
 	"emulators_remove_purge": "Auch Einstellungen und Spielstände löschen",
 	"emulators_remove_failed": "{name} konnte nicht entfernt werden – {cause}",
 	"emulators_removing": "Wird entfernt… {seconds} s",

@@ -18,15 +18,16 @@ import { usePerson } from "@/lib/person";
 import { m } from "@/paraglide/messages";
 
 /**
- * Asks before a managed emulator goes. Its settings and saves stay unless ticked; deleting them
- * takes the console password, except from a person, whose seat host proves them.
+ * Asks before a managed emulator goes. Its settings and saves stay unless ticked, where they are
+ * this account's alone to delete. Deleting them takes the console password, except from a person,
+ * whose seat host proves them.
  */
 export const EmulatorRemove: FC<{
 	emulator: EmulatorStatus;
 	/** It is gone, still going, or its row says why not: read the list again. */
 	onSettled: () => void;
 	onClose: () => void;
-}> = ({ emulator: { id, name }, onSettled, onClose }) => {
+}> = ({ emulator: { id, name, purgeable }, onSettled, onClose }) => {
 	const [purge, setPurge] = useState(false);
 	const [asking, setAsking] = useState(false);
 	const person = usePerson() !== null;
@@ -53,20 +54,26 @@ export const EmulatorRemove: FC<{
 				<DialogContent className="max-w-md">
 					<DialogHeader>
 						<DialogTitle>{m.emulators_remove_title({ name })}</DialogTitle>
-						<DialogDescription>{m.emulators_remove_body()}</DialogDescription>
+						<DialogDescription>
+							{purgeable
+								? m.emulators_remove_body()
+								: m.emulators_remove_body_kept()}
+						</DialogDescription>
 					</DialogHeader>
-					<div className="flex items-start gap-3">
-						<Checkbox
-							id="emulator-purge"
-							className="border-muted-foreground"
-							checked={purge}
-							disabled={remove.isPending}
-							onCheckedChange={(v) => setPurge(v === true)}
-						/>
-						<Label htmlFor="emulator-purge" className="leading-snug">
-							{m.emulators_remove_purge()}
-						</Label>
-					</div>
+					{purgeable && (
+						<div className="flex items-start gap-3">
+							<Checkbox
+								id="emulator-purge"
+								className="border-muted-foreground"
+								checked={purge}
+								disabled={remove.isPending}
+								onCheckedChange={(v) => setPurge(v === true)}
+							/>
+							<Label htmlFor="emulator-purge" className="leading-snug">
+								{m.emulators_remove_purge()}
+							</Label>
+						</div>
+					)}
 					<DialogFooter>
 						<Button
 							variant="outline"

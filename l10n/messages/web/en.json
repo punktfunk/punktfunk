@@ -653,6 +653,7 @@
 	"emulators_remove": "Remove",
 	"emulators_remove_title": "Remove {name}?",
 	"emulators_remove_body": "Its settings and saves stay on the host unless you delete them too.",
+	"emulators_remove_body_kept": "Its settings and saves stay on the host.",
 	"emulators_remove_purge": "Also delete its settings and saves",
 	"emulators_remove_failed": "Couldn't remove {name} — {cause}",
 	"emulators_removing": "Removing… {seconds} s",

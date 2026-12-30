@@ -552,16 +552,106 @@ pub fn install(id: &str, progress: &dyn hermir::progress::Progress) -> hermir::R
     Ok(row)
 }
 
+/// An emulator's settings and saves, where they are this account's alone.
+#[derive(Debug, PartialEq)]
+enum OwnData {
+    /// They go with the copy: a Flatpak deletes its own, a portable copy keeps them inside.
+    InCopy,
+    /// This folder, once the copy is gone.
+    Folder(PathBuf),
+}
+
+/// Whether a removal can delete the settings and saves of the managed copy `row` too.
+/// `copies` are this machine's ([`Hermir::installs`]).
+pub fn purgeable(row: &Installed, copies: &[hermir::Install]) -> bool {
+    own_data(row, copies).is_some()
+}
+
+fn own_data(row: &Installed, copies: &[hermir::Install]) -> Option<OwnData> {
+    let one_for_all =
+        cfg!(windows) && (pf_paths::seat::role().is_seat_host() || crate::seats::enabled());
+    own_data_in(
+        row,
+        copies,
+        &home_of(&row.emulator),
+        box_wide(),
+        one_for_all,
+    )
+}
+
+/// `None` where deleting them would take more than this account's: another copy reads the same
+/// folder, or `one_for_all` accounts play the copy in `home`. Also `None` for data outside
+/// `home` on Windows and macOS: a Windows host is SYSTEM and deletes nothing in a player's
+/// profile, and ScummVM's folder on macOS is all of `~/Library`.
+fn own_data_in(
+    row: &Installed,
+    copies: &[hermir::Install],
+    home: &Path,
+    box_wide: bool,
+    one_for_all: bool,
+) -> Option<OwnData> {
+    let same = copies.iter().filter(|c| c.emulator == row.emulator);
+    let (mine, others): (Vec<_>, Vec<_>) = same.partition(|c| c.exe == row.exe);
+    let root = mine.first()?.config_root.as_deref()?;
+    if !root.has_root()
+        || others
+            .iter()
+            .any(|c| c.config_root.as_deref() == Some(root))
+    {
+        return None;
+    }
+    match &row.exe {
+        hermir::Exe::FlatpakRun(app) if box_wide => {
+            let data = Path::new(".var/app").join(app);
+            let folder = root.ancestors().find(|dir| dir.ends_with(&data))?;
+            Some(OwnData::Folder(folder.into()))
+        }
+        hermir::Exe::FlatpakRun(_) => Some(OwnData::InCopy),
+        hermir::Exe::Path(_) if root.starts_with(home) => (!one_for_all).then_some(OwnData::InCopy),
+        hermir::Exe::Path(_) => cfg!(target_os = "linux").then(|| OwnData::Folder(root.into())),
+        _ => None,
+    }
+}
+
 /// Removes the managed copy where its row says it went: a box-wide copy through the seat
-/// supervisor, where every account keeps its data, `purge` or not. With seats turned off no
-/// supervisor runs, and a system Flatpak goes as this account may remove it. Any other purge
-/// deletes the emulator's folder whole and never through a link in it. Any other remove opens
-/// `app` to players again first, so a folder moved in with its own ACL is theirs, then runs as
-/// [`as_store`] lets it.
+/// supervisor. With seats turned off no supervisor runs, and a system Flatpak goes as this
+/// account may remove it. Any other remove opens `app` to players again first, so a folder moved
+/// in with its own ACL is theirs, then runs as [`as_store`] lets it. `purge` also deletes the
+/// settings and saves, never through a link in them, and is refused before anything goes when
+/// they aren't this account's alone ([`own_data`]).
 pub fn remove(id: &str, purge: bool) -> hermir::Result<()> {
     let h = open()?;
     let emulator = h.emulator(id)?;
-    match emulator.managed()? {
+    let row = emulator.managed()?;
+    let own =
+        match row.as_ref().filter(|_| purge) {
+            Some(row) => Some(own_data(row, &h.installs()?).ok_or_else(|| {
+                place(id, "its settings and saves can't be deleted with it".into())
+            })?),
+            None => None,
+        };
+    remove_copy(&h, &emulator, row, purge)?;
+    let Some(OwnData::Folder(dir)) = own else {
+        return Ok(());
+    };
+    match std::fs::remove_dir_all(&dir) {
+        Err(source) if source.kind() != std::io::ErrorKind::NotFound => Err(hermir::Error::Io {
+            op: "delete",
+            path: dir,
+            source,
+        }),
+        _ => Ok(()),
+    }
+}
+
+fn remove_copy(
+    h: &Hermir,
+    emulator: &hermir::EmulatorHandle<'_>,
+    row: Option<Installed>,
+    purge: bool,
+) -> hermir::Result<()> {
+    let id = emulator.entry().id.as_str();
+    match row {
         Some(Installed {
             exe: hermir::Exe::FlatpakRun(app),
             installation: Some(hermir::FlatpakInstallation::System),
@@ -3062,6 +3152,59 @@ pub(crate) mod handover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A purge takes this account's own data and nobody else's, wherever the copy keeps it.
+    #[test]
+    fn a_purge_takes_only_this_accounts_own_data() {
+        let copy = |exe: &hermir::Exe, root: &str| hermir::Install {
+            emulator: "rpcs3".into(),
+            kind: hermir::InstallKind::Managed,
+            exe: exe.clone(),
+            version: None,
+            config_root: Some(root.into()),
+        };
+        let row = |exe: &hermir::Exe| Installed {
+            emulator: "rpcs3".into(),
+            channel: "github".into(),
+            exe: exe.clone(),
+            version: None,
+            release: None,
+            sha256: None,
+            verified: hermir::Verified::None,
+            kept: Vec::new(),
+            installation: None,
+            shared: false,
+            installed_at: String::new(),
+        };
+        let home = Path::new("/p/emulators/rpcs3/app");
+        let folder = |dir: &str| Some(OwnData::Folder(dir.into()));
+        let of = |exe: &hermir::Exe, copies: &[hermir::Install], box_wide, one_for_all| {
+            own_data_in(&row(exe), copies, home, box_wide, one_for_all)
+        };
+
+        let flatpak = hermir::Exe::FlatpakRun("net.rpcs3.RPCS3".into());
+        let data = [copy(&flatpak, "/u/.var/app/net.rpcs3.RPCS3/config/rpcs3")];
+        let own = folder("/u/.var/app/net.rpcs3.RPCS3");
+        assert_eq!(of(&flatpak, &data, true, false), own);
+        assert_eq!(of(&flatpak, &data, false, false), Some(OwnData::InCopy));
+
+        let managed = hermir::Exe::Path(home.join("AppRun"));
+        let portable = [copy(&managed, "/p/emulators/rpcs3/app")];
+        assert_eq!(of(&managed, &portable, false, false), Some(OwnData::InCopy));
+        assert_eq!(of(&managed, &portable, false, true), None, "everyone's");
+        assert_eq!(of(&managed, &[], false, false), None, "the copy is gone");
+
+        let theirs = hermir::Exe::Path("/usr/bin/rpcs3".into());
+        let mut outside = vec![copy(&managed, "/u/.config/rpcs3")];
+        let own = folder("/u/.config/rpcs3").filter(|_| cfg!(target_os = "linux"));
+        assert_eq!(of(&managed, &outside, true, false), own);
+        outside.push(copy(&theirs, "/u/.config/rpcs3"));
+        assert_eq!(
+            of(&managed, &outside, true, false),
+            None,
+            "a second copy reads it"
+        );
+    }
 
     /// A made seat's installer run goes without the document portal; anything else passes as is.
     #[cfg(target_os = "linux")]

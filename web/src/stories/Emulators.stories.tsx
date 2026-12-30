@@ -30,6 +30,7 @@ const managed = (exe: string, version: string) => ({
 		version,
 		installed_at: "2026-11-01T10:00:00Z",
 	},
+	purgeable: true,
 	detected: [],
 });
 const found = (exe: string, cores?: string[]) => ({

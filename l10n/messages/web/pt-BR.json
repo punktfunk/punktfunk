@@ -611,6 +611,7 @@
 	"emulators_remove": "Remover",
 	"emulators_remove_title": "Remover o {name}?",
 	"emulators_remove_body": "As configurações e os saves ficam no host, a menos que você também os exclua.",
+	"emulators_remove_body_kept": "As configurações e os saves ficam no host.",
 	"emulators_remove_purge": "Excluir também as configurações e os saves",
 	"emulators_remove_failed": "Não foi possível remover {name} — {cause}",
 	"emulators_removing": "Removendo… {seconds} s",

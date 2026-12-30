@@ -16127,6 +16127,10 @@
             },
             "description": "Platform ids the emulator plays."
           },
+          "purgeable": {
+            "type": "boolean",
+            "description": "Whether removing the managed copy can delete its settings and saves too. `false` when they\naren't this account's alone, as with one save folder for every seat on Windows."
+          },
           "remove_error": {
             "type": [
               "string",
@@ -22038,7 +22042,7 @@
         "properties": {
           "purge": {
             "type": "boolean",
-            "description": "Also delete the emulator's own data (config, saves)."
+            "description": "Also delete the emulator's own data (config, saves). Refused, with nothing removed, for\nan emulator whose row says `purgeable: false`."
           }
         }
       },

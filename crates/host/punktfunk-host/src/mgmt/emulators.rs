@@ -52,6 +52,10 @@ pub(crate) struct EmulatorStatus {
     pub offered: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<ManagedEmulator>,
+    /// Whether removing the managed copy can delete its settings and saves too. `false` when they
+    /// aren't this account's alone, as with one save folder for every seat on Windows.
+    #[schema(required = false)]
+    pub purgeable: bool,
     pub detected: Vec<EmulatorCopy>,
     /// The folder a plugin is granted to reach the managed copy.
     pub home: String,
@@ -102,7 +106,8 @@ pub(crate) struct PreparedStep {
 
 #[derive(Deserialize, ToSchema)]
 pub(crate) struct RemoveEmulatorRequest {
-    /// Also delete the emulator's own data (config, saves).
+    /// Also delete the emulator's own data (config, saves). Refused, with nothing removed, for
+    /// an emulator whose row says `purgeable: false`.
     #[serde(default)]
     pub purge: bool,
 }
@@ -128,6 +133,7 @@ fn hermir_status(e: &hermir::Error) -> StatusCode {
 fn statuses() -> hermir::Result<Vec<EmulatorStatus>> {
     let h = crate::emulators::open()?;
     let rows = h.status(None, false)?;
+    let copies = h.installs()?;
     let failures = walks::failures_of(walks::OPERATOR);
     Ok(rows
         .into_iter()
@@ -153,6 +159,8 @@ fn statuses() -> hermir::Result<Vec<EmulatorStatus>> {
                 name: s.name,
                 platforms,
                 offered: s.offered,
+                purgeable: (s.managed.as_ref())
+                    .is_some_and(|row| crate::emulators::purgeable(row, &copies)),
                 managed: s.managed.map(|m| ManagedEmulator {
                     channel: m.channel,
                     exe: m.exe.to_string(),

@@ -611,6 +611,7 @@
 	"emulators_remove": "Desinstalar",
 	"emulators_remove_title": "¿Desinstalar {name}?",
 	"emulators_remove_body": "Sus ajustes y partidas guardadas se quedan en el host, salvo que los elimines también.",
+	"emulators_remove_body_kept": "Sus ajustes y partidas guardadas se quedan en el host.",
 	"emulators_remove_purge": "Eliminar también sus ajustes y partidas guardadas",
 	"emulators_remove_failed": "No se pudo desinstalar {name} — {cause}",
 	"emulators_removing": "Desinstalando… {seconds} s",

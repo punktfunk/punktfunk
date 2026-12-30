@@ -611,6 +611,7 @@
 	"emulators_remove": "Rimuovi",
 	"emulators_remove_title": "Rimuovere {name}?",
 	"emulators_remove_body": "Impostazioni e salvataggi restano sull’host, a meno che tu non elimini anche quelli.",
+	"emulators_remove_body_kept": "Impostazioni e salvataggi restano sull’host.",
 	"emulators_remove_purge": "Elimina anche impostazioni e salvataggi",
 	"emulators_remove_failed": "Impossibile rimuovere {name} — {cause}",
 	"emulators_removing": "Rimozione… {seconds} s",

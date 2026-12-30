@@ -493,6 +493,7 @@ const EMULATORS: EmulatorStatus[] = [
 		home: "/home/anna/.local/share/punktfunk/emulators/rpcs3",
 		platforms: ["PS3"],
 		offered: true,
+		purgeable: true,
 		detected: [],
 		managed: {
 			channel: "stable",

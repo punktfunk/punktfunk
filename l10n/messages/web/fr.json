@@ -611,6 +611,7 @@
 	"emulators_remove": "Désinstaller",
 	"emulators_remove_title": "Désinstaller {name} ?",
 	"emulators_remove_body": "Ses réglages et ses sauvegardes restent sur l’hôte, sauf si vous les supprimez aussi.",
+	"emulators_remove_body_kept": "Ses réglages et ses sauvegardes restent sur l’hôte.",
 	"emulators_remove_purge": "Supprimer aussi ses réglages et ses sauvegardes",
 	"emulators_remove_failed": "Impossible de désinstaller {name} — {cause}",
 	"emulators_removing": "Désinstallation… {seconds} s",
