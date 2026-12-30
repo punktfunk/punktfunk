@@ -357,11 +357,19 @@ pub fn seat_steam() -> Option<std::path::PathBuf> {
         .filter(|exe| exe.is_absolute())
 }
 
-/// Where this host reads its library: [`box_library_dir`], else its own config dir. Play stats
-/// are never here; they stay in [`crate::config_dir`].
+/// Where this host reads its library: [`box_library_dir`], else its own config dir. Every host
+/// writes its [`PLAY_STATS`] in its config dir, never here. The door finds the supervisor's copies
+/// of them here: the owner's, and each seat's in [`SEAT_STATS`].
 pub fn library_dir() -> std::path::PathBuf {
     box_library_dir().unwrap_or_else(crate::config_dir)
 }
+
+/// A host's play stats, in its [`crate::config_dir`]. That host is the file's one writer.
+pub const PLAY_STATS: &str = "library-stats.json";
+
+/// The folder in the door's [`library_dir`] with the supervisor's copy of each seat's
+/// [`PLAY_STATS`], in a folder named by the seat's id. No seat reads it.
+pub const SEAT_STATS: &str = "seat-stats";
 
 /// Whether devices pair with the box and never with this host: every seat host, and any other
 /// host with `PUNKTFUNK_PAIRING=refused`. A knock is refused, a PIN window never opens.

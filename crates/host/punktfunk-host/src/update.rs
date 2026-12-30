@@ -217,7 +217,8 @@ pub(crate) fn source_newer(behind: Option<u64>) -> bool {
 /// Does `manifest` offer an update to an install of `kind` running `current`? Status, the
 /// `update.available` event and apply all ask this, so apply never refuses an offer.
 /// A source build answers from its checkout: its version names a commit, not a published build.
-/// A release with no installer for this machine offers the Windows install nothing.
+/// A release with no installer for this machine offers the Windows install nothing, and a canary
+/// with no disk image offers the Mac app nothing: Mac canaries are builds of their own.
 pub(crate) fn offers_update(
     kind: detect::InstallKind,
     channel: detect::Channel,
@@ -228,6 +229,11 @@ pub(crate) fn offers_update(
     match kind {
         detect::InstallKind::SteamosSource => source_newer(source_behind),
         detect::InstallKind::WindowsInstaller if windows_asset(manifest).is_none() => false,
+        detect::InstallKind::MacApp
+            if channel == detect::Channel::Canary && manifest.macos_host_arm64.is_none() =>
+        {
+            false
+        }
         _ => detect::is_newer(
             &manifest.version,
             manifest.ci_run,
@@ -256,6 +262,18 @@ pub(crate) fn download_url(kind: detect::InstallKind, manifest: &Manifest) -> Op
         .flatten()
 }
 
+/// `manifest` as an install of `kind` reads it. The Mac app's disk image can be a build of its
+/// own, and then its version is the one to compare and to show.
+fn read_as(kind: detect::InstallKind, mut manifest: Manifest) -> Manifest {
+    let mac = manifest.macos_host_arm64.as_ref();
+    if let (detect::InstallKind::MacApp, Some(own)) = (kind, mac.and_then(|a| a.version.clone())) {
+        manifest.version = own;
+        manifest.ci_run = None;
+        manifest.commit = None;
+    }
+    manifest
+}
+
 /// Blocking feed fetch; call from a blocking thread.
 fn fetch_manifest_blocking(channel: &str) -> Result<Manifest, FeedError> {
     pf_update_check::feed::fetch_manifest_blocking(
@@ -282,7 +300,7 @@ pub(crate) fn refresh_blocking() -> Result<Checked, FeedError> {
         if let Err(e) = floor::raise(&path, channel.as_str(), m.serial, write_floor) {
             tracing::warn!(path = %path.display(), error = %e, "update serial floor not raised");
         }
-        Ok(m)
+        Ok(read_as(kind, m))
     });
 
     let mut rt = runtime().lock().unwrap();
@@ -930,6 +948,40 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(download_url(K::MacApp, &without), None);
+    }
+
+    /// The canary manifest carries the Windows build's run number. A Mac canary of the same
+    /// commit has a lower one and is current; the next Mac image is an update.
+    #[test]
+    fn a_mac_canary_is_compared_with_its_own_image() {
+        use detect::{Channel, InstallKind};
+        let release = |mac: serde_json::Value| -> Manifest {
+            serde_json::from_value(serde_json::json!({
+                "schema": 1, "channel": "canary", "serial": 1,
+                "version": "0.50.69770", "ci_run": 69770, "macos_host_arm64": mac,
+            }))
+            .unwrap()
+        };
+        let image = |version: &str| {
+            release(serde_json::json!({
+                "version": version, "url": "https://x/host.dmg", "sha256": "aa".repeat(32),
+            }))
+        };
+        let offer = |kind, m: Manifest| {
+            let m = read_as(kind, m);
+            offers_update(kind, Channel::Canary, "0.50.69764", &m, None).then_some(m.version)
+        };
+        let mac = InstallKind::MacApp;
+        assert_eq!(offer(mac, image("0.50.69764")), None);
+        assert_eq!(
+            offer(mac, image("0.50.69768")).as_deref(),
+            Some("0.50.69768")
+        );
+        assert_eq!(offer(mac, release(serde_json::Value::Null)), None);
+        assert_eq!(
+            offer(InstallKind::Pacman, image("0.50.69764")).as_deref(),
+            Some("0.50.69770")
+        );
     }
 
     /// `last_error` and `not_published` never arrive together. The benign

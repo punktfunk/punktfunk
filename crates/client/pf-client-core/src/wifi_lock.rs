@@ -8,11 +8,13 @@
 //!
 //! [`lock`] names the access point in the profile, in memory only, reconnects, and takes the
 //! name out again. The live connection keeps the lock until the device next reconnects: after
-//! sleep or a lost link it connects as it always did. The reconnect takes about eight seconds
-//! without network, and the saved profile is never written.
+//! sleep or a lost link it connects as it always did. The saved profile is never written.
 //!
-//! The player turns it on: the `wifi_lock` setting, which the console and the desktop app also
-//! offer once after a stream that a scan stalled.
+//! The reconnect is a scan of every channel, four to eight seconds without network, then a
+//! second to connect. wpa_supplicant leaves the scan out while its last results are under five
+//! seconds old. So [`after_scan`] locks as soon as a scan that stalled a stream is over, and
+//! that costs one more second. Where it can't, the console and the desktop app offer the
+//! `wifi_lock` setting once: [`for_stream`] then locks before the stream, at the full price.
 
 use anyhow::{bail, ensure, Context};
 use punktfunk_core::transport::{ifinfo, IFACE_KIND_WIFI};
@@ -39,8 +41,11 @@ const IN_MEMORY: u32 = 0x2;
 /// `Connection.Active.State`: on its way up, and up.
 const ACTIVATING: u32 = 1;
 const ACTIVATED: u32 = 2;
-/// A reconnect takes eight seconds on a Steam Deck. Past this it failed.
+/// A reconnect with a scan takes eight seconds on a Steam Deck. Past this it failed.
 const RECONNECT_WAIT: Duration = Duration::from_secs(25);
+/// How long after a scan [`after_scan`] may start. wpa_supplicant reuses scan results for five
+/// seconds; the lock needs up to two to reach it.
+pub const SCAN_FRESH: Duration = Duration::from_secs(3);
 
 /// A profile as NetworkManager hands it out: parts, each a map of keys.
 type Profile = HashMap<String, HashMap<String, OwnedValue>>;
@@ -182,6 +187,17 @@ fn bssid_of(settings: &Profile) -> Option<Vec<u8>> {
     Vec::<u8>::try_from(value).ok()
 }
 
+/// Whether NetworkManager can connect from the profile without asking for a password: every
+/// `*-flags` of its security parts is 0, "stored by NetworkManager".
+fn keeps_password(settings: &Profile) -> bool {
+    ["802-11-wireless-security", "802-1x"]
+        .iter()
+        .filter_map(|part| settings.get(*part))
+        .flatten()
+        .filter(|(key, _)| key.ends_with("-flags"))
+        .all(|(_, value)| u32::try_from(&**value) == Ok(0))
+}
+
 /// Take out the access point a client that died inside [`lock`] left in a profile. Run once
 /// as the app starts. A name the user put there is not this module's and stays.
 pub fn clear_stale() {
@@ -232,22 +248,13 @@ pub fn offered() -> bool {
     devices.iter().any(wifi) && permitted(&bus)
 }
 
-/// Note in the settings that a scan stalled a stream, so the next interface the player sees
-/// offers the lock. On its own thread: the caller feeds the decoder and the write may wait.
-pub fn note_stall() {
-    let write = || drop(crate::trust::Settings::update(|s| s.note_wifi_scan_stall()));
-    let spawned = std::thread::Builder::new()
-        .name("pf-wifi-scan".into())
-        .spawn(write);
-    if let Err(e) = spawned {
-        tracing::warn!(error = %e, "wifi scan note not written");
-    }
-}
-
-/// Keep the Wi-Fi interface `iface` on the access point it is on. Blocks for the reconnect,
-/// about eight seconds, unless the lock is [`Lock::Held`] already. On an error the profile is
-/// as it was and the device is connected from it again.
-pub fn lock(iface: &str) -> anyhow::Result<Lock> {
+/// Keep the Wi-Fi interface `iface` on the access point it is on. Blocks for the reconnect
+/// unless the lock is [`Lock::Held`] already. On an error the profile is as it was and the
+/// device is connected from it again.
+///
+/// `streaming`: a stream runs, so a profile whose password NetworkManager would have to ask a
+/// wallet or the player for is an error, before anything changed.
+pub fn lock(iface: &str, streaming: bool) -> anyhow::Result<Lock> {
     let t = target(iface).context("find the Wi-Fi connection in NetworkManager")?;
     if held(&t) {
         return Ok(Lock::Held);
@@ -255,6 +262,10 @@ pub fn lock(iface: &str) -> anyhow::Result<Lock> {
     ensure!(permitted(&t.bus), "NetworkManager asks for a password");
     let profile = t.profile.as_str();
     let mut settings: Profile = call(&t.bus, profile, PROFILE, "GetSettings", &())?;
+    ensure!(
+        !streaming || keeps_password(&settings),
+        "NetworkManager does not store this Wi-Fi's password"
+    );
     let uuid = uuid_of(&settings).context("read the profile's UUID")?;
     let mac = t
         .bssid
@@ -297,35 +308,82 @@ fn wifi_toward(host: &str, port: u16) -> Option<String> {
     (ifinfo::link_facts_of(&iface).kind == IFACE_KIND_WIFI).then_some(iface)
 }
 
+/// Two streams take turns: the second finds the lock held.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Before a stream to `host` dials: take a leftover lock out, then lock the Wi-Fi the stream
 /// runs over where the player's setting says so. Blocks for the reconnect. Never fails the
 /// stream: a lock that did not apply is a line in the log.
 pub fn for_stream(host: &str, port: u16) {
-    // Two streams that start together take turns: the second finds the lock held.
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     clear_stale();
-    if !crate::trust::Settings::load().wifi_lock {
-        return;
+    if crate::trust::Settings::load().wifi_lock {
+        take(host, port, false);
     }
+}
+
+/// A scan stalled the stream to `host` and is over: lock the Wi-Fi now, whatever the setting
+/// says. `true` when the device scans no more. Otherwise the stall is noted in the settings and
+/// the next interface the player sees offers the setting. A player who declined it keeps the
+/// scans. Blocks for the reconnect; call it within [`SCAN_FRESH`] of the scan's end.
+pub fn after_scan(host: &str, port: u16) -> bool {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    if crate::trust::Settings::load().wifi_lock_declined() {
+        return false;
+    }
+    let locked = take(host, port, true);
+    if !locked {
+        crate::trust::Settings::update(|s| s.note_wifi_scan_stall());
+    }
+    locked
+}
+
+/// [`lock`] the Wi-Fi a stream to `host` runs over. `false` when it did not apply.
+fn take(host: &str, port: u16, streaming: bool) -> bool {
     let Some(iface) = wifi_toward(host, port) else {
-        return;
+        return false;
     };
     let began = Instant::now();
-    match lock(&iface) {
+    match lock(&iface, streaming) {
         Ok(Lock::Held) => tracing::info!(iface, "wifi is on one access point already"),
         Ok(Lock::Taken) => tracing::info!(
             iface,
             ms = began.elapsed().as_millis() as u64,
             "wifi locked to its access point"
         ),
-        Err(e) => tracing::warn!(iface, error = format!("{e:#}"), "wifi lock did not apply"),
+        Err(e) => {
+            tracing::warn!(iface, error = format!("{e:#}"), "wifi lock did not apply");
+            return false;
+        }
     }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn part(pairs: Vec<(&str, Value)>) -> HashMap<String, OwnedValue> {
+        let own = |(k, v): (&str, Value)| (k.to_owned(), OwnedValue::try_from(v).unwrap());
+        pairs.into_iter().map(own).collect()
+    }
+
+    /// NetworkManager leaves a flag out when it is 0, and has flags that are no password's.
+    #[test]
+    fn a_password_outside_networkmanager_is_seen() {
+        let with = |section: &str, key: &str, flags: u32| {
+            keeps_password(&Profile::from([(
+                section.to_owned(),
+                part(vec![(key, Value::from(flags))]),
+            )]))
+        };
+        assert!(keeps_password(&Profile::new()), "an open network");
+        assert!(with("802-11-wireless-security", "psk-flags", 0));
+        assert!(!with("802-11-wireless-security", "psk-flags", 1));
+        assert!(!with("802-11-wireless-security", "psk-flags", 2));
+        assert!(!with("802-1x", "password-flags", 1));
+        assert!(with("ipv4", "dhcp-hostname-flags", 1));
+    }
 
     #[test]
     fn a_mac_is_six_two_digit_bytes() {
@@ -347,10 +405,6 @@ mod tests {
 
     #[test]
     fn a_profile_says_its_uuid_and_its_lock() {
-        let part = |pairs: Vec<(&str, Value)>| -> HashMap<String, OwnedValue> {
-            let own = |(k, v): (&str, Value)| (k.to_owned(), OwnedValue::try_from(v).unwrap());
-            pairs.into_iter().map(own).collect()
-        };
         let mut profile = Profile::new();
         profile.insert(
             "connection".into(),

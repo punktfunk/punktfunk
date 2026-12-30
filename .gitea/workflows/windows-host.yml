@@ -886,11 +886,14 @@ jobs:
           else
             echo "no arm64 installer for ${VER} - publishing the x64 leg only"; A64_URL=""; A64_SHA=""
           fi
-          # The client builds in a workflow of its own, on fewer pushes: take its newest build.
+          # The client and the Mac host build in workflows of their own: take each one's newest build.
+          newest() { # package
+            curl -fsS -H "Authorization: token ${REGISTRY_TOKEN}" \
+              "https://${REGISTRY}/api/v1/packages/${OWNER}?type=generic&q=$1&limit=50" \
+              | python3 scripts/ci/newest-package.py "$1"
+          }
           CLIENT_PKG=punktfunk-client-windows
-          CLIENT_BUILD="$(curl -fsS -H "Authorization: token ${REGISTRY_TOKEN}" \
-            "https://${REGISTRY}/api/v1/packages/${OWNER}?type=generic&q=${CLIENT_PKG}&limit=50" \
-            | python3 scripts/ci/newest-package.py "$CLIENT_PKG")"
+          CLIENT_BUILD="$(newest "$CLIENT_PKG")"
           client_asset() { # arch -> "<url> <sha256>", empty when that build has none
             [ -n "$CLIENT_BUILD" ] || return 0
             local url="https://${REGISTRY}/api/packages/${OWNER}/generic/${CLIENT_PKG}/${CLIENT_BUILD}/punktfunk-client-setup-${CLIENT_BUILD}_$1.exe"
@@ -900,12 +903,21 @@ jobs:
           CLIENT="$(client_asset x64)"
           CLIENT_A64="$(client_asset arm64)"
           echo "newest canary client: ${CLIENT_BUILD:-none}"
+          MAC_BUILD="$(newest punktfunk-host-macos)"
+          MAC_URL="https://${REGISTRY}/api/packages/${OWNER}/generic/punktfunk-host-macos/${MAC_BUILD}/Punktfunk-Host-${MAC_BUILD}.dmg"
+          if [ -n "$MAC_BUILD" ] && curl -fsSL "$MAC_URL" -o /tmp/host.dmg; then
+            MAC_SHA="$(sha256sum /tmp/host.dmg | awk '{print $1}')"
+          else
+            MAC_URL=""; MAC_SHA=""
+          fi
+          echo "newest canary Mac host: ${MAC_BUILD:-none}"
           CHANNEL=canary VERSION="$VER" CI_RUN="${GITHUB_RUN_NUMBER}" COMMIT="${GITHUB_SHA}" \
             WINDOWS_CLIENT_VERSION="${CLIENT_BUILD%.0}" \
             WINDOWS_CLIENT_URL="${CLIENT% *}" WINDOWS_CLIENT_SHA256="${CLIENT#* }" \
             WINDOWS_CLIENT_ARM64_URL="${CLIENT_A64% *}" WINDOWS_CLIENT_ARM64_SHA256="${CLIENT_A64#* }" \
             WINDOWS_URL="$URL" WINDOWS_SHA256="$SHA" \
             WINDOWS_ARM64_URL="$A64_URL" WINDOWS_ARM64_SHA256="$A64_SHA" \
+            MACOS_ARM64_VERSION="$MAC_BUILD" MACOS_ARM64_URL="$MAC_URL" MACOS_ARM64_SHA256="$MAC_SHA" \
             NOTES_URL="https://git.unom.io/unom/punktfunk/releases" \
             bash scripts/ci/publish-update-manifest.sh
 

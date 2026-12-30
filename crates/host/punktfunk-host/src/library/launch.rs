@@ -120,7 +120,7 @@ pub fn held_back(view: &View, id: &str) -> bool {
     let Some(e) = catalog.entries.iter().find(|e| has_library_id(e, id)) else {
         return false;
     };
-    let other = held.accounts.standing(e.provider.as_deref(), &e.accounts);
+    let other = held.accounts.of_entry(e);
     hidden
         || other.is_some()
         || source_id_for(e).is_some_and(|src| disabled_scanners(view).contains(src))

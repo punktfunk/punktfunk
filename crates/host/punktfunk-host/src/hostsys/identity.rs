@@ -271,7 +271,8 @@ fn hostname_string() -> String {
 /// Raw machine hostname — no `PUNKTFUNK_HOST_NAME`, no display sanitizing.
 /// Certificate SAN and DNS-ish consumers want this, not [`hostname_string`].
 /// `punktfunk-host` is the same on every machine: two hosts that fall back to it answer for
-/// one mDNS name.
+/// one mDNS name. A system name can carry the network's domain (`mini.localdomain`). Only its
+/// first label is taken, so the mDNS host name is one label under `.local`.
 pub(crate) fn machine_hostname() -> String {
     #[cfg(target_os = "windows")]
     if let Some(n) = std::env::var_os("COMPUTERNAME") {
@@ -285,7 +286,16 @@ pub(crate) fn machine_hostname() -> String {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(punktfunk_core::client::os_hostname)
+        .and_then(|name| first_label(&name))
         .unwrap_or_else(|| "punktfunk-host".to_string())
+}
+
+/// `mini.localdomain` → `mini`. `None` when nothing stands before the first dot.
+fn first_label(name: &str) -> Option<String> {
+    name.split('.')
+        .next()
+        .filter(|label| !label.is_empty())
+        .map(str::to_string)
 }
 
 /// Make an operator-supplied name safe as an mDNS service instance. `.` splits the
@@ -382,6 +392,14 @@ mod tests {
     #[test]
     fn a_mac_host_is_named_after_the_machine() {
         assert_ne!(machine_hostname(), "punktfunk-host");
+    }
+
+    /// A name with a dot would make an mDNS host name of several labels.
+    #[test]
+    fn a_system_name_loses_its_domain() {
+        assert_eq!(first_label("mini.localdomain").as_deref(), Some("mini"));
+        assert_eq!(first_label("mini").as_deref(), Some("mini"));
+        assert_eq!(first_label(".localdomain"), None);
     }
 
     /// Scoped `PUNKTFUNK_CONFIG_DIR` override, restored on drop even if an

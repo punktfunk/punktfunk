@@ -164,10 +164,15 @@ finishes.** This happens on a Steam Deck or Linux device that knows your Wi-Fi t
 access point, such as a mesh system. The device then looks for a better access point every five
 minutes, and gets no pictures while it looks.
 
-- In the app's settings under **General**, turn on **Stay on one Wi-Fi access point**. The
-  controller interface also offers this after such a stream. Starting a stream then takes about eight
-  seconds longer.
+The app stops this after the first time: it keeps the device on its access point, which costs one more
+second. The next scan can come only after the device connects to Wi-Fi again, for example after sleep.
+
+- To avoid the first one too, turn on **Stay on one Wi-Fi access point** in the app's settings under
+  **General**. Starting a stream then takes up to eight seconds longer.
 - Or use a cable.
+
+If it keeps coming back every few minutes, the app couldn't stop it by itself, or you chose **Not now**
+when it asked. Turn the setting on.
 
 If the setting is missing on your device, see
 [Stay on one Wi-Fi access point](/docs/client-settings#stay-on-one-wi-fi-access-point).
