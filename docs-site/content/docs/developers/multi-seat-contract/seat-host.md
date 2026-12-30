@@ -82,6 +82,9 @@ The seat never writes the pairing store or the profiles.
   console applies at the seat's next check, and within about three seconds to a running session. A
   lower access level takes effect there, and an unpaired device, an expired pairing or a removed
   profile ends the session.
+- A player number picked in the web console for a session on a seat goes to the seat's host, which
+  applies it to that session. The box then stores it with the device's pairing, if its own records
+  place that device on that seat, so the device's next session starts as the same player.
 - The seat creates its own certificate and key, and keeps them in `PUNKTFUNK_CONFIG_DIR`. It never
   uses the box's. While the seat runs, the supervisor records the SHA-256 of its certificate in the
   ledger.

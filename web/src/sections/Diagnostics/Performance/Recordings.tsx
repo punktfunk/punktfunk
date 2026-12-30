@@ -5,8 +5,8 @@ import { AnimatePresence, motion } from "motion/react";
 import type { FC } from "react";
 import type { CaptureMeta } from "@/api/gen/model/captureMeta";
 import {
+	getStatsRecordingGetQueryOptions,
 	getStatsRecordingsListQueryKey,
-	statsRecordingGet,
 	useStatsRecordingDelete,
 	useStatsRecordingsList,
 } from "@/api/gen/stats/stats";
@@ -75,10 +75,11 @@ export const RecordingsSection: FC<{
 		);
 	};
 
-	// Export the full Capture JSON via a one-off GET → blob download.
+	// The full capture as a JSON file. Through the page's query client, which reads the host the
+	// page shows.
 	const onDownload = async (id: string) => {
 		try {
-			const cap = await statsRecordingGet(id);
+			const cap = await qc.fetchQuery(getStatsRecordingGetQueryOptions(id));
 			const blob = new Blob([JSON.stringify(cap, null, 2)], {
 				type: "application/json",
 			});

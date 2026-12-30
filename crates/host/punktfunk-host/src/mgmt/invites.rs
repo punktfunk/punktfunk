@@ -154,7 +154,7 @@ pub(crate) struct InvitePath {
     addr: String,
 }
 
-/// The client label of every live session: this host's, and on a door the seats'.
+/// The client label of every live session: this host's and every seat's.
 async fn live_clients(st: &MgmtState) -> Vec<String> {
     let own = crate::session_status::snapshot().into_iter();
     let seats = st.seats_snapshot().await;

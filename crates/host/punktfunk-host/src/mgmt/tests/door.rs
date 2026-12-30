@@ -814,11 +814,105 @@ async fn an_export_adds_the_door_s_log_to_the_owner_s_zip() {
     let app = admin_door(seats.clone());
     let (status, zip) = send_raw(&app, get_req("/api/v1/diagnostics/export?session=4")).await;
     assert_eq!(status, StatusCode::OK);
-    let zip = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
-    let mut names: Vec<_> = zip.file_names().map(Result::unwrap).collect();
-    names.sort();
-    assert_eq!(names, ["door-debug.log", "host-debug.log"]);
+    assert_eq!(files(zip), ["door-debug.log", "host-debug.log"]);
     assert!(!seats.calls()[0].1.start, "an export wakes nobody");
+}
+
+/// The names in a zip.
+fn files(zip: Vec<u8>) -> Vec<String> {
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+    let mut names: Vec<_> = zip.file_names().map(|n| n.unwrap().to_string()).collect();
+    names.sort();
+    names
+}
+
+/// A session on a seat is reported by that seat's host, on a door and on a box that streams
+/// itself. This host adds its own log. A seat's refusal keeps no type a browser renders.
+#[tokio::test]
+async fn an_export_about_a_seat_s_session_is_its_host_s() {
+    const KID: &str = "a1b2c3d4e5f6";
+    let tmp = tempfile::tempdir().unwrap();
+    let mut seat_s = crate::telemetry::export::Export::new();
+    seat_s.add("host-debug.log", b"the seat's lines").unwrap();
+    let seat_s = seat_s.finish().unwrap();
+    for door in [true, false] {
+        let seats = FakeSeats::new(box_snapshot(None))
+            .answering_bytes("diagnostics/export?session=4", 200, seat_s.clone())
+            .answering_bytes("diagnostics/export?session=5", 404, b"<script>".to_vec());
+        let state = super::profile_view::profiles_state(
+            tmp.path(),
+            serde_json::json!({"profiles": [{"id": KID, "display_name": "Kid",
+                "os_account": {"kind": "seat", "seat": KID_SEAT}}]}),
+        );
+        let app = match door {
+            true => test_app_door(state, None, seats.clone()),
+            false => test_app_box(state, None, seats.clone()),
+        };
+        let ask = |session: u32, profile: &str| {
+            let query = format!("session={session}&seat={profile}");
+            get_req(&format!("/api/v1/diagnostics/export?{query}"))
+        };
+        let (status, zip) = send_raw(&app, ask(4, KID)).await;
+        assert_eq!(status, StatusCode::OK);
+        let own = if door {
+            "door-debug.log"
+        } else {
+            "box-debug.log"
+        };
+        assert_eq!(files(zip), [own, "host-debug.log"]);
+        let (to, call) = seats.calls().remove(0);
+        assert_eq!((to, call.start), (Target::Seat(KID_SEAT.into()), false));
+
+        let mut gone = ask(5, KID);
+        let bearer = axum::http::HeaderValue::from_static("Bearer test-secret");
+        (gone.headers_mut()).insert(axum::http::header::AUTHORIZATION, bearer);
+        let gone = app.clone().oneshot(gone).await.unwrap();
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+        let policy = gone.headers().get("content-security-policy").unwrap();
+        assert_eq!(policy, "sandbox");
+        let asked = seats.calls().len();
+        let (status, _) = send_raw(&app, ask(4, "0f0f0f0f0f0f")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(seats.calls().len(), asked, "no such profile, no call");
+    }
+}
+
+/// An export about the whole box has the log of each seat that runs, page by page. A seat that is
+/// down is left out, and nothing starts it.
+#[tokio::test]
+async fn an_export_about_the_box_has_its_seats_logs() {
+    let line = |seq: u64| {
+        serde_json::json!({"seq": seq, "ts_ms": 0, "level": "INFO", "target": "seat",
+            "msg": format!("line {seq}")})
+    };
+    let page = |from: u64, to: u64| {
+        let entries: Vec<_> = (from..=to).map(line).collect();
+        serde_json::json!({"entries": entries, "next": to, "dropped": false})
+    };
+    let log = format!("seats/{KID_SEAT}.log");
+    for (door, down) in [(true, false), (false, false), (true, true)] {
+        let mut snapshot = box_snapshot(None);
+        if down {
+            snapshot.seats[1].runtime.state = pf_seats::model::RuntimeState::Stopped;
+        }
+        let seats = FakeSeats::new(snapshot)
+            .answering("logs?after=0", 200, page(1, 1000))
+            .answering("logs?after=1000", 200, page(1001, 1001));
+        let app = match door {
+            true => admin_door(seats.clone()),
+            false => test_app_box(test_state(), None, seats.clone()),
+        };
+        let (status, zip) = send_raw(&app, get_req("/api/v1/diagnostics/export")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(files(zip.clone()).contains(&log), !down);
+        assert!(seats.calls().iter().all(|(_, call)| !call.start));
+        if !down {
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+            let text = std::io::read_to_string(zip.by_name(&log).unwrap()).unwrap();
+            assert_eq!(text.lines().count(), 1001);
+            assert!(text.ends_with("line 1001\n"));
+        }
+    }
 }
 
 #[allow(clippy::await_holding_lock)]
@@ -1530,4 +1624,289 @@ async fn a_split_client_ends_the_game_on_the_seat_it_names() {
             at(BEN_SEAT, "game/end".into()),
         ]
     );
+}
+
+/// A box that streams itself, as on Windows, answers for its seats: the device that plays on one
+/// finds its game in the box's `/status`, to resume or end, and the tray says the seat streams.
+#[tokio::test]
+async fn a_box_without_a_door_shows_what_its_seats_play() {
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    let fp = "f6".repeat(32);
+    let seats = FakeSeats::new(box_snapshot(Some(&fp)));
+    let app = test_app_box(test_state(), Some(paired(&[fp.as_str()])), seats);
+    let mut req = get_req("/api/v1/status");
+    req.extensions_mut()
+        .insert(PeerCertFingerprint(Some(fp.clone())));
+    let (_, body) = send(&app, req).await;
+    let hades = |body: &serde_json::Value| {
+        let mut games = body["games"].as_array().unwrap().iter();
+        games.find(|g| g["title"] == "Hades").cloned()
+    };
+    assert!(hades(&body).is_some(), "{body}");
+    assert_eq!(body["active_sessions"], 1);
+
+    let (_, summary) = send(&app, summary_req()).await;
+    assert_eq!(summary["video_streaming"], true, "{summary}");
+    assert_eq!(summary["audio_streaming"], true, "{summary}");
+    assert_eq!(summary["session"]["width"], 1280, "{summary}");
+    assert_eq!(summary["client_name"], "Kid's Deck", "{summary}");
+    assert_eq!(summary["games"], serde_json::json!(["Hades"]));
+}
+
+/// On that box a device's call about its play on a seat goes there. The box keeps the calls about
+/// itself: one from this machine's own screen, installs, a profile with no seat or one the
+/// supervisor doesn't list, a game the device launched on the box, and every call of the operator.
+#[tokio::test]
+async fn a_box_without_a_door_passes_on_a_device_s_play_on_a_seat_alone() {
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    const LAN: &str = "192.168.1.50:40000";
+    const OWNER_P: &str = "0f0f0f0f0f0f";
+    const BEN: &str = "b1b2c3d4e5f6";
+    let fp = "a7".repeat(32);
+    let tmp = tempfile::tempdir().unwrap();
+    let unlisted = serde_json::json!({"kind": "seat", "seat": "00112233445566778899aabbccddeeff"});
+    let profiles = serde_json::json!({"profiles": [
+        {"id": OWNER_P, "display_name": "Enrico", "os_account": {"kind": "operator"}},
+        {"id": BEN, "display_name": "Ben", "os_account": unlisted}]});
+    let state = super::profile_view::profiles_state(tmp.path(), profiles);
+    let seats = FakeSeats::new(box_snapshot(None))
+        .sent(&fp, KID_SEAT)
+        .answering("game/end", 200, serde_json::json!({"ended": 1}))
+        .answering("display/targets", 200, serde_json::json!({"targets": []}));
+    let app = test_app_box(state, Some(paired(&[fp.as_str()])), seats.clone());
+    let end = |peer: &'static str, query: &str| {
+        let path = format!("/api/v1/game/end{query}");
+        let (app, fp) = (app.clone(), fp.clone());
+        async move { as_device(&app, &path, serde_json::json!({}), peer, &fp, &[]).await }
+    };
+
+    assert_eq!(end(LAN, "").await.0, StatusCode::OK);
+    let mut targets = get_req("/api/v1/display/targets");
+    targets
+        .extensions_mut()
+        .insert(PeerCertFingerprint(Some(fp.clone())));
+    send(&app, targets).await;
+    let passed: Vec<_> = (seats.calls().into_iter())
+        .map(|(to, call)| (to, call.target, call.device))
+        .collect();
+    let kid = |target: &str| {
+        let seat = Target::Seat(KID_SEAT.into());
+        (seat, target.to_string(), Some(fp.clone()))
+    };
+    assert_eq!(passed, [kid("game/end"), kid("display/targets")]);
+
+    let on_the_box = crate::session_status::waiting_launch(crate::session_status::GameSnapshot {
+        session_id: None,
+        client: fp[..12].into(),
+        app_id: Some("steam:570".into()),
+        title: "Dota 2".into(),
+        store: None,
+        plane: crate::events::Plane::Native,
+        state: "launching",
+        awaiting_window: false,
+        trackable: true,
+        grace_remaining_s: None,
+        launched_by: Some(fp.clone()),
+        outcome: None,
+    });
+    end(LAN, "").await;
+    drop(on_the_box);
+    end("127.0.0.1:40000", "").await;
+    for profile in [OWNER_P, BEN] {
+        let (status, body) = end(LAN, &format!("?as={profile}")).await;
+        assert_ne!(status, StatusCode::FORBIDDEN, "{profile}: {body}");
+    }
+    let install = "/api/v1/library/install/steam:570";
+    as_device(&app, install, serde_json::json!({}), LAN, &fp, &[]).await;
+    send(&app, get_req("/api/v1/display/targets")).await;
+    assert_eq!(seats.calls().len(), 2, "answered on the box");
+}
+
+/// On a door, a device's screen actions are those of the seat it plays on: that host's rows stand
+/// in the list beside the door's own power rows, and it runs the action as the device. A seat
+/// host adds no other row, and one that doesn't answer has none.
+#[tokio::test]
+async fn a_device_s_screen_actions_are_its_seat_s() {
+    let fp = "b8".repeat(32);
+    let row = |id: &str| {
+        serde_json::json!({"id": id, "title": id, "group": "display", "danger": false,
+            "available": true, "permitted": true})
+    };
+    let rows =
+        serde_json::json!({"actions": [row("display.release"), row("power.sleep"), row("x")]});
+    for (status, screens) in [(200, vec!["display.release"]), (503, vec![])] {
+        let seats = FakeSeats::new(box_snapshot(None))
+            .sent(&fp, KID_SEAT)
+            .answering("actions", status, rows.clone())
+            .answering("actions/display.release", 200, serde_json::json!({}));
+        let app = test_app_door(test_state(), Some(paired(&[fp.as_str()])), seats.clone());
+        let mut list = get_req("/api/v1/actions");
+        (list.extensions_mut()).insert(PeerCertFingerprint(Some(fp.clone())));
+        let (_, body) = send(&app, list).await;
+        let ids = body["actions"].as_array().unwrap().iter();
+        let ids: Vec<_> = ids.map(|a| a["id"].as_str().unwrap()).collect();
+        let shown: Vec<_> = (ids.iter().copied())
+            .filter(|id| id.starts_with("display.") || *id == "x")
+            .collect();
+        assert_eq!(shown, screens, "{status}");
+        assert_eq!(ids.iter().filter(|id| **id == "power.sleep").count(), 1);
+
+        let lan = "192.168.1.50:40000";
+        let release = "/api/v1/actions/display.release";
+        let answer = as_device(&app, release, serde_json::json!({}), lan, &fp, &[]).await;
+        assert_eq!(answer.0, StatusCode::OK);
+        let calls: Vec<_> = (seats.calls().into_iter())
+            .map(|(to, c)| (to, c.method, c.target, c.device))
+            .collect();
+        let kid = |method: &str, target: &str| {
+            let seat = Target::Seat(KID_SEAT.into());
+            (
+                seat,
+                method.to_string(),
+                target.to_string(),
+                Some(fp.clone()),
+            )
+        };
+        let asked = [
+            kid("GET", "actions"),
+            kid("POST", "actions/display.release"),
+        ];
+        assert_eq!(calls, asked);
+    }
+}
+
+/// The box keeps a player number picked on a seat, for the device the seat's row names and only
+/// while its own records place that device there. A shared number, another call and a row the seat
+/// doesn't list keep nothing.
+#[test]
+fn the_box_keeps_a_player_number_picked_on_a_seat() {
+    use super::super::seat_proxy::remember_player;
+    let (fp, other) = ("c4".repeat(32), "d5".repeat(32));
+    let np = paired(&[fp.as_str(), other.as_str()]);
+    let snapshot = box_snapshot(Some(&fp));
+    let status = snapshot.statuses.get(KID_SEAT);
+    let pick = |on_seat: bool, rest: &str, body: &str| {
+        remember_player(&np, status, |_| on_seat, rest, body.as_bytes());
+        np.pad_slot_of(&fp)
+    };
+    let route = "session/3/player";
+    assert_eq!(pick(false, route, r#"{"slot":1}"#), None);
+    assert_eq!(pick(true, "session/4/player", r#"{"slot":1}"#), None);
+    assert_eq!(pick(true, "session/3/audio", r#"{"slot":1}"#), None);
+    assert_eq!(pick(true, route, r#"{"slot":1,"share":true}"#), None);
+    assert_eq!(pick(true, route, r#"{"slot":1}"#), Some(1));
+    assert_eq!(pick(true, route, "{}"), None);
+    assert_eq!(np.pad_slot_of(&other), None);
+}
+
+/// A device's own game on a seat can be ended while its call gets there: on the box's record that
+/// it sent the device, never on the seat's word. Once that record ends, as after the device left a
+/// person's own account, the game is still listed and End game isn't offered.
+#[tokio::test]
+async fn end_game_is_offered_only_where_the_call_gets_through() {
+    let fp = "c9".repeat(32);
+    let mut snapshot = box_snapshot(Some(&fp));
+    let status = snapshot.statuses.get_mut(KID_SEAT).unwrap();
+    status["games"][0]["endable"] = true.into();
+    let seats = FakeSeats::new(snapshot).sent(&fp, KID_SEAT);
+    let gone = seats.snapshot();
+    let gone = FakeSeats::new((*gone).clone());
+    for (seats, endable) in [(seats, true), (gone, false)] {
+        let app = test_app_door(test_state(), Some(paired(&[fp.as_str()])), seats);
+        let mut req = get_req("/api/v1/status");
+        (req.extensions_mut()).insert(PeerCertFingerprint(Some(fp.clone())));
+        let (_, body) = send(&app, req).await;
+        let games = body["games"].as_array().unwrap();
+        let hades = games.iter().find(|g| g["title"] == "Hades").unwrap();
+        assert_eq!(hades["endable"] == true, endable, "{hades}");
+    }
+}
+
+/// A title somebody plays on a seat keeps its files, on a door and on a box that streams itself:
+/// the host that removes them hears it from the seats. A device that may not manage games gets
+/// the refusal it always got, and any other title is still removed.
+#[tokio::test]
+async fn a_title_played_on_a_seat_is_not_uninstalled() {
+    use punktfunk_core::quic::{GRANT_GAMEPAD, GRANT_LAUNCH, GRANT_MANAGE_GAMES};
+    let (manager, guest) = ("a8".repeat(32), "b8".repeat(32));
+    let path = crate::test_support::scratch().join("uninstall.json");
+    let np = crate::native_pairing::NativePairing::load_with(Some(path), None, false).unwrap();
+    for (fp, grants) in [(&manager, GRANT_MANAGE_GAMES), (&guest, GRANT_LAUNCH)] {
+        let access = crate::native_pairing::Access {
+            grants: grants | GRANT_GAMEPAD,
+            expires_unix: None,
+            until_disconnect: false,
+        };
+        np.add_with_access("device", fp, Some(access)).unwrap();
+    }
+    let np = Arc::new(np);
+    let mut playing = box_snapshot(Some(&"c8".repeat(32)));
+    playing.statuses.get_mut(KID_SEAT).unwrap()["games"][0]["app_id"] = "epic:hades".into();
+    let remove = |id: &str, fp: Option<&String>| {
+        let uri = format!("/api/v1/library/install/{id}");
+        let mut req = axum::http::Request::delete(uri)
+            .body(Body::empty())
+            .unwrap();
+        if let Some(fp) = fp {
+            req.extensions_mut()
+                .insert(PeerCertFingerprint(Some(fp.clone())));
+        }
+        req
+    };
+    let seats = FakeSeats::new(playing.clone());
+    let door = test_app_door(test_state(), Some(np.clone()), seats.clone());
+    let own = test_app_box(test_state(), Some(np), FakeSeats::new(playing));
+    for app in [&door, &own] {
+        for fp in [None, Some(&manager)] {
+            let (status, body) = send(app, remove("epic%3Ahades", fp)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["code"], "title_in_use", "{body}");
+            assert_eq!(body["params"]["title"], "Hades", "{body}");
+        }
+    }
+    assert!(seats.calls().is_empty(), "the owner's host is not asked");
+    let (status, body) = send(&own, remove("epic:hades", Some(&guest))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    send(&door, remove("epic:hades", Some(&guest))).await;
+    send(&door, remove("epic:quail", None)).await;
+    assert_eq!(
+        seats.calls().len(),
+        2,
+        "both are the owner's host's to answer"
+    );
+}
+
+/// **Update now** on a box that streams itself, as on Windows, asks first while somebody plays on
+/// a seat and while a running seat can't say. With `force`, and with every seat idle, the update
+/// goes its usual way. On a door it always does: the seats play on through it.
+#[tokio::test]
+async fn an_update_asks_first_while_a_seat_plays() {
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    let idle = |mut snapshot: Snapshot| {
+        for seat in [OWNER_SEAT, KID_SEAT] {
+            snapshot.occupants.entry(seat.into()).or_default();
+        }
+        snapshot
+    };
+    let playing = idle(box_snapshot(Some(&"d8".repeat(32))));
+    let (silent, idle) = (box_snapshot(None), idle(box_snapshot(None)));
+    let apply = |force: bool| {
+        let body = serde_json::json!({ "force": force });
+        json_req(Method::POST, "/api/v1/update/apply", body)
+    };
+    for (snapshot, force, asks) in [
+        (&playing, false, true),
+        (&playing, true, false),
+        (&silent, false, true),
+        (&idle, false, false),
+    ] {
+        let seats = || FakeSeats::new(snapshot.clone());
+        let door = test_app_door(test_state(), None, seats());
+        let own = test_app_box(test_state(), None, seats());
+        for (app, asks) in [(door, false), (own, asks)] {
+            let (_, body) = send(&app, apply(force)).await;
+            let asked = body["code"] == "update_session_active";
+            assert_eq!(asked, asks, "force {force}: {body}");
+        }
+    }
 }

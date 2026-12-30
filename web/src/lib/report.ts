@@ -33,11 +33,15 @@ export function reportUrl(
 }
 
 /**
- * Saves the host's diagnostics as one zip, about the finished `session` or about the host. Not
- * through `apiFetch`, which reads every answer as text.
+ * Saves the host's diagnostics as one zip, about the finished `session` or about the host. A
+ * session on a seat names the profile that plays there. Not through `apiFetch`, which reads every
+ * answer as text.
  */
-export async function downloadDiagnostics(session?: number): Promise<void> {
-	const res = await fetch(getExportDiagnosticsUrl({ session }), {
+export async function downloadDiagnostics(
+	session?: number,
+	seat?: string,
+): Promise<void> {
+	const res = await fetch(getExportDiagnosticsUrl({ session, seat }), {
 		credentials: "same-origin",
 	});
 	if (!res.ok) throw new ApiError(res.status, undefined, res.statusText);

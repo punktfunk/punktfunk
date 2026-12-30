@@ -19,12 +19,15 @@ use std::time::Duration;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-/// improve unom and Discord take a file of 10 MB. A door adds its own log and the devices' to
-/// the owner's host's zip.
+/// improve unom and Discord take a file of 10 MB. A box with seats adds its own log, the devices'
+/// and the seats' to the zip.
 const ZIP_MAX: usize = 9_000_000;
 
 /// Newest bytes of one log.
 const TEXT_MAX: u64 = 4 << 20;
+
+/// Most bytes of an unpacked `session.json`.
+const SESSION_MAX: u64 = 1 << 20;
 
 /// Log files and device logs, each, that go in.
 const FILES_MAX: usize = 10;
@@ -150,10 +153,11 @@ impl Export {
     }
 }
 
-/// The session a finished export is about, from its own `session.json`.
+/// The session a finished export is about, from its own `session.json`. The zip can be from a
+/// seat's host, which its player controls: no more than [`SESSION_MAX`] is unpacked.
 pub(crate) fn session_of(zip: &[u8]) -> Option<SessionSummary> {
     let mut zip = ZipArchive::new(Cursor::new(zip)).ok()?;
-    serde_json::from_reader(zip.by_name("session.json").ok()?).ok()
+    serde_json::from_reader(zip.by_name("session.json").ok()?.take(SESSION_MAX)).ok()
 }
 
 /// The newest whole lines of a log, up to `max` bytes, without a pairing PIN.
@@ -391,7 +395,8 @@ fn about(of: Of, notes: &[String]) -> String {
     let mut out = format!(
         "Punktfunk {version} diagnostics, {now}\n{what}\n\n\
          bitrate/ holds each frame's facts: `punktfunk-host abr-record <file>` prints one.\n\
-         device-logs/ holds what the device sent, on its own clock. No folder: it sent none.\n"
+         device-logs/ holds what the device sent, on its own clock. No folder: it sent none.\n\
+         seats/ holds the log of each seat that ran, in an export about the whole host.\n"
     );
     if !notes.is_empty() {
         out.push_str("\nNot here, or not whole:\n");

@@ -152,7 +152,7 @@ async fn change(st: &MgmtState, id: &str, change: impl FnOnce(&mut Lock)) -> Res
 }
 
 /// The devices whose live sessions play as a profile under `id`'s lock: this host's sessions
-/// and, on a door, every seat's. A session's client is a fingerprint prefix, so its fingerprint
+/// and every seat's. A session's client is a fingerprint prefix, so its fingerprint
 /// is given only when exactly one paired device carries it. One row per device or client.
 async fn playing(st: &MgmtState, profiles: &Profiles, id: &str) -> Vec<PlayingDevice> {
     let owner = profiles.owner_id();
@@ -168,15 +168,13 @@ async fn playing(st: &MgmtState, profiles: &Profiles, id: &str) -> Vec<PlayingDe
             (s.client, s.client_name, profile)
         })
         .collect();
-    if st.door.is_some() {
-        let snapshot = st.seats_snapshot().await;
-        let rows = snapshot.statuses.values();
-        for row in rows.flat_map(|s| s["sessions"].as_array().cloned().unwrap_or_default()) {
-            let text = |v: &serde_json::Value| v.as_str().map(str::to_owned);
-            let profile = profile_of(text(&row["profile"]["id"]), row["plane"] == "gamestream");
-            let client = text(&row["client"]).unwrap_or_default();
-            live.push((client, text(&row["client_name"]), profile));
-        }
+    let seats = st.seats_snapshot().await;
+    let rows = seats.statuses.values();
+    for row in rows.flat_map(|s| s["sessions"].as_array().cloned().unwrap_or_default()) {
+        let text = |v: &serde_json::Value| v.as_str().map(str::to_owned);
+        let profile = profile_of(text(&row["profile"]["id"]), row["plane"] == "gamestream");
+        let client = text(&row["client"]).unwrap_or_default();
+        live.push((client, text(&row["client_name"]), profile));
     }
     let holder = |p: &Option<String>| p.as_deref().is_some_and(|p| profiles.lock_holder(p) == id);
     live.retain(|(_, _, profile)| holder(profile));

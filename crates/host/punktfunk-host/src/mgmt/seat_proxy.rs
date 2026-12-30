@@ -78,7 +78,7 @@ pub(crate) async fn proxy_profile_seat(
     let host = if row.kind.is_owner() {
         crate::seats::hosts::Target::Owner
     } else {
-        crate::seats::hosts::Target::Seat(seat)
+        crate::seats::hosts::Target::Seat(seat.clone())
     };
     let Some(turn) = crate::seats::turn(host, caller_of(&method, &rest, &id)).await else {
         return seat_no_answer();
@@ -92,6 +92,12 @@ pub(crate) async fn proxy_profile_seat(
         Ok(None) => return seat_no_answer(),
         Err(resp) => return resp,
     };
+    if let (&Method::PUT, crate::seats::hosts::Answer::Reply(200, ..), Some(np)) =
+        (&method, &answer, &st.native)
+    {
+        let on_seat = |fp: &str| super::owner::placed_on(&st, &seats, fp, &seat);
+        remember_player(np, seats.statuses.get(&seat), on_seat, &rest, &body);
+    }
     match answer {
         crate::seats::hosts::Answer::Reply(status, content_type, bytes) => seat_answer(
             StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
@@ -109,6 +115,53 @@ pub(crate) async fn proxy_profile_seat(
             resp
         }
         other => other.into_response(),
+    }
+}
+
+/// Keeps the player number that a `PUT session/{id}/player` gave a session on a seat, once the
+/// seat's host took it: that host reads the box's pairing list and never writes it. `rest` and
+/// `body` are the call's, `status` is the seat host's last `/status`, whose row names the
+/// session's device by the start of its fingerprint. The player on a seat controls that host, so
+/// only a device that is `on_seat` by the box's own records counts, and only when it is the one.
+/// A shared number is for that session alone.
+pub(super) fn remember_player(
+    np: &crate::native_pairing::NativePairing,
+    status: Option<&serde_json::Value>,
+    on_seat: impl Fn(&str) -> bool,
+    rest: &str,
+    body: &[u8],
+) {
+    let id = (rest.strip_prefix("session/"))
+        .and_then(|r| r.strip_suffix("/player"))
+        .and_then(|id| id.parse::<u64>().ok());
+    let req = serde_json::from_slice::<super::session::SessionPlayerRequest>(body);
+    let (Some(id), Ok(req)) = (id, req) else {
+        return;
+    };
+    if req.share && req.slot.is_some() {
+        return;
+    }
+    let client = ["sessions", "controllers"]
+        .iter()
+        .filter_map(|key| status?.get(key)?.as_array())
+        .flatten()
+        .find(|row| row["id"].as_u64() == Some(id))
+        .and_then(|row| row["client"].as_str());
+    let Some(client) = client else {
+        return;
+    };
+    let here = |fp: &String| crate::session_status::is_client(client, fp) && on_seat(fp);
+    let devices: Vec<_> = np
+        .list()
+        .into_iter()
+        .map(|c| c.fingerprint)
+        .filter(here)
+        .collect();
+    let [fp] = devices.as_slice() else {
+        return;
+    };
+    if let Err(e) = np.set_pad_slot(fp, req.slot) {
+        tracing::warn!(session = id, error = %format!("{e:#}"), "store player pick");
     }
 }
 
@@ -131,7 +184,11 @@ fn seat_no_answer() -> Response {
 /// A seat host's answer, relayed on the console's origin. Only JSON and images keep their
 /// type, SVG excepted because it runs script, and never a list of types, of which a browser
 /// renders the last; the rest is served as inert bytes, so a seat can't run a page here.
-fn seat_answer(status: StatusCode, content_type: Option<&str>, bytes: Vec<u8>) -> Response {
+pub(super) fn seat_answer(
+    status: StatusCode,
+    content_type: Option<&str>,
+    bytes: Vec<u8>,
+) -> Response {
     let passes = |c: &&str| {
         if c.contains(',') {
             return false;

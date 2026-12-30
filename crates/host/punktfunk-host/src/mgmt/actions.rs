@@ -14,6 +14,9 @@
 //! signed release the host's own check offers. `display.next` ends nothing. `display.release`
 //! ends no stream: it takes down the screens kept after theirs, which lights the monitors again.
 //!
+//! On a door, a device's `display.*` is about the host whose seat it plays on: that host's rows
+//! stand in the list, and it runs the action as that device. The door has no screen.
+//!
 //! The manage grant covers upkeep by action id. It never covers pairing, access, plugins,
 //! hooks or host settings: those widen access or run new code, and stay the operator's.
 
@@ -344,10 +347,15 @@ pub(crate) async fn list_actions(
         (kept, probed)
     })
     .await?;
+    let seat_rows = super::owner::ask_its_seat(&st, fp, "GET", "actions".into())
+        .await
+        .map(screen_rows);
+    let own_screens = seat_rows.is_none();
     let actions = BUILTINS
         .iter()
         .zip(probed)
         .filter(|(b, _)| listed(b.verb, update_offered, kept))
+        .filter(|(b, _)| own_screens || !on_screens(b.verb))
         .map(|(b, avail)| ActionInfo {
             id: b.id.into(),
             title: b.title.into(),
@@ -364,8 +372,29 @@ pub(crate) async fn list_actions(
                 Verb::DisplayNext => display,
             },
         })
+        .chain(seat_rows.into_iter().flatten())
         .collect();
     Ok(Json(ActionList { actions }))
+}
+
+/// Whether `verb` acts on the screens of the host a device plays on.
+fn on_screens(verb: Verb) -> bool {
+    match verb {
+        Verb::DisplayNext | Verb::DisplayRelease => true,
+        Verb::Power(_) | Verb::Update => false,
+    }
+}
+
+/// The screen actions in a seat host's list. None when it didn't answer with one.
+fn screen_rows(answer: crate::seats::hosts::Answer) -> Vec<ActionInfo> {
+    let crate::seats::hosts::Answer::Reply(200, _, body) = answer else {
+        return Vec::new();
+    };
+    let Ok(ActionList { mut actions }) = serde_json::from_slice(&body) else {
+        return Vec::new();
+    };
+    actions.retain(|a| BUILTINS.iter().any(|b| b.id == a.id && on_screens(b.verb)));
+    actions
 }
 
 /// One action in flight host-wide (`409` otherwise). The actions end the conversation, so
@@ -436,6 +465,12 @@ pub(crate) async fn invoke_action(
         return api_error(StatusCode::NOT_FOUND, "unknown action id");
     };
     let fp = device.as_ref().map(|e| e.0 .0.as_str());
+    if on_screens(builtin.verb) {
+        let route = format!("actions/{}", builtin.id);
+        if let Some(answer) = super::owner::ask_its_seat(&st, fp, "POST", route).await {
+            return answer.into_response();
+        }
+    }
     let device = fp.and_then(|fp| {
         st.native.as_ref().and_then(|n| {
             n.list()

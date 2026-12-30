@@ -60,8 +60,9 @@ A title's play stats are the owner's and every seat's, added up from the
 | Pairing (`native/*`), friend invites (`invites/*`), `profiles/*`, power (`actions/*`), `update/*`, `client-logs/*`, `logs`, `events` and `events/relay` | The door itself |
 | Reads of the library copy (`library`, `library/page`, `library/changes`, `library/art/*`) | The door itself |
 | `host` (with the owner's `gamestream`), `host/settings`, `status`, `diagnostics`, `diagnostics/refresh` and `diagnostics/export` | The door, merged with the owner's host's answer |
+| A device's screen actions (`actions/display.next`, `actions/display.release`), and their rows in `GET actions` | The host of the seat the device plays on, which answers as it would to that device. The door has no screen of its own. |
 | A device's `game/end`, `GET display/targets`, `PUT display/clients/*` and `GET compositors` | The host of the seat the device plays on, which answers as it would to that device. A `game/end` from the box itself goes to the owner's host. |
-| A device's `library/install/*` and `game/launch` | The owner's host, which answers as it would to that device. Its plugins download into the shared game files. |
+| A device's `library/install/*` and `game/launch` | The owner's host, which answers as it would to that device. Its plugins download into the shared game files. While a seat's host lists the title as played, the door refuses `DELETE library/install/*` itself, also from the console, because the owner's host can't see that seat. |
 | A device's changes to a locked profile, once the door has found that the device is that profile's [person](/docs/developers/multi-seat-contract/profile-locks#the-person) | The owner's host |
 | Every other admin call | The owner's host, over its loopback API |
 
@@ -73,6 +74,11 @@ A path that contains a `.` or `..` segment is never passed on.
   `webtransport` and `ipv6`. Every other row is the owner's host's.
 - `status` lists every seat's sessions, games and downloads for the operator. Each row has a `seat`
   field, which names the profile whose host runs it.
+- `diagnostics/export` with `seat=<profile>` is the file of that profile's seat host. The door adds its
+  own log and the device logs, which only it keeps. An export about no session also has the log of
+  each seat that runs, as `seats/<seat>.log`.
+- Past sessions (`session/last`) and performance recordings (`stats/*`) are each host's own. The console
+  reads a seat's through `profiles/<id>/proxy/…`.
 - When the door passes a device's call on, it names the device in the header `X-Punktfunk-Device`. A
   seat host accepts that header only with its admin token and only for a device paired there. It then
   allows what that device's access level allows.
@@ -180,7 +186,8 @@ certificate with those.
 - A logout on the owner's row's desktop starts the row again. Any other Linux seat stays stopped
   after a logout.
 - When an update replaced the seat host's program, the seat host restarts once nobody plays on it. The
-  seat's session then starts the new program.
+  seat's session then starts the new program. So an update ends no play on a seat but the owner's,
+  and only the owner's host asks before it starts one.
 
 ## Display settings and hooks
 

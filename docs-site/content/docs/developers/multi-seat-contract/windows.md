@@ -240,6 +240,29 @@ seats packages in the driver store, and adds the staged one when none matches. T
 an uninstall, whose `driver uninstall` deletes the package, and an upgrade, which only stages the
 new one. A running seat keeps its driver until its next session.
 
+## What the console host answers for its seats
+
+A paired device talks to the console host's API, also while it plays on a seat, whose game and
+screen belong to the seat host. So the console host adds its seats' answers to its own, and passes
+some calls on:
+
+- `status` lists every seat's sessions, controllers, games and downloads beside the console host's
+  own. For the operator, each of those rows has a `seat`: the profile whose seat host runs it. The
+  tray's summary counts the seats too, so it says when only a seat streams.
+- A device's `game/end`, `GET display/targets`, `PUT display/clients/*` and `GET compositors` go to the
+  seat it plays on, as that device. They stay on the console host when the device plays there, and
+  when they name a profile that has no seat. A `game/end` from the PC itself stays there too.
+- `diagnostics/export` with `seat=<profile>` is the file of that profile's seat host, with the console
+  host's log and the device logs added. An export about no session also has the log of each seat that
+  runs.
+- The console host answers every other call itself, because it keeps the library, the plugins and
+  the settings.
+- It removes no title's files while a seat plays that title.
+- `POST update/apply` without `force` answers `update_session_active` while somebody plays on a seat,
+  or a running seat doesn't answer. The installer stops the service, which signs every seat out.
+
+While seats are off, the console host asks nobody and answers for itself.
+
 ## A Windows seat host
 
 ### One connector, one lock

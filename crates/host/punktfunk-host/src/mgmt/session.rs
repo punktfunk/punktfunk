@@ -296,8 +296,10 @@ pub(crate) async fn set_session_player(
         controls.set_shared(None);
         let reserved = controls.set_player(req.slot);
         // Remember it against the pairing, so the next connect is the same player. A
-        // session with no record (anonymous) keeps the pick for this session only.
-        if let (Some(np), Some(fp)) = (st.native.as_ref(), controls.fingerprint.as_deref()) {
+        // session with no record (anonymous) keeps the pick for this session only. The box
+        // remembers a seat's (`seat_proxy::remember_player`).
+        let own_list = st.native.as_ref().filter(|np| !np.follows_box());
+        if let (Some(np), Some(fp)) = (own_list, controls.fingerprint.as_deref()) {
             if let Err(e) = np.set_pad_slot(fp, req.slot) {
                 tracing::warn!(session = id, error = %format!("{e:#}"), "store player pick");
             }
@@ -326,11 +328,11 @@ pub(crate) struct SessionPlayerRequest {
     /// back to the first-free claim.
     #[schema(value_type = u32, required = false, example = 1)]
     #[serde(default)]
-    slot: Option<u8>,
+    pub(super) slot: Option<u8>,
     /// Join `slot`'s controller with whoever holds it, for this session only. Ignored
     /// without a `slot`.
     #[serde(default)]
-    share: bool,
+    pub(super) share: bool,
 }
 
 #[derive(Serialize, ToSchema)]

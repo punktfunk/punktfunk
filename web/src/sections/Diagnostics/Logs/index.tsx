@@ -49,7 +49,7 @@ const fmtClock = (ms: number): string => {
  * Troubleshooting: the host's health checks over one viewer that holds every log this host can
  * reach — its own, the plugin runner's, and whatever paired devices have uploaded.
  *
- * "Export all" and the report are the host's own file, whatever the viewer shows.
+ * "Export all" and the report are one file about the whole host, whatever the viewer shows.
  */
 export const SectionLogs: FC = () => {
 	useLocale();
