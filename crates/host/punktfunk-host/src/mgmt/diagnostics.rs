@@ -7,9 +7,12 @@
 //! `GET /diagnostics/export` is the same lane: a zip of every log the host can read.
 
 use super::auth::AuthLane;
+use super::owner::call_seat;
 use super::shared::*;
 use crate::diagnostics::{CheckSource, DiagnosticsReport};
-use crate::seats::hosts::Answer;
+use crate::log_capture::{LogEntry, LogPage, MAX_PAGE};
+use crate::seats::hosts::{Answer, Forwarded, Target};
+use crate::seats::Caller;
 use crate::telemetry::export::{self, Export};
 use axum::Extension;
 
@@ -78,6 +81,7 @@ async fn with_owner(
 #[derive(Deserialize)]
 pub(crate) struct ExportQuery {
     session: Option<u64>,
+    seat: Option<String>,
 }
 
 /// Export a session's diagnostics
@@ -87,16 +91,23 @@ pub(crate) struct ExportQuery {
 /// bitrate record and performance recording, the checks and the settings. `about.txt` in it says
 /// what was cut or unreadable. The file names devices, addresses and games.
 ///
-/// `session` is an `id` from `GET /session/last`. Without one the zip is about the host.
+/// `session` is an `id` from `GET /session/last`. Without one the zip is about the host, with the
+/// log of each seat that runs. `seat` is the profile whose seat host the session ran on, for an
+/// `id` from that host's own list.
 #[utoipa::path(
     get,
     path = "/diagnostics/export",
     tag = "diagnostics",
     operation_id = "exportDiagnostics",
-    params(("session" = Option<u64>, Query, description = "A finished session's id")),
+    params(
+        ("session" = Option<u64>, Query, description = "A finished session's id"),
+        ("seat" = Option<String>, Query, description = "The profile whose seat host is asked"),
+    ),
     responses(
         (status = OK, description = "The zip", content_type = "application/zip"),
-        (status = NOT_FOUND, description = "No finished session with that id", body = ApiError),
+        (status = NOT_FOUND, description = "No finished session, or no profile, with that id", body = ApiError),
+        (status = CONFLICT, description = "The profile has no seat", body = ApiError),
+        (status = BAD_GATEWAY, description = "The seat's host doesn't answer", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
         (status = INTERNAL_SERVER_ERROR, description = "Couldn't put the export together", body = ApiError),
     )
@@ -105,8 +116,15 @@ pub(crate) async fn export_diagnostics(
     State(st): State<Arc<MgmtState>>,
     Query(q): Query<ExportQuery>,
 ) -> Response {
+    if let Some(profile) = &q.seat {
+        let seats = st.seats_snapshot().await;
+        return match super::profiles::seat_of(&st, profile, &seats) {
+            Ok((_, seat)) => forwarded_export(&st, Target::Seat(seat), q.session).await,
+            Err(refusal) => super::profiles::refused(refusal),
+        };
+    }
     if st.door.is_some() {
-        return door_export(&st, q.session).await;
+        return forwarded_export(&st, Target::Owner, q.session).await;
     }
     let of = q.session.map(|id| {
         let mut recent = crate::session_status::recent().into_iter();
@@ -118,29 +136,98 @@ pub(crate) async fn export_diagnostics(
     };
     let host = host_facts(&st).await;
     let system = export::read_system_logs(of.as_ref()).await;
-    zip_answer(move || export::build(of.as_ref(), &host, system, &st.stats, &st.client_logs)).await
+    let seats = match of {
+        Some(_) => Vec::new(),
+        None => seat_logs(&st).await,
+    };
+    zip_answer(move || {
+        let zip = export::build(of.as_ref(), &host, system, &st.stats, &st.client_logs)?;
+        with_seat_logs(Export::reopen(zip)?, &seats)?.finish()
+    })
+    .await
 }
 
-/// The owner's host's export with the door's log and the device logs, which the door keeps. The
-/// door's alone while that host is down.
-async fn door_export(st: &Arc<MgmtState>, session: Option<u64>) -> Response {
+/// The export of the owner's host or a seat's, with this host's log and the device logs, which
+/// the box keeps for every seat. About no session, a door's own goes alone while the owner's host
+/// is down.
+async fn forwarded_export(st: &Arc<MgmtState>, from: Target, session: Option<u64>) -> Response {
+    let Some(seats) = st.seats() else {
+        return Answer::NoSeat.into_response();
+    };
     let query = session.map_or(String::new(), |id| format!("?session={id}"));
-    let target = format!("diagnostics/export{query}");
-    let owners = match st.owner_call("GET", &target, None, false).await {
+    let call = Forwarded::get(format!("diagnostics/export{query}"));
+    let whole_box = session.is_none() && from == Target::Owner;
+    let theirs = match call_seat(seats, from, Caller::Admin, call).await {
         Answer::Reply(200, _, zip) => Some(zip),
-        answer if session.is_some() => return answer.into_response(),
-        _ => None,
+        _ if whole_box => None,
+        Answer::Reply(code, content_type, body) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+            return super::seat_proxy::seat_answer(status, content_type.as_deref(), body);
+        }
+        answer => return answer.into_response(),
+    };
+    let logs = match whole_box {
+        true => seat_logs(st).await,
+        false => Vec::new(),
+    };
+    let own_log = match st.door {
+        Some(_) => "door-debug.log",
+        None => "box-debug.log",
     };
     let st = st.clone();
     zip_answer(move || {
-        let of = owners.as_deref().and_then(export::session_of);
-        let mut export = owners.map_or_else(|| Ok(Export::new()), Export::reopen)?;
+        let of = theirs.as_deref().and_then(export::session_of);
+        let mut export = theirs.map_or_else(|| Ok(Export::new()), Export::reopen)?;
         let ring = crate::log_capture::ring().text();
-        export.add("door-debug.log", ring.as_bytes())?;
+        export.add(own_log, ring.as_bytes())?;
         export.add_client_logs(&st.client_logs, of.as_ref())?;
-        export.finish()
+        with_seat_logs(export, &logs)?.finish()
     })
     .await
+}
+
+/// Most bytes of one seat's log.
+const SEAT_LOG_MAX: usize = 4 << 20;
+
+/// What the host of each seat but the owner's logged, by its row's id. A seat that is down or
+/// doesn't answer has none, and asking starts no seat.
+async fn seat_logs(st: &MgmtState) -> Vec<(String, String)> {
+    let Some(seats) = st.seats() else {
+        return Vec::new();
+    };
+    let mut logs = Vec::new();
+    for seat in &st.seats_snapshot().await.seats {
+        if seat.kind.is_owner() || crate::seats::wake::needs_start(&seat.runtime.state) {
+            continue;
+        }
+        let id = seat.id.as_str();
+        let (mut text, mut after) = (String::new(), 0);
+        while text.len() < SEAT_LOG_MAX {
+            let call = Forwarded::get(format!("logs?after={after}"));
+            let to = Target::Seat(id.into());
+            let body = call_seat(seats.clone(), to, Caller::Admin, call).await;
+            let page = body
+                .ok_body()
+                .map(|b| serde_json::from_slice::<LogPage>(&b));
+            let Some(Ok(page)) = page else { break };
+            text.extend(page.entries.iter().map(LogEntry::line));
+            if page.entries.len() < MAX_PAGE || page.next <= after {
+                break;
+            }
+            after = page.next;
+        }
+        if !text.is_empty() {
+            logs.push((id.to_string(), text));
+        }
+    }
+    logs
+}
+
+fn with_seat_logs(mut export: Export, logs: &[(String, String)]) -> std::io::Result<Export> {
+    for (seat, log) in logs {
+        export.add(&format!("seats/{seat}.log"), log.as_bytes())?;
+    }
+    Ok(export)
 }
 
 async fn zip_answer(build: impl FnOnce() -> std::io::Result<Vec<u8>> + Send + 'static) -> Response {

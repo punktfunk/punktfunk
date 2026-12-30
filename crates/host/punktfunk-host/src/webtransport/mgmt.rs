@@ -435,7 +435,7 @@ fn path_reachable(p: &str) -> bool {
 }
 
 /// `%41` → `A`. A malformed escape is kept as it is; the router refuses it on its own.
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

@@ -180,7 +180,8 @@ pub(crate) async fn list_gpus() -> Json<GpuState> {
 ///
 /// `auto` = env pin else max VRAM on Windows, NVIDIA else the encode render node on Linux;
 /// `manual` pins capture+encode. Applies to the next session.
-/// An absent preferred GPU falls back to auto rather than failing the session.
+/// An absent preferred GPU falls back to auto rather than failing the session. A seat's host
+/// follows the box's preference and refuses one of its own.
 #[utoipa::path(
     put,
     path = "/gpus/preference",
@@ -190,11 +191,15 @@ pub(crate) async fn list_gpus() -> Json<GpuState> {
     responses(
         (status = OK, description = "Preference stored; the new selection state", body = GpuState),
         (status = BAD_REQUEST, description = "Unknown mode, or `gpu_id` missing / not a listed GPU", body = ApiError),
+        (status = CONFLICT, description = "A seat's host: the box picks the GPU", body = ApiError),
         (status = INTERNAL_SERVER_ERROR, description = "Preference could not be persisted", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
     )
 )]
 pub(crate) async fn set_gpu_preference(ApiJson(req): ApiJson<SetGpuPreference>) -> Response {
+    if pf_gpu::prefs().follows_box() {
+        return api_error_coded(StatusCode::CONFLICT, "seat_part_is_box");
+    }
     let pref = match req.mode.to_ascii_lowercase().as_str() {
         "auto" => {
             // Keep the stored manual pick so the console can offer switching back to it.

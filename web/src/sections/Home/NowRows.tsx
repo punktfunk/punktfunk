@@ -17,6 +17,7 @@ import type { SessionInfo } from "@/api/gen/model/sessionInfo";
 import type { SessionRow } from "@/api/gen/model/sessionRow";
 import type { SessionSummary } from "@/api/gen/model/sessionSummary";
 import type { StreamInfo } from "@/api/gen/model/streamInfo";
+import type { LiveSeat } from "@/api/seat";
 import { type AvatarProfile, ProfileAvatar } from "@/components/profile-avatar";
 import { ReportButton } from "@/components/report-dialog";
 import { ROW } from "@/components/stagger";
@@ -597,14 +598,16 @@ export function recordingOf(
 }
 
 /**
- * One past session: the device, how long, when, and its performance recording when it left one;
- * its numbers fold under it, with the way to report a problem it had.
+ * One past session: the device, the seat it ran on, how long, when, and its performance recording
+ * when it left one; its numbers fold under it, with the way to report a problem it had.
  */
 export const RecentSessionRow: FC<{
 	session: SessionSummary;
 	/** Its recording's id, when it left one. */
 	recording?: string;
-}> = ({ session, recording }) => {
+	/** The seat whose host ran it; absent for the host's own. */
+	seat?: LiveSeat;
+}> = ({ session, recording, seat }) => {
 	const span = session.bitrate;
 	const started = session.bringup_ms / 1000;
 	const facts = [
@@ -637,6 +640,7 @@ export const RecentSessionRow: FC<{
 					{session.client_name || session.client}
 				</span>
 				<span className="text-muted-foreground">
+					{seat && `${m.logs_source_seat({ name: seat.name })} · `}
 					{fmtSpan(session.duration_s)} ·{" "}
 					{fmtAgo(session.started_unix + session.duration_s)} · {session.mode} ·{" "}
 					{session.codec.toUpperCase()}
@@ -644,7 +648,7 @@ export const RecentSessionRow: FC<{
 				{recording && (
 					<Link
 						to="/diagnostics/performance"
-						search={{ recording }}
+						search={{ recording, seat: seat?.id }}
 						className="ml-auto inline-flex items-center gap-1 self-center text-xs text-muted-foreground hover:text-foreground"
 					>
 						<LineChart className="size-3.5" />
@@ -658,7 +662,12 @@ export const RecentSessionRow: FC<{
 				</p>
 				{/* A person's console can't read the host's logs. */}
 				{!personBrowser() && (
-					<ReportButton session={session} size="sm" className="mt-2" />
+					<ReportButton
+						session={session}
+						seat={seat?.id}
+						size="sm"
+						className="mt-2"
+					/>
 				)}
 			</Details>
 		</motion.li>

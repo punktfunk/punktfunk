@@ -3,6 +3,10 @@
 //! streams. So the door answers only what [`DOOR`] names and passes every other admin call to
 //! the owner's host; a device's call about its own play goes, as that device, to the host
 //! [`DEVICE`] names. `mgmt::tests::routes` holds the tables against the API document.
+//!
+//! A Windows box has no door: its own host streams, runs the plugins and keeps the files, and
+//! only a seat's play is elsewhere. There the calls [`DEVICE`] sends to a seat are passed on,
+//! and this host answers every other one.
 
 use super::auth::{AuthLane, Loopback, PairedDevice};
 use super::shared::*;
@@ -267,9 +271,14 @@ impl MgmtState {
         .await
     }
 
-    /// The seats as the door sees them, off the async workers. Empty off a door.
+    /// The seats this host reaches: a door's, or those of a box that streams itself.
+    pub(crate) fn seats(&self) -> Option<Arc<dyn Seats>> {
+        self.door.clone().or_else(|| self.box_seats.clone())
+    }
+
+    /// The seats as this host sees them, off the async workers. Empty where it reaches none.
     pub(crate) async fn seats_snapshot(&self) -> Arc<crate::seats::Snapshot> {
-        let Some(seats) = self.door.clone() else {
+        let Some(seats) = self.seats() else {
             return Arc::default();
         };
         tokio::task::spawn_blocking(move || seats.snapshot())
@@ -313,8 +322,8 @@ const BODY_LIMIT: usize = 2 * 1024 * 1024;
 #[derive(Debug, PartialEq, Eq)]
 enum Reach {
     Seat(String),
-    /// No seat: the door answers itself.
-    Door,
+    /// No seat: the host that was asked answers.
+    Here,
     /// The call names a profile that plays on none of the device's seats.
     Refused,
 }
@@ -326,17 +335,26 @@ enum Reach {
 /// `sent`, and is refused otherwise: a name only picks among the device's own seats. What a seat
 /// host lists never decides it: the player on a seat controls that host. A device reaches a
 /// person's own Linux account only through `sent`, by unlocking it.
+///
+/// Without a door the box plays too: an unnamed call stays here while the device plays here
+/// ([`plays_here`]), and so does a call that names a profile with no seat, or whose seat the
+/// supervisor doesn't list, as while seats are off.
 fn device_seat(
     st: &MgmtState,
     ledger: &crate::seats::Snapshot,
     sent: Vec<crate::seats::sent::Sent>,
     fp: &str,
     named: Option<&str>,
+    side: Side,
 ) -> Reach {
     let newest = sent.iter().find(|s| !s.superseded).map(|s| s.seat.clone());
     let unnamed = newest.or_else(|| opened_seat(st, ledger, fp));
+    let door = st.door.is_some();
     let Some(named) = named else {
-        return unnamed.map_or(Reach::Door, Reach::Seat);
+        return match unnamed {
+            Some(seat) if door || !plays_here(fp, side) => Reach::Seat(seat),
+            _ => Reach::Here,
+        };
     };
     let profile = st.app.profiles.get().and_then(|p| p.get(named));
     let row = profile.and_then(|p| ledger.row_of(&p.os_account).map(str::to_string));
@@ -344,8 +362,85 @@ fn device_seat(
         Some(row) if unnamed.as_ref() == Some(&row) || sent.iter().any(|s| s.seat == row) => {
             Reach::Seat(row)
         }
-        _ => Reach::Refused,
+        // The seat of another device's play.
+        Some(row) if ledger.seat(&row).is_some() => Reach::Refused,
+        _ if door => Reach::Refused,
+        _ => Reach::Here,
     }
+}
+
+/// Whether the box itself placed `fp` on `seat`: one of its redirect records says so, or the
+/// profile that `fp` opens with nothing asked plays there.
+pub(super) fn placed_on(
+    st: &MgmtState,
+    ledger: &crate::seats::Snapshot,
+    fp: &str,
+    seat: &str,
+) -> bool {
+    let sent = st.seats().map(|s| s.sent_to(fp)).unwrap_or_default();
+    sent.iter().any(|s| s.seat == seat) || opened_seat(st, ledger, fp).as_deref() == Some(seat)
+}
+
+/// [`device_seat`], by the ledger and the device's redirect records as they are now.
+async fn reach(
+    st: &MgmtState,
+    seats: &Arc<dyn Seats>,
+    fp: &str,
+    named: Option<&str>,
+    side: Side,
+) -> Reach {
+    let (ledger, sent) = {
+        let (seats, fp) = (seats.clone(), fp.to_string());
+        tokio::task::spawn_blocking(move || (seats.recent_ledger(), seats.sent_to(&fp)))
+            .await
+            .unwrap_or_default()
+    };
+    device_seat(st, &ledger, sent, fp, named, side)
+}
+
+/// On a door, the answer of the host whose seat `fp` plays on to `method` `rest`, asked as that
+/// device. `None` where this host answers: no door, no device or a device with no seat. A seat
+/// that sleeps is not woken.
+pub(super) async fn ask_its_seat(
+    st: &MgmtState,
+    fp: Option<&str>,
+    method: &str,
+    rest: String,
+) -> Option<Answer> {
+    let (seats, fp) = (st.door.clone()?, fp?);
+    let Reach::Seat(seat) = reach(st, &seats, fp, None, Side::Seat).await else {
+        return None;
+    };
+    let call = Forwarded {
+        method: method.into(),
+        device: Some(fp.into()),
+        ..Forwarded::get(rest)
+    };
+    let caller = Caller::Device(fp.into());
+    Some(call_seat(seats, Target::Seat(seat), caller, call).await)
+}
+
+/// Whether a call of `fp` for `side` is about its play on this host: a game it launched here for
+/// a `game/end` ([`Side::Desk`]), else a live session here.
+fn plays_here(fp: &str, side: Side) -> bool {
+    use crate::session_status::{games, is_client, pads, snapshot};
+    if side == Side::Desk {
+        return games()
+            .iter()
+            .any(|g| crate::gamelease::launched_by(g.launched_by.as_deref(), Some(fp)));
+    }
+    snapshot().iter().any(|s| is_client(&s.client, fp)) || pads::held_by(fp)
+}
+
+/// The paired device `req` comes from.
+fn device_of(req: &Request) -> Option<axum::Extension<PairedDevice>> {
+    let device = req.extensions().get::<PairedDevice>().cloned();
+    device.map(axum::Extension)
+}
+
+/// Whether a device's call for `side` is the owner's host's; `local` for one from this machine.
+fn for_owner(side: Side, local: bool) -> bool {
+    side == Side::Owner || (side == Side::Desk && local)
 }
 
 /// The row of the profile `fp` opens with nothing asked, unless that row is a person's own
@@ -368,16 +463,19 @@ fn opened_seat(st: &MgmtState, ledger: &crate::seats::Snapshot, fp: &str) -> Opt
 /// call carries the profile the door found the device is the person of, and any other is
 /// refused here. A person session goes to the owner's host as its profile, with no device,
 /// where the admin call would. A device's or a person session's read wakes no seat. Each call
-/// waits for its caller's turn on that host ([`call_seat`]). Every other lane, and every other
-/// host, is answered here.
+/// waits for its caller's turn on that host ([`call_seat`]). Every other lane is answered here.
+///
+/// On a box with seats and no door, only a device's call for its seat leaves this host. Any
+/// other host answers everything itself.
 pub(crate) async fn pass_on(
     State(st): State<Arc<MgmtState>>,
     req: Request,
     next: Next,
 ) -> Response {
-    let Some(seats) = st.door.clone() else {
+    let Some(seats) = st.seats() else {
         return next.run(req).await;
     };
+    let door = st.door.is_some();
     let lane = req.extensions().get::<AuthLane>().copied();
     let rest = req
         .uri()
@@ -390,18 +488,21 @@ pub(crate) async fn pass_on(
     let caller = Caller::of(req.extensions());
     let mut person = None;
     let target = match (lane, device_route(req.method(), &rest)) {
-        (Some(AuthLane::Admin), _) if classify(req.method(), &rest) == Verdict::Forward => {
+        (Some(AuthLane::Admin), _) if door && classify(req.method(), &rest) == Verdict::Forward => {
             Target::Owner
         }
         // A person session its seat host vouched for: the owner's host writes the library.
-        (Some(AuthLane::PersonVouched), _) if classify(req.method(), &rest) == Verdict::Forward => {
+        (Some(AuthLane::PersonVouched), _)
+            if door && classify(req.method(), &rest) == Verdict::Forward =>
+        {
             person = req
                 .extensions()
                 .get::<super::person::Vouched>()
                 .map(|v| v.0.clone());
             Target::Owner
         }
-        (Some(AuthLane::Cert), Some(side)) => {
+        // The owner's host is this one where there is no door.
+        (Some(AuthLane::Cert), Some(side)) if door || !for_owner(side, local) => {
             let Some(PairedDevice(fp)) = req.extensions().get::<PairedDevice>().cloned() else {
                 return next.run(req).await;
             };
@@ -413,24 +514,28 @@ pub(crate) async fn pass_on(
                     Err(refused) => return refused,
                 }
             }
-            if side == Side::Owner || (side == Side::Desk && local) {
+            if for_owner(side, local) {
                 Target::Owner
             } else {
-                let (ledger, sent) = {
-                    let (seats, fp) = (seats.clone(), fp.clone());
-                    tokio::task::spawn_blocking(move || (seats.recent_ledger(), seats.sent_to(&fp)))
-                        .await
-                        .unwrap_or_default()
-                };
-                match device_seat(&st, &ledger, sent, &fp, named.as_deref()) {
+                match reach(&st, &seats, &fp, named.as_deref(), side).await {
                     Reach::Seat(id) => Target::Seat(id),
-                    Reach::Door => return next.run(req).await,
+                    Reach::Here => return next.run(req).await,
                     Reach::Refused => return super::person::refused(),
                 }
             }
         }
         _ => return next.run(req).await,
     };
+    // The owner's host removes the files and can't see who plays on another seat.
+    if let (&Method::DELETE, Some(id), Some(lane)) =
+        (req.method(), rest.strip_prefix("library/install/"), lane)
+        && super::downloads::manages(&st, lane, device_of(&req).as_ref())
+    {
+        let id = crate::webtransport::mgmt::percent_decode(id);
+        if let Some(refused) = super::downloads::played_on_a_seat(&st, &id).await {
+            return refused;
+        }
+    }
     let (parts, body) = req.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, BODY_LIMIT).await else {
         return api_error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");

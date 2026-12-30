@@ -66,6 +66,7 @@ async fn a_refreshed_plugin_token_takes_effect_live() {
         false,
         None,
         None,
+        None,
     ));
     *tokens
         .write()

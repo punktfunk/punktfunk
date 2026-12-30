@@ -505,7 +505,8 @@ pub enum EventKind {
         /// Library id, as `GET /library` lists it.
         app: String,
         title: String,
-        /// The download's state, or `removed` after an uninstall.
+        /// The download's state, or `removed` after an uninstall. On a seat's host `wanted`: a
+        /// launch there waits for the box to download the title.
         state: String,
     },
     #[serde(rename = "plugins.changed")]

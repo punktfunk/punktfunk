@@ -37,6 +37,14 @@ pub struct LogEntry {
     pub msg: String,
 }
 
+impl LogEntry {
+    /// The entry as a line of a log file.
+    pub fn line(&self) -> String {
+        let at = punktfunk_core::time::utc_rfc3339(self.ts_ms, true);
+        format!("{at} {:5} {} {}\n", self.level, self.target, self.msg)
+    }
+}
+
 #[derive(Serialize, Deserialize, ToSchema, Debug)]
 pub struct LogPage {
     pub entries: Vec<LogEntry>,
@@ -113,16 +121,12 @@ impl LogRing {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let first_seq = inner.entries.front().map_or(inner.next_seq, |e| e.seq);
         let gone = first_seq.saturating_sub(inner.head.len() as u64 + 1);
-        let line = |e: &LogEntry| {
-            let at = punktfunk_core::time::utc_rfc3339(e.ts_ms, true);
-            format!("{at} {:5} {} {}\n", e.level, e.target, e.msg)
-        };
         let head = inner.head.iter().filter(|e| e.seq < first_seq);
-        let mut out: String = head.map(line).collect();
+        let mut out: String = head.map(LogEntry::line).collect();
         if gone > 0 {
             out.push_str(&format!("... {gone} lines are gone ...\n"));
         }
-        out.extend(inner.entries.iter().map(line));
+        out.extend(inner.entries.iter().map(LogEntry::line));
         out
     }
 

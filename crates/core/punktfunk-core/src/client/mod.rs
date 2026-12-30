@@ -1829,6 +1829,20 @@ impl NativeClient {
         watch.as_ref().map_or(0, |w| w.stalled())
     }
 
+    /// Whether a Wi-Fi scan stalled the stream and the last scan ended within `fresh`.
+    pub fn wifi_scan_just_over(&self, fresh: Duration) -> bool {
+        let watch = self.shared.wifi_scan.lock().unwrap();
+        watch.as_ref().is_some_and(|w| w.just_over(fresh))
+    }
+
+    /// The embedder stopped this device's scans: [`wifi_scan_stalled`](Self::wifi_scan_stalled)
+    /// is 0 until another scan stalls the stream.
+    pub fn wifi_scans_stopped(&self) {
+        if let Some(watch) = self.shared.wifi_scan.lock().unwrap().as_ref() {
+            watch.stopped();
+        }
+    }
+
     /// Whether a burst is in flight — an embedder speed test or the startup capacity probe. Loss
     /// inside it is the burst's own doing on a link it exceeds, so a "connection issues" notice
     /// gated on this stays quiet for it.
