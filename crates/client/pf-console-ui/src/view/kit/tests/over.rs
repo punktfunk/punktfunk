@@ -385,6 +385,28 @@ fn what_has_focus_in_a_long_sheet_is_clear_of_the_trays() {
     }
 }
 
+/// A card over a stream lets as much of it through where a tray lies as beside it.
+#[test]
+fn a_tray_over_a_stream_is_as_open_as_its_card() {
+    let mut bed = stage((1280, 800), 1.0);
+    show(&mut bed, Show::Menu(true));
+    (0..LONG / 2).for_each(|_| _ = bed.go(Down));
+    bed.settle();
+    let card = card(&mut bed);
+    let shot = Shot::of(&mut bed);
+    // Past the end of the rows' words, and past the card's own edge.
+    let x = card.right - 40.0;
+    let open = |y: f32| shot.at(x, y)[3];
+    let own = open(card.top + 90.0);
+    assert!((200..=208).contains(&own), "the card is open: {own}");
+    for d in 3..60 {
+        let d = d as f32;
+        for y in [card.top + d, card.bottom - d] {
+            assert!(open(y) <= own + 1, "{} at {y}, the card {own}", open(y));
+        }
+    }
+}
+
 /// A menu with more rows than its screen holds, half way down. Variables as
 /// [`Dump`](crate::dump::Dump) reads them.
 #[test]

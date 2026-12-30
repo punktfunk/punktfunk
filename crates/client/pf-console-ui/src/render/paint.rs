@@ -1234,12 +1234,13 @@ impl<'a> Walk<'a> {
         if let Some(card) = card {
             // The card's edge is a line inside it, and stays whole.
             let line = ((HAIRLINE * k) as f32).max(1.0);
+            let card = card.with_inset((line, line));
             canvas.save();
-            canvas.clip_rrect(card.with_inset((line, line)), None, true);
+            canvas.clip_rrect(card, None, true);
             inside();
-            let there = (s.soft, view.strength);
-            end_trays(canvas, ui, *card.rect(), rect, (offset, max), there, k);
             canvas.restore();
+            let there = (s.soft, view.strength);
+            end_trays(canvas, ui, &card, rect, (offset, max), there, k);
             // A pointer finds a row only where nothing stands over it.
             let place = view.on_screen(sides);
             let cut = |r: &mut Rect| {

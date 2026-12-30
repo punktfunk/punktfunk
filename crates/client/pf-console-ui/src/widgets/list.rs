@@ -210,12 +210,26 @@ pub enum Toward {
 /// trays stacked edge to edge ramp on from each other without a seam. `strength` is 1, and less
 /// where a sheet comes, whose frost takes the place of this blur.
 pub fn tray(canvas: &Canvas, ui: &Frame, rect: Rect, toward: Toward, k: f64, strength: f32) {
+    tray_on(canvas, ui, None, rect, toward, k, strength);
+}
+
+/// [`tray`] on the whole screen, or within the shape of a `card`.
+fn tray_on(
+    canvas: &Canvas,
+    ui: &Frame,
+    card: Option<&RRect>,
+    rect: Rect,
+    toward: Toward,
+    k: f64,
+    strength: f32,
+) {
     if rect.height() < 1.0 || strength <= 0.0 {
         return;
     }
     let band = tray_band(rect, toward, k);
     let sigma = band.sigma * strength;
-    crate::blur::backdrop(canvas, ui, rect, crate::blur::Band { sigma, ..band });
+    let band = crate::blur::Band { sigma, ..band };
+    crate::blur::backdrop_on(canvas, ui, rect, band, card);
 }
 
 /// The trays of a list that runs on to both ends of its `card`, under what stands over and under its
@@ -225,7 +239,7 @@ pub fn tray(canvas: &Canvas, ui: &Frame, rect: Rect, toward: Toward, k: f64, str
 pub(crate) fn end_trays(
     canvas: &Canvas,
     ui: &Frame,
-    card: Rect,
+    card: &RRect,
     rect: Rect,
     scrolled: (f32, f32),
     (soft, there): (f32, f32),
@@ -236,10 +250,19 @@ pub(crate) fn end_trays(
         .clamp(1.0, (rect.height() / 2.0).max(1.0));
     let strength = |past: f32| (past / lead).clamp(0.0, 1.0) * there;
     let (offset, max) = scrolled;
-    let top = Rect::from_ltrb(card.left, card.top, card.right, rect.top + lead);
-    let foot = Rect::from_ltrb(card.left, rect.bottom - lead, card.right, card.bottom);
-    tray(canvas, ui, top, Toward::Top, k, strength(offset));
-    tray(canvas, ui, foot, Toward::Bottom, k, strength(max - offset));
+    let (all, on) = (card.rect(), Some(card));
+    let top = Rect::from_ltrb(all.left, all.top, all.right, rect.top + lead);
+    let foot = Rect::from_ltrb(all.left, rect.bottom - lead, all.right, all.bottom);
+    tray_on(canvas, ui, on, top, Toward::Top, k, strength(offset));
+    tray_on(
+        canvas,
+        ui,
+        on,
+        foot,
+        Toward::Bottom,
+        k,
+        strength(max - offset),
+    );
 }
 
 /// A tray's ramp over `rect`.

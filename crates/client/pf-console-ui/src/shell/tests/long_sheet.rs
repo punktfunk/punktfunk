@@ -2,6 +2,7 @@
 
 use super::bar::{console, draw, go, home, open, settle};
 use super::*;
+use crate::theme::corner;
 
 const SIZE: (i32, i32) = (1280, 800);
 const NAMES: [&str; 9] = [
@@ -173,6 +174,46 @@ fn a_sheet_that_fits_has_no_tray() {
             "{y}"
         );
     }
+}
+
+/// The light around a card stays out of its trays: on a pale page the round corners of a scrolled sheet
+/// are as dark as with the blur off, and the page around them is the same to the last bit.
+#[test]
+fn a_tray_takes_no_light_from_around_its_card() {
+    use crate::blur::{set_style_override, Style};
+    let mut s = hosts_sheet(9, "paper", true);
+    // Past the row in use, whose last word stands near the corner.
+    down(&mut s, 6);
+    let card = s.picture.around().modal_rect().expect("the card").round();
+    // The page moves by itself, so both frames are of one moment.
+    let (now, _) = s.fake_clock.expect("a clock of the test's own");
+    let mut shot = |style| {
+        s.fake_clock = Some((now, 0.0));
+        set_style_override(style);
+        let shot = light(&mut s);
+        set_style_override(None);
+        shot
+    };
+    let (with, without) = (shot(None), shot(Some(Style::Off)));
+    let round = corner::SHEET;
+    let mut inside = 0;
+    for (dx, dy) in (0..28).flat_map(|x| (0..28).map(move |y| (x, y))) {
+        // How far the point is outside of the round corner, px.
+        let from = |d: i32| round - (f64::from(d) + 0.5);
+        let past = from(dx).hypot(from(dy)) - round;
+        // At the right, where these rows have nothing.
+        for y in [card.top + dy, card.bottom - 1 - dy] {
+            let x = card.right - 1 - dx;
+            let far = (with(x, y) - without(x, y)).abs();
+            if past > 1.0 {
+                assert_eq!(far, 0, "around the card at {x}, {y}");
+            } else if past < -3.0 {
+                inside = inside.max(far);
+            }
+        }
+    }
+    // Two steps a channel: the card's own light runs down it.
+    assert!(inside <= 6, "the corner is {inside} lighter");
 }
 
 /// The hosts sheet with nine hosts at its start, half way down and at its end. Variables as [`Dump`]
