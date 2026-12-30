@@ -248,7 +248,7 @@ fn session_row(server: Option<bool>, wrapper: bool) -> Diagnostic {
         Some(false) => Diagnostic::error(
             "session_provider",
             "This edition of Windows runs one desktop at a time, so seats can't start. \
-             Seats need Windows Server.",
+             Microsoft allows more than one only on Windows Server.",
         )
         .worded("seatcheck_session_provider_desktop"),
         None => Diagnostic::error(
@@ -787,7 +787,7 @@ mod tests {
             (
                 Error,
                 "This edition of Windows runs one desktop at a time, so seats can't start. \
-                 Seats need Windows Server."
+                 Microsoft allows more than one only on Windows Server."
                     .into()
             )
         );

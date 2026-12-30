@@ -1731,7 +1731,7 @@
 	"profiles_add_failed": "Não foi possível adicionar o perfil",
 	"profiles_outcome_desktop_hint": "Uma área de trabalho do Windows própria, com logins próprios.",
 	"profiles_outcome_seats_off": "Ative os postos primeiro",
-	"profiles_outcome_needs_server": "Requer o Windows Server",
+	"profiles_outcome_needs_server": "Esta edição do Windows executa uma área de trabalho por vez",
 	"profiles_outcome_account": "Conta própria (revezamento)",
 	"profiles_outcome_account_hint": "Conta do Windows, Steam e jogos salvos próprios. Uma pessoa transmite por vez.",
 	"profiles_outcome_account_none": "Primeiro crie uma conta do Windows no host e depois faça login nela uma vez.",

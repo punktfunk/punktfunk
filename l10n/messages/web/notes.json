@@ -1515,7 +1515,7 @@
 	"profiles_add_failed": "Error toast when adding a profile fails and the host gave no reason.",
 	"profiles_outcome_desktop_hint": "Description on the 'Own desktop' choice card on a Windows host with seats on.",
 	"profiles_outcome_seats_off": "Description on the disabled 'Own desktop' card on Windows while seats are off; the page's Seats button turns them on.",
-	"profiles_outcome_needs_server": "Description on the disabled 'Own desktop' card on a Windows edition that can't run seats. Windows Server is a Microsoft product.",
+	"profiles_outcome_needs_server": "Description on the disabled 'Own desktop' card on a Windows edition, such as Windows 11, that Microsoft limits to one desktop at a time. The limit isn't Punktfunk's.",
 	"profiles_outcome_account": "Choice card in Add profile, Windows: the profile uses an existing Windows account and players take turns on the PC. Also in a row's info line.",
 	"profiles_outcome_account_hint": "Description on the 'Own account (take turns)' choice card.",
 	"profiles_outcome_account_none": "Description on the disabled 'Own account (take turns)' card when the PC has no free Windows account.",

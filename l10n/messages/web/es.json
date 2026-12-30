@@ -1737,7 +1737,7 @@
 	"profiles_add_failed": "No se pudo añadir el perfil",
 	"profiles_outcome_desktop_hint": "Un escritorio de Windows propio, con sus propios inicios de sesión.",
 	"profiles_outcome_seats_off": "Activa los puestos primero",
-	"profiles_outcome_needs_server": "Requiere Windows Server",
+	"profiles_outcome_needs_server": "Esta edición de Windows ejecuta un solo escritorio a la vez",
 	"profiles_outcome_account": "Cuenta propia (por turnos)",
 	"profiles_outcome_account_hint": "Su propia cuenta de Windows, Steam y partidas guardadas. Solo una persona transmite a la vez.",
 	"profiles_outcome_account_none": "Primero crea una cuenta de Windows en el host y luego inicia sesión en ella una vez.",
