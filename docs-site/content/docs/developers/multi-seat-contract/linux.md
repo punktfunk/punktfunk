@@ -163,7 +163,6 @@ stops being that seat's, the copy loses it.
   folder's cap is not copied.
 - One copy pass rewrites about 512 MiB of changed files, counting every provider's firmware
   together. A changed file past that keeps its last copy until a later pass.
-- Play stats stay with each host.
 - A config folder the daemon can't open, such as a home that isn't mounted yet, leaves the copy as
   it was.
 - Deleting the owner's row deletes `library/`.
@@ -182,6 +181,25 @@ gets that file in its trust copy, and runs the emulator with its own config and 
 supervisor also accepts both under their first names, `level_library` and `leveled`. It waits 1.5
 seconds for a change that holds the copies, such as a seat's removal, then answers the error
 `busy`.
+
+### Play stats
+
+Each host counts what it plays in `library-stats.json` in its own config directory, and writes no
+other host's. A device reads its library from the door, which plays nothing. So the daemon copies
+every host's file to where the door reads it, within 2 seconds of a change:
+
+| Copy in `library/` | From |
+|---|---|
+| `library-stats.json` | The owner's `~/.config/punktfunk` |
+| `seat-stats/<seat id>/library-stats.json` | The seat's `PUNKTFUNK_CONFIG_DIR`, whether the seat runs or not |
+
+- Only the door gets these copies. No trust copy holds them.
+- The seat's account can write its file, so the daemon treats it as untrusted. A link, a file with a
+  second hard link and a file over 8 MiB are not copied. The seat's last good copy stays, and the
+  other seats' files are still copied.
+- For each title, the door adds the numbers of all files. A seat's file counts for a profile only
+  when that profile plays on that seat. A file that doesn't parse adds nothing.
+- Removing a seat removes its copy.
 
 ## Games
 

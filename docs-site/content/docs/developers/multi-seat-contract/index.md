@@ -90,7 +90,8 @@ that the supervisor starts it with make it a seat host.
 | A seat host | |
 |---|---|
 | Reads from the box, and never writes | The pairings and profiles, the game library, the [Seat defaults](/docs/developers/multi-seat-contract/seat-host#the-seat-defaults), its profile's lock |
-| Keeps for itself | Its own certificate and key, its own titles, its play stats |
+| Keeps for itself | Its own certificate and key, its own titles |
+| Writes, and the box reads | Its play stats |
 | Has to itself | One virtual display, at the resolution and refresh rate of the device that plays there, and its own virtual pads and audio devices |
 | Never does | Pair a device, announce itself on the network, put the box to sleep or restart it, start a status icon |
 
