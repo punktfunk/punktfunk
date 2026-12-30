@@ -198,6 +198,10 @@ The supervisor copies `display-settings.json` with the library, into `library/`.
 there to decide what a second device gets on a seat
 ([below](#a-second-device-on-a-seat)), and each seat's trust copy takes it from there.
 
+When a device is unpaired on the door, the door has the owner's host drop that device's display
+settings (`DELETE display/clients/{fingerprint}`). While the owner's session is still starting, it
+asks again for about two minutes.
+
 The action `host.restart` on the door restarts the owner's host, then the door itself. Both exit, and
 their units start them again.
 
