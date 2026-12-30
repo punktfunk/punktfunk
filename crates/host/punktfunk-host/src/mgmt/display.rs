@@ -705,18 +705,75 @@ pub(crate) async fn delete_display_client(Path(fingerprint): Path<String>) -> Re
     Json(display_settings_state()).into_response()
 }
 
-/// Drop a device's overlay when it unpairs, so a later device that is granted the
-/// same fingerprint cannot inherit settings the operator made for another one.
-pub(crate) fn forget_display_overlay(fingerprint: &str) {
+/// Drops the overlays of the devices `fingerprints` name, which just unpaired: a later pairing of
+/// the same key inherits none. On a door the owner's host keeps them, so it is asked, without
+/// holding up the answer to the unpairing ([`forget_at_owner`]).
+pub(super) fn forget_overlays(st: &MgmtState, fingerprints: Vec<String>) {
+    match st.door.clone() {
+        Some(door) => {
+            let np = st.native.clone();
+            let paired_again = move |fp: &str| np.as_ref().is_some_and(|np| np.listed(fp));
+            tokio::spawn(forget_at_owner(
+                door,
+                fingerprints,
+                paired_again,
+                OWNER_RETRY,
+            ));
+        }
+        None => fingerprints
+            .iter()
+            .for_each(|fp| forget_display_overlay(fp)),
+    }
+}
+
+/// How often the owner's host is asked again while its session starts, and for how many times.
+const OWNER_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+const OWNER_TRIES: u32 = 60;
+
+/// Has the owner's host drop the overlay of each device in `fingerprints`, as the console's own
+/// call does: it starts the owner's session when none runs, and is asked again every `retry` until
+/// it answers. A device that is `paired_again` by then keeps what it has.
+pub(super) async fn forget_at_owner(
+    door: std::sync::Arc<dyn crate::seats::hosts::Seats>,
+    fingerprints: Vec<String>,
+    paired_again: impl Fn(&str) -> bool,
+    retry: std::time::Duration,
+) {
+    use crate::seats::hosts::{Answer, Forwarded, Target};
+    for fp in fingerprints {
+        let key = fp.trim().to_ascii_lowercase();
+        for _ in 0..OWNER_TRIES {
+            if paired_again(&key) {
+                break;
+            }
+            let call = Forwarded {
+                method: "DELETE".into(),
+                start: true,
+                ..Forwarded::get(format!("display/clients/{key}"))
+            };
+            let caller = crate::seats::Caller::Admin;
+            match super::owner::call_seat(door.clone(), Target::Owner, caller, call).await {
+                Answer::Starting | Answer::Down => tokio::time::sleep(retry).await,
+                Answer::Reply(200, ..) => break,
+                _ => {
+                    tracing::warn!(fingerprint = %key, "unpaired device's display settings not dropped");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Drop a device's overlay from this host's own policy when it unpairs.
+fn forget_display_overlay(fingerprint: &str) {
     let key = fingerprint.trim().to_ascii_lowercase();
     let store = crate::vdisplay::policy::prefs();
     match store.update(|p| p.clients.remove(&key).is_some()) {
         Ok(false) => {}
         Ok(true) => tracing::info!(fingerprint = %key,
             "unpaired: dropped this device's display settings"),
-        Err(e) => tracing::warn!(fingerprint = %key,
-            "unpaired: could not drop this device's display settings ({e:#}) — a device \
-             re-paired to the same fingerprint would inherit them"),
+        Err(e) => tracing::warn!(fingerprint = %key, error = %format!("{e:#}"),
+            "unpaired device's display settings not dropped"),
     }
 }
 

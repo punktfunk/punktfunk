@@ -41,6 +41,8 @@ For an older stream, or a problem without a stream, choose **Report a problem** 
 You get a zip file under 10 MB. It holds:
 
 - the host's logs, settings and health checks, and which graphics card it has
+- on a host with seats, the log of each seat that is running, or for a stream on a seat, that seat's
+  own logs
 - a record of the stream's bitrate and why it changed
 - the logs your device sent since the stream began
 - the system's own log for the time of the stream, on Linux and Windows

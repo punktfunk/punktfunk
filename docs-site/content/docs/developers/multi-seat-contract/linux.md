@@ -123,7 +123,7 @@ second file, `/run/punktfunk/seats/<seat id>.env`, which belongs to that person 
 The seat reads `trust/<id>/`, not the box's directory. The copy holds:
 
 - `punktfunk1-paired.json`, `profiles.json`, `seat-defaults.json` and `profiles/`;
-- `display-settings.json`, the owner's, taken from the library copy;
+- `display-settings.json` and `gpu-settings.json`, the owner's, taken from the library copy;
 - the seat's [profile locks](/docs/developers/multi-seat-contract/profile-locks), when the box has
   any.
 
@@ -154,6 +154,7 @@ change, the daemon copies these from the owner's `~/.config/punktfunk` to `libra
 | `plugin-run/plugin-grants.json` | The folders that the owner lets each plugin read. Nothing else of `plugin-run` is read: the plugins' tokens live there. |
 | `plugin-state/<provider>/firmware/<platform>/<file>` | The firmware that plugins staged, at exactly that depth, up to 1 GiB a file. One provider's firmware copies at most 4096 entries and 8 GiB. Nothing else of `plugin-state` is read: the plugins' sign-ins live there. |
 | `display-settings.json` | The owner's display settings. |
+| `gpu-settings.json` | The graphics card that the owner picked. |
 
 `library/` holds every profile's folder. A seat's trust copy holds only the folder of its own
 profile: the one whose `os_account` names that seat in the box's `profiles.json`. When the folder

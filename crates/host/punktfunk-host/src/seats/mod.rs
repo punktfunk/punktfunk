@@ -8,6 +8,7 @@
 
 pub(crate) mod events;
 pub(crate) mod hosts;
+mod install;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod lifecycle;
 pub(crate) mod placement;
@@ -109,6 +110,17 @@ impl Snapshot {
     pub(crate) fn seat(&self, id: &str) -> Option<(&pf_seats::Seat, u8)> {
         let at = self.seats.iter().position(|s| s.id.as_str() == id)?;
         Some((&self.seats[at], at as u8 + 1))
+    }
+
+    /// Whether somebody may play on a seat now. A running seat that doesn't answer may have a
+    /// player, so it counts as a yes.
+    pub(crate) fn may_play(&self) -> bool {
+        let running = |s: &&pf_seats::Seat| s.runtime.state == pf_seats::RuntimeState::Running;
+        let nobody = |s: &pf_seats::Seat| {
+            let who = self.occupants.get(s.id.as_str());
+            who.is_some_and(Vec::is_empty)
+        };
+        !self.seats.iter().filter(running).all(nobody)
     }
 
     /// The box owner's row, on a door. A Linux supervisor that didn't answer lists no rows at

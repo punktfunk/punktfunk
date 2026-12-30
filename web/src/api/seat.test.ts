@@ -6,6 +6,7 @@ import { ApiError, apiFetch } from "./fetcher";
 import {
 	isFullSeat,
 	onProfileGone,
+	otherSeats,
 	scopeChoices,
 	seatChoices,
 	seatClient,
@@ -268,4 +269,30 @@ test("the operator reads a profile's marks by name, the person reads them as the
 	for (const line of theirs) expect(line).toContain("Anna");
 	for (const line of yours) expect(line).not.toContain("Anna");
 	expect(whose("Anna", true).own).toBe("Only for you");
+});
+
+test("only a made seat that runs is asked for its past, and never the owner's own", () => {
+	const on = (id: string, state: string, over: Partial<ProfileAdmin> = {}) =>
+		profile({
+			id,
+			display_name: id,
+			seat: { ...seat, state } as ProfileAdmin["seat"],
+			...over,
+		});
+	const list = [
+		on("owner", "ready", { owner: true }),
+		on("kid", "ready"),
+		on("mia", "occupied"),
+		on("leon", "stopped"),
+		on("tom", "starting"),
+		profile({ id: "guest" }),
+	];
+	const asked = [
+		{ id: "kid", name: "kid" },
+		{ id: "mia", name: "mia" },
+	];
+	expect(otherSeats(list, "linux", true)).toEqual(asked);
+	expect(otherSeats(list, "windows")).toEqual(asked);
+	expect(otherSeats(list, "linux")).toEqual([]);
+	expect(otherSeats(undefined, undefined)).toEqual([]);
 });

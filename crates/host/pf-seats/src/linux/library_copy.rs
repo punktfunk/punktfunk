@@ -61,9 +61,10 @@ const PROFILE_FILES: [&str; 9] = [
     "session-settings.json",
 ];
 
-/// The owner's host's file that the door and every seat read beside the library: the display
-/// policy, whose one writer is the owner's host. Copied with the library, into the same dir.
-pub(super) const OWNER_POLICY: &str = "display-settings.json";
+/// The owner's host's files that a seat reads beside the library, and the door the first: the
+/// display policy and the graphics card pick. Their one writer is the owner's host. Copied with
+/// the library, into the same dir.
+pub(super) const OWNER_SETTINGS: [&str; 2] = ["display-settings.json", "gpu-settings.json"];
 
 /// A big catalog with descriptions runs to tens of megabytes; past this it is not ours.
 const MAX_LIBRARY_BYTES: u64 = 64 * 1024 * 1024;
@@ -110,8 +111,8 @@ impl<'a> Budget<'a> {
 /// Brings the box's library level with the owner's own in `home`, for `reader`, the door's
 /// group. Returns whether anything changed. A config folder that isn't there, as in a home not
 /// mounted yet, leaves the copy as it is: the door keeps serving the last library it had. The
-/// display policy, the owner's play stats and first-seen times follow even when a library file
-/// can't; the first failure is the answer.
+/// owner's settings, play stats and first-seen times follow even when a library file can't; the
+/// first failure is the answer.
 pub(super) fn refresh_box_library(
     home: &Path,
     state: &Path,
@@ -129,13 +130,16 @@ pub(super) fn refresh_box_library(
         open_copy(&box_library_dir(state), reader).map_err(|e| io("open the library copy", e))?;
     let library = sync_library(Some(&src), &dst, reader, &|_| true)
         .map_err(|e| io("copy the owner's library", e));
-    let policy = sync_file(Some(&src), &dst, OWNER_POLICY, reader, MAX_TRUST_BYTES)
-        .map_err(|e| io("copy the owner's display policy", e));
+    let settings = OWNER_SETTINGS.map(|name| {
+        sync_file(Some(&src), &dst, name, reader, MAX_TRUST_BYTES)
+            .map_err(|e| io(&format!("copy the owner's {name}"), e))
+    });
     let stats = sync_file(Some(&src), &dst, PLAY_STATS, reader, MAX_TRUST_BYTES)
         .map_err(|e| io("copy the owner's play stats", e));
     let seen = sync_file(Some(&src), &dst, FIRST_SEEN, reader, MAX_TRUST_BYTES)
         .map_err(|e| io("copy the owner's first-seen times", e));
-    Ok(library? | policy? | stats? | seen?)
+    let [policy, gpu] = settings;
+    Ok(library? | policy? | gpu? | stats? | seen?)
 }
 
 /// Brings [`SEAT_STATS`] in the box's library level with the play stats that each seat's host
@@ -998,10 +1002,11 @@ pub(super) mod tests {
         assert_eq!(seat_profile(box_dir, &id()), None, "a link");
     }
 
-    /// The owner's display policy travels with the library: into the copy the door reads, and
-    /// from there into a seat's trust copy, never from the door's own directory.
+    /// The owner's display policy and graphics card pick travel with the library: into the copy
+    /// the door reads, and from there into a seat's trust copy, never from the door's own
+    /// directory.
     #[test]
-    fn the_owner_s_display_policy_reaches_the_door_and_the_seats() {
+    fn the_owner_s_settings_reach_the_door_and_the_seats() {
         let temp = tempfile::tempdir().unwrap();
         let (home, state, box_dir) = (
             temp.path().join("home"),
@@ -1013,30 +1018,19 @@ pub(super) mod tests {
         std::fs::create_dir_all(&state).unwrap();
         std::fs::create_dir_all(&box_dir).unwrap();
         std::fs::write(config.join("library.json"), "{}").unwrap();
-        std::fs::write(
-            config.join("display-settings.json"),
-            r#"{"preset":"shared"}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            box_dir.join("display-settings.json"),
-            r#"{"preset":"door"}"#,
-        )
-        .unwrap();
+        for name in ["display-settings.json", "gpu-settings.json"] {
+            std::fs::write(config.join(name), format!("owner's {name}")).unwrap();
+            std::fs::write(box_dir.join(name), format!("door's {name}")).unwrap();
+        }
         let reader = Reader::group(own_gid(&home));
         assert!(refresh_box_library(&home, &state, reader).unwrap());
-        let copy = box_library_dir(&state).join("display-settings.json");
-        assert_eq!(
-            std::fs::read_to_string(&copy).unwrap(),
-            r#"{"preset":"shared"}"#
-        );
-
         assert!(refresh_trust(&box_dir, &state, &id(), reader).unwrap());
-        let trust = trust_dir(&state, &id()).join("display-settings.json");
-        assert_eq!(
-            std::fs::read_to_string(&trust).unwrap(),
-            r#"{"preset":"shared"}"#
-        );
+        for name in ["display-settings.json", "gpu-settings.json"] {
+            for dir in [box_library_dir(&state), trust_dir(&state, &id())] {
+                let copy = std::fs::read_to_string(dir.join(name)).unwrap();
+                assert_eq!(copy, format!("owner's {name}"));
+            }
+        }
     }
 
     /// An owner's config folder that isn't there, as in a home not mounted yet, keeps the copy
@@ -1137,11 +1131,11 @@ pub(super) mod tests {
             .iter()
             .chain(&LIBRARY_FILES)
             .chain(&PROFILE_FILES)
+            .chain(&OWNER_SETTINGS)
             .chain(&[
                 AVATARS,
                 LIBRARY_METADATA,
                 LIBRARY_PROFILES,
-                OWNER_POLICY,
                 PLAY_STATS,
                 FIRST_SEEN,
                 SEAT_STATS,
