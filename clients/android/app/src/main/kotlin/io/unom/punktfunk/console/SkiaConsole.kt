@@ -239,7 +239,7 @@ object SkiaConsole {
             // The HDR row asks once before it turns on where HDR comes out darker than SDR.
             .put(
                 "hdr_no_headroom",
-                io.unom.punktfunk.displayHdr(context) == io.unom.punktfunk.DisplayHdr.NoHeadroom,
+                io.unom.punktfunk.displayHdr(context, initial.secondScreen) == io.unom.punktfunk.DisplayHdr.NoHeadroom,
             )
             // A player whose language the tray cannot type gets the system IME for every field
             // but a password: composition, candidates and dictation live there.
@@ -260,7 +260,7 @@ object SkiaConsole {
             .put("entry", startEntry(initial, link, presets))
         // A phone's own shape leads the Aspect row; a TV's panel is a standard one.
         if (!io.unom.punktfunk.isTvDevice(app)) {
-            val (panel, safe) = io.unom.punktfunk.panelScreens(app)
+            val (panel, safe) = io.unom.punktfunk.panelScreens(app, initial.secondScreen)
             opts.put("screen", JSONArray(panel.toList())).put("safe_area", JSONArray(safe.toList()))
         }
         handle = runCatching { NativeBridge.nativeConsoleCreate(opts.toString(), app.assets) }.getOrDefault(0L)

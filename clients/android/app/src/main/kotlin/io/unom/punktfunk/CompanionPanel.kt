@@ -107,11 +107,28 @@ enum class ScreenLayout(@StringRes val label: Int) {
     SWAPPED(R.string.android_companion_layout_swapped),
 
     /** One picture across both: its top half above, its bottom half below. */
-    SPANNED(R.string.android_companion_layout_spanned);
+    SPANNED(R.string.android_companion_layout_spanned),
+
+    /** The picture on a screen you watch, the panel on this one: the default of that pair. */
+    ON_WATCHED(R.string.android_companion_layout_watched),
+
+    /** The picture on this screen, which Android copies to the screen you watch. No panel. */
+    MIRRORED(R.string.android_companion_layout_mirrored);
+
+    /** The second display alone holds the picture. */
+    val pictureOnSecond: Boolean get() = this == SWAPPED || this == ON_WATCHED
 
     /** The layout after this one in [offered], wrapping; the first offered when this one is not. */
     fun next(offered: List<ScreenLayout>): ScreenLayout =
         if (offered.isEmpty()) this else offered[(offered.indexOf(this) + 1) % offered.size]
+
+    companion object {
+        /** What a second screen you hold offers, the default first. */
+        val forHeld = listOf(PANEL, SWAPPED, SPANNED)
+
+        /** What a screen you watch offers, the default first. */
+        val forWatched = listOf(ON_WATCHED, MIRRORED)
+    }
 }
 
 /** A library tag naming a two-screen console — a ROM manager's slug or name, spelled any way. */
@@ -143,9 +160,10 @@ internal object CompanionMemory {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun page(context: Context): CompanionPage {
+    /** The page last picked, else [fresh]. */
+    fun page(context: Context, fresh: CompanionPage = CompanionPage.STATS): CompanionPage {
         val name = prefs(context).getString(PAGE, null)
-        return CompanionPage.entries.firstOrNull { it.name == name } ?: CompanionPage.STATS
+        return CompanionPage.entries.firstOrNull { it.name == name } ?: fresh
     }
 
     fun keep(context: Context, page: CompanionPage) {

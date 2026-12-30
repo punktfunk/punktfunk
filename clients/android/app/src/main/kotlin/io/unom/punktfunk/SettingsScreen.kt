@@ -925,7 +925,7 @@ private fun DisplaySettings(
     // until an edit actually makes it custom (or a preset is re-picked). Custom itself is detected
     // from the stored size, never flagged (see [isCustomResolution]), so nothing new persists.
     var customPicked by remember { mutableStateOf(false) }
-    val (panel, panelSafe) = panelScreens(context)
+    val (panel, panelSafe) = panelScreens(context, s.secondScreen)
     val families = remember(panel, panelSafe) { Resolutions.families(panel, panelSafe) }
     val showCustom = customPicked || s.isCustomResolution(families)
     var customBitratePicked by remember { mutableStateOf(false) }
@@ -1040,7 +1040,7 @@ private fun DisplaySettings(
     val pyrowaveOn = s.codec == "pyrowave" && pyrowaveCapable
     // The toggle is off and locked without an HDR10 listing. With one but no headroom it works,
     // and turning it on asks first, once: the picture comes out darker than SDR.
-    val hdrDisplay = remember { displayHdr(context) }
+    val hdrDisplay = remember(s.secondScreen) { displayHdr(context, s.secondScreen) }
     val hdrOn = s.hdrOn(hdrDisplay)
     var hdrWarning by remember { mutableStateOf(false) }
     SettingsGroup(

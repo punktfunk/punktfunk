@@ -206,6 +206,17 @@ black in the next stream too.
 The handheld remembers the layout for each second screen. With **Resolution** on **Native display**,
 the picture always fits the layout.
 
+## Glasses and monitors
+
+Connect display glasses or a monitor to an Android phone or tablet. The picture goes to that screen
+and the phone shows the [panel](#dual-screen-handhelds), open on the trackpad. You can hold the
+phone upright while it shows the panel. With **Resolution** on **Native display**, the stream has
+that screen's resolution and refresh rate.
+
+**Screens**, in quick actions or on the panel, switches between **Other screen** and **Mirrored**.
+With **Mirrored** the picture stays on the phone, and Android shows the phone on both screens. The
+phone remembers the choice.
+
 ## Foldable iPhone
 
 Set the phone down half open, like a laptop: the picture takes the upright half, and the flat half
