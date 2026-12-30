@@ -325,14 +325,14 @@ impl Session {
                 tokio::spawn(responder.respond(self.shown_list()));
             }
             ClipEvent::Paste { mime, responder } => {
-                // Off-task: the loop must keep serving. A paste fetches from the client
-                // only if sync is permitted when the host app asks.
+                // Off-task: the loop must keep serving.
                 tokio::spawn(fetch_into_pipe(
                     self.conn.clone(),
                     self.client_seq,
                     mime,
                     responder,
-                    self.permitted(),
+                    Arc::clone(&self.grants),
+                    Arc::clone(&self.clip_enabled),
                 ));
             }
             ClipEvent::Closed => {
@@ -531,15 +531,19 @@ async fn serve_fetch(
     }
 }
 
-/// Any failure or `enabled == false` responds empty so the host paste pipe does not hang.
+/// One host app's paste of the client's copy. Sync is read at use: after a revoke the client is
+/// not asked, and an answer in flight when the revoke lands is dropped. Any failure responds
+/// empty so the host paste pipe does not hang.
 async fn fetch_into_pipe(
     conn: ClipConn,
     seq: u32,
     mime: String,
     responder: PasteResponder,
-    enabled: bool,
+    grants: Arc<AtomicU32>,
+    enabled: Arc<AtomicBool>,
 ) {
-    if !enabled {
+    let permitted = || crate::sync_permitted(&grants, &enabled);
+    if !permitted() {
         responder.respond(Vec::new()).await;
         return;
     }
@@ -562,7 +566,8 @@ async fn fetch_into_pipe(
     })
     .await
     .ok()
-    .flatten();
+    .flatten()
+    .filter(|_| permitted());
 
     responder.respond(fetched.unwrap_or_default()).await;
 }
@@ -837,6 +842,35 @@ mod tests {
         });
         desk.wait_offer(None).await;
         assert_eq!(desk.offers(), [WIRE_TEXT]);
+    }
+
+    /// A host app pastes the client's copy, and the client answers. If sync ended in between,
+    /// the paste is empty.
+    #[tokio::test]
+    async fn a_paste_the_client_answers_after_a_revoke_is_empty() {
+        for revoked in [false, true] {
+            let desk = Board::holding(b"");
+            let r = rig(ClipTarget::Fake(Some(desk.clone()))).await;
+            r.enable(true);
+            r.copy_on_client(7, WIRE_TEXT);
+            desk.wait_offer(Some(WIRE_TEXT)).await;
+            let answer = async {
+                let (mut send, mut recv) = r.client.accept_bi().await.unwrap();
+                clipstream::read_stream_header(&mut recv).await.unwrap();
+                clipstream::read_fetch(&mut recv).await.unwrap();
+                r.enabled.store(!revoked, Ordering::SeqCst);
+                let hdr = ClipFetchHdr {
+                    status: CLIP_FETCH_OK,
+                    total_size: 4,
+                };
+                clipstream::write_fetch_hdr(&mut send, &hdr).await.unwrap();
+                clipstream::write_data(&mut send, b"copy").await.unwrap();
+            };
+            let both = async { tokio::join!(desk.paste(WIRE_TEXT), answer).0 };
+            let pasted = tokio::time::timeout(HANG, both).await.expect("a paste");
+            let want: &[u8] = if revoked { b"" } else { b"copy" };
+            assert_eq!(pasted, want, "revoked: {revoked}");
+        }
     }
 
     /// Sync is off while the old backend is gone, as the control task sets it: the client's copy
