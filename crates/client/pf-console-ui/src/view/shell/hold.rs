@@ -96,6 +96,7 @@ fn Wait(
         name,
         logo,
         cover,
+        mark,
     } = face;
     let [left, top, right, foot] = past;
     let State { bar, more, .. } = state.clone();
@@ -126,6 +127,7 @@ fn Wait(
                 name,
                 logo,
                 cover,
+                mark,
                 facts,
             }
             column { height: BOTTOM_BAND }

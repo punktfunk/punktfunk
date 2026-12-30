@@ -64,6 +64,8 @@ pub(crate) fn Coverflow(
         size: (w, h),
         at,
     };
+    // A drawn face stays with its tile.
+    let flies_as = flies_as.filter(|_| at < count && !strip.framed(at).drawn());
     rsx! {
         column {
             fill: true,
@@ -215,6 +217,22 @@ impl Painter for Strip {
 }
 
 impl Strip {
+    fn framed(&self, i: usize) -> Framed {
+        let title = &self.titles[i];
+        Framed {
+            name: title.name.clone(),
+            facts: Vec::new(),
+            front: title.front(&self.covers),
+            mark: title.mark.clone(),
+            wide: None,
+            open: false,
+            large: true,
+            badge: title.badge.clone(),
+            off: title.off,
+            words: Words::Never,
+        }
+    }
+
     /// Cover `i`, `w` by `h` px large, whose place has its middle at `x`, `y`, with the shelf at the
     /// look's number. One step off the middle a cover shrinks, fades and turns about the edge facing
     /// that; further ones hold that pose. While the shelf arrives all of them turn into it.
@@ -255,21 +273,9 @@ impl Strip {
         k: f64,
         look: &Look,
     ) {
-        let title = &self.titles[i];
         let (at, size) = (rect.center(), (rect.width().into(), rect.height().into()));
         let c = self.cover(i, (at.x.into(), at.y.into()), size, k, look);
-        let framed = Rc::new(Framed {
-            name: title.name.clone(),
-            facts: Vec::new(),
-            front: title.front(&self.covers),
-            mark: title.mark.clone(),
-            wide: None,
-            open: false,
-            large: true,
-            badge: title.badge.clone(),
-            off: title.off,
-            words: Words::Never,
-        });
+        let framed = Rc::new(self.framed(i));
         let goals: Vec<_> = (framed.goals().into_iter())
             .map(crate::anim::Spring::rest)
             .collect();

@@ -72,7 +72,7 @@ pub(crate) fn Cover(
     large: bool,
     #[props(default)] words: Words,
     /// The name that this picture has on every page that shows it: from one page to the next it then
-    /// goes as one picture. A page has a name once.
+    /// goes as one picture. A page has a name once. A drawn face stays with its tile.
     flies_as: Option<String>,
     /// It has focus, as the screen has it. A press on it is then a pick, and one on any other cover only
     /// brings focus there.
@@ -104,6 +104,7 @@ pub(crate) fn Cover(
         y: Align::Fill,
         air: 0.0,
     };
+    let flies_as = flies_as.filter(|_| !framed.drawn());
     let goals = framed.goals();
     let picture = Flown(framed.picture(), goals.clone());
     let numbers = Numbers(goals, Speed::Eased(fade::APPEAR));

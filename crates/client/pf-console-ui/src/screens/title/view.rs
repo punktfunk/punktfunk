@@ -13,6 +13,7 @@ use crate::screens::{Ctx, Titles};
 use crate::theme::{corner, is_short, size, space, Tone, Type, Width};
 use crate::view::kit::{Blocks, Button, Facts, Leading, Pairs, PicturePage};
 use crate::view::{prelude::*, Drawn};
+use crate::widgets::cover::has_mark;
 use crate::widgets::framed::Front;
 use pf_client_core::library::{age_line, override_value, ArtKind, GameStats};
 use pf_client_core::library_layout::played;
@@ -37,6 +38,8 @@ pub(crate) struct Face {
     pub(crate) logo: Option<Pic>,
     /// Where nothing wide is behind it, the title's cover stands on the page.
     pub(crate) cover: Option<Front>,
+    /// The mark that a launcher has on its cover while that has no picture.
+    pub(crate) mark: Option<String>,
 }
 
 impl Large {
@@ -59,6 +62,7 @@ impl Large {
             },
             logo: self.logo.clone().flatten(),
             cover: front,
+            mark: has_mark(&game.icon).then(|| game.icon.clone()),
         }
     }
 }
@@ -99,6 +103,7 @@ pub(crate) fn View(
         name,
         logo,
         cover,
+        mark,
     } = face;
     let mut room = use_signal(|| (0.0, 0.0));
     let dark = behind != Behind::Nothing;
@@ -166,6 +171,7 @@ pub(crate) fn View(
                 name,
                 logo,
                 cover,
+                mark,
                 facts: (!line.is_empty()).then(|| rsx! { Facts { facts: line, tone: Tone::FULL } }),
                 actions: rsx! { {buttons} },
                 children: blocks,

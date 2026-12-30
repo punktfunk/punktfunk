@@ -179,6 +179,16 @@ impl Framed {
             .into()
     }
 
+    /// A face is drawn in place of its picture: the mark or the name.
+    pub(crate) fn drawn(&self) -> bool {
+        match self.front {
+            _ if self.open => false,
+            Front::Name => true,
+            Front::Waits => self.mark.is_some(),
+            Front::Picture(_) => false,
+        }
+    }
+
     pub(crate) fn picture(&self) -> Picture {
         Picture {
             front: match &self.front {

@@ -99,6 +99,7 @@ pub(crate) fn Pill(
             focusable: onpress.map(|_| pill.now(&|_, _, _, _| {}, (0.0, 0.0), corner)),
             label,
             number: knob,
+            crossfades: true,
             painter: Painted::new(pill),
             aims: aims.is_some(),
             onpress: move |e: Event<()>| {

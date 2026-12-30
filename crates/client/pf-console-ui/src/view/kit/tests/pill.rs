@@ -1,7 +1,7 @@
 //! A row of choices, drawn as pills, over a notice whose button leads elsewhere.
 
 use super::*;
-use crate::view::kit::{Notice, Pill};
+use crate::view::kit::{Facts, Notice, Pill};
 use crate::widgets::{Look, Size};
 
 const WORDS: [&str; 3] = ["Recent", "A-Z", "Size"];
@@ -171,4 +171,46 @@ fn a_smaller_pill_is_one_of_a_smaller_scale() {
     let all = Rect::from_wh(200.0, 60.0);
     assert!(whole.brightest(all) > 200, "it shows");
     assert!(small.same(&whole, all));
+}
+
+fn labelled(word: &'static str) -> Element {
+    rsx! {
+        column {
+            Pill { label: word }
+            Facts { facts: vec![word.to_owned(), "4K".to_owned()] }
+        }
+    }
+}
+
+/// The words of a pill and of a line of facts fade over to other ones, and what stays the same does not
+/// blink.
+#[test]
+fn other_words_take_over_by_a_crossfade() {
+    let fonts = crate::theme::test_fonts(&[]);
+    let (ui, rect, dt) = (Frame::default(), Rect::from_wh(600.0, 200.0), 1.0 / 60.0);
+    let canvas = skia_safe::utils::new_null_canvas();
+    let mut host = Host::new(labelled);
+    let mut words = |shows: &'static str| {
+        crate::textprobe::begin();
+        let same = |_: &mut Host<&'static str>, (): ()| shows;
+        Host::frame(
+            &mut host,
+            |h| h,
+            shows,
+            &canvas,
+            &ui,
+            &fonts,
+            rect,
+            1.0,
+            dt,
+            same,
+        );
+        let runs = crate::textprobe::end();
+        ["Recent", "Size", "4K"].map(|w| runs.iter().filter(|r| r.text == w).count())
+    };
+    (0..60).for_each(|_| _ = words("Recent"));
+    assert_eq!(words("Recent"), [2, 0, 1]);
+    assert_eq!(words("Size"), [2, 2, 2], "both are there on the way");
+    (0..60).for_each(|_| _ = words("Size"));
+    assert_eq!(words("Size"), [0, 2, 1]);
 }

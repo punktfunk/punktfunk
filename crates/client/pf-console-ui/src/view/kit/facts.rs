@@ -31,7 +31,7 @@ pub(crate) fn Facts(
     #[props(default = Tone::SECOND)] tone: Tone,
 ) -> Element {
     rsx! {
-        paint { least: 0.0, painter: Painted::new(Line { facts, style, tone }) }
+        paint { least: 0.0, crossfades: true, painter: Painted::new(Line { facts, style, tone }) }
     }
 }
 

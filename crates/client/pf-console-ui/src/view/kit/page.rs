@@ -696,6 +696,8 @@ pub(crate) fn PicturePage(
     name: String,
     logo: Option<Pic>,
     cover: Option<Front>,
+    /// The mark on that while it has no picture.
+    mark: Option<String>,
     /// A line of [`Facts`](super::Facts), or a state and its spinner.
     facts: Option<Element>,
     /// The buttons, the first action before the others.
@@ -745,7 +747,7 @@ pub(crate) fn PicturePage(
             if let Some(front) = cover {
                 Cover {
                     id: "cover",
-                    title: Title { name: name.clone(), ..Title::default() },
+                    title: Title { name: name.clone(), mark, ..Title::default() },
                     front,
                     // On a low screen it ends over the legend, as the words do.
                     height: (COVER_W / TALL).min(area().h - foot),
