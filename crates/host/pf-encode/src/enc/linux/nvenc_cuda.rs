@@ -680,6 +680,28 @@ fn shrink_rgba(rgba: &[u8], w: u32, h: u32, tw: u32, th: u32) -> Vec<u8> {
     out
 }
 
+/// The pointer bitmap a slot blend uploads: shrunk to `to` for a reframed picture, PQ-encoded
+/// for a PQ one. It shrinks as sRGB and encodes after, because a mean of PQ codes darkens the
+/// pointer's edge.
+fn blend_bitmap(
+    ov: &pf_frame::CursorOverlay,
+    to: Option<(u32, u32)>,
+    pq: bool,
+) -> std::sync::Arc<Vec<u8>> {
+    match to {
+        Some((w, h)) => {
+            let small = shrink_rgba(&ov.rgba, ov.w, ov.h, w, h);
+            std::sync::Arc::new(if pq {
+                pf_frame::hdr::srgb_rgba_to_pq(&small)
+            } else {
+                small
+            })
+        }
+        None if pq => ov.pq_rgba(),
+        None => ov.rgba.clone(),
+    }
+}
+
 fn slot_fmt_of(fmt: nv::NV_ENC_BUFFER_FORMAT) -> SlotFormat {
     match fmt {
         nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV444 => SlotFormat::Yuv444,
@@ -1545,10 +1567,11 @@ impl NvencCudaEncoder {
         }
         if let Some(r) = &self.reframe {
             let (crop, out) = (r.crop, r.out);
+            let pq = pq_input(self.facts.hdr_asked, captured.format);
             self.vk_blend
                 .as_mut()
                 .expect("a Vk ring implies the slot device")
-                .reframe(&target, &dst, fmt, crop, out)
+                .reframe(&target, &dst, fmt, crop, out, pq)
                 .inspect_err(|_| super::vk_util::reject_dmabuf(d, "nvenc reframe"))
                 .context("NVENC (Linux): reframe")?;
         }
@@ -1718,7 +1741,7 @@ impl NvencCudaEncoder {
                 if self.worker_cursor.decide(key) == Verdict::Upload {
                     let rgba = if pq { ov.pq_rgba() } else { ov.rgba.clone() };
                     worker
-                        .set_cursor(ov.serial, ov.w, ov.h, &rgba)
+                        .set_cursor(ov.serial, ov.w, ov.h, pq, &rgba)
                         .inspect_err(|_| self.worker_cursor.forget())?;
                 }
                 Some(pf_zerocopy::CursorRect {
@@ -2278,12 +2301,13 @@ impl NvencCudaEncoder {
                     self.copy_into(buf, stage.ptr, stage.pitch, u64::from(stage.height), true)
                 }?;
                 let (crop, out) = (r.crop, r.out);
+                let pq = pq_input(self.facts.hdr_asked, captured.format);
                 let (vk, SlotSurface::Vk(dst)) = (self.vk_blend.as_mut(), &self.ring[slot].surface)
                 else {
                     bail!("NVENC (Linux): a reframing session without Vulkan slots");
                 };
                 vk.expect("a Vk ring implies the slot device")
-                    .reframe(&stage, dst, fmt, crop, out)
+                    .reframe(&stage, dst, fmt, crop, out, pq)
                     .context("NVENC (Linux): reframe")?;
             }
             None => self.copy_into_slot(buf, slot, !ordered)?,
@@ -2335,13 +2359,9 @@ impl NvencCudaEncoder {
             pq,
         };
         if self.cursor.decide(key) == Verdict::Upload {
-            let src = if pq { ov.pq_rgba() } else { ov.rgba.clone() };
-            let scaled = self
-                .reframe
-                .is_some()
-                .then(|| shrink_rgba(&src, ov.w, ov.h, cw, ch));
+            let rgba = blend_bitmap(ov, self.reframe.is_some().then_some((cw, ch)), pq);
             // Quiesces in-flight ordered blends before touching staging.
-            vk.upload_cursor(scaled.as_deref().unwrap_or(&src), cw, ch);
+            vk.upload_cursor(&rgba, cw, ch, pq);
         }
         // `surfW` = content width. Pixels past content land in cropped padding.
         let (fmt, width) = (slot_fmt_of(self.s.buffer_fmt), self.s.width);

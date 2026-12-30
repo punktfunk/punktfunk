@@ -459,6 +459,51 @@ fragment float4 pf_frag_hdr_linear_latched(VOut in [[stage_in]], constant Latch&
     float3 pq = sampleRgb(l.luma, l.chroma, in.luv, in.uv, in.upscale, l.csc);
     return float4(pqToLinearP3(pq, l.target), 1.0);
 }
+
+// 3 sin(px) sin(px/3) / px^2, on one sine: sin(3a) = 3 sin(a) - 4 sin^3(a).
+static inline float lanczos3(float x) {
+    x = abs(x);
+    if (x < 1e-5) return 1.0;
+    if (x >= 3.0) return 0.0;
+    float px = M_PI_F * x;
+    float t = sin(px / 3.0);
+    t *= t;
+    return 3.0 * t * (3.0 - 4.0 * t) / (px * px);
+}
+
+// One axis of the scale for a PQ luma plane larger than its target: Lanczos-3, widened by the
+// downscale ratio, on light. Averaged PQ codes darken thin bright lines and ring far above white.
+// The x pass decodes each tap to nits, the y pass encodes, and no result leaves its taps' range.
+// `gain` and `offset` turn a sample into a PQ signal in 0..1 (`neutralLuma` in Swift).
+constant bool FILTER_Y [[function_constant(0)]];
+struct LumaAxis { float origin; float step; float gain; float offset; };
+
+kernel void pf_pq_luma(texture2d<float, access::read> src [[texture(0)]],
+                       texture2d<float, access::write> dst [[texture(1)]],
+                       constant LumaAxis& a [[buffer(0)]],
+                       uint2 at [[thread_position_in_grid]]) {
+    if (at.x >= dst.get_width() || at.y >= dst.get_height()) return;
+    float s = a.origin + (float(FILTER_Y ? at.y : at.x) + 0.5) * a.step;
+    // A 10x downscale still fits the 64 taps.
+    float stretch = clamp(a.step, 1.0, 10.0);
+    float support = 3.0 * stretch;
+    int first = int(floor(s - support - 0.5)) + 1;
+    int last = min(int(ceil(s + support - 0.5)) - 1, first + 63);
+    int edge = int(FILTER_Y ? src.get_height() : src.get_width()) - 1;
+    float sum = 0.0, total = 0.0, low = 10000.0, high = 0.0;
+    for (int i = first; i <= last; i++) {
+        uint tap = uint(clamp(i, 0, edge));
+        float v = src.read(FILTER_Y ? uint2(at.x, tap) : uint2(tap, at.y)).r;
+        float nits = FILTER_Y ? v : 10000.0 * pqEotf(saturate(v * a.gain + a.offset));
+        float w = lanczos3((float(i) + 0.5 - s) / stretch);
+        sum += w * nits;
+        total += w;
+        low = min(low, nits);
+        high = max(high, nits);
+    }
+    float nits = clamp(sum / total, low, high);
+    dst.write(FILTER_Y ? (pqOetf(nits / 10000.0) - a.offset) / a.gain : nits, at);
+}
 """
 
 public final class MetalVideoPresenter {
@@ -500,9 +545,9 @@ public final class MetalVideoPresenter {
     private let pipelinePlanarHDR: MTLRenderPipelineState
     private let pipelinePlanarToneMap: MTLRenderPipelineState?
     private let textureCache: CVMetalTextureCache
-    /// Apple's Lanczos scaler for luma whenever the render target is smaller than the frame; nil
-    /// without MPS or under `PUNKTFUNK_DOWNSCALE=bicubic` (the shader's Catmull-Rom scales then).
-    /// Render-thread confined, like `scaledLuma`, the reused target it writes.
+    /// Apple's Lanczos scaler for SDR luma whenever the render target is smaller than the frame; nil
+    /// without MPS or under `PUNKTFUNK_DOWNSCALE=bicubic`, and then the shader's Catmull-Rom scales
+    /// PQ and SDR alike. Render-thread confined, like `scaledLuma`, the reused target it writes.
     private lazy var lanczos: MPSImageLanczosScale? = {
         guard ProcessInfo.processInfo.environment["PUNKTFUNK_DOWNSCALE"] != "bicubic",
               MPSSupportsMTLDevice(device)
@@ -512,6 +557,8 @@ public final class MetalVideoPresenter {
         return kernel
     }()
     private var scaledLuma: MTLTexture?
+    /// The image between `scalePQLuma`'s two passes, in nits: the target's width, luma's height.
+    private var lumaNits: MTLTexture?
     /// What `upscaling(env:setting:)` chose for this presenter.
     private let upscaling: (superResolution: Bool, metalFX: Bool)
 
@@ -630,6 +677,8 @@ public final class MetalVideoPresenter {
         let planarToneMap: MTLRenderPipelineState?
         /// The late-latch twins of `sdr`, `sdr10` and `hdr`; the tone-map variants have none.
         let latchedSDR, latchedSDR10, latchedHDR: MTLRenderPipelineState
+        /// `scalePQLuma`'s two passes.
+        let pqLumaX, pqLumaY: MTLComputePipelineState
     }
 
     /// Compiled once per process: the source and its env lever never change, and every session
@@ -648,6 +697,8 @@ public final class MetalVideoPresenter {
         let latchedSDR: MTLRenderPipelineState
         let latchedSDR10: MTLRenderPipelineState
         let latchedHDR: MTLRenderPipelineState
+        let pqLumaX: MTLComputePipelineState
+        let pqLumaY: MTLComputePipelineState
         do {
             // DEBUG A/B lever: PUNKTFUNK_BILINEAR_LUMA=1 compiles the shader with Catmull-Rom OFF
             // (plain bilinear luma) by prepending a #define ahead of the source. Default (unset) is
@@ -723,6 +774,15 @@ public final class MetalVideoPresenter {
             latchedSDR10 = try latched("pf_frag_latched", sdr10Drawable)
             latchedHDR = try latched(
                 linear ? "pf_frag_hdr_linear_latched" : "pf_frag_latched", hdrDrawable)
+            func pqLuma(filterY: Bool) throws -> MTLComputePipelineState {
+                let values = MTLFunctionConstantValues()
+                var filterY = filterY
+                values.setConstantValue(&filterY, type: .bool, index: 0)
+                return try device.makeComputePipelineState(
+                    function: library.makeFunction(name: "pf_pq_luma", constantValues: values))
+            }
+            pqLumaX = try pqLuma(filterY: false)
+            pqLumaY = try pqLuma(filterY: true)
         } catch {
             return nil
         }
@@ -732,7 +792,8 @@ public final class MetalVideoPresenter {
             hdrToneMap: pipelineHDRToneMap, planar: pipelinePlanar,
             planarSDR10: pipelinePlanarSDR10,
             planarHDR: pipelinePlanarHDR, planarToneMap: pipelinePlanarToneMap,
-            latchedSDR: latchedSDR, latchedSDR10: latchedSDR10, latchedHDR: latchedHDR)
+            latchedSDR: latchedSDR, latchedSDR10: latchedSDR10, latchedHDR: latchedHDR,
+            pqLumaX: pqLumaX, pqLumaY: pqLumaY)
     }()
 
     /// Compiles the shader library and pipelines on the calling thread. Run at launch, off the
@@ -1379,7 +1440,7 @@ public final class MetalVideoPresenter {
         return encodePresent(
             decodedSize: decodedSize, targetFromLayout: targetFromLayout, pipeline: pipeline,
             presentAtMediaTime: presentAtMediaTime, providedDrawable: drawable,
-            onPresented: onPresented, luma: lumaTexture, source: pixelBuffer,
+            onPresented: onPresented, luma: lumaTexture, csc: csc, source: pixelBuffer,
             // Hold the CVMetalTextures + source pixel buffer (its IOSurface) alive until the GPU
             // finishes sampling — releasing them at scope exit could free the backing mid-read.
             keepAlive: [luma, chroma, pixelBuffer]
@@ -1425,7 +1486,7 @@ public final class MetalVideoPresenter {
             decodedSize: CGSize(width: planes.width, height: planes.height),
             targetFromLayout: targetFromLayout, pipeline: planarPipeline,
             presentAtMediaTime: presentAtMediaTime, providedDrawable: drawable,
-            onPresented: onPresented, luma: planes.y,
+            onPresented: onPresented, luma: planes.y, csc: csc,
             // The ring textures stay valid by ring depth; retaining them here also pins the
             // slot's set until the sample completes (mirrors the biplanar keep-alive).
             keepAlive: [planes.y, planes.cb, planes.cr]
@@ -1439,7 +1500,8 @@ public final class MetalVideoPresenter {
 
     /// The shared present tail of `render`/`renderPlanar`: size the drawable, encode one
     /// fullscreen triangle with `pipeline` (`luma` through `lumaForTarget` at index 0, `bind` the
-    /// rest), schedule the present and the on-glass callback. A biplanar `source` goes through
+    /// rest), schedule the present and the on-glass callback. `csc` is the frame's rows, which
+    /// `bind` hands the shader as well. A biplanar `source` goes through
     /// super resolution first where that applies, and its result's planes are drawn instead.
     /// While the upscaler applies, the triangle draws into its input and the scaler fills the
     /// drawable.
@@ -1454,7 +1516,8 @@ public final class MetalVideoPresenter {
         decodedSize: CGSize, targetFromLayout: CGSize, pipeline: MTLRenderPipelineState,
         presentAtMediaTime: CFTimeInterval?, providedDrawable: CAMetalDrawable? = nil,
         onPresented: ((Int64?) -> Void)?,
-        luma decodedLuma: MTLTexture, source: CVPixelBuffer? = nil, keepAlive: [Any],
+        luma decodedLuma: MTLTexture, csc: CscUniform, source: CVPixelBuffer? = nil,
+        keepAlive: [Any],
         bind: (MTLRenderCommandEncoder) -> Void
     ) -> Bool {
         // The drawable takes the layer's pixel size (staged by SessionPresenter.layout), so this draw
@@ -1480,7 +1543,7 @@ public final class MetalVideoPresenter {
         let luma = resolved.flatMap { CVMetalTextureGetTexture($0.luma) } ?? decodedLuma
         let upscaled = upscaleTarget(luma: luma, drawable: target.texture)
         let (lumaTexture, uvRects) = upscaled.map { (luma, $0.rects) }
-            ?? lumaForTarget(luma, target: target.texture, commandBuffer: commandBuffer)
+            ?? lumaForTarget(luma, csc: csc, target: target.texture, commandBuffer: commandBuffer)
         var rects = uvRects
 
         let pass = MTLRenderPassDescriptor()
@@ -1595,42 +1658,99 @@ public final class MetalVideoPresenter {
 
     /// Luma to bind for a draw into `target`, with the UV rects that sample it. The plane itself
     /// when the visible region is not larger than the target; otherwise that region Lanczos-scaled
-    /// to the target's size, sampled over the unit square. r16Float holds a 10-bit code to within
-    /// one step and is writable and filterable on every Apple GPU. The shader filters luma only
+    /// to the target's size, sampled over the unit square: a PQ picture's by `scalePQLuma`, whether
+    /// it then passes through or tone-maps, an SDR one's by `lanczos`. The shader filters luma only
     /// while it resamples: a 1:1 plane on the pixel grid, or the Lanczos output, takes one tap.
-    /// RENDER THREAD.
-    private func lumaForTarget(
-        _ luma: MTLTexture, target: MTLTexture, commandBuffer: MTLCommandBuffer
+    /// RENDER THREAD. Internal for tests.
+    func lumaForTarget(
+        _ luma: MTLTexture, csc: CscUniform, target: MTLTexture, commandBuffer: MTLCommandBuffer
     ) -> (MTLTexture, UvRects) {
         let visible = visibleLuma(
             size: CGSize(width: luma.width, height: luma.height), target: target)
-        guard !visible.fits, let lanczos = lanczos else { return (luma, visible.rects) }
-        let src = visible.src
-        let cropW = visible.crop.width, cropH = visible.crop.height
-        if scaledLuma?.width != target.width || scaledLuma?.height != target.height {
-            let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .r16Float, width: target.width, height: target.height,
-                mipmapped: false)
-            desc.usage = [.shaderRead, .shaderWrite]
-            desc.storageMode = .private
-            scaledLuma = device.makeTexture(descriptor: desc)
+        guard !visible.fits, let lanczos,
+              let scaled = scratch(&scaledLuma, width: target.width, height: target.height)
+        else { return (luma, visible.rects) }
+        let origin = CGPoint(
+            x: visible.src.minX * CGFloat(luma.width), y: visible.src.minY * CGFloat(luma.height))
+        if hdrActive {
+            guard scalePQLuma(
+                luma, crop: CGRect(origin: origin, size: visible.crop), csc: csc, into: scaled,
+                commandBuffer: commandBuffer)
+            else { return (luma, visible.rects) }
+        } else {
+            // Scale + translate in destination pixels (MPSImageResampling.h): the visible region
+            // fills the target exactly.
+            let sx = Double(target.width) / Double(visible.crop.width)
+            let sy = Double(target.height) / Double(visible.crop.height)
+            var transform = MPSScaleTransform(
+                scaleX: sx, scaleY: sy,
+                translateX: -Double(origin.x) * sx, translateY: -Double(origin.y) * sy)
+            withUnsafePointer(to: &transform) { lanczos.scaleTransform = $0 }
+            lanczos.encode(
+                commandBuffer: commandBuffer, sourceTexture: luma, destinationTexture: scaled)
         }
-        guard let scaledLuma else { return (luma, visible.rects) }
-        // Scale + translate in destination pixels (MPSImageResampling.h): the visible region
-        // fills the target exactly.
-        let sx = Double(target.width) / Double(cropW), sy = Double(target.height) / Double(cropH)
-        var transform = MPSScaleTransform(
-            scaleX: sx, scaleY: sy,
-            translateX: -Double(src.minX * CGFloat(luma.width)) * sx,
-            translateY: -Double(src.minY * CGFloat(luma.height)) * sy)
-        withUnsafePointer(to: &transform) { lanczos.scaleTransform = $0 }
-        lanczos.encode(
-            commandBuffer: commandBuffer, sourceTexture: luma, destinationTexture: scaledLuma)
         return (
-            scaledLuma,
+            scaled,
             UvRects(
                 frame: visible.rects.frame, luma: SIMD4<Float>(0, 0, 1, 1),
                 mode: SIMD4<Float>(0, 0, 0, 0)))
+    }
+
+    /// `texture`, remade when its size changes. r16Float holds a 10-bit code to within one step
+    /// and light in nits to a tenth of a code, and is writable and filterable on every Apple GPU.
+    private func scratch(_ texture: inout MTLTexture?, width: Int, height: Int) -> MTLTexture? {
+        if texture?.width != width || texture?.height != height {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .r16Float, width: width, height: height, mipmapped: false)
+            desc.usage = [.shaderRead, .shaderWrite]
+            desc.storageMode = .private
+            texture = device.makeTexture(descriptor: desc)
+        }
+        return texture
+    }
+
+    /// Scale `crop` (texels) of a PQ luma plane to fill `target`, x then y, in light
+    /// (`pf_pq_luma`). It lands on the pixels `lanczos` would fill. false when Metal gives no
+    /// texture or encoder. RENDER THREAD.
+    private func scalePQLuma(
+        _ luma: MTLTexture, crop: CGRect, csc: CscUniform, into target: MTLTexture,
+        commandBuffer: MTLCommandBuffer
+    ) -> Bool {
+        guard let pipelines = Self.pipelines,
+              let nits = scratch(&lumaNits, width: target.width, height: luma.height),
+              let encoder = commandBuffer.makeComputeCommandEncoder()
+        else { return false }
+        let (gain, offset) = Self.neutralLuma(csc, eightBit: luma.pixelFormat == .r8Unorm)
+        func pass(
+            _ pipeline: MTLComputePipelineState, from source: MTLTexture, to out: MTLTexture,
+            origin: CGFloat, step: CGFloat
+        ) {
+            var axis = LumaAxis(
+                origin: Float(origin), step: Float(step), gain: gain, offset: offset)
+            encoder.setComputePipelineState(pipeline)
+            encoder.setTexture(source, index: 0)
+            encoder.setTexture(out, index: 1)
+            encoder.setBytes(&axis, length: MemoryLayout<LumaAxis>.stride, index: 0)
+            // Whole groups, trimmed in the kernel: an A10X Apple TV has no partial ones.
+            encoder.dispatchThreadgroups(
+                MTLSize(width: (out.width + 7) / 8, height: (out.height + 7) / 8, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        }
+        pass(pipelines.pqLumaX, from: luma, to: nits,
+             origin: crop.minX, step: crop.width / CGFloat(target.width))
+        pass(pipelines.pqLumaY, from: nits, to: target,
+             origin: crop.minY, step: crop.height / CGFloat(target.height))
+        encoder.endEncoding()
+        return true
+    }
+
+    /// What turns a luma sample into the signal of a neutral colour: the rows with chroma at its
+    /// centre, code 128 (512 at 10 bits, in the top bits of 16).
+    private static func neutralLuma(
+        _ csc: CscUniform, eightBit: Bool
+    ) -> (gain: Float, offset: Float) {
+        let centre: Float = eightBit ? 128.0 / 255.0 : 512.0 * 64.0 / 65535.0
+        return (csc.r0.x, csc.r0.w + (csc.r0.y + csc.r0.z) * centre)
     }
 
     /// The visible part of a luma plane of `size` (the staged source rect) as the rects that
@@ -1813,6 +1933,12 @@ struct UvRects {
     var frame: SIMD4<Float>
     var luma: SIMD4<Float>
     var mode: SIMD4<Float>
+}
+
+/// `LumaAxis` in the shader: where the axis starts in the source, its texels per target pixel,
+/// and `neutralLuma`.
+private struct LumaAxis {
+    var origin, step, gain, offset: Float
 }
 
 /// `Latch` in the shader, field for field: the vertex rects first, so one buffer serves both

@@ -545,11 +545,17 @@ float main(float4 pos : SV_POSITION) : SV_TARGET {
 }
 ";
 
-/// PyroWave chroma: half-res interleaved CbCr into `R8G8_UNORM`. Left-sited
-/// (H.273 type 0) [1 2 1] over columns p.x-1..p.x+1, then BT.709 full-range Cb/Cr —
-/// the same as `rgb2yuv.comp`. Even dimensions keep p.x+1 in-bounds.
+/// PyroWave chroma: half-res interleaved CbCr into `R8G8_UNORM`. Left-sited (H.273 type 0)
+/// [1 2 1] over columns p.x-1..p.x+1, averaged in light, then BT.709 full-range Cb/Cr of the
+/// sRGB-coded mean. Six equal taps keep their coded value. Even dimensions keep p.x+1 in-bounds.
 const PYRO_UV_PS: &str = r"
 Texture2D<float4> tx : register(t0);
+float3 srgb_to_light(float3 e) {
+    return e <= 0.04045 ? e / 12.92 : pow((e + 0.055) / 1.055, 2.4);
+}
+float3 light_to_srgb(float3 l) {
+    return l <= 0.0031308 ? l * 12.92 : 1.055 * pow(l, 1.0 / 2.4) - 0.055;
+}
 float2 main(float4 pos : SV_POSITION) : SV_TARGET {
     int2 p = int2(pos.xy) * 2;
     int2 l = int2(max(p.x - 1, 0), p.y);
@@ -559,7 +565,13 @@ float2 main(float4 pos : SV_POSITION) : SV_TARGET {
     float3 c11 = tx.Load(int3(p + int2(1,1), 0)).rgb;
     float3 cl0 = tx.Load(int3(l,             0)).rgb;
     float3 cl1 = tx.Load(int3(l + int2(0,1), 0)).rgb;
-    float3 a = (cl0 + 2.0 * c00 + c10 + cl1 + 2.0 * c01 + c11) * 0.125;
+    float3 lo = min(min(min(c00, c10), min(c01, c11)), min(cl0, cl1));
+    float3 hi = max(max(max(c00, c10), max(c01, c11)), max(cl0, cl1));
+    float3 a = c00;
+    [branch] if (any(lo != hi)) {
+        a = light_to_srgb((srgb_to_light(cl0) + 2.0 * srgb_to_light(c00) + srgb_to_light(c10)
+            + srgb_to_light(cl1) + 2.0 * srgb_to_light(c01) + srgb_to_light(c11)) * 0.125);
+    }
     float u = 128.0/255.0 - 0.1146*a.r - 0.3854*a.g + 0.5000*a.b;
     float v = 128.0/255.0 + 0.5000*a.r - 0.4542*a.g - 0.0458*a.b;
     return float2(u, v);
@@ -978,5 +990,175 @@ mod tests {
         let first = compile_shader(HDR_VS, c"vs_5_0").expect("compile");
         let second = compile_shader(HDR_VS, c"vs_5_0").expect("compile");
         assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    /// The SDR PyroWave chroma pass on WARP against an f64 reference: the [1 2 1] average of
+    /// light, centred on the left pixel of each pair. A flat picture keeps its own colour.
+    #[test]
+    fn pyrowave_sdr_chroma_averages_light() {
+        use pf_frame::d3d11_map::MappedSubresource;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11CreateDevice, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+            D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+            D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_SAMPLE_DESC,
+        };
+        const W: usize = 16;
+        const H: usize = 8;
+        type Picture = fn(usize, usize) -> [u8; 3];
+        let pictures: [(&str, Picture); 4] = [
+            ("vertical edge", |x, _| {
+                if x < 7 {
+                    [255, 0, 0]
+                } else {
+                    [0, 255, 255]
+                }
+            }),
+            ("1 px columns", |x, _| [[0, 0, 0], [255, 0, 0]][x % 2]),
+            ("1 px rows", |_, y| [[10, 20, 60], [255, 220, 0]][y % 2]),
+            ("flat", |_, _| [200, 30, 90]),
+        ];
+
+        let (mut device, mut context) = (None, None);
+        // SAFETY: plain device creation; both out-params are live locals.
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                Default::default(),
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        }
+        .expect("WARP device");
+        let (device, context) = (device.expect("device"), context.expect("context"));
+        let texture = |w: usize, h: usize, format, bind: u32, init: Option<&[u8]>| {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: w as u32,
+                Height: h as u32,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: if bind == 0 {
+                    D3D11_USAGE_STAGING
+                } else {
+                    D3D11_USAGE_DEFAULT
+                },
+                BindFlags: bind,
+                CPUAccessFlags: if bind == 0 {
+                    D3D11_CPU_ACCESS_READ.0 as u32
+                } else {
+                    0
+                },
+                ..Default::default()
+            };
+            let data = init.map(|b| D3D11_SUBRESOURCE_DATA {
+                pSysMem: b.as_ptr().cast(),
+                SysMemPitch: w as u32 * 4,
+                SysMemSlicePitch: 0,
+            });
+            let mut t: Option<ID3D11Texture2D> = None;
+            // SAFETY: `desc` is a local; `data`, when present, points into `init`, which holds
+            // `h` rows of `w * 4` bytes and outlives this synchronous call.
+            unsafe {
+                device.CreateTexture2D(&desc, data.as_ref().map(|d| d as *const _), Some(&mut t))
+            }
+            .expect("texture");
+            t.expect("texture")
+        };
+
+        let pass = BgraToYuvPlanes::new(&device, false, false, false).expect("pass");
+        for (name, picture) in pictures {
+            let bytes: Vec<u8> = (0..W * H)
+                .flat_map(|i| {
+                    let [r, g, b] = picture(i % W, i / W);
+                    [b, g, r, 255]
+                })
+                .collect();
+            let bound = D3D11_BIND_RENDER_TARGET.0 as u32;
+            let src = texture(
+                W,
+                H,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                Some(&bytes),
+            );
+            let y = texture(W, H, DXGI_FORMAT_R8_UNORM, bound, None);
+            let uv = texture(W / 2, H / 2, DXGI_FORMAT_R8G8_UNORM, bound, None);
+            let staging = texture(W / 2, H / 2, DXGI_FORMAT_R8G8_UNORM, 0, None);
+            let (mut srv, mut y_rtv, mut uv_rtv) = (None, None, None);
+            // SAFETY: view creation on live textures of this device with live out-params, then a
+            // copy between two same-size, same-format textures of it.
+            unsafe {
+                device
+                    .CreateShaderResourceView(&src, None, Some(&mut srv))
+                    .expect("srv");
+                device
+                    .CreateRenderTargetView(&y, None, Some(&mut y_rtv))
+                    .expect("y rtv");
+                device
+                    .CreateRenderTargetView(&uv, None, Some(&mut uv_rtv))
+                    .expect("uv rtv");
+                pass.convert(
+                    &context,
+                    &srv.expect("srv"),
+                    &y_rtv.expect("y rtv"),
+                    &uv_rtv.expect("uv rtv"),
+                    W as u32,
+                    H as u32,
+                )
+                .expect("convert");
+                context.CopyResource(&staging, &uv);
+            }
+            let map = MappedSubresource::texture(&context, &staging, D3D11_MAP_READ).expect("map");
+            for (by, bx) in (0..H / 2).flat_map(|by| (0..W / 2).map(move |bx| (by, bx))) {
+                let mut light = [0f64; 3];
+                for (x, k) in [((2 * bx).max(1) - 1, 1.0), (2 * bx, 2.0), (2 * bx + 1, 1.0)] {
+                    for row in [2 * by, 2 * by + 1] {
+                        for (sum, v) in light.iter_mut().zip(picture(x, row)) {
+                            let e = f64::from(v) / 255.0;
+                            *sum += k / 8.0
+                                * if e <= 0.04045 {
+                                    e / 12.92
+                                } else {
+                                    ((e + 0.055) / 1.055).powf(2.4)
+                                };
+                        }
+                    }
+                }
+                let [r, g, b] = light.map(|l| {
+                    if l <= 0.003_130_8 {
+                        l * 12.92
+                    } else {
+                        1.055 * l.powf(1.0 / 2.4) - 0.055
+                    }
+                });
+                let want = [
+                    128.0 + 255.0 * (-0.1146 * r - 0.3854 * g + 0.5 * b),
+                    128.0 + 255.0 * (0.5 * r - 0.4542 * g - 0.0458 * b),
+                ]
+                .map(|v| v.clamp(0.0, 255.0));
+                let at = by * map.row_pitch() + bx * 2;
+                for (k, want) in want.into_iter().enumerate() {
+                    let got = f64::from(map[at + k]);
+                    assert!(
+                        (got - want).abs() <= 0.6,
+                        "{name} plane {k} at {bx},{by}: {got}, want {want:.2}"
+                    );
+                }
+            }
+        }
     }
 }

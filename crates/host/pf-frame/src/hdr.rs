@@ -240,8 +240,9 @@ pub fn av1_insert_before_frame(au: &mut Vec<u8>, obus: &[u8]) -> bool {
 }
 
 /// Straight-alpha sRGB RGBA re-encoded for a BT.2020 PQ frame: linearised, converted to BT.2020
-/// (BT.2087), put at 203-nit SDR white and PQ-encoded to 8 bits. Alpha is unchanged, so the
-/// blend over PQ codes shows the pointer at UI white instead of the display's peak.
+/// (BT.2087), put at 203-nit SDR white and PQ-encoded to 8 bits, so the pointer shows at UI
+/// white instead of the display's peak. Alpha is unchanged. It is a share of light: mixing PQ
+/// codes with it darkens a soft edge.
 pub fn srgb_rgba_to_pq(rgba: &[u8]) -> Vec<u8> {
     fn linear(v: u8) -> f64 {
         let c = f64::from(v) / 255.0;
