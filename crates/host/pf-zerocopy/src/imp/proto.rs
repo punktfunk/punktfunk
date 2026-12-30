@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped on any wire change. Echoed in [`Reply::Ready`]; the host refuses a mismatch. The
 /// encode-worker binary is a separate file, so a mismatch there is a stale install.
-pub const PROTO_VERSION: u32 = 8;
+pub const PROTO_VERSION: u32 = 9;
 
 /// Compared in the handshake as well: the protocol can stay still while the convert moves.
 pub const WORKSPACE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -112,7 +112,8 @@ pub enum Request {
 
 /// A dmabuf as the fused convert reads it. `fd` is process-local and never on the wire: the
 /// worker fills it from its cache. `plane1` is a producer NV12's chroma `(offset, stride)` in
-/// the same fd; the worker copies such a frame into the slot instead of converting it.
+/// the same fd; the worker copies such a frame into the slot instead of converting it. `pq`: the
+/// samples of a packed picture are PQ-encoded BT.2020, not sRGB.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConvertSrc {
     #[serde(skip)]
@@ -124,10 +125,11 @@ pub struct ConvertSrc {
     pub width: u32,
     pub height: u32,
     pub plane1: Option<(u32, u32)>,
+    pub pq: bool,
 }
 
 /// The slot layout the pass writes: `mode` as `convert_img.comp` numbers it (0 ARGB, 1 NV12,
-/// 2 YUV444 planar, 3 ARGB10, 4 ABGR10), row pitch in words, luma rows.
+/// 2 YUV444 planar, 3 ARGB10, 4 ABGR10, 5 P010), row pitch in words, luma rows.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConvertOut {
     pub mode: u32,
@@ -245,6 +247,7 @@ mod tests {
                 width: 3840,
                 height: 2160,
                 plane1: Some((3840 * 2160, 3840)),
+                pq: true,
             },
             slot: 2,
             out: ConvertOut {

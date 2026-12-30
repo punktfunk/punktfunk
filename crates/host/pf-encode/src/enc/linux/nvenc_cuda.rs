@@ -1729,11 +1729,11 @@ impl NvencCudaEncoder {
             worker.register_slot(target.id as u32, fd, size)?;
             self.worker_slots.insert(target.id);
         }
+        let pq = pq_input(self.facts.hdr_asked, captured.format);
         // The pass burns in a pointer the lane model gave it; a producer NV12 gets it after.
         let cursor = match &captured.cursor {
             Some(ov) if worker_cursor && ov.w > 0 && ov.h > 0 && !ov.rgba.is_empty() => {
                 // A PQ frame takes the cursor re-encoded as PQ; sRGB bytes would be read as PQ.
-                let pq = pq_input(self.facts.hdr_asked, captured.format);
                 let key = Key {
                     serial: ov.serial,
                     pq,
@@ -1762,6 +1762,7 @@ impl NvencCudaEncoder {
             width: captured.width,
             height: captured.height,
             plane1: chroma_plane(captured, d),
+            pq,
         };
         let out = pf_zerocopy::ConvertOut {
             mode: fmt.mode(),
