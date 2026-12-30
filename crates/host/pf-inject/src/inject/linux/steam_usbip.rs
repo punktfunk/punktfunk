@@ -10,9 +10,9 @@
 //! mouse and keyboard stay silent. Callers degrade to UHID on failure.
 
 use super::steam_proto::{
-    deck_serial, feature_reply, neutral_deck_report, neutral_sc_report, parse_steam_output,
-    sc_mirror_reply, sc_serial, SteamFeedback, SteamModel, SteamState, RDESC_DECK_CTRL,
-    RDESC_DECK_KBD, RDESC_DECK_MOUSE, RDESC_SC_CTRL,
+    deck_report, deck_serial, feature_reply, neutral_deck_report, neutral_sc_report,
+    parse_steam_output, sc_mirror_reply, sc_serial, SteamFeedback, SteamModel, SteamState,
+    DECK_REPORT_PERIOD, RDESC_DECK_CTRL, RDESC_DECK_KBD, RDESC_DECK_MOUSE, RDESC_SC_CTRL,
 };
 use super::triton_proto::Sc2Identity;
 use super::usbip::{attach_device, boxed, ep, hid_class_descriptor, UsbipAttachment};
@@ -21,7 +21,8 @@ use anyhow::Result;
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 use usbip_sim::{
-    Direction, SetupPacket, UsbDevice, UsbEndpoint, UsbInterface, UsbInterfaceHandler, Version,
+    Direction, SetupPacket, UsbDevice, UsbEndpoint, UsbInterface, UsbInterfaceHandler, UsbSpeed,
+    Version,
 };
 
 pub(crate) const STEAM_VENDOR: u16 = 0x28DE;
@@ -43,6 +44,8 @@ fn ctrl_rdesc(model: SteamModel) -> &'static [u8] {
 struct ControllerHandler {
     model: SteamModel,
     report: Arc<Mutex<[u8; 64]>>,
+    /// Reports sent, a Deck's frame number.
+    frame: u32,
     out: Outputs,
     /// Last SET_REPORT, command byte first; the next GET_REPORT answers it.
     last_set: Vec<u8>,
@@ -91,8 +94,13 @@ impl UsbInterfaceHandler for ControllerHandler {
                 _ => vec![],
             })
         } else if let Direction::In = ep.direction() {
-            // vhci_hcd does not throttle; usbip_sim paces interrupt-IN by bInterval.
-            let r = *self.report.lock().unwrap_or_else(|e| e.into_inner());
+            let mut r = *self.report.lock().unwrap_or_else(|e| e.into_inner());
+            // A Deck numbers every report it sends, repeats of a held state included. A mirrored
+            // Steam Controller report keeps the physical pad's number.
+            if self.model == SteamModel::Deck {
+                self.frame = self.frame.wrapping_add(1);
+                r[4..8].copy_from_slice(&self.frame.to_le_bytes());
+            }
             Ok(r.to_vec())
         } else {
             Ok(vec![])
@@ -133,6 +141,10 @@ impl UsbInterfaceHandler for IdleHidHandler {
 
 /// Three-interface Deck or Steam Controller streaming `report`; Steam's writes go to `out`.
 /// A captured Steam Controller's `identity` gives the pad its own serial.
+///
+/// The Deck is what a physical one is: a full-speed device polled every 1 ms that has a report
+/// every [`DECK_REPORT_PERIOD`]. SDL and `hid-steam` add that period to their motion clock per
+/// report they read, so another rate turns their gyro at the wrong speed.
 fn build_device(
     index: u8,
     model: SteamModel,
@@ -157,12 +169,21 @@ fn build_device(
     dev.set_manufacturer_name("Valve Software");
     dev.set_product_name(name);
     dev.set_serial_number(&serial);
+    // High speed counts `bInterval` 4 as 1 ms, full speed counts it in milliseconds.
+    let interval = match model {
+        SteamModel::Deck => {
+            dev.speed = UsbSpeed::Full as u32;
+            dev.interrupt_report_period = Some(DECK_REPORT_PERIOD);
+            1
+        }
+        SteamModel::Controller => 4,
+    };
     dev.with_interface(
         0x03,
         0x00,
         0x02,
         Some("mouse"),
-        vec![ep(0x81, 0x03, 8, 4)],
+        vec![ep(0x81, 0x03, 8, interval)],
         boxed(IdleHidHandler {
             report_desc: RDESC_DECK_MOUSE.to_vec(),
         }),
@@ -172,7 +193,7 @@ fn build_device(
         0x01,
         0x01,
         Some("keyboard"),
-        vec![ep(0x82, 0x03, 8, 4)],
+        vec![ep(0x82, 0x03, 8, interval)],
         boxed(IdleHidHandler {
             report_desc: RDESC_DECK_KBD.to_vec(),
         }),
@@ -182,10 +203,11 @@ fn build_device(
         0x00,
         0x00,
         Some("controller"),
-        vec![ep(0x83, 0x03, 64, 4)],
+        vec![ep(0x83, 0x03, 64, interval)],
         boxed(ControllerHandler {
             model,
             report: report.clone(),
+            frame: 0,
             out,
             last_set: vec![],
             serial,
@@ -240,7 +262,6 @@ fn feedback(model: SteamModel, outputs: Vec<Output>) -> SteamFeedback {
 pub struct SteamUsbip {
     model: SteamModel,
     attach: UsbipAttachment,
-    enc: super::steam_proto::DeckEncoder,
 }
 
 impl SteamUsbip {
@@ -272,17 +293,12 @@ impl SteamUsbip {
             gamepad_only: false,
         };
         let attach = attach_device(hello, None, &format!("virtual {label} {index}"))?;
-        Ok(SteamUsbip {
-            model,
-            attach,
-            enc: Default::default(),
-        })
+        Ok(SteamUsbip { model, attach })
     }
 
-    /// The next Deck frame for `st`.
+    /// The Deck streams `st` from now on.
     pub fn write_state(&mut self, st: &SteamState) {
-        let r = self.enc.encode(st);
-        self.write_report(r);
+        self.write_report(deck_report(st));
     }
 
     /// The frame the controller interface streams from now on.
@@ -313,7 +329,7 @@ mod tests {
     use std::os::fd::AsFd;
     use std::time::{Duration, Instant};
 
-    use crate::usbip_relay::{drain, test_relay};
+    use crate::usbip_relay::{drain, test_relay, Incoming};
 
     /// A seat's vhci port binds only listed devices.
     #[test]
@@ -366,15 +382,7 @@ mod tests {
         assert_eq!(fb.raw, [vec![0, 0x8F, 7, 1, 0x10, 0x27, 0, 0, 1, 0]]);
         assert_eq!(fb.rumble, None);
 
-        let iface = dev.interfaces[2].clone();
-        let polled = iface.handler.lock().unwrap().handle_urb(
-            &iface,
-            iface.endpoints[0],
-            64,
-            SetupPacket::default(),
-            &[],
-        );
-        assert_eq!(polled.unwrap()[..4], [0x01, 0x00, 0x01, 0x3C]);
+        assert_eq!(poll(&dev)[..4], [0x01, 0x00, 0x01, 0x3C]);
     }
 
     /// A captured pad answers as itself: its serial on the bus, its own reply before the
@@ -398,6 +406,56 @@ mod tests {
             [0x83, 30],
             "an unrecorded query"
         );
+    }
+
+    /// One interrupt-IN poll of the controller interface.
+    fn poll(dev: &UsbDevice) -> Vec<u8> {
+        let iface = &dev.interfaces[2];
+        let mut handler = iface.handler.lock().unwrap();
+        let ep = iface.endpoints[0];
+        handler
+            .handle_urb(iface, ep, 64, SetupPacket::default(), &[])
+            .unwrap()
+    }
+
+    /// The Deck has the bus timing of a physical one, and numbers each report it sends even
+    /// while its state holds.
+    #[test]
+    fn a_deck_reports_every_4_ms_and_numbers_each_report() {
+        let mut served = served(0, SteamModel::Deck, None, test_relay().0);
+        let dev = &served.device;
+        assert_eq!(dev.speed, UsbSpeed::Full as u32);
+        assert_eq!(
+            dev.interrupt_report_period,
+            Some(Duration::from_millis(4)),
+            "SDL and hid-steam count 4 ms per report"
+        );
+        assert!(dev.interfaces.iter().all(|i| i.endpoints[0].interval == 1));
+
+        let st = SteamState::from_gamepad(punktfunk_core::input::gamepad::BTN_A, 0, 0, 0, 0, 0, 0);
+        (served.input)(Incoming::Input {
+            iface: CONTROLLER,
+            report: &deck_report(&st),
+        });
+        for frame in 1u32..4 {
+            let r = poll(&served.device);
+            assert_eq!(r[4..8], frame.to_le_bytes());
+            assert_eq!(r[8..], deck_report(&st)[8..], "the held state repeats");
+        }
+    }
+
+    /// A mirrored Steam Controller report reaches Steam with the physical pad's own number.
+    #[test]
+    fn a_mirrored_steam_controller_keeps_its_own_numbers() {
+        let mut served = served(0, SteamModel::Controller, None, test_relay().0);
+        let mut report = neutral_sc_report();
+        report[4..8].copy_from_slice(&77u32.to_le_bytes());
+        (served.input)(Incoming::Input {
+            iface: CONTROLLER,
+            report: &report,
+        });
+        assert_eq!(poll(&served.device), report);
+        assert_eq!(poll(&served.device), report);
     }
 
     /// hid-steam hidraw on iface 2; `bInterfaceNumber` is the HID parent's attribute.
