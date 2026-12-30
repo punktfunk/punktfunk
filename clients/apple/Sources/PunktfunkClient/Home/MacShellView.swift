@@ -20,6 +20,7 @@ struct MacShellView<Hosts: View>: View {
     let onConnectShelf: (LibraryTarget) -> Void
     let onConnectHost: (StoredHost) -> Void
     var wake: ((StoredHost, @escaping () -> Void) -> Void)? = nil
+    var pair: ((StoredHost) -> Void)? = nil
     #if DEBUG
     /// Shot harness: a canned catalog for the Library row.
     var libraryShotPhase: ShotLibraryPhase?
@@ -43,12 +44,12 @@ struct MacShellView<Hosts: View>: View {
                 LibraryTabView(
                     store: store, onLaunch: onLaunch, onConnectShelf: onConnectShelf,
                     onConnectHost: onConnectHost, showHosts: { selection = .hosts },
-                    wake: wake, shotPhase: libraryShotPhase)
+                    wake: wake, pair: pair, shotPhase: libraryShotPhase)
                 #else
                 LibraryTabView(
                     store: store, onLaunch: onLaunch, onConnectShelf: onConnectShelf,
                     onConnectHost: onConnectHost, showHosts: { selection = .hosts },
-                    wake: wake)
+                    wake: wake, pair: pair)
                 #endif
             }
         }

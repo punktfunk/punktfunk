@@ -46,8 +46,66 @@ pub(crate) enum ScreenTell {
     Layout(Vec<punktfunk_core::quic::v2::msg::Screen>),
 }
 
-/// What the control task and the screen loops share about the screens past the first.
+/// Whether the client wants video ([`VideoPause`](punktfunk_core::quic::v2::msg::VideoPause)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pause {
+    /// The client wants none now.
+    pub(crate) on: bool,
+    /// The pauses so far, so that a loop which was busy during a short one hears of it.
+    pub(crate) count: u32,
+    /// [`Self::count`] when the first screen last started after a pause.
+    first_started: u32,
+}
+
+impl Pause {
+    /// The pause of a further screen, which lasts until the first screen has started: a frame
+    /// that leaves before would run into the train that measures the link.
+    pub(crate) fn of_further_screen(self) -> Pause {
+        Pause {
+            on: self.on || self.first_started != self.count,
+            ..self
+        }
+    }
+}
+
+/// The client's pauses, for the loop of each screen.
+#[derive(Default)]
+pub(crate) struct PauseCell {
+    state: std::sync::Mutex<Pause>,
+    changed: std::sync::Condvar,
+}
+
+impl PauseCell {
+    /// The client asked for no video (`on`), or for video again. The same ask twice is one.
+    pub(crate) fn set(&self, on: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.count = state.count.wrapping_add(u32::from(on && !state.on));
+        state.on = on;
+        self.changed.notify_all();
+    }
+
+    /// The first screen starts after the pause `now` counts.
+    pub(crate) fn first_started(&self, now: Pause) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.first_started = now.count;
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn get(&self) -> Pause {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Returns once the state is no longer `seen`, or after `most`.
+    pub(crate) fn wait(&self, seen: Pause, most: std::time::Duration) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.changed.wait_timeout_while(state, most, |s| *s == seen);
+    }
+}
+
+/// What the control task and the screen loops share about the screens past the first, and the
+/// client's pauses, which stop every screen.
 pub(crate) struct ScreenWire {
+    pub(crate) pause: PauseCell,
     /// A keyframe the client asked of a stream ([`Feedback::stream`]), by stream id.
     ///
     /// [`Feedback::stream`]: punktfunk_core::quic::v2::dgram::Feedback::stream
@@ -61,6 +119,7 @@ pub(crate) struct ScreenWire {
 impl ScreenWire {
     pub(crate) fn new() -> Self {
         ScreenWire {
+            pause: PauseCell::default(),
             keyframe: std::array::from_fn(|_| AtomicBool::new(false)),
             poke: Default::default(),
             primary_share: std::sync::atomic::AtomicU16::new(super::bitrate::SHARE_ALL),

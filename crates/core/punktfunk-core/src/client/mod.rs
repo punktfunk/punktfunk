@@ -14,7 +14,7 @@
 #![allow(unsafe_code)]
 
 use crate::clipboard::{ClipCommand, ClipEventCore};
-use crate::config::{CompositorPref, GamepadPref, Mode};
+use crate::config::{pad_motion_reaches, CompositorPref, GamepadPref, Mode};
 use crate::error::{PunktfunkError, Result};
 use crate::files::{FileCommand, FileEvent};
 use crate::input::{InputEvent, InputKind, PadMouseMode};
@@ -630,13 +630,20 @@ pub struct ConnectParams {
     pub launch: Option<String>,
     /// [`crate::quic::Hello::name`], usually [`device_name`]. `None` knocks as "device abcd1234".
     pub name: Option<String>,
-    /// Expected SHA-256 of the host cert; a mismatch is [`PunktfunkError::Crypto`]. `None` =
-    /// TOFU: read [`NativeClient::host_fingerprint`] afterwards.
+    /// The host's name, the SHA-256 of the certificate it was first saved under, and its
+    /// expected certificate unless `pq` holds a pin; a mismatch is [`PunktfunkError::Crypto`].
+    /// For a host with no saved record it is the advert's `fp`. `None` = TOFU: read
+    /// [`NativeClient::host_fingerprint`] afterwards, with `pq` the ML-DSA-87 one, which
+    /// [`NativeClient::probe_identity`] never answers.
     pub pin: Option<[u8; 32]>,
-    /// PEM cert + PKCS#8 key ([`endpoint::generate_identity`]); `None` = anonymous.
+    /// PEM cert + PKCS#8 key ([`endpoint::generate_identity`]); `None` = anonymous. With `pq`
+    /// it is not presented: it only tells the P-256 name a host may list this device under.
     pub identity: Option<(String, String)>,
-    /// This client's ML-DSA-87 identity and what it holds of the host's ML-DSA-87 pin. A held
-    /// pin is dialed only beside `pin`; a dial that presents `identity` offers this identity.
+    /// This client's ML-DSA-87 identity and what it holds of the host's ML-DSA-87 pin. With it
+    /// the connect runs on ML-DSA-87 alone. A host without such a certificate, or one that knows
+    /// no device by one, is
+    /// [`HostNeedsUpdate`](crate::reject::RejectReason::HostNeedsUpdate). `None` dials on P-256,
+    /// which a host may refuse.
     pub pq: Option<PqTrust>,
     /// Settings preset this dial names; the host shows it and hands it to hooks, the stream is
     /// unchanged. `None` names none.
@@ -653,6 +660,9 @@ pub struct ConnectParams {
     /// The profile to play as: a host profile id. `None` lets the host choose
     /// ([`NativeClient::profile`] says which it did).
     pub profile: Option<String>,
+    /// Take [`Self::profile`] over from the device that streams it. Set it for one dial, after
+    /// the player said yes.
+    pub take_over: bool,
     /// The screen this dial's preset asks for. `None` leaves it to the host card's pick;
     /// [`NativeClient::role`] says what the session got.
     pub screen_wish: Option<crate::quic::v2::hello::ScreenWish>,
@@ -691,10 +701,11 @@ pub struct ConnectParams {
     /// `shutdown` onto it; that races the end reason. `None` = uncancelable.
     pub cancel: Option<Arc<AtomicBool>>,
     /// Called once, on the connecting thread, when the host answers that its operator is
-    /// deciding about this device. From then the dial waits [`APPROVAL_WAIT`] for the host's
-    /// verdict, then `timeout` for a session slot; `cancel` still ends it. `None`: `timeout`
-    /// stands.
-    pub on_pending: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// deciding about this device, with the [device code](crate::fp::device_code) the host lists
+    /// the request under. Show that one and no other; it is empty for an anonymous connect. From
+    /// then the dial waits [`APPROVAL_WAIT`] for the host's verdict, then `timeout` for a
+    /// session slot; `cancel` still ends it. `None`: `timeout` stands.
+    pub on_pending: Option<Arc<dyn Fn(String) + Send + Sync>>,
     /// Called with a host's ML-DSA-87 pin that this connect learned and can't hand back: the
     /// connect failed after it, or the caller had given up when the session landed. A connect
     /// that returns a client keeps the pin in [`NativeClient::pq_pin`] and never calls this.
@@ -714,17 +725,21 @@ pub const APPROVAL_WAIT: Duration = Duration::from_secs(180);
 pub struct PqTrust {
     /// PEM cert + PKCS#8 key ([`endpoint::generate_identity_mldsa87`]).
     pub identity: (String, String),
-    /// The host's pin. `None`: a dial on P-256 offers this identity for the host to hold.
+    /// The host's pin: the saved one, else its advert's `pq`. `None` beside a
+    /// [`ConnectParams::pin`] that is the host's P-256 fingerprint ends the connect before this
+    /// device shows a certificate, with
+    /// [`PairAgain`](crate::reject::RejectReason::PairAgain) from a host that has an ML-DSA-87
+    /// one.
     pub host_pin: Option<PqPin>,
 }
 
 /// A host's ML-DSA-87 certificate fingerprint as this client holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PqPin {
-    /// The host answered this client's offer. A dial tries it first, and the host's P-256
-    /// certificate once when that fails.
+    /// The host stated it, in its advert or to an earlier version of this client. No connect
+    /// ran on it yet.
     Pending([u8; 32]),
-    /// A connect succeeded on it. It is the only certificate this host is dialed on.
+    /// A connect succeeded on it.
     Confirmed([u8; 32]),
 }
 
@@ -778,6 +793,7 @@ impl ConnectParams {
             probe_only: false,
             pad_only: false,
             profile: None,
+            take_over: false,
             screen_wish: None,
             screens: Vec::new(),
             shows_screens: false,
@@ -883,10 +899,10 @@ impl NativeClient {
         let mut deadline = std::time::Instant::now() + timeout + join_time;
         let mut told_pending = false;
         let negotiated = loop {
-            if !told_pending && shared.pending.load(Ordering::Relaxed) {
+            if let Some(code) = shared.pending.get().filter(|_| !told_pending) {
                 told_pending = true;
                 if let Some(hook) = &on_pending {
-                    hook();
+                    hook(code.clone());
                     // An approved device still waits for a slot on a busy host.
                     deadline = deadline.max(std::time::Instant::now() + APPROVAL_WAIT + timeout);
                 }
@@ -992,8 +1008,9 @@ impl NativeClient {
         Self::probe_identity(host, port, timeout).is_some()
     }
 
-    /// Who answers at `host:port`: the SHA-256 of the certificate the peer presents, or
-    /// `None` when nothing completed a handshake within `timeout`.
+    /// Who answers at `host:port`: the SHA-256 of the P-256 certificate the peer presents,
+    /// which names a host, or `None` when nothing completed a handshake within `timeout`. It
+    /// finds a host and proves nothing about it: no session or call runs on that certificate.
     ///
     /// The handshake itself is unpinned, so this reports the address's occupant rather than
     /// verifying one — the caller compares. That comparison is what a presence pip owes: a
@@ -1998,6 +2015,24 @@ impl NativeClient {
             .map_err(|_| PunktfunkError::Closed)
     }
 
+    /// Tell the host to send no video (`true`), or to send it again (`false`), for an app whose
+    /// picture nobody sees. Sound, input and the session go on. Video starts again with a
+    /// keyframe, and no frame from before it reaches [`next_frame`](Self::next_frame), so call
+    /// this with `false` once the decoder is up. The newest call counts.
+    /// [`PunktfunkError::Unsupported`] toward a host that can't: it sends on, and the embedder
+    /// drains the frames.
+    pub fn set_video_paused(&self, paused: bool) -> Result<()> {
+        let can = self
+            .features()
+            .has(crate::quic::v2::registry::FEATURE_VIDEO_PAUSE);
+        if !can {
+            return Err(PunktfunkError::Unsupported("a video pause"));
+        }
+        self.shared.video_paused.store(paused, Ordering::Release);
+        self.shared.wake_pump();
+        Ok(())
+    }
+
     /// Mute this client's own speakers. Nothing leaves for the host: it keeps encoding, and a
     /// session joined to the same sink keeps hearing the game. Packets keep arriving and keep
     /// decoding — the embedder zeroes only what it queues for the device — so the decoder never
@@ -2046,6 +2081,12 @@ impl NativeClient {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether a whole video frame has arrived. Received, not shown: nothing need have decoded
+    /// it, and a decoder may not exist yet, as under a console that keeps the stream back.
+    pub fn frame_arrived(&self) -> bool {
+        self.shared.frame_arrived.load(Ordering::Relaxed)
+    }
+
     /// `(pad, low, high)`; TTL of a v2 envelope is dropped. Use
     /// [`NativeClient::next_rumble_ttl`] to honor it. `(0, 0)` = stop.
     pub fn next_rumble(&self, timeout: Duration) -> Result<(u16, u16, u16)> {
@@ -2089,9 +2130,31 @@ impl NativeClient {
 
     /// Pad HID output ([`HidOutput`]): DualSense lightbar / LEDs / adaptive triggers, the raw
     /// reports a Steam Controller backend sends back for passthrough, and a virtual Switch Pro's
-    /// rumble reports.
+    /// rumble reports. A Steam Controller whose IMU stopped gets the host's own setting for it
+    /// again here ([`sc2::ImuOn`]).
     pub fn next_hidout(&self, timeout: Duration) -> Result<HidOutput> {
-        pull(&self.planes.hidout, timeout)
+        let owed = |(pad, f): (usize, &mut sc2::Filter)| Some((pad as u8, f.imu_on.take_owed()?));
+        let again = (self.sc2.lock().unwrap().iter_mut().enumerate()).find_map(owed);
+        if let Some((pad, data)) = again {
+            tracing::debug!(pad, "steam controller IMU stopped — asking for it again");
+            return Ok(HidOutput::HidRaw {
+                pad,
+                kind: crate::quic::HID_RAW_FEATURE,
+                data,
+            });
+        }
+        let out = pull(&self.planes.hidout, timeout)?;
+        if let HidOutput::HidRaw {
+            pad,
+            kind: crate::quic::HID_RAW_FEATURE,
+            data,
+        } = &out
+        {
+            if let Some(f) = self.sc2.lock().unwrap().get_mut(usize::from(*pad)) {
+                f.imu_on.host_set(data);
+            }
+        }
+        Ok(out)
     }
 
     /// Pad-audio Opus (haptics 5 ms / speaker 10 ms) of every pad without a queue of its own
@@ -2239,8 +2302,8 @@ impl NativeClient {
     }
 
     /// Queue one event. The input task drops a class the live grants refuse; the host
-    /// enforces the same mask. A pad's arrival or removal restarts its SC2 filter. Player
-    /// input stamps [`Self::input_idle`]'s clock. A move of a mouse's own counts
+    /// enforces the same mask. A pad's arrival or removal restarts its SC2 filter with the kind it
+    /// declares. Player input stamps [`Self::input_idle`]'s clock. A move of a mouse's own counts
     /// ([`crate::input::MOUSE_MOVE_COUNTS`]) gets its capture time here unless it brought one.
     pub fn send_input(&self, ev: &InputEvent) -> Result<()> {
         let ev = &ev.with_counts_time(self.born.elapsed().as_micros() as u64);
@@ -2251,13 +2314,16 @@ impl NativeClient {
             ev.kind,
             InputKind::GamepadArrival | InputKind::GamepadRemove
         ) {
-            if let Some(f) = self
-                .sc2
-                .lock()
-                .unwrap()
-                .get_mut(usize::from(ev.flags as u8))
-            {
-                f.reset();
+            let pad = ev.flags as u8;
+            let kind =
+                (ev.kind == InputKind::GamepadArrival).then(|| GamepadPref::from_u8(ev.code as u8));
+            let motion = kind.is_some_and(|k| {
+                pad_motion_reaches(k, self.requested_gamepad, self.resolved_gamepad)
+            });
+            let was_typed = (self.sc2.lock().unwrap().get_mut(usize::from(pad)))
+                .is_some_and(|f| f.declare(kind, motion));
+            if was_typed {
+                self.set_rumble_quirks(u16::from(pad), ActuatorQuirks::default());
             }
         }
         let ev = if self.input_masked() {
@@ -2698,11 +2764,11 @@ impl NativeClient {
     }
 
     /// Rich input (0xCC): touchpads, motion, a pad's battery and plugs, a Steam Controller 2's
-    /// raw reports. Best-effort.
-    /// A raw report passes its pad's [`Sc2Gate`] first. Under controller mouse a pad's touchpads
-    /// move the pointer instead, and a full-mouse pad keeps its gyro too, so it cannot aim the
-    /// neutral host pad. A touch or a held button stamps [`Self::input_idle`]'s clock.
+    /// raw reports. Best-effort. A raw report passes its pad's [`Sc2Gate`] first. When the pad
+    /// was declared as another kind than its own, the report's trackpads and motion go out typed
+    /// in its place. A touch or a held button stamps [`Self::input_idle`]'s clock.
     pub fn send_rich_input(&self, mut rich: RichInput) -> Result<()> {
+        let mut typed = None;
         if let RichInput::HidReport { pad, len, data } = &mut rich {
             let n = usize::from(*len).min(data.len());
             let mut filters = self.sc2.lock().unwrap();
@@ -2710,6 +2776,7 @@ impl NativeClient {
                 if !f.apply(&mut data[..n], self.input_masked()) {
                     return Ok(());
                 }
+                typed = f.typed(*pad, &data[..n]);
             }
         }
         if match &rich {
@@ -2722,6 +2789,27 @@ impl NativeClient {
         } {
             self.stamp_input();
         }
+        let Some((first, events)) = typed else {
+            return self.queue_rich(rich);
+        };
+        // The pad's motors stop about 50 ms after a write (SDL resends every 40 ms). A host pad of
+        // its own kind has Steam to repeat them.
+        if first {
+            let quirks = ActuatorQuirks {
+                keepalive_ms: 40,
+                ..ActuatorQuirks::default()
+            };
+            self.set_rumble_quirks(u16::from(rich.pad()), quirks);
+        }
+        events
+            .into_iter()
+            .flatten()
+            .try_for_each(|e| self.queue_rich(e))
+    }
+
+    /// One rich event to the host. Under controller mouse a pad's touchpads move the pointer
+    /// instead, and a full-mouse pad keeps its gyro too, so it cannot aim the neutral host pad.
+    fn queue_rich(&self, mut rich: RichInput) -> Result<()> {
         if self.input_masked() {
             match rich.masked() {
                 Some(at_rest) => rich = at_rest,

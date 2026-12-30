@@ -579,10 +579,12 @@ fn settings(g: &mut Gate) {
     }
     g.resize(desk);
 
-    let background = Hosted::of(crate::screens::palette::PaletteScreen);
+    let background = Hosted::of(crate::screens::style::StyleScreen::at(
+        crate::screens::style::Part::Background,
+    ));
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::Palette(background),
+        Screen::Style(background),
     ]);
     g.look(&mut s, "settings: background", true);
 }
@@ -912,6 +914,14 @@ fn pushed(g: &mut Gate) {
                     None,
                 ),
             )),
+        ),
+        (
+            "power",
+            Screen::Power(Hosted::of(crate::screens::power::PowerMenu::new(
+                crate::screens::power::actions_for_test(),
+                &hosts(),
+                ctx.settings,
+            ))),
         ),
         (
             "prompt",

@@ -369,6 +369,42 @@ fn back_climbs_from_settings_rows_to_the_exit_question() {
     assert!(matches!(mac.take_action(), Some(OverlayAction::Quit)));
 }
 
+/// The tab's Back opens the device's power menu where the device has any action, and Exit there
+/// leaves without another question. Where it has none, the exit question comes.
+#[test]
+fn back_at_the_root_opens_the_power_menu_where_the_device_has_one() {
+    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.sync();
+    let to_menu = |s: &mut Shell| {
+        while s.stack.len() == 1 {
+            s.handle_menu(MenuEvent::Back);
+        }
+        finish_motion(s);
+    };
+    to_menu(&mut s);
+    assert!(matches!(s.top(), Some(Screen::Prompt(_))));
+    s.handle_menu(MenuEvent::Back);
+    finish_motion(&mut s);
+
+    console.set_device_actions(crate::screens::power::actions_for_test());
+    to_menu(&mut s);
+    assert!(matches!(s.top(), Some(Screen::Power(_))));
+    s.handle_menu(MenuEvent::Back);
+    finish_motion(&mut s);
+    assert!(s.take_action().is_none() && s.at_root(), "its Back stays");
+
+    to_menu(&mut s);
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+    let exit = pf_l10n::console::console_power_exit();
+    press_until(&mut s, MenuEvent::Move(MenuDir::Down), exit, |s| {
+        s.focus_announcement().as_deref() == Some(exit)
+    });
+    s.handle_menu(MenuEvent::Confirm);
+    assert!(matches!(s.take_action(), Some(OverlayAction::Quit)));
+}
+
 /// A tab root that places nothing to focus parks focus on its tab, where Down stays;
 /// once the root places targets, the parked focus goes back in by itself.
 #[test]
@@ -396,8 +432,67 @@ fn rumble_off_silences_menu_pulses() {
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
     s.sync();
     s.settings.pad_rumble = false;
-    assert!(s.handle_menu(MenuEvent::Move(MenuDir::Up)).is_none());
+    s.note_input_source(crate::console::InputSource::Pad);
+    let up = MenuEvent::Move(MenuDir::Up);
+    let pulse = s.handle_menu(up).expect("a step");
+    assert!(s.feel(pulse, Some(up)).is_none());
     assert!(s.strip_focus, "up from the host row still lands on its tab");
+}
+
+/// What a host was handed to play.
+type Played = Arc<std::sync::Mutex<Vec<Sound>>>;
+
+/// A shell whose host plays the menu's sounds in `font`.
+fn heard(font: &str) -> (Shell, Played) {
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.sync();
+    s.settings.menu_sounds = font.into();
+    let played = Played::default();
+    let to = played.clone();
+    s.play_sounds_on(Arc::new(move |sound| to.lock().unwrap().push(sound)));
+    (s, played)
+}
+
+/// Every way to act is heard once, in hand or not, with Controller rumble off too. The pad's
+/// speaker is silent beside a sound font.
+#[test]
+fn a_cue_is_heard_once_whatever_raised_it() {
+    use crate::input::Key;
+    let (mut s, played) = heard("tape");
+    let took = || std::mem::take(&mut *played.lock().unwrap()).len();
+    s.settings.pad_rumble = false;
+    s.key(Key::Up, false, false);
+    assert_eq!(took(), 1, "the keyboard");
+    s.cue(MenuPulse::Success);
+    assert_eq!(took(), 1, "a result");
+    s.settings.pad_rumble = true;
+    s.note_input_source(crate::console::InputSource::Pad);
+    let feel = s.feel(MenuPulse::Move, None).expect("a pad feels it");
+    assert_eq!((took(), feel.ticks), (1, false));
+    s.tap(MenuEvent::Move(MenuDir::Down));
+    assert_eq!(took(), 1, "a tapped hint");
+}
+
+/// Original is the pad's speaker alone, and a font this build lacks is Original.
+#[test]
+fn original_plays_nothing_on_the_main_output() {
+    for font in ["original", "a font from next year"] {
+        let (mut s, played) = heard(font);
+        s.note_input_source(crate::console::InputSource::Pad);
+        assert!(s.feel(MenuPulse::Move, None).expect("felt").ticks);
+        assert!(played.lock().unwrap().is_empty());
+    }
+}
+
+/// A stream has the output to itself: the menu fades as it starts and is silent until it ends.
+#[test]
+fn a_stream_hushes_the_menu() {
+    let (mut s, played) = heard("bowls");
+    s.cue(MenuPulse::Launch);
+    s.session_phase(pf_client_core::console::SessionPhase::Streaming);
+    s.cue(MenuPulse::Success);
+    let played = std::mem::take(&mut *played.lock().unwrap());
+    assert!(matches!(played[..], [Sound::Play { .. }, Sound::Hush]));
 }
 
 /// Up that a root screen bumps reaches its tab.
@@ -775,6 +870,38 @@ fn a_pairing_result_stays_with_its_own_host() {
         !matches!(s.stack.last(), Some(Screen::Pair(_))),
         "its own result closes it"
     );
+}
+
+/// A list that the host refused until this device pairs again is asked for once that pairing is
+/// done, and not after another host's.
+#[test]
+fn a_pairing_fetches_the_list_that_waited_for_it() {
+    let refused = || crate::library::LibraryPhase::Error {
+        title: String::new(),
+        body: String::new(),
+        can_retry: false,
+        pair: true,
+    };
+    let rows = hosts();
+    for (paired, fetched) in [(&rows[0], true), (&rows[1], false)] {
+        let games = crate::screens::library::LibraryScreen::new(&rows[0]);
+        let (mut s, console, library) = shell(vec![Screen::Library(games)]);
+        s.sync();
+        s.send_cmd(ConsoleCmd::fetch_library(&rows[0]));
+        library.set_phase(&library.req(), refused());
+        s.sync();
+        s.bus.drain();
+        console.set_pair(PairStatus {
+            req: crate::model::RequestKey::new("any"),
+            phase: PairPhase::Paired {
+                key: paired.key.clone(),
+            },
+        });
+        s.sync();
+        let sent = s.bus.drain();
+        let asks = |c: &ConsoleCmd| matches!(c, ConsoleCmd::FetchLibrary { .. });
+        assert_eq!(sent.iter().any(asks), fetched, "{}", paired.name);
+    }
 }
 
 /// A shell whose Pair screen, over the root `under`, has sent the request that the console then
@@ -2862,11 +2989,12 @@ fn variant(s: &Screen) -> &'static str {
         Screen::CardMenu(_) => "CardMenu",
         Screen::Customize(_) => "Customize",
         Screen::AgeFilter(_) => "AgeFilter",
-        Screen::Palette(_) => "Palette",
+        Screen::Style(_) => "Style",
         Screen::Feel(_) => "Feel",
         Screen::Grants(_) => "Grants",
         Screen::PadMenu(_) => "PadMenu",
         Screen::Prompt(_) => "Prompt",
+        Screen::Power(_) => "Power",
         Screen::Shortcuts(_) => "Shortcuts",
         Screen::ShortcutRow(_) => "ShortcutRow",
         Screen::Licenses(_) => "Licenses",
@@ -2962,7 +3090,9 @@ fn every_screen_speaks_its_focus() {
             &[],
             Default::default(),
         ))),
-        Screen::Palette(Hosted::of(sc::palette::PaletteScreen)),
+        Screen::Style(Hosted::of(sc::style::StyleScreen::at(
+            sc::style::Part::Background,
+        ))),
         Screen::Feel(Hosted::of(sc::feel::FeelScreen)),
         Screen::Grants(crate::view::Hosted::of(sc::grants::Grants::default())),
         Screen::PadMenu(Hosted::of(sc::pad_menu::PadMenuScreen::new(
@@ -2970,6 +3100,11 @@ fn every_screen_speaks_its_focus() {
             sc::pad_menu::Row::ALL.to_vec(),
         ))),
         Screen::Prompt(crate::view::Hosted::of(sc::prompt::Question::new(prompt))),
+        Screen::Power(Hosted::of(sc::power::PowerMenu::new(
+            sc::power::actions_for_test(),
+            &hosts(),
+            ctx.settings,
+        ))),
         Screen::Shortcuts(Hosted::of(sc::shortcuts::ShortcutsScreen::new(
             &ctx,
             Default::default(),
@@ -3015,13 +3150,13 @@ fn every_screen_speaks_its_focus() {
         ))),
     ];
     let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
-    assert_eq!(names.len(), 31, "one of each variant");
+    assert_eq!(names.len(), 32, "one of each variant");
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     for screen in screens {
         let name = variant(&screen);
         let (mut s, _console, shelf) = shell(vec![Screen::Home(HomeScreen::new()), screen]);
-        // A desktop has no "Not showing?" card: its rows are Android's and Apple's.
+        // The grants are Android's.
         if name == "Grants" {
             s.device.platform = crate::platform::Platform::Android;
         }
@@ -3450,6 +3585,26 @@ fn an_explainer_reaches_the_shells_tray_in() {
     ));
     assert_eq!(pin.view().foot(&ctx), None);
     assert_eq!(pinned(&pin), (0.0, 0.0));
+}
+
+/// The Customize screen's cards run on under its hint line. The tray starts a run-up over the
+/// line, so the words stand where the blur is full.
+#[test]
+fn the_cards_blur_before_they_reach_the_hint_line() {
+    let style = crate::screens::style::StyleScreen::at(crate::screens::style::Part::Background);
+    let mut s = shell(vec![Screen::Style(crate::view::Hosted::of(style))]).0;
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    let viewport = crate::console::Viewport {
+        scale: Some(1.0),
+        ..crate::console::Viewport::plain(1280, 800)
+    };
+    for t in [100.0, 101.0] {
+        s.fake_clock = Some((t, 0.5));
+        s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
+    }
+    let over = crate::widgets::FOOT_DETAIL_H + crate::widgets::TRAY_LEAD;
+    assert_eq!(s.reach.get().1, over as f32);
 }
 
 /// On a phone the root tabs need the controller chip's room: the chip gives way to the pad's

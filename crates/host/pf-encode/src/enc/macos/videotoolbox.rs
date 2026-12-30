@@ -61,6 +61,7 @@ use objc2_video_toolbox::{
     kVTCompressionPropertyKey_EnableLTR, kVTCompressionPropertyKey_ExpectedFrameRate,
     kVTCompressionPropertyKey_MaxKeyFrameInterval,
     kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
+    kVTCompressionPropertyKey_MinAllowedFrameQP,
     kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
     kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
     kVTCompressionPropertyKey_TransferFunction, kVTCompressionPropertyKey_YCbCrMatrix,
@@ -103,9 +104,14 @@ const REFERENCE_WAS_REFRESHED: &str = "ReferenceWasRefreshed";
 /// The session's `AllowFrameReordering`. The H.264 SPS states reorder 0 only while it is false.
 const ALLOW_FRAME_REORDERING: bool = false;
 
-/// The shortest window of HEVC's hard rate limit, in seconds. Under a shorter one the rate
-/// control holds QP 51 after a rate change, a keyframe or a scene cut, from 60 to 240 fps.
-const HEVC_LIMIT_WINDOW_S: f64 = 0.5;
+/// The shortest window of the hard rate limit, in seconds. Under a shorter one the rate control
+/// holds QP 51 after a rate change, a keyframe or a scene cut, from 60 to 240 fps.
+const LIMIT_WINDOW_S: f64 = 0.5;
+
+/// The finest QP an H.264 session codes at. Without a floor, the first frame of noise after a
+/// still picture hangs the hardware encoder at 100 Mbit/s, even under a one-frame limit window,
+/// and macOS can panic on the hung session. A still picture stops refining here.
+const H264_MIN_QP: i64 = 20;
 
 /// The profile a session opens at: H.264 High, HEVC Main, Main 10 or the 4:4:4 pair. H.264 at
 /// 4:4:4, AV1 and PyroWave are refused.
@@ -313,6 +319,8 @@ struct Session {
     sent: u64,
     /// It runs under low-latency rate control with long-term references.
     low_latency: bool,
+    /// Its hard rate limit may span [`LIMIT_WINDOW_S`]: HEVC, or H.264 that took [`H264_MIN_QP`].
+    wide_limit: bool,
     /// The `Arc<Shared>` the callback holds as its refcon, reclaimed on drop.
     refcon: *const Shared,
 }
@@ -388,19 +396,20 @@ impl Session {
             drop(unsafe { Arc::from_raw(refcon) });
             return Err(os_error("VTCompressionSessionCreate", status));
         };
-        let session = Session {
+        let mut session = Session {
             // SAFETY: a successful create hands over one retain.
             vt: unsafe { CFRetained::from_raw(vt) },
             shared,
             sent: 0,
             low_latency,
+            wide_limit: cfg.codec == Codec::H265,
             refcon,
         };
         session.configure(cfg, &profile)?;
         Ok(session)
     }
 
-    fn configure(&self, cfg: &Config, profile: &CFString) -> Result<()> {
+    fn configure(&mut self, cfg: &Config, profile: &CFString) -> Result<()> {
         let turbo = CFString::from_static_str(THROUGHPUT_MODE);
         // SAFETY: immutable CFString constants VideoToolbox and CoreVideo export.
         let mut props: Vec<(&CFString, CFRetained<CFType>)> = unsafe {
@@ -472,6 +481,15 @@ impl Session {
                 return Err(os_error(format_args!("set {key}"), status));
             }
         }
+        if cfg.codec == Codec::H264 {
+            // SAFETY: an immutable key VideoToolbox exports.
+            let floor = unsafe { kVTCompressionPropertyKey_MinAllowedFrameQP };
+            let status = set(&self.vt, floor, &number(H264_MIN_QP));
+            self.wide_limit = status == 0;
+            if status != 0 {
+                tracing::warn!(status, "H.264 session takes no minimum QP");
+            }
+        }
         ensure!(self.set_bitrate(cfg, cfg.bitrate_bps), "set the bitrate");
         // SAFETY: a configured live session.
         let status = unsafe { self.vt.prepare_to_encode_frames() };
@@ -484,15 +502,16 @@ impl Session {
         Ok(())
     }
 
-    /// The average at `bps`, and a hard limit of the same rate over a window. H.264's window is
-    /// the VBV window ([`crate::vbv_frames_env`] frame intervals): under a one-second window its
-    /// hardware encoder hangs on noise at 100 Mbit/s. HEVC's is [`HEVC_LIMIT_WINDOW_S`] or more.
+    /// The average at `bps`, and a hard limit of the same rate over a window: the VBV window
+    /// ([`crate::vbv_frames_env`] frame intervals), or [`LIMIT_WINDOW_S`] where that is longer and
+    /// the session is a `wide_limit` one.
     /// Low-latency rate control takes the limit and ignores it: it drops a frame instead.
     fn set_bitrate(&self, cfg: &Config, bps: u64) -> bool {
         let vbv = crate::vbv_frames_env() / f64::from(cfg.fps.max(1));
-        let window = match cfg.codec {
-            Codec::H265 => vbv.max(HEVC_LIMIT_WINDOW_S),
-            Codec::H264 | Codec::Av1 | Codec::PyroWave => vbv,
+        let window = if self.wide_limit {
+            vbv.max(LIMIT_WINDOW_S)
+        } else {
+            vbv
         };
         let bytes = (bps as f64 / 8.0 * window).round().max(1.0) as i64;
         let limits = CFArray::<CFType>::from_retained_objects(&[

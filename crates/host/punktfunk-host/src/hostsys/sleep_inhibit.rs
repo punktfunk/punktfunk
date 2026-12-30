@@ -82,10 +82,18 @@ fn state() -> &'static Mutex<State> {
     })
 }
 
-/// `Instant` is too fat for one relaxed store on the input path.
+/// `Instant` is too fat for one relaxed store on the input path. Never 0, which
+/// [`LAST_INPUT_MS`] reads as no input yet.
 fn now_ms() -> u64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
-    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
+    1 + EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Seconds since a client last sent input, a stream's start counted as one. `None` before the
+/// first.
+pub(crate) fn last_input_s() -> Option<u64> {
+    let last = LAST_INPUT_MS.load(Ordering::Relaxed);
+    (last != 0).then(|| now_ms().saturating_sub(last) / 1000)
 }
 
 static LAST_INPUT_MS: AtomicU64 = AtomicU64::new(0);

@@ -14,8 +14,9 @@ use std::process::Command;
 
 /// One event from the session child.
 pub(crate) enum SpawnEvent {
-    /// The host is asking its operator about this device; the child keeps waiting.
-    AwaitingApproval,
+    /// The host is asking its operator about this device; the child keeps waiting. Its text is
+    /// the code the operator sees.
+    AwaitingApproval(String),
     /// What the host waits on before the first picture.
     Start(punktfunk_core::quic::StartStatus),
     /// The child presented its first frame (its window is up and streaming), or the controllers
@@ -56,7 +57,10 @@ pub(crate) fn spawn_session(
         return Err(pf_l10n::client::error_local_nothing_to_stream().to_string());
     };
     plan.connect_timeout_secs = Some(orchestrate::DEFAULT_CONNECT_TIMEOUT_SECS);
-    let (cmd, spec_path) = orchestrate::session_command(&plan);
+    let (mut cmd, spec_path) = orchestrate::session_command(&plan);
+    if dial.take_over {
+        cmd.arg(pf_client_core::profiles::TAKE_OVER_ARG);
+    }
     let secrets = Secrets::of(&plan, dial.who.unlock);
     spawn(cmd, spec_path, &label, slot, secrets, on_event)
 }
@@ -103,7 +107,7 @@ fn spawn(
     let tee = crate::logfile::Tee;
     orchestrate::spawn_child_with(cmd, spec_path, Some(slot), tee, secrets, move |ev| {
         match ev {
-            SessionEvent::AwaitingApproval => on_event(SpawnEvent::AwaitingApproval),
+            SessionEvent::AwaitingApproval(code) => on_event(SpawnEvent::AwaitingApproval(code)),
             SessionEvent::Start(status) => on_event(SpawnEvent::Start(status)),
             SessionEvent::Ready => on_event(SpawnEvent::Ready),
             SessionEvent::Stats(s) => on_event(SpawnEvent::Stats(s)),

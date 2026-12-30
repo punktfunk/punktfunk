@@ -89,6 +89,9 @@ pub(crate) struct CursorModel {
     /// Desktop motion went out as deltas under a press; the local cursor rejoins the
     /// host's pointer when it returns.
     rejoin: bool,
+    /// Where the host's pointer was when it first showed. It stands in for
+    /// [`CaptureFacts::last_abs`] while only a controller has moved the pointer.
+    found: Option<(i32, i32)>,
 }
 
 impl CursorModel {
@@ -102,6 +105,7 @@ impl CursorModel {
             sent_client_draws: None,
             press_grab: false,
             rejoin: false,
+            found: None,
         }
     }
 
@@ -216,7 +220,10 @@ impl CursorModel {
         let rejoin = !h.relative_hint && std::mem::take(&mut self.rejoin);
         let still =
             now.saturating_duration_since(self.last_user_motion) >= FOLLOW_HOST_AFTER + i.rtt;
-        let drifted = c.last_abs.is_some_and(|(x, y)| {
+        if h.visible {
+            self.found.get_or_insert(h.pos);
+        }
+        let drifted = c.last_abs.or(self.found).is_some_and(|(x, y)| {
             (x - h.pos.0).abs() > FOLLOW_SLACK_PX || (y - h.pos.1).abs() > FOLLOW_SLACK_PX
         });
         c.captured && c.desktop && h.visible && i.over_us && (rejoin || still && drifted)
@@ -326,6 +333,18 @@ mod tests {
         let drifted = CaptureFacts {
             last_abs: Some((HOST_AT.0 + 3, HOST_AT.1)),
             ..captured(true)
+        };
+        let unplaced = CaptureFacts {
+            last_abs: None,
+            ..captured(true)
+        };
+        let moved = Inputs {
+            host: Some(HostCursor {
+                relative_hint: false,
+                visible: true,
+                pos: (HOST_AT.0 + 3, HOST_AT.1),
+            }),
+            ..inputs(unplaced, false)
         };
         let not_over = Inputs {
             over_us: false,
@@ -481,6 +500,15 @@ mod tests {
                     tick(630, inputs(drifted, false), act(None, None), true),
                     // Within the slack it is the same spot.
                     tick(640, inputs(captured(true), false), act(None, None), false),
+                ],
+            ),
+            (
+                "follow a pointer that only a controller has moved",
+                vec![
+                    tick(0, inputs(unplaced, false), act(Some(true), None), false),
+                    // Where the pointer was found is no reason to move the local one there.
+                    tick(400, inputs(unplaced, false), act(None, None), false),
+                    tick(410, moved, act(None, None), true),
                 ],
             ),
             (

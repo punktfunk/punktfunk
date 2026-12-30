@@ -111,6 +111,7 @@ const INVALIDATES = {
 	"access.granted": [getListNativeClientsQueryKey()],
 	"access.changed": [getListNativeClientsQueryKey()],
 	"access.expired": [getListNativeClientsQueryKey()],
+	"access.refused": [],
 	"invite.knock": [getListInvitesQueryKey()],
 	// The live list, and the policy card's "in effect" values derived from the same state.
 	"display.created": [...STATUS, getGetDisplayStateQueryKey()],

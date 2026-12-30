@@ -13,6 +13,7 @@
     { "key": "gamepad_ui_mode", "category": "general", "advanced": false, "options": ["connected", "always"], "default": "connected", "preset": false, "on": ["desktop", "android", "apple", "webos"] },
     { "key": "follow_os_theme", "category": "general", "advanced": false, "default": true, "preset": false, "on": ["desktop"] },
     { "key": "ui_palette", "category": "general", "advanced": false, "default": "violet", "preset": false, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
+    { "key": "menu_sounds", "category": "general", "advanced": false, "default": "original", "preset": false, "on": ["desktop", "android", "apple", "webos", "ps5"] },
     { "key": "reduce_motion", "category": "general", "advanced": false, "default": false, "preset": false, "on": ["desktop", "android", "webos", "web", "tizen", "ps5"] },
     { "key": "library_view", "category": "general", "advanced": false, "options": ["shelf", "grid"], "preset": false, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "library_sections", "category": "general", "advanced": false, "preset": false, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
@@ -36,6 +37,8 @@
     { "key": "present_priority", "category": "display", "advanced": false, "options": ["latency", "smooth"], "default": "latency", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "smooth_buffer", "category": "display", "advanced": true, "options": ["0", "1", "2", "3"], "default": "0", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "render_scale", "category": "display", "advanced": true, "options": ["0.5", "0.67", "0.75", "1", "1.25", "1.5", "2", "3", "4"], "default": "1", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
+    { "key": "upscale", "category": "display", "advanced": true, "default": false, "preset": true, "on": ["desktop", "apple"] },
+    { "key": "sharpen", "category": "display", "advanced": true, "default": false, "preset": false, "on": ["ps5"] },
     { "key": "codec", "category": "display", "advanced": false, "options": ["auto", "hevc", "h264", "av1", "pyrowave"], "default": "auto", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "pyrowave_bpp", "category": "display", "advanced": false, "default": "1.6", "preset": true, "on": ["desktop", "android", "apple", "ps5"] },
     { "key": "enable_444", "category": "display", "advanced": true, "default": false, "preset": true, "on": ["desktop", "apple"] },
@@ -54,6 +57,7 @@
     { "key": "audio_format", "category": "audio", "advanced": true, "options": ["opus", "lossless441", "lossless48", "lossless882", "lossless96", "lossless1764"], "default": "opus", "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
     { "key": "audio_output", "category": "audio", "advanced": true, "options": ["client", "both", "host"], "default": "client", "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
     { "key": "echo_cancel", "category": "audio", "advanced": true, "default": true, "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
+    { "key": "low_latency_audio", "category": "audio", "advanced": true, "default": true, "preset": false, "on": ["android"] },
     { "key": "audio_route", "category": "audio", "advanced": true, "options": ["software", "ndlopus"], "default": "software", "preset": false, "on": ["webos"] },
     { "key": "spatial_audio", "category": "audio", "advanced": false, "default": true, "preset": false, "on": ["apple"] },
 
@@ -67,7 +71,7 @@
     { "key": "cursor_gestures", "category": "input", "advanced": false, "default": false, "preset": false, "on": ["webos"] },
 
     { "key": "gamepad", "category": "controllers", "advanced": false, "options": ["auto", "xbox360", "xboxone", "dualsense", "dualshock4", "steamdeck", "steamcontroller2"], "default": "auto", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
-    { "key": "pad_rumble", "category": "controllers", "advanced": false, "default": true, "preset": false, "on": ["desktop", "android", "apple", "webos"] },
+    { "key": "pad_rumble", "category": "controllers", "advanced": false, "default": true, "preset": false, "on": ["desktop", "android", "apple", "webos", "ps5"] },
     { "key": "rumble_on_phone", "category": "controllers", "advanced": false, "default": false, "preset": false, "on": ["android", "apple"] },
     { "key": "gyro_on_phone", "category": "controllers", "advanced": false, "default": false, "preset": false, "on": ["android", "apple"] },
     { "key": "gamepad_forwarding", "category": "controllers", "advanced": true, "default": true, "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
@@ -75,7 +79,6 @@
     { "key": "pad_haptics", "category": "controllers", "advanced": true, "default": true, "preset": false, "on": ["desktop", "android", "webos"] },
     { "key": "pad_speaker", "category": "controllers", "advanced": true, "default": "pad", "preset": false, "on": ["desktop", "android", "webos"] },
     { "key": "pad_mic", "category": "controllers", "advanced": true, "default": false, "preset": false, "on": ["webos"] },
-    { "key": "sc2_capture", "category": "controllers", "advanced": true, "default": false, "preset": false, "on": ["apple"] },
     { "key": "ds_capture", "category": "controllers", "advanced": true, "default": true, "preset": false, "on": ["android", "webos"] }
   ],
   "$comment_per_controller": "Rows on a controller's own card in the Controllers screen, stored per physical controller under its key instead of once per client; the words are player_<key> and player_<key>_hint like the rows above.",

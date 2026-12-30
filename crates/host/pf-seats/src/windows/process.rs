@@ -18,6 +18,7 @@
 
 use crate::bootstrap::RdpBootstrap;
 use crate::model::Seat;
+use crate::steam;
 use crate::windows::util::{backend_error, io_error, wide, WinResult};
 use std::collections::BTreeMap;
 use std::ffi::{c_void, OsStr, OsString};
@@ -25,10 +26,12 @@ use std::io::Write as _;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::Path;
+use std::time::Duration;
 use windows::core::{w, PCWSTR, PWSTR};
+use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
 use windows::Win32::Foundation::{
-    SetHandleInformation, GENERIC_WRITE, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    SetHandleInformation, FILETIME, GENERIC_WRITE, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT,
+    UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Security::{
     DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId,
@@ -39,16 +42,20 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FILE_WRITE_DATA, OPEN_ALWAYS, OPEN_EXISTING,
 };
+use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
 };
 use windows::Win32::System::Pipes::CreatePipe;
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Threading::{
     CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
-    GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcessToken, ResumeThread,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    GetExitCodeProcess, GetProcessTimes, InitializeProcThreadAttributeList, OpenProcess,
+    OpenProcessToken, QueryFullProcessImageNameW, ResumeThread, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
 };
 
@@ -323,6 +330,156 @@ pub(super) fn spawn_in_session(
     .map_err(|error| io_error("process_spawn", "CreateProcessAsUserW failed", error))?;
     drop(inherit);
     finish_suspended_spawn(info, job)
+}
+
+/// How old a process may be to count as just started. A Steam this young runs no game yet.
+const JUST_STARTED: Duration = Duration::from_secs(5);
+
+/// Ends process `pid` and returns its arguments. With an `image`, only when it runs that program
+/// and has just started; `None` otherwise, and for one that is gone already.
+pub(super) fn stop_started(pid: u32, image: Option<&Path>) -> WinResult<Option<String>> {
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+    // SAFETY: plain values in; the returned handle is owned below.
+    let Ok(process) = (unsafe { OpenProcess(access, false, pid) }) else {
+        return Ok(None);
+    };
+    // SAFETY: the open succeeded, so this frame alone owns the handle, which also keeps `pid`
+    // from naming another process.
+    let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+    let raw = HANDLE(process.as_raw_handle());
+    if let Some(image) = image
+        && !(age(raw).is_some_and(|age| age < JUST_STARTED) && runs(raw, image))
+    {
+        return Ok(None);
+    }
+    let arguments = steam::arguments(&process_command_line(raw)?).to_owned();
+    // SAFETY: `process` is open for terminating and waiting.
+    unsafe {
+        TerminateProcess(raw, 0)
+            .map_err(|error| io_error("process_replace", "TerminateProcess failed", error))?;
+        WaitForSingleObject(raw, 2_000);
+    }
+    Ok(Some(arguments))
+}
+
+/// Starts `exe` on the desktop of the user `token` belongs to, in that token's session.
+/// `arguments` stand on the command line as they are.
+pub(super) fn start_as_user(token: &OwnedHandle, exe: &Path, arguments: &str) -> WinResult<()> {
+    let token = HANDLE(token.as_raw_handle());
+    let application = wide(exe.as_os_str(), "program")?;
+    let line = steam::seat_command(&exe.to_string_lossy(), arguments);
+    let mut line = wide(line, "command line")?;
+    let workdir = wide(exe.parent().unwrap_or(exe).as_os_str(), "working directory")?;
+    let mut desktop = wide("winsta0\\default", "desktop")?;
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        lpDesktop: PWSTR(desktop.as_mut_ptr()),
+        ..Default::default()
+    };
+    let mut environment = std::ptr::null_mut();
+    // SAFETY: `token` is live and `environment` a live out-parameter.
+    unsafe { CreateEnvironmentBlock(&mut environment, Some(token), false) }
+        .map_err(|error| io_error("process_replace", "CreateEnvironmentBlock failed", error))?;
+    let mut info = PROCESS_INFORMATION::default();
+    // SAFETY: `token` is a live primary token, every buffer is NUL-terminated and outlives the
+    // call, and the child inherits no handle.
+    let started = unsafe {
+        CreateProcessAsUserW(
+            Some(token),
+            PCWSTR(application.as_ptr()),
+            Some(PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_UNICODE_ENVIRONMENT,
+            Some(environment),
+            PCWSTR(workdir.as_ptr()),
+            &startup,
+            &mut info,
+        )
+    };
+    // SAFETY: the block came from CreateEnvironmentBlock and is freed once.
+    let _ = unsafe { DestroyEnvironmentBlock(environment) };
+    started.map_err(|error| io_error("process_replace", "CreateProcessAsUserW failed", error))?;
+    // SAFETY: the create succeeded, so this frame alone owns both handles.
+    drop(unsafe {
+        (
+            OwnedHandle::from_raw_handle(info.hProcess.0),
+            OwnedHandle::from_raw_handle(info.hThread.0),
+        )
+    });
+    Ok(())
+}
+
+/// The token process `pid` runs on, for reading. `None` once it is gone.
+pub(super) fn token(pid: u32) -> Option<OwnedHandle> {
+    // SAFETY: plain values in; the returned handle is owned below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    // SAFETY: the open succeeded, so this frame alone owns the handle.
+    let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+    let mut token = HANDLE::default();
+    // SAFETY: `process` is live and `token` receives one owned handle.
+    unsafe { OpenProcessToken(HANDLE(process.as_raw_handle()), TOKEN_QUERY, &mut token) }.ok()?;
+    // SAFETY: the open succeeded, so this frame alone owns the handle.
+    Some(unsafe { OwnedHandle::from_raw_handle(token.0) })
+}
+
+/// How long ago `process` started.
+fn age(process: HANDLE) -> Option<Duration> {
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: `process` is live and all four are live out-parameters.
+    unsafe { GetProcessTimes(process, created, exited, kernel, user) }.ok()?;
+    let ticks =
+        |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    // SAFETY: takes no pointers.
+    let now = ticks(unsafe { GetSystemTimeAsFileTime() });
+    Some(Duration::from_nanos(
+        now.saturating_sub(ticks(times[0])) * 100,
+    ))
+}
+
+/// Whether `process` runs the program at `image`.
+fn runs(process: HANDLE, image: &Path) -> bool {
+    let mut path = [0_u16; 1024];
+    let mut length = path.len() as u32;
+    // SAFETY: `path` and its length are live; the call writes at most that many units.
+    let read = unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut length,
+        )
+    };
+    read.is_ok()
+        && String::from_utf16_lossy(&path[..length as usize])
+            .eq_ignore_ascii_case(&image.to_string_lossy())
+}
+
+/// `process`'s command line as it was started.
+fn process_command_line(process: HANDLE) -> WinResult<String> {
+    // A UNICODE_STRING and the text it points at, at most 64 KiB; `usize` keeps it aligned.
+    let mut buffer = vec![0_usize; (65_536 + 64) / std::mem::size_of::<usize>()];
+    let mut length = 0;
+    // SAFETY: `buffer` is live and as large as the length passed.
+    unsafe {
+        NtQueryInformationProcess(
+            process,
+            ProcessCommandLineInformation,
+            buffer.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buffer[..]) as u32,
+            &mut length,
+        )
+    }
+    .ok()
+    .map_err(|error| io_error("process_replace", "read the command line", error))?;
+    // SAFETY: the call wrote a UNICODE_STRING whose text lies in `buffer`, which is still live.
+    let units = unsafe {
+        let text = buffer.as_ptr().cast::<UNICODE_STRING>().read();
+        std::slice::from_raw_parts(text.Buffer.0, usize::from(text.Length) / 2)
+    };
+    Ok(String::from_utf16_lossy(units))
 }
 
 /// A log past this size moves to `<log>.old` at the next spawn, so a crash loop can't fill the disk.

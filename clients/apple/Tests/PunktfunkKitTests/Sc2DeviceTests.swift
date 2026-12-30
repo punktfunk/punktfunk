@@ -192,6 +192,26 @@ final class Sc2DeviceTests: XCTestCase {
         XCTAssertEqual(Sc2Device.wireButtons(0), 0)
     }
 
+    /// `reads_raw`: core sends typed events in place of the reports exactly where this capture
+    /// plays the host's typed rumble.
+    func testOnlyAPadOfItsOwnKindReadsTheRawReports() throws {
+        func kind(_ row: [String: Any], _ key: String) throws -> PunktfunkConnection.GamepadType {
+            try XCTUnwrap(.init(rawValue: UInt32(try XCTUnwrap(row[key] as? Int))))
+        }
+        for row in try sharedRows("reads_raw") {
+            XCTAssertEqual(
+                Sc2Capture.readsRaw(own: try kind(row, "own"), declared: try kind(row, "declared")),
+                row["raw"] as? Bool, "\(row)")
+        }
+    }
+
+    /// SDL's `MsgHapticRumble`; the host reads the same offsets (`parse_triton_rumble`).
+    func testRumbleFrame() {
+        XCTAssertEqual(
+            Sc2Device.rumbleFrame(low: 0x1234, high: 0x5678),
+            [0x80, 0, 0, 0, 0x34, 0x12, 0, 0x78, 0x56, 0])
+    }
+
     /// The identity rides core's `[len][request][len][reply]` packing, and core lists the queries.
     func testPadIdentityPacksAsCoreReadsIt() {
         let id = PunktfunkConnection.PadIdentity(serial: "FXA0000000001", replies: [

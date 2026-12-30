@@ -344,6 +344,17 @@ pub struct Settings {
     /// hint. A setting there would have to fight that, not merely gate it.
     #[serde(default = "default_true")]
     pub allow_vrr: bool,
+    /// Upscale a stream shown larger than it was sent: the GPU driver's video upscaler
+    /// where it runs, FSR 1 elsewhere (`pf_presenter` `set_upscale`). Default off, since it
+    /// costs GPU time on this device. Only the desktop clients draw the row, so a file
+    /// saved with it off keeps no key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upscale: bool,
+    /// Sharpen the stream's picture as it is drawn, at its own size too. Default off, since
+    /// it costs GPU time on this device. Only the Switch draws the row and has the pass, so
+    /// a file saved with it off keeps no key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sharpen: bool,
     /// Legacy on/off for the stats overlay — kept in sync with `stats_verbosity`
     /// so pre-tier binaries reading the same file keep working. `alias`: older
     /// WinUI shells persisted this as `show_hud`.
@@ -387,6 +398,10 @@ pub struct Settings {
     /// shipped one this binary does not know).
     #[serde(default = "default_ui_palette")]
     pub ui_palette: String,
+    /// The gamepad UI's sound font, by [`crate::menu_sound::Font::id`]. `"original"`, the
+    /// default, ticks on a DualSense's speaker; the others play on this device's output.
+    #[serde(default = "default_menu_sounds")]
+    pub menu_sounds: String,
     /// Follow the desktop theme where the platform exposes one (Omarchy on Linux).
     /// While on, [`ui_palette`](Self::ui_palette) stays stored but does not draw.
     /// Default on: following the desk is the integration; the switch is the way out.
@@ -448,7 +463,8 @@ pub struct Settings {
     #[serde(default)]
     pub mic_device: String,
     /// Off, the client plays no rumble on any pad, whatever the host sends, and the console
-    /// plays no menu pulses. DualSense voice-coil haptics stay under `pad_haptics`.
+    /// plays no menu pulses. DualSense voice-coil haptics stay under `pad_haptics` where a client
+    /// offers it, and follow this elsewhere.
     #[serde(default = "default_true")]
     pub pad_rumble: bool,
     /// DualSense voice-coil haptics (0xD1 kind 0) on the pad, over USB or Bluetooth.
@@ -570,6 +586,10 @@ fn default_true() -> bool {
 
 fn default_ui_palette() -> String {
     "violet".into()
+}
+
+fn default_menu_sounds() -> String {
+    crate::menu_sound::Font::default().id().into()
 }
 
 fn default_pad_speaker() -> String {
@@ -997,6 +1017,8 @@ impl Default for Settings {
             smooth_buffer: 0,
             vsync: true,
             allow_vrr: true,
+            upscale: false,
+            sharpen: false,
             show_stats: true,
             stats_verbosity: None,
             advanced_stats: false,
@@ -1008,6 +1030,7 @@ impl Default for Settings {
             show_advanced: false,
             fullscreen_on_stream: true,
             ui_palette: default_ui_palette(),
+            menu_sounds: default_menu_sounds(),
             follow_os_theme: true,
             reduce_motion: false,
             library_sort: String::new(),
@@ -1348,6 +1371,8 @@ mod tests {
         assert_eq!(s.smooth_buffer, 0);
         assert!(s.vsync);
         assert!(s.allow_vrr);
+        assert!(!s.upscale);
+        assert!(!s.sharpen);
         assert_eq!(s.present_priority(), PresentPriority::Latency);
 
         assert_eq!(

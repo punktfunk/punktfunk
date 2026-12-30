@@ -4348,7 +4348,7 @@
           "library"
         ],
         "summary": "Set a profile's age limit",
-        "description": "The profile's library then lists and starts only titles rated up to `limit`. The limit's own\nboard decides where it rated a title, else the strictest age another board gave. A title with\nno known rating, a launcher and a title of the profile's own are held back until allowed\n(`PUT /library/allowed/{id}`). It limits the library, not what the profile's desktop reaches.\nThe operator's alone. Emits `library.changed` on a real change.",
+        "description": "The profile's library then lists and starts only titles rated up to `limit`. The limit's own\nboard decides where it rated a title, else the strictest age another board gave. A title with\nno known rating, a launcher and a title added by hand on the profile's desktop are held back\nuntil allowed (`PUT /library/allowed/{id}`). It limits the library, not what the profile's\ndesktop reaches. The operator's alone. Emits `library.changed` on a real change.",
         "operationId": "setAgeLimit",
         "parameters": [
           {
@@ -9311,7 +9311,7 @@
           "profiles"
         ],
         "summary": "List the controllers plugged into this PC",
-        "description": "Every game controller plugged into the PC that can be given to a profile, and every one a\nprofile holds, plugged in or not. A keyboard, a mouse or any other device is never listed.\nA host that can't give controllers away answers `supported: false`. Admin lane only.",
+        "description": "Every game controller plugged into the PC or connected to it over Bluetooth that can be given\nto a profile, and every one a profile holds, connected or not. A keyboard, a mouse or any\nother device is never listed.\nA host that can't give controllers away answers `supported: false`. Admin lane only.",
         "operationId": "listDeskPads",
         "responses": {
           "200": {
@@ -9354,7 +9354,7 @@
           "profiles"
         ],
         "summary": "Give a controller to a profile, or back to this PC",
-        "description": "With a profile: only that profile's seat sees the controller, from its next start or at once\nwhen it runs, and this PC's own desktop and every other seat stop seeing it. With `null`: it\nplays at this PC's desktop again. Either way the controller reconnects once. A controller a\nprofile holds stays that profile's while it is unplugged; giving one away needs it plugged\nin. Answers the list as it is after. Admin lane only.",
+        "description": "With a profile: only that profile's seat sees the controller, from its next start or at once\nwhen it runs, and this PC's own desktop and every other seat stop seeing it. With `null`: it\nplays at this PC's desktop again. Either way the controller reconnects once. A controller a\nprofile holds stays that profile's while it is unplugged or off; giving one away needs it\nplugged in or connected. Answers the list as it is after. Admin lane only.",
         "operationId": "setDeskPadHolder",
         "parameters": [
           {
@@ -11099,7 +11099,19 @@
           {
             "name": "reason",
             "in": "query",
-            "description": "Why the host stops. `power` closes every session the way a power action does, so clients\nread that the host is going down; the box's door sends it to its seat hosts. A host that\npredates it, and any other value, stop plainly.",
+            "description": "Why the host stops. `power` closes every session the way a power action does, so clients\nread that the host is going down. `taken` ends them as a steal does: another device took\nthis seat over, and the desktop and its game stay. The box's door sends both to its seat\nhosts. A host that predates them, and any other value, stop plainly.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "by",
+            "in": "query",
+            "description": "With `taken`, the fingerprint of the device that took the seat over, absent for one that\nhas none. This host reads the device's name in its own pairing store and tells it to\neach device whose stream ends.",
             "required": false,
             "schema": {
               "type": [
@@ -15238,16 +15250,21 @@
       },
       "DeskPad": {
         "type": "object",
-        "description": "A game controller plugged into this PC, or one a profile holds.",
+        "description": "A game controller plugged into this PC or connected over Bluetooth, or one a profile holds.",
         "required": [
           "key",
           "name",
           "vendor_id",
           "product_id",
+          "bluetooth",
           "present",
           "state"
         ],
         "properties": {
+          "bluetooth": {
+            "type": "boolean",
+            "description": "Connected over Bluetooth, with no cable or receiver."
+          },
           "key": {
             "type": "string",
             "description": "Names the controller in `PUT /profiles/pads/{key}`. Stable across a replug and a restart.",
@@ -15268,7 +15285,7 @@
           },
           "present": {
             "type": "boolean",
-            "description": "Plugged in now. A controller a profile holds stays listed while it is unplugged."
+            "description": "Plugged in or connected now. A controller a profile holds stays listed while it isn't."
           },
           "product_id": {
             "type": "integer",
@@ -16521,6 +16538,25 @@
                 "type": "string",
                 "enum": [
                   "access.expired"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A listed device tried to connect with a P-256 key, which this host no longer accepts. Its\napp needs an update, or it pairs again. Once a device until the host restarts.",
+            "required": [
+              "device",
+              "kind"
+            ],
+            "properties": {
+              "device": {
+                "$ref": "#/components/schemas/DeviceRef"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "access.refused"
                 ]
               }
             }
@@ -18086,7 +18122,7 @@
               "string",
               "null"
             ],
-            "description": "Hex SHA-256 of this host's leaf certificate — what a client pins. Public by\nconstruction: every client reads it off the handshake. Carried here so a connect link\ncan name it, and a first connect over an untrusted path is verified rather than blind.\n`null` only if the identity could not be parsed.",
+            "description": "Hex SHA-256 of this host's P-256 certificate, the name its clients save it under.\nCarried here so a connect link can name the host. `null` only if the identity could not\nbe parsed.",
             "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
           },
           "gamestream": {
@@ -18120,6 +18156,14 @@
           },
           "ports": {
             "$ref": "#/components/schemas/PortMap"
+          },
+          "pq_fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hex SHA-256 of this host's ML-DSA-87 certificate, which an app holds the host to on every\nconnection. Public by construction: every client reads it off the handshake. A connect\nlink carries it, so a first connect over an untrusted path is verified rather than blind.\n`null` only if the identity could not be parsed.",
+            "example": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
           },
           "uniqueid": {
             "type": "string",
@@ -18258,6 +18302,34 @@
               "$ref": "#/components/schemas/ImportUnit"
             },
             "description": "Rows of one name go to the first of their kinds with a place for it."
+          }
+        }
+      },
+      "InUse": {
+        "type": "object",
+        "description": "Who uses a profile's seat, and whether the asking device may take it over.",
+        "required": [
+          "by",
+          "last_used_s",
+          "may_take"
+        ],
+        "properties": {
+          "by": {
+            "$ref": "#/components/schemas/UsedBy"
+          },
+          "last_used_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds since the seat's last input. `null` when its host doesn't say.",
+            "example": 720,
+            "minimum": 0
+          },
+          "may_take": {
+            "type": "boolean",
+            "description": "The asking device may ask its person whether to play there instead, and connect with\n`take_over` once they agree. Without that a connect is refused."
           }
         }
       },
@@ -19736,7 +19808,7 @@
           },
           "key_algorithm": {
             "type": "string",
-            "description": "The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A\ndevice on `p256` moves off it on its next connect from an app or page of 0.49 or newer;\none that has not moved by 1.0.0 pairs again. Always sent; a host before 0.49 sends none.",
+            "description": "The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A\nhost of 1.0 or newer refuses a device on `p256`, which pairs again. Always sent; a host\nbefore 0.49 sends none.",
             "example": "mldsa87"
           },
           "last_seen_unix": {
@@ -22037,6 +22109,12 @@
             "description": "The calling device's live access grants (`GRANT_*` bits); 0 once expired. Absent for\nthe operator, who may do everything.",
             "minimum": 0
           },
+          "last_input_s": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since a device last sent input to this host, a stream's start counted as one.\nAbsent before the first, and to a paired device.",
+            "minimum": 0
+          },
           "native_paired_clients": {
             "type": "integer",
             "format": "int32",
@@ -22439,6 +22517,10 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "in_use": {
+            "$ref": "#/components/schemas/InUse",
+            "description": "Who uses it, other than the asking device. Absent when nobody does."
           },
           "kind": {
             "$ref": "#/components/schemas/SeatKind",
@@ -24128,13 +24210,19 @@
         "type": "object",
         "description": "`POST /profiles/{id}/unlock-challenge`: `seat` for a profile on a person's own Linux account,\n`profile` for a locked one, never both.",
         "required": [
-          "challenge"
+          "challenge",
+          "device"
         ],
         "properties": {
           "challenge": {
             "type": "string",
             "description": "32 random bytes, lowercase hex: good for one proof within two minutes.",
             "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          },
+          "device": {
+            "type": "string",
+            "description": "The fingerprint this host knows the calling device by, 64 lowercase hex characters, as\nthe signed message names the device. It is that of the certificate the device paired\nwith, which isn't the one it calls with once it moved to ML-DSA-87.",
+            "example": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
           },
           "profile": {
             "type": "string",
@@ -24451,6 +24539,14 @@
             "description": "One-click apply is possible but not opted in — command to run\n(Linux: join `punktfunk-update`)."
           }
         }
+      },
+      "UsedBy": {
+        "type": "string",
+        "description": "A client that doesn't know a word reads the seat as in use and asks nothing.",
+        "enum": [
+          "device",
+          "desk"
+        ]
       },
       "WebTransportInfo": {
         "type": "object",

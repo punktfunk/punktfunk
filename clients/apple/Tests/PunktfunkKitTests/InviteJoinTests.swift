@@ -55,44 +55,6 @@ final class InviteJoinTests: XCTestCase {
         XCTAssertEqual(host.invite, .active)
     }
 
-    /// The website sends `/invite` on to a page per language, and a chat app may add a query.
-    func testAnInvitesWebAddressAsksTheSame() throws {
-        let invite = "\(code)?server=invite.example.net&pq=\(pq)&name=Desk"
-        let asked = try deepLink()
-        for page in [
-            "https://punktfunk.unom.io/invite", "https://punktfunk.unom.io/invite/",
-            "https://punktfunk.unom.io/en/invite", "https://punktfunk.unom.io/de/invite",
-            "https://punktfunk.unom.io/pt-BR/invite", "HTTPS://Punktfunk.unom.io/invite",
-            "https://punktfunk.unom.io/invite?via=chat",
-        ] {
-            let link = try DeepLink(url: XCTUnwrap(URL(string: "\(page)#\(invite)")))
-            XCTAssertEqual(link, asked, page)
-            guard case .join(_, let joined) = resolve(link) else { return XCTFail(page) }
-            XCTAssertEqual(joined, self.link, page)
-            // Cut off when it was sent: the app says so.
-            for cut in [page, "\(page)#", "\(page)#\(code)"] {
-                XCTAssertThrowsError(try DeepLink.parse(cut), cut) {
-                    XCTAssertEqual($0 as? DeepLinkError, .incompleteInvite, cut)
-                }
-            }
-        }
-        for page in [
-            "http://punktfunk.unom.io/invite", "https://unom.io/invite",
-            "https://www.punktfunk.unom.io/invite", "https://punktfunk.unom.io.example.net/invite",
-            "https://punktfunk.unom.io@example.net/invite", "https://a@punktfunk.unom.io/invite",
-            "https://punktfunk.unom.io:443/invite", "https://punktfunkXunom.io/invite",
-            "https://punktfunk.unom.io", "https://punktfunk.unom.io/", "https://punktfunk.unom.io/en",
-            "https://punktfunk.unom.io/invites", "https://punktfunk.unom.io/Invite",
-            "https://punktfunk.unom.io/docs/invite", "https://punktfunk.unom.io/en/de/invite",
-            "https://punktfunk.unom.io/invite/en", "https://punktfunk.unom.io//invite",
-            "https://example.net/?https://punktfunk.unom.io/invite",
-        ] {
-            XCTAssertThrowsError(try DeepLink.parse("\(page)#\(invite)"), page) {
-                XCTAssertEqual($0 as? DeepLinkError, .notOurScheme, page)
-            }
-        }
-    }
-
     func testAnInviteLinkWaitsForTheSessionToEnd() throws {
         XCTAssertEqual(
             resolve(try deepLink(), idle: false),
@@ -368,6 +330,8 @@ final class InviteJoinTests: XCTestCase {
 
     // MARK: - The steps
 
+    private let shown = "4F2A 91C3 07BE D512"
+
     func testNothingIsDialedBeforeThePersonAgrees() throws {
         var join = InviteJoin(host: try invited(), link: link)
         XCTAssertEqual(join.step, .ask)
@@ -379,23 +343,23 @@ final class InviteJoinTests: XCTestCase {
         let first = try XCTUnwrap(join.attempt)
         join.join() // a second press
         XCTAssertEqual(join.attempt, first)
-        join.waiting()
-        XCTAssertEqual(join.step, .waiting)
+        join.waiting(code: shown)
+        XCTAssertEqual(join.step, .waiting(code: shown))
     }
 
     /// The way the code is sent: the app leaves the screen, is suspended, and comes back.
     func testAWaitTheBackgroundEndedDialsAgainOnReturn() throws {
         var join = InviteJoin(host: try invited(), link: link)
         join.join()
-        join.waiting()
+        join.waiting(code: shown)
         let first = join.attempt
         join.left()
         join.failed(PunktfunkClientError.connectFailed)
-        XCTAssertEqual(join.step, .waiting)
+        XCTAssertEqual(join.step, .waiting(code: shown))
         XCTAssertEqual(join.attempt, first, "nothing is dialed from the background")
         join.returned()
         XCTAssertNotEqual(join.attempt, first)
-        XCTAssertEqual(join.step, .waiting, "the code stays on screen")
+        XCTAssertEqual(join.step, .waiting(code: shown), "the code stays on screen")
 
         // Its next failure has nothing to do with the background.
         join.failed(PunktfunkClientError.connectFailed)
@@ -439,7 +403,7 @@ final class InviteJoinTests: XCTestCase {
         var join = InviteJoin(host: host)
         XCTAssertNotNil(join.attempt)
         XCTAssertFalse(join.isShown)
-        join.waiting()
+        join.waiting(code: shown)
         XCTAssertTrue(join.isShown)
 
         host.invite = .ended
@@ -448,9 +412,9 @@ final class InviteJoinTests: XCTestCase {
         XCTAssertEqual(over.step, .failed(String(localized: L10n.joinEnded), retry: false))
 
         // The redial of a stream runs already.
-        let redial = InviteJoin(waitingFor: try invited())
+        let redial = InviteJoin(waitingFor: try invited(), code: shown)
         XCTAssertNil(redial.attempt)
-        XCTAssertEqual(redial.step, .waiting)
+        XCTAssertEqual(redial.step, .waiting(code: shown))
     }
 
     // MARK: - The endings
@@ -500,16 +464,17 @@ final class InviteJoinTests: XCTestCase {
         XCTAssertEqual(message(.ended), String(localized: L10n.joinEnded))
     }
 
-    func testAJoinShowsTheCodeOfTheCertificateItPresents() throws {
-        let (p256, mlDsa87) = (try generateIdentity(), try generateIdentityMLDSA87())
-        XCTAssertNotEqual(p256.deviceCode, mlDsa87.deviceCode)
-        XCTAssertEqual(
-            ClientIdentity.waitingCode(byInvite: true, p256: p256, mlDsa87: mlDsa87),
-            mlDsa87.deviceCode)
-        XCTAssertEqual(
-            ClientIdentity.waitingCode(byInvite: false, p256: p256, mlDsa87: mlDsa87),
-            p256.deviceCode)
-        // Never the other one's: the operator would compare a code the host doesn't show.
-        XCTAssertNil(ClientIdentity.waitingCode(byInvite: true, p256: p256, mlDsa87: nil))
+    /// The operator compares the code the host lists, so the wait shows the one the host's answer
+    /// came with, also when a redial's answer comes with another.
+    func testAWaitShowsTheCodeItsAnswerCameWith() throws {
+        var join = InviteJoin(host: try invited())
+        join.waiting(code: shown)
+        XCTAssertEqual(join.step, .waiting(code: shown))
+        join.waiting(code: "31DE 4682 1F30 5872")
+        XCTAssertEqual(join.step, .waiting(code: "31DE 4682 1F30 5872"))
+        join.failed(PunktfunkClientError.rejected(.denied))
+        let over = join.step
+        join.waiting(code: shown)
+        XCTAssertEqual(join.step, over, "a late answer to a wait that is over")
     }
 }

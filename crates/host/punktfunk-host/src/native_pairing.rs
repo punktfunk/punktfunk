@@ -142,18 +142,21 @@ pub struct NativePairing {
     /// "This session" guests the startup sweep kept because they may play on a seat, and whether
     /// a seat was seen to list them. [`Self::take_kept_at_start`] hands them out once.
     kept_at_start: Mutex<Vec<(String, bool)>>,
-    /// [`REFUSE_P256`], which a test may turn on.
+    /// [`REFUSE_P256`], which a test may turn off.
     refuse_p256: std::sync::atomic::AtomicBool,
+    /// The devices [`Self::note_refused`] has told of, by their records' names.
+    refused_seen: Mutex<std::collections::HashSet<String>>,
 }
 
-/// Whether this host refuses every P-256 device credential: a client certificate, a browser's
-/// device key. Off until 1.0.0 (#2664). An old app is refused with a sentence that says to
-/// update, and a browser with one that says to pair again. With this on a device pairs by PIN
-/// and knocks with its ML-DSA-87 certificate, which then names its record. An app pairs so
-/// once this host turns its P-256 certificate away. It knocks so only once it shows the
-/// device code of its ML-DSA-87 certificate, and an unlock key proof still signs the P-256
-/// fingerprint: both change in the apps before this is turned on.
-const REFUSE_P256: bool = false;
+/// This host refuses every P-256 device credential: a client certificate, a browser's device
+/// key. An app that offers one is told to update, and a browser to pair again. A device pairs by
+/// PIN and knocks with its ML-DSA-87 certificate, which then names its record. The host still
+/// answers a P-256 handshake, for the one close that says so. A record made before the refusal
+/// keeps the P-256 certificate's name, and its device proves the ML-DSA-87 pin the record holds.
+///
+/// The code that moves an app off P-256 over a session it proved with that key, from
+/// `hold_offered_pin` to the `Rollover` frame, runs only where this is off.
+const REFUSE_P256: bool = true;
 
 /// Session counts and last-out generations behind one lock so a reconnect cannot
 /// land between "still live?" and "remove the record".
@@ -211,6 +214,7 @@ impl NativePairing {
             }),
             kept_at_start: Mutex::new(Vec::new()),
             refuse_p256: std::sync::atomic::AtomicBool::new(REFUSE_P256),
+            refused_seen: Mutex::default(),
         }
     }
 
@@ -229,11 +233,38 @@ impl NativePairing {
             && self.refuse_p256.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Refuse P-256 as 1.0.0 will.
+    /// Admit P-256 credentials or refuse them, in place of [`REFUSE_P256`].
     #[cfg(test)]
-    pub fn refuse_p256(&self) {
+    pub fn admit_p256(&self, admit: bool) {
         self.refuse_p256
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+            .store(!admit, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The device that proved the credential `hex` was refused for its key ([`REFUSE_P256`]).
+    /// `false` for one this host doesn't list. A listed one is logged by name and raises
+    /// `access.refused`, so its owner learns which device needs an update or a new pairing. Once
+    /// a device until the host restarts: an old app asks every few seconds.
+    pub fn note_refused(&self, hex: &str) -> bool {
+        let Some(record) = self.store.get(hex) else {
+            return false;
+        };
+        let key = record.fingerprint.to_ascii_lowercase();
+        if !self.refused_seen.lock().unwrap().insert(key) {
+            return true;
+        }
+        tracing::info!(
+            device = %record.name,
+            fingerprint = %record.fingerprint,
+            "a paired device's P-256 key refused — it needs an update, or a new pairing"
+        );
+        crate::events::emit(crate::events::EventKind::AccessRefused {
+            device: crate::events::DeviceRef {
+                name: record.name,
+                fingerprint: record.fingerprint,
+                plane: crate::events::Plane::Native,
+            },
+        });
+        true
     }
 
     /// A host that is starting has no live sessions of its own, so a "this session" grant has
@@ -498,8 +529,9 @@ impl NativePairing {
         Ok(())
     }
 
-    /// Writes the record of a device that came through a friend invite and proved its key. With
-    /// `invite`, its access lasts as long as that invite, whose end is `access.expires_unix`.
+    /// Writes the record of a device that came through a friend invite and proved its key, marked
+    /// [`PairedClient::invited`]. With `invite`, its access lasts as long as that invite, whose end
+    /// is `access.expires_unix`.
     pub fn admit_invited(
         &self,
         name: &str,
@@ -507,9 +539,36 @@ impl NativePairing {
         access: Access,
         invite: Option<&str>,
     ) -> Result<()> {
-        self.store.approve(name, fp_hex, Some(access), invite)?;
+        self.store
+            .approve(name, fp_hex, Some(access), invite, true)?;
         self.paired(name, fp_hex, true);
         Ok(())
+    }
+
+    /// [`Self::admit_invited`] with full access that has no end.
+    #[cfg(test)]
+    pub(crate) fn admit_a_friend(&self, fp_hex: &str) {
+        let access = Access {
+            grants: GRANT_ALL,
+            expires_unix: None,
+            until_disconnect: false,
+        };
+        self.admit_invited("Friend", fp_hex, access, None).unwrap();
+    }
+
+    /// Whether a friend invite let in the device whose record is named `fp_hex`. A record without
+    /// [`PairedClient::invited`] tells by the invite its access lasts as long as.
+    pub fn by_invite(&self, fp_hex: &str) -> bool {
+        self.store
+            .get(fp_hex)
+            .is_some_and(|c| c.invited || c.invite.is_some())
+    }
+
+    /// Makes [`Self::by_invite`] what the second-device rule of a seat goes by
+    /// ([`pf_vdisplay::CAME_BY_INVITE`]), for the rest of the process.
+    pub fn tell_who_came_by_invite(self: &std::sync::Arc<Self>) {
+        let np = std::sync::Arc::clone(self);
+        let _ = pf_vdisplay::CAME_BY_INVITE.set(Box::new(move |fp| np.by_invite(fp)));
     }
 
     /// The friend invite `id` is gone, so the access that lasts as long as it ends: at once, or
@@ -890,7 +949,7 @@ impl NativePairing {
         };
         let name = name_override.unwrap_or(&knock_name).to_string();
         // The knock names a record, not the credential shown: a moved device keeps its pin.
-        self.store.approve(&name, &fp_hex, access, None)?;
+        self.store.approve(&name, &fp_hex, access, None, false)?;
         if let (Some(pin), Some(device)) = (offered, punktfunk_core::fp::parse_hex32(&fp_hex)) {
             self.hold_pin(&device, &pin);
         }
@@ -1042,19 +1101,19 @@ mod tests {
         (dir, path)
     }
 
-    /// With P-256 refused, a device certificate passes only on ML-DSA-87; before, all pass.
-    /// The browser floor ([`NativePairing::refuses`]) still lets P-384 through.
+    /// A device certificate passes only on ML-DSA-87. The browser floor
+    /// ([`NativePairing::refuses`]) lets P-384 through too.
     #[test]
-    fn a_device_certificate_passes_only_on_ml_dsa_87_once_p256_is_refused() {
+    fn a_device_certificate_passes_only_on_ml_dsa_87() {
         use crate::https::KeyAlgorithm::{MlDsa87, P256, P384};
         let (_temp, p) = temp();
         let np = NativePairing::load_with(Some(p), None, false).unwrap();
         let keys = [Some(P256), Some(P384), Some(MlDsa87), None];
-        assert!(keys.iter().all(|&k| !np.refuses_cert(k)));
-        np.refuse_p256();
         let refused: Vec<bool> = keys.iter().map(|&k| np.refuses_cert(k)).collect();
         assert_eq!(refused, [true, true, false, true]);
-        assert!(!np.refuses(Some(P384)));
+        assert!(np.refuses(Some(P256)) && !np.refuses(Some(P384)));
+        np.admit_p256(true);
+        assert!(keys.iter().all(|&k| !np.refuses_cert(k)));
     }
 
     #[test]
@@ -1938,6 +1997,53 @@ mod tests {
         drop(np);
         let np = NativePairing::load_with(Some(p.clone()), None, false).unwrap();
         assert_eq!(np.effective("aa11", now), Some(GRANT_GAMEPAD));
+    }
+
+    /// The record tells that a friend invite let the device in: after a restart, in the copy a
+    /// seat's host reads and once its access was edited, until the operator pairs or approves the
+    /// device the ordinary way. A record from before it said so tells by its invite.
+    #[test]
+    fn a_device_an_invite_let_in_is_known_until_it_is_paired_again() {
+        let (_temp, p) = temp();
+        let open = || NativePairing::load_with(Some(p.clone()), None, false).unwrap();
+        let for_a_week = Access {
+            grants: GRANT_ALL,
+            expires_unix: Some(wall_now() + 7 * 86_400),
+            until_disconnect: false,
+        };
+        let np = open();
+        np.add_with_access("TV", "aa11", None).unwrap();
+        let unmarked = std::fs::read_to_string(&p).unwrap();
+        assert!(!unmarked.contains("invited"), "{unmarked}");
+        np.admit_invited("Tom", "bb22", for_a_week, None).unwrap();
+        np.admit_invited("Ann", "cc33", for_a_week, Some("i1"))
+            .unwrap();
+        let with_no_end = Access {
+            expires_unix: None,
+            ..for_a_week
+        };
+        assert!(np.set_access("cc33", with_no_end).unwrap());
+
+        let copy = p.with_file_name("copy.json");
+        std::fs::copy(&p, &copy).unwrap();
+        let copy = store::TrustStore::at(copy, true);
+        let np = open();
+        for (fp, invited) in [("aa11", false), ("bb22", true), ("CC33", true)] {
+            assert_eq!(np.by_invite(fp), invited, "{fp}");
+            assert_eq!(copy.get(fp).unwrap().invited, invited, "{fp} in the copy");
+        }
+        assert!(!np.by_invite("dd44"), "no record");
+
+        np.add_with_access("Tom", "bb22", None).unwrap();
+        np.note_pending("Ann", "cc33", Some(LAN_KNOCK), &Via::DIRECT, None);
+        let id = np.pending()[0].id;
+        np.approve_pending(id, None, None).unwrap();
+        assert!(!np.by_invite("bb22") && !np.by_invite("cc33"));
+
+        let older = serde_json::json!({"clients": [
+            {"name": "Ann", "fingerprint": "cc33", "invite": "i1"}]});
+        std::fs::write(&p, older.to_string()).unwrap();
+        assert!(open().by_invite("cc33"));
     }
 
     #[test]

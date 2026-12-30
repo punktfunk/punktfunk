@@ -23,6 +23,8 @@ pub struct RuleFeed {
     config: Option<Config>,
     /// The last rate the session was given.
     rate_kbps: Option<u32>,
+    /// The last rate the user fixed, which the encoder may run below. `None` while there is none.
+    fixed_kbps: Option<u32>,
     /// The newest frame sent: its index on the wire, and the rule's.
     newest: Option<(u32, u64)>,
     /// When each of the last arrivals was complete, client clock.
@@ -99,15 +101,17 @@ impl RuleFeed {
             start_us,
             config: None,
             rate_kbps: None,
+            fixed_kbps: None,
             newest: None,
             complete: VecDeque::new(),
         }
     }
 
     /// Steps the rule with what `entry`, learned `at_us` microseconds into the session, says. The
-    /// first config joins the session and the end leaves it. The opening train joins it anew:
-    /// the rule's wait for the train's report begins when the train leaves, and nothing else was
-    /// sent before. The decision is `None` when the entry is no fact of the rule.
+    /// first config joins the session and the end leaves it. A train joins it anew: the rule's
+    /// wait for the train's report begins when the train leaves. Nothing else was sent before the
+    /// opening train, and the link may be another one at the train after a pause. A rate the user
+    /// fixed stays. The decision is `None` when the entry is no fact of the rule.
     pub fn step(
         &mut self,
         host: Host,
@@ -124,6 +128,9 @@ impl RuleFeed {
             }
             Entry::Rate { kbps, by } => {
                 self.rate_kbps = Some(*kbps);
+                if *by == AskedBy::Fixed {
+                    self.fixed_kbps = Some(*kbps);
+                }
                 let fixed = self.config.as_ref().filter(|c| c.control == Control::Fixed);
                 match fixed.filter(|_| *by == AskedBy::Fixed) {
                     Some(c) => take(
@@ -141,7 +148,11 @@ impl RuleFeed {
                 let Some(config) = &self.config else {
                     return (host, None);
                 };
-                let host = host.join(id, rule_config(config), now_us);
+                let mut joins = rule_config(config);
+                if let Some((fixed, kbps)) = joins.fixed.as_mut().zip(self.fixed_kbps) {
+                    *fixed = speed(kbps) * interval_us(config);
+                }
+                let host = host.join(id, joins, now_us);
                 take(host, Fact::Sent(&facts(TRAIN_INDEX, now_us, sent)))
             }
             Entry::Arrival(arrival) => match self.report(self.index(arrival.index), arrival) {
@@ -475,6 +486,8 @@ mod tests {
         let by = AskedBy::Host;
         let own = Entry::Rate { kbps: 40_000, by };
         assert!(step(300_000, own).is_none(), "not the user's");
+        let train = Entry::Train(frame(0, &[(0, 40, 46_080)]));
+        assert_eq!(mbit(step(300_000, train)), 50.0, "a train after a pause");
         let av1 = Config {
             codec: "av1".into(),
             ..fixed

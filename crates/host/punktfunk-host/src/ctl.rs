@@ -58,7 +58,9 @@ fn run(args: &[&str], json: bool) -> Result<()> {
             Ok(())
         }
         "status" => {
-            let v = Client::one_shot()?.get("/api/v1/status")?;
+            let c = Client::one_shot()?;
+            let mut v = c.get("/api/v1/status")?;
+            v["fingerprint"] = c.get("/api/v1/host")?["pq_fingerprint"].take();
             out(json, &v, render_status);
             Ok(())
         }
@@ -813,7 +815,7 @@ fn render_stats(v: &Value) {
 ///
 /// **Why a file and not the URL.** `/proc/<pid>/cmdline` is world-readable, so a ticket passed to
 /// the browser as an argument is legible to every other local user for its whole lifetime. The
-/// ticket lives in a 0600 file under `$XDG_RUNTIME_DIR/punktfunk`, on macOS under
+/// ticket lives in a 0600 file under `$XDG_RUNTIME_DIR` ([`stub_dir`]), on macOS under
 /// `<config_dir>/run`, and only its PATH reaches argv. No runtime dir means no private place to
 /// put it, so this fails.
 ///
@@ -831,7 +833,7 @@ fn console_stub(page: Option<&str>) -> Result<String> {
     let runtime = dir.join("run");
     #[cfg(not(target_os = "macos"))]
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(|r| std::path::Path::new(&r).join("punktfunk"))
+        .map(|r| stub_dir(std::path::Path::new(&r), html_snap().as_deref()))
         .ok_or_else(|| {
             Failure::unreachable(
                 "no XDG_RUNTIME_DIR — there is nowhere to put a ticket that another local user \
@@ -840,6 +842,38 @@ fn console_stub(page: Option<&str>) -> Result<String> {
             )
         })?;
     console_stub_in(&dir, &runtime, CONSOLE, page)
+}
+
+/// The folder of the one-shot page in the runtime dir `run`. AppArmor lets a browser that is a
+/// snap read only the snap's own folder there, which is as private as the rest of `run`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn stub_dir(run: &std::path::Path, snap: Option<&str>) -> std::path::PathBuf {
+    match snap {
+        Some(snap) => run.join(format!("snap.{snap}")).join("punktfunk"),
+        None => run.join("punktfunk"),
+    }
+}
+
+/// The snap that opens HTML files for this user, if one does.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn html_snap() -> Option<String> {
+    let asked = std::process::Command::new("xdg-mime")
+        .args(["query", "default", "text/html"])
+        .output()
+        .ok()?;
+    let entry = String::from_utf8(asked.stdout).ok()?;
+    let entries = std::path::Path::new("/var/lib/snapd/desktop/applications");
+    snap_in(&std::fs::read_to_string(entries.join(entry.trim())).ok()?).map(str::to_string)
+}
+
+/// The snap's name in a desktop entry that snapd wrote.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn snap_in(entry: &str) -> Option<&str> {
+    let name = entry
+        .lines()
+        .find_map(|l| l.strip_prefix("X-SnapInstanceName="))?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    (!name.is_empty() && name.chars().all(plain)).then_some(name)
 }
 
 /// The console page the flags of `console-url` name, encoded for a query: the invite sheet, the
@@ -1054,16 +1088,19 @@ fn handoff_ticket(token: &str, ts: u64, nonce: &str) -> Result<String> {
 /// Put `target` behind a 0600 page in `dir`, and return the `file://` URL of that page.
 ///
 /// The directory is forced to 0700 because it is the only thing standing between the ticket and
-/// another local user; the file is opened 0600 rather than chmod'ed afterwards, since the window
-/// between create and chmod is the exposure this whole path exists to close.
+/// another local user, and each parent it makes is 0700 too; the file is opened 0600 rather than
+/// chmod'ed afterwards, since the window between create and chmod is the exposure this whole path
+/// exists to close.
 #[cfg(unix)]
 fn write_stub(dir: &std::path::Path, target: &str) -> Result<String> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
     let path = dir.join("console-open.html");
     let io = |e: std::io::Error| Failure::api(format!("write {}: {e}", path.display()));
-    std::fs::create_dir_all(dir).map_err(io)?;
+    let mut private = std::fs::DirBuilder::new();
+    private.recursive(true).mode(0o700);
+    private.create(dir).map_err(io)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
     // No escaping: every byte of the ticket is `[0-9a-f.]` by construction, so it is inert in an
     // attribute and in a href. The link is the fallback for a browser that ignores refresh.
@@ -1154,6 +1191,10 @@ fn render_status(v: &Value) {
     );
     if v["pin_pending"].as_bool().unwrap_or(false) {
         println!("pin       PENDING — run `ctl pair status` for the ceremony identity");
+    }
+    // What `punktfunk pair --request-access --fp` takes.
+    if let Some(fp) = v["fingerprint"].as_str() {
+        println!("fp        {fp}");
     }
     render_games(v);
 }
@@ -1246,20 +1287,30 @@ fn render_pending(v: &Value) {
     println!("\napprove with `ctl approve <ID>`, refuse with `ctl deny <ID>`");
 }
 
+/// The `clients` line of a device of the native plane. One still on a P-256 key says that the
+/// host takes it no more: pairing the device again adds a row beside this one.
+fn native_line(r: &Value) -> String {
+    format!(
+        "{:<11} {:<25} {:<12} {:<11} {}{}",
+        "native",
+        trunc(r["name"].as_str().unwrap_or("(unnamed)"), 25),
+        tail(r["fingerprint"].as_str().unwrap_or("")),
+        r["access_level"].as_str().unwrap_or("—"),
+        match r["expires_unix"].as_i64() {
+            None => "permanent".to_string(),
+            Some(t) => format!("unix {t}"),
+        },
+        match r["key_algorithm"].as_str() {
+            Some("p256") => "  no longer works: its key is P-256, pair it again",
+            _ => "",
+        }
+    )
+}
+
 fn render_clients(v: &Value) {
     println!("PLANE       NAME                      FINGERPRINT  ACCESS      EXPIRES");
     for r in v["native"].as_array().into_iter().flatten() {
-        println!(
-            "{:<11} {:<25} {:<12} {:<11} {}",
-            "native",
-            trunc(r["name"].as_str().unwrap_or("(unnamed)"), 25),
-            tail(r["fingerprint"].as_str().unwrap_or("")),
-            r["access_level"].as_str().unwrap_or("—"),
-            match r["expires_unix"].as_i64() {
-                None => "permanent".to_string(),
-                Some(t) => format!("unix {t}"),
-            }
-        );
+        println!("{}", native_line(r));
     }
     for r in v["gamestream"].as_array().into_iter().flatten() {
         // GameStream devices are pinned certificates: no grants, no expiry.
@@ -1409,6 +1460,22 @@ accepted on the command line or from the environment."#;
 mod tests {
     use super::*;
 
+    /// A device this host refuses for its key says so in the list, and no other device does.
+    #[test]
+    fn a_p256_pairing_is_listed_as_dead() {
+        let line = |key: &str| {
+            native_line(&serde_json::json!({
+                "name": "Deck", "fingerprint": "ab".repeat(32), "key_algorithm": key,
+            }))
+        };
+        assert!(
+            line("p256").ends_with("permanent  no longer works: its key is P-256, pair it again")
+        );
+        for works in ["p384", "mldsa87"] {
+            assert!(line(works).ends_with("permanent"), "{works}");
+        }
+    }
+
     /// Pins the cross-language contract. The expected MAC was computed outside this code (openssl
     /// and python agree), so a change to the signed string fails here instead of silently handing
     /// the console tickets it will reject.
@@ -1449,6 +1516,31 @@ mod tests {
         write_stub(&dir, "https://localhost:47992/_auth/handoff?t=2.c.d").unwrap();
         let page = std::fs::read_to_string(&path).unwrap();
         assert!(!page.contains("t=1.a.b"), "the spent ticket is gone");
+    }
+
+    /// A browser that is a snap finds the page in the snap's own folder, which is made 0700 when
+    /// the snap has not run yet. Any other browser finds it in ours.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_snap_browser_gets_the_page_in_its_own_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let entry = "[Desktop Entry]\nX-SnapInstanceName=firefox\nExec=/snap/bin/firefox %u\n";
+        assert_eq!(snap_in(entry), Some("firefox"));
+        for other in [
+            "[Desktop Entry]\nExec=firefox %u\n",
+            "X-SnapInstanceName=../x\n",
+            "X-SnapInstanceName=\n",
+        ] {
+            assert_eq!(snap_in(other), None, "{other}");
+        }
+        let run = tempfile::tempdir().unwrap();
+        assert_eq!(stub_dir(run.path(), None), run.path().join("punktfunk"));
+        let url = write_stub(&stub_dir(run.path(), snap_in(entry)), "https://x/?t=1.a.b").unwrap();
+        let folder = run.path().join("snap.firefox");
+        let page = folder.join("punktfunk/console-open.html");
+        assert_eq!(url, format!("file://{}", page.display()));
+        let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     /// A console that presents another certificate gets exit 4 and no page is written.

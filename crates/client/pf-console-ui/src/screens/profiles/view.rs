@@ -9,7 +9,7 @@ use crate::view::kit::{Notice, Pill, Trail};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::avatar::{draw_ask, draw_face};
 use crate::widgets::{text_tab, Size, SOFT_EDGE, TAB};
-use pf_client_core::profiles::{ListedProfile, UnlockNeed};
+use pf_client_core::profiles::{takeover, ListedProfile, UnlockNeed};
 use skia_safe::{Canvas, RRect, Rect};
 
 /// The hosts line: a tab's height, the air beside its label and to the next one, and the air under
@@ -35,6 +35,9 @@ pub(super) const AIR: f64 = 24.0;
 /// What stands under a circle: its name and one line, dp.
 pub(super) const CAPTION_AIR: f64 = 14.0;
 pub(super) const CAPTION: f64 = 52.0;
+/// The last-used line's baseline, under the note's, and what it adds to every caption.
+const USED_BASE: f64 = 62.0;
+pub(super) const USED_H: f64 = 20.0;
 /// How far a notch of a wheel scrolls the circles, dp.
 const NOTCH: f64 = 80.0;
 /// The ring round the current pick: the foreground at this strength.
@@ -49,6 +52,8 @@ pub(crate) struct Cell {
     /// `None` is Ask every time.
     who: Option<ListedProfile>,
     note: Option<String>,
+    /// When its seat was last used, under the note.
+    used: Option<String>,
     /// What the host does now.
     chosen: bool,
     /// The share of its ink it keeps.
@@ -133,8 +138,12 @@ fn Circles(faces: Vec<Cell>, waits: bool, remember: Option<bool>, at: On) -> Ele
     let mut high = use_signal(|| None);
     let foot = remember.map_or(0.0, |_| REMEMBER_H + REMEMBER_AIR.iter().sum::<f64>());
     let count = faces.len();
+    // One height for every caption, so the rows stay level.
+    let used = faces.iter().any(|c| c.used.is_some());
+    let caption = CAPTION + if used { USED_H } else { 0.0 };
     let room = wide().zip(high()).filter(|_| count > 0);
-    let places = room.map(|(wide, high): (f64, f64)| Places::of((wide, high - foot), count));
+    let places =
+        room.map(|(wide, high): (f64, f64)| Places::of((wide, high - foot), count, caption));
     rsx! {
         column { fill: true, grow: true, least: 0.0,
             onroom: move |e: Event<(f64, f64)>| high.set(Some(e.data().1)),
@@ -170,7 +179,7 @@ fn Circles(faces: Vec<Cell>, waits: bool, remember: Option<bool>, at: On) -> Ele
                             for (r, row) in faces.chunks(cols).enumerate() {
                                 row { width: p.width, gap: CELL_GAP,
                                     for (i, cell) in row.iter().enumerate().map(|(c, cell)| (r * cols + c, cell)) {
-                                        Circle { cell: cell.clone(), i, face: p.face, width: p.cell, autofocus: at == On::Face(i) }
+                                        Circle { cell: cell.clone(), i, face: p.face, width: p.cell, caption, autofocus: at == On::Face(i) }
                                     }
                                 }
                             }
@@ -199,7 +208,7 @@ fn Circles(faces: Vec<Cell>, waits: bool, remember: Option<bool>, at: On) -> Ele
 
 /// Circle `i`, `face` dp across, over its caption in a cell `width` dp wide.
 #[component]
-fn Circle(cell: Cell, i: usize, face: f64, width: f64, autofocus: bool) -> Element {
+fn Circle(cell: Cell, i: usize, face: f64, width: f64, caption: f64, autofocus: bool) -> Element {
     rsx! {
         column { width, center: true, gap: CAPTION_AIR,
             paint {
@@ -214,7 +223,7 @@ fn Circle(cell: Cell, i: usize, face: f64, width: f64, autofocus: bool) -> Eleme
                 onfocus: move |_| send(Msg::On(On::Face(i))),
                 onactivate: move |_| send(Msg::Pick(i)),
             }
-            paint { width, height: CAPTION, painter: Painted::new(Caption(cell)) }
+            paint { width, height: caption, painter: Painted::new(Caption(cell)) }
         }
     }
 }
@@ -236,13 +245,13 @@ pub(super) struct Places {
 impl Places {
     /// `count` circles in `room`. Every row's name and note stand whole: the circles shrink, down to
     /// half size, before the grid scrolls.
-    pub(super) fn of((wide, high): (f64, f64), count: usize) -> Places {
+    pub(super) fn of((wide, high): (f64, f64), count: usize, caption: f64) -> Places {
         let cols = ((wide + CELL_GAP) / (CELL_W + CELL_GAP)).floor() as usize;
         let cols = cols.clamp(1, count);
         let gaps = CELL_GAP * (cols - 1) as f64;
         let cell = ((wide - gaps) / cols as f64).min(CELL_W);
         let rows = count.div_ceil(cols) as f64;
-        let under = CAPTION_AIR + CAPTION;
+        let under = CAPTION_AIR + caption;
         let least = 2.0 * AIR + (rows - 1.0) * CELL_GAP;
         let face = ((high - least) / rows - under).max(FACE / 2.0);
         let face = face.min(FACE).min(cell * 0.8);
@@ -304,6 +313,10 @@ impl ProfilesScreen {
     fn cell(&self, i: usize, who: Option<&ListedProfile>, ctx: &Ctx) -> Cell {
         let chosen = self.current(i);
         let note = who.and_then(|p| self.note(p, ctx));
+        // A profile another side plays as here says that side, and no more.
+        let used = who
+            .filter(|p| self.elsewhere(p, ctx).is_none())
+            .and_then(|p| takeover(p).last_used);
         let name = match who {
             None => pf_l10n::console::console_profile_ask_every_time().into(),
             Some(p) if p.unlock == UnlockNeed::None => p.display_name.clone(),
@@ -313,17 +326,21 @@ impl ProfilesScreen {
             true => pf_l10n::console::console_profile_selected_a11y(name),
             false => name,
         };
+        let says = [&note, &used]
+            .into_iter()
+            .flatten()
+            .fold(name, |said, line| {
+                pf_l10n::console::console_profile_note_a11y(said, line)
+            });
         Cell {
-            says: match &note {
-                Some(note) => pf_l10n::console::console_profile_note_a11y(name, note),
-                None => name,
-            },
+            says,
             share: match who.is_some() && !self.playable(i, ctx) {
                 true => CardState::Resting.share(self.on == On::Face(i)),
                 false => 1.0,
             },
             who: who.cloned(),
             note,
+            used,
             chosen,
         }
     }
@@ -446,7 +463,11 @@ impl Painter for Caption {
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, _: Rect, k: f64, look: &Look) {
         let Cell {
-            who, note, share, ..
+            who,
+            note,
+            used,
+            share,
+            ..
         } = &self.0;
         let name = match who {
             Some(p) => p.display_name.as_str(),
@@ -454,9 +475,11 @@ impl Painter for Caption {
         };
         let ink = ui.dim(*share).ink(Tone::FULL);
         centred(canvas, fonts, name, Type::TILE, ink, look.room, 20.0, k);
-        if let Some(note) = note {
-            let ink = ui.ink(Tone::SECOND);
-            centred(canvas, fonts, note, Type::BODY, ink, look.room, 42.0, k);
+        let ink = ui.ink(Tone::SECOND);
+        for (line, base) in [(note, 42.0), (used, USED_BASE)] {
+            if let Some(line) = line {
+                centred(canvas, fonts, line, Type::BODY, ink, look.room, base, k);
+            }
         }
     }
 }

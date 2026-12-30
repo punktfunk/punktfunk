@@ -1,6 +1,7 @@
 //! The rows the shell reads: the saved hosts with their live state, their pinned profile
 //! cards, the hosts only advertised, and a library in the shell's terms.
 use pf_client_core::host_list::same_host;
+use pf_client_core::trust;
 use pf_console_ui::{HostAction, HostRow, LibraryGame};
 
 use super::Service;
@@ -14,6 +15,12 @@ impl Service {
     /// The adverts heard within [`crate::services::discovery::ADVERT_FOR`].
     pub(super) fn adverts(&self) -> impl Iterator<Item = &DiscoveredHost> {
         self.discovered.iter().map(|(d, _)| d)
+    }
+
+    /// The ML-DSA-87 fingerprint advertised beside `fp_hex`, while that host is on the network.
+    pub fn advertised_pq(&self, fp_hex: &str) -> Option<[u8; 32]> {
+        let named = |d: &&DiscoveredHost| trust::same_pin(&d.fp_hex, fp_hex) == Some(true);
+        trust::parse_hex32(&self.adverts().find(named)?.pq_hex)
     }
 
     /// The home carousel: saved hosts in the order they were added, which the shell sorts by
@@ -287,6 +294,9 @@ pub(super) fn to_model(games: &[GameEntry]) -> Vec<LibraryGame> {
             developer: None,
             year: None,
             genres: Vec::new(),
+            description: None,
+            players: None,
+            art: Default::default(),
             age_ratings: Vec::new(),
             // Host state, and this client never asks for it — see `ConsoleCmd::RefreshRunning`.
             running: false,

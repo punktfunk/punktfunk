@@ -574,17 +574,18 @@ fn local_moonlight(st: &MgmtState) -> Vec<(String, Option<String>)> {
 }
 
 /// `POST /profiles/{id}/unlock-challenge` for any profile not on a person's own account: a
-/// challenge for the key `id`'s lock lists for device `fp`, named for `id`.
-pub(super) fn challenge(st: &MgmtState, id: &str, fp: &str) -> Response {
+/// challenge for the key `id`'s lock lists for `device`, named for `id` and that device.
+pub(super) fn challenge(st: &MgmtState, id: &str, device: String) -> Response {
     let Some(profiles) = st.app.profiles.get() else {
         return no_profiles();
     };
     let holder = profiles.lock_holder(id);
-    match profiles.locks().challenge(id, &holder, fp) {
+    match profiles.locks().challenge(id, &holder, &device) {
         Some(bytes) => Json(super::profiles::UnlockChallenge {
             challenge: hex::encode(bytes),
             seat: None,
             profile: Some(id.to_string()),
+            device,
         })
         .into_response(),
         None => api_error_coded(StatusCode::CONFLICT, "profile_no_unlock_key"),

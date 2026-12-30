@@ -46,9 +46,10 @@ export async function startGameStream(
   steamAppId: number,
   title: string,
   iconHash: string,
+  opts: LaunchOpts = {},
 ): Promise<void> {
   try {
-    await launchGameStream(v.ref, steamAppId, title, iconHash);
+    await launchGameStream(v.ref, steamAppId, title, iconHash, opts);
     Navigation.CloseSideMenus();
   } catch (e) {
     diag(`launch failed: ${e}`);

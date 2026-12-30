@@ -160,12 +160,12 @@ export async function capture({
 				.catch(() => {});
 			// Web fonts settled (else text reflows / falls back in the shot).
 			await page.evaluate(() => document.fonts.ready);
-			// Recharts mounts behind a client-only guard — wait for the SVG if present.
-			await page
-				.locator(".recharts-surface")
-				.first()
-				.waitFor({ timeout: 4_000 })
-				.catch(() => {});
+			// A chart draws its SVG once its container is measured. Most pages have none.
+			if (await page.locator(".recharts-responsive-container").count())
+				await page
+					.locator(".recharts-surface")
+					.first()
+					.waitFor({ timeout: 4_000 });
 			await page.waitForTimeout(SETTLE);
 			const file = join(out, fileName(story));
 			// A full-page shot resizes the window, which closes an open menu mid-shot: a story
@@ -182,6 +182,7 @@ export async function capture({
 			ok++;
 		} catch (e) {
 			console.warn(`✗ ${story.id}: ${e.message}`);
+			process.exitCode = 1;
 		} finally {
 			await page.close();
 		}
@@ -195,7 +196,7 @@ export async function capture({
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
 	capture()
-		.then((ok) => process.exit(ok === 0 ? 1 : 0))
+		.then((ok) => process.exit(ok === 0 ? 1 : process.exitCode))
 		.catch((e) => {
 			console.error(e);
 			process.exit(1);

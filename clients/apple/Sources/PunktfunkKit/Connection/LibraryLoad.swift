@@ -40,7 +40,11 @@ public struct LibraryLoad {
 
     /// The line a screen with no headline of its own shows for a failed load.
     public static func failure(_ error: LibraryError) -> String {
-        L10n.libLoadFailedWhy(why: error.errorDescription ?? "")
+        let why = error.errorDescription ?? ""
+        switch error {
+        case .pairAgain, .hostNeedsUpdate: return why
+        default: return L10n.libLoadFailedWhy(why: why)
+        }
     }
 
     /// Load `target`'s library as `profile` plays it, cached under `hostID`. When

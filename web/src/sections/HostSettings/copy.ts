@@ -233,6 +233,10 @@ export const SETTING_COPY: Record<string, Copy> = {
 		label: m.setting_vr_game_on_screen,
 		hint: m.setting_vr_game_on_screen_hint,
 	},
+	gamescope_mouse_speed: {
+		label: m.setting_gamescope_mouse_speed,
+		hint: m.setting_gamescope_mouse_speed_hint,
+	},
 	gamescope_managed: {
 		label: m.setting_gamescope_managed,
 		hint: m.setting_gamescope_managed_hint,
@@ -314,6 +318,10 @@ export const SETTING_COPY: Record<string, Copy> = {
 	seat_max_mode: {
 		label: m.setting_seat_max_mode,
 		hint: m.setting_seat_max_mode_hint,
+	},
+	seat_takeover: {
+		label: m.setting_seat_takeover,
+		hint: m.setting_seat_takeover_hint,
 	},
 	seat_library_writable: {
 		label: m.setting_seat_library_writable,

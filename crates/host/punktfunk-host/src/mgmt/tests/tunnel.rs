@@ -114,13 +114,13 @@ async fn a_tunnelled_request_is_the_lan_peer_it_came_from() {
 async fn a_tunnelled_device_token_reads_the_library_and_no_more() {
     use crate::webtransport::mgmt::{dispatch, Head};
     use base64::Engine as _;
-    use rcgen::{KeyPair, PublicKeyData as _, SigningKey as _, PKCS_ECDSA_P256_SHA256};
+    use rcgen::{KeyPair, PublicKeyData as _, SigningKey as _, PKCS_ECDSA_P384_SHA384};
 
     let b64 = base64::engine::general_purpose::STANDARD;
     let path = crate::test_support::scratch().join("pf-mgmt-tunnel.json");
     let np =
         Arc::new(crate::native_pairing::NativePairing::load_with(Some(path), None, false).unwrap());
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
     let spki = key.subject_public_key_info();
     let fp = hex::encode(crate::https::sha256(&spki));
     np.add("Samsung TV", &fp).unwrap();
@@ -320,13 +320,13 @@ async fn a_tunnelled_launch_is_this_device_only_from_loopback() {
 #[tokio::test]
 async fn a_paired_device_key_buys_the_cert_lane_and_no_more() {
     use base64::Engine as _;
-    use rcgen::{KeyPair, PublicKeyData as _, SigningKey as _, PKCS_ECDSA_P256_SHA256};
+    use rcgen::{KeyPair, PublicKeyData as _, SigningKey as _, PKCS_ECDSA_P384_SHA384};
 
     let b64 = base64::engine::general_purpose::STANDARD;
     let path = crate::test_support::scratch().join("pf-mgmt-device.json");
     let np =
         Arc::new(crate::native_pairing::NativePairing::load_with(Some(path), None, false).unwrap());
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
     let spki = key.subject_public_key_info();
     let fp = hex::encode(crate::https::sha256(&spki));
     let app = test_app_native(test_state(), np.clone());
@@ -655,6 +655,7 @@ async fn a_device_moves_to_its_next_key_over_the_exchange() {
     let next = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
     let name = hex::encode(crate::https::sha256(&old.subject_public_key_info()));
     np.add("Browser", &name).unwrap();
+    np.admit_p256(true);
     let app = test_app_native(test_state(), np.clone());
 
     let weak = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
@@ -699,8 +700,9 @@ async fn a_device_moves_to_its_next_key_over_the_exchange() {
     assert_eq!(body["code"], "device_access_expired", "{body}");
 }
 
-/// Once P-256 is refused (1.0.0), a browser on a P-256 key hears that it pairs again, whether
-/// it is paired or not. One that moved to P-384 signs in as before.
+/// A browser on a P-256 key hears that it pairs again, whether it is paired or not, and the
+/// owner hears of a paired one. One that moved to P-384 on a host that still admitted P-256
+/// signs in as before.
 #[tokio::test]
 async fn a_refused_p256_browser_key_is_told_to_pair_again() {
     use rcgen::{KeyPair, PublicKeyData as _};
@@ -716,16 +718,21 @@ async fn a_refused_p256_browser_key_is_told_to_pair_again() {
         &hex::encode(crate::https::sha256(&old.subject_public_key_info())),
     )
     .unwrap();
+    np.admit_p256(true);
     let app = test_app_native(test_state(), np.clone());
     let (status, grant) = device_exchange(&app, &old, Some(&next)).await;
     assert_eq!((status, &grant["next_key"]), (StatusCode::OK, &true.into()));
 
-    np.refuse_p256();
+    np.admit_p256(false);
     let stranger = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-    for key in [&old, &stranger] {
+    let stayed = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let name = |k: &KeyPair| hex::encode(crate::https::sha256(&k.subject_public_key_info()));
+    np.add("Stayed", &name(&stayed)).unwrap();
+    for (key, told) in [(&old, 1), (&stranger, 0), (&stayed, 1)] {
         let (status, body) = device_exchange(&app, key, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(body["code"], "device_key_retired", "{body}");
+        assert_eq!(crate::events::refusals(&name(key)), told);
     }
     let (status, grant) = device_exchange(&app, &next, None).await;
     assert_eq!(status, StatusCode::OK, "{grant}");

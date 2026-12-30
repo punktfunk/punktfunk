@@ -515,21 +515,23 @@ pub fn default_backend() -> Backend {
 
 /// Whether this backend can type committed text ([`InputKind::TextInput`], `HOST_CAP_TEXT_INPUT`).
 /// Windows always (`KEYEVENTF_UNICODE`). Linux on wlroots (Unicode virtual keyboard), on KWin
-/// with `keyboard_keysym`, and in gamescope through its input method; GNOME's libei can only
-/// press host-layout keycodes. Welcome-time cap; a mid-session switch to libei drops text.
+/// with `keyboard_keysym`, in gamescope through its input method, and on GNOME whose Mutter takes
+/// a keymap; libei elsewhere can only press host-layout keycodes and drops text.
 #[cfg(target_os = "windows")]
 pub fn text_input_supported() -> bool {
     true
 }
 
-/// Linux types text through the wlroots virtual keyboard, KWin 6.5+ keysyms and gamescope's
-/// input method.
+/// Linux types text through the wlroots virtual keyboard, KWin 6.5+ keysyms, gamescope's
+/// input method, and a keymap GNOME takes from Mutter 50.1.
 #[cfg(target_os = "linux")]
 pub fn text_input_supported() -> bool {
     match default_backend() {
         Backend::WlrVirtual | Backend::WlrLayout | Backend::GamescopeEi => true,
         Backend::KwinFakeInput => kwin_fake_input::keysym_supported(),
-        Backend::Libei => false,
+        Backend::Libei => {
+            libei_ei_source() == libei::EiSource::MutterEis && mutter_text::supported()
+        }
     }
 }
 
@@ -1678,6 +1680,10 @@ mod libei;
 #[cfg(target_os = "linux")]
 #[path = "inject/linux/mouse.rs"]
 mod mouse;
+/// Committed text on GNOME, on spare keys of its keymap.
+#[cfg(target_os = "linux")]
+#[path = "inject/linux/mutter_text.rs"]
+mod mutter_text;
 #[cfg(target_os = "windows")]
 #[path = "inject/windows/sendinput.rs"]
 mod sendinput;

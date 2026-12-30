@@ -3,6 +3,7 @@
 
 use super::Page;
 use crate::platform::Platform;
+use crate::screens::style::{font_name, Part};
 use crate::screens::update::RowPress;
 use crate::screens::{home, Ctx};
 use crate::store::PresetEntry;
@@ -10,6 +11,7 @@ use crate::widgets::RowSpec;
 use pf_client_core::audio_format::{surround_over_limit, AUDIO_FORMATS, AUDIO_FORMAT_OPUS};
 use pf_client_core::display_targets::{host_screen_choices, HostScreenChoice, Targets};
 use pf_client_core::menu_nav::MenuPulse;
+use pf_client_core::menu_sound::Font;
 use pf_client_core::presets::SettingsOverlay;
 use pf_client_core::settings::Label;
 use pf_client_core::start;
@@ -35,6 +37,9 @@ pub enum RowId {
     Aspect,
     Refresh,
     RenderScale,
+    Upscale,
+    /// `trust::Settings::sharpen`: the Switch's sharpen pass.
+    Sharpen,
     /// `trust::Settings::video_fit`: bars, crop or stretch when the stream's shape differs.
     VideoFit,
     /// `trust::Settings::screens`: this monitor, or a host screen on each monitor.
@@ -106,6 +111,8 @@ pub enum RowId {
     /// a theme; [`RowId::Palette`] hides while it is on.
     FollowOsTheme,
     Palette,
+    /// `trust::Settings::menu_sounds`, where the host plays them ([`crate::screens::Device`]).
+    MenuSounds,
     ReduceMotion,
     /// The TV clients' low-cost interface mode: Android caps its surface at 1920 px on the
     /// long edge, both draw the backdrop small and slow. The TVs default it on.
@@ -118,6 +125,9 @@ pub enum RowId {
     // (see `Extra`); `RowId::facts` names the platforms that offer each.
     /// The fast pipeline: low-latency decoder and audio, slice parts, DSCP, ALLM. Android-only.
     LowLatency,
+    /// Stereo on AAudio's MMAP output, past the system mixer. Off, it plays through the mixer,
+    /// as surround does. Android-only.
+    LowLatencyAudio,
     /// `trust::Settings::keep_awake`. Off, the stream holds the screen awake only while the
     /// player's input is recent.
     KeepAwake,
@@ -126,8 +136,6 @@ pub enum RowId {
     SecondScreen,
     PhoneRumble,
     PhoneGyro,
-    /// Raw BLE/USB capture instead of the OS pad.
-    Sc2Passthrough,
     /// Raw USB: touchpad, motion, adaptive triggers.
     DsCapture,
     /// `Settings.gamepadUiEnabled`. Only with `Device::fallback_ui` — otherwise
@@ -301,7 +309,7 @@ impl RowId {
         // The webOS client's own audio plane, its remote's missing second button, and the
         // panel's own picture mode.
         const TV_OWN: &[Platform] = &[WebOS];
-        // The PS5 and Switch titles read no mouse.
+        // The PS5 title always captures its mouse, and the Switch title reads none.
         const POINTER: &[Platform] = &[Desktop, Android, WebOS, Web, Apple];
         // Chroma and the window-manager knobs: the TV has no window manager and the browser
         // binds no system chord, while Android pins a fixed mode on purpose (`allow_vrr`).
@@ -391,6 +399,20 @@ impl RowId {
                 store: flag(|s| s.allow_vrr, |s| &mut s.allow_vrr),
                 ..preset("refresh-cw", "allow_vrr")
             },
+            RowId::Upscale => RowFacts {
+                advanced: true,
+                on: WINDOWED,
+                store: flag(|s| s.upscale, |s| &mut s.upscale),
+                ..preset("maximize", "upscale")
+            },
+            RowId::Sharpen => RowFacts {
+                advanced: true,
+                // The PS5, the Switch and Kodi share this list. `row_applies` keeps the row to
+                // the Switch.
+                on: &[Ps5],
+                store: flag(|s| s.sharpen, |s| &mut s.sharpen),
+                ..setting("maximize", "sharpen")
+            },
             RowId::Audio => preset("volume-2", "audio_channels"),
             RowId::AudioFormat => RowFacts {
                 advanced: true,
@@ -427,7 +449,7 @@ impl RowId {
             RowId::PadType => preset("gamepad-2", "gamepad"),
             RowId::PadRumble => RowFacts {
                 // The clients whose rumble paths read the switch.
-                on: &[Desktop, Android, Apple, WebOS],
+                on: &[Desktop, Android, Apple, WebOS, Ps5],
                 store: flag(|s| s.pad_rumble, |s| &mut s.pad_rumble),
                 ..setting("activity", "pad_rumble")
             },
@@ -507,8 +529,13 @@ impl RowId {
                 ..setting("moon", "follow_os_theme")
             },
             RowId::Palette => RowFacts {
-                store: Store::Action(RowAction::Open(Page::Palette)),
+                store: Store::Action(RowAction::Open(Page::Style(Part::Background))),
                 ..setting("palette", "ui_palette")
+            },
+            RowId::MenuSounds => RowFacts {
+                on: &[Desktop, Android, Apple, WebOS, Ps5],
+                store: Store::Action(RowAction::Open(Page::Style(Part::Sounds))),
+                ..setting("volume-2", "menu_sounds")
             },
             RowId::ReduceMotion => RowFacts {
                 // Apple reads `UIAccessibility.isReduceMotionEnabled` and follows it, so the
@@ -534,6 +561,13 @@ impl RowId {
                 store: Store::Extra(Extra::Bool(device_keys::LOW_LATENCY, true)),
                 ..setting("clock", "low_latency")
             },
+            RowId::LowLatencyAudio => RowFacts {
+                advanced: true,
+                // AAudio's two output routes; no other client picks between them.
+                on: &[Android],
+                store: Store::Extra(Extra::Bool(device_keys::LOW_LATENCY_AUDIO, true)),
+                ..setting("volume-2", "low_latency_audio")
+            },
             RowId::KeepAwake => RowFacts {
                 advanced: true,
                 // The clients whose streams read the switch before holding the screen awake.
@@ -557,14 +591,6 @@ impl RowId {
                 on: PHONE,
                 store: Store::Extra(Extra::Bool(device_keys::PHONE_GYRO, false)),
                 ..setting("rotate-cw", "gyro_on_phone")
-            },
-            RowId::Sc2Passthrough => RowFacts {
-                advanced: true,
-                // Apple asks before it captures a Steam Controller 2 (`sc2Capture`); Android
-                // captures one whenever it is present.
-                on: &[Apple],
-                store: Store::Extra(Extra::Bool(device_keys::SC2, true)),
-                ..setting("gamepad-2", "sc2_capture")
             },
             RowId::DsCapture => RowFacts {
                 advanced: true,
@@ -704,10 +730,10 @@ pub fn advanced(id: RowId) -> bool {
 /// the Apple client reads the same keys from its own document.
 pub(crate) mod device_keys {
     pub const LOW_LATENCY: &str = "android.low_latency";
+    pub const LOW_LATENCY_AUDIO: &str = "android.low_latency_audio";
     pub const SECOND_SCREEN: &str = "android.second_screen";
     pub const PHONE_RUMBLE: &str = "android.rumble_on_phone";
     pub const PHONE_GYRO: &str = "android.gyro_on_phone";
-    pub const SC2: &str = "android.sc2_capture";
     pub const DS_CAPTURE: &str = "android.ds_capture";
     pub const REDUCE_UI_RES: &str = "android.reduce_ui_resolution";
     /// The player's yes to HDR on a display with no headroom for it.
@@ -1013,6 +1039,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::GamepadUiMode,
             RowId::FollowOsTheme,
             RowId::Palette,
+            RowId::MenuSounds,
             RowId::ReduceMotion,
             RowId::LibraryView,
             RowId::LibrarySections,
@@ -1046,6 +1073,8 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::PresentPriority,
             RowId::SmoothBuffer,
             RowId::RenderScale,
+            RowId::Upscale,
+            RowId::Sharpen,
             RowId::Chroma444,
             RowId::TenBitSdr,
             RowId::Vsync,
@@ -1066,6 +1095,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::AudioFormat,
             RowId::AudioOutput,
             RowId::EchoCancel,
+            RowId::LowLatencyAudio,
             RowId::AudioRoute,
         ],
     ),
@@ -1094,7 +1124,6 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::PadHaptics,
             RowId::PadSpeaker,
             RowId::PadMic,
-            RowId::Sc2Passthrough,
             RowId::DsCapture,
         ],
     ),
@@ -1432,8 +1461,6 @@ pub fn row_applies(id: RowId, ctx: &Ctx) -> bool {
         // The phone's own motor and gyro, and its second screen: only a handheld sends its
         // screen (`Device::screen`), so a TV or a Mac never offers them.
         RowId::PhoneRumble | RowId::PhoneGyro | RowId::SecondScreen => ctx.device.screen.is_some(),
-        // A Mac's system lists a Steam Controller without the switch.
-        RowId::Sc2Passthrough => !is_mac(ctx),
         // A Mac window has no background session; Android and the other Apple devices do.
         RowId::BackgroundKeepAlive => !is_mac(ctx),
         RowId::SpatialAudio | RowId::Screen => ctx.device.spatial,
@@ -1450,6 +1477,9 @@ pub fn row_applies(id: RowId, ctx: &Ctx) -> bool {
         RowId::FollowOsTheme => crate::os_theme::available(),
         // Hidden while follow_os_theme; sits below the switch that drops it.
         RowId::Palette => !(ctx.settings.follow_os_theme && crate::os_theme::available()),
+        RowId::MenuSounds => ctx.device.menu_sounds,
+        // The Switch's presenter alone has the pass. The PS5 and Kodi share its row list.
+        RowId::Sharpen => ctx.device.platform == crate::platform::Platform::Switch,
         // Where the host has an updater, and never over a stream.
         RowId::Update | RowId::UpdateCheck => ctx.device.update.is_some() && !ctx.streaming,
         _ => true,
@@ -1502,27 +1532,9 @@ pub(super) fn changed_advanced(tab: usize, ctx: &Ctx) -> Vec<RowId> {
         .1
         .iter()
         .copied()
-        .filter(|id| {
-            advanced_here(*id, ctx) && row_on(*id, ctx.device.platform) && row_applies(*id, ctx)
-        })
+        .filter(|id| advanced(*id) && row_on(*id, ctx.device.platform) && row_applies(*id, ctx))
         .collect();
     changed(&offered, ctx)
-}
-
-/// The Steam Controller switch is on: a Bluetooth Steam Controller shows up.
-pub(crate) fn sc2_on(s: &pf_client_core::trust::Settings) -> bool {
-    RowId::Sc2Passthrough.extra_on(s)
-}
-
-/// While Controller type is Steam Controller 2, the switch it needs sits directly under that
-/// row, outside Advanced. It stays there once on, so it never leaves from under the cursor.
-pub(super) fn surfaced(id: RowId, ctx: &Ctx) -> bool {
-    id == RowId::Sc2Passthrough && ctx.settings.gamepad == "steamcontroller2"
-}
-
-/// [`advanced`], less a row [`surfaced`] here.
-pub(super) fn advanced_here(id: RowId, ctx: &Ctx) -> bool {
-    advanced(id) && !surfaced(id, ctx)
 }
 
 /// This device is a Mac.
@@ -1716,6 +1728,13 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
                 ..RowSpec::default()
             };
         }
+        RowId::MenuSounds => {
+            return RowSpec {
+                label: m::player_menu_sounds().into(),
+                value: Some(font_name(Font::of(&ctx.settings.menu_sounds)).into()),
+                ..RowSpec::default()
+            };
+        }
         RowId::LibrarySections => {
             let on = crate::library::sections(&ctx.settings.library_sections)
                 .iter()
@@ -1890,6 +1909,8 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
         ),
         RowId::Vsync => (None, "V-Sync", extra()),
         RowId::AllowVrr => (None, m::player_allow_vrr(), extra()),
+        RowId::Upscale => (None, m::player_upscale(), extra()),
+        RowId::Sharpen => (None, m::player_sharpen(), extra()),
         RowId::Audio => (
             None,
             m::player_audio_channels(),
@@ -2004,6 +2025,7 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
         RowId::AutoWake => (None, m::player_auto_wake(), extra()),
         RowId::WifiLock => (None, m::player_wifi_lock(), extra()),
         RowId::LowLatency => (None, m::player_low_latency(), extra()),
+        RowId::LowLatencyAudio => (None, m::player_low_latency_audio(), extra()),
         RowId::KeepAwake => (None, m::player_keep_awake(), extra()),
         RowId::SecondScreen => (None, m::player_second_screen(), extra()),
         RowId::PhoneRumble => (
@@ -2012,7 +2034,6 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
             extra(),
         ),
         RowId::PhoneGyro => (None, m::player_gyro_on_phone(), extra()),
-        RowId::Sc2Passthrough => (None, m::player_sc2_capture(), extra()),
         RowId::DsCapture => (None, m::player_ds_capture(), extra()),
         RowId::AudioRoute => (None, m::player_audio_route(), extra()),
         RowId::CursorGestures => (None, m::player_cursor_gestures(), extra()),
@@ -2103,6 +2124,8 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::SmoothBuffer => m::player_smooth_buffer_hint().into(),
         RowId::Vsync => m::player_vsync_hint().into(),
         RowId::AllowVrr => m::player_allow_vrr_hint().into(),
+        RowId::Upscale => m::player_upscale_hint().into(),
+        RowId::Sharpen => m::player_sharpen_hint().into(),
         RowId::Audio => m::player_audio_channels_hint().into(),
         // The host answers Opus here; say why beside the pick.
         RowId::AudioFormat
@@ -2126,15 +2149,6 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::Screen => m::player_screen_hint().into(),
         RowId::SpatialAudio => m::player_spatial_audio_hint().into(),
         RowId::PadForward => m::player_gamepad_forwarding_hint().into(),
-        // The switch a Steam Controller needs, offered directly below, is off.
-        RowId::PadType
-            if surfaced(RowId::Sc2Passthrough, ctx)
-                && row_on(RowId::Sc2Passthrough, ctx.device.platform)
-                && row_applies(RowId::Sc2Passthrough, ctx)
-                && !sc2_on(ctx.settings) =>
-        {
-            two(m::player_gamepad_hint(), m::pad_sc2_capture_needed().into())
-        }
         RowId::PadType => m::player_gamepad_hint().into(),
         RowId::SystemButtons => m::player_system_buttons_hint().into(),
         RowId::PadRumble => m::player_pad_rumble_hint().into(),
@@ -2159,6 +2173,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         }
         RowId::FollowOsTheme => m::player_follow_os_theme_hint().into(),
         RowId::Palette => m::player_ui_palette_hint().into(),
+        RowId::MenuSounds => m::player_menu_sounds_hint().into(),
         RowId::ReduceMotion => m::player_reduce_motion_hint().into(),
         RowId::ReduceUiResolution if facts.reduce_ui_backdrop_only => {
             console::console_reduce_ui_resolution_webos_hint().into()
@@ -2203,11 +2218,11 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::AutoWake => m::player_auto_wake_hint().into(),
         RowId::WifiLock => m::player_wifi_lock_hint().into(),
         RowId::LowLatency => m::player_low_latency_hint().into(),
+        RowId::LowLatencyAudio => m::player_low_latency_audio_hint().into(),
         RowId::KeepAwake => m::player_keep_awake_hint().into(),
         RowId::SecondScreen => m::player_second_screen_hint().into(),
         RowId::PhoneRumble => m::player_rumble_on_phone_hint().into(),
         RowId::PhoneGyro => m::player_gyro_on_phone_hint().into(),
-        RowId::Sc2Passthrough => m::player_sc2_capture_hint().into(),
         RowId::DsCapture => m::player_ds_capture_hint().into(),
         RowId::AudioRoute => m::player_audio_route_hint().into(),
         // The sentence is about the remote, whatever drives the page.
@@ -2699,6 +2714,7 @@ pub(super) fn stored_default(id: RowId, device: &crate::screens::Device) -> Opti
         RowId::Touch => field("touch_mode"),
         RowId::Mouse => field("mouse_mode"),
         RowId::Palette => field("ui_palette"),
+        RowId::MenuSounds => field("menu_sounds"),
         RowId::PadSpeaker => field("pad_speaker"),
         RowId::Stats => Some(format!("{:?}", s.stats_verbosity()).to_lowercase()),
         RowId::StartIn => Some(start::StartIn::parse(&s.start_in).as_str().into()),

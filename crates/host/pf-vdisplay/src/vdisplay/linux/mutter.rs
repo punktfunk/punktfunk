@@ -29,6 +29,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
+#[path = "mutter/dark.rs"]
+pub(crate) mod dark;
+
 const BUS_RD: &str = "org.gnome.Mutter.RemoteDesktop";
 const BUS_SC: &str = "org.gnome.Mutter.ScreenCast";
 const BUS_DC: &str = "org.gnome.Mutter.DisplayConfig";
@@ -418,6 +421,9 @@ fn session_thread(
         // display re-applies the layout from before its RecordVirtual, itself at the row's end.
         let want_config = first_in_group && topo_policy;
         let exclusive = matches!(topo, Topology::Exclusive);
+        if !exclusive {
+            dark::light();
+        }
         // Pre-virtual snapshot: the new connector is "present now, absent
         // then". Taken even when we will not touch topology (scale
         // tracking). Failure degrades to no-topology + no-scale persist.
@@ -435,9 +441,10 @@ fn session_thread(
             }
         };
 
-        // Read before the session exists: its input wakes the desk.
-        let dark = match &dc_pre {
-            Some((dc, _)) if want_config && exclusive => desk_asleep(dc).await,
+        // Read before the session exists: its input wakes the desk. Monitors kept dark for a
+        // lifted lock screen count: GNOME may have powered them on for an instant.
+        let asleep_now = match &dc_pre {
+            Some((dc, _)) if want_config && exclusive => dark::kept() || desk_asleep(dc).await,
             _ => false,
         };
         let mut asleep: Option<(u64, Vec<String>)> = None;
@@ -485,7 +492,7 @@ fn session_thread(
             match wait_virtual_connector(&dc, &pre, mode).await {
                 Ok((vconn, state)) => {
                     if want_config {
-                        if dark {
+                        if asleep_now {
                             asleep = Some(journal_asleep(&pre));
                         }
                         match make_virtual_primary(
@@ -499,11 +506,16 @@ fn session_thread(
                         )
                         .await
                         {
-                            Ok(()) => tracing::info!(
-                                exclusive,
-                                "mutter: virtual output set as the primary monitor (physicals {})",
-                                if exclusive { "disabled" } else { "kept" }
-                            ),
+                            Ok(()) => {
+                                if exclusive {
+                                    dark::leave_out(&dc, &pre).await;
+                                }
+                                tracing::info!(
+                                    exclusive,
+                                    "mutter: virtual output set as the primary monitor (physicals {})",
+                                    if exclusive { "disabled" } else { "kept" }
+                                )
+                            }
                             Err(e) => tracing::warn!(
                                 error = %format!("{e:#}"),
                                 "mutter: virtual output not made primary — streaming continues, but the desktop may render on the physical monitor"
@@ -517,9 +529,16 @@ fn session_thread(
                         match apply_virtual(&dc, mode, &state, &vconn, remembered_scale, what, build)
                             .await
                         {
-                            Ok(()) => tracing::info!(
-                                "mutter: further screen added at the end of the row, the rest kept"
-                            ),
+                            Ok(()) => {
+                                // Mutter lit the monitors for the new screen, and this layout
+                                // leaves them out again.
+                                if exclusive && dark::lit(&pre).is_empty() {
+                                    dark::leave_out(&dc, &pre).await;
+                                }
+                                tracing::info!(
+                                    "mutter: further screen added at the end of the row, the rest kept"
+                                )
+                            }
                             Err(e) => tracing::warn!(
                                 error = %format!("{e:#}"),
                                 "mutter: further screen left where Mutter put it — monitors the topology turned off may be lit"

@@ -1,6 +1,7 @@
 //! What moves a node by itself: its place, its size, its strength, and a number its painter
 //! draws from. An owner names a goal ([`To`]) and the tree gets there. A node can also arrive
-//! ([`Enter`]), leave ([`Absent`]), and recoil from a refused move ([`Recoil`]).
+//! ([`Enter`]), leave ([`Absent`]), recoil from a refused move ([`Recoil`]), and go to the new place
+//! that a layout gave it ([`super::Attr::MovesChildren`]).
 //!
 //! Motion changes how a node is drawn and never how it is laid out, so a frame in which only
 //! motion runs edits nothing and lays nothing out. Each frame [`Tree::run`] leaves what came of
@@ -291,6 +292,10 @@ pub(super) struct Motion {
     pub(super) behind: Spring,
     /// [`super::Attr::Glides`]
     pub(super) glides: bool,
+    /// How far its left, top, right and bottom side still are from where the last layout put them, px
+    /// ([`super::Attr::MovesChildren`]), and what a layout has added to that since the last frame.
+    sides: [Spring; 4],
+    sets_out: [f64; 4],
     pub(super) recoil: Option<Recoil>,
     /// [`super::Attr::Lifts`]
     pub(super) lifts: Option<String>,
@@ -449,6 +454,34 @@ impl Motion {
         sum
     }
 
+    /// How far each side has to go to where the last layout put it, px, and how fast it goes.
+    pub(super) fn sides_left(&self) -> [Spring; 4] {
+        std::array::from_fn(|i| Spring {
+            pos: self.sides[i].pos + self.sets_out[i],
+            vel: self.sides[i].vel,
+        })
+    }
+
+    /// Each side has so much further to go, and goes so much faster.
+    pub(super) fn set_out(&mut self, by: [Spring; 4]) {
+        for (i, by) in by.into_iter().enumerate() {
+            self.sets_out[i] += by.pos;
+            self.sides[i].vel += by.vel;
+        }
+    }
+
+    /// One step of its sides. What the last layout added `waits` for the next frame.
+    fn go_on(&mut self, dt: f64, waits: bool) {
+        let sets_out = std::mem::take(&mut self.sets_out);
+        for (side, by) in self.sides.iter_mut().zip(sets_out) {
+            let later = if waits { by } else { 0.0 };
+            side.pos += by - later;
+            side.step_spec(0.0, springs::FOCUS, dt);
+            side.settle(0.0, 0.25, 4.0);
+            side.pos += later;
+        }
+    }
+
     /// Has it stand where it goes to, at once: there, or gone.
     pub(super) fn settle(&mut self) {
         self.off = Spring::rest(f64::from(u8::from(self.leaves)));
@@ -462,6 +495,7 @@ impl Motion {
         for t in self.tracks.iter_mut().flatten() {
             t.now = Spring::rest(t.to.0);
         }
+        (self.sides, self.sets_out) = Default::default();
         self.reckon(0.0, true);
     }
 
@@ -520,6 +554,7 @@ impl Motion {
         let held = self.held.is_some() && !self.leaves;
         let there = there && self.off.vel == 0.0 && (self.off.pos == 0.0 || held || self.gone());
         there
+            && self.sides_left() == [Spring::default(); 4]
             && self.bent.is_none()
             && self.setting.as_ref().is_none_or(|s| s.was.is_none())
             && self.coming.is_none()
@@ -545,8 +580,13 @@ impl Motion {
 pub(super) struct Moved {
     /// px
     pub(super) by: (f32, f32),
-    /// How fast it goes to the place the last layout gave it, px a second ([`Motion::behind`]).
+    /// How fast it goes to the place the last layout gave it, px a second ([`Motion::behind`],
+    /// [`Motion::sides`]).
     pub(super) glides: (f32, f32),
+    /// How much wider and higher it is drawn than it was laid out, px, and how fast that grows, px a
+    /// second ([`Motion::sides`]). What it holds stands where that was laid out.
+    pub(super) grown: (f32, f32),
+    pub(super) grows: (f32, f32),
     /// About the node's middle, across and down.
     pub(super) scale: (f32, f32),
     pub(super) opacity: f32,
@@ -558,6 +598,8 @@ impl Moved {
     pub(super) const STILL: Moved = Moved {
         by: (0.0, 0.0),
         glides: (0.0, 0.0),
+        grown: (0.0, 0.0),
+        grows: (0.0, 0.0),
         scale: (1.0, 1.0),
         opacity: 1.0,
         number: None,
@@ -581,11 +623,22 @@ impl Moved {
 /// Where motion and scrolls have `node`, and how much larger than laid out: on screen from the
 /// tree's corner, or inside of `within`, a node around it: in a scroll that is in its content.
 pub(super) fn stands(nodes: &TaffyTree<Node>, node: NodeId, within: Option<NodeId>) -> (Rect, f32) {
+    let rect = nodes.get_node_context(node).expect("a live node").drawn();
+    carried(nodes, rect, node, within)
+}
+
+/// Where motion and scrolls have `rect`, a place in the node `at` as laid out: as [`stands`] says.
+pub(super) fn carried(
+    nodes: &TaffyTree<Node>,
+    mut rect: Rect,
+    mut at: NodeId,
+    within: Option<NodeId>,
+) -> (Rect, f32) {
     let get = |n| nodes.get_node_context(n).expect("a live node");
-    let (mut rect, mut scale, mut at) = (get(node).rect, 1.0, node);
+    let mut scale = 1.0;
     loop {
         let n = get(at);
-        if let Some(m) = n.moved.place(n.rect) {
+        if let Some(m) = n.moved.place(n.drawn()) {
             rect = m.map_rect(rect).0;
             scale *= n.moved.scale.0;
         }
@@ -654,8 +707,8 @@ impl Tree {
     }
 
     /// Whether the next frame moves something though nobody acts: what arrives or leaves, a value on
-    /// its way to a goal, a focused look, the plate, a recoil, a scroll, or a painter in view that
-    /// reads the clock. As of the last frame.
+    /// its way to a goal, a focused look, the plate, a recoil, a scroll, a painter in view that reads the
+    /// clock, or a picture on its way to another scope. As of the last frame.
     pub(crate) fn animating(&self) -> bool {
         let gliding = |n: &NodeId| match &self.node(*n).kind {
             Kind::Scroll(s) => {
@@ -668,6 +721,7 @@ impl Tree {
         let lit = |n: &NodeId| f64::from(u8::from(focus == Some(*n)));
         self.fresh
             || self.clock_shows
+            || !self.flights.air.is_empty()
             || self.plate.busy()
             || self.flash != 0.0
             || self.bump.pos != 0.0
@@ -679,7 +733,8 @@ impl Tree {
     }
 
     /// Puts each row that hangs from another under the node that one goes by, where this frame
-    /// draws it. The lift of that node is about its middle and moves nothing under it.
+    /// draws it, on its way to a new place too. The lift of that node is about its middle and moves
+    /// nothing under it.
     pub(super) fn hang(&mut self) {
         for i in 0..self.scrolls().len() {
             let scroll = self.scrolls()[i];
@@ -692,7 +747,9 @@ impl Tree {
             let up = std::iter::successors(self.nodes.parent(on), |n| self.nodes.parent(*n));
             let moved = |n| self.node(n).moved.by.0;
             let moved: f32 = up.take_while(|n| *n != row).map(moved).sum();
-            let from = self.node(on).rect.left - s.offset().0 + moved + self.node(row).moved.by.0;
+            let on = self.node(on);
+            let left = on.rect.left + on.sides_left()[0].pos as f32;
+            let from = left - s.offset().0 + moved + self.node(row).moved.by.0;
             let rect = self.node(scroll).rect;
             let s = self.scrolled(scroll).expect("a scroll");
             s.lead = from - rect.left;
@@ -714,9 +771,11 @@ impl Tree {
             let Some((on, at)) = s.current.filter(|_| !s.rested) else {
                 continue;
             };
-            let near = (self.node(on).motion.as_ref()).is_none_or(|m| m.near());
+            let least = LEFT * self.pitch(scroll, at);
+            let near = |m: &Motion| m.near() && m.sides_left().iter().all(|s| s.pos.abs() <= least);
+            let near = self.node(on).motion.as_deref().is_none_or(near);
             let to_go = (s.scroll.offset - s.scroll.destination()).abs();
-            if !near || s.scroll.moving() || f64::from(to_go) >= LEFT * self.pitch(scroll, at) {
+            if !near || s.scroll.moving() || f64::from(to_go) >= least {
                 continue;
             }
             self.scrolled(scroll).expect("a scroll").rested = true;
@@ -776,6 +835,12 @@ impl Tree {
                 Some(s) => (self.axis(s), (SPRING_K, SPRING_C)),
                 None => (Axis::Vertical, (TRAY_K, TRAY_C)),
             };
+            // A list follows focus from the next frame on ([`Self::aim`]). What it holds sets out with
+            // it, so that the focused row stands still on screen.
+            let waits = around.is_some_and(|s| match &self.node(s).kind {
+                Kind::Scroll(s) => s.to != Some(Follow::Start) && !s.scroll.moving(),
+                _ => false,
+            });
             let bump = match self.recoiling == Some(node) {
                 true => self.bump.pos,
                 false => 0.0,
@@ -805,6 +870,17 @@ impl Tree {
                 Axis::Vertical => (0.0, v as f32),
             };
             let (behind, glides) = (along(motion.behind.pos), along(motion.behind.vel));
+            if motion.sides_left() != [Spring::default(); 4] {
+                motion.go_on(dt, waits);
+                if fresh || reduced {
+                    motion.sides = Default::default();
+                }
+            }
+            let sides = motion.sides;
+            let longer = |of: fn(&Spring) -> f64| {
+                let by = |i: usize| (of(&sides[i + 2]) - of(&sides[i])) as f32;
+                (by(0), by(1))
+            };
             let (mut row, mut card) = (None, EntranceAt::SETTLED);
             if let Some((entrance, i)) = motion.coming {
                 match motion.enter {
@@ -863,10 +939,15 @@ impl Tree {
             let opacity = motion.now(Moves::Opacity).unwrap_or(1.0) * strength;
             n.moved = Moved {
                 by: (
-                    px(Moves::X, right + absent.x * off + bent.x) + behind.0,
-                    px(Moves::Y, rise + down) + behind.1,
+                    px(Moves::X, right + absent.x * off + bent.x) + behind.0 + sides[0].pos as f32,
+                    px(Moves::Y, rise + down) + behind.1 + sides[1].pos as f32,
                 ),
-                glides,
+                glides: (
+                    glides.0 + sides[0].vel as f32,
+                    glides.1 + sides[1].vel as f32,
+                ),
+                grown: longer(|s| s.pos),
+                grows: longer(|s| s.vel),
                 scale: (scale(n.rect.width()), scale(n.rect.height())),
                 opacity: opacity.clamp(0.0, 1.0) as f32,
                 number: motion.now(Moves::Number),

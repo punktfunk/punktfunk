@@ -1,11 +1,10 @@
 // Explicit VideoToolbox decode and presentation orchestration.
 //
-//   net pump -> VideoDecoder -> system video renderer (`decoded`, iOS/tvOS)
-//                            -> FrameStore -> render thread -> CAMetalLayer
+//   net pump -> VideoDecoder -> FrameStore -> render thread -> CAMetalLayer
 //
-// Metal rendering is driven by decoded-frame arrival. The ordinary display link supplies a clock,
-// retries transient drawable misses, and polls the decoded path's displayed IOSurface; deadline
-// pacing instead owns a CAMetalDisplayLink. macOS keeps displaySyncEnabled off because
+// Metal rendering is driven by decoded-frame arrival. The ordinary display link supplies a clock
+// and retries transient drawable misses; deadline pacing instead owns a CAMetalDisplayLink.
+// macOS keeps displaySyncEnabled off because
 // synchronized out-of-band presents can starve its drawable pool in a composited window; a
 // fullscreen window on an Adaptive-Sync monitor syncs, or its flips tear.
 //
@@ -53,7 +52,7 @@ private let pumpLog = ClientLog(category: "pump")
 /// - `.newestWins` (Prioritize lowest latency, off deadline pacing): a 1-slot ring — the decoder
 ///   overwrites (drops the older undisplayed frame), the render thread takes-and-clears. Zero
 ///   store by construction: any deeper app-held buffer ahead of a latch-paced display becomes a
-///   STANDING queue costing one full refresh per slot, forever (see SessionPresenter.gateDepth).
+///   STANDING queue costing one full refresh per slot, forever.
 /// - `.fifo(capacity: K)` (Prioritize smoothness): a small deliberate jitter buffer. The
 ///   decoder appends; overflow drops the OLDEST (bounded added latency — the newest keeps
 ///   flowing); the render thread pops the oldest ONE per present opportunity, so the cadence is
@@ -190,22 +189,23 @@ public final class FrameStore<Frame>: @unchecked Sendable {
         return handOut(f)
     }
 
-    /// Cadence-driven take: hand back the oldest frame only once its DUE time has arrived, so the
-    /// store's job becomes "hold what is not due yet" instead of "release one per present
-    /// opportunity". `due` projects the frame's due instant on the same clock as `now`; nil (no
-    /// cadence estimate for that frame) means due immediately. Only the FIFO store has a cadence.
+    /// Cadence-driven take: hand back the oldest frame once it is due by `reach`, and hold it
+    /// until then. `reach` is the last instant the caller's present slot still takes a frame:
+    /// a drawable's last pick under deadline pacing, the slot's vsync under slot pacing, the
+    /// current time where the caller has no slot. A frame held past its slot waits for the next
+    /// decode, and that decode's `submit` evicts it from a full store before any take.
+    /// `due` projects the frame's due instant on the clock of `reach`; nil (no cadence estimate
+    /// for that frame) means due at once. Only the FIFO store has a cadence.
     ///
-    /// The preroll gate does not apply here. It exists only to build headroom for a per-slot
-    /// drain, and under cadence targeting the cushion IS the headroom — prerolling on top would
-    /// stack `capacity − 1` frames of standing latency the user never asked for. `underflows` is
-    /// not counted either: an empty store is the normal steady state once frames are held until
-    /// due, so the honest starvation signal is `CadenceHealth.late` (the due time had already
-    /// passed when the frame became presentable), not a run-dry count.
-    func take(dueBy now: CFTimeInterval, due: (Frame) -> CFTimeInterval?) -> Frame? {
+    /// The preroll gate does not apply here: under cadence targeting the cushion is the
+    /// headroom, and a preroll would add `capacity − 1` frames of standing latency. `underflows`
+    /// is not counted either: an empty store is the steady state, and starvation reads as
+    /// `CadenceHealth.late`.
+    func take(dueBy reach: CFTimeInterval, due: (Frame) -> CFTimeInterval?) -> Frame? {
         lock.lock()
         defer { lock.unlock() }
         guard let oldest = frames.first else { return nil }
-        if let at = due(oldest), at > now { return nil } // held — not due yet
+        if let at = due(oldest), at > reach { return nil } // held: due after this slot
         return handOut(frames.removeFirst())
     }
 
@@ -304,7 +304,7 @@ struct AdaptiveSlotRegime {
     }
 }
 
-/// Arrival and glass pacing's schedule against the ordinary display link, resolved once per
+/// Arrival pacing's schedule against the ordinary display link, resolved once per
 /// session. `PUNKTFUNK_PRESENT_MODE` (`slot`, `immediate`, `vsync`, `adaptive`) picks one for
 /// on-device A/B; `adaptive` is the slot regime without the Direct gate.
 struct PresentPolicy: Equatable {
@@ -334,9 +334,7 @@ struct PresentPolicy: Equatable {
     /// The pace the pf-present line names under `pacing`.
     func label(_ pacing: PresentPacing) -> String {
         switch pacing {
-        case .decoded: return "decoded"
         case .deadline: return "deadline"
-        case .glass: return "glass"
         case .arrival:
             if directGate { return "direct" }
             return adaptiveSlot ? "adaptive" : fixedSlot ? "slot" : fixedVsync ? "vsync" : "immediate"
@@ -380,7 +378,7 @@ struct RepeatSkip {
     }
 }
 
-/// Arrival and glass pacing's slot bookkeeping, owned by the render thread: the display-link
+/// Arrival pacing's slot bookkeeping, owned by the render thread: the display-link
 /// target the last present booked and the adaptive regime. At most one frame enters each link
 /// slot, so a wake whose target is the booked one waits for the next. The shell reads the
 /// clocks and the gates and applies what `fixedSlot` and `plan` return; this decides.
@@ -413,7 +411,7 @@ struct ArrivalSlots {
     }
 
     /// The fixed-slot target for a wake at `now`, and whether it is the booked one. A taken
-    /// target gates the wake before the store or a gate is touched.
+    /// target gates the wake before the store or the Direct gate is touched.
     func fixedSlot(
         now: CFTimeInterval, nextVsync: (CFTimeInterval) -> CFTimeInterval?
     ) -> (target: CFTimeInterval?, taken: Bool) {
@@ -456,126 +454,10 @@ struct ArrivalSlots {
 ///
 /// - `arrival` (stage-2): render from frame arrival; macOS smoothness can additionally schedule
 ///   it on the vsync grid.
-/// - `glass` (stage-3): admit a bounded number of presents and reopen each slot from its on-glass
-///   callback. Frames decoded while closed coalesce in the store instead of joining the layer FIFO.
 /// - `deadline` (stage-4): pair the newest frame with a CAMetalDisplayLink-vended drawable.
-/// - `decoded`: send VideoToolbox's IOSurface-backed output directly to the system video renderer.
-///   Reached only through `PUNKTFUNK_PRESENTER=decoded`.
 public enum PresentPacing: Sendable, Equatable {
     case arrival
-    case glass
     case deadline
-    case decoded
-}
-
-/// Direct decoded-frame handoff to a video layer's system renderer.
-///
-/// VideoToolbox already produced an IOSurface-backed YUV image, so wrapping it as an immediate
-/// uncompressed sample adds no copy or second decode. Backpressure drops the frame instead of
-/// building a queue; the next decoder callback supplies a fresher image. Display-link polling maps
-/// the renderer's current IOSurface ID back to its capture/decode stamp for on-glass metrics.
-/// The renderer owns each sample after enqueue. Sendable because AVSampleBufferVideoRenderer
-/// explicitly permits background-thread enqueueing.
-final class DecodedVideoSink: @unchecked Sendable {
-    struct Stamp {
-        let ptsNs: UInt64
-        let decodedNs: Int64
-        /// Client CLOCK_REALTIME at enqueue — the pf-present `latchMs` origin on this path.
-        let submittedNs: Int64
-        let isRepeat: Bool
-    }
-
-    private let renderer: AVSampleBufferVideoRenderer
-    private let lock = NSLock()
-    private var stamps: [IOSurfaceID: Stamp] = [:]
-
-    init(renderer: AVSampleBufferVideoRenderer) {
-        self.renderer = renderer
-    }
-
-    func reset() {
-        renderer.flush()
-        lock.lock()
-        stamps.removeAll()
-        lock.unlock()
-    }
-
-    @discardableResult
-    func submit(_ frame: ReadyFrame) -> Bool {
-        guard case .video(let pixelBuffer, _) = frame.image else { return false }
-        if renderer.requiresFlushToResumeDecoding || renderer.status == .failed { reset() }
-        guard renderer.isReadyForMoreMediaData,
-              let sample = Self.immediateSample(pixelBuffer)
-        else { return false }
-        guard let surfaceID = Self.surfaceID(pixelBuffer) else { return false }
-        lock.lock()
-        // More than one second of unmatched 60 fps surfaces cannot yield a live latency sample.
-        if stamps.count >= 64 { stamps.removeAll(keepingCapacity: true) }
-        stamps[surfaceID] = Stamp(
-            ptsNs: frame.ptsNs, decodedNs: frame.decodedNs,
-            submittedNs: Stage2Pipeline.realtimeNs(forDisplayLinkTimestamp: CACurrentMediaTime()),
-            isRepeat: frame.flags & PunktfunkConnection.userFlagRepeat != 0)
-        lock.unlock()
-        renderer.enqueue(sample)
-        return true
-    }
-
-    /// `PUNKTFUNK_PRESENT_DEBUG`: the renderer's cumulative counters, `optimized` being the frames
-    /// shown without compositing — the whole case for this path.
-    func logPerformance() {
-        guard #available(macOS 14.4, iOS 17.4, tvOS 17.4, *) else { return }
-        renderer.loadVideoPerformanceMetrics { m in
-            guard let m else { return }
-            print(String(
-                format: "pf-plane frames=%d dropped=%d corrupted=%d optimized=%d delaySum=%.3f",
-                m.totalNumberOfFrames, m.numberOfDroppedFrames, m.numberOfCorruptedFrames,
-                m.numberOfFramesDisplayedUsingOptimizedCompositing, m.totalAccumulatedFrameDelay))
-            fflush(stdout)
-        }
-    }
-
-    func takeDisplayedStamp() -> Stamp? {
-        guard #available(macOS 14.4, iOS 17.4, tvOS 17.4, *),
-              let pixelBuffer = renderer.displayedPixelBuffer(),
-              let surfaceID = Self.surfaceID(pixelBuffer)
-        else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
-        return stamps.removeValue(forKey: surfaceID)
-    }
-
-    private static func surfaceID(_ pixelBuffer: CVPixelBuffer) -> IOSurfaceID? {
-        guard let surface = CVPixelBufferGetIOSurface(pixelBuffer) else { return nil }
-        return IOSurfaceGetID(surface.takeUnretainedValue())
-    }
-
-    static func immediateSample(_ pixelBuffer: CVPixelBuffer) -> CMSampleBuffer? {
-        var format: CMVideoFormatDescription?
-        guard CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer,
-            formatDescriptionOut: &format) == noErr,
-            let format
-        else { return nil }
-        var timing = CMSampleTimingInfo(
-            duration: .invalid, presentationTimeStamp: .invalid, decodeTimeStamp: .invalid)
-        var sample: CMSampleBuffer?
-        guard CMSampleBufferCreateReadyWithImageBuffer(
-            allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer,
-            formatDescription: format, sampleTiming: &timing,
-            sampleBufferOut: &sample) == noErr,
-            let sample,
-            let attachments = CMSampleBufferGetSampleAttachmentsArray(
-                sample, createIfNecessary: true),
-            CFArrayGetCount(attachments) > 0
-        else { return nil }
-        let dict = unsafeBitCast(
-            CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-        CFDictionarySetValue(
-            dict,
-            Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-            Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
-        return sample
-    }
 }
 
 /// Reports the decoded frames' HDR state each time it changes. The Welcome only says what was
@@ -1332,68 +1214,6 @@ struct LinkWatchdog {
     }
 }
 
-/// Stage-3's present gate: admits `capacity` in-flight (presented, not yet on glass) drawables.
-/// The render thread `tryAcquire`s before taking a frame; the drawable's presented handler
-/// `release`s and re-signals the render thread. Depth 1 serializes presents on the on-glass
-/// callback, which costs a refresh whenever the callback's own latency pushes the next present
-/// past a vsync; a deeper gate builds a standing queue (`SessionPresenter.gateDepth` picks the
-/// depth). `staleAfter` is insurance against a present whose handler never fires: rather than
-/// freezing the stream, a full gate force-opens a slot 100 ms after its oldest present, a
-/// visible ~10 fps degradation that PUNKTFUNK_PRESENT_DEBUG's `forced` counter exposes (it reads
-/// 0 on healthy systems). Internal (not private) for unit tests. Sendable; lock-guarded — the
-/// releaser runs on a Metal callback thread.
-final class PresentGate: @unchecked Sendable {
-    /// How long one pending present may hold its slot before it's presumed lost.
-    static let staleAfter: CFTimeInterval = 0.1
-
-    private let lock = NSLock()
-    private let capacity: Int
-    /// Arm instants of the in-flight presents, oldest first (≤ `capacity` entries).
-    private var armed: [CFTimeInterval] = []
-    private var forced = 0
-
-    /// `capacity` = the in-flight present budget (clamped to ≥ 1) — see the type doc.
-    init(capacity: Int = 1) {
-        self.capacity = max(1, capacity)
-    }
-
-    /// Arm the gate for one present. False = the gate is full of live presents (none stale) —
-    /// leave the frame in the ring; a presented handler's release/re-signal (or the next
-    /// display-link tick) retries with the freshest frame then.
-    func tryAcquire(now: CFTimeInterval) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if armed.count >= capacity {
-            // Full: reopen only by presuming the OLDEST in-flight present lost (its handler
-            // never fired) rather than stalling the stream.
-            guard let oldest = armed.first, now - oldest > Self.staleAfter else { return false }
-            armed.removeFirst()
-            forced += 1
-        }
-        armed.append(now)
-        return true
-    }
-
-    /// One in-flight present reached glass (or was dropped, or its render failed before a present
-    /// was registered) — free the oldest slot. A release with nothing in flight is a no-op; a
-    /// lost present's handler firing late after its stale force-open can transiently over-admit
-    /// one flip, which the next glass callback corrects.
-    func release() {
-        lock.lock()
-        if !armed.isEmpty { armed.removeFirst() }
-        lock.unlock()
-    }
-
-    /// Take-and-reset the force-open count (PUNKTFUNK_PRESENT_DEBUG's `forced` stat).
-    func drainForced() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        let n = forced
-        forced = 0
-        return n
-    }
-}
-
 extension MetalVideoPresenter {
     /// One present tail, two decode sources: the VideoToolbox biplanar buffer or the PyroWave
     /// Metal planes. The ring, pacing and meters are agnostic to which.
@@ -1658,17 +1478,11 @@ public final class Stage2Pipeline {
     private let ring: FrameStore<ReadyFrame>
     private let presenter: MetalVideoPresenter
     private let decoder: VideoDecoder
-    private let decodedSink: DecodedVideoSink?
     /// Takes every decoded frame in place of the pipeline's own presenter (`init`'s `onReady`).
     private let onReady: (@Sendable (ReadyFrame) -> Void)?
-    /// When `renderTick` last logged the decoded sink's metrics. Main thread.
-    private var lastPlaneLine: CFTimeInterval = 0
     /// Presentation mechanism, fixed for the pipeline lifetime and resolved per session by
     /// SessionPresenter. See PresentPacing for each path's ownership and cadence.
     private let pacing: PresentPacing
-    /// The glass gate's in-flight present budget (`PresentGate` capacity) — meaningful only under
-    /// `.glass`; `SessionPresenter.gateDepth` picks it.
-    private let gateDepth: Int
     /// macOS smoothness: schedule at most one present on each display-link target so the FIFO
     /// store drains at display cadence. Deadline pacing has its own link and ignores this policy.
     private let vsyncPaced: Bool
@@ -1732,39 +1546,29 @@ public final class Stage2Pipeline {
     /// `endToEndMeter` records capture→on-glass per presented frame for the A/V sync loop; the
     /// overlay's stamps reach the core through the connection. Metering never gates the
     /// presenter choice. Returns nil if Metal can't be set up (headless / no GPU) — caller
-    /// falls back to the stage-1 presenter. `pacing` also selects the decoded video sink when its
-    /// `videoRenderer` is supplied. `gateDepth` bounds glass presents; `vsyncPaced` schedules
-    /// macOS smoothness, while `adaptiveSlotPaced` schedules latency onto the ordinary
-    /// display-link grid. `onReady` takes each decoded frame on the decoder's callback thread
-    /// instead, and the pipeline then starts no present thread: the VR session's hand-off.
+    /// falls back to the stage-1 presenter. `vsyncPaced` schedules macOS smoothness, while
+    /// `adaptiveSlotPaced` schedules latency onto the ordinary display-link grid. `upscale` is the
+    /// player's setting (`MetalVideoPresenter.upscaling`). `onReady` takes each decoded frame on
+    /// the decoder's callback thread instead, and the pipeline then starts no present thread: the
+    /// VR session's hand-off.
     public init?(
         endToEndMeter: LatencyMeter?,
-        videoRenderer: AVSampleBufferVideoRenderer? = nil,
         pacing: PresentPacing = .arrival,
-        gateDepth: Int = 1,
         storePolicy: FrameStorePolicy = .newestWins,
         vsyncPaced: Bool = false,
         adaptiveSlotPaced: Bool = false,
+        upscale: Bool = false,
         onReady: (@Sendable (ReadyFrame) -> Void)? = nil
     ) {
-        let decodedSink: DecodedVideoSink?
-        if pacing == .decoded {
-            guard let videoRenderer else { return nil }
-            decodedSink = DecodedVideoSink(renderer: videoRenderer)
-        } else {
-            decodedSink = nil
-        }
-        guard let presenter = MetalVideoPresenter.make() else { return nil }
+        guard let presenter = MetalVideoPresenter.make(upscale: upscale) else { return nil }
         self.presenter = presenter
         self.pacing = pacing
-        self.gateDepth = gateDepth
         self.vsyncPaced = vsyncPaced
         self.adaptiveSlotPaced = adaptiveSlotPaced
         // Deadline pacing under the latency intent keeps two, so `Carry` sees a collision.
         self.ring = FrameStore(
             policy: pacing == .deadline && storePolicy == .newestWins ? .newestTwo : storePolicy)
         self.endToEndMeter = endToEndMeter
-        self.decodedSink = decodedSink
         self.onReady = onReady
         switch storePolicy {
         case .newestWins, .newestTwo: self.cadence = nil
@@ -1807,13 +1611,6 @@ public final class Stage2Pipeline {
                 if case .video(_, let isHDR) = frame.image { frameHDR.note(isHDR) }
                 if let onReady {
                     onReady(frame)
-                    return
-                }
-                if let decodedSink {
-                    let submitStarted = CACurrentMediaTime()
-                    let submitted = decodedSink.submit(frame)
-                    debugStats.renderReturned(
-                        ok: submitted, tookMs: (CACurrentMediaTime() - submitStarted) * 1000)
                     return
                 }
                 // Decoder OUTPUT is where the cadence loop is sampled — the instant the frame
@@ -1884,7 +1681,6 @@ public final class Stage2Pipeline {
         decoder.setCodec(connection.videoCodec)
         decoder.setBitDepth(connection.bitDepth)
         presenter.configure(hdr: connection.isHDR, tenBitSDR: connection.bitDepth >= 10)
-        decodedSink?.reset()
 
         // PyroWave rides a different decode half: no CMFormatDescription/VideoToolbox machinery
         // (a wavelet AU has no parameter sets), no keyframe recovery or re-anchor freeze (the
@@ -1919,9 +1715,8 @@ public final class Stage2Pipeline {
             vsync: connection.settings.vsync, vsyncPaced: vsyncPaced,
             adaptiveSlotPaced: adaptiveSlotPaced)
         frameRateHint.stagePace(policy.label(pacing))
-        // The video plane has no present thread: `renderTick` stamps and flushes its line. A
-        // pipeline with `onReady` hands its frames on and presents nothing itself.
-        if decodedSink != nil || onReady != nil { return }
+        // A pipeline with `onReady` hands its frames on and presents nothing itself.
+        if onReady != nil { return }
 
         // The present half. Deadline pacing (stage-4) swaps it wholesale: a CAMetalDisplayLink
         // vends the drawables and its per-refresh updates co-drive the render thread. The policy
@@ -1933,14 +1728,15 @@ public final class Stage2Pipeline {
         }
     }
 
-    /// The render thread's take from the ring. Smoothness turns the FIFO into a holding buffer:
-    /// a frame comes out once its cadence clock says it is due. Latency has no clock and takes
-    /// whatever arrived.
-    private func makeTakeReady() -> () -> ReadyFrame? {
+    /// The render thread's take from the ring, given the wake's reach
+    /// (`FrameStore.take(dueBy:due:)`). Smoothness turns the FIFO into a holding buffer: a frame
+    /// comes out once its cadence clock says it is due by that reach. Latency has no clock and
+    /// takes whatever arrived.
+    private func makeTakeReady() -> (CFTimeInterval) -> ReadyFrame? {
         let ring = ring
         return cadence == nil
-            ? { ring.take() }
-            : { ring.take(dueBy: CACurrentMediaTime(), due: { $0.dueMediaTime }) }
+            ? { _ in ring.take() }
+            : { reach in ring.take(dueBy: reach, due: { $0.dueMediaTime }) }
     }
 
     /// Drawables in the deadline link's pool. `PUNKTFUNK_DRAWABLE_COUNT=2` is the A/B; a value
@@ -1981,7 +1777,7 @@ public final class Stage2Pipeline {
             && flags & endsLoss == 0
     }
 
-    /// Arrival and glass pacing's present half (stage-2/3 — see `PresentPacing`): one render
+    /// Arrival pacing's present half (stage-2 — see `PresentPacing`): one render
     /// thread, one present per wake. Decoded frames are the primary wake; display-link ticks
     /// retry a put-back frame and refresh the vsync grid `policy` schedules against. Under
     /// `policy.directGate`, `ScanoutPacer` picks per frame between an immediate present and the
@@ -2005,9 +1801,6 @@ public final class Stage2Pipeline {
         let clockOffset = clockOffset
         let renderSignal = renderSignal
         let renderStopped = renderStopped
-        // Stage-3's bounded in-flight present gate; nil = stage-2's present-on-arrival. A local
-        // (like the ring) so neither the render thread nor the presented handlers capture `self`.
-        let gate: PresentGate? = pacing == .glass ? PresentGate(capacity: gateDepth) : nil
         // The adaptive panel's Direct gate: immediate presents while the layer scans out Direct.
         let scanout: ScanoutPacer? = policy.directGate ? self.scanout : nil
         let rateHint = frameRateHint
@@ -2023,7 +1816,7 @@ public final class Stage2Pipeline {
             let nextVsync = { vsyncClock.nextVsync(after: $0) }
             let gatedWake = {
                 debugStats.gatedWake()
-                debugStats.flushIfDue(ring: ring, gate: gate)
+                debugStats.flushIfDue(ring: ring)
             }
             // Every iteration drains its own autorelease pool (`return` ends the iteration):
             // this thread has no runloop, and `nextDrawable()` AUTORELEASES each CAMetalDrawable —
@@ -2031,7 +1824,7 @@ public final class Stage2Pipeline {
             // texture-descriptor/array retinue, ~2 MB/min at 120 fps) piles up until session end.
             while !token.isStopped { autoreleasepool {
                 if renderSignal.wait(timeout: .now() + .milliseconds(100)) == .timedOut {
-                    debugStats.flushIfDue(ring: ring, gate: gate)
+                    debugStats.flushIfDue(ring: ring)
                     return
                 }
                 // Fixed slot pacing can reject the wake before touching the store. Adaptive pacing
@@ -2041,29 +1834,20 @@ public final class Stage2Pipeline {
                     gatedWake()
                     return
                 }
-                // Stage-3: while a present is in flight, don't take from the ring at all — frames
-                // keep coalescing there (newest wins, the intended drop point) and the presented
-                // handler re-signals the moment the slot frees. Checked BEFORE the take so a gated
-                // frame is never bounced through putBack.
-                if let gate, !gate.tryAcquire(now: CACurrentMediaTime()) {
-                    gatedWake()
-                    return
-                }
-                // Direct: likewise wait until the previous present has flipped; the callback
-                // re-signals. The glass gate, if any, was acquired above and is let go here, or
-                // it would hold its slot until a present that never comes.
+                // Direct: don't take from the ring until the previous present has flipped. Frames
+                // keep coalescing there (newest wins), and the callback re-signals.
                 let refresh = ArrivalSlots.refresh(panelInterval: rateHint.panel().minInterval)
                 let direct = scanout?.mode(now: CACurrentMediaTime()) == .direct
                 if direct, let scanout,
                    !scanout.mayIssue(now: CACurrentMediaTime(), minInterval: refresh) {
-                    gate?.release()
                     gatedWake()
                     return
                 }
-                guard !token.isStopped, let frame = takeReady() else {
-                    gate?.release() // armed but nothing to render — don't hold the gate stale
+                // Smoothness: a frame due by this wake's fixed slot presents on that slot.
+                let reach = max(CACurrentMediaTime(), fixed.target ?? 0)
+                guard !token.isStopped, let frame = takeReady(reach) else {
                     debugStats.emptyWake()
-                    debugStats.flushIfDue(ring: ring, gate: gate)
+                    debugStats.flushIfDue(ring: ring)
                     return
                 }
                 let panel = rateHint.panel()
@@ -2084,8 +1868,7 @@ public final class Stage2Pipeline {
                     dropped: ring.droppedBeforeLastTake, synced: synced,
                     now: CACurrentMediaTime(),
                     longestHold: panel.minHz > 0 ? 1 / panel.minHz : 0) {
-                    gate?.release()
-                    debugStats.flushIfDue(ring: ring, gate: gate)
+                    debugStats.flushIfDue(ring: ring)
                     return
                 }
                 let plan = slots.plan(
@@ -2093,7 +1876,6 @@ public final class Stage2Pipeline {
                     now: CACurrentMediaTime(), fixedTarget: fixed.target, direct: direct,
                     refresh: refresh, nextVsync: nextVsync)
                 guard case .present(let presentAt, let slotTarget, let holdUnit) = plan else {
-                    gate?.release()
                     ring.putBack(frame)
                     gatedWake()
                     return
@@ -2107,12 +1889,6 @@ public final class Stage2Pipeline {
                 let issuedNs = Stage2Pipeline.realtimeNs(forDisplayLinkTimestamp: renderStarted)
                 scanout?.issued(at: renderStarted, direct: direct)
                 let onGlass: (Int64?) -> Void = { presentedNs in
-                    // Stage-3: the flip reached glass (or was dropped) — free the present slot,
-                    // then re-signal so the freshest waiting ring frame goes out immediately.
-                    if let gate {
-                        gate.release()
-                        renderSignal.signal()
-                    }
                     if let scanout {
                         let calledAt = CACurrentMediaTime()
                         scanout.landed(issuedAt: renderStarted)
@@ -2133,7 +1909,7 @@ public final class Stage2Pipeline {
                 debugStats.renderReturned(
                     ok: rendered, tookMs: (CACurrentMediaTime() - renderStarted) * 1000)
                 if !rendered {
-                    gate?.release() // no present registered — its handler will never fire
+                    // No present registered: its handler never fires.
                     scanout?.landed(issuedAt: renderStarted)
                     ring.putBack(frame)
                 } else {
@@ -2141,7 +1917,7 @@ public final class Stage2Pipeline {
                     repeats.presented(at: renderStarted)
                     debugStats.issuedPresent(direct: direct, synced: synced)
                 }
-                debugStats.flushIfDue(ring: ring, gate: gate)
+                debugStats.flushIfDue(ring: ring)
             } }
         }
         renderThread.name = "punktfunk-stage2-render"
@@ -2158,7 +1934,7 @@ public final class Stage2Pipeline {
     /// slot to spare, and a held one would cost the next vend. `LinkWatchdog` judges a silent link
     /// and `DeadlineSelector` the pick and the carry; the thread applies their answers.
     ///
-    /// Threading mirrors the arrival/glass half: neither thread captures `self`; the link is
+    /// Threading mirrors the arrival half: neither thread captures `self`; the link is
     /// created, driven and invalidated entirely on its own thread (CAMetalDisplayLink is only
     /// ever touched there — the frame-rate hint crosses via `FrameRateHint`); the link thread's
     /// runloop iterations each drain an autorelease pool (a vended CAMetalDrawable is
@@ -2181,8 +1957,8 @@ public final class Stage2Pipeline {
         let stash = LatestBox<VendedDrawable>()
         // Set by a presented handler the system stamped: the watchdog's re-arm signal.
         let glassSeen = LatestBox<Bool>()
-        // Under cadence targeting the link's vend IS the grid snap: the clock only holds a frame
-        // back until it is due, and the next update presents it.
+        // Smoothness: the link's vend is the grid snap. A held frame takes the first drawable
+        // whose last pick is at or after the frame's due time.
         let takeReady = makeTakeReady()
 
         // Three drawables: the link vends two refreshes before glass, so one scans out, one waits
@@ -2274,7 +2050,7 @@ public final class Stage2Pipeline {
             // while the gate says the vends are fed.
             var parked: ParkedPass?
             var latchGate = LatchGate()
-            // Per-iteration autorelease pool — same contract as the arrival/glass loop (the
+            // Per-iteration autorelease pool — same contract as the arrival loop (the
             // vended drawable and its retinue are autoreleased objects on a runloop-less thread).
             while !token.isStopped { autoreleasepool {
                 // Wake on a signal, or when the stashed drawable's pick passes: one no frame
@@ -2332,17 +2108,20 @@ public final class Stage2Pipeline {
                     logFlight("repeat")
                 }
                 guard signaled else {
-                    debugStats.flushIfDue(ring: ring, gate: nil)
+                    debugStats.flushIfDue(ring: ring)
                     return
                 }
+                // Smoothness: a frame due by the stashed drawable's last pick takes that drawable.
+                let reach = max(CACurrentMediaTime(), stash.peek { cutoff($0) } ?? 0)
+
                 // Present needs the PAIR — frame first. The frame drives the layer reconcile,
                 // which must run even when NO drawable is vended yet: the link vends from the
                 // layer's CURRENT config, so drawableSize/format have to be right before a vend
                 // can succeed at all (see reconcileLayer — the session-start bootstrap, where
                 // the layer still has its initial 0×0 size and every vend fails allocation).
-                guard !token.isStopped, let ready = takeReady() else {
+                guard !token.isStopped, let ready = takeReady(reach) else {
                     debugStats.emptyWake()
-                    debugStats.flushIfDue(ring: ring, gate: nil)
+                    debugStats.flushIfDue(ring: ring)
                     return
                 }
                 var frame = ready
@@ -2386,7 +2165,7 @@ public final class Stage2Pipeline {
                         logFlight("wedge")
                         onWedged?()
                     }
-                    debugStats.flushIfDue(ring: ring, gate: nil)
+                    debugStats.flushIfDue(ring: ring)
                     return
                 }
                 // A pass parked for a vend the link has since replaced holds its drawable.
@@ -2424,7 +2203,7 @@ public final class Stage2Pipeline {
                         parked = nil
                     }
                     lastFate = "skipped"
-                    debugStats.flushIfDue(ring: ring, gate: nil)
+                    debugStats.flushIfDue(ring: ring)
                     return
                 case .present(let at, let switched):
                     if latePick {
@@ -2460,6 +2239,7 @@ public final class Stage2Pipeline {
                     gpuSpan.put((start: start, end: end))
                     flight.gpu(flightID, start: start, end: end)
                 }
+                presenter.refreshPeriod = period
                 presenter.onPresentCall = { at in flight.presentCall(flightID, at: at) }
                 // A pass the refresh cannot hold lands every present a refresh late, whatever the
                 // pick: luma upscales with one tap from here (`DeadlinePacer.overBudget`).
@@ -2523,7 +2303,7 @@ public final class Stage2Pipeline {
                     pacer.noteIssued(ns: issuedNs)
                     presented.note(vended.surface, target: vended.target)
                 }
-                debugStats.flushIfDue(ring: ring, gate: nil)
+                debugStats.flushIfDue(ring: ring)
             } }
             // The link goes with this thread, so `stop()`'s join covers it.
             linkStop?.stop()
@@ -2538,35 +2318,12 @@ public final class Stage2Pipeline {
 
     /// Consume an ordinary display-link tick on the main thread.
     ///
-    /// The target refresh updates scheduled-present timing. For decoded-video presentation, the
-    /// currently displayed IOSurface is correlated to its frame and stamped at this tick's
-    /// just-finished refresh. Other pacings signal the render thread only as a retry;
-    /// decoded-frame arrival remains their primary trigger. Deadline pacing has its own
-    /// CAMetalDisplayLink and never calls this method.
-    public func renderTick(
-        targetMediaTime: CFTimeInterval, displayedMediaTime: CFTimeInterval,
-        period: CFTimeInterval
-    ) {
+    /// The target refresh updates scheduled-present timing. The tick signals the render thread
+    /// only as a retry; decoded-frame arrival remains its primary trigger. Deadline pacing has
+    /// its own CAMetalDisplayLink and never calls this method.
+    public func renderTick(targetMediaTime: CFTimeInterval, period: CFTimeInterval) {
         vsyncClock.set(target: targetMediaTime, period: period)
-        #if !os(macOS)
-        if let stamp = decodedSink?.takeDisplayedStamp() {
-            let atNs = Self.realtimeNs(forDisplayLinkTimestamp: displayedMediaTime)
-            endToEndMeter?.record(ptsNs: stamp.ptsNs, atNs: atNs, offsetNs: clockOffset())
-            hud.displayed(ptsNs: stamp.ptsNs, decodedNs: stamp.decodedNs, atNs: atNs)
-            debugStats.presented(
-                atNs: atNs, issuedNs: stamp.submittedNs, ptsNs: stamp.ptsNs,
-                decodedNs: stamp.decodedNs, isRepeat: stamp.isRepeat)
-        }
-        if presentDebug, let decodedSink, displayedMediaTime - lastPlaneLine >= 1 {
-            lastPlaneLine = displayedMediaTime
-            decodedSink.logPerformance()
-        }
-        #endif
-        if pacing != .decoded {
-            renderSignal.signal()
-        } else {
-            debugStats.flushIfDue(ring: ring, gate: nil)
-        }
+        renderSignal.signal()
     }
 
     /// The layer's private compositing status for the debug line: 0 scans out Direct, non-zero
@@ -2591,7 +2348,7 @@ public final class Stage2Pipeline {
 
     /// MAIN thread (SessionPresenter — session start + every layout/Reconfigure): hint the
     /// deadline link with the stream cadence. Staged; the link's own thread applies it (see
-    /// `FrameRateHint`). Under arrival/glass pacing no link reads it — the hosting view's
+    /// `FrameRateHint`). Under arrival pacing no link reads it — the hosting view's
     /// CADisplayLink is the hinted one there — but the stored rate is still the cadence clock's
     /// nominal source interval, and hence its cushion ceiling, on every pacing.
     public func setFrameRateHint(hz: Float) {
@@ -2818,21 +2575,18 @@ public final class Stage2Pipeline {
             while alive, !token.isStopped {
                 alive = autoreleasepool { () -> Bool in
                     do {
-                        // Background keep-alive: drain + discard before the Metal wavelet decode
-                        // (PyroWave is all-intra, so the resumed frame heals on its own — no IDR
-                        // request needed, just no GPU work off-screen).
-                        if connection.isVideoDropped {
-                            _ = try pull()
-                            return true
-                        }
                         // Mastering metadata (0xCE), same as the VideoToolbox pump: a PQ PyroWave
                         // session drives the same EDR machinery, and without this it tone-maps
                         // against the bare reference-white anchor with no mastering volume or
                         // content-light level for the whole session.
-                        if lends, let meta = try? connection.nextHdrMeta(timeoutMs: 0) {
+                        if lends, !connection.isVideoDropped,
+                           let meta = try? connection.nextHdrMeta(timeoutMs: 0) {
                             onHdrMeta?(meta)
                         }
-                        guard let au = try pull() else { return true }
+                        // In the background a frame is dropped before the Metal wavelet decode.
+                        // The flag is read after the wait: the frame that ends the pause can end
+                        // this pull. Every PyroWave frame is a keyframe, so none is asked for.
+                        guard let au = try pull(), !connection.isVideoDropped else { return true }
                         onFrame?(au)
                         if let newest = newestIndex,
                            Int32(bitPattern: au.frameIndex &- newest) <= 0 {

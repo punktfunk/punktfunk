@@ -22,9 +22,9 @@ pub const MEDIA_EXPORTER_LABEL: &[u8] = b"EXPORTER-punktfunk/2 media";
 /// holds it first, so the bound is what one unknown frame can make the peer buffer.
 pub const UNKNOWN_MAX_BODY: usize = 64 * 1024;
 
-// Frame types. Handshake 0x01–0x0F, pairing 0x10–0x1F, session control 0x20–0x3F,
-// clipboard 0x40–0x4F, input 0x50–0x5F. Never hand out 0x27, 0x2E, 0x2F, 0x36 or 0x37:
-// clients up to 0.43 send them ([`super::dgram::RetiredFeedback`]).
+// Frame types. Handshake 0x01–0x0F, pairing 0x10–0x1F, session control 0x20–0x3F then
+// 0x60–0x6F, clipboard 0x40–0x4F, input 0x50–0x5F. Never hand out 0x27, 0x2E, 0x2F, 0x36 or
+// 0x37: clients up to 0.43 send them ([`super::dgram::RetiredFeedback`]).
 
 /// `client → host`, first frame: everything the client knows about itself and its ask.
 pub const MSG_CLIENT_HELLO: u64 = 0x01;
@@ -43,7 +43,8 @@ pub const MSG_REFUSED: u64 = 0x06;
 /// key proof (`ProfileUnlock`). Never on the dial a `Redirect` sends.
 pub const MSG_PROFILE_UNLOCK: u64 = 0x07;
 /// `host → client`, instead of `ServerHello`: the host holds the pin the hello offered; dial
-/// again with the ML-DSA-87 certificate (`Rollover`).
+/// again with the ML-DSA-87 certificate (`Rollover`). Only a client of 0.49 or 0.50 offers one
+/// and reads this; a later one dials with that certificate from the start.
 pub const MSG_ROLLOVER: u64 = 0x08;
 /// `client → host`, first frame, in place of `ClientHello` and with its fields: the client asks
 /// for a pad session. A host that does not know the type fails the frame, so it never streams.
@@ -164,6 +165,10 @@ pub const MSG_PAD_IDENTITY: u64 = 0x51;
 /// device, for the physical pad (`PadFeature`). Under [`FEATURE_PAD_WRITES`].
 pub const MSG_PAD_FEATURE: u64 = 0x52;
 
+/// `client → host`: send no video for now, or send it again (`VideoPause`). Under
+/// [`FEATURE_VIDEO_PAUSE`].
+pub const MSG_VIDEO_PAUSE: u64 = 0x60;
+
 /// The end of a connection that reads a frame type. A browser is a client: it alone reads
 /// [`MSG_AUTH_CHALLENGE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,7 +176,7 @@ pub enum Reader {
     Host,
     Client,
     Both,
-    /// A retired type: a peer that gets one skips it.
+    /// A type this version does not read: a peer that gets one skips it.
     Nobody,
 }
 
@@ -187,7 +192,7 @@ pub const FRAMES: &[(&str, u64, usize, Reader)] = {
         ("MSG_REDIRECT", MSG_REDIRECT, 1024, Client),
         ("MSG_REFUSED", MSG_REFUSED, 1024, Client),
         ("MSG_PROFILE_UNLOCK", MSG_PROFILE_UNLOCK, 2048, Host),
-        ("MSG_ROLLOVER", MSG_ROLLOVER, 256, Client),
+        ("MSG_ROLLOVER", MSG_ROLLOVER, 256, Nobody),
         ("MSG_PAD_HELLO", MSG_PAD_HELLO, 16 * 1024, Host),
         ("MSG_PAIR_REQUEST", MSG_PAIR_REQUEST, 8 * 1024, Host),
         ("MSG_PAIR_CHALLENGE", MSG_PAIR_CHALLENGE, 1024, Client),
@@ -243,6 +248,7 @@ pub const FRAMES: &[(&str, u64, usize, Reader)] = {
         ("MSG_INPUT_EVENT", MSG_INPUT_EVENT, 256, Host),
         ("MSG_PAD_IDENTITY", MSG_PAD_IDENTITY, 8 * 1024, Host),
         ("MSG_PAD_FEATURE", MSG_PAD_FEATURE, 256, Client),
+        ("MSG_VIDEO_PAUSE", MSG_VIDEO_PAUSE, 256, Host),
     ]
 };
 
@@ -541,6 +547,17 @@ pub const FEATURE_FILES_OPEN: u32 = 59;
 /// (`DragAsk`) and take those files. A host sets it where it can look at a drag and its
 /// setting takes files.
 pub const FEATURE_FILE_DRAG: u32 = 60;
+/// Both ends: the client may stop the session's video and start it again (`VideoPause`). Sound,
+/// input and the session go on. Video starts again with a keyframe, after an opening train
+/// where the host decides the rate.
+pub const FEATURE_VIDEO_PAUSE: u32 = 61;
+/// Client: this build names a `TakenOver` close. A host sends that close only to a client that
+/// sets it, any other gets a plain end.
+pub const FEATURE_TAKEN_OVER: u32 = 62;
+/// Client: while it waits for the host's operator it shows the device code of the certificate
+/// `Pending::device` names. A host parks an ML-DSA-87 certificate it holds no record of only for
+/// such a client; an older one would show its P-256 code.
+pub const FEATURE_DEVICE_CODE: u32 = 63;
 
 #[cfg(test)]
 mod tests {
@@ -606,6 +623,9 @@ mod tests {
         ("FEATURE_FILES", FEATURE_FILES),
         ("FEATURE_FILES_OPEN", FEATURE_FILES_OPEN),
         ("FEATURE_FILE_DRAG", FEATURE_FILE_DRAG),
+        ("FEATURE_VIDEO_PAUSE", FEATURE_VIDEO_PAUSE),
+        ("FEATURE_TAKEN_OVER", FEATURE_TAKEN_OVER),
+        ("FEATURE_DEVICE_CODE", FEATURE_DEVICE_CODE),
     ];
 
     const VR_MODELS: &[(&str, u16)] = &[

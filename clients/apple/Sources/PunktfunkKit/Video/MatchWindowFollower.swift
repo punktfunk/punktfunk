@@ -186,8 +186,9 @@ public final class MatchWindowFollower {
     }
 
     /// The stream moved to `compositor`: forget the last ask, and ask a desktop for the view's
-    /// size again, which Game Mode may have refused. Game Mode takes no window's size, so nothing
-    /// is asked of it and no resize shows.
+    /// size again, which Game Mode may have refused. Game Mode starts at the size last asked, or
+    /// keeps its own, so arriving there asks nothing and no resize shows. A window resized there
+    /// asks.
     public func follow(_ compositor: PunktfunkConnection.Compositor) {
         lastRequested = nil
         lastSteered = nil

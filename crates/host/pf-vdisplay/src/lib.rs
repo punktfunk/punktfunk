@@ -39,6 +39,13 @@ pub(crate) fn emit_display_event(ev: DisplayEvent) {
     }
 }
 
+/// Whether a friend invite let in the device with this fingerprint.
+pub type CameByInvite = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The answer of the host's pairing list. A device an invite let in ends nobody's stream on a seat
+/// ([`policy::DisplayPolicyStore::seat_rule`]). Unset, no device came through one.
+pub static CAME_BY_INVITE: std::sync::OnceLock<CameByInvite> = std::sync::OnceLock::new();
+
 /// What the display pool asks the host about games. Unset, keep-alive alone keeps a display.
 #[cfg(target_os = "linux")]
 pub static GAME_HOOKS: std::sync::OnceLock<GameHooks> = std::sync::OnceLock::new();
@@ -108,24 +115,24 @@ pub use toplevels::{
 #[path = "vdisplay/routing.rs"]
 pub(crate) mod routing;
 pub use routing::{
-    box_left_game_mode, cancel_pending_tv_restore, input_backend_id, managed_session_available,
-    mark_session, preflight_takeover_privilege, reclaim_topology_journal, release_autologin_mask,
-    resolve_gamescope_route, restore_managed_session, restore_takeover_now,
-    restore_takeover_on_startup, session_left, start_restore_worker, takeover_privilege_verdict,
-    wants_dedicated_game_session, GamescopeRoute, SessionMark, TakeoverInapplicable,
-    TakeoverVerdict,
+    box_left_game_mode, cancel_pending_tv_restore, gamescope_installed, input_backend_id,
+    managed_session_available, mark_session, preflight_takeover_privilege,
+    reclaim_topology_journal, release_autologin_mask, resolve_gamescope_route,
+    restore_managed_session, restore_takeover_now, restore_takeover_on_startup, session_left,
+    start_restore_worker, takeover_privilege_verdict, wants_dedicated_game_session, GamescopeRoute,
+    SessionMark, TakeoverInapplicable, TakeoverVerdict,
 };
 #[cfg(target_os = "linux")]
 pub use routing::{
     cancel_tv_restore_unless, claim_workspace, dedicated_game_exited,
     flatpak_without_document_portal, focus_streamed_output, game_mode_takes_input,
-    gamescope_captured_pointer, gamescope_presenting, gamescope_xwayland_cursor_targets,
-    held_managed_session, home_steam_pid, launch_into_gamescope_session, launch_is_nested,
-    launch_is_steam, log_silent_gamescope, pin_tablet_to_streamed_head,
-    point_injector_at_game_mode, point_injector_at_managed_session, release_managed_session,
-    steam_appid_from_launch, steam_in_managed_session, steam_in_spawned_gamescope, steam_owns_desk,
-    steam_runs_beside, watch_steam_game_exit, GamescopeHdrContent, GamescopeHeldOnScreen,
-    TabletIdentity, WorkspaceClaim,
+    gamescope_captured_pointer, gamescope_presenting, gamescope_show_running_game,
+    gamescope_xwayland_cursor_targets, held_managed_session, home_steam_pid,
+    launch_into_gamescope_session, launch_is_nested, launch_is_steam, log_silent_gamescope,
+    pin_tablet_to_streamed_head, point_injector_at_game_mode, point_injector_at_managed_session,
+    release_managed_session, steam_appid_from_launch, steam_in_managed_session,
+    steam_in_spawned_gamescope, steam_owns_desk, steam_runs_beside, watch_steam_game_exit,
+    GamescopeHdrContent, GamescopeHeldOnScreen, TabletIdentity, WorkspaceClaim,
 };
 
 /// Each compositor's facts and how the host picks the one it drives.
@@ -664,7 +671,7 @@ fn unconfigured_topology() -> policy::Topology {
 #[path = "vdisplay/linux/gamescope.rs"]
 mod gamescope;
 #[cfg(target_os = "linux")]
-pub use gamescope::{logs as gamescope_logs, GpuNeedsReset, NoVulkanDriver};
+pub use gamescope::{logs as gamescope_logs, GpuNeedsReset, NoVulkanDriver, SteamStillRunning};
 
 /// The SteamOS takeover's restart verdict. Unconditional so its table runs without systemd.
 #[path = "vdisplay/linux/gamescope/launch.rs"]
@@ -716,6 +723,31 @@ pub fn gamescope_composites_cursor(route: Option<&GamescopeRoute>) -> bool {
         #[cfg(target_os = "linux")]
         gamescope::gamescope_can_composite_cursor,
     )
+}
+
+/// May a session on `route` move its gamescope to another mode while it streams? The game in it
+/// keeps running. A build that paints no first frame for a capture that attaches again keeps its
+/// mode, and an attach shows a screen that is not the session's to change.
+pub fn gamescope_resizes(route: Option<&GamescopeRoute>) -> bool {
+    #[cfg(target_os = "linux")]
+    return match route {
+        Some(GamescopeRoute::Spawn | GamescopeRoute::Managed { .. }) => {
+            gamescope::gamescope_resizes_under_a_stream()
+        }
+        Some(GamescopeRoute::Attach { .. }) | None => false,
+    };
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = route;
+        false
+    }
+}
+
+/// Whether at most one stream shows the Game Mode session this host started, so that stream may
+/// move it to another mode.
+#[cfg(target_os = "linux")]
+pub fn game_mode_alone() -> bool {
+    gamescope::managed_viewers() <= 1
 }
 
 /// May the capture offer tiled dmabuf modifiers to this gamescope? Same two terms as
@@ -913,8 +945,8 @@ mod kwin_windows;
 mod gnome_windows;
 
 // DPMS of the box's own panels: gamescope honors `Topology::Exclusive` with
-// no desktop output. GNOME cannot (Mutter has no client DPMS). Outputs cannot
-// be disabled (KWin refuses zero enabled); DPMS-off is the translation.
+// no desktop output. GNOME cannot (Mutter has no client DPMS). KWin refuses zero enabled
+// outputs, so there a stand-in output of ours takes the desktop; elsewhere it is DPMS-off.
 // Refcounted; `gamescope` consumes it, best-effort. `mirror` and `desk` wake a head here.
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/panel_dpms.rs"]
@@ -954,6 +986,8 @@ mod ddc;
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/mutter.rs"]
 mod mutter;
+#[cfg(target_os = "linux")]
+pub use mutter::dark::{keep_dark, DarkHeads};
 
 #[cfg(target_os = "windows")]
 #[path = "vdisplay/windows/pf_vdisplay.rs"]

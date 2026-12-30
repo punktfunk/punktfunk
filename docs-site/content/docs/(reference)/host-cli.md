@@ -86,7 +86,7 @@ punktfunk-host ctl approve 3
 
 | Verb | What it does |
 |---|---|
-| `status` | The host's state, and how many sessions and paired devices it has. |
+| `status` | The host's state, its [fingerprint](/docs/security#remembered-devices), and how many sessions and paired devices it has. |
 | `sessions` | The active sessions and any launched game. |
 | `summary` | Host version, what is streaming and to which device, how many devices are paired, and other streaming hosts on this computer. |
 | `pair status` | Whether the host accepts a PIN now, and whether a Moonlight client waits for one. |
@@ -96,7 +96,7 @@ punktfunk-host ctl approve 3
 | `approve <ID>` | Let one in. Takes `--name`, `--preset` and `--expires-in`. |
 | `deny <ID>` | Refuse one. |
 | `pin <PIN> <UNIQUEID> <FP> <PEER_IP>` | Submit a Moonlight client's PIN, with the other three values exactly as `ctl pair status` shows them. |
-| `clients` | Paired devices, Moonlight clients included. |
+| `clients` | Paired devices, Moonlight clients included. It marks a pairing that no longer works. |
 | `rename <FP> <NAME>` | Name a device. |
 | `access <FP> <PRESET>` | Set a device's [access level](/docs/access-levels): `full`, `controller` or `view`. |
 | `unpair <FP>` | Remove one device. `unpair --all` removes every device, Moonlight clients included. It asks first, unless you add `--yes`. |

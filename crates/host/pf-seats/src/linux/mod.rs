@@ -16,14 +16,16 @@
 //! the table in [`resources`]. Every writer of a seat's copied files takes
 //! [`copy_lock::CopyLock`]. [`node_owner`] tells udev which user owns each pad's device nodes.
 //!
-//! The rest is in [`start`], [`sync`], [`checks`], [`presence`] and [`owner_host`]: a row's
-//! start and stop, the sync thread, the prerequisites, a person's device list, the owner's host.
+//! The rest is in [`start`], [`sync`], [`checks`], [`presence`], [`owner_host`] and [`desk`]: a
+//! row's start and stop, the sync thread, the prerequisites, a person's device list, the owner's
+//! host, a person's seat inside their login at the desk.
 
 mod accounts;
 mod acl;
 pub mod adoptions;
 mod checks;
 mod copy_lock;
+mod desk;
 mod devices;
 pub mod door_switch;
 pub mod emulators;
@@ -52,6 +54,9 @@ mod resources;
 mod safe_open;
 mod session;
 mod shortcuts;
+mod silent_host;
+#[cfg(test)]
+mod silent_host_tests;
 pub mod socket;
 mod start;
 #[cfg(test)]
@@ -65,12 +70,13 @@ pub mod unfolded;
 mod unlock_tests;
 
 pub use layout::ledger_root;
+pub use logind::{desk_logins, own_desk_login, set_lock, DeskLogin, DeskState};
 pub use owner_host::owner_at_desk;
 pub use pam::{run_check as pam_check, CHECK_VERB as PAM_CHECK_VERB};
 pub use socket::SOCKET_PATH;
 pub use steam_home::STEAM_ROOTS;
 
-use crate::backend::{Adopted, BackendError, PlatformBackend, PresentPad};
+use crate::backend::{Adopted, BackendError, Opening, PlatformBackend, PresentPad};
 use crate::ipc::{Diagnostic, DiagnosticLevel, SeatingStatus};
 use crate::model::{Ledger, RowKind, RuntimeState, RuntimeStatus, Seat, SeatId};
 use crate::persistence::{LedgerStore, StoreError};
@@ -85,7 +91,7 @@ use resources::{Action, Order, Resource, UnitChange};
 use start::{rewrite_env, stop_unit};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use sync::sync_loop;
@@ -210,6 +216,9 @@ struct Inner {
     /// Set once a login helper tripped ([`start::LOGIN_TRIPPED`]): no helper until the supervisor
     /// restarts.
     helper_off: AtomicBool,
+    /// The supervisor's own starts are over: from here a start may end a silent host
+    /// ([`silent_host`]).
+    startup_over: AtomicBool,
     /// What the login socket carries, once the binary bound it ([`LinuxBackend::login_socket`]).
     login_label: OnceLock<login_password::Label>,
     /// The desk pads lent to rows, and the hardware they name.
@@ -464,6 +473,7 @@ impl LinuxBackend {
             copy_lock: CopyLock::default(),
             login_passwords: login_password::LoginPasswords::default(),
             helper_off: AtomicBool::new(false),
+            startup_over: AtomicBool::new(false),
             login_label: OnceLock::new(),
             lent: lent::Lent::under(Path::new("/")),
         });
@@ -494,6 +504,7 @@ impl LinuxBackend {
                 copy_lock: CopyLock::default(),
                 login_passwords: login_password::LoginPasswords::default(),
                 helper_off: AtomicBool::new(false),
+                startup_over: AtomicBool::new(false),
                 login_label: OnceLock::new(),
                 lent: lent::Lent::under(state),
             }),
@@ -516,7 +527,8 @@ impl LinuxBackend {
     /// Opens the ledger in `seats` under [`STATE_DIR`] and gives the service this backend.
     /// The ledger store closes its directory to root; seat users walk through it, so it reopens
     /// before the ledger loads, and a ledger that won't load leaves running seats their homes.
-    /// Each person's device list loads now, its expired presence dropped.
+    /// Each person's device list loads now, its expired presence dropped, and a host at the desk
+    /// that ended meanwhile loses its environment.
     pub fn open_service(self) -> Result<SeatService<Self>, StoreError> {
         let root = ledger_root(&self.inner.state);
         let store = LedgerStore::open(&root)?;
@@ -524,6 +536,7 @@ impl LinuxBackend {
         let service = SeatService::with_store(store, self)?;
         service.backend().reap_orphans(&service.ledger());
         service.backend().load_devices(&service.ledger());
+        service.backend().clear_ended_desks(&service.ledger());
         Ok(service)
     }
 
@@ -656,23 +669,33 @@ impl PlatformBackend for LinuxBackend {
         devices::box_fingerprint(&self.inner.box_dir, &self.inner.state)
     }
 
-    fn start(&self, seat: &Seat) -> Result<RuntimeStatus, BackendError> {
-        let asked = self.stops(&seat.id);
-        self.start_row(seat, asked, None)
+    fn startup_over(&self) {
+        self.inner.startup_over.store(true, Ordering::SeqCst);
     }
 
-    /// A person's row, started with the password they proved the start with:
-    /// [`start::login_with`] decides whether that password opens their session.
-    fn start_with_password(
-        &self,
-        seat: &Seat,
-        password: &Secret,
-    ) -> Result<RuntimeStatus, BackendError> {
+    fn start(&self, seat: &Seat) -> Result<RuntimeStatus, BackendError> {
+        let asked = self.stops(&seat.id);
+        self.start_row(seat, asked, Opening::default())
+    }
+
+    /// A person's row, started for a device that proved itself: [`start::login_with`] decides
+    /// whether the password opens their session, and [`desk`] whether a login they have open at
+    /// the desk serves the device, which it also decides for a device that joins there. A device
+    /// that may join has a silent host restarted first ([`silent_host`]), and what the desk allows
+    /// is read again after that.
+    fn open(&self, seat: &Seat, ask: Opening<'_>) -> Result<RuntimeStatus, BackendError> {
         if SeatAccount::of(&seat.kind) != SeatAccount::Person {
             return self.start(seat);
         }
+        if !ask.proved {
+            self.admits_in_login(seat, ask.take_over)?;
+            if self.restart_silent_host(seat)? {
+                self.admits_in_login(seat, ask.take_over)?;
+            }
+            return self.status(seat);
+        }
         let asked = self.stops(&seat.id);
-        self.start_row(seat, asked, Some(password))
+        self.start_row(seat, asked, ask)
     }
 
     /// Ends the headless session, then levels the row's lent pads with what still runs: parked,
@@ -738,7 +761,7 @@ impl PlatformBackend for LinuxBackend {
         if seat.kind.is_owner() {
             return Ok(self.owner_status(seat, &state));
         }
-        Ok(state.runtime())
+        Ok(self.unit_or_login_status(seat, &state))
     }
 
     /// Brings a seat's resources in line with the unit state the service just read. Its lent
@@ -791,6 +814,9 @@ impl PlatformBackend for LinuxBackend {
                     let _ = self
                         .inner
                         .apply_change(seat, None, UnitChange::Stopped, order, None);
+                }
+                if kind == SeatAccount::Person {
+                    let _ = desk::stop(seat);
                 }
             }
         }
@@ -871,7 +897,7 @@ impl PlatformBackend for LinuxBackend {
                 result = %state.result,
                 "seat unit state"
             );
-            let runtime = state.runtime().state;
+            let runtime = self.unit_or_login_status(seat, &state).state;
             let (id, message) = match runtime {
                 RuntimeState::Running => ("seatcheck_child_state_running", "Running."),
                 RuntimeState::Starting => ("seatcheck_child_state_starting", "Starting…"),

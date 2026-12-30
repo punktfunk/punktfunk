@@ -157,6 +157,11 @@ pyrowave = ["dep:pyrowave-sys", "dep:ash"]
 name = "pyrowave_bench"
 required-features = ["pyrowave"]
 
+# Whether the GPU driver's video upscaler runs on a Windows PC, and what a blit costs.
+[[example]]
+name = "driver_upscale"
+required-features = ["d3d11va"]
+
 # build.rs names the `desktop` module gate.
 [build-dependencies]
 cfg_aliases = "0.2"

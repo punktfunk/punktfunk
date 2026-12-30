@@ -201,6 +201,7 @@ async fn admit_session(
         })?;
         let (key, alg) = verify(&auth, &nonce, serving)?;
         if serving.plane.pairing.refuses(Some(alg)) {
+            serving.plane.pairing.note_refused(&hex::encode(key));
             return Err(rejected(RejectReason::IdentityRequired));
         }
         // The session is keyed by the record's name, whichever key of the device signed. A key
@@ -374,7 +375,7 @@ mod tests {
     use punktfunk_core::quic::v2::hello::ClientHello;
     use punktfunk_core::quic::v2::msg::V2Message;
     use punktfunk_core::quic::{Hello, Refused};
-    use rcgen::{KeyPair, PublicKeyData as _, SigningKey as _, PKCS_ECDSA_P256_SHA256};
+    use rcgen::{KeyPair, PublicKeyData as _, SigningKey as _, PKCS_ECDSA_P384_SHA384};
 
     fn store(tag: &str) -> Arc<crate::native_pairing::NativePairing> {
         let path = crate::test_support::scratch().join(format!("pf-wt-auth-{tag}.json"));
@@ -411,7 +412,7 @@ mod tests {
     #[test]
     fn a_device_proves_its_key_over_this_nonce_on_this_channel() {
         let s = serving(store("verify"));
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let nonce = [0x77u8; 32];
         let auth = respond(&key, &s.cert_hash, &nonce);
         assert_eq!(
@@ -419,7 +420,7 @@ mod tests {
             (sha256(&key.subject_public_key_info()), KeyAlgorithm::P256),
             "the session is keyed by the device fingerprint"
         );
-        for alg in [&rcgen::PKCS_ECDSA_P384_SHA384, &rcgen::PKCS_ML_DSA_87] {
+        for alg in [&PKCS_ECDSA_P384_SHA384, &rcgen::PKCS_ML_DSA_87] {
             let key = KeyPair::generate_for(alg).unwrap();
             let auth = respond(&key, &s.cert_hash, &nonce);
             let (fp, _) = verify(&auth, &nonce, &s).unwrap();
@@ -435,7 +436,7 @@ mod tests {
         );
 
         // Another key's signature proves that key, never this one's fingerprint.
-        let other = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let other = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut claimed = respond(&other, &s.cert_hash, &nonce);
         claimed.device_key = auth.device_key.clone();
         assert!(verify(&claimed, &nonce, &s).is_err());
@@ -483,6 +484,7 @@ mod tests {
             rollover: None,
             vr: None,
             stamp_error_us: None,
+            take_over: false,
             hello,
             client_label: None,
             abr_features: 0,
@@ -609,15 +611,19 @@ mod tests {
     /// One `PairRequest` over loopback WebTransport, by `relay`; returns the refusal's close
     /// code. Pairing is never armed here, so an answered attempt reads "not armed".
     async fn pair_over_loopback(s: &Serving, relay: Relay) -> u32 {
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-        let req = PairRequest {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        send_pair_request(s, relay, unsigned(&key)).await
+    }
+
+    /// A pairing request for `key` with no signature by it.
+    fn unsigned(key: &KeyPair) -> PairRequest {
+        PairRequest {
             name: "Safari on Mac".into(),
             spake_a: vec![0; 33],
             device_key: key.subject_public_key_info(),
             rollover: None,
             device_sig: Vec::new(),
-        };
-        send_pair_request(s, relay, req).await
+        }
     }
 
     /// [`pair_over_loopback`] for a request the test built.
@@ -670,7 +676,7 @@ mod tests {
     async fn only_a_signed_request_pairs_a_browser_again() {
         use punktfunk_core::reject::{PAIR_DENIED_CLOSE_CODE, PAIR_NOT_ARMED_CLOSE_CODE};
         let np = store("repair");
-        let victim = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let victim = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let name = hex::encode(sha256(&victim.subject_public_key_info()));
         np.add("Enrico's browser", &name).unwrap();
         // A fresh serving per attempt: each has its own pairing clock.
@@ -693,7 +699,7 @@ mod tests {
 
         let too_old = RejectReason::WireVersionMismatch.close_code();
         assert_eq!(attempt(request("Squat", Vec::new())).await, too_old);
-        let other = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let other = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let forged = request("Squat", sign(&other, "Squat"));
         assert_eq!(attempt(forged).await, PAIR_DENIED_CLOSE_CODE);
         let renamed = request("Squat", sign(&victim, "Enrico's browser"));
@@ -713,11 +719,12 @@ mod tests {
     #[tokio::test]
     async fn a_p256_key_is_not_paired_once_p256_is_refused() {
         let np = store("refused-pair");
-        np.refuse_p256();
         let s = serving(np);
         let too_old = RejectReason::WireVersionMismatch.close_code();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         for _ in 0..2 {
-            assert_eq!(pair_over_loopback(&s, Relay::Unnamed).await, too_old);
+            let refused = send_pair_request(&s, Relay::Unnamed, unsigned(&key)).await;
+            assert_eq!(refused, too_old);
         }
     }
 
@@ -727,7 +734,7 @@ mod tests {
     async fn an_admitted_browser_is_keyed_by_its_device() {
         let np = store("keyed");
         let s = serving(np.clone());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let fp = sha256(&key.subject_public_key_info());
         np.add("Enrico's browser", &hex::encode(fp)).unwrap();
 
@@ -744,8 +751,8 @@ mod tests {
     async fn a_browser_on_its_next_key_is_keyed_by_its_record() {
         let np = store("next-key");
         let s = serving(np.clone());
-        let old = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-        let next = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let old = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let next = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let name = sha256(&old.subject_public_key_info());
         let next_fp = sha256(&next.subject_public_key_info());
         np.add("Enrico's browser", &hex::encode(name)).unwrap();
@@ -760,15 +767,14 @@ mod tests {
         assert_eq!(record.key_algorithm.as_deref(), Some("p384"));
     }
 
-    /// Once P-256 is refused (1.0.0), a browser that signs in with a P-256 key is refused with
-    /// the code that says to pair. One on a P-384 key is admitted.
+    /// A browser that signs in with a P-256 key is refused with the code that says to pair. One
+    /// on a P-384 key is admitted.
     #[tokio::test]
     async fn a_refused_p256_browser_key_is_told_to_pair() {
         use punktfunk_core::quic::v2::{io, msg};
         let np = store("refuse-p256");
-        np.refuse_p256();
         let s = serving(np.clone());
-        let old = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let old = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let first = hello("Safari on Mac", None);
         let (server, dial) = loopback();
         let browser = async {
@@ -791,7 +797,7 @@ mod tests {
         let code = tokio::join!(browser, host).1;
         assert_eq!(code, RejectReason::IdentityRequired.close_code());
 
-        let next = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let next = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let (_browser, _rx, admitted) = admit_over_loopback(&s, &next, &first, Via::DIRECT).await;
         assert!(admitted.link.is_web());
     }
@@ -873,7 +879,7 @@ mod tests {
         use crate::native_pairing::{ApproveOutcome, KnockSource};
         let np = store("evil-page");
         let s = serving(np.clone());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         let via = crate::webtransport::via(Relay::Direct, Some("https://evil.example".into()), &s);
         let first = hello("Chrome on Mac", None);
@@ -923,7 +929,7 @@ mod tests {
     async fn a_paired_session_fills_in_a_missing_origin() {
         let np = store("fill-origin");
         let s = serving(np.clone());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         np.add("Enrico's browser", &fp_hex).unwrap();
         let page = |origin: &str| Via {
@@ -993,7 +999,7 @@ mod tests {
     async fn an_unpaired_browser_knocks_and_approval_admits_it() {
         let np = store("knock");
         let s = serving(np.clone());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         let first = hello("Safari on Mac", None);
         let (_browser, _rx, admitted) = admit_over_loopback(&s, &key, &first, Via::DIRECT).await;
@@ -1038,7 +1044,7 @@ mod tests {
     async fn a_parked_knock_holds_its_unadmitted_slot() {
         let np = store("parked-slot");
         let s = Arc::new(serving(np.clone()));
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         let pool = Arc::new(super::super::Unadmitted::default());
         let (server, dial) = loopback();
@@ -1078,7 +1084,7 @@ mod tests {
     /// title rather than leaving it running.
     #[tokio::test]
     async fn a_browser_link_reports_the_close_code() {
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let s = serving(store("closed"));
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         s.plane.pairing.add("Enrico's browser", &fp_hex).unwrap();
@@ -1102,7 +1108,7 @@ mod tests {
         use punktfunk_core::quic::{Refused, GRANT_ALL, GRANT_LAUNCH};
         let np = store("pf2-refused");
         let s = serving(np.clone());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let no_launch = crate::native_pairing::Access {
             grants: GRANT_ALL & !GRANT_LAUNCH,
             expires_unix: None,
@@ -1157,20 +1163,21 @@ mod tests {
         serving: Arc<Serving>,
         key: KeyPair,
         sup: Arc<crate::native::unlock::fake::Fake>,
-        /// The supervisor answers for the browser, for Jane's profile and for its seat's plane.
+        /// The supervisor answers for the browser and for Jane's profile, and the seat's host for
+        /// its status and its browser plane.
         _armed: Vec<Box<dyn std::any::Any>>,
     }
 
     type Answer = fn(&Command) -> Result<CommandResult, ApiError>;
 
     /// `profile` is the id Jane's profile has here, unique to the test: the fake supervisor is
-    /// armed under it. `listed` is whether the supervisor lists the seat. The seat's browser
-    /// plane answers from the second time it is asked on.
+    /// armed under it. `listed` is whether the supervisor lists the seat. The seat's host says that
+    /// nobody streams there. Its browser plane answers from the second time it is asked on.
     fn one_seat(profile: &str, own_account: bool, listed: bool, answer: Answer) -> OneSeat {
         use crate::native::unlock::fake::{self, Fake};
         let np = store(profile);
         let mut s = serving(np.clone());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         np.add("Jane's browser", &fp_hex).unwrap();
         let seat_id = hex::encode(&sha256(profile.as_bytes())[..16]);
@@ -1196,6 +1203,9 @@ mod tests {
             let nth = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             (nth > 0).then(|| serde_json::json!({"port": 9784, "cert_hash_sha256": PLANE}))
         });
+        let host = crate::seats::placement::plane_fake::arm_host(&seat_id, |_| {
+            Some(serde_json::json!({"sessions": [], "controllers": []}))
+        });
         OneSeat {
             serving: Arc::new(s),
             key,
@@ -1203,6 +1213,7 @@ mod tests {
                 Box::new(fake::arm(&fp_hex, sup.clone())),
                 Box::new(fake::arm(profile, sup.clone())),
                 Box::new(plane),
+                Box::new(host),
             ],
             sup,
         }
@@ -1465,7 +1476,7 @@ mod tests {
         use std::time::Duration;
 
         let seat = fake::person(&"d0d0".repeat(8), 9780); // browser_port = 9784
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let s = serving(store("await-plane"));
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         s.plane.pairing.add("Browser", &fp_hex).unwrap();
@@ -1608,7 +1619,7 @@ mod tests {
     #[tokio::test]
     async fn a_redirect_reaches_the_client_before_the_server_hello() {
         use punktfunk_core::quic::v2::msg::{Redirect, V2Message};
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let s = serving(store("redirect"));
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         s.plane.pairing.add("Enrico's browser", &fp_hex).unwrap();

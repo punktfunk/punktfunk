@@ -67,6 +67,8 @@ pub(crate) enum Effect {
     ShowStream,
     /// What the host's status said until now is about another launch.
     ReadsFromNow,
+    /// The question "Play on this device instead?", with this body, over the connect.
+    AskTakeOver(Box<ConnectIntent>, String),
     /// The connect dials as it stands.
     Dial(Box<ConnectIntent>),
     /// The password or PIN prompt for the connect's profile, with a line under its field.

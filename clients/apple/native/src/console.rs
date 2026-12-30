@@ -120,6 +120,9 @@ pub const PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE: u8 = 26;
 /// null}} | null}` — the pad session of the `PadSession` command moved on, or with `null`
 /// ended. `leave` is the line that says how a controller leaves.
 pub const PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION: u8 = 27;
+/// Any JSON: the stream under the console has its first picture, so a launch hold's limits start.
+/// Saying it again changes nothing.
+pub const PUNKTFUNK_CONSOLE_PUSH_FIRST_PICTURE: u8 = 28;
 
 // cbindgen writes these as literals; each is its kind's code in the shared `bridge::Push`.
 const _: () = {
@@ -151,7 +154,8 @@ const _: () = {
     assert!(PUNKTFUNK_CONSOLE_PUSH_DIAL_END == Push::DialEnd as u8);
     assert!(PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE == Push::SeatWake as u8);
     assert!(PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION == Push::PadSession as u8);
-    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION as usize + 1);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_FIRST_PICTURE == Push::FirstPicture as u8);
+    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_FIRST_PICTURE as usize + 1);
 };
 
 /// The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
@@ -328,13 +332,17 @@ pub unsafe extern "C" fn punktfunk_console_new(
         };
         context.set_resource_cache_limit(cache_bytes);
         let handles = ConsoleHandles::new();
-        let console = match Console::new(opts, entry, &handles) {
+        let mut console = match Console::new(opts, entry, &handles) {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!("console: {e:#}");
                 return std::ptr::null_mut();
             }
         };
+        let output = store.clone();
+        console.play_sounds_on(crate::menu_sound::sink(move || {
+            output.snapshot().0.speaker_device
+        }));
         let published = Published::new(&console, &store);
         Box::into_raw(Box::new(PunktfunkConsole {
             owner: std::thread::current().id(),
@@ -1169,6 +1177,23 @@ pub unsafe extern "C" fn punktfunk_players_step(event: *const c_char) -> *mut c_
     })
 }
 
+/// Read a `punktfunk://` link, or an invite's web address: its fields as JSON, or why it was
+/// refused (`pf_client_core::deeplink::parse_json` names both). Needs no console. NULL for NULL
+/// and for text that is not UTF-8. Free with `punktfunk_console_string_free`.
+///
+/// # Safety
+/// `url` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_link_parse(url: *const c_char) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: NULL or NUL-terminated per this function's contract.
+        match unsafe { str_arg(url) } {
+            Some(url) => out_string(pf_client_core::deeplink::parse_json(url)),
+            None => std::ptr::null_mut(),
+        }
+    })
+}
+
 /// Word the Rust side's text in the first of `languages_json` that Punktfunk ships, a JSON
 /// array of BCP-47 tags, most preferred first. `punktfunk_console_new` does this from its
 /// `languages`; call it first when the palettes or the PyroWave warning are read with no
@@ -1187,8 +1212,8 @@ pub unsafe extern "C" fn punktfunk_console_set_languages(languages_json: *const 
 }
 
 /// Free a string from `punktfunk_console_next_event`, `punktfunk_console_drain_cmds`,
-/// `punktfunk_console_palettes`, `punktfunk_console_take_map`, `punktfunk_players_step` or a
-/// `punktfunk_sides_*` call.
+/// `punktfunk_console_palettes`, `punktfunk_console_take_map`, `punktfunk_players_step`,
+/// `punktfunk_link_parse` or a `punktfunk_sides_*` call.
 ///
 /// # Safety
 /// `s` is NULL or one of those strings, freed once.
@@ -1379,7 +1404,7 @@ mod tests {
             slots.insert("ended", format!("{:?}", *lock(&c.ended)));
             slots
         };
-        let rows: [(u8, &str, &[&str]); 26] = [
+        let rows: [(u8, &str, &[&str]); 27] = [
             (PUNKTFUNK_CONSOLE_PUSH_HOSTS, "hosts", &["hosts"]),
             (PUNKTFUNK_CONSOLE_PUSH_PAIR, "pair", &["pair"]),
             (PUNKTFUNK_CONSOLE_PUSH_WAKE, "wake", &["wake"]),
@@ -1452,6 +1477,11 @@ mod tests {
             ),
             // No shell raised a controller card here, so its push moves nothing.
             (PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION, "pad_session", &[]),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_FIRST_PICTURE,
+                "first_picture",
+                &["first_picture"],
+            ),
         ];
         for (kind, name, want) in rows {
             let sample = &doc["pushes"][name];

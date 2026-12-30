@@ -21,8 +21,8 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.Signature
-import java.security.cert.CertificateFactory
 import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -155,10 +155,10 @@ fun touchUnlockHooks(
 ): UnlockHooks? {
     if (!promptsUnlock(context) || host.fpHex.isEmpty()) return null
     val activity = context as FragmentActivity
-    val deviceFp = certFingerprint(identity.certPem) ?: return null
+    val p256 = certFingerprint(identity.certPem) ?: return null
     return UnlockHooks(
         keys = KeystoreUnlockKeys(context),
-        deviceFp = deviceFp,
+        ownFps = listOfNotNull(p256, certFingerprint(identity.pqCertPem)),
         askPassword = ask,
         challenge = { id ->
             withContext(Dispatchers.IO) {
@@ -184,8 +184,12 @@ fun touchUnlockHooks(
     )
 }
 
-/** SHA-256 of a PEM certificate's DER: what a host's QUIC handshake knows this device by. */
+/**
+ * SHA-256 of a PEM certificate's DER: what a host knows this device by. It reads the text alone,
+ * since Android's own certificate parser need not know ML-DSA-87. Null for any other text.
+ */
 internal fun certFingerprint(pem: String): ByteArray? = runCatching {
-    val der = CertificateFactory.getInstance("X.509").generateCertificate(pem.byteInputStream()).encoded
-    MessageDigest.getInstance("SHA-256").digest(der)
+    val body = pem.substringAfter("-----BEGIN CERTIFICATE-----", "").substringBefore("-----END CERTIFICATE-----", "")
+    require(body.isNotBlank())
+    MessageDigest.getInstance("SHA-256").digest(Base64.getMimeDecoder().decode(body))
 }.getOrNull()

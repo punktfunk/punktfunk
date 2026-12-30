@@ -178,7 +178,7 @@ final class LiveCapsTests: XCTestCase {
         follower.follow(.gamescope)
         follower.noteSize(widthPx: 800, heightPx: 600) // the layout a new frame size causes
         let inGameMode = try await settles(at: 800, within: 2)
-        XCTAssertFalse(inGameMode, "Game Mode takes no window's size")
+        XCTAssertFalse(inGameMode, "arriving in Game Mode asks nothing")
         XCTAssertEqual(steered, 0, "no resize shows for an ask that is not sent")
         follower.follow(.kwin)
         XCTAssertEqual(steered, 1)

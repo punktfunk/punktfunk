@@ -14,6 +14,7 @@ mod motion;
 pub mod pads;
 mod rich;
 mod rumble;
+mod sounds;
 mod stats;
 mod stream;
 pub mod testrun;
@@ -256,8 +257,6 @@ pub fn run(platform: Platform) -> ! {
     let plan = match store::load_or_create_identity() {
         Ok(identity) => {
             app.identity = identity;
-            // Made here, before any worker reads it. A failure is logged; every dial stays on P-256.
-            let _ = store::pq_identity_or_log();
             app.lifecycle.hide_splash();
             alternate(&mut app)
         }

@@ -529,7 +529,8 @@ pub(crate) async fn redirect(
 
 /// Tell the client to dial again with its ML-DSA-87 certificate, pinned to `host_pq`: the
 /// `Rollover` frame, then the client's close. A client that does not know the frame stays, and
-/// the caller's close answers it.
+/// the caller's close answers it. Sent only while the host admits P-256, which `REFUSE_P256`
+/// ends.
 pub(crate) async fn rollover(
     conn: &super::link::SessionLink,
     send: &mut super::link::CtlSend,
@@ -947,6 +948,7 @@ pub(super) async fn negotiate(
     let (display_mm, monitor_mm) = (n.first.display_mm, n.first.monitor_mm);
     let caps = LiveCaps::on(
         compositor,
+        gamescope_route.as_ref(),
         cursor_forward(
             hello.client_caps,
             compositor,
@@ -1404,6 +1406,15 @@ fn server_hello(
     if t.host_decides {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_HOST_DECIDES);
     }
+    // Where the video loop follows a pause ([`Pause`](super::wiring::Pause)). A headset draws
+    // the video for as long as it is worn, and a browser asks for no pause.
+    let pauses = matches!(
+        n.source,
+        Punktfunk1Source::Virtual | Punktfunk1Source::SyntheticAbr(_)
+    );
+    if pauses && n.conn.as_quic().is_some() && vr.is_none() && !n.first.probe_only {
+        offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_VIDEO_PAUSE);
+    }
     // The bit the audio plane resolved on ([`pcm_parts`]): the sender reads it back.
     if !n.conn.is_web() {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS);
@@ -1785,16 +1796,19 @@ async fn open_vr(
     Ok(Some(opened))
 }
 
-/// Another client's VR session holds the driver (its stop flag `live`): steal it under this
-/// client's `mode_conflict: steal`, which frees the slot at once, else refuse this connect as
-/// busy.
+/// Another client's VR session holds the driver (its stop flag `live`): steal it where this
+/// client's rule takes over ([`conflict_for`]), which frees the slot at once, else refuse this
+/// connect as busy.
+///
+/// [`conflict_for`]: crate::vdisplay::policy::DisplayPolicyStore::conflict_for
 async fn admit_vr(
     n: &Negotiation<'_>,
     host: &super::stream::vr::VrHost,
     live: Arc<AtomicBool>,
 ) -> Result<()> {
-    use crate::vdisplay::policy::ModeConflict;
-    let conflict = crate::vdisplay::admission::effective_conflict(n.conn.peer_fingerprint());
+    use crate::vdisplay::policy::{fp_hex, prefs, ModeConflict};
+    let fp = fp_hex(n.conn.peer_fingerprint());
+    let conflict = prefs().conflict_for(fp.as_deref(), n.first.take_over);
     if conflict != ModeConflict::Steal {
         tracing::warn!(
             ?conflict,
@@ -1803,7 +1817,7 @@ async fn admit_vr(
         return Err(refuse_vr_busy(n).await);
     }
     tracing::info!("mode-conflict: STEAL — preempting the live vr session");
-    crate::session_status::stolen(std::slice::from_ref(&live));
+    crate::session_status::taken(std::slice::from_ref(&live), fp.as_deref());
     host.steal(&live);
     Ok(())
 }
@@ -1822,8 +1836,10 @@ async fn refuse_vr_busy(n: &Negotiation<'_>) -> anyhow::Error {
 /// ([`JOIN_WAIT`](crate::vdisplay::admission::JOIN_WAIT)). `Some` = joined: the owner's display
 /// and the size this client shows it at, its kept `view` or else the mode it asked for. That
 /// display names a monitor only where this client streams the monitor itself, at its own mode.
-/// Same-client reconnect never conflicts. The reservation is this connect's place in the live
-/// set from here on: a later client conflicts with it, and a steal raises this session's `stop`.
+/// Same-client reconnect never conflicts. On a seat a hello that asked to take over steals where
+/// the device's own rule has no screen to give it. The reservation is this connect's place in the
+/// live set from here on: a later client conflicts with it, and a steal raises this session's
+/// `stop`. A pad session has no row there, so no steal reaches it.
 async fn admit_mode(
     n: &Negotiation<'_>,
     hello: &mut Hello,
@@ -1834,12 +1850,13 @@ async fn admit_mode(
     Option<(crate::vdisplay::admission::LiveDisplay, (u32, u32))>,
     crate::vdisplay::admission::Reservation,
 )> {
-    use crate::vdisplay::admission::{admit, Admission};
+    use crate::vdisplay::admission::{admit_asking, Admission};
     let peer_fp = n.conn.peer_fingerprint();
     let mode = (hello.mode.width, hello.mode.height, hello.mode.refresh_hz);
     // `join` may wait out another connect's bring-up: off the runtime's workers.
-    let stop = n.stop.clone();
-    let (decision, reservation) = tokio::task::spawn_blocking(move || admit(peer_fp, mode, stop))
+    let (stop, asked) = (n.stop.clone(), n.first.take_over);
+    let admitted = move || admit_asking(peer_fp, mode, stop, asked);
+    let (decision, reservation) = tokio::task::spawn_blocking(admitted)
         .await
         .context("admission task")?;
     let joined = match decision {
@@ -1887,9 +1904,10 @@ async fn admit_mode(
                 victims = victims.len(),
                 "mode-conflict: STEAL — preempting the live session(s)"
             );
-            // The registry names the end first; the flag alone also reaches a victim
-            // still in bring-up, and the compat plane's own flag.
-            crate::session_status::stolen(&victims);
+            // The registry names the end and this device first; the flag alone also reaches a
+            // victim still in bring-up, and the compat plane's own flag.
+            let by = crate::vdisplay::policy::fp_hex(peer_fp);
+            crate::session_status::taken(&victims, by.as_deref());
             for v in &victims {
                 v.store(true, Ordering::SeqCst);
             }

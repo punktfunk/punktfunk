@@ -15,6 +15,7 @@ use ash::vk as avk;
 use ash::vk::Handle as _;
 use pf_client_core::haptics::Feel;
 use pf_client_core::menu_nav::MenuEvent;
+use pf_client_core::menu_sound::Sink;
 use pf_client_core::sides::{MapAction, Rect, SideId, Sides, Who};
 use pf_presenter::overlay::{
     FrameCtx, Overlay, OverlayAction, OverlayFrame, PointerInput, RingCommand, RingInput,
@@ -80,6 +81,8 @@ pub struct SkiaOverlay {
     sides: Vec<Side>,
     /// Builds the console of a side opened later. `None` for a plain `--connect` session.
     more: Option<MoreConsoles>,
+    /// Plays every console's menu sounds, mixed. `None` for a plain `--connect` session.
+    sounds: Option<Sink>,
     console_cost: FrameCost,
     /// The compact map across the window, and the controller it is open for.
     compact: Option<(u32, crate::Map)>,
@@ -123,6 +126,7 @@ impl SkiaOverlay {
             fonts: None,
             sides: vec![Side::new(SideId::FIRST, None)],
             more: None,
+            sounds: None,
             console_cost: FrameCost::default(),
             compact: None,
             compact_pace: Pace::default(),
@@ -141,6 +145,9 @@ impl SkiaOverlay {
         let mut o = SkiaOverlay::new();
         let (mut shell, fonts) = console.into_parts();
         shell.pictures = true;
+        let sounds = pf_client_core::menu_sound::player::on_desktop();
+        shell.play_sounds_on(sounds.clone());
+        o.sounds = Some(sounds);
         o.sides[0].shell = Some(shell);
         o.fonts = Some(fonts);
         Ok((o, handles))
@@ -396,7 +403,7 @@ impl Side {
             SessionPhase::Reconnecting(_) => self.stream.pause(),
             SessionPhase::Ended(_) => self.stream.end(),
             SessionPhase::Connecting
-            | SessionPhase::AwaitingApproval
+            | SessionPhase::AwaitingApproval(_)
             | SessionPhase::LaunchRefused(_) => {}
         }
         if let Some(shell) = &mut self.shell {
@@ -580,7 +587,10 @@ impl Overlay for SkiaOverlay {
             return;
         }
         let av1 = self.gpu.as_ref().map(|g| g.av1_decode);
-        let shell = self.more.as_mut().and_then(|m| m.console(side, av1));
+        let mut shell = self.more.as_mut().and_then(|m| m.console(side, av1));
+        if let (Some(shell), Some(sounds)) = (&mut shell, &self.sounds) {
+            shell.play_sounds_on(sounds.clone());
+        }
         self.sides.push(Side::new(side, shell));
     }
 

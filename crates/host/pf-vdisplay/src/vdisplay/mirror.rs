@@ -233,13 +233,28 @@ impl MirrorDisplay {
     }
 
     /// A compositor cast of the head: every backend but Windows and macOS. A powered-off head
-    /// is lit first (`panel_dpms::wake_head`): it paints nothing to capture.
+    /// is lit first (`panel_dpms::wake_head`): it paints nothing to capture. So is one a game
+    /// stream has disabled on KWin, which is listed without a mode until it is back, and one kept
+    /// dark on GNOME for an unlock (`mutter::dark::light`).
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     fn create_cast(&mut self) -> Result<VirtualOutput> {
+        #[cfg(target_os = "linux")]
+        crate::mutter::dark::light();
         // Resolve first: geometry for the input anchor, and "that monitor is gone"
         // before any compositor call. `resolve` never substitutes another head.
-        let monitors = monitors::list(self.compositor)
-            .with_context(|| format!("enumerate monitors to mirror {:?}", self.connector))?;
+        let list = || {
+            monitors::list(self.compositor)
+                .with_context(|| format!("enumerate monitors to mirror {:?}", self.connector))
+        };
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut monitors = list()?;
+        #[cfg(target_os = "linux")]
+        {
+            let target = monitors::resolve(&monitors, &self.connector)?;
+            if !target.enabled && crate::panel_dpms::enable_held(&target.connector)? {
+                monitors = list()?;
+            }
+        }
         let target = monitors::resolve(&monitors, &self.connector)?;
         check_mirrorable(target, self.compositor)?;
         #[cfg(target_os = "linux")]

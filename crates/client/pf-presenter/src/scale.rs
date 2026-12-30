@@ -1,15 +1,23 @@
-//! The video scale: a placed frame drawn into the swapchain with the filter ladder
-//! `punktfunk_core::video_fit` names, in two passes through `scale.frag`.
+//! The video scale: a placed frame drawn into the swapchain in two passes, by the filter
+//! ladder `punktfunk_core::video_fit` names (`scale.frag`) or by the upscaler
+//! ([`Filter::Upscale`]: FSR 1, `easu.frag` then `rcas.frag`).
 //!
-//! Pass one filters x from the frame into an RGBA16F intermediate `dst_w × frame_h`
-//! (float keeps Lanczos overshoot for the second pass). Pass two filters y into the
-//! destination rect and clears the bars. Whole-number scales on both axes never get
-//! here: a NEAREST blit is exact and costs nothing extra.
+//! The ladder's pass one filters x from the frame into an RGBA16F intermediate
+//! `dst_w × frame_h` (float keeps Lanczos overshoot for the second pass). Pass two filters
+//! y into the destination rect and clears the bars. Whole-number scales on both axes never
+//! reach the ladder: a NEAREST blit is exact and costs nothing extra.
+//!
+//! The upscaler's pass one draws the frame's visible region into the same intermediate at
+//! `dst_w × dst_h`, and pass two sharpens it into the destination rect. Without the sharpen
+//! pass, pass one draws into the destination rect and needs no intermediate.
 
 use crate::csc::{build_fullscreen_pipeline, color_pass, fill_or_destroy};
 use crate::vk::gpu::{subresource_range, Barrier, Pass, RenderImage};
 use anyhow::{Context as _, Result};
 use ash::vk;
+pub(crate) use pf_client_core::video_upscale::upscales;
+pub use pf_client_core::video_upscale::Upscale;
+use pf_client_core::video_upscale::{easu_params, rcas_params, EASU_PARAMS_LEN};
 use punktfunk_core::video_fit::{Kernel, Placement};
 
 const MID_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
@@ -44,6 +52,14 @@ impl Params {
     }
 }
 
+/// How [`ScalePass`] draws a placed frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    /// The filter ladder: one kernel per axis.
+    Ladder,
+    Upscale(Upscale),
+}
+
 #[derive(Default)]
 pub struct ScalePass {
     /// The output pass into the swapchain image; its layouts serve the mid pass too.
@@ -53,12 +69,28 @@ pub struct ScalePass {
     mid_pass: vk::RenderPass,
     mid_pipeline: vk::Pipeline,
     mid: Option<RenderImage>,
+    /// The upscale pipelines' layout: the pass's set, with FSR 1's push-constant block.
+    up_layout: vk::PipelineLayout,
+    /// The upscale pass into the intermediate, and into the output when nothing sharpens.
+    easu_mid: vk::Pipeline,
+    easu_out: vk::Pipeline,
+    /// The sharpen pass into the output.
+    rcas_out: vk::Pipeline,
 }
 
 /// Whether `p` needs the shader: any fractional axis. Whole-number axes blit exactly.
 pub fn needs_filter(p: &Placement) -> bool {
     let fractional = |k| matches!(k, Kernel::CatmullRom | Kernel::Lanczos);
     !p.is_empty() && (fractional(p.kernel_x()) || fractional(p.kernel_y()))
+}
+
+/// The shader path `p` takes, if any: `upscale` where the picture grows on both axes,
+/// else the ladder for a fractional axis. `None` blits.
+pub fn filter_for(upscale: Option<Upscale>, p: &Placement) -> Option<Filter> {
+    match upscale {
+        Some(u) if !p.is_empty() && upscales((p.scale_x, p.scale_y)) => Some(Filter::Upscale(u)),
+        _ => needs_filter(p).then_some(Filter::Ladder),
+    }
 }
 
 fn kernel_id(k: Kernel) -> i32 {
@@ -159,12 +191,33 @@ impl ScalePass {
             build_fullscreen_pipeline(device, self.mid_pass, layout, frag, false, None)?;
         self.pass.pipeline =
             build_fullscreen_pipeline(device, self.pass.render_pass, layout, frag, false, None)?;
+
+        let up_push = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+            .size(EASU_PARAMS_LEN as u32)];
+        // SAFETY: CREATE per the crate contract.
+        self.up_layout = unsafe {
+            device.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(&set_layouts)
+                    .push_constant_ranges(&up_push),
+                None,
+            )
+        }?;
+        let (easu, rcas) = (
+            pf_client_core::video_csc_spv::EASU_FRAG,
+            pf_client_core::video_csc_spv::RCAS_FRAG,
+        );
+        let (up, out) = (self.up_layout, self.pass.render_pass);
+        self.easu_mid = build_fullscreen_pipeline(device, self.mid_pass, up, easu, false, None)?;
+        self.easu_out = build_fullscreen_pipeline(device, out, up, easu, false, None)?;
+        self.rcas_out = build_fullscreen_pipeline(device, out, up, rcas, false, None)?;
         Ok(())
     }
 
-    /// Size the intermediate for `p` (device-local memory from `mem_props`) and bind `src`
-    /// (a view in SHADER_READ_ONLY_OPTIMAL at record time). Only while no submitted command
-    /// buffer references this pass.
+    /// Size the intermediate `filter` needs for `p` (device-local memory from `mem_props`)
+    /// and bind `src` (a view in SHADER_READ_ONLY_OPTIMAL at record time). Only while no
+    /// submitted command buffer references this pass.
     pub fn prepare(
         &mut self,
         device: &ash::Device,
@@ -172,41 +225,196 @@ impl ScalePass {
         frame_h: u32,
         p: &Placement,
         src: vk::ImageView,
+        filter: Filter,
     ) -> Result<()> {
-        if self
-            .mid
-            .as_ref()
-            .is_none_or(|m| (m.width, m.height) != (p.dst_w, frame_h))
-        {
-            self.destroy_mid(device);
-            self.mid = Some(self.build_mid(device, mem_props, p.dst_w, frame_h)?);
+        let mid_size = match filter {
+            Filter::Ladder => Some((p.dst_w, frame_h)),
+            Filter::Upscale(u) => u.sharpen.then_some((p.dst_w, p.dst_h)),
+        };
+        if let Some((w, h)) = mid_size {
+            if (self.mid.as_ref()).is_none_or(|m| (m.width, m.height) != (w, h)) {
+                self.destroy_mid(device);
+                self.mid = Some(self.build_mid(device, mem_props, w, h)?);
+            }
         }
-        let mid_view = self.mid.as_ref().map_or(vk::ImageView::null(), |m| m.view);
-        let infos = [src, mid_view].map(|view| {
-            [vk::DescriptorImageInfo::default()
-                .image_view(view)
-                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
+        // The intermediate's set is written only once the image exists.
+        let views = [
+            Some((self.set_src, src)),
+            self.mid.as_ref().map(|m| (self.set_mid, m.view)),
+        ];
+        let infos = views.map(|v| {
+            v.map(|(set, view)| {
+                let info = vk::DescriptorImageInfo::default()
+                    .image_view(view)
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                (set, [info])
+            })
         });
-        let writes = [(self.set_src, &infos[0]), (self.set_mid, &infos[1])].map(|(set, info)| {
-            vk::WriteDescriptorSet::default()
-                .dst_set(set)
-                .dst_binding(0)
-                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .image_info(info)
-        });
+        let writes: Vec<_> = (infos.iter().flatten())
+            .map(|(set, info)| {
+                vk::WriteDescriptorSet::default()
+                    .dst_set(*set)
+                    .dst_binding(0)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .image_info(info)
+            })
+            .collect();
         // SAFETY: no submitted command buffer references these sets (caller's fence
         // contract); the views outlive the write.
         unsafe { device.update_descriptor_sets(&writes, &[]) };
         Ok(())
     }
 
-    /// Record both passes after [`ScalePass::prepare`] for the same placement. `target` is a
-    /// framebuffer compatible with the output pass (an overlay framebuffer) over `extent`;
-    /// it ends in COLOR_ATTACHMENT_OPTIMAL with the bars cleared black.
+    /// Record `filter`'s passes after [`ScalePass::prepare`] for the same placement and
+    /// filter. `frame` is the source image's size. `target` is a framebuffer compatible with
+    /// the output pass (an overlay framebuffer) over `extent`; it ends in
+    /// COLOR_ATTACHMENT_OPTIMAL with the bars cleared black.
     ///
     /// # Safety
     /// `cmd` is recording, the source is in SHADER_READ_ONLY_OPTIMAL, and `target` is live.
+    #[allow(clippy::too_many_arguments)]
     pub unsafe fn record(
+        &self,
+        device: &ash::Device,
+        cmd: vk::CommandBuffer,
+        frame: (u32, u32),
+        p: &Placement,
+        target: vk::Framebuffer,
+        extent: vk::Extent2D,
+        filter: Filter,
+    ) {
+        // SAFETY: the caller's recording contract, passed on whole.
+        unsafe {
+            match filter {
+                Filter::Ladder => self.record_ladder(device, cmd, frame, p, target, extent),
+                Filter::Upscale(u) => self.record_upscale(device, cmd, frame, p, target, extent, u),
+            }
+        }
+    }
+
+    /// The destination rect of `p` and the whole of `extent`, as the output pass takes them.
+    fn output_rects(p: &Placement, extent: vk::Extent2D) -> (vk::Rect2D, vk::Rect2D) {
+        let dst = vk::Rect2D {
+            offset: vk::Offset2D {
+                x: p.dst_x as i32,
+                y: p.dst_y as i32,
+            },
+            extent: vk::Extent2D {
+                width: p.dst_w,
+                height: p.dst_h,
+            },
+        };
+        let full = vk::Rect2D {
+            offset: vk::Offset2D::default(),
+            extent,
+        };
+        (dst, full)
+    }
+
+    /// The second pass samples what the first wrote into `mid`. ALL_COMMANDS also waits out
+    /// the pass's final layout move, which its implicit external dependency leaves open.
+    fn mid_barrier(device: &ash::Device, cmd: vk::CommandBuffer, mid: &RenderImage) {
+        let sampled = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        Barrier {
+            image: mid.image,
+            range: subresource_range(),
+            layouts: (sampled, sampled),
+            stages: (
+                vk::PipelineStageFlags::ALL_COMMANDS,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+            ),
+            access: (
+                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                vk::AccessFlags::SHADER_READ,
+            ),
+            queues: (vk::QUEUE_FAMILY_IGNORED, vk::QUEUE_FAMILY_IGNORED),
+        }
+        .record(device, cmd);
+    }
+
+    /// The upscaler: `frame`'s visible region at the destination size, then the sharpen pass
+    /// into the destination rect when `upscale.sharpen`.
+    ///
+    /// # Safety
+    /// Same as [`ScalePass::record`].
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn record_upscale(
+        &self,
+        device: &ash::Device,
+        cmd: vk::CommandBuffer,
+        frame: (u32, u32),
+        p: &Placement,
+        target: vk::Framebuffer,
+        extent: vk::Extent2D,
+        upscale: Upscale,
+    ) {
+        let src = (p.src_x, p.src_y, p.src_w, p.src_h);
+        let (dst, full) = Self::output_rects(p, extent);
+        let out = self.pass.render_pass;
+        if !upscale.sharpen {
+            let params = easu_params(frame, src, (p.dst_x, p.dst_y, p.dst_w, p.dst_h));
+            let pass = (out, self.easu_out, target);
+            // SAFETY: the caller's recording contract; `target` is live.
+            unsafe {
+                self.draw(
+                    device,
+                    cmd,
+                    pass,
+                    full,
+                    dst,
+                    self.set_src,
+                    self.up_layout,
+                    &params,
+                )
+            };
+            return;
+        }
+        let Some(mid) = &self.mid else { return };
+        let mid_rect = vk::Rect2D {
+            offset: vk::Offset2D::default(),
+            extent: vk::Extent2D {
+                width: mid.width,
+                height: mid.height,
+            },
+        };
+        let params = easu_params(frame, src, (0, 0, p.dst_w, p.dst_h));
+        let pass = (self.mid_pass, self.easu_mid, mid.framebuffer);
+        // SAFETY: the caller's recording contract; the intermediate is live (`prepare`).
+        unsafe {
+            self.draw(
+                device,
+                cmd,
+                pass,
+                mid_rect,
+                mid_rect,
+                self.set_src,
+                self.up_layout,
+                &params,
+            )
+        };
+        Self::mid_barrier(device, cmd, mid);
+        let params = rcas_params((p.dst_x, p.dst_y));
+        let pass = (out, self.rcas_out, target);
+        // SAFETY: the caller's recording contract; `target` is live.
+        unsafe {
+            self.draw(
+                device,
+                cmd,
+                pass,
+                full,
+                dst,
+                self.set_mid,
+                self.up_layout,
+                &params,
+            )
+        };
+    }
+
+    /// The filter ladder: x into the intermediate, then y into the destination rect.
+    ///
+    /// # Safety
+    /// Same as [`ScalePass::record`].
+    unsafe fn record_ladder(
         &self,
         device: &ash::Device,
         cmd: vk::CommandBuffer,
@@ -233,6 +441,7 @@ impl ScalePass {
             size: frame.0 as i32,
             other_size: frame.1 as i32,
         };
+        let layout = self.pass.pipeline_layout;
         // SAFETY: the caller's recording contract; the intermediate is live (`prepare`).
         unsafe {
             self.draw(
@@ -242,37 +451,12 @@ impl ScalePass {
                 mid_rect,
                 mid_rect,
                 self.set_src,
-                horizontal,
+                layout,
+                horizontal.to_ne_bytes().as_flattened(),
             )
         };
-        // The vertical pass samples what the horizontal one wrote. ALL_COMMANDS also waits
-        // out the pass's final layout move, which its implicit external dependency leaves open.
-        let sampled = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-        Barrier {
-            image: mid.image,
-            range: subresource_range(),
-            layouts: (sampled, sampled),
-            stages: (
-                vk::PipelineStageFlags::ALL_COMMANDS,
-                vk::PipelineStageFlags::FRAGMENT_SHADER,
-            ),
-            access: (
-                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                vk::AccessFlags::SHADER_READ,
-            ),
-            queues: (vk::QUEUE_FAMILY_IGNORED, vk::QUEUE_FAMILY_IGNORED),
-        }
-        .record(device, cmd);
-        let dst = vk::Rect2D {
-            offset: vk::Offset2D {
-                x: p.dst_x as i32,
-                y: p.dst_y as i32,
-            },
-            extent: vk::Extent2D {
-                width: p.dst_w,
-                height: p.dst_h,
-            },
-        };
+        Self::mid_barrier(device, cmd, mid);
+        let (dst, full) = Self::output_rects(p, extent);
         let vertical = Params {
             origin: p.src_y as f32,
             step: (1.0 / p.scale_y) as f32,
@@ -283,10 +467,6 @@ impl ScalePass {
             size: frame.1 as i32,
             other_size: mid.width as i32,
         };
-        let full = vk::Rect2D {
-            offset: vk::Offset2D::default(),
-            extent,
-        };
         // SAFETY: the caller's recording contract; `target` is live.
         unsafe {
             self.draw(
@@ -296,13 +476,14 @@ impl ScalePass {
                 full,
                 dst,
                 self.set_mid,
-                vertical,
+                layout,
+                vertical.to_ne_bytes().as_flattened(),
             )
         };
     }
 
     /// One fullscreen-triangle pass: `area` is the render (and clear) area, `rect` the
-    /// viewport and scissor.
+    /// viewport and scissor, `constants` the fragment push constants of `layout`.
     ///
     /// # Safety
     /// Same as [`ScalePass::record`].
@@ -315,9 +496,9 @@ impl ScalePass {
         area: vk::Rect2D,
         rect: vk::Rect2D,
         set: vk::DescriptorSet,
-        params: Params,
+        layout: vk::PipelineLayout,
+        constants: &[u8],
     ) {
-        let words = params.to_ne_bytes();
         // SAFETY: RECORD per the crate contract (`record`'s caller).
         unsafe {
             let clear = [vk::ClearValue {
@@ -351,18 +532,12 @@ impl ScalePass {
             device.cmd_bind_descriptor_sets(
                 cmd,
                 vk::PipelineBindPoint::GRAPHICS,
-                self.pass.pipeline_layout,
+                layout,
                 0,
                 &[set],
                 &[],
             );
-            device.cmd_push_constants(
-                cmd,
-                self.pass.pipeline_layout,
-                vk::ShaderStageFlags::FRAGMENT,
-                0,
-                words.as_flattened(),
-            );
+            device.cmd_push_constants(cmd, layout, vk::ShaderStageFlags::FRAGMENT, 0, constants);
             device.cmd_draw(cmd, 3, 1, 0, 0);
             device.cmd_end_render_pass(cmd);
         }
@@ -404,7 +579,15 @@ impl ScalePass {
         self.destroy_mid(device);
         // SAFETY: DESTROY — the caller's GPU-idle proof covers these.
         unsafe {
-            device.destroy_pipeline(self.mid_pipeline, None);
+            for pipeline in [
+                self.mid_pipeline,
+                self.easu_mid,
+                self.easu_out,
+                self.rcas_out,
+            ] {
+                device.destroy_pipeline(pipeline, None);
+            }
+            device.destroy_pipeline_layout(self.up_layout, None);
             device.destroy_render_pass(self.mid_pass, None);
         }
         self.pass.destroy(device);
@@ -543,6 +726,98 @@ mod tests {
         assert_eq!(reference(&src, frame, frame, &p), src);
     }
 
+    #[test]
+    fn the_upscaler_takes_growth_on_both_axes_and_leaves_the_rest_to_the_ladder() {
+        let frame = (64, 36);
+        let up = Upscale { sharpen: true };
+        let rows = [
+            // Twice the size: the ladder would blit, the upscaler draws.
+            ((128, 72), None, None),
+            ((128, 72), Some(up), Some(Filter::Upscale(up))),
+            ((96, 54), None, Some(Filter::Ladder)),
+            ((96, 54), Some(up), Some(Filter::Upscale(up))),
+            // The same size and a smaller one never upscale.
+            ((64, 36), Some(up), None),
+            ((48, 27), Some(up), Some(Filter::Ladder)),
+        ];
+        for (view, upscale, want) in rows {
+            let p = place(VideoFit::Fit, view, frame);
+            assert_eq!(filter_for(upscale, &p), want, "{view:?} {upscale:?}");
+        }
+        // Stretched wider and flatter: one axis shrinks.
+        let p = place(VideoFit::Stretch, (128, 27), frame);
+        assert_eq!(filter_for(Some(up), &p), Some(Filter::Ladder));
+    }
+
+    /// The upscaler on a real Vulkan device, with and without the sharpen pass: a flat frame
+    /// stays flat inside its rect with black bars around it, and a vertical edge lands where
+    /// the placement puts it. Needs an ICD, as the test below.
+    #[test]
+    #[ignore = "needs a Vulkan device"]
+    fn the_upscaler_keeps_flat_colour_and_places_an_edge_on_a_device() {
+        let frame = (64u32, 36u32);
+        let flat = vec![[64u8, 128, 191, 255]; (frame.0 * frame.1) as usize];
+        // Black left of column 40, white from it on.
+        let edge: Vec<[u8; 4]> = (0..frame.0 * frame.1)
+            .map(|i| {
+                if i % frame.0 < 40 {
+                    [0, 0, 0, 255]
+                } else {
+                    [255; 4]
+                }
+            })
+            .collect();
+        let cases = [
+            (VideoFit::Fit, (128, 90)),  // 2×, bars above and below
+            (VideoFit::Fit, (110, 56)),  // 1.56×, bars left and right
+            (VideoFit::Crop, (128, 48)), // 2×, rows cropped away
+        ];
+        let gpu = gpu::Gpu::new().expect("a Vulkan device");
+        for sharpen in [false, true] {
+            let filter = Filter::Upscale(Upscale { sharpen });
+            for (fit, view) in cases {
+                let p = place(fit, view, frame);
+                assert_eq!(filter_for(Some(Upscale { sharpen }), &p), Some(filter));
+                let inside = |x: u32, y: u32| {
+                    (p.dst_x..p.dst_x + p.dst_w).contains(&x)
+                        && (p.dst_y..p.dst_y + p.dst_h).contains(&y)
+                };
+                let got = gpu
+                    .run(&flat, frame, view, &p, filter)
+                    .expect("upscale ran");
+                for (i, g) in got.iter().enumerate() {
+                    let (x, y) = (i as u32 % view.0, i as u32 / view.0);
+                    let want = if inside(x, y) {
+                        flat[0]
+                    } else {
+                        [0, 0, 0, 255]
+                    };
+                    for c in 0..3 {
+                        assert!(
+                            (i32::from(g[c]) - i32::from(want[c])).abs() <= 1,
+                            "flat {fit:?} {view:?} sharpen {sharpen} at ({x}, {y}): {g:?}"
+                        );
+                    }
+                }
+                let got = gpu
+                    .run(&edge, frame, view, &p, filter)
+                    .expect("upscale ran");
+                let row = p.dst_y + p.dst_h / 2;
+                let line: Vec<u8> = (p.dst_x..p.dst_x + p.dst_w)
+                    .map(|x| got[(row * view.0 + x) as usize][0])
+                    .collect();
+                // Never back down across the edge, give or take one code of rounding.
+                let rises = line.windows(2).all(|w| w[0] <= w[1].saturating_add(1));
+                assert!(rises, "{fit:?} {view:?} sharpen {sharpen}: {line:?}");
+                let at = ((40.0 - p.src_x) * p.scale_x).round() as usize;
+                assert!(
+                    line[at - 3] <= 8 && line[at + 2] >= 247,
+                    "{fit:?} {view:?} sharpen {sharpen}: edge not at {at}: {line:?}"
+                );
+            }
+        }
+    }
+
     /// The shader on a real Vulkan device against [`reference`]. Needs an ICD; lavapipe
     /// does: `apt install mesa-vulkan-drivers`, then `cargo test -p pf-presenter scale --
     /// --ignored`.
@@ -565,7 +840,7 @@ mod tests {
                 needs_filter(&p),
                 "{fit:?} {view:?} must exercise the shader"
             );
-            let got = gpu.run(&src, frame, view, &p).expect("scale pass ran");
+            let got = (gpu.run(&src, frame, view, &p, Filter::Ladder)).expect("scale pass ran");
             let want = reference(&unorm(&src), frame, view, &p);
             for (i, (g, w)) in got.iter().zip(&want).enumerate() {
                 for c in 0..3 {
@@ -584,7 +859,7 @@ mod tests {
     /// A headless device, one frame at a time. Test-only; nothing here is reused by the
     /// presenter.
     mod gpu {
-        use super::super::ScalePass;
+        use super::super::{Filter, ScalePass};
         use crate::vk::gpu::{allocate, barrier};
         use anyhow::{Context as _, Result};
         use ash::vk;
@@ -712,13 +987,15 @@ mod tests {
                 }
             }
 
-            /// Upload `src`, run [`ScalePass`] into a `view`-sized RGBA8 target, read it back.
+            /// Upload `src`, run [`ScalePass`] with `filter` into a `view`-sized RGBA8 target,
+            /// read it back.
             pub fn run(
                 &self,
                 src: &[[u8; 4]],
                 frame: (u32, u32),
                 view: (u32, u32),
                 p: &Placement,
+                filter: Filter,
             ) -> Result<Vec<[u8; 4]>> {
                 let d = &self.device;
                 let mut scale = ScalePass::new(d, FORMAT)?;
@@ -736,7 +1013,7 @@ mod tests {
                     (view.0 * view.1 * 4) as usize,
                     vk::BufferUsageFlags::TRANSFER_DST,
                 )?;
-                scale.prepare(d, &self.mem_props, frame.1, p, src_view)?;
+                scale.prepare(d, &self.mem_props, frame.1, p, src_view, filter)?;
                 // SAFETY: test harness; one command buffer, waited to completion before any
                 // destroy below.
                 unsafe {
@@ -803,6 +1080,7 @@ mod tests {
                             width: view.0,
                             height: view.1,
                         },
+                        filter,
                     );
                     barrier(
                         d,

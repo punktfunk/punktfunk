@@ -1567,7 +1567,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2046,7 +2046,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2264,7 +2264,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "hermir"
 version = "0.1.0"
-source = "git+https://github.com/unom-io/hermir?rev=3b32c2d82dd34ea511989252c69aa9ee93d6f1d8#3b32c2d82dd34ea511989252c69aa9ee93d6f1d8"
+source = "git+https://github.com/unom-io/hermir?rev=eb27825ec4afd57be8738c6215ac7f8e61231ead#eb27825ec4afd57be8738c6215ac7f8e61231ead"
 dependencies = [
  "flate2",
  "lzma-rust2 0.22.0",
@@ -3940,12 +3940,14 @@ dependencies = [
  "pipewire",
  "punktfunk-core",
  "rand",
+ "rustix",
  "rustls",
  "sdl3",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "socket2",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-log",
@@ -4126,6 +4128,7 @@ version = "0.49.0"
 dependencies = [
  "anyhow",
  "nvidia-video-codec-sdk",
+ "pf-bitstream",
  "pf-driver-proto",
  "pf-frame",
  "pf-video-codec",
@@ -4330,6 +4333,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pf-power"
+version = "0.49.0"
+dependencies = [
+ "objc2-io-kit",
+ "windows 0.62.2",
+ "zbus",
+]
+
+[[package]]
 name = "pf-presenter"
 version = "0.49.0"
 dependencies = [
@@ -4495,6 +4507,7 @@ dependencies = [
  "wayland-scanner",
  "windows 0.62.2",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
@@ -4884,6 +4897,7 @@ dependencies = [
 name = "punktfunk-client-apple"
 version = "0.49.0"
 dependencies = [
+ "anyhow",
  "objc2-metal",
  "pf-client-core",
  "pf-console-ui",
@@ -4940,6 +4954,7 @@ dependencies = [
  "pf-client-core",
  "pf-console-ui",
  "pf-l10n",
+ "pf-power",
  "pf-presenter",
  "punktfunk-core",
  "serde_json",
@@ -5080,6 +5095,7 @@ dependencies = [
  "pf-paths",
  "pf-paths-win",
  "pf-portal",
+ "pf-power",
  "pf-seats",
  "pf-update-check",
  "pf-vdisplay",
@@ -5310,7 +5326,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5650,7 +5666,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5708,7 +5724,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5982,9 +5998,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -5992,18 +6008,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6537,7 +6553,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7444,7 +7460,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8079,9 +8095,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "2da099b19fd41254aef284ef9072100ec53f8f456bad64bd819155c333253b0b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -8115,9 +8131,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "6dc816465340e04d4ee24d162b2884cc783a034fa2ab235a7542a6cc6250abdb"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

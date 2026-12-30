@@ -20,9 +20,9 @@ pub(crate) mod map;
 
 pub(crate) mod pad_menu;
 pub(crate) mod pair;
-pub(crate) mod palette;
 pub(crate) mod pin_hosts;
 pub(crate) mod players;
+pub(crate) mod power;
 pub(crate) mod preset;
 pub(crate) mod profiles;
 pub(crate) mod prompt;
@@ -30,6 +30,7 @@ pub(crate) mod ring_editor;
 pub(crate) mod search;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;
+pub(crate) mod style;
 pub(crate) mod unlock;
 pub(crate) mod update;
 
@@ -111,6 +112,10 @@ pub struct Device {
     /// comes out darker than SDR. The HDR row then asks once before it turns on.
     #[serde(default)]
     pub hdr_no_headroom: bool,
+    /// The host plays the menu's sounds ([`crate::shell::Shell::play_sounds_on`]), so the
+    /// sound fonts are offered.
+    #[serde(skip)]
+    pub menu_sounds: bool,
     /// This device can keep its Wi-Fi on one access point for a stream
     /// (`pf_client_core::wifi_lock::offered`). The session says it; the JSON never does.
     #[serde(skip)]
@@ -121,12 +126,15 @@ pub struct Device {
     /// The name the host stores this client under when pairing.
     #[serde(rename = "device_name")]
     pub name: String,
-    /// This device's code, as [`punktfunk_core::fp::device_code`] spells it, shown while a
-    /// request waits for approval; the host's web console shows the same one.
+    /// The code a host lists this device under, as core reports it with a wait for approval
+    /// (`punktfunk_core::client::ConnectParams::on_pending`). It is shown while the request
+    /// waits; the host's web console shows the same one. `None` until a wait brings it: each new
+    /// dial or request starts without one.
     #[serde(rename = "device_code", default)]
     pub code: Option<String>,
-    /// The About row's version, verbatim. The default is this kit's own.
-    #[serde(skip, default = "kit_version")]
+    /// The version Settings and the licenses screen show, verbatim: the app's own, with its
+    /// build. Absent reads as this kit's release, which every canary shares.
+    #[serde(default = "kit_version")]
     pub version: String,
     /// This app's updater. `None` where the platform has none: no update row, tile or screen.
     #[serde(skip)]
@@ -163,6 +171,7 @@ impl Default for Device {
             pyrowave_ok: false,
             av1_ok: yes(),
             hdr_no_headroom: false,
+            menu_sounds: false,
             wifi_lock: false,
             pairs: Pairs::default(),
             name: String::new(),
@@ -244,15 +253,6 @@ impl Device {
             && self.screen.is_none()
             && !self.tv
             && !self.spatial
-    }
-
-    /// The rows behind the Controllers tab's "Not showing?" card; empty, no card. A Mac's
-    /// system lists a Steam Controller without the switch, so a Mac has none.
-    pub(crate) fn pad_rows(&self) -> &'static [crate::screens::players::PadRow] {
-        match self.is_mac() {
-            true => &[],
-            false => self.platform.facts().pad_rows,
-        }
     }
 
     /// Whether the app may close itself: the platform's answer, and a Mac's, which the one
@@ -389,6 +389,8 @@ pub(crate) struct ConnectIntent {
     /// The picked profile's row, for the seat check before the dial (§9.2). `None` dials as it
     /// stands.
     pub seat: Option<Seated>,
+    /// The player said yes to taking the profile over. Cleared once the host answers.
+    pub take_over: bool,
     /// The host is this device's own ([`HostRow::local`]): `launch` starts there, no dial.
     pub local: bool,
     /// The dial goes through the host's invite ([`HostRow::invite_ended`]).
@@ -445,6 +447,7 @@ impl ConnectIntent {
             profile: h.remembered().map(|p| p.id.clone()),
             ask: ProfileAsk::of(h),
             seat: None,
+            take_over: false,
             local: h.local,
             joins: h.invite_ended.is_some(),
         }
@@ -471,6 +474,8 @@ pub(crate) struct Outbox {
     /// What a press by pointer did, as the pad's press would play it. The shell plays it for a
     /// finger; [`ScreenView::menu`] returns its cue instead.
     pub cue: Option<MenuPulse>,
+    /// The sound font this input's cue plays in, in place of the one in force.
+    pub font: Option<pf_client_core::menu_sound::Font>,
     pub nav: Option<Nav>,
     pub connect: Option<ConnectIntent>,
     /// The password prompt's unlock: `connect` dials with it, past the profile and seat checks.
@@ -605,7 +610,7 @@ screens! {
     /// The age filter's choices. Raised by the shelf's age filter pill.
     AgeFilter(Hosted<library::AgeFilter>),
     /// The Background row's cards. Raised by the Interface section.
-    Palette(Hosted<palette::PaletteScreen>),
+    Style(Hosted<style::StyleScreen>),
     /// Every cue by its name, for a developer. Raised by Secondary on About's version row.
     Feel(Hosted<feel::FeelScreen>),
     /// Controller grants and tests. Raised by the Controllers tab's last card.
@@ -614,6 +619,8 @@ screens! {
     PadMenu(Hosted<pad_menu::PadMenuScreen>),
     /// A question the app asks through the console ([`prompt::Prompt`]).
     Prompt(Hosted<prompt::Question>),
+    /// Sleep, restart or shut down this device, or leave. Raised by Back at the root.
+    Power(Hosted<power::PowerMenu>),
     /// The in-stream shortcuts. Raised by the Shortcuts settings row.
     Shortcuts(Hosted<shortcuts::ShortcutsScreen>),
     /// One shortcut: its action, buttons or keys, press or hold. Raised by a Shortcuts row.
@@ -829,6 +836,7 @@ impl Screen {
     pub(crate) fn trays(&self) -> (f32, f32) {
         match self {
             Screen::Settings(s) => s.trays(),
+            Screen::Style(s) => s.trays(),
             _ => (0.0, 0.0),
         }
     }

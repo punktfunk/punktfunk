@@ -2,8 +2,8 @@
 //! list it. A desk controller gets the console session, so a seat's HID, XUSB and XInput
 //! listings and GameInput deliveries leave it alone. A controller lent to a seat ([`hand`])
 //! gets that seat's session, or [`PARKED`] while the seat doesn't run, on every HID and XUSB
-//! devnode under its USB device. Its keyboard and mouse collections are removed instead: a
-//! controller's desktop mode types and points at the console whatever a tag says.
+//! devnode under its USB or Bluetooth device. Its keyboard and mouse collections are removed
+//! instead: a controller's desktop mode types and points at the console whatever a tag says.
 //!
 //! The service is the one writer: a process in a session can't locate a devnode tagged for
 //! another, and session 0 locates them all. A tag written after a device appears is what a
@@ -12,7 +12,7 @@
 //! a plug and is re-applied on every arrival. It hides a device from another session's
 //! listings. It doesn't stop an open of a known path, the console's Raw Input or WGI's Xbox
 //! listing, and it leaves `xinput1_4`'s box-wide index alone. A change of holder restarts the
-//! USB device, which ends every open handle; the tags change in place only for a parked pad
+//! device, which ends every open handle; the tags change in place only for a parked pad
 //! going live or when the restart is refused ([`hand`]). Devices a Remote Desktop session
 //! redirected in and the host's own `SWD` devices carry their session from creation and are
 //! never touched.
@@ -23,6 +23,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use windows::core::{GUID, HSTRING, PCWSTR};
@@ -59,6 +60,14 @@ use windows::Win32::System::IO::DeviceIoControl;
 
 use crate::channel_proof::{child_device_ids, get_devnode_session};
 
+/// `GUID_BTHPORT_DEVICE_INTERFACE`: the Bluetooth radio.
+const GUID_DEVINTERFACE_RADIO: GUID = GUID::from_u128(0x0850302a_b344_4fda_9be9_90576b8d46f0);
+/// `IOCTL_BTH_DISCONNECT_DEVICE`: the radio drops its link to the address in the input buffer.
+const IOCTL_BTH_DISCONNECT_DEVICE: u32 = 0x0041_000C;
+/// How long a dropped Bluetooth link has to take the controller's collections with it.
+const LINK_DOWN_WAIT: Duration = Duration::from_secs(3);
+/// The bus in the id a Bluetooth controller goes by here ([`bluetooth_id`]).
+const BLUETOOTH_BUS: &str = "BT";
 /// `GUID_DEVINTERFACE_XUSB`: the class `xinput1_4`, WGI and GameInput walk for Xbox pads.
 const GUID_DEVINTERFACE_XUSB: GUID = GUID::from_u128(0xec87f1e3_c13b_4100_b5f7_8b84d54260cb);
 /// HID usage page 1 (generic desktop) and the usages a game controller's top collection has:
@@ -87,7 +96,8 @@ static WORK: OnceLock<Mutex<Sender<Work>>> = OnceLock::new();
 static NOTIFICATION: OnceLock<usize> = OnceLock::new();
 /// The console session, which desk controllers are fenced to.
 static CONSOLE: AtomicU32 = AtomicU32::new(NO_SESSION);
-/// Lent USB devices by upper-case instance id: the session each is fenced to.
+/// Lent devices by upper-case instance id, a Bluetooth one by its [`bluetooth_id`]: the session
+/// each is fenced to.
 static LENDS: Mutex<BTreeMap<String, u32>> = Mutex::new(BTreeMap::new());
 
 /// What the fence thread is asked to do.
@@ -142,13 +152,13 @@ fn run() {
     }
 }
 
-/// Give the USB device `instance` to `session`, a seat's or [`PARKED`]; `None` returns it to
-/// the desk. With `restart` the device restarts, so every handle its last holder had open
-/// dies and its devnodes arrive again under the new tag. Without, the tags change in place:
-/// right only when nobody could have opened it. A device that isn't plugged in is the
-/// holder's the moment it arrives. A refused restart changes nothing: the device runs on
-/// under the tags it had. A device returned to the desk in place gets its keyboard and mouse
-/// collections back.
+/// Give the device `instance`, as [`attached_devices`] names it, to `session`, a seat's or
+/// [`PARKED`]; `None` returns it to the desk. With `restart` the device restarts, so every
+/// handle its last holder had open dies and its devnodes arrive again under the new tag.
+/// Without, the tags change in place: right only when nobody could have opened it. A device
+/// that isn't attached is the holder's the moment it arrives. A refused restart changes nothing:
+/// the device runs on under the tags it had. A device returned to the desk in place gets its
+/// keyboard and mouse collections back.
 pub fn hand(instance: &str, session: Option<u32>, restart: bool) -> Result<()> {
     run();
     let key = instance.to_ascii_uppercase();
@@ -296,7 +306,8 @@ fn lent_session(line: &[String]) -> Option<u32> {
     line.iter().find_map(|id| lends.get(id).copied())
 }
 
-/// The upper-case instance ids of `instance_id` and its ancestors, nearest first.
+/// The upper-case instance ids of `instance_id` and its ancestors, nearest first. A Bluetooth
+/// HID device stands under its [`bluetooth_id`].
 fn lineage(instance_id: &str) -> Result<Vec<String>> {
     let mut devinst = locate(instance_id)?;
     let mut line = vec![instance_id.to_ascii_uppercase()];
@@ -306,41 +317,44 @@ fn lineage(instance_id: &str) -> Result<Vec<String>> {
         if unsafe { CM_Get_Parent(&mut parent, devinst, 0) } != CR_SUCCESS {
             break;
         }
-        line.push(device_id(parent).to_ascii_uppercase());
+        let id = device_id(parent).to_ascii_uppercase();
+        line.push(bluetooth_id(&id).unwrap_or(id));
         devinst = parent;
     }
     Ok(line)
 }
 
-/// A USB device plugged into the box, as the lending gate reads it.
+/// A device attached to the box, as the lending gate reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UsbDevice {
-    /// `USB\VID_…&PID_…\<serial or port id>`.
+pub struct AttachedDevice {
+    /// `USB\VID_…&PID_…\<serial or port id>`, or a Bluetooth device's [`bluetooth_id`].
     pub instance: String,
     pub vendor_id: u16,
     pub product_id: u16,
     /// What the device calls itself on the bus.
     pub name: String,
-    /// Class, subclass and protocol of each interface.
+    /// Class, subclass and protocol of each interface. A Bluetooth device has one, HID.
     pub interfaces: Vec<[u8; 3]>,
     /// A HID controller collection or an XUSB interface is this device's own: none of a
     /// device plugged into it, as a hub or a Bluetooth radio has.
     pub controller: bool,
 }
 
-/// Every USB device plugged into a real port, redirected ones aside.
-pub fn usb_devices() -> Vec<UsbDevice> {
+/// Every USB device plugged into a real port, redirected ones aside, and every controller
+/// connected over Bluetooth. Windows keeps a paired controller's own devnode while it is off, so
+/// only one with a controller's collection counts as connected.
+pub fn attached_devices() -> Vec<AttachedDevice> {
     let mut controllers = BTreeSet::new();
     for (path, hid) in every_interface() {
         if hid && !is_controller_collection(&path) {
             continue;
         }
         let line = instance_id_of(&path).and_then(|id| lineage(&id));
-        let device = |line: Vec<String>| line.into_iter().find(|id| usb_ids(id).is_some());
+        let device = |line: Vec<String>| line.into_iter().find(|id| device_ids(id).is_some());
         controllers.extend(line.ok().and_then(device));
     }
     let read = |instance: String| {
-        let (vendor_id, product_id) = usb_ids(&instance)?;
+        let (vendor_id, product_id) = device_ids(&instance)?;
         let line = lineage(&instance).ok()?;
         if line.iter().any(|id| is_ts_hub(id)) {
             return None;
@@ -365,7 +379,7 @@ pub fn usb_devices() -> Vec<UsbDevice> {
         .into_iter()
         .find_map(|key| strings(devinst, key).into_iter().next())
         .unwrap_or_default();
-        Some(UsbDevice {
+        Some(AttachedDevice {
             controller: controllers.contains(&instance.to_ascii_uppercase()),
             instance,
             vendor_id,
@@ -374,15 +388,83 @@ pub fn usb_devices() -> Vec<UsbDevice> {
             interfaces,
         })
     };
-    present_devices("USB")
-        .into_iter()
-        .filter_map(read)
-        .collect()
+    let wireless = |instance: &String| {
+        let (vendor_id, product_id) = device_ids(instance)?;
+        Some(AttachedDevice {
+            instance: instance.clone(),
+            vendor_id,
+            product_id,
+            name: bluetooth_name(bluetooth_address(instance)?),
+            interfaces: vec![[0x03, 0x00, 0x00]],
+            controller: true,
+        })
+    };
+    let usb = present_devices("USB").into_iter().filter_map(read);
+    usb.chain(controllers.iter().filter_map(wireless)).collect()
 }
 
-/// The vendor and product of a USB device's own instance id, `USB\VID_vvvv&PID_pppp\…`. An
-/// interface's (`…&MI_00\…`) and a hub's own (`USB\ROOT_HUB30\…`) are no device's.
-fn usb_ids(instance_id: &str) -> Option<(u16, u16)> {
+/// The name a Bluetooth device gave when it was paired. It is on the devnode of the device as a
+/// whole, `BTHENUM\DEV_<address>\…` or `BTHLE\DEV_<address>\…`, never on its HID service's.
+fn bluetooth_name(address: &str) -> String {
+    let own = format!("\\DEV_{address}\\");
+    let paired = ["BTHENUM", "BTHLE"].into_iter().flat_map(present_devices);
+    paired
+        .filter(|id| id.to_ascii_uppercase().contains(&own))
+        .find_map(|id| {
+            let names = strings(locate(&id).ok()?, &DEVPKEY_Device_FriendlyName);
+            names.into_iter().next()
+        })
+        .unwrap_or_default()
+}
+
+/// The id a Bluetooth HID device goes by here, from its devnode's instance id:
+/// `BT\VID_vvvv&PID_pppp\<address>`. Windows' own id also names the radio, so it changes with the
+/// radio. Its two forms are classic Bluetooth's
+/// `BTHENUM\{00001124-…}_VID&0002vvvv_PID&pppp\…&<address>_C00000000` and low energy's
+/// `BTHLEDEVICE\{00001812-…}_DEV_VID&02vvvv_PID&pppp_REV&rrrr_<address>\…`. `None` for any other.
+fn bluetooth_id(instance_id: &str) -> Option<String> {
+    let upper = instance_id.to_ascii_uppercase();
+    let mut parts = upper.split('\\');
+    let (bus, device, tail) = (parts.next()?, parts.next()?, parts.next()?);
+    let (service, ids) = device.split_once("}_")?;
+    let address = match (bus, service) {
+        ("BTHENUM", "{00001124-0000-1000-8000-00805F9B34FB") => {
+            tail.rsplit('&').next()?.split('_').next()?
+        }
+        ("BTHLEDEVICE", "{00001812-0000-1000-8000-00805F9B34FB") => ids.rsplit('_').next()?,
+        _ => return None,
+    };
+    let (vendor, product) = ids.split_once("VID&")?.1.split_once("_PID&")?;
+    let vendor = vendor.get(vendor.len().checked_sub(4)?..)?;
+    let id = format!(
+        "{BLUETOOTH_BUS}\\VID_{vendor}&PID_{}\\{address}",
+        product.get(..4)?
+    );
+    bluetooth_address(&id).is_some().then_some(id)
+}
+
+/// The address in a [`bluetooth_id`]; `None` for any other id.
+fn bluetooth_address(id: &str) -> Option<&str> {
+    let (device, address) = id.rsplit_once('\\')?;
+    let hex = address.len() == 12 && address.bytes().all(|b| b.is_ascii_hexdigit());
+    let ours = device.split('\\').next() == Some(BLUETOOTH_BUS) && device_ids(id).is_some();
+    (ours && hex).then_some(address)
+}
+
+/// The instance id of the present devnode `instance` names: a Bluetooth device's own, and any
+/// other id as it is.
+fn devnode_of(instance: &str) -> Option<String> {
+    if bluetooth_address(instance).is_none() {
+        return Some(instance.to_owned());
+    }
+    let buses = ["BTHENUM", "BTHLEDEVICE"].into_iter();
+    let mut services = buses.flat_map(present_devices);
+    services.find(|id| bluetooth_id(id).as_deref() == Some(instance))
+}
+
+/// The vendor and product of a device's own id, `USB\VID_vvvv&PID_pppp\…` or a [`bluetooth_id`].
+/// A USB interface's (`…&MI_00\…`) and a hub's own (`USB\ROOT_HUB30\…`) are no device's.
+fn device_ids(instance_id: &str) -> Option<(u16, u16)> {
     let upper = instance_id.to_ascii_uppercase();
     let mut parts = upper.split('\\');
     let (bus, ids, tail) = (parts.next()?, parts.next()?, parts.next()?);
@@ -392,7 +474,7 @@ fn usb_ids(instance_id: &str) -> Option<(u16, u16)> {
             .ok()
             .filter(|_| text.len() == 4)
     };
-    let device = bus == "USB" && !tail.is_empty() && parts.next().is_none();
+    let device = matches!(bus, "USB" | BLUETOOTH_BUS) && !tail.is_empty() && parts.next().is_none();
     device.then_some((hex(vendor)?, hex(product)?))
 }
 
@@ -462,18 +544,26 @@ fn strings(devinst: u32, key: &DEVPROPKEY) -> Vec<String> {
         .collect()
 }
 
-/// Restart the USB device as an unplug and a replug would: every open handle on it dies and
-/// its devnodes arrive anew. The hub cycles its port, which nothing holding the device can
-/// refuse. A hub that can't cycle gets a query-remove and a set-up instead, which an open
-/// handle refuses. A device that isn't plugged in has nothing to end.
-fn restart_device(instance_id: &str) -> Result<()> {
-    let Ok(devinst) = locate(instance_id) else {
+/// Restart the device as an unplug and a replug would: every open handle on it dies and its
+/// devnodes arrive anew. For a USB device the hub cycles its port, and for a Bluetooth one the
+/// radio drops the link: nothing holding the device can refuse either. When that doesn't work the
+/// device gets a query-remove and a set-up instead, which an open handle refuses. A device that
+/// isn't attached has nothing to end.
+fn restart_device(instance: &str) -> Result<()> {
+    let Some((instance_id, devinst)) =
+        devnode_of(instance).and_then(|id| locate(&id).ok().map(|devinst| (id, devinst)))
+    else {
         return Ok(());
     };
-    let Err(error) = cycle_port(devinst) else {
+    let instance_id = instance_id.as_str();
+    let ended = match bluetooth_address(instance) {
+        Some(address) => drop_link(instance, address),
+        None => cycle_port(devinst),
+    };
+    let Err(error) = ended else {
         return Ok(());
     };
-    tracing::warn!(error = %format!("{error:#}"), devnode = %instance_id, "USB port not cycled");
+    tracing::warn!(error = %format!("{error:#}"), devnode = %instance_id, "device not cycled");
     let removed = remove(instance_id, devinst);
     // A refused removal left it running; one that went through needs this to come back.
     // SAFETY: `devinst` stays a valid devnode handle across its removal.
@@ -486,6 +576,54 @@ fn restart_device(instance_id: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Have the radio drop its link to the Bluetooth controller `instance` at `address`, and wait
+/// until its collections are gone, and every handle with them. The controller turns off or
+/// connects again by itself, as its model does. One that isn't connected is done.
+fn drop_link(instance: &str, address: &str) -> Result<()> {
+    let connected = || {
+        every_interface().into_iter().any(|(path, _)| {
+            let line = instance_id_of(&path).and_then(|id| lineage(&id));
+            line.is_ok_and(|line| line.iter().any(|id| id == instance))
+        })
+    };
+    if !connected() {
+        return Ok(());
+    }
+    disconnect(address)?;
+    let deadline = Instant::now() + LINK_DOWN_WAIT;
+    while connected() {
+        if Instant::now() > deadline {
+            bail!("{instance} is still connected");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// Have the radio drop its link to `address`, twelve hex digits.
+fn disconnect(address: &str) -> Result<()> {
+    let to = u64::from_str_radix(address, 16).context("read the address")?;
+    let radio = interfaces(&GUID_DEVINTERFACE_RADIO, None)?;
+    let radio = radio.first().context("find the Bluetooth radio")?;
+    let handle = open_query(radio)?;
+    let mut returned = 0u32;
+    // SAFETY: `handle` is the radio's open interface; `to` is the `size_of::<u64>()` byte input
+    // buffer and outlives this synchronous call, as `returned` does. There is no output buffer.
+    unsafe {
+        DeviceIoControl(
+            HANDLE(handle.as_raw_handle()),
+            IOCTL_BTH_DISCONNECT_DEVICE,
+            Some((&raw const to).cast()),
+            size_of::<u64>() as u32,
+            None,
+            0,
+            Some(&mut returned),
+            None,
+        )
+    }
+    .with_context(|| format!("drop the link to {address}"))
 }
 
 /// Have the hub cycle the port the USB device `devinst` is plugged into. The device leaves and
@@ -574,10 +712,12 @@ fn remove(instance_id: &str, devinst: u32) -> Result<()> {
     Ok(())
 }
 
-/// Set up again each devnode under the USB device `instance` that a removal took out, two
-/// levels down: an interface's collections lie under the interface.
+/// Set up again each devnode under the device `instance` that a removal took out, two levels
+/// down: a USB interface's collections lie under the interface.
 fn revive(instance: &str) {
-    let children = child_device_ids(instance).unwrap_or_default();
+    let node = devnode_of(instance);
+    let children = node.and_then(|id| child_device_ids(&id).ok());
+    let children = children.unwrap_or_default();
     let below = |id: &String| child_device_ids(id).unwrap_or_default();
     let grandchildren: Vec<String> = children.iter().flat_map(below).collect();
     for id in children.iter().chain(&grandchildren) {
@@ -938,22 +1078,61 @@ mod tests {
         assert!(left_alone(&redirected));
     }
 
+    /// Both forms of a Bluetooth HID devnode's id, as Windows lists a DualSense and an Xbox pad,
+    /// read as one id with no radio in it. Another service of the same pad, the pad as a whole
+    /// and the HID collection below are not the HID device.
+    #[test]
+    fn a_bluetooth_controller_is_read_from_its_ids() {
+        let hid = "0000-1000-8000-00805f9b34fb}";
+        let classic = |service: &str| {
+            format!("BTHENUM\\{{{service}-{hid}_VID&0002054c_PID&0ce6\\a&1b2c3d4&1&A0B0C0000001_C00000000")
+        };
+        let low_energy = |service: &str| {
+            format!("BTHLEDEVICE\\{{{service}-{hid}_Dev_VID&02045e_PID&0b13_REV&0521_f5e4d3c2b1a0\\b&5e6f708&1&0016")
+        };
+        let (dualsense, xbox) = (
+            "BT\\VID_054C&PID_0CE6\\A0B0C0000001",
+            "BT\\VID_045E&PID_0B13\\F5E4D3C2B1A0",
+        );
+        assert_eq!(
+            bluetooth_id(&classic("00001124")).as_deref(),
+            Some(dualsense)
+        );
+        assert_eq!(bluetooth_id(&low_energy("00001812")).as_deref(), Some(xbox));
+        assert_eq!(device_ids(dualsense), Some((0x054C, 0x0CE6)));
+        assert_eq!(bluetooth_address(xbox), Some("F5E4D3C2B1A0"));
+        let usb = "USB\\VID_28DE&PID_1304\\FXB995480095E";
+        assert_eq!(bluetooth_address(usb), None);
+        assert_eq!(devnode_of(usb).as_deref(), Some(usb));
+        let child = format!("HID\\{{00001124-{hid}_VID&0002054c_PID&0ce6\\b&2a3b4c5d&1&0000");
+        for none in [
+            classic("00001200"),
+            low_energy("0000180f"),
+            child,
+            "BTHENUM\\Dev_A0B0C0000001\\a&1b2c3d4&1&BluetoothDevice_A0B0C0000001".into(),
+            format!("BTHENUM\\{{00001124-{hid}_LOCALMFG&000f\\8&1&0&A0B0C0000001_C00000000"),
+            "BTH\\MS_BTHBRB\\9&38F27003&0&1".into(),
+        ] {
+            assert_eq!(bluetooth_id(&none), None, "{none}");
+        }
+    }
+
     #[test]
     fn a_usb_device_is_read_from_its_ids() {
         assert_eq!(
-            usb_ids("USB\\VID_28DE&PID_1304\\FXB995480095E"),
+            device_ids("USB\\VID_28DE&PID_1304\\FXB995480095E"),
             Some((0x28DE, 0x1304))
         );
         assert_eq!(
-            usb_ids("usb\\vid_054c&pid_0ce6\\7&3f94d01&0&2"),
+            device_ids("usb\\vid_054c&pid_0ce6\\7&3f94d01&0&2"),
             Some((0x054C, 0x0CE6))
         );
         let interface = "USB\\VID_054C&PID_0CE6&MI_03\\8&185D5297&4&0003";
-        assert_eq!(usb_ids(interface), None, "an interface");
-        assert_eq!(usb_ids("USB\\ROOT_HUB30\\9&2EC1B4C8&0&0"), None, "a hub");
+        assert_eq!(device_ids(interface), None, "an interface");
+        assert_eq!(device_ids("USB\\ROOT_HUB30\\9&2EC1B4C8&0&0"), None, "a hub");
         let child = "HID\\VID_054C&PID_0CE6\\9&25E0AEA4&0&0000";
-        assert_eq!(usb_ids(child), None, "a HID child");
-        assert_eq!(usb_ids("USB\\VID_054C&PID_0CE6"), None, "no instance");
+        assert_eq!(device_ids(child), None, "a HID child");
+        assert_eq!(device_ids("USB\\VID_054C&PID_0CE6"), None, "no instance");
 
         let hid = interface_class("USB\\Class_03&SubClass_00&Prot_00");
         assert_eq!(hid, Some([3, 0, 0]));
@@ -1029,17 +1208,18 @@ mod tests {
     }
 
     /// On a Windows box, elevated in session 0: `PF_FENCE_LIVE_DEVICE` names the instance id
-    /// of a USB controller nobody needs for the next seconds. It restarts twice, the first
-    /// time while the test holds it open as a desk app would.
+    /// of a controller nobody needs for the next seconds, a Bluetooth one by its
+    /// [`bluetooth_id`]. It restarts twice, the first time while the test holds it open as a
+    /// desk app would. A Bluetooth controller may have to be turned on again each time.
     #[test]
-    #[ignore = "restarts a real USB device"]
+    #[ignore = "restarts a real device"]
     fn live_a_hand_over_tags_every_devnode_and_restarts_the_device() {
         let instance = std::env::var("PF_FENCE_LIVE_DEVICE").expect("PF_FENCE_LIVE_DEVICE");
-        for usb in usb_devices() {
-            println!("{usb:?}");
+        for device in attached_devices() {
+            println!("{device:?}");
         }
-        let listed = usb_devices();
-        let named = |usb: &&UsbDevice| usb.instance.eq_ignore_ascii_case(&instance);
+        let listed = attached_devices();
+        let named = |device: &&AttachedDevice| device.instance.eq_ignore_ascii_case(&instance);
         let device = listed.iter().find(named).expect("the device is plugged in");
         assert!(!device.interfaces.is_empty(), "its interfaces are read");
         assert!(

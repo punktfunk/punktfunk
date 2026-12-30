@@ -226,6 +226,7 @@ pub(super) fn box_snapshot(device: Option<&str>) -> Snapshot {
         seats: vec![seat(OWNER_SEAT, true, 47991), seat(KID_SEAT, false, 47992)],
         occupants,
         statuses,
+        failed_lately: Default::default(),
     }
 }
 
@@ -957,7 +958,8 @@ async fn a_door_adds_a_moonlight_device_the_owner_s_host_paired() {
 /// The door decides who a locked profile's person is, from its own lock file, and passes the
 /// person's call to the owner's host as that device, naming the profile, never as the operator.
 /// A device that isn't the person, the owner's id, an unknown one, no `as`, and a profile on a
-/// person's own account are answered on the door, and nothing leaves it.
+/// person's own account are answered on the door, and nothing leaves it. Windows has no door.
+#[cfg(not(windows))]
 #[tokio::test]
 async fn a_person_s_call_reaches_the_owner_s_host_as_that_device() {
     const OWNER_P: &str = "0f0f0f0f0f0f";

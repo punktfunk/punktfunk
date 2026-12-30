@@ -590,6 +590,9 @@ pub struct NvSession {
     /// H.264/HEVC slices per frame the client takes, `1..=32`. 1 = single-slice: decoders that
     /// never asked can wedge on multi-slice AUs.
     pub client_slices: u32,
+    /// [`crate::codec::OpenParams::single_reference`]: turns [`Self::rfi_supported`] off, and the
+    /// long-term slots with it. Set before the first open.
+    pub single_reference: bool,
     /// `NV_ENC_CAPS_NUM_ENCODER_ENGINES` (`0` = unprobed). The driver accepts a split wider
     /// than the hardware and silently encodes narrower; this is the only honest width.
     pub encoder_engines: u32,
@@ -670,6 +673,7 @@ impl NvSession {
             slices: 1,
             // A zero caller is single-slice; 32 is the knob's top.
             client_slices: client_slices.clamp(1, 32),
+            single_reference: false,
             encoder_engines: 0,
             last_submit_at: None,
             send_spread_us: 0,
@@ -872,7 +876,7 @@ impl NvSession {
             tracing::warn!("NVENC: this GPU can't 4:4:4 encode — falling back to 4:2:0");
             self.chroma_444 = false;
         }
-        self.rfi_supported = caps.rfi;
+        self.rfi_supported = caps.rfi && !self.single_reference;
         self.custom_vbv = caps.custom_vbv;
         self.subframe_cap = caps.subframe;
         self.encoder_engines = caps.engines;
@@ -885,6 +889,7 @@ impl NvSession {
         };
         tracing::info!(
             rfi = self.rfi_supported,
+            single_reference = self.single_reference,
             ltr_frames = self.ltr_frames,
             custom_vbv = self.custom_vbv,
             yuv444 = self.yuv444_supported,
@@ -997,6 +1002,7 @@ impl NvSession {
                 hdr: self.hdr,
                 full_range: self.full_range,
                 rfi_supported: self.rfi_supported,
+                single_reference: self.single_reference,
                 intra_refresh_cnt: self.wave_cycle(),
                 slices: self.slices,
                 ltr_frames: self.ltr_frames,

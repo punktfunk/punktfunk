@@ -8,8 +8,8 @@
 //! (double, bounded by proven-throughput headroom) then additive (+~6 % after
 //! ~4.5 s). Slow start comes back on an idle stretch, and on a clean run that
 //! refutes a verdict the link never authorised. Each change rebuilds the
-//! encoder (IDR); [`MAX_UNACKED`] unanswered requests wait for an answer, and
-//! one still unanswered after [`ACK_GIVE_UP`] is silence.
+//! encoder (IDR); [`MAX_UNACKED`] unanswered requests wait for an answer. A
+//! host that has answered none by [`ACK_GIVE_UP`] ends the control.
 //!
 //! Caps are learned: two identical short host acks latch the host cap; two
 //! similar decode-driven backoffs latch the decode cap, and so does decode
@@ -73,9 +73,9 @@ pub(super) const DECODE_CAP_SIMILAR_DIV: u32 = 8;
 /// Unacked [`crate::quic::SetBitrate`] requests the controller sends before
 /// it waits for an answer.
 const MAX_UNACKED: u32 = 3;
-/// An ask this old with no answer is a host that predates renegotiation, and
-/// the controller goes quiet. A deep queue answers late — 3.3 s on the rig's
-/// cell — and a late answer must not retire it for the session.
+/// An ask this old, on a session whose host has never answered one, is a host
+/// that predates renegotiation, and the controller goes quiet. A host that has
+/// answered is only late, however long the link holds its answer back.
 const ACK_GIVE_UP: Duration = Duration::from_secs(10);
 /// Where a link-attributed cut lands: this share of what the window actually
 /// delivered. The 15 % held back is what drains the queue the overshoot
@@ -568,6 +568,7 @@ impl BitrateController {
     /// reason (an older host, or a code this build does not know) reads as an
     /// encoder limit.
     pub(crate) fn on_ack(&mut self, kbps: u32, why: Option<AckReason>) {
+        self.acks.answered = true;
         if why == Some(AckReason::Pinned) {
             self.on_pinned(kbps);
             return;
@@ -725,9 +726,10 @@ impl BitrateController {
         }
         if self.acks.unacked >= MAX_UNACKED {
             // No new ask until an answer lands; an older host logs every
-            // unknown message. Silence past the give-up is that older host.
+            // unknown message. The control stream is reliable, so the answer
+            // of a host that has answered before still comes.
             let oldest = self.acks.first_unacked.unwrap_or(w.now);
-            if w.now.duration_since(oldest) >= ACK_GIVE_UP {
+            if !self.acks.answered && w.now.duration_since(oldest) >= ACK_GIVE_UP {
                 self.enabled = false;
                 tracing::info!("adaptive bitrate off — host never acked a SetBitrate (older host)");
             }
@@ -1801,6 +1803,8 @@ pub(super) struct AckTracker {
     unacked: u32,
     /// When the oldest ask still unanswered went out.
     first_unacked: Option<Instant>,
+    /// The host has sent a [`crate::quic::BitrateChanged`] in this session.
+    answered: bool,
 }
 
 impl AckTracker {
@@ -3412,6 +3416,35 @@ mod tests {
             "and the controller asks again"
         );
     }
+
+    /// A link that sticks for longer than [`ACK_GIVE_UP`] holds back the answers
+    /// of a host that has answered before.
+    #[test]
+    fn a_stuck_link_keeps_the_controller_of_a_host_that_answers() {
+        let mut c = BitrateController::new(20_000, None);
+        let start = Instant::now();
+        let bad = |c: &mut BitrateController, i: u32| {
+            c.on_window(&WindowSample {
+                dropped: 1,
+                actual_kbps: 1_000_000,
+                ..WindowSample::at(ticks(start, i))
+            })
+        };
+        let first = (0..8).find_map(|i| bad(&mut c, i)).expect("a first cut");
+        c.on_ack(first, None);
+        let mut asked = Vec::new();
+        for i in 8..68 {
+            asked.extend(bad(&mut c, i));
+        }
+        assert_eq!(asked.len() as u32, MAX_UNACKED, "{asked:?}");
+        assert!(c.enabled, "45 s of silence is the link, not the host");
+        c.on_ack(asked[0], None);
+        assert!(
+            (68..80).any(|i| bad(&mut c, i).is_some()),
+            "and the controller asks again"
+        );
+    }
+
     #[test]
     fn decode_headroom_parks_a_clean_climb() {
         // 7 000 µs of 8 333: 84 % — inside the hold band. No climb, cap at the rate.

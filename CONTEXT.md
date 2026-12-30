@@ -94,8 +94,8 @@ host (`pf_paths::seat`).
 **Box library**: root's copy of the owner's game library, for the door and for each seat.
 
 **Pad**: a game controller. A **virtual pad** is one the supervisor makes for a seat's client.
-A **lent pad** is a real controller plugged into the box and given to one seat; it is
-**parked**, open to nobody, while that seat is down.
+A **lent pad** is a real controller attached to the box, by USB or Bluetooth, and given to one
+seat; it is **parked**, open to nobody, while that seat is down.
 
 **Pad broker**: the supervisor's socket where a seat host asks for a virtual pad.
 
@@ -127,6 +127,10 @@ level "Controller only", which limits what a device may send in any session.
 **Wake watch**: the host's watch for local input on a desk whose monitors it put back to sleep
 after a stream. At the first key press or pointer move there, the host wakes them. Only a
 compositor that leaves a monitor dark after a client powered it off needs one.
+
+**Stand-in**: a virtual output that nobody streams. The host puts one up on KWin while a game
+stream keeps every monitor off, because KWin never disables its last output and wakes a monitor
+that only sleeps at any local input.
 
 ## Files
 
@@ -520,6 +524,16 @@ where it was before it came.
 **Dark plate**: a card that is dark on every palette, such as a sheet's. What stands on it is drawn
 with light ink.
 
+**Surface**: what a card, a sheet, a button or a tag is made of: its fill, its edge and its shadow.
+There is one at rest, one for a sheet, a neutral one over a stream, one on a picture and one for a
+page's first action (`theme/surface.rs`).
+
+**Veil**: what dims a screen under a sheet.
+
+**Focus plate**: the glass that goes from target to target and shows which one has focus. It has three
+forms. **Free**, it stands past its target on every side. **Flush**, it lies on the target's own edge.
+**Outlined**, it is only a bright line inside that edge.
+
 **Ground**: what the focus plate lies on: what a scroll holds, a dark plate, or the whole screen. The
 plate is drawn over the ground and under what stands on it.
 
@@ -594,6 +608,23 @@ state. It draws nothing.
 **Kit**: the components that screens share, such as a list. A component of the kit keeps nothing
 between frames. It tells the screen's own component what a person did, through a handler.
 
+**Page shape**: one of the nine ways to lay out a screen, a component of the kit each: Root, Browse,
+Sections, List, Columns, Picture, Typing, Statement and Sheet. A screen picks one and hands it its
+parts. The shape sets the margins, where each part stands and what goes on a smaller screen. The page
+in its name is all that stands between the bar and the legend, not a scroll.
+
+**Bar**: what stands over a page: the console's tabs or a title line at the left, the chips and the
+person's face at the right.
+
+**Chip**: a mark and a name on a small piece of glass, as for the controllers in use and for the host.
+It can carry players' numbers, a battery and a dot for whether the host answers.
+
+**Title line**: what stands in the place of the tabs on a page that was opened from another one: a
+mark, the name of what the page is about, and one line of its state.
+
+**Legend**: the row at the foot of a screen that says what the buttons do there. It leaves out its last
+hints where it has no room.
+
 **Foot**: the line under a list that explains the row with focus, or the whole screen. The shell
 draws its words over the tray at the bottom, and the screen leaves room for them.
 
@@ -606,8 +637,11 @@ changes its state. Nothing else decides that state. A concern's step returns eff
 One piece of code hosts them all: it hands the component what the shell hands a screen, and each
 message to the step.
 
-**Cue**: something that happened in a console menu that hands can feel: a step, a press, a
-refused move, a launch. The console raises it. It carries no motor numbers.
+**Cue**: something that happened in a console menu that hands can feel and ears can hear: a step, a
+press, a refused move, a launch. The console raises it. It carries no motor numbers.
+
+**Sound font**: one set of sounds for the cues, which plays on the device's main output. The font
+Original has none: its ticks are the speaker of a controller, made from the cue's beats.
 
 **Beat**: one event of a cue's pattern: a click or a held buzz, with a strength and a sharpness.
 

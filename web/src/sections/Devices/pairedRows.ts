@@ -50,7 +50,7 @@ const KEY_ALGORITHMS: Record<string, string> = {
 	mldsa87: "ML-DSA-87",
 };
 
-/** A Punktfunk device that still proves itself with a P-256 key, which 1.0 refuses. */
+/** A Punktfunk device that still proves itself with a P-256 key, which the host refuses. */
 export const stillOnP256 = (r: PairedRow): boolean =>
 	r.protocol === "native" && r.keyAlgorithm === "p256";
 

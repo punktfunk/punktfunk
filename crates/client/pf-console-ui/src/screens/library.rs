@@ -25,7 +25,8 @@ use crate::library::{
     DESKTOP_ID,
 };
 use crate::model::{ConsoleCmd, HiddenAnswer, HostRow};
-use crate::screens::{ConnectIntent, Ctx, Focus, Outbox, ScreenState};
+use crate::screens::pair::{Offer, Pair};
+use crate::screens::{ConnectIntent, Ctx, Focus, Outbox, Screen, ScreenState};
 use crate::view::Hosted;
 use pf_client_core::library::AgeRating;
 use pf_client_core::library_rows;
@@ -58,6 +59,7 @@ const ART_WAIT: f64 = 0.4;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum StateAction {
     Retry,
+    Pair,
     StreamDesktop,
 }
 
@@ -65,6 +67,7 @@ impl StateAction {
     pub(super) fn label(self) -> &'static str {
         match self {
             StateAction::Retry => pf_l10n::common::common_retry(),
+            StateAction::Pair => pf_l10n::console::console_card_pair_again(),
             StateAction::StreamDesktop => pf_l10n::client::lib_stream_desktop(),
         }
     }
@@ -484,11 +487,12 @@ impl Library {
         !self.sectioned() && (*phase == LibraryPhase::Loading || art)
     }
 
-    /// The button the state card offers: Retry after a failure that can retry, the desktop when the
-    /// host has no titles and is not this device's own.
+    /// The button the state card offers: Pair where the host has to be paired again, Retry after a
+    /// failure that can retry, the desktop when the host has no titles and is not this device's own.
     fn state_action(&self, phase: &LibraryPhase) -> Option<StateAction> {
         match phase {
             _ if self.embedded => None,
+            LibraryPhase::Error { pair: true, .. } => Some(StateAction::Pair),
             LibraryPhase::Error {
                 can_retry: true, ..
             } => Some(StateAction::Retry),
@@ -507,6 +511,10 @@ impl Library {
                 fx.cmds
                     .push(fetch.unwrap_or_else(|| ConsoleCmd::fetch_library(&self.host)));
                 self.retried = Some(s.titles.cut.generation);
+            }
+            StateAction::Pair => {
+                let pair = Pair::new(&self.host_now(ctx.hosts), &ctx.device.name, Offer::Any);
+                fx.push(Screen::Pair(Hosted::of(pair)));
             }
             StateAction::StreamDesktop => {
                 fx.connect = Some(ConnectIntent::to_host(&self.host_now(ctx.hosts), None));
@@ -712,6 +720,7 @@ impl LibraryScreen {
                 title: pf_l10n::client::lib_load_failed().into(),
                 body: why,
                 can_retry: true,
+                pair: false,
             },
         };
         h.generation += 1;

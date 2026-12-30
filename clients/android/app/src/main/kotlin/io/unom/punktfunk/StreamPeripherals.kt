@@ -329,8 +329,9 @@ internal class StreamPeripherals(
         // Steam Controller 2 as-is passthrough (opt-out): capture a wired/Puck USB pad — or an
         // already-paired BLE one — and forward its raw reports; the host mirrors a real
         // 28DE:1302 that its Steam drives directly, and Steam's rumble/settings writes come back
-        // through feedback.onHidRaw onto the physical controller. Engages only when such a pad is
-        // actually present; the wire slot is claimed lazily on its first state report.
+        // through feedback.onHidRaw onto the physical controller. With another Controller type the
+        // host builds that pad, and its rumble comes back through feedback.sinks. Engages only when
+        // such a pad is actually present; the wire slot is claimed lazily on its first state report.
         // A menu-time capture (UI navigation) goes on as the stream's, on the same link: the pad
         // keeps its player number and plays at once. A new one starts in onDispose, once the
         // stream has released the link.
@@ -372,7 +373,7 @@ internal class StreamPeripherals(
         // the automatic fallback. Host feedback routes back through feedback.sinks; the claim
         // frees the pad's InputDevice slot itself (see DsCapture.startUsb), so the wire index
         // hands over deterministically.
-        feedback.sinks = listOfNotNull(dsBluetooth)
+        feedback.sinks = listOfNotNull(dsBluetooth, sc2)
         if (settings.dsCapture && settings.gamepadForwarding) {
             wired = WiredPads({ DsCapture.attached(usb) }, usb::hasPermission, ::wiredCapture).also { it.sync() }
             askForWiredPads(DsCapture.attached(usb))

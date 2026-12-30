@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -135,6 +136,8 @@ internal fun TouchLibrary(
     onReload: () -> Unit,
     onLaunch: (ClientIdentity, GameEntry) -> Unit,
     onLink: (GameEntry, LinkAction) -> Unit,
+    /** Pair the shelf's host again, offered while its line says that helps ([LibState.Message.pairs]). */
+    onPair: () -> Unit = {},
     /** Ask to end a title this device launched; the caller confirms. */
     onEndGame: (GameEntry) -> Unit = {},
     /** Install, pause, resume or remove a title's download; the caller confirms a removal. */
@@ -250,7 +253,8 @@ internal fun TouchLibrary(
                         // In the sections' place while there are none. The desktops stay above it.
                         footer = when (state) {
                             is LibState.Loading -> ({ ShelfLoading() })
-                            is LibState.Message -> ({ ShelfLine(state.text.asString()) })
+                            is LibState.Message ->
+                                ({ ShelfLine(state.text.asString(), onPair = onPair.takeIf { state.pairs }) })
                             is LibState.Ready -> null
                         },
                         modifier = Modifier.weight(1f),
@@ -495,9 +499,12 @@ private fun ShelfLoading() {
     }
 }
 
-/** The line in a shelf's place, under a [title] if any: why there is none, or that nothing matches. */
+/**
+ * The line in a shelf's place, under a [title] if any: why there is none, or that nothing matches.
+ * With [onPair], the button that pairs the host again.
+ */
 @Composable
-private fun ShelfLine(text: String, title: String? = null) {
+private fun ShelfLine(text: String, title: String? = null, onPair: (() -> Unit)? = null) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -510,6 +517,7 @@ private fun ShelfLine(text: String, title: String? = null) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
+        onPair?.let { Button(onClick = it) { Text(stringResource(R.string.lib_pair_again)) } }
     }
 }
 

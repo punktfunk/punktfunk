@@ -200,7 +200,18 @@ fn headset() -> VrHeadset {
     }
 }
 
+/// Wait until no session holds the driver's slot, which a client that left frees a moment later.
+fn vacated() {
+    let free = || started_host().is_none_or(|h| h.held().is_none());
+    assert!(wait_for(free), "a vr session still holds the driver");
+}
+
+/// A client with no identity takes over no session: while another one holds the driver, the host
+/// refuses its ask for VR as busy. So that ask waits for the slot.
 fn dial(port: u16, vr: Option<VrHeadset>) -> NativeClient {
+    if vr.is_some() {
+        vacated();
+    }
     NativeClient::connect(ConnectParams {
         vr,
         ..ConnectParams::new("127.0.0.1", port, MODE, HANG)
@@ -1004,7 +1015,7 @@ fn a_capped_vr_session_runs_at_an_even_rate() {
     use pf_vr::proto::{msg::FormatModifier, XB24};
     use punktfunk_core::quic::endpoint;
     use punktfunk_core::Mode;
-    let (cert, key) = endpoint::generate_identity().unwrap();
+    let (cert, key) = endpoint::generate_identity_mldsa87().unwrap();
     let device = hex::encode(endpoint::fingerprint_of_pem(&cert).unwrap());
     let host = host(19959, 5);
     assert!(wait_for(listening), "the host never listened for a driver");
@@ -1408,7 +1419,7 @@ fn a_reconnect_takes_its_own_vr_session_back() {
     }
     let host = host(19897, 2);
     let (stop, driver) = driver(0, 0);
-    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let dial = || {
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
@@ -1544,6 +1555,7 @@ fn a_dropped_session_keeps_steamvr_for_its_redial() {
     let first = dial(19902, Some(headset()));
     trailed(&first, |n| n >= 10);
     drop(first);
+    vacated();
     let left = Instant::now();
     std::thread::sleep(Duration::from_millis(500));
     assert!(fake.running(), "steamvr stopped while a redial may come");
@@ -1738,9 +1750,6 @@ fn a_blocked_driver_says_so() {
     let client = dial(19997, Some(headset()));
     trailed(&client, |n| n >= 10);
     drop(client);
-    assert!(wait_for(
-        || started_host().is_some_and(|h| h.held().is_none())
-    ));
     let client = dial(19997, Some(headset()));
     trailed(&client, |n| n >= 10);
     fake.crash();
@@ -1926,6 +1935,7 @@ fn a_steamvr_that_appears_after_the_start_gets_the_packages_driver() {
     assert_eq!(std::fs::read(&copy).unwrap(), b"newer");
     trailed(&client, |n| n >= 10);
     drop(client);
+    vacated();
     std::fs::write(in_home("package").join(LIBRARY), "newest").unwrap();
     let client = dial(19937, Some(headset()));
     trailed(&client, |n| n >= 10);
@@ -2190,10 +2200,15 @@ fn a_driver_added_beside_a_running_steamvr_refuses_at_once() {
     };
     let fake = fake_steamvr(setup.clone());
     let first = host(19995, 3);
-    let asked = Instant::now();
     assert_eq!(refused(19995).1, "close_vr_driver_silent");
-    assert!(asked.elapsed() < RETURN_WITHIN, "{:?}", asked.elapsed());
-    assert!(paths_file().exists());
+    // Counted from when the driver is listed: writing it may wait for the disk.
+    use std::os::unix::fs::MetadataExt as _;
+    let listed = std::fs::metadata(paths_file()).unwrap();
+    let listed = Duration::new(listed.ctime() as u64, listed.ctime_nsec() as u32);
+    let since = (std::time::UNIX_EPOCH + listed)
+        .elapsed()
+        .unwrap_or_default();
+    assert!(since < RETURN_WITHIN, "{since:?}");
     assert_eq!(seen(&fake), (0, 0, vec![]));
     let copy = in_home(".local/share/punktfunk/steamvr/punktfunk");
     std::fs::remove_dir_all(&copy).unwrap();
@@ -2498,7 +2513,7 @@ fn a_vr_ask_steals_the_live_vr_session_under_steal() {
     let host = host(19911, 2);
     let (stop, driver) = driver(0, 0);
     let as_new = || {
-        let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+        let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
             identity: Some((cert, key)),
@@ -2643,7 +2658,7 @@ fn bring_up_is_taken(port: u16, steal: bool) {
     // SIGTERM at the quit's bound; a stop after the keep window would send it that much later.
     let termed = by(quit + QUIT_WITHIN + MARGIN, || seen(&fake).1 == 1);
     assert!(termed, "the stop did not start at the user's quit");
-    let identity = || punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let identity = || punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let (cert, key) = identity();
     let connect = |id: (String, String)| {
         NativeClient::connect(ConnectParams {
@@ -2705,7 +2720,7 @@ fn taken_before_bring_up(port: u16, steal: bool) {
     }
     let _fake = fake_steamvr(SteamvrSetup::default());
     let host = host(port, 2);
-    let identity = || punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let identity = || punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let (cert, key) = identity();
     let fp = punktfunk_core::quic::endpoint::fingerprint_of_pem(&cert).unwrap();
     let connect = |id: (String, String)| {
@@ -2759,6 +2774,7 @@ fn a_redial_that_ended_keeps_steamvr_for_its_own_window() {
     let first = dial(19917, Some(headset()));
     trailed(&first, |n| n >= 10);
     drop(first);
+    vacated();
     let first_end = std::time::Instant::now();
     let again = dial(19917, Some(headset()));
     trailed(&again, |n| n >= 10);
@@ -2878,7 +2894,7 @@ fn a_redial_during_a_slow_start_waits_for_it() {
         ..Default::default()
     });
     let host = host(19921, 2);
-    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let dial = || {
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
@@ -3128,7 +3144,7 @@ fn a_superseded_stop_stops_looking() {
     }
     let fake = fake_steamvr(SteamvrSetup::default());
     let host = host(19932, 4);
-    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let dial = || {
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
@@ -3196,7 +3212,7 @@ fn a_redial_onto_a_starting_steamvr_waits_for_the_launchs_window() {
         ..Default::default()
     });
     let host = host(19928, 2);
-    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let dial = || {
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
@@ -3752,7 +3768,7 @@ fn a_redial_while_only_the_reaper_runs_waits_for_steamvr() {
         ..Default::default()
     });
     let host = host(19946, 2);
-    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let dial = || {
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
@@ -4172,7 +4188,7 @@ fn an_exit_during_the_second_setup_starts_nothing() {
 fn a_redial_joins_the_start(port: u16, stage: Stage) {
     let fake = fake_steamvr(Stage::setup());
     let host = host(port, 2);
-    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let dial = || {
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
@@ -5601,8 +5617,8 @@ fn a_flat_game_gets_the_controllers_as_a_gamepad() {
     hands.until("a press", |h| h.cross() == (true, false));
     let grants = hands.session.grants.load(Ordering::Relaxed);
     hands.session.set_grants(0);
-    // The host's input thread rests the pad by itself, maybe before the reader took a state.
-    hands.until("the pad rests with no controller there", |h| {
+    // The host's input thread unplugs the pad by itself, maybe before the reader took a state.
+    hands.until("the pad lets go with no controller there", |h| {
         h.cross() == (false, false) && h.steamvr.lock().unwrap()[1].reported_ns == 0
     });
     hands.session.set_grants(grants);
@@ -5655,7 +5671,7 @@ fn what_a_flat_game_plays_on_the_gamepad_reaches_both_hands() {
     assert_eq!(hands.declared(), Some("xboxone"));
 
     // The test holds the player's slot and shares it, so it can write what a game would.
-    let slot = crate::inject::pad_pool::global().claim(1);
+    let slot = crate::inject::pad_pool::global().claim(1, None);
     let slot = slot.expect("a free slot");
     hands.session.shared_pad_slot.store(slot, Ordering::Relaxed);
     hands.until("the pads share the slot", |h| {

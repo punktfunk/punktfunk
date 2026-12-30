@@ -61,21 +61,22 @@ struct AUIntake {
         onHdrMeta: ((PunktfunkConnection.HdrMeta) -> Void)? = nil
     ) throws -> Intake? {
         if screen > 0 { return try nextOfScreen(onDecodedSize: onDecodedSize) }
-        // Background: drain one AU for flow control and host pacing, skip all bookkeeping.
-        // Nothing decodes, so the core's freeze is dropped: left up it would ask for a keyframe
-        // every half second. exitBackground asks for an IDR and the resumed index gap re-arms.
+        // Background: an AU from a host that sends on is dropped, with no bookkeeping. Nothing
+        // decodes, so the core's freeze goes too: left up it would ask for a keyframe every half
+        // second.
         if connection.isVideoDropped {
             connection.recoveryReset()
-            _ = try connection.nextAU(timeoutMs: 100)
-            return nil
+        } else {
+            // Re-asked every iteration; the core sends one ask per window.
+            if pump.awaitingIDR { connection.requestKeyframe() }
+            // Polled regardless of the Welcome's HDR flag: a game can enter HDR mid-session.
+            if let onHdrMeta, let meta = try? connection.nextHdrMeta(timeoutMs: 0) {
+                onHdrMeta(meta)
+            }
         }
-        // Re-asked every iteration; the core sends one ask per window.
-        if pump.awaitingIDR { connection.requestKeyframe() }
-        // Polled regardless of the Welcome's HDR flag: a game can enter HDR mid-session.
-        if let onHdrMeta, let meta = try? connection.nextHdrMeta(timeoutMs: 0) {
-            onHdrMeta(meta)
-        }
-        guard var au = try connection.nextAU(timeoutMs: 100) else { return nil }
+        // Read again after the wait: the keyframe that ends the pause can end this pull.
+        guard var au = try connection.nextAU(timeoutMs: 100), !connection.isVideoDropped
+        else { return nil }
         // The core asks for a lost range and arms the freeze here. A straggler is dropped before
         // the concealer sees it: the concealer mirrors the decoder's DPB.
         let arrival = connection.recoveryOnFrame(au.frameIndex)
@@ -138,12 +139,10 @@ struct AUIntake {
     /// A further screen's AU. Its lane hands out whole frames from a keyframe on, so there is no
     /// loss report and nothing to conceal; a decoder that needs a keyframe asks this screen's.
     private mutating func nextOfScreen(onDecodedSize: ((Int, Int) -> Void)?) throws -> Intake? {
-        if connection.isVideoDropped {
-            _ = try connection.nextScreenAU(screen: screen, timeoutMs: 100)
-            return nil
-        }
-        if pump.awaitingIDR { connection.requestScreenKeyframe(screen) }
-        guard let au = try connection.nextScreenAU(screen: screen, timeoutMs: 100) else { return nil }
+        if pump.awaitingIDR, !connection.isVideoDropped { connection.requestScreenKeyframe(screen) }
+        guard let au = try connection.nextScreenAU(screen: screen, timeoutMs: 100),
+              !connection.isVideoDropped // read after the wait, as in `next`
+        else { return nil }
         if au.newFormat { pump.requireIDR() }
         let idrFormat = connection.videoCodec.formatDescription(fromKeyframe: au.data)
         let step = pump.note(frameIndex: au.frameIndex, idrFormat: idrFormat, flags: au.flags)

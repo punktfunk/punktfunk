@@ -50,11 +50,13 @@ pub(super) struct FrameMsg {
 }
 
 /// Whole AU, one slice-boundary chunk of a streamed AU (seal/pace while the encoder still
-/// runs), or a doorbell for the NACKs waiting in [`ResendAsks`].
+/// runs), a doorbell for the NACKs waiting in [`ResendAsks`], or the ask for a train after a
+/// pause ([`super::train::again`]).
 pub(super) enum SendMsg {
     Frame(FrameMsg),
     Chunk(ChunkMsg),
     Resend,
+    Train,
 }
 
 /// The client's NACKs for the send thread, which sends them before its next message: one per
@@ -334,17 +336,13 @@ pub(super) struct SendStats {
 
 /// Whether this session may accept a mid-stream `Reconfigure`.
 ///
-/// Off on the game's one output (a resize respawns the nested game), a per-client-mode identity
-/// (the mode is part of the slot key, so a resize is a different display), and a `shared`
-/// display, a monitor mirror (`design/per-monitor-portal-capture.md`), whose mode belongs to
-/// someone else. The client scales. A `mode_conflict: join` session is asked at each switch
-/// instead.
-pub(crate) fn reconfig_allowed(
-    compositor: Option<crate::vdisplay::Compositor>,
-    per_client_mode: bool,
-    shared: bool,
-) -> bool {
-    !compositor.is_some_and(|c| c.output().is_the_game()) && !per_client_mode && !shared
+/// Off on a display whose mode is fixed ([`mode_is_fixed`](crate::native::caps::mode_is_fixed)),
+/// a per-client-mode identity (the mode is part of the slot key, so a resize is a different
+/// display), and a `shared` display, a monitor mirror
+/// (`design/per-monitor-portal-capture.md`), whose mode belongs to someone else. The client
+/// scales. A `mode_conflict: join` session is asked at each switch instead.
+pub(crate) fn reconfig_allowed(mode_fixed: bool, per_client_mode: bool, shared: bool) -> bool {
+    !mode_fixed && !per_client_mode && !shared
 }
 
 /// The send loop's idle tick: with no AU in hand it still revisits `stop`, the FEC target and
@@ -704,6 +702,11 @@ impl SendLoop {
         }
         let send_msg = match send_msg {
             SendMsg::Resend => return true,
+            SendMsg::Train => {
+                let (record, decided) = (&self.stats.record, &self.stats.decided);
+                super::train::send(&mut self.session, record.as_ref(), decided.as_deref());
+                return true;
+            }
             SendMsg::Frame(f) if f.meta.stream != 0 && self.streamed.is_some() => {
                 if defer(&mut self.deferred, f) {
                     tracing::debug!(
@@ -721,7 +724,7 @@ impl SendLoop {
         let opens = match &send_msg {
             SendMsg::Frame(f) => Some(f.meta),
             SendMsg::Chunk(c) if c.first => Some(c.meta),
-            SendMsg::Chunk(_) | SendMsg::Resend => None,
+            SendMsg::Chunk(_) | SendMsg::Resend | SendMsg::Train => None,
         };
         if let Some(m) = opens {
             self.queued = self.waited;
@@ -762,7 +765,7 @@ impl SendLoop {
                 &mut self.pacer,
                 &mut self.ring,
             ),
-            SendMsg::Resend => Ok(None),
+            SendMsg::Resend | SendMsg::Train => Ok(None),
         };
         match outcome {
             Ok(None) => {}

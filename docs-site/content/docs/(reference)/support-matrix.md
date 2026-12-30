@@ -332,8 +332,7 @@ iPhone, iPad, Apple TV and Apple Vision Pro share one app, and so do Android and
 | Moonlight | ✅ | ✅ | ⚠️ ¹³ | ⚠️ ¹⁴ | ⚠️ ¹⁵ | — |
 
 1. Several at once. What each one arrives as on the host: [Controller types](/docs/controller-types).
-   A 2015 Steam Controller reaches a Linux or Windows host as itself. On Apple devices, turn on
-   **Steam Controller 2 passthrough** for that.
+   A 2015 Steam Controller reaches a Linux or Windows host as itself.
 2. The touchpad and motion of a DualSense or DualShock 4 reach the host. Adaptive triggers and the
    light bar work on a DualSense. Other controllers with a gyro send their motion too, but the game
    gets it only if the host's virtual controller has a gyro. An Xbox type has none. Set
@@ -432,9 +431,9 @@ These need something from the host and from the app. If one doesn't work, check 
 
   | Host | What it can type |
   |---|---|
-  | Windows, macOS, gamescope, sway, scroll, Hyprland, niri, Umbriel, mango | Any text |
+  | Windows, macOS, gamescope, sway, scroll, Hyprland, niri, Umbriel, mango, GNOME 50.1 and newer | Any text |
   | KDE Plasma 6.5 and newer | Every character of the host's keyboard layout. On Plasma 6.8 with an input method running, any text |
-  | GNOME, older KDE Plasma | Characters where a US keyboard has them. With another layout on the host, some come out wrong |
+  | Older GNOME, older KDE Plasma | Characters where a US keyboard has them. With another layout on the host, some come out wrong |
 
 - **A pointer your device draws itself.** It follows your mouse without delay. It needs **Mouse input**
   set to **Desktop (absolute)**, and a host that sends the pointer separately
@@ -468,7 +467,8 @@ feature, the stream runs without it.
 
 | What | Current | What works together |
 |---|---|---|
-| Stream protocol | `punktfunk/2` | Every host and app from 0.44 on. To an app from 0.44 on, an older host looks offline: update it. With PyroWave, an app older than 0.45 drops more pictures when the network loses packets. |
+| Stream protocol | `punktfunk/2` | Every host and app from 0.44 on, within the limits of the device key. To an app from 0.44 on, an older host looks offline: update it. With PyroWave, an app older than 0.45 drops more pictures when the network loses packets. |
+| Device key | ML-DSA-87 | A host from 1.0.0 on takes apps from 0.49 on, once the device [has the new key](/docs/pairing#move-a-device-to-the-new-key). An app from 1.0.0 on needs a host from 0.49 on, and one from 1.0.0 on for **Request access**. A browser can use a P-384 key too. |
 | Core library, for developers | `PUNKTFUNK_ABI_VERSION` in the header | An app and the library it ships with. Compare the two at start: [Embedding](/docs/developers/embedding#lifecycle). |
 | Windows display driver | Protocol 11 | The host works with a driver from protocol 9 on. With one below 11, refresh rates are whole numbers. The installer updates host and driver together. |
 | Windows controller drivers | Protocol 3 | The host and the driver have to be the same. The installer updates both together. |

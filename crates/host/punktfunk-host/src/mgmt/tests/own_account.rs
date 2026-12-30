@@ -262,7 +262,7 @@ async fn every_lane_keeps_its_refusals_on_a_person_s_own_account() {
 
     let ran = library.join("prep-ran");
     let step = crate::hooks::PrepCmd {
-        run: format!("touch {}", ran.display()),
+        run: format!("echo ran > {}", ran.display()),
         undo: None,
         elevated: false,
     };
@@ -368,7 +368,7 @@ async fn the_person_s_own_lane_writes_and_runs_only_what_it_wrote() {
     let title = json!({
         "title": "Shell",
         "launch": {"kind": "command", "value": "true"},
-        "prep": [{"do": format!("touch {}", ran.display())}],
+        "prep": [{"do": format!("echo ran > {}", ran.display())}],
     });
     let add = || json_req(Method::POST, "/api/v1/library/custom", title.clone());
     let (status, why) = send(&app, add()).await;
@@ -397,7 +397,7 @@ async fn the_person_s_own_lane_writes_and_runs_only_what_it_wrote() {
     assert!(ran.exists(), "their prep step didn't run");
     let box_ran = library.join("box-prep-ran");
     let box_step = crate::hooks::PrepCmd {
-        run: format!("touch {}", box_ran.display()),
+        run: format!("echo ran > {}", box_ran.display()),
         undo: None,
         elevated: false,
     };

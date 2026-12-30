@@ -112,6 +112,7 @@ pub fn spec_for(req: &SetEncodeRequest, backend: u32, knob: Knob<'_>) -> Result<
             ChromaFormat::Yuv420
         },
         slices: req.slices,
+        single_reference: req.flags & wire::SET_ENCODE_FLAG_SINGLE_REFERENCE != 0,
         full_range: req.flags & wire::SET_ENCODE_FLAG_STUDIO_RANGE == 0,
         hdr_meta: hdr.then(|| hdr_meta(&req.hdr_meta)).flatten(),
     })
@@ -219,6 +220,8 @@ pub struct OpenSpec {
     /// H.264/HEVC slices per frame the client takes; `0` and `1` are single-slice. Every backend
     /// but PyroWave is asked for this count, and the encoder sets the final one.
     pub slices: u32,
+    /// [`wire::SET_ENCODE_FLAG_SINGLE_REFERENCE`]: NVENC, AMF and QSV keep one reference picture.
+    pub single_reference: bool,
     /// The range the host advertised: full, or studio under
     /// [`wire::SET_ENCODE_FLAG_STUDIO_RANGE`]. Every backend but PyroWave and every converter
     /// on this side follow it.
@@ -298,6 +301,7 @@ pub fn open_backend(
             // than its sync one.
             e.use_completion_events(knob("PFVD_NVENC_EVENTS").as_deref() != Some("0"));
             e.set_full_range(spec.full_range);
+            e.set_single_reference(spec.single_reference);
             e.set_hdr_meta(spec.hdr_meta);
             // All three of these defer their session to the first frame, and the host reads the
             // caps in our reply once per session: open it here or it caches the defaults.
@@ -310,6 +314,7 @@ pub fn open_backend(
         .and_then(|mut e| {
             e.set_full_range(spec.full_range);
             e.set_slices(spec.slices);
+            e.set_single_reference(spec.single_reference);
             e.set_hdr_meta(spec.hdr_meta);
             e.prepare(device)?;
             Ok(Box::new(e) as Box<dyn Encoder>)
@@ -321,6 +326,7 @@ pub fn open_backend(
         .and_then(|mut e| {
             e.set_full_range(spec.full_range);
             e.set_slices(spec.slices);
+            e.set_single_reference(spec.single_reference);
             e.set_hdr_meta(spec.hdr_meta);
             e.prepare(device)?;
             Ok(Box::new(e) as Box<dyn Encoder>)
@@ -427,6 +433,28 @@ mod tests {
             };
             let spec = spec_for(&req, backend::NVENC, &|_| None).expect("an NVENC spec");
             assert_eq!(spec.slices, slices);
+        }
+    }
+
+    /// The one-reference flag reaches the spec, and no other flag sets it.
+    #[test]
+    fn the_spec_takes_the_reference_limit() {
+        for (flags, single) in [
+            (0, false),
+            (wire::SET_ENCODE_FLAG_STUDIO_RANGE, false),
+            (wire::SET_ENCODE_FLAG_SINGLE_REFERENCE, true),
+        ] {
+            let req = SetEncodeRequest {
+                codec: wire::codec::H264,
+                bit_depth: 8,
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                flags,
+                ..SetEncodeRequest::zeroed()
+            };
+            let spec = spec_for(&req, backend::NVENC, &|_| None).expect("an NVENC spec");
+            assert_eq!(spec.single_reference, single, "flags {flags}");
         }
     }
 

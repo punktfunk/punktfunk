@@ -133,7 +133,7 @@ internal class StreamUi(
     /** The ids of the file sends that run. */
     val sends = mutableStateListOf<Int>()
 
-    /** The system's file picker is up, over the stream. Read as the activity stops. */
+    /** The system's file picker is up, over the stream. Read as the activity and its surface go. */
     @Volatile var picking = false
 
     /** A captured pad has a gyro this session's virtual controller cannot carry. Shown briefly. */

@@ -22,7 +22,9 @@ mod pads;
 mod unlock;
 
 use crate::attempts::{Attempts, Outcome, Saved, Target, Ticket, SAVED_BYTES};
-use crate::backend::{BackendError, PlatformBackend, HOST_CERT_FILE, HOST_MLDSA_CERT_FILE};
+use crate::backend::{
+    BackendError, Opening, PlatformBackend, HOST_CERT_FILE, HOST_MLDSA_CERT_FILE,
+};
 use crate::ipc::{
     ApiError, Command, CommandResult, Diagnostic, DiagnosticLevel, DoctorReport, ErrorCode,
     SeatingStatus,
@@ -143,7 +145,12 @@ impl<B: PlatformBackend> SeatService<B> {
             Command::RemoveEmulator { id } => {
                 self.emulator(&id, |b| b.remove_emulator(&id).map(|()| None))
             }
-            Command::Unlock { id, device, proof } => self.unlock(&id, &device, proof),
+            Command::Unlock {
+                id,
+                device,
+                proof,
+                take_over,
+            } => self.unlock(&id, &device, proof, take_over),
             Command::UnlockState { id, fingerprint } => self.unlock_state(&id, &fingerprint),
             Command::Challenge { id, fingerprint } => self.challenge(&id, &fingerprint),
             Command::Left { id, fingerprint } => self.left(&id, &fingerprint),
@@ -284,6 +291,7 @@ impl<B: PlatformBackend> SeatService<B> {
                 first.get_or_insert(error);
             }
         }
+        self.backend.startup_over();
         first.map_or(Ok(()), Err)
     }
 
@@ -598,12 +606,12 @@ impl<B: PlatformBackend> SeatService<B> {
     }
 
     /// The start or stop of `id`, under `ops`, which the caller holds: the row as it is after. A
-    /// start its person proved with `password` hands the backend that password.
+    /// start for a device on a person's row hands the backend what that device brought (`ask`).
     fn change_locked(
         &self,
         id: &SeatId,
         start: bool,
-        password: Option<&Secret>,
+        ask: Option<Opening<'_>>,
     ) -> Result<Seat, ApiError> {
         let original = self.begin(id, start)?;
         if start {
@@ -627,8 +635,8 @@ impl<B: PlatformBackend> SeatService<B> {
                 "seat_stopped",
                 "the seat was stopped before it began to start",
             ))
-        } else if let Some(password) = password {
-            self.backend.start_with_password(&original, password)
+        } else if let Some(ask) = ask {
+            self.backend.open(&original, ask)
         } else {
             self.backend.start(&original)
         };

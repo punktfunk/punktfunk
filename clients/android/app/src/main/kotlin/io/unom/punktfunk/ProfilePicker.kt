@@ -30,6 +30,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -38,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -62,6 +65,7 @@ import io.unom.punktfunk.kit.library.mgmtCall
 import io.unom.punktfunk.kit.pickerDecision
 import io.unom.punktfunk.kit.pictureUrl
 import io.unom.punktfunk.kit.seatGate
+import io.unom.punktfunk.kit.takeover
 import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.HostPins
 import io.unom.punktfunk.kit.security.KnownHost
@@ -153,10 +157,18 @@ class ProfileAsk(
     val answer = CompletableDeferred<ProfilePick?>()
 }
 
+/** "Play on this device instead?", waiting on a connect: [answer] is false for Cancel. */
+class TakeoverAsk(val question: Say) {
+    val answer = CompletableDeferred<Boolean>()
+}
+
 /** What a connect does about the profile. */
 sealed interface ProfileChoice {
-    /** Dial with this id (`null` sends none). [row] is its latest listing: its name and unlock. */
-    data class Dial(val id: String?, val row: ListedProfile? = null) : ProfileChoice
+    /**
+     * Dial with this id (`null` sends none). [row] is its latest listing: its name and unlock.
+     * [takeOver]: the player said yes to taking it from whoever uses it.
+     */
+    data class Dial(val id: String?, val row: ListedProfile? = null, val takeOver: Boolean = false) : ProfileChoice
 
     /** The player cancelled the picker or the seat wait. */
     data object Cancelled : ProfileChoice
@@ -218,7 +230,8 @@ object ProfileRetry {
 /**
  * The profile a connect to [host] dials as: asks the host who plays on it, then [decideProfile].
  * [link] is a link's `as=`. [ask] shows the picker and returns once the player has answered;
- * [wait] shows the seat wait, and hides it with `null`.
+ * [wait] shows the seat wait, and hides it with `null`. [confirm] shows the takeover question;
+ * `null` is a dial that takes no screen. [agreed]: this connect already has the player's yes.
  */
 suspend fun chooseProfile(
     store: KnownHostStore,
@@ -226,6 +239,8 @@ suspend fun chooseProfile(
     host: KnownHost?,
     link: String?,
     wait: (ProfileWait?) -> Unit,
+    confirm: (suspend (TakeoverAsk) -> Unit)?,
+    agreed: Boolean = false,
     ask: suspend (ProfileAsk) -> Unit,
 ): ProfileChoice {
     if (host == null || !host.answers) return ProfileChoice.Dial(link)
@@ -233,7 +248,8 @@ suspend fun chooseProfile(
     val answer = withContext(Dispatchers.IO) {
         HostProfiles.fetch(identity, host.address, host.effectiveMgmtPort, host.pins, host.port)
     }
-    return decideProfile(answer, saved, store, identity, host, link, wait, ask)
+    val choice = decideProfile(answer, saved, store, identity, host, link, wait, confirm.takeUnless { agreed }, ask)
+    return if (agreed && choice is ProfileChoice.Dial) choice.copy(takeOver = true) else choice
 }
 
 /**
@@ -251,6 +267,7 @@ internal suspend fun decideProfile(
     host: KnownHost,
     link: String?,
     wait: (ProfileWait?) -> Unit,
+    confirm: (suspend (TakeoverAsk) -> Unit)? = null,
     ask: suspend (ProfileAsk) -> Unit,
 ): ProfileChoice {
     val remembered = saved?.takeIf { it.remember }
@@ -267,13 +284,33 @@ internal suspend fun decideProfile(
         // A host's old seat of this device is its word for who plays here: it stays remembered.
         val keep = d.remember?.copy(remember = true)
         if (keep != remembered) HostRecords.savePick(store, host, keep)
-        return gateSeat(d.send, listed, identity, host, wait)
+        return askThenGate(d.send, listed, identity, host, wait, confirm)
     }
     val asked = ProfileAsk(host, listed.orEmpty(), d.gone)
     ask(asked)
     val pick = asked.answer.await() ?: return ProfileChoice.Cancelled
     HostRecords.savePick(store, host, pick.takeIf { it.remember })
-    return gateSeat(pick.id, listed, identity, host, wait)
+    return askThenGate(pick.id, listed, identity, host, wait, confirm)
+}
+
+/**
+ * [gateSeat] behind the takeover question, so Cancel dials and wakes nothing.
+ */
+private suspend fun askThenGate(
+    id: String?,
+    listed: List<ListedProfile>?,
+    identity: ClientIdentity,
+    host: KnownHost,
+    wait: (ProfileWait?) -> Unit,
+    confirm: (suspend (TakeoverAsk) -> Unit)?,
+): ProfileChoice {
+    val question = listed?.firstOrNull { it.id == id }?.let { takeover(it).question }
+    if (question == null || confirm == null) return gateSeat(id, listed, identity, host, wait)
+    val asked = TakeoverAsk(question)
+    confirm(asked)
+    if (!asked.answer.await()) return ProfileChoice.Cancelled
+    val choice = gateSeat(id, listed, identity, host, wait)
+    return if (choice is ProfileChoice.Dial) choice.copy(takeOver = true) else choice
 }
 
 /**
@@ -332,6 +369,26 @@ internal fun SeatWaitDialog(wait: ProfileWait, onCancel: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel)) } },
+    )
+}
+
+/** The takeover question. Cancel and Back dial nothing; a D-pad starts on Cancel. */
+@Composable
+internal fun TakeoverDialog(question: Say, onAnswer: (Boolean) -> Unit) {
+    val cancel = remember { FocusRequester() }
+    AlertDialog(
+        onDismissRequest = { onAnswer(false) },
+        title = { Text(stringResource(R.string.profile_take_over_title)) },
+        text = { Text(question.asString()) },
+        confirmButton = {
+            TextButton(onClick = { onAnswer(true) }) { Text(stringResource(R.string.profile_take_over_confirm)) }
+        },
+        dismissButton = {
+            TextButton(onClick = { onAnswer(false) }, modifier = Modifier.focusRequester(cancel)) {
+                Text(stringResource(R.string.common_cancel))
+            }
+            LaunchedEffect(Unit) { cancel.requestFocus() }
+        },
     )
 }
 
@@ -480,7 +537,7 @@ internal fun ProfilePickerDialog(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        p.note()?.let {
+                                        listOfNotNull(p.note(), takeover(p).lastUsed).forEach {
                                             Text(
                                                 it.asString(),
                                                 style = MaterialTheme.typography.labelSmall,

@@ -45,6 +45,9 @@ enum SettingsFields {
         .init(name: "render_scale", key: DefaultsKey.renderScale,
               overlay: \.renderScale, effective: \.renderScale)
     }
+    static var upscale: SettingsField<Bool> {
+        .init(name: "upscale", key: DefaultsKey.upscale, overlay: \.upscale, effective: \.upscale)
+    }
     static var videoFit: SettingsField<String> {
         .init(name: "video_fit", key: DefaultsKey.videoFit,
               overlay: \.videoFit, effective: \.videoFit)
@@ -202,6 +205,7 @@ extension SettingsView {
         base.bitrateKbps = bitrateKbps
         base.pyrowaveBpp = pyrowaveBpp
         base.renderScale = renderScale
+        base.upscale = upscale
         base.videoFit = videoFit
         base.screens = screens
         base.codec = codec
@@ -267,14 +271,12 @@ extension SettingsView {
     /// The layer the screen shows: Default settings once the edited preset left the catalog.
     var shownScope: SettingsScope { inPresetScope ? scope : .defaults }
 
-    /// The resolution row's tri-state, written as one act: a single control drives width, height
-    /// and (where it exists) match-window, so all of them move together and one reset clears all
-    /// three.
-    func setResolution(width newWidth: Int? = nil, height newHeight: Int? = nil,
-                       matchWindow newMatch: Bool? = nil) {
-        if let newWidth { scoped(SettingsFields.width).wrappedValue = newWidth }
-        if let newHeight { scoped(SettingsFields.height).wrappedValue = newHeight }
-        if let newMatch { scoped(SettingsFields.matchWindow).wrappedValue = newMatch }
+    /// Write a picked size, with Match window off beside it: a preset's size then streams
+    /// whatever the defaults say. One reset clears all three.
+    func setResolution(width: Int, height: Int) {
+        scoped(SettingsFields.width).wrappedValue = width
+        scoped(SettingsFields.height).wrappedValue = height
+        scoped(SettingsFields.matchWindow).wrappedValue = false
     }
 
     // MARK: - Override markers + per-row reset

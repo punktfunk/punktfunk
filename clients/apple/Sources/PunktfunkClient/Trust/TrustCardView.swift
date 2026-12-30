@@ -1,6 +1,6 @@
 // Trust-on-first-use prompt: shown over the live-but-blurred stream when connecting to an
-// unpinned host. The user compares the fingerprint with the one the host logged at startup,
-// or drops this and runs the PIN pairing ceremony instead.
+// unpinned host. The user compares the fingerprint of the certificate this connection is held to
+// with the host's own, or drops this and runs the PIN pairing ceremony instead.
 //
 // Controller-drivable (A trust, B cancel, X pair instead) through `TrustControllerInput`: the
 // card appears mid-connect with capture disabled (ContentView blurs the stream and stops
@@ -12,6 +12,7 @@ import PunktfunkKit
 import SwiftUI
 
 struct TrustCardView: View {
+    /// `HostPins.certificate`, never the name: an advert can state another host's name.
     let fingerprint: Data
     let onCancel: () -> Void
     let onTrust: () -> Void
@@ -123,7 +124,7 @@ struct TrustCardView: View {
         }
     }
 
-    /// 64 hex chars → four groups per line, two lines — easy to eyeball against the log.
+    /// 64 hex chars → four groups per line, two lines — easy to compare by eye.
     private static func format(fingerprint: Data) -> String {
         let hex = fingerprint.hexLower
         let groups = stride(from: 0, to: hex.count, by: 8).map { i -> String in

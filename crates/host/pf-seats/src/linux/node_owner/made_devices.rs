@@ -105,7 +105,7 @@ pub(super) fn is_input(name: &str) -> bool {
 }
 
 /// The number the kernel gave a HID device, `.0014` in `0003:054C:0CE6.0014`.
-pub(super) fn hid_number(name: &str) -> Option<u64> {
+pub fn hid_number(name: &str) -> Option<u64> {
     let (ids, number) = name.rsplit_once('.')?;
     let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
     if ids.split(':').count() != 3 || !ids.split(':').all(hex) || !hex(number) {

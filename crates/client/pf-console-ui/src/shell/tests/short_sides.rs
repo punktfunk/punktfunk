@@ -293,10 +293,10 @@ fn a_remote_toast_lands_on_no_word() {
 /// scrolled under it.
 #[test]
 fn a_title_band_hides_what_scrolls_under_it() {
-    use crate::screens::palette::PaletteScreen;
+    use crate::screens::style::{Part, StyleScreen};
     let fonts = crate::theme::build_fonts().unwrap();
     let band = |down: usize| {
-        let picker = Screen::Palette(crate::view::Hosted::of(PaletteScreen));
+        let picker = Screen::Style(crate::view::Hosted::of(StyleScreen::at(Part::Background)));
         let home = Screen::Home(crate::screens::home::HomeScreen::new());
         let (mut s, _console, _library) = shell(vec![home, picker]);
         s.settings.reduce_motion = true;

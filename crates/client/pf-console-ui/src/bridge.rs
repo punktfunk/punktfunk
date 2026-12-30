@@ -496,7 +496,8 @@ pub fn key_code(code: u8) -> Option<Key> {
 }
 
 /// 0 connecting, 1 streaming, 2 failed, 3 ended (an empty `message` is a clean end),
-/// 4 reconnecting, 6 awaiting the host operator's approval. 5 and 7 are retired: a refusal the
+/// 4 reconnecting, 6 awaiting the host operator's approval (`message` is the code the operator
+/// sees, empty where [`Push::DeviceCode`] brings it). 5 and 7 are retired: a refusal the
 /// host typed goes as [`Push::DialEnd`].
 pub fn phase_code(code: u8, message: &str) -> Option<SessionPhase<'_>> {
     Some(match code {
@@ -507,7 +508,7 @@ pub fn phase_code(code: u8, message: &str) -> Option<SessionPhase<'_>> {
             (!message.is_empty()).then(|| message.into()),
         )),
         4 => SessionPhase::Reconnecting(message),
-        6 => SessionPhase::AwaitingApproval,
+        6 => SessionPhase::AwaitingApproval(message),
         _ => return None,
     })
 }
@@ -584,6 +585,9 @@ pub enum Push {
     /// `{"req", "phase": PadSessionPhase | null}` under the `PadSession` command's `req`: the
     /// pad session moved on, or with `null` ended.
     PadSession = 27,
+    /// Any JSON: the stream under the console has its first picture. Saying it again changes
+    /// nothing.
+    FirstPicture = 28,
 }
 
 impl Push {
@@ -617,6 +621,7 @@ impl Push {
         Push::DialEnd,
         Push::SeatWake,
         Push::PadSession,
+        Push::FirstPicture,
     ];
 
     /// The kind a host's code names; `None` past the last.
@@ -757,6 +762,10 @@ pub fn apply_push(
             Some(phase) => console.advance_pad_session(&v.req, phase),
             None => console.end_pad_session(&v.req),
         }),
+        Push::FirstPicture => {
+            console.set_first_picture();
+            Some(())
+        }
     };
     applied.map(|()| Routed::Done)
 }
@@ -794,6 +803,7 @@ pub fn slots_for_test(
         ("speed", json(c.speed().map(|s| s.phase))),
         ("notice", json(c.take_notice())),
         ("launch_refused", json(c.take_launch_refused())),
+        ("first_picture", json(c.take_first_picture())),
         ("device_code", json(c.take_device_code())),
         ("licenses", json(c.licenses().as_deref())),
         ("pad_test", json(c.take_pad_test())),
@@ -888,7 +898,7 @@ mod tests {
             (d.name.as_str(), d.code.as_deref()),
             ("Pixel", Some("K7Q-4M2"))
         );
-        assert_eq!(d.version, crate::VERSION);
+        assert_eq!(d.version, "9.8.7-ci65");
         let screen = |full, safe| Some(DeviceScreen { full, safe });
         assert_eq!(d.screen, screen((2400, 1080), (2320, 1080)));
         assert!(d.native_mode.is_none());
@@ -899,6 +909,7 @@ mod tests {
             serde_json::json!({"device_name": "TV", "gpu_cache_bytes": 0, "settings": {}});
         let d = device_of(bare.clone());
         assert!(d.av1_ok && d.code.is_none() && d.screen.is_none());
+        assert_eq!(d.version, crate::VERSION);
         assert!(!(d.tv || d.spatial || d.fallback_ui || d.system_keyboard || d.hides));
         assert!(!(d.pyrowave_ok || d.hdr_no_headroom));
         bare["screen"] = serde_json::json!([2400, 1080]);
@@ -1053,7 +1064,7 @@ mod tests {
                 ("failed", Some(SessionPhase::Ended(o))) => o == O::ConnectFailed(m()),
                 ("ended", Some(SessionPhase::Ended(o))) => o == O::Ended(Some(m())),
                 ("reconnecting", Some(SessionPhase::Reconnecting(msg))) => msg == "m",
-                ("awaiting_approval", Some(SessionPhase::AwaitingApproval)) => true,
+                ("awaiting_approval", Some(SessionPhase::AwaitingApproval(_))) => true,
                 ("retired", None) => true,
                 _ => panic!("phase code {code} names {name}"),
             };

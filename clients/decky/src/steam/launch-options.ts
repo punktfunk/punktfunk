@@ -32,6 +32,8 @@ export interface LaunchOpts {
   gameId?: string;
   /** Play as this profile, for this stream only (PF_AS → `--as`), by its id. */
   profileId?: string;
+  /** The player said yes to the take-over question (PF_TAKE_OVER → `--take-over`). */
+  takeOver?: boolean;
 }
 
 /**
@@ -84,6 +86,10 @@ export function launchOptions(
   }
   if (opts.profileId) {
     env.push(`PF_AS=${opts.profileId}`);
+  }
+  // The time of the yes: Steam keeps these options, and the wrapper drops an old one.
+  if (opts.takeOver) {
+    env.push(`PF_TAKE_OVER=${Math.floor(Date.now() / 1000)}`);
   }
   // KEY=value ... %command% args — %command% expands to the shortcut exe (/bin/sh); the wrapper
   // script rides behind it as an argument and reads PF_* from the environment.

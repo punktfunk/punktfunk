@@ -906,6 +906,8 @@ impl Presenter {
         });
         #[cfg(windows)]
         let mut video_export = video_export;
+        #[cfg(windows)]
+        let upscale_link = pf_client_core::video_upscale::UpscaleLink::default();
 
         let (format, hdr10_format) =
             pick_formats(&surface_i, pdev, surface, has_colorspace_ext, knobs)?;
@@ -919,6 +921,7 @@ impl Presenter {
                 caps.win_capable && crate::d3d11::planar_allowed(v.vendor_id, knobs.d3d11_planar);
             v.d3d11_nv12 = planar && caps.import.nv12;
             v.d3d11_p010 = planar && caps.import.p010;
+            v.d3d11_upscale = caps.win_capable.then(|| upscale_link.clone());
         }
         let mut pref = pref;
         pref.vrr_fifo_opt_in = knobs.vrr_fifo;
@@ -970,6 +973,10 @@ impl Presenter {
             video_export,
             overlay_pipe: m.overlay_pipe,
             scale: m.scale,
+            upscale: None,
+            upscale_knob: upscale_knob(knobs),
+            #[cfg(windows)]
+            upscale_link,
             direct: m.direct,
             sides: Vec::new(),
             last_submit_us: 0,
@@ -1352,6 +1359,8 @@ fn decode_export(
         d3d11_fence: caps.win_capable && caps.import.fence,
         #[cfg(not(windows))]
         d3d11_fence: false,
+        // `Presenter::new` sets it where the device imports D3D11 slots.
+        d3d11_upscale: None,
         #[cfg(windows)]
         d3d11_device: None,
         #[cfg(windows)]
@@ -1654,6 +1663,33 @@ pub fn list_adapters() -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// What `PUNKTFUNK_UPSCALE` names: the FSR 1 pass to draw a growing picture with, and
+/// whether the GPU driver's video upscaler goes first where it runs.
+pub(crate) type UpscaleChoice = (Option<crate::scale::Upscale>, bool);
+
+/// `PUNKTFUNK_UPSCALE` as a choice: `on` is what the player's setting turns on, `fsr1` both
+/// FSR 1 passes without the driver's upscaler, `easu` the upscale pass alone, `off` none.
+/// `None` leaves the setting in charge: the variable is unset, or names nothing known.
+fn upscale_knob(knobs: &Knobs) -> Option<UpscaleChoice> {
+    let value = knobs.upscale.as_deref()?;
+    let choice = match value {
+        "on" => (Some(crate::scale::Upscale { sharpen: true }), true),
+        "fsr1" => (Some(crate::scale::Upscale { sharpen: true }), false),
+        "easu" => (Some(crate::scale::Upscale { sharpen: false }), false),
+        "off" => (None, false),
+        _ => {
+            tracing::warn!(
+                value,
+                "PUNKTFUNK_UPSCALE takes on, fsr1, easu or off; ignoring it"
+            );
+            return None;
+        }
+    };
+    let (upscale, driver) = choice;
+    tracing::info!(?upscale, driver, "PUNKTFUNK_UPSCALE overrides the setting");
+    Some(choice)
+}
+
 /// Whether the device the knobs would present on imports D3D11 textures (`win_capable`:
 /// both win32 extensions and an importable BGRA8), asked before any window exists. The
 /// device is `pick_device`'s, ranked the same way, minus the present-queue check that needs
@@ -1871,6 +1907,10 @@ pub struct PresentPref {
     pub fullscreen: bool,
 }
 
+/// On Windows NVIDIA's fullscreen MAILBOX flips the moment a frame is ready, between
+/// vblanks too.
+const MAILBOX_TEARS: bool = cfg!(windows);
+
 /// First offered mode from this ladder; FIFO always last (spec-guaranteed).
 ///
 /// V-sync on admits no tearing rung: IMMEDIATE and FIFO_RELAXED stay out, so a
@@ -1879,15 +1919,17 @@ pub struct PresentPref {
 /// vblank-locked family first — MAILBOX would re-quantize to the compositor.
 /// LATEST_READY is newest-wins in the driver; plain FIFO waits a full refresh,
 /// so without LATEST_READY that rung is opt-in.
-/// Otherwise MAILBOX first so an arrival-paced presenter does not block.
+/// Otherwise MAILBOX first so an arrival-paced presenter does not block — unless
+/// `mailbox_tears`: there a served LATEST_READY leads every fullscreen V-sync ladder.
 /// V-sync off: IMMEDIATE, FIFO_RELAXED, MAILBOX, then LATEST_READY where enabled.
-fn present_mode_chain(pref: PresentPref) -> Vec<vk::PresentModeKHR> {
+fn present_mode_chain(pref: PresentPref, mailbox_tears: bool) -> Vec<vk::PresentModeKHR> {
     use vk::PresentModeKHR as M;
     let flr = pref.fifo_latest_ready.then_some(fifo_latest_ready::MODE);
+    let follows_panel =
+        pref.allow_vrr && pref.fullscreen && (pref.fifo_latest_ready || pref.vrr_fifo_opt_in);
     let mut chain: Vec<M> = if !pref.vsync {
         vec![M::IMMEDIATE, M::FIFO_RELAXED, M::MAILBOX]
-    } else if pref.allow_vrr && pref.fullscreen && (pref.fifo_latest_ready || pref.vrr_fifo_opt_in)
-    {
+    } else if follows_panel || (mailbox_tears && pref.fullscreen && pref.fifo_latest_ready) {
         flr.into_iter().chain([M::FIFO, M::MAILBOX]).collect()
     } else {
         vec![M::MAILBOX].into_iter().chain(flr).collect()
@@ -1951,7 +1993,7 @@ pub(super) fn pick_present_mode(
         available = ?modes,
         "surface present modes"
     );
-    let chain = present_mode_chain(serve_offered(pref, &modes));
+    let chain = present_mode_chain(serve_offered(pref, &modes), MAILBOX_TEARS);
     let chosen = chain
         .iter()
         .copied()
@@ -2055,12 +2097,12 @@ mod tests {
         };
         let listed = [fifo_latest_ready::MODE, M::MAILBOX, M::FIFO];
         assert_eq!(
-            present_mode_chain(serve_offered(pref(), &listed))[0],
+            present_mode_chain(serve_offered(pref(), &listed), false)[0],
             fifo_latest_ready::MODE
         );
         let unlisted = [M::MAILBOX, M::FIFO];
         assert_eq!(
-            present_mode_chain(serve_offered(pref(), &unlisted))[0],
+            present_mode_chain(serve_offered(pref(), &unlisted), false)[0],
             M::MAILBOX
         );
     }
@@ -2079,40 +2121,52 @@ mod tests {
         let flr = fifo_latest_ready::MODE;
 
         // V-sync off: IMMEDIATE first, even when VRR+fullscreen.
-        assert_eq!(present_mode_chain(pref(false, true, true))[0], M::IMMEDIATE);
         assert_eq!(
-            present_mode_chain(pref(false, false, false))[0],
+            present_mode_chain(pref(false, true, true), false)[0],
             M::IMMEDIATE
         );
         assert_eq!(
-            present_mode_chain(pref(false, true, true))[1],
+            present_mode_chain(pref(false, false, false), false)[0],
+            M::IMMEDIATE
+        );
+        assert_eq!(
+            present_mode_chain(pref(false, true, true), false)[1],
             M::FIFO_RELAXED,
             "tears only on a late frame — the gentler tearing rung"
         );
 
         // Tear-free + VRR + fullscreen prefers vblank-locked, but only when opted in.
-        assert_eq!(present_mode_chain(pref(true, true, true))[0], M::FIFO);
+        assert_eq!(
+            present_mode_chain(pref(true, true, true), false)[0],
+            M::FIFO
+        );
         // Without the opt-in, MAILBOX-first stands: plain FIFO waits a full refresh.
         assert_eq!(
-            present_mode_chain(PresentPref {
-                vsync: true,
-                allow_vrr: true,
-                fullscreen: true,
-                vrr_fifo_opt_in: false,
-                fifo_latest_ready: false,
-            })[0],
+            present_mode_chain(
+                PresentPref {
+                    vsync: true,
+                    allow_vrr: true,
+                    fullscreen: true,
+                    vrr_fifo_opt_in: false,
+                    fifo_latest_ready: false,
+                },
+                false
+            )[0],
             M::MAILBOX,
             "without a queue-free vblank mode the VRR ladder would lead with plain FIFO, \
              which measured ~27 ms worse — so it stays opt-in there"
         );
         assert_eq!(
-            present_mode_chain(PresentPref {
-                vsync: true,
-                allow_vrr: true,
-                fullscreen: true,
-                vrr_fifo_opt_in: false,
-                fifo_latest_ready: true,
-            })[0],
+            present_mode_chain(
+                PresentPref {
+                    vsync: true,
+                    allow_vrr: true,
+                    fullscreen: true,
+                    vrr_fifo_opt_in: false,
+                    fifo_latest_ready: true,
+                },
+                false
+            )[0],
             fifo_latest_ready::MODE,
             "with LATEST_READY available, following the panel costs 0.6 ms over MAILBOX \
              instead of 27 — cheap enough to be automatic"
@@ -2133,11 +2187,11 @@ mod tests {
             pref(false, true, true),
         ] {
             assert!(
-                !present_mode_chain(p).contains(&flr),
+                !present_mode_chain(p, false).contains(&flr),
                 "never requested unless the device enabled the extension"
             );
         }
-        let default_flr = present_mode_chain(with_flr(true, false, false));
+        let default_flr = present_mode_chain(with_flr(true, false, false), false);
         assert_eq!(
             default_flr[0],
             M::MAILBOX,
@@ -2150,7 +2204,7 @@ mod tests {
             "LATEST_READY must outrank plain FIFO — it is FIFO minus the standing queue"
         );
         assert_eq!(
-            present_mode_chain(with_flr(true, true, true))[0],
+            present_mode_chain(with_flr(true, true, true), false)[0],
             flr,
             "the VRR ladder takes the queue-free vblank mode first"
         );
@@ -2164,7 +2218,7 @@ mod tests {
             with_flr(true, false, false),
         ] {
             assert!(
-                present_mode_chain(p).contains(&M::FIFO),
+                present_mode_chain(p, false).contains(&M::FIFO),
                 "FIFO is the guaranteed landing"
             );
         }
@@ -2183,13 +2237,16 @@ mod tests {
             (true, false, true, true),
             (false, true, true, true),
         ] {
-            let chain = present_mode_chain(PresentPref {
-                vsync: true,
-                allow_vrr,
-                fullscreen,
-                vrr_fifo_opt_in,
-                fifo_latest_ready,
-            });
+            let chain = present_mode_chain(
+                PresentPref {
+                    vsync: true,
+                    allow_vrr,
+                    fullscreen,
+                    vrr_fifo_opt_in,
+                    fifo_latest_ready,
+                },
+                false,
+            );
             assert!(
                 !chain.contains(&M::IMMEDIATE) && !chain.contains(&M::FIFO_RELAXED),
                 "tear-free intent, tearing rung in {chain:?}"
@@ -2200,5 +2257,38 @@ mod tests {
                 "{chain:?} on an IMMEDIATE/FIFO surface"
             );
         }
+    }
+
+    /// Where MAILBOX can tear, a fullscreen V-sync ladder leads with LATEST_READY. A window,
+    /// a surface without the mode and V-sync off keep the ladder of every platform.
+    #[test]
+    fn a_tearing_mailbox_yields_to_latest_ready_in_fullscreen() {
+        let pref = |vsync, allow_vrr, fullscreen, fifo_latest_ready| PresentPref {
+            vsync,
+            allow_vrr,
+            fullscreen,
+            vrr_fifo_opt_in: false,
+            fifo_latest_ready,
+        };
+        for allow_vrr in [false, true] {
+            let chain = present_mode_chain(pref(true, allow_vrr, true, true), true);
+            assert_eq!(chain[0], fifo_latest_ready::MODE, "{chain:?}");
+            assert!(!chain.contains(&M::IMMEDIATE) && !chain.contains(&M::FIFO_RELAXED));
+        }
+        for same in [
+            pref(true, false, false, true),
+            pref(true, false, true, false),
+            pref(false, false, true, true),
+        ] {
+            assert_eq!(
+                present_mode_chain(same, true),
+                present_mode_chain(same, false)
+            );
+        }
+        assert_eq!(
+            present_mode_chain(pref(true, false, true, true), false)[0],
+            M::MAILBOX,
+            "elsewhere MAILBOX waits for the vblank"
+        );
     }
 }

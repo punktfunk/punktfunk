@@ -328,6 +328,7 @@ fn spec(req: &EncodeProbeRequest, w: u32, h: u32) -> Result<OpenSpec, Fail> {
         },
         // No client: the single-slice shape every decoder takes.
         slices: 1,
+        single_reference: false,
         hdr_meta: None,
         full_range: true,
     })

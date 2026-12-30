@@ -249,9 +249,11 @@ public struct UnlockChallenge: Sendable, Equatable {
 
     public let challenge: Data
     public let names: Names
+    /// The fingerprint the host lists this device under; nil from a host that doesn't say.
+    public let device: Data?
 
-    /// The host's answer, `{challenge, seat}` or `{challenge, profile}`, each field exactly its
-    /// shape. Anything else is refused: both, neither.
+    /// The host's answer, `{challenge, seat}` or `{challenge, profile}`, with an optional
+    /// `device`, each field exactly its shape. Anything else is refused: both, neither.
     public init?(json: Data) {
         guard json.count <= 4096,
               let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
@@ -267,12 +269,24 @@ public struct UnlockChallenge: Sendable, Equatable {
         default:
             return nil
         }
+        let device = field("device")
+        self.device = (device as? String).flatMap { Self.lowerHex($0, bytes: 32) }
+        guard device == nil || self.device != nil else { return nil }
         self.challenge = challenge
     }
 
-    public init(challenge: Data, names: Names) {
+    public init(challenge: Data, names: Names, device: Data? = nil) {
         self.challenge = challenge
         self.names = names
+        self.device = device
+    }
+
+    /// Which of this device's own fingerprints the message names, the P-256 one and the ML-DSA-87
+    /// one: the one the challenge does, or the P-256 one when it names none. nil when it names
+    /// another device, for which this one signs nothing.
+    public func device(own p256: Data?, _ mlDsa87: Data?) -> Data? {
+        guard let device else { return p256 }
+        return [p256, mlDsa87].contains(device) ? device : nil
     }
 
     /// What the key signs to open profile `id`: the message this challenge names. nil for one
@@ -359,20 +373,24 @@ public struct ProfileUnlocker: Sendable {
     public let keys: (any UnlockKeys)?
     /// The host's pinned certificate fingerprint.
     public let host: Data
-    /// This device's certificate fingerprint; nil leaves only the prompt.
+    /// This device's P-256 and ML-DSA-87 fingerprints. The challenge picks the one a message
+    /// names (`UnlockChallenge.device(own:_:)`); none leaves only the prompt.
     public let device: Data?
+    public let pqDevice: Data?
     public let hostName: String
     public let challenge: @Sendable (_ profile: String) async throws -> UnlockChallenge
     /// What the switch enrols: nil offers "Stay signed in" instead.
     public let biometry: Biometry?
 
     public init(
-        keys: (any UnlockKeys)?, host: Data, device: Data?, hostName: String,
+        keys: (any UnlockKeys)?, host: Data, device: Data?, pqDevice: Data? = nil,
+        hostName: String,
         challenge: @escaping @Sendable (_ profile: String) async throws -> UnlockChallenge
     ) {
         self.keys = keys
         self.host = host
         self.device = device
+        self.pqDevice = pqDevice
         self.hostName = hostName
         self.challenge = challenge
         biometry = keys?.biometry
@@ -445,10 +463,12 @@ public struct ProfileUnlocker: Sendable {
     }
 
     /// The signed challenge, or nil for anything that falls to the prompt: no key, no
-    /// challenge, one named for another profile, a cancelled sheet, a key the system invalidated.
+    /// challenge, one named for another profile or another device, a cancelled sheet, a key the
+    /// system invalidated.
     func keyProof(_ row: ListedProfile) async -> ProfileUnlock? {
-        guard let keys, let device, keys.has(host: host, profile: row.id),
+        guard let keys, keys.has(host: host, profile: row.id),
               let fresh = try? await challenge(row.id),
+              let device = fresh.device(own: device, pqDevice),
               let message = fresh.message(for: row.id, device: device, box: host),
               let signature = try? keys.sign(
                   message, host: host, profile: row.id,

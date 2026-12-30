@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::platform::Platform;
-use crate::screens::players::{can_rumble, can_test, targets, Target};
+use crate::screens::players::{can_rumble, can_test, targets, Missing, Target};
 use crate::screens::{Device, Pairs, TextEntry};
 use pf_client_core::settings::Label;
 use pf_l10n::client as m;
@@ -172,16 +172,6 @@ fn every_platform_answers_as_pinned() {
             })
             .vsync)
         }),
-        row("fresh sc2 capture", |p| {
-            let s = fresh_settings(&Device {
-                platform: p,
-                ..Device::test()
-            });
-            match s.extra.get(device_keys::SC2) {
-                None => "unset".into(),
-                Some(v) => v.to_string(),
-            }
-        }),
         row("fresh otherwise shared", |p| {
             let mut s = fresh_settings(&Device {
                 platform: p,
@@ -191,7 +181,6 @@ fn every_platform_answers_as_pinned() {
             s.pad_speaker = shared.pad_speaker.clone();
             s.mouse_mode = shared.mouse_mode.clone();
             s.vsync = shared.vsync;
-            s.extra.remove(device_keys::SC2);
             yes(s == shared)
         }),
         // A hint names a key chord ("key", a Mac's "mac-key"), a pad chord, or none.
@@ -296,7 +285,7 @@ fn every_platform_answers_as_pinned() {
         }),
         row(
             "grants card",
-            in_ctx(|ctx| yes(targets(ctx, &[], &[]).contains(&Target::Grants))),
+            in_ctx(|ctx| yes(targets(ctx, &[], &[]).contains(&Target::Missing(Missing::Grants)))),
         ),
         row("add card says", |platform| {
             let said = crate::screens::add_controller::where_text(Pairs::Elsewhere, platform);
@@ -382,7 +371,6 @@ fn every_platform_answers_as_pinned() {
         "fresh mouse mode: capture desktop capture capture capture capture capture capture capture"
             .into(),
         "fresh vsync: yes yes yes yes no yes yes yes yes".into(),
-        "fresh sc2 capture: unset unset unset unset false unset unset unset unset".into(),
         "fresh otherwise shared: yes yes yes yes yes yes yes yes yes".into(),
         format!("mouse hint: key none none key {mac_mouse} none none none none"),
         format!("stats hint: key pad none key {mac_stats} none none none none"),

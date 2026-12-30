@@ -232,6 +232,35 @@ fn notes_and_empty_states_read_as_one_line() {
     assert!(fx.cmds.is_empty(), "nothing to pick");
 }
 
+/// A seat somebody used says when, after its state, for the eye and the screen reader.
+#[test]
+fn a_used_seat_says_when() {
+    let s = ProfilesScreen::switch(&host(None), &NO_PROFILES).unwrap();
+    let mut bed = bed(s, &[]);
+    let used: ListedProfile = serde_json::from_value(serde_json::json!({
+        "id": "kid", "display_name": "Kid",
+        "seat": {"state": "occupied", "occupant": "iPad",
+                 "in_use": {"by": "device", "last_used_s": 720, "may_take": true}},
+    }))
+    .unwrap();
+    crate::textprobe::begin();
+    answer(
+        &mut bed,
+        ProfilesAnswer::Listed(vec![used, profile("own", "Ben")]),
+    );
+    let drawn: Vec<String> = (crate::textprobe::end().into_iter())
+        .map(|r| r.text)
+        .collect();
+    for line in ["In use by iPad", "Last used 12 min ago"] {
+        assert!(drawn.contains(&line.to_string()), "{line}: {drawn:?}");
+    }
+    let says = bed.spoken();
+    assert_eq!(
+        says.as_deref(),
+        Some("Kid, In use by iPad, Last used 12 min ago")
+    );
+}
+
 /// A host that did not answer offers Retry, and OK on it asks the host again and waits. The circles
 /// get focus once they come, though a host's tab has kept it from them before.
 #[test]
@@ -376,7 +405,7 @@ fn a_host_that_goes_leaves_its_place_to_the_next() {
 fn an_edge_ends_under_the_circles() {
     let row = FACE / 2.0 + CAPTION_AIR + CAPTION;
     for left in [0.25, 0.0] {
-        let p = Places::of((1000.0, AIR + row + left), 40);
+        let p = Places::of((1000.0, AIR + row + left), 40, CAPTION);
         assert!((p.soft - left).abs() < 1e-9, "{}", p.soft);
     }
 }
@@ -808,7 +837,7 @@ fn the_grid_rests_with_the_focused_cell_whole() {
                 bed.settle();
                 let (view, faces) = (view(&mut bed), faces(&mut bed, n));
                 let wide = f64::from(w) / k - 2.0 * bed.ui.edge(k) / k;
-                let p = Places::of((wide, f64::from(view.height()) / k), n);
+                let p = Places::of((wide, f64::from(view.height()) / k), n, CAPTION);
                 let soft = (p.soft * k) as f32;
                 // An end fades while the grid goes on past it.
                 let air = (AIR * k) as f32;

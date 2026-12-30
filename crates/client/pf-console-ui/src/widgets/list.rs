@@ -832,7 +832,7 @@ impl RowLook<'_> {
     fn state_left(&self, fonts: &Fonts, row: &RowSpec, x0: f64, row_w: f64, k: f64) -> Option<f64> {
         let value = row.value.as_deref().filter(|_| !is_reason(row))?;
         if let Control::Toggle(_) = row.control {
-            return Some(x0 + row_w - 16.0 * k - super::switch::SWITCH_W * k);
+            return Some(x0 + row_w - 16.0 * k - crate::theme::size::SWITCH_W * k);
         }
         let (val_right, cap) = value_field(row, x0, row_w, k);
         let words = fonts.at(Type::VALUE, k);

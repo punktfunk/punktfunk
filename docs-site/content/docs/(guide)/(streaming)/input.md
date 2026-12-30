@@ -214,11 +214,16 @@ setting; use the sensitivity in the game.
 | KDE Plasma | **System Settings → Mouse & Touchpad**, device **Punktfunk Mouse** |
 | GNOME | **Settings → Mouse & Touchpad**, shared by every mouse |
 | Sway, Hyprland | The compositor's settings for the device `Punktfunk Mouse` (Sway: `4617:20557:Punktfunk_Mouse`) |
-| macOS, Steam's Game Mode, a Linux session with no monitor | No setting. The pointer moves one pixel for each step the mouse reports |
+| Steam's Game Mode, and games you start from a Linux host's library | **Host** → **Game Mode** → **Mouse speed** in the web console |
+| macOS, a Linux session with no monitor | No setting. The pointer moves one pixel for each step the mouse reports |
 
 - **On a Linux host**, the **Punktfunk Mouse** appears in the settings once a device has sent input,
   and stays until the host stops. Left-handed buttons and natural scrolling apply to it too. KDE
   Plasma starts it without acceleration; GNOME, Sway and Hyprland start it with.
+- **Mouse speed in the web console** is for [gamescope](/docs/gamescope), which Game Mode and
+  library games run in. It changes how fast the camera turns too, and takes effect during the stream.
+  If you set [Dedicated game sessions](/docs/virtual-displays#dedicated-game-sessions) to **Auto**,
+  library games open on the desktop, whose own setting then applies.
 - **On a Mac host**, `PUNKTFUNK_HID_INPUT=1` in [`host.env`](/docs/configuration) adds a virtual
   mouse and keyboard for games that read input through Apple's GameController. The speed then comes
   from **System Settings → Mouse**.

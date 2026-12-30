@@ -9,8 +9,6 @@ import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
 import java.io.File
 import java.security.KeyStore
-import java.security.MessageDigest
-import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
@@ -28,10 +26,10 @@ private const val TAG = "PunktfunkIdentity"
 private const val PEM_DELIM = "\n-----PUNKTFUNK-KEY-----\n"
 
 /**
- * This device's persistent punktfunk identity (presented to hosts via TLS client auth). The P-256
- * pair is the device's name: pairing and every record are keyed by it. [pqCertPem] and
- * [pqKeyPem] are its ML-DSA-87 pair, which a host takes as this device's pin once a connect
- * offered it; empty when none could be made, and then every connect stays on P-256.
+ * This device's persistent punktfunk identity. [pqCertPem] and [pqKeyPem] are its ML-DSA-87 pair,
+ * the only certificate a host is shown (TLS client auth). The P-256 pair, [certPem] and
+ * [privateKeyPem], is the name a host paired before 1.0.0 knows this device by. The ML-DSA-87
+ * pair is empty only on a half-made value: [obtainIdentity] never answers one without it.
  */
 data class ClientIdentity(
     val certPem: String,
@@ -39,26 +37,6 @@ data class ClientIdentity(
     val pqCertPem: String = "",
     val pqKeyPem: String = "",
 )
-
-private const val CERT_BEGIN = "-----BEGIN CERTIFICATE-----"
-private const val CERT_END = "-----END CERTIFICATE-----"
-
-/**
- * The code this device shows while it waits for approval, and the host's web console shows beside
- * the request. `null` for a certificate that does not parse. A join ([invited]) presents the
- * ML-DSA-87 certificate alone, so its code is that one's: the other names a device the host's
- * operator never sees.
- */
-fun ClientIdentity.deviceCode(invited: Boolean = false): String? = runCatching {
-    val certPem = if (invited) pqCertPem else certPem
-    require(CERT_BEGIN in certPem && CERT_END in certPem)
-    val der = Base64.getMimeDecoder().decode(certPem.substringAfter(CERT_BEGIN).substringBefore(CERT_END))
-    deviceCodeOf(MessageDigest.getInstance("SHA-256").digest(der))
-}.getOrNull()
-
-/** A fingerprint's first 16 hex digits, upper case, in fours. */
-internal fun deviceCodeOf(fingerprint: ByteArray): String =
-    fingerprint.take(8).joinToString("") { "%02X".format(it) }.chunked(4).joinToString(" ")
 
 /**
  * Result of [IdentityStore.load]: four states, so the caller never mints over an identity that
@@ -114,23 +92,23 @@ private const val IDENTITY_MINT_RETRY_DELAY_MS = 100L
  * [IdentityHolder] runs this on a background thread, and a retry can overlap a wedged call. The
  * lock and re-read make concurrent first-run calls share one persisted identity. A first mint can
  * fail transiently in KeyMint, so the same call retries in-band and re-reads before each attempt;
- * it never mints over a recovered identity.
+ * it never mints over a recovered identity. An identity saved without its ML-DSA-87 pair, by a
+ * version that had none, gets one here ([withMldsa87]).
  */
-fun obtainIdentity(store: IdentityStore): ClientIdentity =
-    withMldsa87(
-        store,
-        when (val r = store.load()) {
-            is IdentityLoad.Ok -> r.identity
-            IdentityLoad.Absent, IdentityLoad.Orphaned -> synchronized(MINT_LOCK) {
-                obtainAbsentIdentity(store::load, { mint(store) }, store::discard) { failure, attempt ->
-                    Log.w(TAG, "identity mint attempt $attempt did not complete — retrying", failure)
-                    Thread.sleep(IDENTITY_MINT_RETRY_DELAY_MS)
-                }
+fun obtainIdentity(store: IdentityStore): ClientIdentity {
+    val id = when (val r = store.load()) {
+        is IdentityLoad.Ok -> r.identity
+        IdentityLoad.Absent, IdentityLoad.Orphaned -> synchronized(MINT_LOCK) {
+            obtainAbsentIdentity(store::load, { mint(store) }, store::discard) { failure, attempt ->
+                Log.w(TAG, "identity mint attempt $attempt did not complete — retrying", failure)
+                Thread.sleep(IDENTITY_MINT_RETRY_DELAY_MS)
             }
-            is IdentityLoad.Unrecoverable ->
-                throw IdentityUnrecoverableException(r.reason, r.cause)
-        },
-    )
+        }
+        is IdentityLoad.Unrecoverable -> throw IdentityUnrecoverableException(r.reason, r.cause)
+    }
+    if (id.pqCertPem.isNotEmpty()) return id
+    return synchronized(MINT_LOCK) { withMldsa87(store::load) { mintMldsa87(store, it) } }
+}
 
 /**
  * The device identity, loaded once per process and shared by both shells. Three states: a load in
@@ -255,29 +233,27 @@ private fun mint(store: IdentityStore): ClientIdentity {
 }
 
 /**
- * [id] with its ML-DSA-87 pair, made by the first call that finds none. A mint or a save that
- * fails is no error: connects stay on P-256 and the next process tries again. A pair that is not
- * saved is not used: a host that moved to it would lock this device out at the next start. A
- * pair file that exists but cannot be read is left as it is and never replaced.
+ * The stored identity with its ML-DSA-87 pair, which [mint] makes when none is stored. [load]
+ * runs again here, under [MINT_LOCK]: another call may have made the pair meanwhile. Throws when
+ * there is none to use, since no host lets this device in without it.
  */
-private fun withMldsa87(store: IdentityStore, id: ClientIdentity): ClientIdentity {
-    if (id.pqCertPem.isNotEmpty()) return id
-    return synchronized(MINT_LOCK) { if (store.hasMldsa87File()) id else mintMldsa87(store, id) }
-}
+internal fun withMldsa87(load: () -> IdentityLoad, mint: (ClientIdentity) -> ClientIdentity): ClientIdentity =
+    when (val r = load()) {
+        is IdentityLoad.Ok -> if (r.identity.pqCertPem.isEmpty()) mint(r.identity) else r.identity
+        is IdentityLoad.Unrecoverable -> throw IdentityUnrecoverableException(r.reason, r.cause)
+        IdentityLoad.Absent, IdentityLoad.Orphaned ->
+            throw IdentityUnrecoverableException("identity gone before its mldsa87 pair was made", null)
+    }
 
+/**
+ * [id] with a new ML-DSA-87 pair, saved first: a host paired with a pair that is not saved would
+ * not know this device at the next start. Call under [MINT_LOCK].
+ */
 private fun mintMldsa87(store: IdentityStore, id: ClientIdentity): ClientIdentity {
     val made = splitGenerated(NativeBridge.nativeGenerateIdentityMldsa87())
-    if (made == null) {
-        Log.w(TAG, "ML-DSA-87 identity not minted, connects stay on P-256")
-        return id
-    }
-    return try {
-        store.persistMldsa87(made)
-        id.copy(pqCertPem = made.certPem, pqKeyPem = made.privateKeyPem)
-    } catch (e: Exception) {
-        Log.w(TAG, "ML-DSA-87 identity not saved, connects stay on P-256", e)
-        id
-    }
+        ?: throw IdentityUnrecoverableException("nativeGenerateIdentityMldsa87 returned empty", null)
+    store.persistMldsa87(made)
+    return id.copy(pqCertPem = made.certPem, pqKeyPem = made.privateKeyPem)
 }
 
 /**
@@ -298,18 +274,22 @@ class IdentityStore(context: Context) {
     private val alias = "punktfunk_identity_v1"
 
     /**
-     * The P-256 identity, with its ML-DSA-87 pair when one is stored and readable. A pair that
-     * is not readable is left out, and the P-256 identity stands.
+     * The identity, without an ML-DSA-87 pair only when none is stored. A stored pair that can't
+     * be read is [IdentityLoad.Unrecoverable], never Orphaned: that answer removes the P-256
+     * blob too, which just read.
      */
     fun load(): IdentityLoad {
         val p256 = read(file)
         if (p256 !is IdentityLoad.Ok) return p256
-        val pq = (read(pqFile) as? IdentityLoad.Ok)?.identity ?: return p256
-        return IdentityLoad.Ok(p256.identity.copy(pqCertPem = pq.certPem, pqKeyPem = pq.privateKeyPem))
+        return when (val pq = read(pqFile)) {
+            is IdentityLoad.Ok -> IdentityLoad.Ok(
+                p256.identity.copy(pqCertPem = pq.identity.certPem, pqKeyPem = pq.identity.privateKeyPem),
+            )
+            IdentityLoad.Absent -> p256
+            IdentityLoad.Orphaned -> IdentityLoad.Unrecoverable("mldsa87 identity blob has no key", null)
+            is IdentityLoad.Unrecoverable -> pq
+        }
     }
-
-    /** The ML-DSA-87 pair has a file, readable or not. */
-    fun hasMldsa87File(): Boolean = pqFile.exists()
 
     /**
      * The text of the invites' secrets ([InviteSecrets]), wrapped like the identity. Empty when

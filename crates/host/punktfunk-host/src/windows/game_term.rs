@@ -1,5 +1,5 @@
 //! Win32 half of [`crate::gamelease`]: the termination ladder (`WM_CLOSE`, then `TerminateProcess`),
-//! whether the game's window is on the input desktop yet ([`visible_window`]), and raising it
+//! which of its windows are on the input desktop yet ([`visible_windows`]), and raising one
 //! ([`raise`]).
 //!
 //! Kept out of `procscan` (read-only) and `gamelease` (platform-neutral).
@@ -139,12 +139,12 @@ unsafe extern "system" fn enum_close(hwnd: HWND, lparam: LPARAM) -> windows::cor
     true.into() // keep enumerating — a game can own several windows
 }
 
-/// `EnumDesktopWindows` `LPARAM` for [`visible_window`].
+/// `EnumDesktopWindows` `LPARAM` for [`visible_windows`].
 struct FindCtx {
     pids: Vec<u32>,
     /// AppUserModelIDs of the packaged processes among `pids`.
     apps: Vec<String>,
-    found: Option<(HWND, String)>,
+    found: Vec<(HWND, String)>,
 }
 
 /// `System.AppUserModel.ID`: the app a frame window hosts.
@@ -153,8 +153,8 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
     pid: 5,
 };
 
-/// Handle and title of a visible, unowned, non-empty top-level window of one of `pids` on the input
-/// desktop — the one the player sees. `None` when there is none yet, or that desktop cannot be read.
+/// Handle and title of each visible, unowned, non-empty top-level window of one of `pids` on the
+/// input desktop, the front one first. `None` when that desktop cannot be read.
 ///
 /// A packaged (UWP) app's own window never enumerates here. What the player sees is an
 /// `ApplicationFrameWindow` owned by `ApplicationFrameHost`, which counts when it hosts the app's
@@ -162,9 +162,9 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
 ///
 /// Enumerates the desktop by handle instead of binding this thread to it: the lease watcher asks
 /// every second, and a desktop a thread is bound to cannot be closed.
-pub fn visible_window(pids: &[u32]) -> Option<(HWND, String)> {
+pub fn visible_windows(pids: &[u32]) -> Option<Vec<(HWND, String)>> {
     if pids.is_empty() {
-        return None;
+        return Some(Vec::new());
     }
     // SAFETY: `OpenInputDesktop` yields an owned `HDESK` only on `Ok`, closed once below. The
     // enumeration calls `enum_find` synchronously, so `&mut ctx` in `LPARAM` stays valid and
@@ -177,7 +177,7 @@ pub fn visible_window(pids: &[u32]) -> Option<(HWND, String)> {
                 .iter()
                 .filter_map(|&pid| app_user_model_id(pid))
                 .collect(),
-            found: None,
+            found: Vec::new(),
         };
         // A frame's property store is COM. A repeat init succeeds too (S_FALSE).
         let com = !ctx.apps.is_empty() && CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
@@ -190,7 +190,7 @@ pub fn visible_window(pids: &[u32]) -> Option<(HWND, String)> {
             CoUninitialize();
         }
         let _ = CloseDesktop(desk);
-        ctx.found
+        Some(ctx.found)
     }
 }
 
@@ -230,10 +230,9 @@ pub fn raise(hwnd: HWND) -> bool {
     }
 }
 
-/// Stops at the first match. Owned windows (dialogs, splash tool windows) and zero-size ones are
-/// not the game's main window.
+/// Owned windows (dialogs, splash tool windows) and zero-size ones are not a main window.
 unsafe extern "system" fn enum_find(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
-    // SAFETY: `lparam` is the `&mut FindCtx` from `visible_window`, valid for the enumeration;
+    // SAFETY: `lparam` is the `&mut FindCtx` from `visible_windows`, valid for the enumeration;
     // the callback runs synchronously on the same thread, so this is the only live reference.
     let ctx = unsafe { &mut *(lparam.0 as *mut FindCtx) };
     let mut pid = 0u32;
@@ -248,14 +247,14 @@ unsafe extern "system" fn enum_find(hwnd: HWND, lparam: LPARAM) -> windows::core
             && rect.right > rect.left
             && rect.bottom > rect.top
             && (ctx.pids.contains(&pid) || hosts_one_of(hwnd, &ctx.apps));
-        if !candidate {
-            return true.into();
+        if candidate {
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
+            let title = String::from_utf16_lossy(&buf[..len]);
+            ctx.found.push((hwnd, title));
         }
-        let mut buf = [0u16; 256];
-        let len = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
-        ctx.found = Some((hwnd, String::from_utf16_lossy(&buf[..len])));
     }
-    false.into()
+    true.into()
 }
 
 /// The AppUserModelID of a packaged process. `None` for an ordinary Win32 process.

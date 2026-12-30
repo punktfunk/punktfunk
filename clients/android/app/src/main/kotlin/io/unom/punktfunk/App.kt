@@ -47,6 +47,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.res.stringResource
+import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.discovery.HostDiscovery
 import io.unom.punktfunk.kit.link.DeepLinkResult
@@ -72,6 +73,8 @@ fun App(forceGamepadUi: Boolean = false) {
     val activity = context as? MainActivity
     val settingsStore = remember { SettingsStore(context) }
     var settings by remember { mutableStateOf(settingsStore.load()) }
+    // Native opens every output by this switch, the console's sounds included.
+    LaunchedEffect(settings.lowLatencyAudio) { NativeBridge.nativeSetLowLatencyAudio(settings.lowLatencyAudio) }
     // The active session (null = not streaming), held for the process: a recreated activity shows
     // the same stream. It carries the settings the connect resolved.
     val session = SessionGate.owner.session
@@ -309,7 +312,9 @@ fun App(forceGamepadUi: Boolean = false) {
     fun leave(ended: ActiveSession) {
         if (!tv) leftStream = ended to SystemClock.elapsedRealtime()
     }
-    fun redial(spec: DialSpec, name: String, budget: RedialBudget, lost: ActiveSession) {
+    fun redial(dropped: DialSpec, name: String, budget: RedialBudget, lost: ActiveSession) {
+        // A yes to a takeover was for the connect it answered.
+        val spec = dropped.copy(takeOver = false)
         val job = redialScope.launch {
             while (true) {
                 val wait = budget.nextMs()

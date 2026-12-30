@@ -291,7 +291,8 @@
 	"console_palette_sage": "Salvia",
 	"console_palette_meadow": "Prato",
 	"console_palette_lagoon": "Laguna",
-	"console_palette_title": "Sfondo",
+	"console_style_title": "Personalizza",
+	"console_style_original_hint": "Lievi clic dall’altoparlante del controller, se ne ha uno.",
 	"console_palette_tone_light": "chiaro",
 	"console_palette_tone_dark": "scuro",
 	"console_palette_selected": "selezionato",
@@ -328,7 +329,6 @@
 	"console_switch_applet_mode": "L’app Punktfunk è stata aperta dall’Album, quindi ha poca memoria e potrebbe chiudersi. Tieni premuto {button} mentre avvii un gioco per aprirla con tutta la memoria.",
 	"console_pad_fallback_name": "Controller",
 	"console_pad_player": "Giocatore {number}",
-	"console_pad_switch_detail": "Via Bluetooth, uno Steam Controller compare solo con “Passthrough di Steam Controller 2”.",
 	"console_pad_none_line_see_card": "Ne manca uno? Guarda in “Non compare?”",
 	"console_pad_link_usb": "USB",
 	"console_pad_link_bluetooth": "Bluetooth",
@@ -415,5 +415,12 @@
 	"console_side_moved_here": "Il giocatore {number} ora gioca in questo riquadro",
 	"console_side_no_controller_body": "Un altro giocatore può spostarsi qui da “Schermo condiviso”.",
 	"console_side_second_stream_title": "Impossibile avviare un secondo streaming",
-	"console_side_second_stream_body": "L’altro streaming continua. Unisciti invece a un riquadro in cui si sta già giocando."
+	"console_side_second_stream_body": "L’altro streaming continua. Unisciti invece a un riquadro in cui si sta già giocando.",
+	"console_power_sleep": "Sospendi",
+	"console_power_sleep_both": "Sospendi questo dispositivo e {host}",
+	"console_power_restart": "Riavvia",
+	"console_power_shutdown": "Spegni",
+	"console_power_exit": "Torna al desktop",
+	"console_power_unsupported": "Questo dispositivo non lo supporta",
+	"console_power_refused": "Forse un’altra sessione è aperta o un’app lo impedisce"
 }

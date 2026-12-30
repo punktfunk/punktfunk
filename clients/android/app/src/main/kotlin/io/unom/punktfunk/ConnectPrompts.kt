@@ -1,10 +1,8 @@
 package io.unom.punktfunk
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.KnownHost
-import io.unom.punktfunk.kit.security.deviceCode
 import io.unom.punktfunk.models.PendingLinkConnect
 import io.unom.punktfunk.models.PendingTrust
 
@@ -44,6 +42,8 @@ internal fun ConnectPrompts(
     // ---- the parked no-PIN request ----------------------------------------------------------
     /** Non-null while a "request access" connect sits parked on the host awaiting approval. */
     awaitingHostName: String?,
+    /** The code that host lists this device under; null until it asks its operator. */
+    awaitingCode: String?,
     onCancelApproval: () -> Unit,
     // ---- speed test --------------------------------------------------------------------------
     speedTest: HostCardEntry?,
@@ -104,8 +104,7 @@ internal fun ConnectPrompts(
     }
 
     awaitingHostName?.let { hostLabel ->
-        val deviceCode = remember(identity) { identity?.deviceCode() }
-        AwaitingApprovalPrompt(hostLabel = hostLabel, deviceCode = deviceCode, onCancel = onCancelApproval)
+        AwaitingApprovalPrompt(hostLabel = hostLabel, deviceCode = awaitingCode, onCancel = onCancelApproval)
     }
 
     if (speedTest != null && speedTestTarget != null) {

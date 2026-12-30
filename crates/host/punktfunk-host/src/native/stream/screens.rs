@@ -11,6 +11,7 @@
 //! A VR session's further screen is the room screen: it shows the desktop session's own picture
 //! ([`ScreenBase::desk`]), makes no display, and runs only while a flat game does.
 
+use super::pause::{Paused, PAUSED_TURN};
 #[cfg(target_os = "linux")]
 use super::pipeline::reattach_pipeline;
 use super::pipeline::{build_pipeline_with_retry, open_video, plan_for, BuildRequest, Pipeline};
@@ -1131,12 +1132,14 @@ fn enc_of(base: &ScreenBase, run: &ScreenRun) -> EncDerive {
 /// that cannot be takes a new pipeline. A full encoder is polled first, and one still full gets
 /// no frame that tick; a new frame it did not get is still new at the next. The keyframe asks
 /// of the client and of the source go through a [`KeyframeGate`], and the client's ends the
-/// wait. A frame delivered and encoded clears `rebuilds`. An encoder that takes no new rate in
-/// place is opened anew at it under the same epoch, as often as the first screen's
-/// ([`rebuild_due`](crate::native::abr::rebuild_due)); one that does not open leaves the old one
-/// running at its rate. A screen the client moved is placed again on `display`, with no rebuild;
-/// a display whose own source moved ends the loop. The encoder draws the live pointer into a room
-/// screen whose gamescope paints none.
+/// wait. A frame delivered and encoded clears `rebuilds`, and in a pause one delivered. An
+/// encoder that takes no new rate in place is opened anew at it under the same epoch, as often as
+/// the first screen's ([`rebuild_due`](crate::native::abr::rebuild_due)); one that does not open
+/// leaves the old one running at its rate. A screen the client moved is placed again on
+/// `display`, with no rebuild; a display whose own source moved ends the loop. The encoder draws
+/// the live pointer into a room screen whose gamescope paints none. While the client shows no
+/// video the encoder gets no frame ([`super::pause`]), and the loop starts again on a keyframe
+/// once the first screen has started.
 fn stream_screen(
     base: &ScreenBase,
     run: &mut ScreenRun,
@@ -1171,6 +1174,7 @@ fn stream_screen(
     keyframes.emitted(std::time::Instant::now());
     let mut next = std::time::Instant::now();
     let mut credit = CaptureCredit::new(next);
+    let mut paused = Paused::begins(base.wire.pause.get().of_further_screen());
     if let Some(slot) = base.wire.poke(run.stream) {
         crate::capture::publish_poke(&mut **capturer, slot);
     }
@@ -1250,10 +1254,42 @@ fn stream_screen(
             c.set_forward(false);
             frame.cursor = c.overlay().filter(|c| c.visible);
         }
+        let pause = base.wire.pause.get();
+        let holds = paused.holds(pause.of_further_screen());
+        if holds {
+            // No access unit refills the budget in a pause, so the source's frame does.
+            if delivered {
+                *rebuilds = 0;
+            }
+            if super::pause::close_remote(enc) {
+                paused.closed = true;
+                inflight.clear();
+            }
+            if inflight.is_empty() && pause.of_further_screen().on {
+                base.wire.pause.wait(pause, PAUSED_TURN);
+                continue;
+            }
+        }
+        // The pause is over, and the encoder owes nothing from before it.
+        let starts = holds && inflight.is_empty();
+        if starts {
+            paused.ends(pause);
+            if std::mem::take(&mut paused.closed) {
+                let kbps = kbps(&rate);
+                *enc = match display.encoder_at(base, &**capturer, frame, geometry, kbps, *au_seq) {
+                    Ok(anew) => anew,
+                    Err(e) => return Ended::Lost(e),
+                };
+            }
+            keyframes.last = None;
+            watchdog.on_au();
+            next = std::time::Instant::now();
+        }
         // A torn reference and a closed outage each cost the picture until a keyframe.
         let asked = base.wire.take_keyframe(run.stream)
             | std::mem::take(&mut asks.idr)
-            | asks.outage.take().is_some();
+            | asks.outage.take().is_some()
+            | starts;
         if keyframes.due(asked, std::time::Instant::now()) {
             enc.request_keyframe();
         }
@@ -1270,8 +1306,9 @@ fn stream_screen(
         let mut submitted = false;
         let mut poll_err = None;
         while !submitted && poll_err.is_none() {
-            submitted = enc.can_submit();
-            if submitted {
+            let drains = holds && !starts;
+            submitted = drains || enc.can_submit();
+            if submitted && !drains {
                 owed = crate::send_pacing::owed_aus(frame, &mut **enc, au_wait);
                 if owed.is_none() {
                     let wire_index = au_seq.wrapping_add(inflight.len() as u32);
@@ -1536,6 +1573,7 @@ mod tests {
                 gamescope_cursor: false,
                 sdr10_native: false,
                 slices: 1,
+                single_reference: false,
                 mirrored: false,
                 rgb_full_range: crate::encode::RgbFullRange::BOTH,
                 studio_asked: crate::session_plan::StudioAsk::default(),
@@ -2620,6 +2658,94 @@ mod tests {
             "{most} frames owed at 250 fps, 2 s explain 500"
         );
         assert_eq!(asks.submits.last(), Some(&0), "a reset kept what it owed");
+    }
+
+    /// A pause stops a further screen's frames until the client wants video again and the first
+    /// screen has started. The next frame is a keyframe.
+    #[test]
+    fn a_further_screen_pauses_until_the_first_has_started() {
+        use std::time::{Duration, Instant};
+        let (mut base, _frames, _told, wire) = kwin_base();
+        let (send, _sent) = std::sync::mpsc::sync_channel(4096);
+        base.send = Arc::new(send);
+        let mut run = screen_run();
+        let submits = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let until = {
+            let (submits, wire) = (submits.clone(), wire.clone());
+            move |a: &EncAsks, _: &ScreenWire| {
+                submits.lock().unwrap().push((Instant::now(), a.keyframes));
+                if a.submits.len() == 3 {
+                    wire.pause.set(true);
+                    let wire = wire.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(50));
+                        wire.pause.set(false);
+                        std::thread::sleep(Duration::from_millis(200));
+                        wire.pause.first_started(wire.pause.get());
+                    });
+                }
+                a.submits.len() == 5
+            }
+        };
+        let enc = LoggedEnc {
+            asks: Arc::default(),
+            encodes: true,
+            owed: 0,
+            own: None,
+            until,
+            wire,
+            stop: run.stop.clone(),
+        };
+        let mut pipe = pipeline(quick_source(), enc);
+        let mut display = shown_on(DownDisplay::default(), &base, &run);
+        stream_screen(&base, &mut run, &mut display, &mut pipe, 0, &mut 0, &mut 0);
+        let submits = submits.lock().unwrap();
+        let [_, _, (before, asked), (after, anew), (_, last)] = submits[..] else {
+            panic!("{} submits", submits.len());
+        };
+        assert!(after - before >= Duration::from_millis(250), "ran on");
+        assert_eq!((anew, last), (asked + 1, asked + 1), "one keyframe");
+    }
+
+    /// A further screen's capture that delivers in a pause has the whole rebuild budget again.
+    /// One that dies before its first frame does not.
+    #[test]
+    fn a_further_screen_that_delivers_in_a_pause_has_the_whole_budget() {
+        use super::super::swap::tests::{frame, SMALL};
+        for (delivers, left) in [(true, 0), (false, 3)] {
+            let (base, _frames, _told, wire) = kwin_base();
+            wire.pause.set(true);
+            let mut run = screen_run();
+            let gone = Err(anyhow!("the capture is gone"));
+            let frames = delivers.then(|| Ok(Some(frame(SMALL))));
+            let capturer = pf_capture::FakeCapturer {
+                frames: frames.into_iter().chain([gone]).collect(),
+                ..quick_source()
+            };
+            let enc = LoggedEnc {
+                asks: Arc::default(),
+                encodes: true,
+                owed: 0,
+                own: None,
+                until: |_: &EncAsks, _: &ScreenWire| panic!("a frame in the pause"),
+                wire,
+                stop: run.stop.clone(),
+            };
+            let mut pipe = pipeline(capturer, enc);
+            let mut display = shown_on(DownDisplay::default(), &base, &run);
+            let rebuilds = &mut 3;
+            let ended = stream_screen(
+                &base,
+                &mut run,
+                &mut display,
+                &mut pipe,
+                0,
+                &mut 0,
+                rebuilds,
+            );
+            assert!(matches!(ended, Ended::Lost(_)));
+            assert_eq!(*rebuilds, left, "delivers {delivers}");
+        }
     }
 
     /// A full further-screen encoder is polled before it gets a frame and gets none while it

@@ -451,15 +451,18 @@ async def device_code() -> dict:
     return await _cli_json(["device-code", "--json"])
 
 
-async def trust_host(addr: str, port: int, fp: str, name: str) -> dict:
-    """Step 1 of request access: save the host pinned to the fingerprint it ADVERTISED, unpaired
-    (``punktfunk hosts add <addr:port> --fp <hex> --name <label>``).
+async def trust_host(addr: str, port: int, fp: str, name: str, pq: str = "") -> dict:
+    """Step 1 of request access: save the host pinned to the fingerprints it ADVERTISED, unpaired
+    (``punktfunk hosts add <addr:port> --fp <hex> --pq <hex> --name <label>``).
 
-    The launch that follows pins the same fingerprint, so the wait for an operator cannot be
-    answered by an impostor. Idempotent; a DIFFERENT fingerprint comes back ``refused`` and is
+    The connect that follows holds the host to ``pq``, its ML-DSA-87 fingerprint, so the wait for
+    an operator cannot be answered by an impostor. A host too old to advertise one is saved
+    without it. Idempotent; a DIFFERENT fingerprint comes back ``refused`` and is
     never overwritten. The CLI makes the write; this backend never opens the client's store.
     """
     args = ["hosts", "add", _host_ref(addr, port), "--fp", fp.strip()]
+    if pq.strip():
+        args += ["--pq", pq.strip()]
     if name.strip():
         args += ["--name", name.strip()]
     rc, _out, err = await _run_cli(args, timeout=20.0)
@@ -483,8 +486,8 @@ async def library(ref: str) -> dict:
 
 async def profiles(ref: str) -> dict:
     """Who plays on the host (``punktfunk profiles <host-ref> --json``): ``{ok, profiles: [{id,
-    display_name, accent, owner, note, picture}], picked}``, a picture a data URL or null. A host
-    without profiles answers ``unresolved``. A flag-shaped ref is refused, as in :func:`library`."""
+    display_name, accent, owner, note, picture, take_over, last_used}], picked}``, the last two
+    only when they apply, a picture a data URL or null. A host without profiles answers ``unresolved``. A flag-shaped ref is refused, as in :func:`library`."""
     ref = str(ref).strip()
     if not ref or ref.startswith("-"):
         return {"ok": False, "error": "unresolved", "detail": "bad host reference"}

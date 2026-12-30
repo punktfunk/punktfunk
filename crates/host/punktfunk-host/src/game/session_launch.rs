@@ -136,6 +136,19 @@ impl SessionLaunch {
     /// atoms of a gamescope that runs with `--steam` instead. Nothing without a title.
     pub(crate) fn start(self, at: &Landed, extras: LeaseExtras) -> Started {
         let (owner, claim) = (&self.owner, self.claim);
+        #[cfg(any(target_os = "linux", windows))]
+        let opens = (self.target.as_ref())
+            .filter(|t| t.launcher && extras.window)
+            .and_then(|t| {
+                crate::gamelease::LauncherWindows::before_launch(
+                    #[cfg(target_os = "linux")]
+                    at.compositor,
+                    &t.detect,
+                )
+            })
+            .map(crate::gamelease::WindowSource::Launcher);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let opens = None;
         let spawned = spawn(
             self.target.as_ref(),
             owner,
@@ -195,7 +208,7 @@ impl SessionLaunch {
         };
         // Gamescope names the app it shows only with `--steam`. A gamescope with a Steam beside it
         // runs without: a wait for the window would keep the client's cover over the game.
-        let window = (extras.window && !beside).then(|| {
+        let window = (extras.window && !beside && !target.launcher).then(|| {
             window_source(
                 #[cfg(target_os = "linux")]
                 at.compositor,
@@ -212,7 +225,7 @@ impl SessionLaunch {
             scope_pid: scope_pid.flatten(),
             #[cfg(target_os = "linux")]
             gamescope: at.pid.filter(|_| at.nests),
-            window: window.flatten(),
+            window: window.flatten().or(opens),
             outcome: extras.outcome,
         };
         let lease = lease(
@@ -484,6 +497,7 @@ fn await_files(
         plane: owner.plane,
         state: "launching",
         awaiting_window: false,
+        trackable: true,
         grace_remaining_s: None,
         launched_by: owner.fingerprint.clone(),
         outcome: None,
@@ -849,10 +863,15 @@ pub(in crate::game) fn spawn(
     match t.command.as_deref() {
         // The claim belongs to the launch, not to us: go back to the game's workspace rather
         // than opening an empty one beside it.
-        Some(_) if adopt => {
+        Some(cmd) if adopt => {
             out.workspace = claim
                 .and_then(|c| c.workspace())
                 .and_then(|ws| crate::library::adopt_launch_workspace(at.compositor, ws));
+            // Several games can run in one gamescope, and it shows the last one started.
+            if at.compositor.session().is_nested() {
+                let shown = crate::vdisplay::gamescope_show_running_game(cmd, at.seat);
+                tracing::info!(title = %t.game.title, shown, "running title asked onto the screen");
+            }
         }
         Some(cmd) if at.nested_spawn => {
             tracing::info!(command = %cmd, "launch nested into the per-session gamescope");
@@ -1601,6 +1620,55 @@ mod tests {
         let exited = Some(crate::events::SessionEndReason::GameExited);
         assert_eq!(start(false), (None, exited));
     }
+
+    /// The launch hands its lease a launcher's window to wait for, where the entry names what to
+    /// recognize the launcher by.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launcher_s_lease_waits_for_its_window() {
+        const TEST: &str = "a_launcher_s_lease_waits_for_its_window";
+        if !launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let window = |detect| {
+            let launch = SessionLaunch {
+                owner: owner("fp-launcher"),
+                target: Some(LaunchTarget {
+                    launcher: true,
+                    detect,
+                    ..target("custom:launcher")
+                }),
+                claim: None,
+                stamp: None,
+                life: crate::lifecycle::Lifecycle::new(),
+                after_exit: Arc::new(|| {}),
+            };
+            let at = Landed {
+                // Its list reads as empty where none runs.
+                compositor: crate::vdisplay::Compositor::Hyprland,
+                nests: true,
+                spawned_here: true,
+                seat: None,
+                pid: None,
+                names_steam_game: false,
+                joined: false,
+            };
+            let extras = LeaseExtras {
+                window: true,
+                ..LeaseExtras::default()
+            };
+            seen::take();
+            let _lease = launch.start(&at, extras).expect("a lease");
+            let steps = seen::take().into_iter();
+            steps.last().and_then(|step| match step {
+                seen::Step::Lease { window, .. } => window,
+                _ => None,
+            })
+        };
+        let named = crate::library::DetectSpec::exe("/nowhere/launcher");
+        assert_eq!(window(named), Some("launcher"));
+        assert_eq!(window(crate::library::DetectSpec::default()), None);
+    }
 }
 
 /// What a plane hands this layer, recorded per thread so a test reads it without a display. A
@@ -1791,6 +1859,8 @@ pub(crate) mod seen {
             crate::gamelease::WindowSource::Toplevels { .. } => "toplevels",
             #[cfg(target_os = "linux")]
             crate::gamelease::WindowSource::Gamescope { .. } => "gamescope",
+            #[cfg(target_os = "linux")]
+            crate::gamelease::WindowSource::Launcher(_) => "launcher",
         }
     }
 }
@@ -1804,6 +1874,7 @@ pub(crate) mod seen {
 pub(crate) mod launch_rows {
     use super::seen;
     use crate::events::Plane;
+    pub(crate) use crate::test_support::{in_scratch_child, in_scratch_child_with};
     use punktfunk_core::config::GamepadPref;
     use punktfunk_core::quic::LaunchOutcomeKind as Told;
 
@@ -2322,51 +2393,5 @@ pub(crate) mod launch_rows {
     /// window under the guard's fingerprint.
     pub(crate) fn reclaimable(fp: &str, id: Option<&str>) -> bool {
         !crate::gamelease::readopt(Some(fp), id).is_empty()
-    }
-
-    /// Set on the child only.
-    const CHILD: &str = "PF_LAUNCH_ROWS_CHILD";
-
-    /// `true` in a child of this test binary whose config dir is scratch, where the test body
-    /// runs. In the parent it runs that child for `test` of `module` and returns `false`. The
-    /// library, the settings and the launch records are process-wide, and a launch writes play
-    /// time to the config dir.
-    pub(crate) fn in_scratch_child(module: &str, test: &str) -> bool {
-        in_scratch_child_with(module, test, &[])
-    }
-
-    /// [`in_scratch_child`], with `vars` set in the child's environment.
-    pub(crate) fn in_scratch_child_with(module: &str, test: &str, vars: &[(&str, &str)]) -> bool {
-        if std::env::var_os(CHILD).is_some() {
-            return true;
-        }
-        let dir = tempfile::tempdir().expect("scratch config dir");
-        let module = module.split_once("::").expect("crate::module").1;
-        let mut child =
-            std::process::Command::new(std::env::current_exe().expect("this test binary"));
-        child.args(["--exact", &format!("{module}::{test}"), "--nocapture"]);
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("PUNKTFUNK_") {
-                child.env_remove(key);
-            }
-        }
-        // To a file, not a pipe: the games a row starts hold their copy open for 30 s.
-        let log = dir.path().join("child.log");
-        let file = std::fs::File::create(&log).expect("child log");
-        let status = child
-            .env(CHILD, "1")
-            .env("PUNKTFUNK_CONFIG_DIR", dir.path())
-            .envs(vars.iter().copied())
-            .stdout(file.try_clone().expect("child log"))
-            .stderr(file)
-            .status()
-            .expect("run the child");
-        let stdout = std::fs::read_to_string(&log).unwrap_or_default();
-        assert!(status.success(), "{stdout}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child ran no test: {stdout}"
-        );
-        false
     }
 }

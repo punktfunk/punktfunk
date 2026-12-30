@@ -70,6 +70,8 @@ pub(crate) struct BoxFacts {
     pub steam_box: Option<PathBuf>,
     /// Where Steam registers itself. Read only when `steam_box` is `None`.
     pub steam_registered: Option<PathBuf>,
+    /// The Steam at the desk is older than the links that keep the seats' Steams apart from it.
+    pub steam_older: bool,
     pub seat_sound: bool,
     pub has_seats: bool,
 }
@@ -190,6 +192,7 @@ pub(crate) fn report_rows(facts: BoxFacts) -> Vec<Diagnostic> {
     rows.push(steam_row(
         facts.steam_box.as_deref(),
         facts.steam_registered.as_deref(),
+        facts.steam_older,
     ));
     if facts.has_seats && !facts.seat_sound {
         rows.push(
@@ -301,7 +304,16 @@ fn pin_row(pin: Option<Result<(), BackendError>>) -> Diagnostic {
 }
 
 /// Where the box's Steam is, as seats see it. Seats copy only a Steam in its usual folder.
-fn steam_row(installed: Option<&Path>, registered: Option<&Path>) -> Diagnostic {
+fn steam_row(installed: Option<&Path>, registered: Option<&Path>, older: bool) -> Diagnostic {
+    if older {
+        return Diagnostic::warning(
+            "steam",
+            "Steam was already open on this PC when seats came on, so links and game starts don't \
+             reach a Steam that is open on a seat. Quit Steam once on the PC and on the seats, then \
+             open it again.",
+        )
+        .worded("seatcheck_steam_older");
+    }
     if let Some(dir) = installed {
         return Diagnostic::info(
             "steam",
@@ -597,6 +609,7 @@ mod tests {
             pin: Some(Ok(())),
             steam_box: Some(PathBuf::from(r"C:\Program Files (x86)\Steam")),
             steam_registered: None,
+            steam_older: false,
             seat_sound: true,
             has_seats: true,
         }
@@ -1022,6 +1035,20 @@ mod tests {
             (
                 Info,
                 "Steam isn't installed, so seats have no Steam.".into()
+            )
+        );
+        let older = report_rows(BoxFacts {
+            steam_older: true,
+            ..healthy()
+        });
+        assert_eq!(
+            pick(&older, "steam"),
+            (
+                Warning,
+                "Steam was already open on this PC when seats came on, so links and game starts \
+                 don't reach a Steam that is open on a seat. Quit Steam once on the PC and on the \
+                 seats, then open it again."
+                    .into()
             )
         );
     }

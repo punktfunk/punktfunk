@@ -5,5 +5,8 @@ pub use punktfunk_ffi;
 
 #[cfg(target_vendor = "apple")]
 mod console;
+/// cbindgen:ignore
+#[cfg(target_vendor = "apple")]
+mod menu_sound;
 #[cfg(target_vendor = "apple")]
 mod sides;

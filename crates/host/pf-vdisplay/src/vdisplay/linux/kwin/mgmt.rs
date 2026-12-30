@@ -980,6 +980,18 @@ pub(crate) fn others_of_ours(sess: Option<&mut Session>, ours: &str) -> Option<b
     Some((sess.state.devices.values()).any(|d| d.name.as_deref().is_some_and(other)))
 }
 
+/// Wait until `sess` shows no output whose name is `replaced`: at most a second, since a caller
+/// that dropped them goes on either way.
+pub(crate) fn await_gone(sess: Option<&mut Session>, replaced: impl Fn(&str) -> bool) {
+    let Some(sess) = sess else { return };
+    let gone = sess.pump_until(Instant::now() + Duration::from_secs(1), |st| {
+        !(st.devices.values()).any(|d| d.name.as_deref().is_some_and(&replaced))
+    });
+    if !gone {
+        tracing::warn!("KWin still lists an output this host let go of");
+    }
+}
+
 /// The newest output named exactly `name`. On a connection opened before the create
 /// ([`watch`]) this is the one just created, even when a predecessor shares its name
 /// and, after KWin restored the stored mode, its size.
@@ -1591,7 +1603,7 @@ mod tests {
                 "Virtual-punktfunk-prio",
                 (1280, 720),
                 kind,
-                |p| restore = super::super::union_restore(p.to_vec(), &pre_enabled),
+                |p| restore = super::super::to_restore(p, &pre_enabled, &Default::default()),
             );
             println!("{head} streaming: {:?}", live_priorities());
             let _ = outputs::reenable(&restore);

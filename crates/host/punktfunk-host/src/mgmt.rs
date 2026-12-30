@@ -220,6 +220,8 @@ pub(crate) struct MgmtState {
     /// fingerprint a paired browser stored. `None` only if the identity could not be parsed, in
     /// which case the device lane refuses rather than binding to nothing.
     identity_fingerprint: Option<[u8; 32]>,
+    /// SHA-256 of this host's ML-DSA-87 certificate, which people compare. `None` as above.
+    pq_fingerprint: Option<[u8; 32]>,
     /// On a door, the seats it passes calls to ([`owner::pass_on`]). `None` on every other host.
     door: Option<Arc<dyn Seats>>,
     /// A seat host's person token and the sessions it opened. `None` on every other host.
@@ -270,12 +272,18 @@ pub async fn run(
         auth = "mTLS (paired cert) or bearer (required)",
         "management API listening over HTTPS (docs at /api/docs, spec at /api/v1/openapi.json)"
     );
-    // The channel binding a device signs: this host's own leaf, which is the fingerprint a
-    // browser stored when it paired. Parsed once here rather than per request.
-    let identity_fingerprint = x509_parser::pem::parse_x509_pem(identity.cert_pem.as_bytes())
-        .ok()
-        .map(|(_, pem)| crate::https::sha256(&pem.contents));
-    if identity_fingerprint.is_none() {
+    // The first is the channel binding a device signs: this host's own leaf, which is the
+    // fingerprint a browser stored when it paired. Parsed once here rather than per request.
+    use punktfunk_core::quic::endpoint;
+    let fingerprints = endpoint::fingerprint_of_pem(&identity.cert_pem)
+        .and_then(|name| {
+            Ok([
+                name,
+                endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem)?,
+            ])
+        })
+        .ok();
+    if fingerprints.is_none() {
         tracing::warn!("the host identity did not parse — browsers cannot use the device lane");
     }
     let plugin_tokens: PluginTokens = Arc::new(RwLock::new(opts.plugin_tokens));
@@ -291,7 +299,7 @@ pub async fn run(
         crate::client_logs::default_dir(),
         pf_paths::config_dir(),
         gamestream_enabled,
-        identity_fingerprint,
+        fingerprints,
         browser_plane,
         pf_paths::seat::box_library_dir().is_some(),
         pf_paths::seat::role()
@@ -365,7 +373,8 @@ fn app(
     // Root for `plugin-run/` and `plugin-access-pending.json`; test-injected.
     config_dir: std::path::PathBuf,
     gamestream_enabled: bool,
-    identity_fingerprint: Option<[u8; 32]>,
+    // SHA-256 of the host's P-256 certificate and of its ML-DSA-87 one.
+    fingerprints: Option<[[u8; 32]; 2]>,
     // Whether the WebTransport plane is running. State only for `cors::enabled`, so it is not
     // on `MgmtState` — no handler asks.
     browser_plane: bool,
@@ -390,7 +399,8 @@ fn app(
         tray_token,
         port,
         device_auth: device_auth::DeviceAuth::default(),
-        identity_fingerprint,
+        identity_fingerprint: fingerprints.map(|[name, _]| name),
+        pq_fingerprint: fingerprints.map(|[_, pq]| pq),
         access: Arc::new(crate::plugins::access::AccessStore::open(
             config_dir.clone(),
         )),

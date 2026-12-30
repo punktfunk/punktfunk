@@ -12,25 +12,26 @@
 //! supplies the video reference for A/V sync. See `design/hi-res-audio.md` and
 //! `design/audio-latency-overhaul.md` for the full policy.
 
+use crate::audio_format::{surround_format, DeviceFormat};
 use crate::audio_policy::{
-    grant_matches, grown, heard_at, ladder_for, sent, DecodeExit, Next, NoDevice, OpenRung, Perf,
-    Sharing, Supervisor, XrunGrowth, REOPEN_ATTEMPTS,
+    grant_matches, grown, heard_at, ladder_for, outruns_the_clock, sent, takes_session_id,
+    DecodeExit, Next, NoDevice, OpenRung, Perf, Sharing, Supervisor, XrunGrowth, REOPEN_ATTEMPTS,
 };
 use crate::sys::sysprop;
 use ndk::audio::{
-    AudioCallbackResult, AudioContentType, AudioDirection, AudioFormat, AudioPerformanceMode,
-    AudioSharingMode, AudioStream, AudioStreamBuilder, AudioUsage,
+    AudioCallbackResult, AudioContentType, AudioDirection, AudioError, AudioFormat,
+    AudioPerformanceMode, AudioSharingMode, AudioStream, AudioStreamBuilder, AudioUsage, SessionId,
 };
 use punktfunk_core::audio::plane::{PlaneDecoder, PlaneFormat};
 use punktfunk_core::audio::AudioPlayout;
 use punktfunk_core::client::{AudioPacket, NativeClient};
 use punktfunk_core::error::PunktfunkError;
 use std::collections::VecDeque;
-use std::ffi::c_void;
+use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// What one playback open attempt yields: the output, plus both halves of the PCM hand-off — the
 /// sender the decode thread fills and the receiver that returns drained buffers for refill.
@@ -42,6 +43,7 @@ struct LiveStream {
     tx: SyncSender<Vec<f32>>,
     free_rx: Receiver<Vec<f32>>,
     rung: OpenRung,
+    format: DeviceFormat,
 }
 
 /// The device a session plays into. Dropping it closes the stream or releases the track.
@@ -52,13 +54,13 @@ enum Output {
 }
 
 impl Output {
-    /// `(rate, channels, f32)` as granted, for [`arm`]'s check against the session.
-    fn granted(&self) -> (i32, i32, bool) {
+    /// `(rate, channels, format is the asked one)`, for [`arm`]'s check against the session.
+    fn granted(&self, format: DeviceFormat) -> (i32, i32, bool) {
         match self {
             Output::AAudio(s) => (
                 s.sample_rate(),
                 s.channel_count(),
-                s.format() == AudioFormat::PCM_Float,
+                s.format() == AudioFormat::from(format.aaudio()),
             ),
             Output::Track(t) => (t.granted.rate_hz, t.granted.channels, true),
         }
@@ -139,6 +141,8 @@ struct Counters {
     /// start watchdog in [`arm`] needs: a device that is pulling but un-primed still ticks this,
     /// a stream that opened into the void ticks nothing at all.
     callbacks: AtomicU64,
+    /// Frames the device asked for, silence included, for [`outruns_the_clock`].
+    frames_pulled: AtomicU64,
 }
 
 /// Whether the A/V sync loop runs this session. `false` leaves `JitterPolicy`'s sync target at
@@ -216,34 +220,71 @@ type SetChannelMaskFn = unsafe extern "C" fn(*mut c_void, u32);
 fn set_channel_mask_fn() -> Option<SetChannelMaskFn> {
     static SET_MASK: OnceLock<Option<SetChannelMaskFn>> = OnceLock::new();
     *SET_MASK.get_or_init(|| {
-        // SAFETY: the `ndk` audio wrapper links `libaaudio.so`, so `dlopen` only bumps its
-        // refcount (process-lifetime handle; null is checked). The type is the NDK header's.
-        unsafe {
-            let lib = libc::dlopen(c"libaaudio.so".as_ptr(), libc::RTLD_NOW);
-            if lib.is_null() {
-                None
-            } else {
-                crate::sym::<SetChannelMaskFn>(lib, c"AAudioStreamBuilder_setChannelMask")
-            }
-        }
+        // SAFETY: the type is the NDK header's.
+        unsafe { aaudio_sym::<SetChannelMaskFn>(c"AAudioStreamBuilder_setChannelMask") }
     })
 }
 
-/// `builder` set to the wire layout: the channel count, plus AAudio's speaker mask above stereo.
+/// A symbol of `libaaudio.so`; `None` where the device's library lacks it.
 ///
-/// From API 29 a count alone opens more than two channels as an index mask, with no speaker
-/// positions, so a stereo output keeps FL/FR and drops the rest. AAudio's mask bits are WASAPI's,
-/// in wire order. API 29–31 have no mask, and surround plays through [`crate::audio_track`].
-///
-/// Surround also takes a session ID, which AAudio serves only off MMAP. A shared MMAP endpoint
-/// opens at its first stream's layout and leaves a 5.1 mix to the HAL; off MMAP, AudioFlinger
-/// downmixes it or routes it to a multichannel output.
-fn with_layout(builder: AudioStreamBuilder, channels: u8) -> AudioStreamBuilder {
-    let builder = builder.channel_count(i32::from(channels));
-    if channels <= 2 {
-        return builder;
+/// # Safety
+/// `F` must be the C signature of `name`.
+unsafe fn aaudio_sym<F: Copy>(name: &CStr) -> Option<F> {
+    // SAFETY: the `ndk` audio wrapper links `libaaudio.so`, so `dlopen` only bumps its refcount
+    // (process-lifetime handle; null is checked). The caller vouches for `F`.
+    unsafe {
+        let lib = libc::dlopen(c"libaaudio.so".as_ptr(), libc::RTLD_NOW);
+        if lib.is_null() {
+            None
+        } else {
+            crate::sym::<F>(lib, name)
+        }
     }
-    let builder = builder.session_id(None);
+}
+
+// bool AAudioStream_isMMapUsed(AAudioStream*)  (AAudioTesting.h; exported, in no NDK header)
+type IsMmapUsedFn = unsafe extern "C" fn(*mut c_void) -> bool;
+
+/// Whether `stream` plays through AAudio's MMAP path, past AudioFlinger's mixer. `None` where the
+/// library does not say.
+fn uses_mmap(stream: &AudioStream) -> Option<bool> {
+    // SAFETY: the type is the platform header's, and `stream` is open for the whole call.
+    unsafe {
+        let is_mmap = aaudio_sym::<IsMmapUsedFn>(c"AAudioStream_isMMapUsed")?;
+        Some(is_mmap(stream.as_ptr().cast()))
+    }
+}
+
+/// The player's "Low-latency audio" switch. Kotlin stores it before every connect and whenever
+/// the setting changes, so each output this process opens reads the same answer.
+static LOW_LATENCY_AUDIO: AtomicBool = AtomicBool::new(true);
+
+/// `NativeBridge.nativeSetLowLatencyAudio`: what [`output_builder`] reads from now on. A stream
+/// that is already open keeps its route.
+pub(crate) fn set_low_latency_audio(on: bool) {
+    LOW_LATENCY_AUDIO.store(on, Ordering::Relaxed);
+}
+
+/// A builder for an output of `channels`, on the route [`takes_session_id`] picks. Every output
+/// this app opens starts here: a session's, the rate check before it and the console's sounds,
+/// so one switch moves all three.
+///
+/// Above stereo the builder carries AAudio's speaker mask. From API 29 a count alone opens more
+/// than two channels as an index mask, with no speaker positions, so a stereo output keeps FL/FR
+/// and drops the rest. AAudio's mask bits are WASAPI's, in wire order. API 29–31 have no mask,
+/// and surround plays through [`crate::audio_track`].
+pub(crate) fn output_builder(channels: u8) -> Result<AudioStreamBuilder, AudioError> {
+    let builder = AudioStreamBuilder::new()?
+        .direction(AudioDirection::Output)
+        .channel_count(i32::from(channels));
+    let builder = if takes_session_id(channels, LOW_LATENCY_AUDIO.load(Ordering::Relaxed)) {
+        builder.session_id(None)
+    } else {
+        builder
+    };
+    if channels <= 2 {
+        return Ok(builder);
+    }
     if let Some(set_mask) = set_channel_mask_fn() {
         // SAFETY: the pointer is the live builder `builder` owns. A mask set after the count wins.
         unsafe {
@@ -253,7 +294,7 @@ fn with_layout(builder: AudioStreamBuilder, channels: u8) -> AudioStreamBuilder 
             )
         };
     }
-    builder
+    Ok(builder)
 }
 
 /// Check before `Hello` whether this device plays the requested rate without resampling.
@@ -265,15 +306,15 @@ fn with_layout(builder: AudioStreamBuilder, channels: u8) -> AudioStreamBuilder 
 /// one plays as sent.
 ///
 /// Never starts the stream, and drops it immediately. `channels` is the requested layout because
-/// the host-resolved layout does not exist until `Welcome`. It carries playback's speaker mask:
-/// a 5.1 mask can route to another output than a bare count, at another rate.
+/// the host-resolved layout does not exist until `Welcome`. [`output_builder`] gives it
+/// playback's speaker mask and route: either can reach another output, at another rate.
 pub fn output_rate_is_openable(rate_hz: u32, channels: u8) -> bool {
-    let built = AudioStreamBuilder::new().map(|b| {
-        let channels = punktfunk_core::audio::normalize_channels(channels);
-        with_layout(b.direction(AudioDirection::Output), channels)
-            // The same f32 device format playback uses — see `try_open`. The wire depth is a wire
-            // fact and never reaches AAudio, so probing at 24-bit would be probing the wrong thing.
-            .format(AudioFormat::PCM_Float)
+    // A running [`discards_surround`] test holds the output this asks about.
+    drop(DISCARDS.lock());
+    let channels = punktfunk_core::audio::normalize_channels(channels);
+    let built = output_builder(channels).map(|b| {
+        // The f32 device format playback uses. The wire depth never reaches AAudio.
+        b.format(AudioFormat::PCM_Float)
             .sharing_mode(AudioSharingMode::Shared)
             .performance_mode(AudioPerformanceMode::LowLatency)
             .open_stream()
@@ -321,6 +362,8 @@ struct OpenCtx<'a> {
     playout: AudioPlayout,
     hard_cap_max: usize,
     game_audio: bool,
+    /// The sample format to open the device in: float, or [`device_surround_format`]'s answer.
+    format: DeviceFormat,
     counters: &'a Arc<Counters>,
     sync: &'a Arc<punktfunk_core::audio::AudioSyncCell>,
     /// Set by the AAudio error callback or a failed track write when the device goes — see
@@ -340,17 +383,14 @@ enum ArmError {
     NotPulling,
 }
 
-/// Log the configuration a stream actually came up with.
+/// Log the configuration a stream came up with: the granted modes beside the asked rung.
 ///
-/// The GRANTED modes, which need not be the ones asked for: AAudio may resolve an Exclusive
-/// request to Shared and LowLatency to None, and `perf != LowLatency` means it fell to a legacy
-/// path with different burst behaviour. Printing both sides is what lets a field log distinguish
-/// that from plain jitter.
+/// AAudio may resolve an Exclusive request to Shared and LowLatency to None. `mmap` tells the
+/// two LowLatency paths apart, which leave the device through different HAL code. `session`
+/// says who chose: with an ID, [`output_builder`] asked for the mixer; `none` beside `mmap=no`
+/// is a device with no MMAP output. `device` is the output AudioFlinger routed the stream to.
 ///
-/// [`arm`] refuses any rung whose granted rate is not the one the session negotiated, because
-/// playing a 96 kHz wire through a 48 kHz stream is the wrong audio (`design/hi-res-audio.md`
-/// §9). So this line can only print the rate the session resolved: it is the log proof that the
-/// device really opened at the rate the `Welcome` claimed.
+/// The rate is always the session's: [`arm`] refuses a rung whose granted rate differs.
 fn log_started(live: &LiveStream, proven: bool) {
     let s = match &live.output {
         Output::AAudio(s) => s,
@@ -370,12 +410,18 @@ fn log_started(live: &LiveStream, proven: bool) {
         }
     };
     log::info!(
-        "audio: AAudio started rate={} ch={} fmt={:?} perf={:?} share={:?} burst={} buf={}/{} (asked {:?}{})",
+        "audio: AAudio started rate={} ch={} fmt={:?} perf={:?} share={:?} mmap={} session={} device={} burst={} buf={}/{} (asked {:?}{})",
         s.sample_rate(),
         s.channel_count(),
         s.format(),
         s.performance_mode(),
         s.sharing_mode(),
+        uses_mmap(s).map_or("?", |m| if m { "yes" } else { "no" }),
+        match s.session_id() {
+            SessionId::None => "none".to_string(),
+            SessionId::Allocated(id) => id.to_string(),
+        },
+        s.device_id(),
         s.frames_per_burst(),
         s.buffer_size_in_frames(),
         s.buffer_capacity_in_frames(),
@@ -467,7 +513,7 @@ fn arm(
     prove_pulling: Option<&AtomicBool>,
 ) -> Result<(), ArmError> {
     grant_matches(
-        live.output.granted(),
+        live.output.granted(live.format),
         live.rung.rate,
         fmt.rate_hz,
         fmt.channels,
@@ -563,24 +609,7 @@ fn supervise_format(
     // consumes the target), the decode thread owns the timestamps (so it computes the target).
     // Atomics (`AudioSyncCell`), because the callback must not block on the thread that decodes.
     let sync: Arc<punktfunk_core::audio::AudioSyncCell> = Arc::default();
-    // API 29–31 open surround as channel indices with no mask to fix it, so an `AudioTrack`
-    // plays it. API 28 still derives the speakers from the count.
-    let no_mask =
-        fmt.channels > 2 && crate::sys::sdk_int() >= 29 && set_channel_mask_fn().is_none();
-    let track = no_mask && crate::audio_track::available();
-    if no_mask && !track {
-        log::warn!("audio: no Java VM for an AudioTrack — surround opens as channel indices");
-    }
-    // Either signal counts. Kotlin's `FEATURE_LEANBACK` is the authoritative one; the sysprop
-    // catches a device reached through some path that did not pass the flag, and neither answering
-    // simply keeps the phone ladder.
-    let ladder = ladder_for(
-        is_tv || is_tv_device(),
-        fmt.rate_hz,
-        track,
-        sysprop(c"debug.punktfunk.audio_sharing").as_deref(),
-        sysprop(c"debug.punktfunk.audio_perf").as_deref(),
-    );
+    let ladder = open_ladder(fmt, is_tv);
     // The one line that says what this session actually resolved — the `Welcome`'s answer, not the
     // request. A report of "hi-res is on but it sounds the same" is triaged from here: `codec=0`
     // means the host declined and the session is ordinary Opus, and the host's own log says why.
@@ -606,6 +635,12 @@ fn supervise_format(
     };
     while !shutdown.load(Ordering::Relaxed) {
         let disconnected = Arc::new(AtomicBool::new(false));
+        // Asked per open: the sink can change between two, and its formats with it.
+        let format = if fmt.channels > 2 {
+            device_surround_format(fmt, game_audio, is_tv, shutdown)
+        } else {
+            DeviceFormat::Float
+        };
         let ctx = OpenCtx {
             fmt,
             playout,
@@ -614,6 +649,7 @@ fn supervise_format(
             // 44 100 Hz: the cap is a hard ceiling on latency.
             hard_cap_max: fmt.ms_samples(playout.tuning.hard_cap_ms),
             game_audio,
+            format,
             counters: &counters,
             sync: &sync,
             disconnected: &disconnected,
@@ -678,6 +714,149 @@ fn supervise_format(
     carry.filter(|pkt| pkt.new_format.is_some())
 }
 
+/// [`ladder_for`] on this device.
+fn open_ladder(fmt: PlaneFormat, is_tv: bool) -> Vec<OpenRung> {
+    // API 29–31 open surround as channel indices with no mask to fix it, so an `AudioTrack`
+    // plays it. API 28 still derives the speakers from the count.
+    let no_mask =
+        fmt.channels > 2 && crate::sys::sdk_int() >= 29 && set_channel_mask_fn().is_none();
+    let track = no_mask && crate::audio_track::available();
+    if no_mask && !track {
+        log::warn!("audio: no Java VM for an AudioTrack — surround opens as channel indices");
+    }
+    // Either signal counts. Kotlin's `FEATURE_LEANBACK` is the authoritative one; the sysprop
+    // catches a device reached through some path that did not pass the flag, and neither answering
+    // simply keeps the phone ladder.
+    ladder_for(
+        is_tv || is_tv_device(),
+        fmt.rate_hz,
+        track,
+        sysprop(c"debug.punktfunk.audio_sharing").as_deref(),
+        sysprop(c"debug.punktfunk.audio_perf").as_deref(),
+    )
+}
+
+/// How long [`discards_surround`] listens to an output that keeps real time.
+const DISCARD_TEST: Duration = Duration::from_secs(2);
+
+/// [`discards_surround`]'s answer, kept until the app restarts. Locked while the test runs, so a
+/// session that starts meanwhile waits for the output and the answer.
+static DISCARDS: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Test surround ahead of the first session, on a thread of its own. `channels` is the setting.
+pub fn test_surround(channels: u8, game_audio: bool, is_tv: bool) {
+    let fmt = PlaneFormat::from_welcome(
+        punktfunk_core::quic::AUDIO_CODEC_PCM,
+        punktfunk_core::audio::SAMPLE_RATE_HZ,
+        24,
+        channels,
+        0,
+        0,
+    );
+    let test = move || device_surround_format(fmt, game_audio, is_tv, &AtomicBool::new(false));
+    let thread = std::thread::Builder::new().name("pf-audio-test".into());
+    if let Err(e) = thread.spawn(test) {
+        log::warn!("audio: surround test did not start ({e})");
+    }
+}
+
+/// Whether the output accepts surround in `format` and then discards it, which its list of
+/// formats does not say. Plays silence, since the pace shows without sound. `None` when no output
+/// opened or it went away, so the next session asks again.
+fn discards_surround(
+    fmt: PlaneFormat,
+    format: DeviceFormat,
+    game_audio: bool,
+    is_tv: bool,
+    shutdown: &AtomicBool,
+) -> Option<bool> {
+    let playout = AudioPlayout {
+        tuning: punktfunk_core::audio::JitterTuning::AAUDIO,
+        format: fmt,
+    };
+    let (counters, disconnected) = (Arc::<Counters>::default(), Arc::<AtomicBool>::default());
+    let ctx = OpenCtx {
+        fmt,
+        playout,
+        hard_cap_max: fmt.ms_samples(playout.tuning.hard_cap_ms),
+        game_audio,
+        format,
+        counters: &counters,
+        sync: &Arc::default(),
+        disconnected: &disconnected,
+        shutdown,
+    };
+    let live = open_any(&open_ladder(fmt, is_tv), &ctx)?;
+    let (started, before) = (
+        Instant::now(),
+        counters.frames_pulled.load(Ordering::Relaxed),
+    );
+    let answer = loop {
+        nap(shutdown, 50);
+        let frames = counters.frames_pulled.load(Ordering::Relaxed) - before;
+        let elapsed = started.elapsed();
+        if outruns_the_clock(frames, elapsed.as_millis() as u64, fmt.rate_hz) {
+            break Some(true);
+        }
+        if shutdown.load(Ordering::Relaxed) || disconnected.load(Ordering::Relaxed) {
+            break None;
+        }
+        if elapsed >= DISCARD_TEST {
+            break Some(false);
+        }
+    };
+    live.output.stop();
+    drop(live);
+    log::info!("audio: silent {format:?} surround test — discarded: {answer:?}");
+    // Some devices hand a stream opened right after a close to the stereo mixer.
+    nap(shutdown, REOPEN_SETTLE_MS);
+    answer
+}
+
+/// [`surround_format`] for the current sink, with the device's answers logged. A format deeper
+/// than 16 bits must pass [`discards_surround`] once per app start.
+///
+/// 24- and 32-bit are asked only where AAudio plays surround: [`crate::audio_track`] writes
+/// neither, and Android has no name for them below API 31.
+fn device_surround_format(
+    fmt: PlaneFormat,
+    game_audio: bool,
+    is_tv: bool,
+    shutdown: &AtomicBool,
+) -> DeviceFormat {
+    use DeviceFormat::{Float, Pcm16, Pcm24, Pcm32};
+    let deep = set_channel_mask_fn().is_some();
+    let listed: Vec<DeviceFormat> = [Pcm32, Pcm24, Pcm16, Float]
+        .into_iter()
+        .filter(|&format| deep || matches!(format, Pcm16 | Float))
+        .filter(|&format| {
+            crate::audio_track::plays_direct(&crate::audio_track::TrackConfig {
+                rate_hz: fmt.rate_hz,
+                channels: fmt.channels,
+                low_latency: false,
+                game_audio,
+                format,
+            })
+        })
+        .collect();
+    let lists = |f| listed.contains(&f);
+    let mut format = surround_format(fmt.bits, lists);
+    if format != Pcm16 && lists(format) && lists(Pcm16) {
+        let mut answer = DISCARDS.lock().unwrap_or_else(PoisonError::into_inner);
+        if answer.is_none() {
+            *answer = discards_surround(fmt, format, game_audio, is_tv, shutdown);
+        }
+        if *answer == Some(true) {
+            format = Pcm16;
+        }
+    }
+    log::info!(
+        "audio: {} ch multichannel output takes {listed:?} — using {format:?}",
+        fmt.channels
+    );
+    format
+}
+
 /// What the decoded-frame counter is called in the log lines: `opus` on the Opus plane, `pcm` on
 /// the lossless one, so a lossless session is visibly a different line.
 fn plane_counter_key(fmt: PlaneFormat) -> &'static str {
@@ -724,6 +903,9 @@ struct Render {
     free_tx: SyncSender<Vec<f32>>,
     channels: usize,
     ring: VecDeque<f32>,
+    format: DeviceFormat,
+    /// One callback's f32 on an integer device, before the conversion. `None` on a float device.
+    scratch: Option<Vec<f32>>,
     policy: punktfunk_core::audio::JitterPolicy,
     xrun: XrunGrowth,
 }
@@ -734,6 +916,7 @@ impl Render {
             fmt,
             playout,
             hard_cap_max,
+            format,
             ..
         } = *ctx;
         let channels = usize::from(fmt.channels);
@@ -752,6 +935,8 @@ impl Render {
             free_tx,
             channels,
             ring,
+            format,
+            scratch: (format != DeviceFormat::Float).then(|| Vec::with_capacity(hard_cap_max)),
             policy,
             xrun: XrunGrowth::default(),
         }
@@ -774,11 +959,24 @@ impl Render {
         if data.is_null() {
             return AudioCallbackResult::Stop;
         }
-        // SAFETY: AAudio provides `num_frames * channel_count` f32 slots at non-null `data`.
-        // `arm` verified the granted channel count and PCM_Float format; checked arithmetic above
-        // rejected nonpositive or unrepresentable lengths before this slice was formed.
-        let out = unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), want) };
-        self.fill(out, num_frames);
+        // `scratch` is `Some` exactly when the stream was asked for an integer format.
+        if let Some(mut pcm) = self.scratch.take() {
+            pcm.resize(want, 0.0);
+            self.fill(&mut pcm, num_frames);
+            // SAFETY: AAudio provides `num_frames * channel_count` samples at non-null `data`, and
+            // `arm` refuses a grant that is not the asked format and channel count. `want` is that
+            // product, checked above, and the device's buffer holds `want` whole samples, so the
+            // byte count fits. Bytes have no alignment.
+            let out = unsafe {
+                std::slice::from_raw_parts_mut(data.cast::<u8>(), want * self.format.bytes())
+            };
+            self.format.write(&pcm, out);
+            self.scratch = Some(pcm);
+        } else {
+            // SAFETY: as above, for the asked PCM_Float.
+            let out = unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), want) };
+            self.fill(out, num_frames);
+        }
         self.grow_on_xrun(s);
         AudioCallbackResult::Continue
     }
@@ -792,6 +990,9 @@ impl Render {
 
     /// Drain the decoded chunks into the ring, run the jitter policy, and hand AAudio `out`.
     fn fill(&mut self, out: &mut [f32], num_frames: i32) {
+        self.counters
+            .frames_pulled
+            .fetch_add(num_frames as u64, Ordering::Relaxed);
         // Drain WITHOUT freeing on the RT thread: `drain(..)` empties each Vec but keeps its
         // capacity, then the empty buffer is handed back for reuse. The only RT-thread free is
         // the rare case where the recycle channel is momentarily full.
@@ -884,7 +1085,10 @@ fn log_no_configuration(fmt: PlaneFormat) {
 /// A `track` rung feeds the same ring to an `AudioTrack` writer instead of an AAudio callback.
 fn try_open(rung: OpenRung, ctx: &OpenCtx) -> Result<LiveStream, String> {
     let OpenCtx {
-        fmt, game_audio, ..
+        fmt,
+        game_audio,
+        format,
+        ..
     } = *ctx;
     let channels = fmt.channels;
     let (tx, rx) = sync_channel::<Vec<f32>>(RING_CHUNKS);
@@ -901,6 +1105,7 @@ fn try_open(rung: OpenRung, ctx: &OpenCtx) -> Result<LiveStream, String> {
             channels,
             low_latency: rung.perf == Perf::LowLatency,
             game_audio,
+            format,
         };
         let fill = Box::new(move |out: &mut [f32]| render.pull(out));
         let track = crate::audio_track::Track::open(&cfg, ctx.disconnected.clone(), fill)?;
@@ -909,26 +1114,20 @@ fn try_open(rung: OpenRung, ctx: &OpenCtx) -> Result<LiveStream, String> {
             tx,
             free_rx,
             rung,
+            format,
         });
     }
     let callback = move |s: &AudioStream, data: *mut c_void, num_frames: i32| {
         render.callback(s, data, num_frames)
     };
 
-    let builder = AudioStreamBuilder::new()
-        .map_err(|e| e.to_string())?
-        .direction(AudioDirection::Output);
     // The wire order (FL FR FC LFE RL RR SL SR) is AAudio's speaker-bit order, so with the mask
-    // `with_layout` sets this is an IDENTITY mapping — no permute.
-    let builder = with_layout(builder, channels)
-        // ⚠ The DEVICE format is f32 on BOTH planes, deliberately — this is not an oversight
-        // left over from the Opus-only era. Core decodes each plane to interleaved f32 (libopus
-        // `decode_float`; `pcm::to_f32` normalises 16/24-bit codes by their full scale), so a
-        // 24-bit session already arrives as floats and asking AAudio for PCM_I24_PACKED would
-        // mean quantising them BACK — a second rounding, of the very samples the plane exists to
-        // deliver unrounded. It would also be unreachable here: that format is API 31, above this
-        // client's minSdk-28 floor. The wire depth is a WIRE fact; it never reaches the HAL.
-        .format(AudioFormat::PCM_Float);
+    // `output_builder` sets, the channels map one to one.
+    let builder = output_builder(channels)
+        .map_err(|e| e.to_string())?
+        // Core decodes both planes to f32, and the device takes that as it is. Surround asks for
+        // the format that reaches a multichannel output.
+        .format(AudioFormat::from(format.aaudio()));
     // The rate is per-rung: an explicit request (honoured or the open fails — AAudio never
     // substitutes silently) or, on the last rate rung, nothing at all, letting the HAL name its
     // own. `arm` holds an unspecified rung to the session's rate afterwards, so "let AAudio
@@ -974,6 +1173,7 @@ fn try_open(rung: OpenRung, ctx: &OpenCtx) -> Result<LiveStream, String> {
         tx,
         free_rx,
         rung,
+        format,
     })
 }
 

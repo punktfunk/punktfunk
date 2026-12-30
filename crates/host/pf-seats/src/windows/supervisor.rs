@@ -16,6 +16,7 @@
 //!   account belongs to its person. A start refuses while one exists, and nothing logs it off.
 
 use super::lent::Lent;
+use super::steam_sessions::SeatEvent;
 use super::step::{
     marked_session, session_mark, Action, Look, Observation, Probe, State, START_TIMEOUT,
 };
@@ -179,6 +180,7 @@ impl Supervisor {
             pads: Arc::clone(&self.pads),
             keeper: None,
             session: None,
+            steam: None,
             launch: None,
             gate: None,
             host: None,
@@ -274,11 +276,6 @@ impl Supervisor {
         {
             runtimes.remove(&key);
         }
-        let idle = runtimes.is_empty();
-        drop(runtimes);
-        if idle {
-            super::steam::restore_registration();
-        }
         Ok(RuntimeStatus::stopped())
     }
 
@@ -369,11 +366,6 @@ impl Supervisor {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         runtimes.retain(|_, runtime| !runtime.lock().finished());
-        let idle = runtimes.is_empty();
-        drop(runtimes);
-        if idle {
-            super::steam::restore_registration();
-        }
     }
 }
 
@@ -480,6 +472,8 @@ struct Rig {
     keeper: Option<(ChildProcess, Job)>,
     /// The account's active session, which the cycle's children start in.
     session: Option<u32>,
+    /// The session's own Steam event, dropped after the logoff.
+    steam: Option<SeatEvent>,
     launch: Option<Launch>,
     gate: Option<GateRun>,
     host: Option<ChildProcess>,
@@ -613,6 +607,8 @@ impl Rig {
         if let Err(error) = marked {
             tracing::warn!(seat = %seat.id, %error, "seat session not marked");
         }
+        self.steam = None;
+        self.steam = Some(SeatEvent::open(id, &seat.account));
         // The profile exists once the session does. A first copy runs beside the start; the seat's
         // Steam titles start once it lands, and its launchers are pointed at it then.
         let share = seat.kind.supervisor_owns_account();
@@ -803,6 +799,7 @@ impl Rig {
         if let Err(error) = logoff_owned(&self.root, &self.accounts, &self.seat, signed_in) {
             tracing::warn!(seat = %self.seat.id, %error, "seat session not logged off");
         }
+        self.steam = None;
         self.pads.seat_session(self.seat.id.as_str(), None);
     }
 }

@@ -87,9 +87,9 @@ account, only the player can install plugins and set [hooks](/docs/automation#ho
 
 ## Steam on a seat
 
-Each seat has its own copy of the PC's Steam, because Windows runs only one Steam at a time under its
-usual name. Punktfunk makes the copy the first time the seat starts. Steam games can't start on that
-seat until the copy is ready.
+Each seat has its own copy of the PC's Steam, so each player has their own sign-in and settings.
+Punktfunk makes the copy the first time the seat starts. Steam games can't start on that seat until
+the copy is ready.
 
 - **Sign in to Steam once on each seat.** One Steam account can play on only one seat at a time, so
   each player needs their own. [Steam Families](https://store.steampowered.com/families) shares the
@@ -103,20 +103,15 @@ A seat gets new non-Steam games the next time it starts. **Stop** it under **Pro
 again when its player connects. Do the same if nobody had signed in to Steam on the seat when it
 started. **Doctor** lists the games that seats don't get, and why.
 
-### Open Steam the right way
+### Steam on the PC and on seats at the same time
 
-On a seat, open Steam from the **Steam** icon on the desktop or in the Start menu, or start a game from
-Punktfunk's library. `steam://` links and Steam's own start with Windows work too. All of these open
-the seat's own copy.
+Steam runs on the PC and on every seat side by side. Open and close it on each in any order: from its
+icon, a `steam://` link, Punktfunk's library or another launcher. On a seat, all of these use the
+seat's own copy.
 
-Don't start `steam.exe` from `C:\Program Files (x86)\Steam` in File Explorer, and don't pin it to the
-taskbar. That opens the PC's own Steam and closes the other one.
-
-Two more things to know:
-
-- Start Steam on the PC itself before anyone plays on a seat. Starting it later closes a seat's Steam.
-- When Steam is already open on a seat, shortcuts, links and Punktfunk's library can't start a game in
-  it. Open Steam from its icon beside the clock, and start the game there.
+If Steam was open on the PC when you turned seats on, close it there and open it again before anyone
+plays on a seat. Otherwise, links, shortcuts and Punktfunk's library can't start a game in a Steam
+that is already open on a seat. **Doctor** says so while that is the case.
 
 ## Games from other launchers
 
@@ -213,11 +208,6 @@ and created again, remove the profile and add it again.
 The app connected to a seat directly. Remove the seat's host card, connect to the PC itself and
 pick the profile.
 
-### Steam closes on another seat
-
-That Steam was started as the PC's own, from `steam.exe` itself. Start Steam from the **Steam**
-icon on the desktop or in the Start menu, or from Punktfunk's library.
-
 ### A game loses its controller when someone else switches apps
 
 The game reads controllers through Microsoft GameInput, which gives them to the app that came to the
@@ -244,10 +234,12 @@ seats, but it doesn't block them. So a few things differ from Linux:
   DirectInput or GameInput there, don't list it.
 - **Xbox controllers.** Games on the PC's desktop that use Windows.Gaming.Input still list a given
   Xbox controller.
+- **Bluetooth.** A Bluetooth controller disconnects when you change who uses it, and when its seat
+  stops. If it doesn't reconnect by itself, turn it back on.
 - **Sound.** The controller's own sound device stays with the PC. A DualSense's speaker and audio
   haptics don't work on the seat.
-- **Right after you plug it in,** the PC's desktop can list the controller for a moment. An app that
-  opens it in that moment keeps it until you unplug the controller or give it to someone else.
+- **Right after you connect it,** the PC's desktop can list the controller for a moment. An app that
+  opens it in that moment keeps it until you disconnect the controller or give it to someone else.
 
 ### A seat has no sound
 

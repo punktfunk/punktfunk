@@ -974,14 +974,16 @@ jobs:
         env:
           SETTLE: "8" # Simulators settle slower than a local run
         run: |
-          # Independent invocations: one platform failing skips it, not the other.
-          bash tools/screenshots.sh ios  || echo "::warning::iOS (iPhone 6.9\") screenshots skipped"
-          bash tools/screenshots.sh ipad || echo "::warning::iPad 13\" screenshots skipped"
+          # Every platform gets its turn, then a missing one fails the job.
+          missing=0
+          bash tools/screenshots.sh ios  || { echo "::error::no iPhone 6.9\" screenshots"; missing=1; }
+          bash tools/screenshots.sh ipad || { echo "::error::no iPad 13\" screenshots"; missing=1; }
           # tvOS shoots only the scenes that exist there — the 06–09 gamepad-console scenes are
           # compiled out on tvOS (native focus engine), and an unknown name = a normal app launch.
           SCENES="01-stream 02-hosts 15-library-touch 05-settings 03-pair" \
-            bash tools/screenshots.sh tvos || echo "::warning::Apple TV screenshots skipped"
+            bash tools/screenshots.sh tvos || { echo "::error::no Apple TV screenshots"; missing=1; }
           echo "Produced:"; ls -la screenshots || true
+          exit "$missing"
 
       - name: Shut the Simulators down (leaked booted sims once piled up 846 deep)
         if: always()

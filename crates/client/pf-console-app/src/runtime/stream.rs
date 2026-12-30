@@ -18,6 +18,7 @@ use pf_client_core::shortcuts::{key_events, resolve, Action, Client, Device, Pha
 use pf_console_ui::theme;
 use pf_console_ui::widgets::KeyMsg;
 use pf_console_ui::{StreamFacts, StreamUi};
+use punktfunk_core::audio::pad_mix::set_speaker_volume;
 use punktfunk_core::client::{NativeClient, PunktfunkEndReason, Redial};
 use punktfunk_core::hud::StatsVerbosity;
 use punktfunk_core::input::{InputEvent, InputKind, PadMouseMode};
@@ -26,7 +27,7 @@ use punktfunk_core::quic::v2::hello::{ScreenEcho, ScreenWish};
 use super::connect::{self, ConnectOutcome};
 use super::keys::KeyRouter;
 use super::motion::MotionRouter;
-use super::pads::{has_touchpad, resolve_kind, PadRouter, Routed, SLOTS};
+use super::pads::{has_touchpad, pad_id, resolve_kind, PadRouter, Routed, SLOTS};
 use super::rich::RichPads;
 use super::rumble::Rumble;
 use super::stats::Stats;
@@ -88,6 +89,7 @@ struct InputStart {
     input: InputSender,
     kind: GamepadType,
     output: (u32, u32),
+    rumble: Rumble,
     uplink: Arc<Uplink>,
 }
 
@@ -129,12 +131,12 @@ fn input_loop(
         input,
         mut kind,
         mut output,
+        mut rumble,
         uplink,
     } = start;
     let input = &input;
     let mut motion = MotionRouter::default();
     let mut touch = TouchRouter::default();
-    let mut rumble = Rumble::default();
     let mut coils = Coils::default();
     let mut rich_pads = RichPads::default();
     let mut batch: Vec<PadSample> = Vec::new();
@@ -479,6 +481,7 @@ fn redial(
         let _ = app.display.frame(&mut |_| {});
     }
     let native = super::menu::native_mode(app);
+    target.take_over = false;
     let pending = connect::spawn(app, target.clone(), settings.clone(), native, false).ok()?;
     while !pending.is_finished() {
         let _ = app.display.frame(&mut |_| {});
@@ -594,6 +597,13 @@ fn stream(
     let router = PadRouter::new(&shortcuts, &actions, app.title.face);
     let keys = KeyRouter::new(&shortcuts, &actions);
     pads.stream_starts(settings);
+    for slot in 0..SLOTS as u8 {
+        let pad = pad_id(&PadSample {
+            slot,
+            ..PadSample::default()
+        });
+        set_speaker_volume(slot, settings.pad_speaker_volume(&pad));
+    }
     // The start line names the chords of the device in hand: a pad's where one is connected.
     let mut in_hand = Vec::new();
     pads.poll(&mut in_hand);
@@ -610,6 +620,7 @@ fn stream(
             input: connected.input(),
             kind: pad_type,
             output: app.display.size(),
+            rumble: Rumble::new(settings.pad_rumble),
             uplink: perf.uplink.clone(),
         },
     );
@@ -675,6 +686,7 @@ fn stream(
     let mut scale = chrome_scale(height, size);
     let period = Duration::from_nanos(app.display.refresh().period_ns());
     app.display.set_stream(true, Fit::Contain);
+    app.display.set_sharpen(settings.sharpen);
 
     let started = Instant::now();
     ui.begin(started);

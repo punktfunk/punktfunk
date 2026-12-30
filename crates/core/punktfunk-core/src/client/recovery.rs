@@ -364,6 +364,15 @@ impl RecoveryDriver {
         self.own = false;
     }
 
+    /// The next frame is a keyframe after a stretch with no video: no frame before it is lost,
+    /// so none is asked for, and no freeze waits for one.
+    pub fn restart(&mut self) {
+        *self = RecoveryDriver {
+            all_intra: self.all_intra,
+            ..RecoveryDriver::default()
+        };
+    }
+
     /// The freeze is up.
     pub fn holding(&self) -> bool {
         self.gate.as_ref().is_some_and(ReanchorGate::is_holding)
@@ -883,6 +892,7 @@ mod rfi_recovery_tests {
 mod driver_tests {
     use super::{
         Decoded, FrameOrder, RecoveryAsk, RecoveryDriver, RecoveryEvent as E, RecoveryStep,
+        RFI_THROTTLE,
     };
     use crate::packet::{FLAG_SOF, USER_FLAG_RECOVERY_ANCHOR, USER_FLAG_RECOVERY_POINT};
     use crate::reanchor::{AnchorEvidence, LocalRecovery};
@@ -1030,6 +1040,27 @@ mod driver_tests {
                 (1, RecoveryAsk::Rfi(101, 101)),
                 (41, RecoveryAsk::Rfi(104, 108))
             ]
+        );
+    }
+
+    /// A frame far past the last one is no loss after a restart.
+    #[test]
+    fn a_restart_owes_no_frame_from_before_it() {
+        let t = Instant::now();
+        let mut d = engaged();
+        let _ = d.step(au(1), t);
+        assert_ne!(
+            d.step(au(5), t).ask,
+            RecoveryAsk::None,
+            "frames 2 to 4 are lost"
+        );
+        d.restart();
+        assert!(!d.pending());
+        d.engage(3);
+        let step = d.step(au(90), t + RFI_THROTTLE);
+        assert_eq!(
+            (step.ask, step.hold, step.gap),
+            (RecoveryAsk::None, false, 0)
         );
     }
 

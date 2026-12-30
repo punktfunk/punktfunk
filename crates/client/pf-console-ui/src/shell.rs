@@ -37,6 +37,7 @@ use anyhow::Result;
 use pf_client_core::console::OverlayAction;
 use pf_client_core::haptics::{Feel, Hands};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
+use pf_client_core::menu_sound::{Font, Sink, Sound, Walk};
 use pf_client_core::start;
 use pf_client_core::trust;
 use skia_safe::{Canvas, Color4f, Image};
@@ -388,6 +389,11 @@ pub(crate) struct Shell {
     stepped: f64,
     /// Cues no input call returned: a finger's, and results that arrive later.
     feels: VecDeque<Feel>,
+    /// Takes the menu's sounds. `None` on a host that plays none.
+    sounds: Option<Sink>,
+    walk: Walk,
+    /// The sound font of the input at hand, where a screen lets it be heard before it is picked.
+    trying: Option<Font>,
     chip: Option<String>,
     /// The sides, once the host splits the screen ([`Self::set_sides`]): the hint tray offers
     /// the map and the board groups by side. `None` is a host with no sides.
@@ -510,6 +516,9 @@ impl Shell {
             hands: None,
             stepped: f64::NEG_INFINITY,
             feels: VecDeque::new(),
+            sounds: None,
+            walk: Walk::default(),
+            trying: None,
             chip: None,
             split: None,
             map: None,
@@ -610,12 +619,17 @@ impl Shell {
                 self.start = None;
             }
             SessionPhase::Connecting
-            | SessionPhase::AwaitingApproval
+            | SessionPhase::AwaitingApproval(_)
             | SessionPhase::LaunchRefused(_) => {}
         }
         match phase {
             SessionPhase::Connecting => {}
-            SessionPhase::AwaitingApproval => self.session_awaiting_approval(),
+            SessionPhase::AwaitingApproval(code) => {
+                if !code.is_empty() {
+                    self.device.code = Some(code.to_string());
+                }
+                self.session_awaiting_approval()
+            }
             SessionPhase::Streaming => self.session_streaming(),
             SessionPhase::Ended(outcome) => self.session_ended(outcome),
             SessionPhase::Reconnecting(msg) => self.session_reconnecting(msg),
@@ -866,7 +880,7 @@ impl Shell {
                 }
                 self.show_toast(text);
             }
-            Event::DeviceCode(code) => self.device.code = Some(code),
+            Event::DeviceCode(code) => self.device.code = Some(code).filter(|c| !c.is_empty()),
             Event::Update(update) => self.device.update = Some(*update),
             Event::Testing { on, pad } => {
                 self.events.clear(Timer::TestLeave);
@@ -918,6 +932,7 @@ impl Shell {
             }
             Event::TitleListed(game) => self.hold_listed(&game),
             Event::LaunchRefused(why) => self.hold_step(hold::Event::Refused(why)),
+            Event::FirstPicture => self.first_picture(),
             Event::LocalLaunch(answer) => self.hold_step(hold::Event::Local(answer)),
             Event::TitleStatus(read) => self.hold_step(hold::Event::Status(read)),
             Event::Shelf => self.status_step(status::Event::Shelf),
@@ -941,6 +956,7 @@ impl Shell {
             | Timer::LaunchStall
             | Timer::LaunchNoLease
             | Timer::LaunchLimit
+            | Timer::LauncherShown
             | Timer::LaunchGone => self.hold_step(hold::Event::Due(timer)),
             Timer::SeatPoll => self.seat_step(seat::Event::PollDue),
             Timer::StatusPoll => self.status_step(status::Event::RestOver),
@@ -982,6 +998,11 @@ impl Shell {
                 Effect::ReadsFromNow => self.events.reads_from_now(&self.library),
                 Effect::Dial(intent) => self.dial(*intent, None),
                 Effect::Prompt(intent, error) => self.prompt_unlock(*intent, error),
+                Effect::AskTakeOver(intent, body) => {
+                    let ask = crate::screens::prompt::Question::take_over(*intent, &body);
+                    let ask = crate::view::Hosted::of(ask);
+                    self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
+                }
                 Effect::DropSeatWake => self.events.drop_seat_wake(&self.console),
                 Effect::DropProfiles(fp) => self.events.drop_profiles(&self.console, &fp),
                 Effect::ShowOrder if !order => {
@@ -1130,10 +1151,16 @@ impl Shell {
     }
 
     /// A pairing ended. Its answer reaches the Pair screen on top only when that screen sent the
-    /// request.
+    /// request. A list that waited for this host's pairing is asked for again.
     fn paired(&mut self, answer: PairStatus) {
         let req = &answer.req;
         let asked = matches!(self.stack.last(), Some(Screen::Pair(p)) if p.sent(req));
+        let waiting = Events::wants_pairing(&self.library);
+        let refetch = (self.hosts.iter()).find(|h| {
+            let paired = matches!(&answer.phase, PairPhase::Paired { key } if *key == h.key);
+            paired && waiting.as_ref() == Some(&h.fp_hex)
+        });
+        let refetch = refetch.map(ConsoleCmd::fetch_library);
         self.pair_step(match answer.phase {
             PairPhase::Idle | PairPhase::Busy => return,
             PairPhase::Failed(why) => pair::Event::Failed { why, asked },
@@ -1147,6 +1174,9 @@ impl Shell {
             },
         });
         self.pair_moved();
+        if let Some(fetch) = refetch {
+            self.send_cmd(fetch);
+        }
     }
 
     fn pair_moved(&mut self) {
@@ -1475,27 +1505,58 @@ impl Shell {
             return None;
         }
         match self.let_ok_go() {
-            Some(false) => {
-                let pulse = self.menu_event(MenuEvent::Confirm);
-                self.felt(pulse)
-            }
+            Some(false) => self.menu_event(MenuEvent::Confirm),
             _ => None,
         }
     }
 
-    /// The pulse a pad may play: none while Controller rumble is off.
+    /// The pulse a hand may feel: none while Controller rumble is off.
     pub(crate) fn felt(&self, pulse: Option<MenuPulse>) -> Option<MenuPulse> {
         pulse.filter(|_| self.settings.pad_rumble)
     }
 
-    /// `pulse` as the hands that acted feel it: none when what acted last has no actuator in
-    /// a hand. `ev` is the event that raised it: a move left or right plays in that hand. A
-    /// step [`REPEAT_S`] behind the last is a held direction's repeat and plays softer.
+    /// Takes the menu's sounds from here on. The Customize screen then offers the fonts.
+    pub(crate) fn play_sounds_on(&mut self, sink: Sink) {
+        self.sounds = Some(sink);
+        self.device.menu_sounds = true;
+    }
+
+    /// Plays `cue` in the font in force, or in the one being tried, and says which. A stream
+    /// has the output to itself.
+    fn sound(&mut self, cue: MenuPulse, dir: Option<MenuDir>, gain: f32) -> Font {
+        let Some(sink) = &self.sounds else {
+            return Font::Original;
+        };
+        let stored = || Font::of(&self.settings.menu_sounds);
+        let font = self.trying.unwrap_or_else(stored);
+        let screen = self.tab.index() + self.stack.len() - 1;
+        let clip = self.walk.clip(cue, dir, screen);
+        if font != Font::Original && !self.in_stream {
+            sink(Sound::Play { font, clip, gain });
+        }
+        font
+    }
+
+    /// The stream shows from here on, and what still rings of the menu fades.
+    fn enter_stream(&mut self) {
+        self.in_stream = true;
+        if let Some(sink) = &self.sounds {
+            sink(Sound::Hush);
+        }
+    }
+
+    /// Every cue comes through here once: it is heard, and what comes back is `pulse` as the
+    /// hands that acted feel it. `None` when what acted last has no actuator in a hand. `ev` is
+    /// the event that raised it: a move left or right plays in that hand. A step [`REPEAT_S`]
+    /// behind the last is a held direction's repeat and plays softer.
     pub(crate) fn feel(&mut self, pulse: MenuPulse, ev: Option<MenuEvent>) -> Option<Feel> {
-        let hands = self.hands?;
-        let pan = match ev {
-            Some(MenuEvent::Move(MenuDir::Left)) => -1.0,
-            Some(MenuEvent::Move(MenuDir::Right)) => 1.0,
+        let dir = match ev {
+            Some(MenuEvent::Move(dir)) => Some(dir),
+            _ => None,
+        };
+        let pan = match dir {
+            Some(MenuDir::Left) => -1.0,
+            Some(MenuDir::Right) => 1.0,
             _ => 0.0,
         };
         let mut gain = 1.0;
@@ -1506,11 +1567,13 @@ impl Shell {
             }
             self.stepped = t;
         }
+        let font = self.sound(pulse, dir, gain);
         Some(Feel {
-            cue: pulse,
-            hands,
+            cue: self.felt(Some(pulse))?,
+            hands: self.hands?,
             pan,
             gain,
+            ticks: font == Font::Original,
         })
     }
 
@@ -1525,7 +1588,7 @@ impl Shell {
     /// Queues a cue no input call returns: a finger's press, a result that arrives later. A
     /// host that never drains keeps the newest [`FEELS_KEPT`].
     pub(crate) fn cue(&mut self, pulse: MenuPulse) {
-        let Some(feel) = self.felt(Some(pulse)).and_then(|p| self.feel(p, None)) else {
+        let Some(feel) = self.feel(pulse, None) else {
             return;
         };
         if self.feels.len() == FEELS_KEPT {
@@ -1587,13 +1650,13 @@ impl Shell {
         if ev == MenuEvent::Confirm {
             self.dip();
         }
-        let pulse = self.menu_event(ev);
-        self.felt(pulse)
+        self.menu_event(ev)
     }
 
     /// [`Self::handle_menu`] without the Confirm dip.
     fn menu_event(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
         self.last_input = Instant::now();
+        self.trying = None;
         self.sync();
         if let Some(map) = &mut self.map {
             let action = map.menu(ev);
@@ -1733,6 +1796,7 @@ impl Shell {
     /// takeover card's, sits above the screens: a pointer has no face buttons. What a finger
     /// does plays through [`Self::cue`]; a mouse has no hands to play it in.
     pub(crate) fn pointer(&mut self, p: Pointer) -> bool {
+        self.trying = None;
         self.sync();
         // Surface pixels → last frame's safe-area space.
         let p = Pointer {
@@ -1905,7 +1969,9 @@ impl Shell {
             S::X if !repeat && !editing => MenuEvent::Tertiary,
             _ => return false,
         };
-        self.handle_menu(ev); // no pad to pulse
+        if let Some(pulse) = self.handle_menu(ev) {
+            self.feel(pulse, Some(ev)); // heard; no hands to feel it
+        }
         true
     }
 
@@ -2102,6 +2168,7 @@ impl Shell {
             }
             // The service holds the pad session only while this slot names its request.
             ConsoleCmd::PadSession { req, host_name, .. } => {
+                self.device.code = None;
                 let status = PadSessionStatus {
                     req: req.clone(),
                     name: host_name.clone(),
@@ -2111,6 +2178,7 @@ impl Shell {
                 self.console.put_pad_session(Some(status.clone()));
                 self.pad_session = Some(status);
             }
+            ConsoleCmd::RequestAccess { .. } => self.device.code = None,
             _ => {}
         }
         self.bus.send(cmd);
@@ -2190,6 +2258,7 @@ impl Shell {
     }
 
     fn apply(&mut self, fx: Outbox) {
+        self.trying = fx.font.or(self.trying);
         for cmd in fx.cmds {
             if let ConsoleCmd::FetchProfiles { fp_hex, .. } = &cmd {
                 self.events.drop_profiles(&self.console, fp_hex);
@@ -2313,14 +2382,23 @@ impl Shell {
     }
 
     /// Back on the tab strip. The same button backs out of every screen, so exit is a
-    /// question, not a press. Where the device cannot quit the press does nothing, and a TV
-    /// remote's Menu is the system's (`at_root`).
+    /// question, not a press; where the device offers its power, exit is a row of that menu.
+    /// Where the device cannot quit the press does nothing, and a TV remote's Menu is the
+    /// system's (`at_root`).
     fn ask_exit(&mut self) -> Option<MenuPulse> {
+        use crate::screens::{power::PowerMenu, prompt::Question};
+        use crate::view::Hosted;
         if !self.device.can_quit() {
             return Some(MenuPulse::Boundary);
         }
-        let exit = crate::view::Hosted::of(crate::screens::prompt::Question::exit());
-        self.apply_nav(Nav::Push(Box::new(Screen::Prompt(exit))));
+        let actions = self.console.device_actions();
+        let screen = if actions.is_empty() {
+            Screen::Prompt(Hosted::of(Question::exit()))
+        } else {
+            let menu = PowerMenu::new(actions, &self.hosts, &self.settings);
+            Screen::Power(Hosted::of(menu))
+        };
+        self.apply_nav(Nav::Push(Box::new(screen)));
         Some(MenuPulse::Open)
     }
 
@@ -2474,6 +2552,9 @@ fn stand_in_games() -> Vec<crate::library::LibraryGame> {
         developer: None,
         year: None,
         genres: Vec::new(),
+        description: None,
+        players: None,
+        art: Default::default(),
         age_ratings: Vec::new(),
         stats: None,
         running: i == 1,

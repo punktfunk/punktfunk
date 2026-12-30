@@ -1,7 +1,8 @@
-//! Desk pads: a game controller plugged into this PC, given to one profile's seat. Mounted under
-//! `/profiles`, admin lane only: the physical desk is the box's, so the operator alone moves a
-//! pad. The seat supervisor reads the hardware and decides what may be given; nothing a caller
-//! says about a pad counts. The name the operator gives one lives here, not in the supervisor.
+//! Desk pads: a game controller plugged into this PC or connected to it over Bluetooth, given to
+//! one profile's seat. Mounted under `/profiles`, admin lane only: the physical desk is the box's,
+//! so the operator alone moves a pad. The seat supervisor reads the hardware and decides what may
+//! be given; nothing a caller says about a pad counts. The name the operator gives one lives here,
+//! not in the supervisor.
 
 use super::profiles::{refused, seat_error, seat_of, seats_now, unexpected};
 use super::shared::*;
@@ -20,7 +21,7 @@ pub(crate) enum DeskPadState {
     Parked,
 }
 
-/// A game controller plugged into this PC, or one a profile holds.
+/// A game controller plugged into this PC or connected over Bluetooth, or one a profile holds.
 #[derive(Serialize, ToSchema, Debug)]
 pub(crate) struct DeskPad {
     /// Names the controller in `PUT /profiles/pads/{key}`. Stable across a replug and a restart.
@@ -39,7 +40,9 @@ pub(crate) struct DeskPad {
     /// The USB product id.
     #[schema(example = 4868)]
     product_id: u16,
-    /// Plugged in now. A controller a profile holds stays listed while it is unplugged.
+    /// Connected over Bluetooth, with no cable or receiver.
+    bluetooth: bool,
+    /// Plugged in or connected now. A controller a profile holds stays listed while it isn't.
     present: bool,
     state: DeskPadState,
     /// The profile it is given to.
@@ -148,6 +151,7 @@ async fn rows(st: &MgmtState, pads: Vec<pf_seats::ipc::DeskPad>) -> DeskPads {
         .map(|pad| DeskPad {
             profile: pad.seat.as_ref().and_then(profile_of),
             label: labels.get(&pad.key).cloned(),
+            bluetooth: pf_seats::model::bluetooth_pad_key(&pad.key),
             key: pad.key,
             name: pad.name,
             vendor_id: pad.vendor_id,
@@ -168,8 +172,9 @@ async fn rows(st: &MgmtState, pads: Vec<pf_seats::ipc::DeskPad>) -> DeskPads {
 
 /// List the controllers plugged into this PC
 ///
-/// Every game controller plugged into the PC that can be given to a profile, and every one a
-/// profile holds, plugged in or not. A keyboard, a mouse or any other device is never listed.
+/// Every game controller plugged into the PC or connected to it over Bluetooth that can be given
+/// to a profile, and every one a profile holds, connected or not. A keyboard, a mouse or any
+/// other device is never listed.
 /// A host that can't give controllers away answers `supported: false`. Admin lane only.
 #[utoipa::path(
     get,
@@ -202,8 +207,8 @@ pub(crate) async fn list_desk_pads(State(st): State<Arc<MgmtState>>) -> Response
 /// With a profile: only that profile's seat sees the controller, from its next start or at once
 /// when it runs, and this PC's own desktop and every other seat stop seeing it. With `null`: it
 /// plays at this PC's desktop again. Either way the controller reconnects once. A controller a
-/// profile holds stays that profile's while it is unplugged; giving one away needs it plugged
-/// in. Answers the list as it is after. Admin lane only.
+/// profile holds stays that profile's while it is unplugged or off; giving one away needs it
+/// plugged in or connected. Answers the list as it is after. Admin lane only.
 #[utoipa::path(
     put,
     path = "/profiles/pads/{key}",

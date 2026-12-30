@@ -120,6 +120,7 @@ impl ConsoleHost {
         opts: ConsoleOptions,
         entry: ConsoleEntry,
         store: Arc<SnapshotStore>,
+        sounds: Option<pf_client_core::menu_sound::Sink>,
     ) -> std::io::Result<ConsoleHost> {
         let shared = Arc::new(Shared::new());
         let handles = ConsoleHandles::new();
@@ -133,7 +134,10 @@ impl ConsoleHost {
                 let loop_shared = thread_shared.clone();
                 let dead_bus = thread_handles.bus.clone();
                 let run = move || -> Result<()> {
-                    let console = Console::new(opts, entry, &thread_handles)?;
+                    let mut console = Console::new(opts, entry, &thread_handles)?;
+                    if let Some(sounds) = sounds {
+                        console.play_sounds_on(sounds);
+                    }
                     render_loop(console, loop_shared, thread_store, thread_handles.bus)
                 };
                 // A panic ends the thread as an error does: Kotlin must hear of both, or it

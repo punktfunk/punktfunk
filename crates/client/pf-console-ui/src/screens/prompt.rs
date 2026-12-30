@@ -6,7 +6,8 @@
 //! can drop a reply to a question it no longer holds. The shell's own questions answer nobody:
 //! [`Question::exit`]'s yes quits, [`Question::reset_settings`]'s resets,
 //! [`Question::hdr_without_headroom`]'s turns HDR on, [`Question::second_stream`]'s
-//! joins a side, [`Question::wifi_lock`]'s keeps the Wi-Fi on one access point.
+//! joins a side, [`Question::wifi_lock`]'s keeps the Wi-Fi on one access point,
+//! [`Question::take_over`]'s dials the connect it holds.
 //!
 //! [`Question`] is the screen's state, and [`Question::step`] the one place it acts. [`view`] is
 //! what it looks like.
@@ -15,7 +16,7 @@ use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
 use crate::screens::preset::Scope;
 use crate::screens::settings::rows;
-use crate::screens::{Ctx, Outbox, ScreenState};
+use crate::screens::{ConnectIntent, Ctx, Outbox, ScreenState};
 use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::sides::SideId;
 
@@ -42,6 +43,8 @@ enum Own {
     JoinSide(Vec<SideId>),
     /// Row 0 turns the Wi-Fi lock on; any answer ends the asking.
     WifiLock,
+    /// Row 1 dials this connect, taking its profile over; row 0, Cancel, is where focus begins.
+    TakeOver(Box<ConnectIntent>),
 }
 
 pub(crate) struct Question {
@@ -142,6 +145,17 @@ impl Question {
         )
     }
 
+    /// "Play on this device instead?", before `intent` dials a profile somebody else uses.
+    pub(crate) fn take_over(intent: ConnectIntent, body: &str) -> Question {
+        use pf_l10n::{client, common};
+        Self::own(
+            Own::TakeOver(Box::new(intent)),
+            client::profile_take_over_title(),
+            body,
+            &[common::common_cancel(), client::profile_take_over_confirm()],
+        )
+    }
+
     fn answer(&self, choice: Option<usize>, ctx: &mut Ctx, fx: &mut Outbox) {
         match &self.own {
             Some(Own::Exit) => fx.quit = choice == Some(0),
@@ -160,6 +174,12 @@ impl Question {
                 ctx.write(|c| {
                     c.settings.answer_wifi_lock(choice == Some(0));
                     true
+                });
+            }
+            Some(Own::TakeOver(intent)) => {
+                fx.connect = (choice == Some(1)).then(|| ConnectIntent {
+                    take_over: true,
+                    ..(**intent).clone()
                 });
             }
             None => fx.cmds.push(ConsoleCmd::PromptAnswer {
@@ -230,6 +250,27 @@ mod tests {
             bed.pad(*ev);
         }
         bed.fx
+    }
+
+    /// The pad's first OK lands on Cancel, which dials nothing; Down then OK dials with the flag.
+    #[test]
+    fn a_take_over_needs_cancel_passed() {
+        let row = crate::model::HostRow::fixture("aa11", "Desk");
+        let down = MenuEvent::Move(MenuDir::Down);
+        for (events, yes) in [
+            (&[MenuEvent::Confirm][..], false),
+            (&[MenuEvent::Back][..], false),
+            (&[down, MenuEvent::Confirm][..], true),
+        ] {
+            let intent = ConnectIntent::to_host(&row, None);
+            let mut bed = bed(Question::take_over(intent, "iPad is playing as Kid."));
+            for ev in events {
+                bed.pad(*ev);
+            }
+            let dials = bed.fx.connect.map(|i| i.take_over);
+            assert_eq!(dials, yes.then_some(true), "{events:?}");
+            assert!(matches!(bed.fx.nav, Some(Nav::Pop)));
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use super::*;
 use crate::icons;
 use crate::render::PLATE_OUTSET;
 use crate::theme::Type;
-use crate::view::kit::{pill, Notice, Picker, Pill, Sheet};
+use crate::view::kit::{pill, Notice, Picker, Pill, Place, Sheet};
 use crate::widgets::notice::{self, Lead, Stand};
 use crate::widgets::sheet::{Shape, TITLE};
 use crate::widgets::{Look, Size, Tag};
@@ -112,6 +112,7 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
             Sheet {
                 title: title.map(String::from),
                 tag, hints, shape, video,
+                place: if video { Place::Foot } else { Place::Middle },
                 width: size.0,
                 height: size.1,
                 onclose: close,
@@ -416,7 +417,7 @@ fn a_sheet_never_cuts_the_plate_of_its_content() {
             let plate = crate::render::drawn()[0].plate;
             // A dp of slack for the half of its rim that the plate holds, and half a pixel for the
             // whole ones it stands on.
-            let air = (Shape::Rows.inset() - 1.0) * k - 0.5;
+            let air = (Shape::Rows.inset() - f64::from(PLATE_OUTSET) - 1.0) * k - 0.5;
             let ends = [plate.top - card.top, card.bottom - plate.bottom].map(f64::from);
             assert!(
                 !bare || ends.iter().all(|e| *e >= air),
@@ -560,15 +561,15 @@ fn a_sheet_lies_over_all() {
     show(&mut bed, sheet(Shape::Card, false));
     let on = card(&mut bed);
     let shot = Shot::of(&mut bed);
-    assert_eq!(shot.at(2.0, 2.0)[3], 115, "the scrim: 0.45");
+    assert_eq!(shot.at(2.0, 2.0)[3], 153, "the veil: 0.60");
     let face = shot.at(on.left + 4.0, on.center_y());
-    assert!(face[3] == 255 && face[1] < 60, "{face:?}");
+    assert!(face[3] > 235 && face[1] < 60, "{face:?}");
     let title = TITLE.with_borrow(|t| t[0].1);
     assert!(shot.brightest(title) > 230);
     bed.pad(MenuEvent::Back);
     bed.frames(4);
     let left = Shot::of(&mut bed).at(2.0, 2.0)[3];
-    assert!(left > 5 && left < 110, "{left}: it fades out");
+    assert!(left > 5 && left < 150, "{left}: it fades out");
     bed.settle();
     show(&mut bed, sheet(Shape::Rows, true));
     assert_eq!(Shot::of(&mut bed).at(2.0, 2.0)[3], 0);

@@ -172,12 +172,10 @@ struct StreamBadgeStack: View {
             if captureEnabled, model.notices.sc2Captured.isShown {
                 Sc2CapturedBadge().transition(Self.pop)
             }
-            // macOS refused the SC2's open; without this the double input has no explanation.
-            if captureEnabled, model.notices.sc2Refused.isShown {
-                AccessWarningBadge(
-                    text: String(localized: L10n.appleSc2Refused),
-                    icon: "exclamationmark.triangle"
-                ).transition(Self.pop)
+            // macOS refused the SC2; without this the double input has no explanation.
+            if captureEnabled, let text = model.notices.sc2Refused.value {
+                AccessWarningBadge(text: text, icon: "exclamationmark.triangle")
+                    .transition(Self.pop)
             }
             // The Touch (passthrough) model met a host that drops contacts; the fingers run the
             // trackpad engine instead, and this says so once.

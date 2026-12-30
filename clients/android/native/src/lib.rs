@@ -85,6 +85,9 @@ mod hold;
 // `decode`'s hung-decoder checks, `test`-gated like `audio_format` so their proof runs off-device.
 #[cfg(any(target_os = "android", test))]
 mod input_stall;
+// The console's sound fonts, from the app's assets to the device's output.
+#[cfg(target_os = "android")]
+mod menu_sound;
 // The mic uplink; its open ladder is `test`-gated like `audio_format` so its walk runs off-device.
 #[cfg(any(target_os = "android", test))]
 mod mic;

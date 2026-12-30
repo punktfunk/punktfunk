@@ -560,7 +560,8 @@ mod tests {
     }
 
     /// A Mac reads its own list; an entry written before the field still parses and answers
-    /// nothing there.
+    /// nothing there. A Windows path is no Mac probe, so the Mac list is built on Unix alone.
+    #[cfg(unix)]
     #[test]
     fn each_platform_reads_its_own_probes() {
         let dir = std::env::temp_dir().join(format!("pf-probe-mac-{}", std::process::id()));

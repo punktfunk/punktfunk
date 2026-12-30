@@ -100,7 +100,8 @@ struct SessionUI {
 
 /// How long the launch hold waits on a title the host still calls `launching`, or `running` without
 /// its window (a cold Steam boot with shader work runs to minutes), and on one the host never lists
-/// at all (the launch did not resolve; the host logs it and streams on).
+/// at all (the launch did not resolve; the host logs it and streams on). Both count from
+/// `LaunchHoldRule.capsBegan`.
 private let launchHoldMax: TimeInterval = 120
 private let launchNoLease: TimeInterval = 15
 /// The demo host's pretend start: the cover's 0.75 s flight, its details, then a beat of
@@ -223,6 +224,8 @@ final class SessionModel: ObservableObject {
     /// and the redial budget the dial carries.
     struct Redial {
         var host: StoredHost
+        /// What an advert states of a host with no saved pin.
+        var stated: HostPins?
         var effective: EffectiveSettings
         let gamepad: PunktfunkConnection.GamepadType
         let overrides: GameOverrides?
@@ -238,6 +241,8 @@ final class SessionModel: ObservableObject {
         var wakeSince: ContinuousClock.Instant?
         /// `resumeLeft` dials it: a link that brought the app forward wins over it.
         var resumes = false
+        /// Only the waking redial of the same connect repeats it, never a lost stream's.
+        var takeOver = false
     }
     /// The last connect's arguments.
     private var lastDial: Redial?
@@ -270,7 +275,9 @@ final class SessionModel: ObservableObject {
     /// live cycle surfaces (⌃⌥⇧S, the three-finger tap) move it to. Separate from the @AppStorage
     /// global so a preset that overrides the tier actually gets it, without the cycle breaking.
     @Published var statsVerbosity: StatsVerbosity = .normal
-    @Published var errorMessage: String?
+    @Published var errorMessage: String? { didSet { pairAgain = nil } }
+    /// The host `errorMessage` asks to pair again with.
+    @Published private(set) var pairAgain: StoredHost?
     /// The stats overlay for the live tier and vocabulary, as the core lays it out each second and
     /// on every tier change (`renderHud`). nil until the first window closes.
     private(set) var statsPanel: StatsPanel? { get { ui.statsPanel } set { ui.statsPanel = newValue } }
@@ -344,8 +351,9 @@ final class SessionModel: ObservableObject {
     var seatProfile: (() -> String?)?
     /// The profile this stream's dial asked for.
     var dialedProfile: String? { lastDial?.profileID }
-    /// A connect the host parked for its operator: the view shows the approval wait.
-    var onAwaitingApproval: ((StoredHost) -> Void)?
+    /// A connect the host parked for its operator, and the device code it shows there: the view
+    /// shows the approval wait.
+    var onAwaitingApproval: ((StoredHost, String) -> Void)?
 
     /// A join through an invite failed. True when the side's join shows why, or dials again: the
     /// error is then not shown here.
@@ -406,12 +414,14 @@ final class SessionModel: ObservableObject {
     var padType: PunktfunkConnection.GamepadType { gamepadCapture?.padType ?? .auto }
 
     var padTypeAvailable: Bool {
-        virtualPadAvailable && gamepadCapture?.hasForwardedPads == true
+        virtualPadAvailable
+            && (gamepadCapture?.hasForwardedPads == true || sc2Capture?.hasPads == true)
     }
 
     func cyclePadType() {
         guard let capture = gamepadCapture else { return }
         capture.setPadType(capture.padType.nextInRing)
+        sc2Capture?.setPadType(capture.padType)
         // A redial of this session keeps it.
         lastDial?.effective.gamepadType = Int(capture.padType.rawValue)
     }
@@ -444,8 +454,7 @@ final class SessionModel: ObservableObject {
         resources.add(pad, stop: pad.close)
         virtualPadShown = true
     }
-    /// The live session's Steam Controller 2 as-is passthrough (`settings.sc2Capture` &&
-    /// `settings.gamepadForwarding`), started in `beginStreaming`.
+    /// The live session's Steam Controller 2 as-is passthrough, started in `startCapture`.
     private var sc2Capture: Sc2Capture? { resources.part() }
     #if !os(tvOS)
     /// The live session's clipboard bridge (design/clipboard-and-file-transfer.md §5), when the
@@ -483,16 +492,11 @@ final class SessionModel: ObservableObject {
     /// A mode render scale makes larger goes with its view (`EffectiveSettings.streamView`).
     ///
     /// `allowTofu` is true only for an unpinned host that advertised `pair=optional` (rule 3a);
-    /// any other unpinned host is refused and routed to pairing (rule 3b). A pinned host's stored
-    /// fingerprint is the trust decision.
-    ///
-    /// `requestAccess` opens an identified connect the host parks until its operator approves,
-    /// then admits on the same connection. The budget outlasts the park window, and success is
-    /// the trust decision the caller pins. `host.pinnedSHA256`, when set, pins the advertised
-    /// certificate for the wait.
+    /// any other unpinned host is refused and routed to pairing (rule 3b). `stated` is what its
+    /// advert says it is (`HostDial`). A pinned host's stored fingerprints are the trust decision.
     ///
     /// `onUnreachable` replaces the "couldn't reach" alert for a plain failure: the caller takes
-    /// over (the Wake-on-LAN wait). It never fires for `requestAccess`.
+    /// over (the Wake-on-LAN wait).
     ///
     /// A host with an invite is joined through it: `invite` is the one a link just brought, nil
     /// takes the saved one. Its failure goes to `onJoinFailed` first.
@@ -500,7 +504,8 @@ final class SessionModel: ObservableObject {
     /// A host another window or the Mac's VR stream already streams is refused: the host would
     /// end that stream for this one. A VR stream that still waits for its headset gives way.
     /// While this device is a controller for a host, or a Vision Pro streams in VR, no window streams.
-    func connect(to host: StoredHost, invite: HostInvite? = nil, effective: EffectiveSettings,
+    func connect(to host: StoredHost, stated: HostPins? = nil, invite: HostInvite? = nil,
+                 effective: EffectiveSettings,
                  gamepad: PunktfunkConnection.GamepadType = .auto,
                  /// The host's overrides for the launched game; `effective` already carries
                  /// their HDR and pad. Their lines and refresh are fitted to this display here.
@@ -508,13 +513,14 @@ final class SessionModel: ObservableObject {
                  launchID: String? = nil,
                  /// The host profile to play as; nil lets the host choose.
                  profileID: String? = nil,
+                 /// The player said yes to "Play on this device instead?".
+                 takeOver: Bool = false,
                  /// The library shelf this session started from, so its end can return there —
                  /// the title's shelf for a launch, and the shelf itself for a Resume, which
                  /// launches nothing. nil for a connect that did not come off one.
                  shelf: LibraryTarget? = nil,
                  allowTofu: Bool = false,
                  autoTrust: Bool = false,
-                 requestAccess: Bool = false,
                  /// Auto-wake is on (Settings → General).
                  autoWake: Bool = false,
                  /// When the host first refused as still waking; nil on a first dial.
@@ -566,19 +572,17 @@ final class SessionModel: ObservableObject {
         connectSeq += 1
         let attempt = connectSeq
         lastDial = Redial(
-            host: host, effective: effective, gamepad: gamepad, overrides: overrides,
-            launchID: launchID, profileID: profileID, shelf: shelf,
+            host: host, stated: stated, effective: effective, gamepad: gamepad,
+            overrides: overrides, launchID: launchID, profileID: profileID, shelf: shelf,
             budget: budget ?? RedialBudget(), allowTofu: allowTofu,
-            autoWake: autoWake && !requestAccess, wakeSince: wakeSince)
+            autoWake: autoWake, wakeSince: wakeSince, takeOver: takeOver)
         phase = .connecting
         activeHost = host
         launchedTitleID = launchID
         launchedShelf = shelf
-        // The host never tracks a launcher tile, so there is nothing to wait for.
         launchSeq += 1
-        launchHold = hold ?? launchID.flatMap(LaunchedEntry.take).flatMap {
-            $0.entry.isLauncher
-                ? nil : LaunchHoldTarget(entry: $0.entry, sourceRect: $0.rect, seq: launchSeq)
+        launchHold = hold ?? launchID.flatMap(LaunchedEntry.take).map {
+            LaunchHoldTarget(entry: $0.entry, sourceRect: $0.rect, seq: launchSeq)
         }
         launchWindowWait = false
         launchDownload = nil
@@ -592,7 +596,9 @@ final class SessionModel: ObservableObject {
         #else
         let native = NativeDisplay.mode
         #endif
-        let own = effective.streamMode(native: native)
+        let sized = effective.starting(
+            in: NativeDisplay.windowPixels(fullscreen: effective.fullscreenWhileStreaming))
+        let own = sized.streamMode(native: native)
         // Native's exact rate rides beside the mode's whole hertz: 59.94 Hz on a Mac display
         // that runs it. The other platforms state whole hertz.
         #if os(macOS)
@@ -603,10 +609,9 @@ final class SessionModel: ObservableObject {
         let refreshMilliHz = effective.streamRefreshMilliHz(nativeMilliHz: nativeMilliHz)
         let mode = overrides?.fit(
             own, native: native, codecMax: RenderScale.maxDimension(codec: effective.codec)) ?? own
-        let view = effective.streamView(native: native, mode: mode)
-        let pin = host.pinnedSHA256
-        // A join pins the ML-DSA-87 certificate, any other connect the P-256 one.
-        let pinned = pin != nil || host.invite != nil
+        let view = sized.streamView(native: native, mode: mode)
+        // A saved pin or an invite is the trust decision; what an advert states is none.
+        let pinned = host.pinnedSHA256 != nil || host.invite != nil
         // Screens (main-actor — screen APIs): with All monitors, a host screen per display now and
         // the promise to show more as displays come.
         #if os(macOS)
@@ -618,7 +623,7 @@ final class SessionModel: ObservableObject {
         let displayMM = NSScreen.main.map {
             $0.pictureSizeMM(
                 mode: (mode.width, mode.height), fit: VideoFit(name: effective.videoFit),
-                fullscreen: effective.fullscreenWhileStreaming, window: NSApp.keyWindow)
+                fullscreen: effective.fullscreenWhileStreaming, window: NativeDisplay.window)
         } ?? PictureMM()
         #else
         let showsScreens = false
@@ -639,22 +644,19 @@ final class SessionModel: ObservableObject {
         let moved = leaveForAnswer(attempt, elsewhere) { [weak self] there in
             guard let self else { return }
             self.connect(
-                to: there, effective: effective, gamepad: gamepad, overrides: overrides,
-                launchID: launchID, profileID: profileID, shelf: shelf, allowTofu: allowTofu,
+                to: there, stated: stated, effective: effective, gamepad: gamepad,
+                overrides: overrides, launchID: launchID, profileID: profileID, takeOver: takeOver,
+                shelf: shelf, allowTofu: allowTofu,
                 autoTrust: autoTrust, autoWake: autoWake, budget: budget, hold: self.launchHold,
                 onProfileUnknown: onProfileUnknown, onProfileLocked: onProfileLocked,
                 onUnreachable: onUnreachable)
         }
         Task.detached(priority: .userInitiated) {
             // PunktfunkConnection.init blocks on the QUIC handshake — keep it off the main
-            // actor. The persistent identity is presented on every connect so a paired
-            // host recognizes this Mac (nil = anonymous, fine for hosts without
-            // --require-pairing; Keychain/generation failure must not block connecting).
-            let identity = (try? ClientIdentityStore.shared.load())?.identity
-            // The ML-DSA-87 identity is offered on every connect, and the host's saved pin, if
-            // any, is dialed first.
-            let pq = host.invite == nil ? ClientIdentityStore.pqTrust(for: host) : nil
-            let pqState = pq?.hostPin.map { $0.confirmed ? "confirmed" : "pending" } ?? "-"
+            // actor, and the Keychain reads with it.
+            let dial = Result { try HostDial(host, stated: stated) }
+            let pqState = (try? dial.get())?.pq.hostPin.map { $0.confirmed ? "confirmed" : "pending" }
+                ?? "-"
             // The decoder probes run here too: each is a one-off decode or shader compile.
             let offer = ConnectOffer.resolve(
                 effective, mode: mode, displayHDR: displayHDR,
@@ -679,34 +681,29 @@ final class SessionModel: ObservableObject {
                 host.invite == nil ? nil : try InviteStore.forDial(host, link: invite)
             }
             let result = Result {
-                let joining = try used.get()
-                let trust = joining == nil ? pq : try ClientIdentityStore.pqTrust(joining: host)
+                let (dial, joining) = (try dial.get(), try used.get())
                 return try PunktfunkConnection(
                 host: host.address, port: host.port,
                 width: offer.width, height: offer.height, refreshHz: offer.hz,
                 refreshMilliHz: refreshMilliHz, view: view,
                 displayMM: (displayMM.width, displayMM.height), monitorMM: displayMM.monitor,
-                pinSHA256: joining == nil ? pin : nil, identity: identity, pq: trust, invite: joining,
+                pinSHA256: dial.pin, identity: dial.identity, pq: dial.pq, invite: joining,
                 compositor: offer.compositor,
                 gamepad: gamepad, bitrateKbps: offer.bitrateKbps, videoCaps: offer.videoCaps,
                 audioChannels: offer.audioChannels,
                 audioRateHz: offer.audioRateHz, audioBits: offer.audioBits,
                 videoCodecs: offer.videoCodecs, preferredCodec: offer.preferredCodec,
                 clientCaps: offer.clientCaps, videoFit: offer.videoFit,
-                launchID: launchID, profileID: profileID,
-                // Delegated approval: the host holds this connect open until the operator approves
-                // it (~180 s) — outwait that window so a slow approval still lands here. Normal
-                // connects keep the snappy default.
-                timeoutMs: requestAccess ? 185_000 : 10_000,
+                launchID: launchID, profileID: profileID, takeOver: takeOver,
                 settings: effective,
                 screens: screenAsk, showsScreens: showsScreens,
                 unlock: unlock,
-                onPending: { [weak self] in
+                onPending: { [weak self] code in
                     Task { @MainActor in
                         guard let self, self.connectSeq == attempt, self.phase == .connecting
                         else { return }
                         // An unlock's wait is the host checking it and starting the desktop.
-                        if unlocking { onUnlockPending?() } else { self.onAwaitingApproval?(host) }
+                        if unlocking { onUnlockPending?() } else { self.onAwaitingApproval?(host, code) }
                     }
                 }) }
             if case .failure(PunktfunkClientError.connectFailed) = result, await moved?.value == true {
@@ -736,11 +733,8 @@ final class SessionModel: ObservableObject {
                 }
                 switch result {
                 case .success(let conn):
-                    // requestAccess: the operator approved this device on the host, so the
-                    // session is trusted (the caller pins it as paired).
                     self.adopt(
-                        conn, host: host, trusted: pinned || autoTrust || requestAccess,
-                        allowTofu: allowTofu)
+                        conn, host: host, trusted: pinned || autoTrust, allowTofu: allowTofu)
                 case .failure(let error):
                     sessionLog.warning(
                         "connect \(host.displayName, privacy: .public) failed: \(String(describing: error), privacy: .public)")
@@ -766,13 +760,14 @@ final class SessionModel: ObservableObject {
                                 sinceFirst: self.sinceFirstWake)
                         },
                         hostName: host.displayName, pinned: pinned,
-                        requestAccess: requestAccess, callerRecovers: onUnreachable != nil)
+                        requestAccess: false, callerRecovers: onUnreachable != nil)
                     // The launch hold is an opaque cover only `revealStream` drops. Left up, it
                     // sits over the home screen, and on tvOS the host grid can't take focus.
                     if !recovery.keepsLaunchHold { self.revealStream() }
                     self.recover(
                         recovery, onProfileUnknown: onProfileUnknown,
                         onProfileLocked: onProfileLocked, onUnreachable: onUnreachable)
+                    if (error as? PunktfunkClientError)?.pairsAgain == true { self.pairAgain = host }
                 }
             }
         }
@@ -832,16 +827,20 @@ final class SessionModel: ObservableObject {
         Task.detached(priority: .userInitiated) {
             sessionLog.info("controller dial \(host.displayName, privacy: .public)")
             let result = Result {
-                try PadDial.connect(
+                let dial = try HostDial(host)
+                return try PadDial.connect(
                     host: host, settings: own, gamepad: gamepad,
-                    identity: (try? ClientIdentityStore.shared.load())?.identity,
-                    pq: ClientIdentityStore.pqTrust(for: host), profileID: profileID,
+                    identity: dial.identity, pq: dial.pq, profileID: profileID,
                     unlock: unlock,
-                    onPending: { [weak self] in
+                    onPending: { [weak self] code in
                         Task { @MainActor in
                             guard let self, self.connectSeq == attempt, self.phase == .connecting
                             else { return }
-                            if unlocking { onUnlockPending?() } else { self.onAwaitingApproval?(host) }
+                            if unlocking {
+                                onUnlockPending?()
+                            } else {
+                                self.onAwaitingApproval?(host, code)
+                            }
                         }
                     })
             }
@@ -869,6 +868,7 @@ final class SessionModel: ObservableObject {
                             requestAccess: false, callerRecovers: false),
                         onProfileUnknown: onProfileUnknown, onProfileLocked: onProfileLocked,
                         onUnreachable: nil)
+                    if (error as? PunktfunkClientError)?.pairsAgain == true { self.pairAgain = host }
                 }
             }
         }
@@ -980,6 +980,8 @@ final class SessionModel: ObservableObject {
             + " pq=\(learnedPQ)"
         sessionLog.info("\(landed, privacy: .public)")
         lastDial?.budget.streamed()
+        // A redial is held to what this connect proved, also of a host that isn't saved.
+        if let proved = conn.pqPin { lastDial?.host.pqPin = proved }
         redial = nil
         if trusted {
             connection = conn
@@ -992,7 +994,7 @@ final class SessionModel: ObservableObject {
             noteTouchFallback(conn)
             noteScreen(conn)
             startStatsTimer()
-            phase = .awaitingTrust(fingerprint: conn.hostFingerprint)
+            phase = .awaitingTrust(conn.hostPins)
         } else {
             Task.detached { conn.close() } // joins Rust threads — off-main
             phase = .idle
@@ -1004,14 +1006,16 @@ final class SessionModel: ObservableObject {
 
     // MARK: - Background keep-alive (opt-in, iOS)
 
-    /// Enter the backgrounded keep-alive state: keep audio playing, DROP video decode (no GPU work
-    /// off-screen), mute the mic (privacy), and arm a bounded auto-disconnect. The caller
-    /// (ContentView's scenePhase driver) gates this on the setting + `.streaming`; a no-op otherwise.
-    /// The video-drop seam is read by both pumps every iteration (`connection.isVideoDropped`).
+    /// Enter the backgrounded keep-alive state: keep audio playing, stop the host's video, DROP
+    /// what an older host still sends (no GPU work off-screen), mute the mic (privacy), and arm a
+    /// bounded auto-disconnect. The caller (ContentView's scenePhase driver) gates this on the
+    /// setting + `.streaming`; a no-op otherwise. The video-drop seam is read by both pumps every
+    /// iteration (`connection.isVideoDropped`).
     func enterBackground(timeoutMinutes: Int) {
         guard phase == .streaming, let conn = connection, !isBackgrounded else { return }
         isBackgrounded = true
         conn.setVideoDropped(true)
+        conn.setVideoPaused(true)
         applyMicMute() // now muted for privacy — on top of the user's own mute, not instead of it
         // Non-deliberate on fire (the host lingers), so a late return reconnects fast. At least a
         // minute. On the wall clock, as the Live Activity's countdown: the mach clock stops while
@@ -1036,9 +1040,11 @@ final class SessionModel: ObservableObject {
         resources.remove(timer)
     }
 
-    /// Return to foreground: cancel the timeout, resume mic + video, and force a clean re-anchor —
-    /// request a fresh IDR (infinite GOP: it won't come on its own) and let the pump's freeze gate
-    /// withhold the concealed frames until it lands (it auto-arms on the resumed frame-index gap).
+    /// Return to foreground: cancel the timeout, resume mic + video. A host that paused starts
+    /// again with an IDR. Any other is asked for one (infinite GOP: it won't come on its own), and
+    /// the pump's freeze gate withholds the concealed frames until it lands (it auto-arms on the
+    /// resumed frame-index gap). The pumps take video before the host is asked for it, so the IDR
+    /// is never dropped.
     func exitBackground() {
         guard isBackgrounded else { return }
         isBackgrounded = false
@@ -1047,7 +1053,7 @@ final class SessionModel: ObservableObject {
         applyMicMute() // back to the user's own choice — which may well still be "muted"
         if let conn = connection {
             conn.setVideoDropped(false)
-            conn.requestKeyframe()
+            if !conn.setVideoPaused(false) { conn.requestKeyframe() }
         }
     }
 
@@ -1269,7 +1275,9 @@ final class SessionModel: ObservableObject {
         switch phase {
         case .captured: flash(\.sc2Captured, true)
         case .released: notices.sc2Captured.clear()
-        case .refused: flash(\.sc2Refused, true, for: SessionNotices.launchSeconds)
+        case .refused(let bluetooth):
+            let text = bluetooth ? L10n.appleSc2RefusedBluetooth : L10n.appleSc2Refused
+            flash(\.sc2Refused, String(localized: text), for: SessionNotices.launchSeconds)
         }
     }
 
@@ -1360,11 +1368,11 @@ final class SessionModel: ObservableObject {
     /// The controllers follow this side's window now.
     func claimControllers() { GamepadManager.shared.bringToFront(side: side) }
 
-    /// The user confirmed the fingerprint: returns it for pinning and enters streaming.
-    func confirmTrust() -> Data? {
-        guard case .awaitingTrust(let fingerprint) = phase else { return nil }
+    /// The user confirmed the host's certificate: returns the pins to save and enters streaming.
+    func confirmTrust() -> HostPins? {
+        guard case .awaitingTrust(let pins) = phase else { return nil }
         beginStreaming()
-        return fingerprint
+        return pins
     }
 
     /// Drops the session the trust card asked about; a no-op once the choice is made.
@@ -1518,9 +1526,9 @@ final class SessionModel: ObservableObject {
             else { return }
             self.connect(
                 to: next.host.redialed(current: self.currentRecord?(next.host.id)),
-                effective: next.effective, gamepad: next.gamepad,
+                stated: next.stated, effective: next.effective, gamepad: next.gamepad,
                 overrides: next.overrides, launchID: next.launchID, profileID: next.profileID,
-                shelf: next.shelf,
+                takeOver: next.takeOver, shelf: next.shelf,
                 allowTofu: next.allowTofu, autoWake: next.autoWake, wakeSince: next.wakeSince,
                 budget: next.budget, hold: self.launchHold)
         }
@@ -1619,7 +1627,8 @@ final class SessionModel: ObservableObject {
         }
         launchWatch?.cancel()
         launchWatch = Task { [weak self] in
-            var began = Date()
+            var began: Date?
+            var listed: Date?
             while !Task.isCancelled {
                 let answer = await LibraryClient.statusIfAnswered(target)
                 // A cancelled read comes back as a miss.
@@ -1627,12 +1636,16 @@ final class SessionModel: ObservableObject {
                 let title = answer.map {
                     LaunchHoldRule.Title(of: hold, games: $0.games, downloads: $0.downloads)
                 }
+                if hold.isLauncher, listed == nil, title?.state != nil { listed = Date() }
+                began = LaunchHoldRule.capsBegan(
+                    began, picture: self?.picture != nil, title: title, now: Date())
                 let step = LaunchHoldRule.step(
-                    title, elapsed: Date().timeIntervalSince(began), cap: launchHoldMax,
-                    noLease: launchNoLease)
+                    title, elapsed: began.map { Date().timeIntervalSince($0) } ?? 0,
+                    cap: launchHoldMax, noLease: launchNoLease,
+                    launcherListed: listed.map { Date().timeIntervalSince($0) })
                 switch step {
                 case .keep(let windowWait, let download):
-                    if step.restartsClock { began = Date() }
+                    if step.restartsClock, began != nil { began = Date() }
                     if self?.launchDownload != download { self?.launchDownload = download }
                     if self?.launchWindowWait != windowWait { self?.launchWindowWait = windowWait }
                 case .unchanged:
@@ -1723,12 +1736,13 @@ final class SessionModel: ObservableObject {
     /// This side's controllers to the host, in a stream or a pad session. The Steam Controller 2
     /// starts before the capture and so stops after it (`beginStreaming`).
     private func startCapture(_ conn: PunktfunkConnection, feedback: GamepadFeedback) {
-        // Steam Controller 2 as-is passthrough (opt-in, gated like Android and on the controller
-        // grant): its raw reports go to the host, and Steam's writes come back through the
-        // feedback's hidRaw sink. The wire slot is claimed on the first state report.
-        if settings.sc2Capture, settings.gamepadForwarding, conn.canSendGamepad {
+        let padType = PunktfunkConnection.GamepadType(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto
+        // Steam Controller 2 as-is passthrough, wherever pads are forwarded: its raw reports go to
+        // the host, and Steam's writes come back through the feedback. The wire slot is claimed on
+        // the first state report.
+        if settings.gamepadForwarding, conn.canSendGamepad {
             Sc2Capture.holdTwins(manager: .shared) // before GamepadCapture forwards a twin
-            let sc2 = Sc2Capture(connection: conn, manager: .shared, side: side)
+            let sc2 = Sc2Capture(connection: conn, manager: .shared, side: side, padType: padType)
             // A captured SC2's raw feed bypasses GC, so it brings its own escape chord.
             sc2.onDisconnectRequest = { [weak self] in self?.disconnect() }
             // The shortcuts and the ring's pad path, the same hooks GamepadCapture gets below.
@@ -1737,17 +1751,17 @@ final class SessionModel: ObservableObject {
             sc2.ringOpen = consoleNav != nil
             // Claim/release → the bottom-stack badge (the capture's only UI surface).
             sc2.onPhaseChange = { [weak self] phase in self?.noteSc2Phase(phase) }
-            feedback.setHidRawSink(sc2.onHidRaw)
+            sc2.onMotionUnreachable = { [weak self] kind in self?.flash(\.motionUnreachable, kind) }
+            feedback.setSc2(sc2)
             sc2.start()
-            // The sink goes first: no raw replay onto a dying capture.
-            resources.add(sc2, stop: { feedback.setHidRawSink(nil); sc2.stop() })
+            // The feedback lets go first: no raw replay onto a dying capture.
+            resources.add(sc2, stop: { feedback.setSc2(nil); sc2.stop() })
         }
         // Every controller on this side, each on its own wire pad. With forwarding off the host
         // gets the pads elsewhere: capture still runs the shortcuts.
         let capture = GamepadCapture(
             connection: conn, manager: .shared, side: side,
-            padType: PunktfunkConnection.GamepadType(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto,
-            forwarding: settings.gamepadForwarding, systemForward: settings.systemButtonsForward)
+            padType: padType, forwarding: settings.gamepadForwarding, systemForward: settings.systemButtonsForward)
         // End stream (by default L1+R1+Start+Select held 1 s) — on tvOS the only controller way
         // out of a stream (B/Menu is swallowed during sessions; see SideView).
         capture.onDisconnectRequest = { [weak self] in self?.disconnect() }

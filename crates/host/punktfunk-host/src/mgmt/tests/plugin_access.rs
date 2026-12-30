@@ -1,6 +1,7 @@
 //! Plugin access requests: ownership, decisions, form grants and refusals.
 
 use super::*;
+use crate::test_support::abs;
 
 /// The next `plugins.changed` for `id`, failing on timeout. Subscribe BEFORE the call so the
 /// event cannot race past the receiver.
@@ -317,7 +318,7 @@ async fn plugin_access_refusals_and_reason_sanitizing() {
                 "/api/v1/plugin-access/requests",
                 serde_json::json!({
                     "paths": [
-                        { "path": "/" },
+                        { "path": abs("/") },
                         { "path": "relative/dir" },
                         { "path": path },
                     ],
@@ -485,7 +486,7 @@ async fn a_plugin_called_net_keeps_its_decision_route() {
     let decide = json_req(
         Method::POST,
         "/api/v1/plugin-access/net/decide",
-        serde_json::json!({ "path": "/never/asked", "decision": "allow" }),
+        serde_json::json!({ "path": abs("/never/asked"), "decision": "allow" }),
     );
     let (s, body) = send(&app, decide).await;
     assert_eq!(s, StatusCode::NOT_FOUND);

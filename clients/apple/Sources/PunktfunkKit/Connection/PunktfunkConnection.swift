@@ -9,9 +9,8 @@
 // A borrowed pointer is valid only until the next call of the same kind, so every puller
 // copies into an owned value.
 //
-// Trust: pass the host's pinned certificate fingerprint (the host logs it at startup, and
-// `hostFingerprint` reports what a trust-on-first-use connect observed — persist it, e.g.
-// in UserDefaults keyed by host, and pin it from then on).
+// Trust: pass the pins the host is known by. `hostPins` reports what a connect held it to: show a
+// person its `certificate` to compare, and once they agree save both pins for every later connect.
 //
 // close() is safe from any thread: it flags the pullers to exit at their next poll
 // boundary, then takes the per-plane locks (each held across its blocking C poll), so the
@@ -281,12 +280,14 @@ public enum HostRejection: Sendable {
     /// this connect sent. A close with no sentence means the password is needed; one with a
     /// sentence is the refusal.
     case profileLocked
-    /// The keys this device and the host hold for each other no longer match. Only a PIN
-    /// pairing starts them over.
+    /// The host shows an ML-DSA-87 certificate and this device's record of it has only the
+    /// P-256 one, or the host no longer knows this device's. Only a PIN pairing starts them over.
     case pairAgain
-    /// The core's own verdict: this device holds the host's ML-DSA-87 pin and the host has no
-    /// such certificate, so the host runs a version older than 0.49.
+    /// The host has no ML-DSA-87 certificate, or takes none from a device: it runs too old a
+    /// version for this app.
     case hostNeedsUpdate
+    /// Another device took the profile over, which ended this stream.
+    case takenOver
 
     init?(status: Int32) {
         switch status {
@@ -310,6 +311,7 @@ public enum HostRejection: Sendable {
         case PUNKTFUNK_STATUS_REJECTED_PROFILE_LOCKED.rawValue: self = .profileLocked
         case PUNKTFUNK_STATUS_REJECTED_PAIR_AGAIN.rawValue: self = .pairAgain
         case PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE.rawValue: self = .hostNeedsUpdate
+        case PUNKTFUNK_STATUS_REJECTED_TAKEN_OVER.rawValue: self = .takenOver
         default: return nil
         }
     }
@@ -337,6 +339,7 @@ public enum HostRejection: Sendable {
         case .profileLocked: return PUNKTFUNK_STATUS_REJECTED_PROFILE_LOCKED.rawValue
         case .pairAgain: return PUNKTFUNK_STATUS_REJECTED_PAIR_AGAIN.rawValue
         case .hostNeedsUpdate: return PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE.rawValue
+        case .takenOver: return PUNKTFUNK_STATUS_REJECTED_TAKEN_OVER.rawValue
         }
     }
 
@@ -363,6 +366,7 @@ public enum HostRejection: Sendable {
         case .profileLocked: return String(localized: L10n.rejectProfileLocked)
         case .pairAgain: return String(localized: L10n.rejectPairAgain)
         case .hostNeedsUpdate: return String(localized: L10n.rejectHostNeedsUpdate)
+        case .takenOver: return String(localized: L10n.rejectTakenOver)
         }
     }
 }
@@ -404,10 +408,24 @@ private func withInvite<R>(
     }
 }
 
-/// A connect's `onPending`, carried through the C callback's context pointer.
-private final class PendingCallback {
-    let call: @Sendable () -> Void
-    init(_ call: @escaping @Sendable () -> Void) { self.call = call }
+/// Called once when a host asks its operator about this device, with the device code the host
+/// lists it under. That is the only code to show, and there is none to show before this call.
+public typealias OnPending = @Sendable (_ deviceCode: String) -> Void
+
+/// `body` with `onPending` as C takes it: the callback and its context, both nil for none. The C
+/// call runs inside `body`, so the context only has to outlive that. The code is copied in the
+/// callback, because the core frees it after.
+func withPending<R>(
+    _ onPending: OnPending?, _ body: (PunktfunkOnPending?, UnsafeMutableRawPointer?) -> R
+) -> R {
+    guard var call = onPending else { return body(nil, nil) }
+    return withUnsafeMutablePointer(to: &call) { call in
+        body(
+            { ctx, code in
+                ctx?.assumingMemoryBound(to: OnPending.self)
+                    .pointee(code.map { String(cString: $0) } ?? "")
+            }, call)
+    }
 }
 
 public extension PunktfunkConnection {
@@ -553,14 +571,18 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// display's 59.94 Hz, the whole rate from a host that takes no fraction.
     public private(set) var refreshMilliHz: UInt32 = 0
 
-    /// SHA-256 fingerprint of the certificate the host presented (32 bytes). After a
-    /// trust-on-first-use connect, persist this and pass it as `pinSHA256` next time.
+    /// The host's name, 32 bytes: the `pinSHA256` this connect was given, else the fingerprint of
+    /// the certificate the host showed. Only a connect on `pinSHA256` alone proves it; one with an
+    /// ML-DSA-87 pin beside it proves that pin (`pqPin`).
     public private(set) var hostFingerprint: Data = Data()
 
-    /// The host's ML-DSA-87 pin this connect learned, or nil when it learned none and the saved
-    /// one stands. Pending: the host holds this device's offer, and the next connect dials it.
-    /// Confirmed: this connect ran on it. Keep it beside the saved host.
+    /// The ML-DSA-87 pin the host proved in this connect, or nil when the pin dialed was
+    /// confirmed before and stands. Keep it beside the saved host.
     public private(set) var pqPin: PQPin?
+
+    /// What this connect held the host to: its name, and the ML-DSA-87 pin it proved, learned
+    /// here or confirmed before.
+    public private(set) var hostPins = HostPins(name: Data(), pq: nil)
 
     /// What a join leaves to save: the invite with the token for the next join, and the host's
     /// own name, which may be empty. nil for a connect without an invite.
@@ -583,8 +605,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         case umbriel = 8
         case mango = 9
 
-        /// The stream runs in Game Mode: gamescope sizes its output for the game, so it takes no
-        /// window's size, and the mouse stays in the capture model (`MouseModel`).
+        /// The stream runs in Game Mode: the game's own output, whose size the host may refuse to
+        /// change, and the mouse stays in the capture model (`MouseModel`).
         public var isGameMode: Bool { self == .gamescope }
 
         /// Loose name parsing for env/dev hooks: the same names as the host's
@@ -1435,14 +1457,13 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// Connect and start a session at the requested mode: the host makes a virtual output at
     /// exactly that size and refresh. Blocks up to `timeoutMs`.
     ///
-    /// `pinSHA256` is the host's certificate fingerprint, exactly 32 bytes or `invalidPin`; nil
-    /// trusts on first use (read `hostFingerprint` after). A pinned mismatch throws. `identity`
-    /// is this client's stored identity, so a paired host knows it; nil is anonymous.
-    ///
-    /// `pq` is this device's ML-DSA-87 identity and the host's ML-DSA-87 pin, if saved: the
-    /// connect dials that pin first and reads the one it learned back as `pqPin`. A host whose
-    /// pin is confirmed refuses a connect without it. An `invite` is joined on `pq` alone, and
-    /// `host` isn't dialed.
+    /// `pinSHA256` is the P-256 fingerprint the host goes by, exactly 32 bytes or `invalidPin`:
+    /// the saved one, or its advert's (`HostPins`). `pq` is this device's ML-DSA-87 identity, the
+    /// only one the host is shown, and the ML-DSA-87 pin the host must prove. Without that pin a
+    /// host that has one refuses as `pairAgain`, unless `pinSHA256` is nil too, which takes
+    /// whatever host answers. `identity` then only tells the core the P-256 fingerprint a host
+    /// may list this device under. Without `pq` the connect runs on `identity`, which a host may
+    /// refuse. An `invite` is joined on `pq` alone, and `host` isn't dialed.
     ///
     /// `compositor`, `gamepad` and `bitrateKbps` default to the host's choice; read the
     /// `resolved…` values after. `audioRateHz`/`audioBits` ask for a format: 48 000/16 is the
@@ -1479,6 +1500,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         videoFit: UInt8 = 0, // PUNKTFUNK_VIDEO_FIT_*: how this view fills; a host framing for another device reframes to it
         launchID: String? = nil,
         profileID: String? = nil, // the host profile to play as; nil lets the host choose
+        takeOver: Bool = false, // end the other device's stream of that profile; this dial only
         deviceName: String? = nil, // nil = this device's OS name (`DeviceName.current`)
         timeoutMs: UInt32 = 10_000,
         // `deliveryProbeOnly` dials a network check's probes-only session, `deliveryPadOnly` a
@@ -1492,9 +1514,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         unlock: ProfileUnlock? = nil,
         // The headset this session streams to; nil is a plain session. Read `vrEyeSize` after.
         vrHeadset: VrHeadset? = nil,
-        // Called once, on this thread, when the host answers that its operator is deciding about
-        // this device; the connect then waits for that verdict instead of `timeoutMs`.
-        onPending: (@Sendable () -> Void)? = nil
+        // On this thread; the connect then waits for the operator's verdict, not `timeoutMs`.
+        onPending: OnPending? = nil
     ) throws {
         defer { unlock?.secret.wipe() }
         self.settings = settings
@@ -1562,19 +1583,12 @@ public final class PunktfunkConnection: @unchecked Sendable {
         opts.shows_screens = showsScreens ? 1 : 0
         // This build asks for a locked profile's password and dials again.
         opts.prompts_unlock = 1
+        opts.take_over = takeOver ? 1 : 0
         opts.timeout_ms = timeoutMs
         vrHeadset?.apply(to: &opts)
-        // The callback runs inside the connect call below, so the box only has to outlive it.
-        let pending = onPending.map(PendingCallback.init)
-        if let pending {
-            opts.on_pending = { ctx in
-                guard let ctx else { return }
-                Unmanaged<PendingCallback>.fromOpaque(ctx).takeUnretainedValue().call()
-            }
-            opts.on_pending_ctx = Unmanaged.passUnretained(pending).toOpaque()
-        }
-        let dialed = withExtendedLifetime(pending) { host.withCString { cs in
-            withInvite(invite) { inviteServer, inviteCode, rejoin in
+        let dialed = withPending(onPending) { pending, context in host.withCString { cs in
+            (opts.on_pending, opts.on_pending_ctx) = (pending, context)
+            return withInvite(invite) { inviteServer, inviteCode, rejoin in
             withPEMs(identity) { cert, key in
                 withPEMs(pq?.identity) { pqCert, pqKey in
                     withOptionalCString(launchID) { launch in
@@ -1587,7 +1601,6 @@ public final class PunktfunkConnection: @unchecked Sendable {
                                             opts.host = cs
                                             opts.client_cert_pem = cert
                                             opts.client_key_pem = key
-                                            // Offered on every connect; the saved pin is dialed first.
                                             opts.pq_cert_pem = pqCert
                                             opts.pq_key_pem = pqKey
                                             opts.pq_pin_confirmed = pq?.hostPin?.confirmed == true ? 1 : 0
@@ -1669,6 +1682,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
             pqPin = PQPin(
                 sha256: Data(learnedPin), confirmed: learned == UInt8(PUNKTFUNK_PQ_PIN_CONFIRMED))
         }
+        hostPins = HostPins(name: hostFingerprint, pq: pqPin ?? pq?.hostPin)
         joined = invite.flatMap { Self.readJoined(opened, through: $0) }
         var w: UInt32 = 0, h: UInt32 = 0, hz: UInt32 = 0
         _ = punktfunk_connection_mode(opened, &w, &h, &hz)
@@ -1939,13 +1953,23 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// Ask the host to send no video, or to send it again. Sound, input and the session go on,
+    /// and the first AU afterwards is a keyframe. False when the host can't, or the session is
+    /// gone: a host that can't sends on.
+    @discardableResult
+    public func setVideoPaused(_ paused: Bool) -> Bool {
+        withLiveHandle(or: false) { h in
+            punktfunk_connection_set_video_paused(h, paused) == statusOK
+        }
+    }
+
     /// Background-keep-alive video drop (opt-in). While true, both video pumps keep DRAINING
-    /// `nextAU()` (so QUIC flow control and host pacing stay healthy) but DISCARD each AU before any
-    /// VideoToolbox/Metal decode or render — the crash/jetsam-safe way to hold a backgrounded
-    /// session (audio keeps rendering; no GPU work off-screen). Set on `SessionModel.enterBackground`,
-    /// cleared on `exitBackground` (which then requests a fresh IDR; the core's freeze arms on
-    /// the resumed frame-index gap). Its own tiny lock — read on the pump thread every
-    /// iteration, written on the main actor; never contends the ABI/plane locks.
+    /// `nextAU()` but DISCARD each AU before any VideoToolbox/Metal decode or render — the
+    /// crash/jetsam-safe way to hold a backgrounded session (audio keeps rendering; no GPU work
+    /// off-screen). A host that takes a pause (`setVideoPaused`) sends none. Set on
+    /// `SessionModel.enterBackground`, cleared on `exitBackground`. Its own tiny lock — read on
+    /// the pump thread every iteration, written on the main actor; never contends the ABI/plane
+    /// locks.
     private let videoDropLock = NSLock()
     private var videoDropped = false
     public var isVideoDropped: Bool {
@@ -2953,9 +2977,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// device produced it; the core clamps to `PUNKTFUNK_HID_REPORT_MAX` and copies before
     /// returning, so the pointer may target a caller-owned REUSABLE buffer — this runs at the
     /// controller's own report rate (~66 Hz over BLE) and must not allocate per call. Best-effort
-    /// non-blocking enqueue (state reports are idempotent snapshots); pointless unless the pad
-    /// declared `.steamController2` — the host drops it elsewhere. Thread-safe; silently dropped
-    /// after close, and gated on the GAMEPAD grant like every other controller send.
+    /// non-blocking enqueue (state reports are idempotent snapshots). For a pad declared as another
+    /// kind, core sends the report's trackpads and motion typed instead. Thread-safe; silently
+    /// dropped after close, and gated on the GAMEPAD grant like every other controller send.
     public func sendHidReport(pad: UInt8, _ data: UnsafeRawBufferPointer) {
         guard let base = data.baseAddress, !data.isEmpty else { return }
         // Raw pad input rides the GAMEPAD grant (it IS controller input) — same gate as `send`.

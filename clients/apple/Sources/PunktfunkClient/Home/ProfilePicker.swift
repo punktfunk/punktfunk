@@ -141,6 +141,30 @@ struct ProfileAsk: Identifiable {
     let pick: (ProfilePick?) -> Void
 }
 
+/// A connect waiting on "Play on this device instead?". Cancel drops it, so nothing is dialed.
+struct TakeOverAsk {
+    let body: String
+    let confirm: @MainActor () -> Void
+}
+
+struct TakeOverPrompt: ViewModifier {
+    @Binding var ask: TakeOverAsk?
+
+    func body(content: Content) -> some View {
+        content.alert(
+            L10n.profileTakeOverTitle,
+            isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }),
+            presenting: ask
+        ) { ask in
+            Button(L10n.commonCancel, role: .cancel) {}
+            // Destructive: it ends the other device's stream, and Cancel stays the default.
+            Button(L10n.profileTakeOverConfirm, role: .destructive) { ask.confirm() }
+        } message: { ask in
+            Text(ask.body)
+        }
+    }
+}
+
 /// Opens the picker for "Switch profile…": a pick is remembered, Ask every time forgets it, and
 /// nothing connects.
 @MainActor
@@ -420,6 +444,7 @@ struct ProfilePickerView: View {
         } label: {
             PickerTile(
                 accent: away ? .clear : row.accentColor, name: row.displayName, note: row.note,
+                lastUsed: HostProfiles.takeOver(row).lastUsed,
                 locked: row.unlock != .none, current: current
             ) {
                 ProfileAvatar(
@@ -481,13 +506,14 @@ private struct PickerTileStyle: ButtonStyle {
     }
 }
 
-/// A picker tile: a face over its name and its line. The face has a hairline edge and a shadow.
+/// A picker tile: a face over its name and its lines. The face has a hairline edge and a shadow.
 /// While the pointer or the focus is on the tile, the face lifts over a light in `accent` and
 /// tilts once, left then right, as a wave. A press shows the light alone.
 private struct PickerTile<Face: View>: View {
     let accent: Color
     let name: String
     var note: String?
+    var lastUsed: String?
     /// Opens with its account password or PIN, or this device's face or finger.
     var locked = false
     /// What this host does now: ringed.
@@ -528,8 +554,8 @@ private struct PickerTile<Face: View>: View {
             VStack(spacing: 2) {
                 Text(name)
                     .font(.geist(PickerType.name, .semibold, relativeTo: .headline))
-                if let note {
-                    Text(note).font(.geist(PickerType.note, relativeTo: .caption))
+                ForEach([note, lastUsed].compactMap { $0 }, id: \.self) { line in
+                    Text(line).font(.geist(PickerType.note, relativeTo: .caption))
                         .foregroundStyle(.secondary)
                 }
             }

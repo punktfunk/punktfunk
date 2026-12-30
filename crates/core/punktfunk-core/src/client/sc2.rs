@@ -2,8 +2,13 @@
 //! capture hands them to [`NativeClient::send_rich_input`](super::NativeClient::send_rich_input),
 //! and one [`Filter`] per pad decides what the host sees: wireless status stays local, the ring
 //! chord and a masked pad stay off the wire, Steam and QAM follow the gate, and a frozen IMU
-//! block goes out zeroed. Raw HID reports come only from these captures, so a report's first
-//! bytes alone select the rules ([`Layout`]).
+//! block goes out zeroed. A host pad of another kind can't read the report, so its trackpads and
+//! IMU go out typed instead ([`Typed`]). Raw HID reports come only from these captures, so a
+//! report's first bytes alone select the rules ([`Layout`]).
+
+use crate::config::GamepadPref;
+use crate::input::gamepad::{MOTION_ACCEL_LSB_PER_G, MOTION_GYRO_LSB_PER_DEG_S};
+use crate::quic::RichInput;
 
 /// SDL `ETritonReportIDTypes`.
 const ID_STATE: u8 = 0x42;
@@ -153,6 +158,8 @@ pub(crate) struct Filter {
     pub(crate) gate: Sc2Gate,
     ring: RingGate,
     imu: ImuGate,
+    pub(crate) imu_on: ImuOn,
+    typed: Typed,
 }
 
 /// Whether a state report has a button held or a pad touched, for the keep-awake rule. A raw
@@ -177,6 +184,7 @@ impl Filter {
                 masked: self.gate.masked || input_masked,
                 ..self.gate
             };
+            self.imu_on.watch(r, gate.masked);
             let held = l.read(r);
             let mut b = self.ring.apply(held & l.buttons, gate, l) | (held & !l.buttons);
             if gate.masked {
@@ -192,10 +200,204 @@ impl Filter {
         true
     }
 
-    /// A new pad on this index: drop the old one's held buttons and IMU clock, keep the gate.
-    pub(crate) fn reset(&mut self) {
+    /// A new pad on this index, declared as `kind`, or none: drop the old one's held buttons and
+    /// IMU clock, keep the gate. `motion` says the host's device for `kind` has a motion plane.
+    /// True when the old pad's reports went out typed.
+    pub(crate) fn declare(&mut self, kind: Option<GamepadPref>, motion: bool) -> bool {
         self.ring = RingGate::default();
         self.imu = ImuGate::default();
+        self.imu_on = ImuOn::default();
+        let typed = Typed {
+            kind,
+            motion,
+            ..Typed::default()
+        };
+        std::mem::replace(&mut self.typed, typed).started
+    }
+
+    /// What the gated report `r` becomes for a host pad that can't read it; `None` while the
+    /// declared kind is the pad's own and takes `r` as it is. The first one asks the pad for its
+    /// IMU: no Steam on the host will. The bool is true for that first report.
+    pub(crate) fn typed(&mut self, pad: u8, r: &[u8]) -> Option<(bool, [Option<RichInput>; 3])> {
+        if self.typed.kind.is_none_or(|k| reads(k, r)) {
+            return None;
+        }
+        let first = !std::mem::replace(&mut self.typed.started, true);
+        if first && self.typed.motion {
+            self.imu_on.ask(is_classic(r));
+        }
+        Some((first, self.typed.events(pad, r)))
+    }
+}
+
+/// A 2015 controller's frame, whatever its type.
+fn is_classic(r: &[u8]) -> bool {
+    matches!(r, [0x01, 0x00, ..])
+}
+
+/// Whether the host's pad of `kind` reads the raw report `r`.
+fn reads(kind: GamepadPref, r: &[u8]) -> bool {
+    use GamepadPref as P;
+    match kind {
+        P::SteamController => is_classic(r),
+        P::SteamController2 | P::SteamController2Puck => !is_classic(r),
+        P::Auto
+        | P::Xbox360
+        | P::XboxOne
+        | P::XboxElite
+        | P::DualShock4
+        | P::DualSense
+        | P::DualSenseEdge
+        | P::SteamDeck
+        | P::SwitchPro
+        | P::JoyConPair
+        | P::Switch2Pro
+        | P::Switch2GameCube
+        | P::EightBitDoUltimate2
+        | P::EightBitDoPro2
+        | P::EightBitDoPro3
+        | P::HoripadSteam
+        | P::RazerKishiV2
+        | P::RazerKishiV3
+        | P::RazerKishiV3Pro
+        | P::RazerKishiUltra => false,
+    }
+}
+
+/// One trackpad as last sent: touch, click, x, y (+y down), pressure.
+type Trackpad = (bool, bool, i16, i16, u16);
+
+/// A captured pad's trackpads and IMU as typed events, for a host pad of another kind. Its
+/// buttons, sticks and triggers are the client's own typed mirror. A 2015 pad's right trackpad is
+/// the right stick there, so only its IMU is read here, as SDL reads it.
+#[derive(Default)]
+struct Typed {
+    /// What the pad's arrival declared. Before one, reports pass as they are.
+    kind: Option<GamepadPref>,
+    motion: bool,
+    started: bool,
+    /// Left, then right.
+    trackpads: [Trackpad; 2],
+    /// The IMU clock of the last report.
+    clock: Option<u32>,
+    accel: [i16; 3],
+    /// The last sample sent carries a rotation.
+    turning: bool,
+}
+
+impl Typed {
+    /// `(touch, click)` bits of the left and the right trackpad (SDL `TritonButtons`).
+    const TOUCH_CLICK: [(u32, u32); 2] = [(0x0200_0000, 0x0400_0000), (0x0020_0000, 0x0040_0000)];
+
+    fn events(&mut self, pad: u8, r: &[u8]) -> [Option<RichInput>; 3] {
+        let Some(layout) = Layout::of(r) else {
+            return [None; 3];
+        };
+        if is_classic(r) {
+            return [None, None, self.sample(pad, r, 28)];
+        }
+        // `0x47` puts a u16 trackpad timestamp first, and halves the IMU's own to make room.
+        let at = if r[0] == ID_STATE_TIMESTAMP { 20 } else { 18 };
+        let buttons = layout.read(r);
+        [
+            self.contact(pad, 0, buttons, r.get(at..at + 6)),
+            self.contact(pad, 1, buttons, r.get(at + 6..at + 12)),
+            self.sample(pad, r, 34),
+        ]
+    }
+
+    /// Trackpad `side`, when it changed: `at` is its x, y (+y up) and pressure. A lift keeps the
+    /// last place.
+    fn contact(
+        &mut self,
+        pad: u8,
+        side: usize,
+        buttons: u32,
+        at: Option<&[u8]>,
+    ) -> Option<RichInput> {
+        let at = at?;
+        let (touch, click) = Self::TOUCH_CLICK[side];
+        let click = buttons & click != 0;
+        let touch = click || buttons & touch != 0;
+        let (.., last_x, last_y, _) = self.trackpads[side];
+        let now = if touch {
+            let pressure = u16::from_le_bytes([at[4], at[5]]);
+            (
+                touch,
+                click,
+                i16_at(at, 0),
+                i16_at(at, 2).saturating_neg(),
+                pressure,
+            )
+        } else {
+            (false, false, last_x, last_y, 0)
+        };
+        if std::mem::replace(&mut self.trackpads[side], now) == now {
+            return None;
+        }
+        let (touch, click, x, y, pressure) = now;
+        Some(RichInput::TouchpadEx {
+            pad,
+            surface: side as u8 + 1,
+            finger: 0,
+            touch,
+            click,
+            x,
+            y,
+            pressure,
+        })
+    }
+
+    /// The IMU sample whose accelerometer starts at `at`, the gyro after it. A block of zeros is a
+    /// masked pad or an IMU that is off: it stops the rotation, with the last acceleration, since
+    /// zero there reads as free fall. A clock that stands still is a sample already sent.
+    fn sample(&mut self, pad: u8, r: &[u8], at: usize) -> Option<RichInput> {
+        if !self.motion || r.len() < at + 12 {
+            return None;
+        }
+        let raw = |o: usize| [0, 2, 4].map(|i| i32::from(i16_at(r, at + o + i)));
+        let (accel, gyro) = (raw(0), raw(6));
+        if (accel, gyro) == ([0; 3], [0; 3]) {
+            return std::mem::take(&mut self.turning).then_some(RichInput::Motion {
+                pad,
+                gyro: [0; 3],
+                accel: self.accel,
+            });
+        }
+        if let Some(clock) = triton_clock(r) {
+            if self.clock.replace(clock).is_none_or(|last| last == clock) {
+                return None;
+            }
+        }
+        let gyro = steam_to_wire(gyro, 2000 * MOTION_GYRO_LSB_PER_DEG_S);
+        self.accel = steam_to_wire(accel, 2 * MOTION_ACCEL_LSB_PER_G);
+        self.turning = gyro != [0; 3];
+        Some(RichInput::Motion {
+            pad,
+            gyro,
+            accel: self.accel,
+        })
+    }
+}
+
+fn i16_at(r: &[u8], o: usize) -> i16 {
+    i16::from_le_bytes([r[o], r[o + 1]])
+}
+
+/// A Steam pad's raw IMU words in the wire's axes and units, `full` being the wire's value at
+/// full scale (2000 °/s, 2 g). The pad has Z up and Y away from the player; the wire has Y up and
+/// Z toward the player. `pf-inject`'s `motion_wire_to_deck` is the inverse.
+fn steam_to_wire([x, y, z]: [i32; 3], full: i32) -> [i16; 3] {
+    [x, z, -y].map(|v| (v * full / 32768).clamp(i16::MIN.into(), i16::MAX.into()) as i16)
+}
+
+/// A Steam Controller 2's IMU timestamp; `None` on a 2015 pad's frame, which has none.
+fn triton_clock(r: &[u8]) -> Option<u32> {
+    let u16_at = |o: usize| Some(u32::from(u16::from_le_bytes([*r.get(o)?, *r.get(o + 1)?])));
+    match r[0] {
+        ID_STATE | ID_STATE_BLE => Some(u16_at(30)? | u16_at(32)? << 16),
+        ID_STATE_TIMESTAMP => u16_at(32),
+        _ => None,
     }
 }
 
@@ -262,9 +464,297 @@ impl ImuGate {
     }
 }
 
+/// Keeps the IMU as the host's Steam set it. A Steam on the client's own machine switches the
+/// IMU off each time its overlay closes, unless its own layout binds the gyro, and the host's
+/// Steam does not write the setting again.
+#[derive(Default)]
+pub(crate) struct ImuOn {
+    /// The feature frame that sets the host's mode and nothing else. `None` while that is off.
+    frame: Option<Vec<u8>>,
+    /// The IMU clock of the last report, and how many reports in a row left it standing.
+    clock: Option<u32>,
+    still: u8,
+    owed: bool,
+}
+
+impl ImuOn {
+    /// `ID_SET_SETTINGS_VALUES`: a length, then a {u8 number, u16 value} for each setting.
+    const SET_SETTINGS: u8 = 0x87;
+    const IMU_MODE: u8 = 0x30;
+    /// About 250 ms of reports on a cable. A write shows in the reports within 10 ms.
+    const ASK_AFTER: u8 = 64;
+
+    /// A feature frame on its way from the host to the pad, with its report id or without.
+    pub(crate) fn host_set(&mut self, frame: &[u8]) {
+        let id = usize::from(frame.first().is_some_and(|&b| b < 0x80));
+        let Some(&[Self::SET_SETTINGS, len, ref body @ ..]) = frame.get(id..) else {
+            return;
+        };
+        let settings = body[..usize::from(len).min(body.len())].chunks_exact(3);
+        let Some(mode) = settings.rev().find(|s| s[0] == Self::IMU_MODE) else {
+            return;
+        };
+        *self = Self::default();
+        if mode[1..] != [0, 0] {
+            let mut on = vec![0; frame.len()];
+            on[..id].copy_from_slice(&frame[..id]);
+            on[id..id + 2].copy_from_slice(&[Self::SET_SETTINGS, 3]);
+            on[id + 2..id + 5].copy_from_slice(mode);
+            self.frame = Some(on);
+        }
+    }
+
+    /// Set raw accelerometer and gyro (`0x18`, SDL `SETTING_GYRO_MODE_SEND_RAW_*`) as the host's
+    /// Steam would, now. A 2015 pad's frame carries report id 0 and is a byte longer.
+    fn ask(&mut self, classic: bool) {
+        let mut frame = vec![0; if classic { 65 } else { 64 }];
+        let id = u8::from(!classic);
+        frame[..6].copy_from_slice(&[id, Self::SET_SETTINGS, 3, Self::IMU_MODE, 0x18, 0]);
+        self.host_set(&frame);
+        self.owed = true;
+    }
+
+    /// One state report, before the gate. A masked pad is in the hands of that overlay.
+    fn watch(&mut self, r: &[u8], masked: bool) {
+        if self.frame.is_none() {
+            return;
+        }
+        let clock = Self::clock(r);
+        let still = !masked && clock.is_some() && clock == self.clock;
+        self.clock = clock;
+        self.still = if still { self.still + 1 } else { 0 };
+        if self.still == Self::ASK_AFTER {
+            self.still = 0;
+            self.owed = true;
+        }
+    }
+
+    /// The IMU timestamp. A 2015 pad sends none: its accelerometer, gyro and orientation stand
+    /// in, which all read zero only while the IMU is off.
+    fn clock(r: &[u8]) -> Option<u32> {
+        if is_classic(r) {
+            return (r.get(28..48)? == [0; 20]).then_some(0);
+        }
+        triton_clock(r)
+    }
+
+    /// The frame to write to the pad now, once for each time it is due.
+    pub(crate) fn take_owed(&mut self) -> Option<Vec<u8>> {
+        std::mem::take(&mut self.owed)
+            .then(|| self.frame.clone())
+            .flatten()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Steam beside the client stops the IMU: the host's mode is written again, alone, until
+    /// the reports move. Never under a mask, and never once the host turned it off.
+    #[test]
+    fn a_stopped_imu_is_asked_back_as_the_host_set_it() {
+        // Trackpad mode 7 rides along; the IMU mode is the second setting.
+        let host = |id: &[u8], mode: u8| {
+            let mut f = [id, &[0x87, 6, 8, 7, 0, 0x30, mode, 0]].concat();
+            f.resize(64, 0);
+            f
+        };
+        let frozen = |id: u8| {
+            let mut r = state(100, 0);
+            r[0] = id;
+            r
+        };
+        let feed = |f: &mut Filter, r: &[u8], n: u8| {
+            for _ in 0..n {
+                f.apply(&mut r.to_vec(), false);
+            }
+            f.imu_on.take_owed()
+        };
+        const DUE: u8 = ImuOn::ASK_AFTER + 1; // the first report only sets the clock
+        for id in [ID_STATE, ID_STATE_BLE, ID_STATE_TIMESTAMP] {
+            let mut f = filter(OPEN);
+            assert_eq!(
+                feed(&mut f, &frozen(id), DUE),
+                None,
+                "the host asked nothing"
+            );
+            f.imu_on.host_set(&host(&[1], 0x18));
+            assert_eq!(feed(&mut f, &frozen(id), DUE - 1), None);
+            let on = feed(&mut f, &frozen(id), 1).expect("due");
+            assert_eq!(on[..6], [1, 0x87, 3, 0x30, 0x18, 0]);
+            assert!(on.len() == 64 && on[6..].iter().all(|&b| b == 0));
+            assert!(feed(&mut f, &frozen(id), DUE).is_some(), "and again");
+            f.imu_on.host_set(&host(&[1], 0));
+            assert_eq!(
+                feed(&mut f, &frozen(id), DUE),
+                None,
+                "the host turned it off"
+            );
+        }
+
+        let mut f = filter(OPEN);
+        f.imu_on.host_set(&host(&[], 0x18));
+        for ts in 0..u32::from(DUE) * 2 {
+            f.apply(&mut state(ts, 0), false);
+        }
+        assert_eq!(f.imu_on.take_owed(), None, "a moving clock");
+        f.gate.masked = true;
+        assert_eq!(feed(&mut f, &frozen(ID_STATE), DUE), None, "masked");
+        f.gate.masked = false;
+        let on = feed(&mut f, &frozen(ID_STATE), DUE).expect("the overlay closed");
+        assert_eq!(
+            on[..5],
+            [0x87, 3, 0x30, 0x18, 0],
+            "no id came, none goes out"
+        );
+        f.imu_on.host_set(&host(&[1], 0x18));
+        f.declare(None, false);
+        assert_eq!(feed(&mut f, &frozen(ID_STATE), DUE), None, "another pad");
+    }
+
+    /// A 2015 pad's reports have no IMU clock: motion fields all at zero mean it is off.
+    #[test]
+    fn a_2015_pads_imu_is_asked_back_while_it_reads_zero() {
+        let mut f = filter(OPEN);
+        f.imu_on.host_set(&[0, 0x87, 3, 0x30, 0x18, 0]);
+        let mut live = classic(0);
+        live[33] = 0x40; // gravity
+        for r in [live, classic(0)] {
+            for _ in 0..=ImuOn::ASK_AFTER {
+                f.apply(&mut r.clone(), false);
+            }
+            let on = f.imu_on.take_owed();
+            assert_eq!(on.is_some(), r[33] == 0);
+        }
+    }
+
+    /// Report `id` with the right trackpad touched or clicked at `(x, y)` and an IMU sample.
+    fn touched(id: u8, buttons: u32, (x, y): (i16, i16), clock: u8) -> [u8; 54] {
+        let mut r = state(0, buttons);
+        r[0] = id;
+        let pads = if id == ID_STATE_TIMESTAMP { 26 } else { 24 };
+        let words = [x, y, 500].map(i16::to_le_bytes).concat();
+        r[30..34].fill(0);
+        r[pads..pads + 6].copy_from_slice(&words);
+        r[32] = clock;
+        // Raw accelerometer X Y Z, then gyro: 1 g and 1000 °/s are half of full scale.
+        let imu = [0, -16384, 16384, 16384, -8192, 0].map(i16::to_le_bytes);
+        r[34..46].copy_from_slice(&imu.concat());
+        r
+    }
+
+    /// One gated report through `f`, as the client sends it.
+    fn typed(f: &mut Filter, r: &[u8]) -> Option<Vec<RichInput>> {
+        let mut r = r.to_vec();
+        assert!(f.apply(&mut r, false));
+        let (_, events) = f.typed(3, &r)?;
+        Some(events.into_iter().flatten().collect())
+    }
+
+    /// A host pad of the pad's own kind reads the report. Any other gets nothing raw, or a pad
+    /// declared as another kind would lie dead there.
+    #[test]
+    fn a_report_goes_raw_only_to_a_pad_of_its_own_kind() {
+        let kind = |row: &serde_json::Value, key: &str| {
+            GamepadPref::from_u8(row[key].as_u64().expect("a kind") as u8)
+        };
+        for row in vectors()["reads_raw"].as_array().expect("reads_raw") {
+            let r = match kind(row, "own") {
+                GamepadPref::SteamController => classic(0).to_vec(),
+                _ => state(1, 0).to_vec(),
+            };
+            let mut f = filter(OPEN);
+            f.declare(Some(kind(row, "declared")), true);
+            assert_eq!(f.typed(0, &r).is_none(), row["raw"], "{row}");
+        }
+        let mut f = filter(OPEN);
+        assert!(f.typed(0, &state(1, 0)).is_none(), "nothing declared yet");
+        f.declare(Some(GamepadPref::Xbox360), false);
+        assert_eq!(typed(&mut f, &[0x43, 1, 2]), Some(vec![]), "battery");
+    }
+
+    #[test]
+    fn trackpads_go_out_on_change_and_lift_where_they_were() {
+        const TOUCH: u32 = 0x0020_0000;
+        const CLICK: u32 = 0x0040_0000;
+        for id in [ID_STATE, ID_STATE_BLE, ID_STATE_TIMESTAMP] {
+            let mut f = filter(OPEN);
+            f.declare(Some(GamepadPref::DualSense), false);
+            let at = |touch, click, pressure| RichInput::TouchpadEx {
+                pad: 3,
+                surface: 2,
+                finger: 0,
+                touch,
+                click,
+                x: 100,
+                y: -200,
+                pressure,
+            };
+            let mut feed = |buttons, place| typed(&mut f, &touched(id, buttons, place, 0)).unwrap();
+            assert_eq!(feed(0, (0, 0)), [], "nothing touched");
+            assert_eq!(feed(TOUCH, (100, 200)), [at(true, false, 500)]);
+            assert_eq!(feed(TOUCH, (100, 200)), [], "unchanged");
+            assert_eq!(feed(TOUCH | CLICK, (100, 200)), [at(true, true, 500)]);
+            assert_eq!(feed(0, (0, 0)), [at(false, false, 0)]);
+            feed(TOUCH, (100, 200));
+            f.gate.masked = true;
+            let r = touched(id, TOUCH, (100, 200), 0);
+            assert_eq!(typed(&mut f, &r), Some(vec![at(false, false, 0)]), "masked");
+        }
+    }
+
+    /// The pad is asked for its IMU once, a moving clock sends each sample once, and an IMU that
+    /// goes quiet stops the rotation.
+    #[test]
+    fn motion_goes_out_in_the_wires_axes() {
+        let motion = |gyro, accel| {
+            vec![RichInput::Motion {
+                pad: 3,
+                gyro,
+                accel,
+            }]
+        };
+        let moving = motion([20_000, 0, 10_000], [0, 10_000, 10_000]);
+        for id in [ID_STATE, ID_STATE_BLE, ID_STATE_TIMESTAMP] {
+            let mut f = filter(OPEN);
+            f.declare(Some(GamepadPref::DualSense), true);
+            assert_eq!(typed(&mut f, &touched(id, 0, (0, 0), 1)), Some(vec![]));
+            typed(&mut f, &touched(id, 0, (0, 0), 2)); // the IMU gate may still hold this one
+            let on = f.imu_on.take_owed().expect("asked at once");
+            assert_eq!((on.len(), &on[..6]), (64, &[1, 0x87, 3, 0x30, 0x18, 0][..]));
+            let next = touched(id, 0, (0, 0), 3);
+            assert_eq!(typed(&mut f, &next), Some(moving.clone()));
+            assert_eq!(typed(&mut f, &next), Some(vec![]), "the same sample");
+            assert_eq!(f.imu_on.take_owed(), None);
+            f.gate.masked = true;
+            let stop = motion([0; 3], [0, 10_000, 10_000]);
+            assert_eq!(typed(&mut f, &next), Some(stop), "masked");
+            assert_eq!(typed(&mut f, &next), Some(vec![]), "once");
+        }
+
+        let mut f = filter(OPEN);
+        f.declare(Some(GamepadPref::DualSense), true);
+        let mut r = classic(0);
+        r[28..40].copy_from_slice(&touched(ID_STATE, 0, (0, 0), 0)[34..46]);
+        assert_eq!(typed(&mut f, &r), Some(moving), "a 2015 pad");
+        let on = f.imu_on.take_owed().expect("asked at once");
+        assert_eq!((on.len(), &on[..6]), (65, &[0, 0x87, 3, 0x30, 0x18, 0][..]));
+
+        let mut f = filter(OPEN);
+        f.declare(Some(GamepadPref::Xbox360), false);
+        assert_eq!(
+            typed(&mut f, &touched(ID_STATE, 0, (0, 0), 1)),
+            Some(vec![])
+        );
+        assert_eq!(
+            f.imu_on.take_owed(),
+            None,
+            "no motion there: the IMU stays off"
+        );
+        assert!(f.declare(None, false), "its reports went out typed");
+        assert!(!f.declare(None, false));
+    }
 
     /// A raw report is play only with a button held: the IMU fills every one.
     #[test]
@@ -492,7 +982,7 @@ mod tests {
         let mut r = state(101, 0);
         f.apply(&mut r, false);
         assert_eq!(r[36], 0x11);
-        f.reset();
+        f.declare(None, false);
         let mut r = state(102, 0);
         f.apply(&mut r, false);
         assert_eq!(r[36], 0, "first sample of the new pad is unproven");

@@ -7,9 +7,11 @@ use crate::*;
 /// but `pin_sha256`: `method` `path` with `body`, sent as `content_type` unless that is NULL.
 /// Blocks for the reply. One connection per host serves every call; a new one is dialled for at
 /// most `timeout_ms`. On `OK` the reply's HTTP status is in `status_out` and its body in
-/// `body_out`/`body_len_out`; free that with [`punktfunk_mgmt_body_free`]. `CRYPTO`: the host is
-/// not the pinned one, so do not retry it over HTTPS. Any other failure: the host may still
-/// answer on its management port.
+/// `body_out`/`body_len_out`; free that with [`punktfunk_mgmt_body_free`]. Pass the ML-DSA-87
+/// identity, and as `pin_sha256` the host's saved ML-DSA-87 pin, else its P-256 one. `CRYPTO`: the
+/// host is not the pinned one, or it moved to ML-DSA-87 and only its P-256 pin was saved: say to
+/// pair again. `REJECTED_HOST_NEEDS_UPDATE`: the host has no ML-DSA-87 certificate. Retry neither
+/// over HTTPS. Any other failure: the host may still answer on its management port.
 ///
 /// # Safety
 /// `host`/`client_cert_pem`/`client_key_pem`/`method`/`path` are NUL-terminated UTF-8, and so
@@ -45,10 +47,10 @@ pub unsafe extern "C" fn punktfunk_mgmt_request(
 }
 
 /// [`punktfunk_mgmt_request`] over HTTPS to `host:port`, the management port, on the same
-/// pinned TLS as the stream port. A host whose pin is ML-DSA-87 needs this device's ML-DSA-87
-/// identity. Connections are kept per host and identity, and at most four requests to one host
-/// run at once; more wait. `CRYPTO`: the host is not the pinned one. `TIMEOUT`: no connection
-/// within `timeout_ms`, or no whole reply within 10 s.
+/// pinned TLS as the stream port. Identity, pin, `CRYPTO` and `REJECTED_HOST_NEEDS_UPDATE` are as
+/// there. Connections are kept per host and identity, and at most four requests to one host run
+/// at once; more wait. `TIMEOUT`: no connection within `timeout_ms`, or no whole reply within
+/// 10 s.
 ///
 /// # Safety
 /// As [`punktfunk_mgmt_request`].

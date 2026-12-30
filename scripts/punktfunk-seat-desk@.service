@@ -1,0 +1,26 @@
+# The host of a seat on a person's own account, inside the login that person has open at the
+# machine — systemd USER template unit.
+#
+# The instance is the seat's id. The root supervisor (punktfunk-seats) starts it in the person's
+# own user manager once a device proved the account's password or unlock key. Nothing enables it.
+# It ends ten minutes after the last device left, and with the login. The environment file is
+# the seat's own and exists only while the supervisor wants this host, so a start by hand fails.
+[Unit]
+Description=punktfunk streaming host for seat %i at the desk
+After=pipewire.service
+Wants=pipewire.service
+
+[Service]
+EnvironmentFile=/run/punktfunk/seats/%i.env
+Environment=PUNKTFUNK_SEAT_DESK=1
+# Holds the mark of a lock screen the host lifted. systemd removes it after ExecStopPost ran.
+RuntimeDirectory=punktfunk-seat-desk-%i
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/punktfunk-host serve
+# The host puts the lock screen back and takes its mark away. After a crash the mark is still
+# there and names the login, so this locks it.
+ExecStopPost=-/bin/sh -c 's=$$(cat "$$RUNTIME_DIRECTORY/lifted" 2>/dev/null) && exec loginctl lock-session "$$s"'
+# The seat's plugin runner, which the host starts.
+ExecStopPost=-/bin/sh -c 'exec systemctl --user --no-block stop punktfunk-scripting-seat@%i.service'
+Restart=on-failure
+RestartSec=2

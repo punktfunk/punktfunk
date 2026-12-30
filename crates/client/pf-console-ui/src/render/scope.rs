@@ -112,6 +112,7 @@ impl Tree {
     /// The tree comes as a whole, from where `from` has it: one that was not drawn yet, or that has
     /// left. One that still leaves turns round where it is.
     pub(crate) fn come(&mut self, from: Absent) {
+        self.await_pictures();
         let root = self.root;
         let stood = self.node(root).born.is_some();
         self.motion(root).from(from, stood);
@@ -125,6 +126,7 @@ impl Tree {
         if self.node(root).leaves() {
             return;
         }
+        self.note_pictures();
         self.motion(root).bend(to);
         self.set(root, Attr::Exit(Some(to)));
         self.set(root, Attr::Shown(false));

@@ -861,6 +861,8 @@ fn stream_config(
     let slices = parse_u("x-nv-video[0].videoEncoderSlicesPerFrame")
         .filter(|n| (1..=32).contains(n))
         .unwrap_or(1);
+    // Moonlight sends 1 for a decoder that cannot invalidate references, else 0: the host's pick.
+    let single_reference = parse_u("x-nv-video[0].maxNumReferenceFrames") == Some(1);
     // Client echo of DESCRIBE's offer. Mask by what we advertised; a client
     // cannot enable a mode the host never offered.
     let (offered, _) = enc_flags(gs_encryption_offer());
@@ -894,6 +896,7 @@ fn stream_config(
         sdr_bit_depth: colour.sdr_bit_depth,
         kept_hdr: None,
         slices,
+        single_reference,
         encrypt_video,
         studio_asked,
         encoder,
@@ -1744,6 +1747,21 @@ mod tests {
             let cfg = stream_config(&map, None).expect("session must still negotiate");
             assert_eq!(cfg.slices, 1, "slicesPerFrame {bad} must degrade to 1");
         }
+    }
+
+    /// One reference only for a client that says 1. Moonlight says 0 when the host may pick.
+    #[test]
+    fn announce_one_reference_frame() {
+        for (asked, want) in [("1", true), ("0", false), ("5", false), ("x", false)] {
+            let map = announce(&[("x-nv-video[0].maxNumReferenceFrames", asked)]);
+            let cfg = stream_config(&map, None).expect("a session");
+            assert_eq!(cfg.single_reference, want, "asked {asked}");
+        }
+        assert!(
+            !stream_config(&announce(&[]), None)
+                .unwrap()
+                .single_reference
+        );
     }
 
     /// Moonlight V+ ends the session on anything but 200 for its mic SETUP.

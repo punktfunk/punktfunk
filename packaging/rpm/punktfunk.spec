@@ -432,6 +432,7 @@ done
 for f in punktfunk-seats.service punktfunk-seat@.service; do
   install -Dm0644 packaging/linux/$f %{buildroot}%{_unitdir}/$f
 done
+install -Dm0644 scripts/punktfunk-seat-desk@.service %{buildroot}%{_userunitdir}/punktfunk-seat-desk@.service
 install -Dm0644 packaging/linux/punktfunk-seats-user.conf %{buildroot}%{_unitdir}/user@.service.d/50-punktfunk-seats.conf
 # The login helper's PAM service, in /usr/lib/pam.d on every architecture: libpam's own path.
 install -Dm0644 packaging/linux/punktfunk-seat.pam %{buildroot}%{_prefix}/lib/pam.d/punktfunk-seat
@@ -763,6 +764,7 @@ install -Dm0755 "$(command -v bun)" %{buildroot}%{_libexecdir}/punktfunk-bun/bun
 %{_libexecdir}/punktfunk/door-remove
 %{_unitdir}/punktfunk-seats.service
 %{_unitdir}/punktfunk-seat@.service
+%{_userunitdir}/punktfunk-seat-desk@.service
 %{_unitdir}/user@.service.d/50-punktfunk-seats.conf
 %{_prefix}/lib/pam.d/punktfunk-seat
 %{_unitdir}/punktfunk-door.service

@@ -4,10 +4,8 @@
 use crate::widgets::RowSpec;
 use pf_client_core::overlay_actions::{CatalogueEntry, CatalogueGroup};
 
-/// The picker's card width, and the height its list takes, dp: a row each and the list's air.
+/// The picker's card width, dp.
 pub(crate) const PICKER_W: f64 = 520.0;
-pub(crate) const PICKER_ROW: f64 = 50.0;
-pub(crate) const PICKER_AIR: f64 = 36.0;
 
 /// `groups` as rows, each with its entry's id: the first of a group under its title, `current`'s
 /// marked.

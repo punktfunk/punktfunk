@@ -144,7 +144,7 @@ Release is `delete` on an adopted row, found by the row's SID. It removes:
 - the Remote Desktop Users membership, only when `rdp_granted`;
 - the stored password;
 - the Steam launchers that seats wrote into the account's registry hive: `SeatSteam`, our
-  `steam://` handler, and a `Run\Steam` line that names a seat's IPC name.
+  `steam://` handler, and a `Run\Steam` line that names the seat's copy.
 
 It never deletes the account or its profile.
 
@@ -302,11 +302,11 @@ What Windows still shows a seat is in
 
 ### Lent controllers
 
-The operator can lend a controller plugged into the box to a seat, as on
+The operator can lend a controller attached to the box, over USB or Bluetooth, to a seat, as on
 [Linux](/docs/developers/multi-seat-contract/linux#lent-controllers). The ledger row keeps the
 lend, and the same [commands and routes](/docs/developers/multi-seat-contract/linux#lending) lend a
-controller and take it back. A controller is recognized by its USB ids plus the serial or port id
-in its Windows instance id.
+controller and take it back. A USB controller is recognized by its USB ids plus the serial or port id
+in its Windows instance id, and a Bluetooth one by its ids plus its Bluetooth address.
 
 - While the seat runs, every HID and XUSB device node of a lent controller carries the id of the
   seat's session. The supervisor passes that id on when the session starts and when it ends.
@@ -315,10 +315,11 @@ in its Windows instance id.
 - The controller's keyboard and mouse parts are removed while it is lent, and come back when it next
   starts. Otherwise a controller's desktop mode would type and point at the console, whatever id
   they carry.
-- When a controller goes to another holder, the USB device restarts, which ends the last holder's
-  open handles. A parked controller whose seat starts needs no restart, because nobody could list
-  it.
-- The service lends a device only when every interface is HID, audio, CDC-ACM, CDC data or
+- When a controller goes to another holder, the service ends the last holder's open handles. It
+  restarts a USB device through its hub, and has the radio drop the link to a Bluetooth one, which
+  then has to connect again. A parked controller whose seat starts needs neither, because nobody
+  could list it.
+- The service lends a device only when every USB interface is HID, audio, CDC-ACM, CDC data or
   vendor-specific, and a game controller's HID collection or an XUSB interface lies under it.
 
 A virtual pad has its session id from the moment it is created. A physical controller gets the id
@@ -344,11 +345,11 @@ A seat that came in through the ordinary listener, `RDP-Tcp`, has no pad audio.
 
 ### Steam starts as the seat's copy
 
-Steam runs once per *IPC name* on a machine, so each seat has a copy of Steam that runs under a name
-of its own. Once that copy exists, each seat start writes three things into the seat account's
-registry hive, all naming the copy under its IPC name:
+Two Steams in one folder overwrite each other's sign-ins and settings, so each seat has a copy of the
+box's Steam. Once that copy exists, each seat start writes three things into the seat account's
+registry hive, all naming the copy:
 
-- `Software\Punktfunk\SeatSteam`, with `Exe` and `Ipc` = `pfseat<seat id>`;
+- `Software\Punktfunk\SeatSteam`, with `Exe`;
 - a `steam://` handler in its classes hive, with the marker value `PunktfunkSeat`;
 - Steam's `Run` entry.
 
@@ -357,6 +358,57 @@ shared Start menu's `Steam\Steam.lnk` start
 `punktfunk-tray.exe --steam "<their steam.exe>" <their arguments>`. That starts the copy for an
 account with `SeatSteam`, and the box's Steam for any other. Their original targets are kept in
 the Seats key's `SteamLinks`, and put back when seats go off.
+
+Anything else that starts the box's `steam.exe` on a seat, such as a shortcut of the account's own, is
+caught when that Steam claims `SteamPID` (below). The supervisor ends it, and starts the copy with the
+same arguments. The copy always runs on the seat user's own logon, whoever started the other: that user
+can write to the copy. Before the copy exists, the start waits for it. A box Steam older than five
+seconds is left alone, because a game may run in it.
+
+### Steam runs on the desk and on seats at once
+
+Steam allows one client per machine. A starting `steam.exe` looks for the event
+`Global\Valve_SteamIPC_Class`, then reads `SteamPID` in `HKLM\SOFTWARE\WOW6432Node\Valve\Steam`:
+
+| Event | `SteamPID` | What the start does |
+|---|---|---|
+| Missing | Any | Becomes the running Steam |
+| There | 0, or a process of its own session | Hands its command line to the running Steam |
+| There | A process of another session | Tells the running Steam to shut down |
+
+Both names belong to the whole machine. The supervisor changes what they lead to, and leaves Steam's
+files and settings alone. The event's name becomes a symbolic link of the Windows object manager:
+
+```text
+\BaseNamedObjects\Valve_SteamIPC_Class  →  \??\PunktfunkSteamIpc
+
+   \Sessions\0\DosDevices\<logon>\PunktfunkSteamIpc      looked up first, and where Windows creates it
+      on a seat    →  \Sessions\<n>\BaseNamedObjects\Valve_SteamIPC_Class
+      at the desk     the desk's event itself
+   \GLOBAL??\PunktfunkSteamIpc                            looked up when the logon has none
+                   →  the desk's event
+```
+
+- **The machine's link** is made when the service starts with seats on, and lasts until the machine
+  restarts. Turning seats off leaves it, because a running Steam is reached through it.
+- **A seat's links** go with its session. An administrator's account has two logons under UAC, and each
+  gets one. Windows makes the directory of the elevated logon about a quarter of a second after the
+  sign-in, so the supervisor tries again until the link holds. Without it, an elevated start on the seat
+  would reach the desk's Steam.
+- **The desk's link** follows the last Steam that claimed `SteamPID` outside of a seat. An elevated
+  program at the desk, and another person who takes a turn there, find the running Steam by it.
+- **`SteamPID`** is set back to 0 after each claim while a seat is up. Steam's own service reads the
+  value once, as it starts, and stops at once on a 0. So the supervisor starts that service first. The
+  service ends with the Steam that it read, and the supervisor starts it again for the others.
+- **`InstallPath`** in the same key goes back to the box's Steam whenever a seat's copy writes itself
+  there.
+- **A Steam older than the links**, such as one that was open when seats were turned on, holds the real
+  event. Until it restarts, seats are denied that event. Their Steam then starts beside it, but has no
+  event of its own, so a second start on the seat opens a second client.
+- **People who take turns at the desk** share the desk's event. While a seat is up, the next person's
+  first start of Steam goes to the one that the previous person left open. Its claim then stays in
+  `SteamPID`, because Windows has switched away from its session, so the second start closes it and
+  opens their own. With no seat up, the first start does that.
 
 ## The seat display driver is a second package
 

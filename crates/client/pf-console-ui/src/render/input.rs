@@ -205,7 +205,7 @@ impl Tree {
             return false;
         };
         let (rect, k) = (s.rect, f64::from(self.places.k));
-        let size = self.node(node).rect;
+        let size = self.node(node).drawn();
         // As far across the node as it is drawn, whatever its motion made of its size.
         let along = |at: f64, from: f32, drawn: f32, len: f32| {
             (at - f64::from(from)) / f64::from(drawn.max(1.0)) * f64::from(len) / k
@@ -939,10 +939,22 @@ impl Tree {
         n.listens.contains(&ev.name()) && !self.leaves(node) && fire(n.name, ev)
     }
 
-    /// Where `node` is on screen once the scroll around it is back on its content, px. A scroll that
-    /// got shorter still stands past its end when focus looks for its next node.
+    /// Where `node`, drawn `on` screen now, is at the place the last layout gave it
+    /// ([`super::Attr::MovesChildren`]), px.
+    pub(super) fn laid_out(&self, node: NodeId, on: Rect) -> Rect {
+        let grown = self.node(node).moved.grown;
+        let left = |n| self.node(n).sides_left().map(|s| s.pos as f32);
+        let by = self.up(node).map(left);
+        let by = by.fold((0.0, 0.0), |by, s| (by.0 - s[0], by.1 - s[1]));
+        let size = (on.width() - grown.0, on.height() - grown.1);
+        Rect::from_xywh(on.left + by.0, on.top + by.1, size.0, size.1)
+    }
+
+    /// Where `node` is on screen once it is at the place the last layout gave it, and the scroll around
+    /// it back on its content, px. A scroll that got shorter still stands past its end when focus looks
+    /// for its next node.
     fn comes_to(&self, node: NodeId) -> Rect {
-        let on = self.on_screen(node);
+        let on = self.laid_out(node, self.on_screen(node));
         let Some(Kind::Scroll(s)) = self.around(node).map(|s| &self.node(s).kind) else {
             return on;
         };

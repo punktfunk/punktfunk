@@ -141,12 +141,12 @@ Seats play with the emulators that Punktfunk installed on the PC. Each seat has 
 
 ## Give a controller to a profile
 
-A controller that you plug into the PC works on the PC's own desktop, and no seat can use it. You can
+A controller that you connect to the PC works on the PC's own desktop, and no seat can use it. You can
 give it to a profile that has a seat. That seat's games then get the real controller, with rumble,
-haptics, gyro, trackpads and its own sound card.
+haptics, gyro and trackpads, and with a cable its own sound card too.
 
-1. Plug the controller into the PC with a cable, or plug in its wireless receiver. Bluetooth
-   controllers can't be given to a profile.
+1. Plug the controller into the PC with a cable, plug in its wireless receiver, or pair it with the
+   PC over Bluetooth and turn it on.
 2. In the console, open **Profiles** and find the controller under **Controllers on this host**.
 3. Under **Used by**, pick the profile. To take the controller back, pick **This host**.
 
@@ -156,8 +156,11 @@ the Steam Controller Puck goes to the profile together with every controller on 
 - **Only that seat sees the controller.** The PC's own desktop doesn't. A controller that you give to
   your own profile also works at the PC while you are logged in there.
 - **The seat has to run.** While it is stopped, nobody can use the controller.
-- **It stays with the profile** after you unplug it, restart the PC or update Punktfunk. If the
-  controller has no serial number, Punktfunk recognizes it by its USB port, so keep it in that port.
+- **It stays with the profile** after you unplug it, turn it off, restart the PC or update Punktfunk.
+  If a wired controller has no serial number, Punktfunk recognizes it by its USB port, so keep it in
+  that port.
+- **Bluetooth and cable count separately.** A controller that you give to a profile over Bluetooth
+  works on the PC's own desktop when you plug it in. Give it to the profile again to use the cable.
 - **Its keyboard and mouse mode is off**, for example a Steam Controller's desktop mode.
 - **It doesn't open Punktfunk's menu**, because the device that streams the seat doesn't see it.
 - **It doesn't keep a seat running.** A seat that nobody streams still stops after **Stop an idle
@@ -195,4 +198,6 @@ The console says `Turning this off didn't finish`. Turn the setting off once mor
 
 ### A profile shows Unavailable
 
-Its seat can't start. Click **Doctor** at the bottom of the **Profiles** page to see what is wrong.
+Its seat didn't start. Wait half a minute, then pick the profile in the app again: that starts the
+seat once more. If it fails again, click **Doctor** at the bottom of the **Profiles** page to see
+what is wrong.

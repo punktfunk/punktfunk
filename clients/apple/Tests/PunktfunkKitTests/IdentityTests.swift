@@ -32,9 +32,9 @@ final class IdentityTests: XCTestCase {
         // Nothing listens on this port; the ceremony must throw within its timeout, and
         // must not report .wrongPIN (no SPAKE2 exchange ever happened).
         do {
-            let identity = try generateIdentity()
             _ = try pair(
-                host: "127.0.0.1", port: 9, identity: identity,
+                host: "127.0.0.1", port: 9, identity: generateIdentity(),
+                pq: generateIdentityMLDSA87(),
                 pin: "0000", name: "test", timeoutMs: 2000)
             XCTFail("expected pair() against a dead port to throw")
         } catch PunktfunkClientError.wrongPIN {

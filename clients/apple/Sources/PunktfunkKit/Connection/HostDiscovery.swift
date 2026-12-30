@@ -98,6 +98,11 @@ public extension StoredHost {
     }
 }
 
+public extension DiscoveredHost {
+    /// What this advert states. Anyone on the network can send one.
+    var pins: HostPins? { HostPins(fp: fingerprintHex, pq: pqFingerprintHex) }
+}
+
 @MainActor
 public final class HostDiscovery: ObservableObject {
     /// Currently-visible hosts, deduped by `id`, sorted by name. Main-actor.

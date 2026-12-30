@@ -442,8 +442,8 @@ pub(super) fn resize_decision(
 
 /// The host runs on another compositor, which may take the size the last one refused: forget
 /// the last ask and restamp the debounce. [`resize_decision`] still skips a size that streams.
-/// Game Mode (`pinned`) never takes a window's size, so arriving there asks nothing and shows
-/// no scrim; leaving it asks.
+/// Game Mode (`pinned`) starts at the size last asked, or keeps its own, so arriving there asks
+/// nothing and shows no scrim; leaving it asks.
 fn ask_again(
     pinned: bool,
     pending: &mut Option<Instant>,
@@ -674,10 +674,10 @@ impl Shell {
             match ev {
                 // The host parked the dial for its operator: the parent shell and the console
                 // both show the approval wait.
-                SessionEvent::AwaitingApproval => {
-                    emit(SessionLine::AwaitingApproval);
+                SessionEvent::AwaitingApproval(code) => {
+                    emit(SessionLine::AwaitingApproval(&code));
                     if let Some(o) = self.overlay.as_mut() {
-                        o.session_phase(id, SessionPhase::AwaitingApproval);
+                        o.session_phase(id, SessionPhase::AwaitingApproval(&code));
                     }
                 }
                 SessionEvent::Connected {
@@ -1103,8 +1103,8 @@ impl Shell {
     /// Take the settings a console launch on `side` resolved: the console outlives every
     /// stream, and the player may change them between two. Not in `start_stream`: a retry
     /// rebuilds from a clone of these params and would undo a stats chord the player just made.
-    /// The present mode is the window's: only a launch with no other side streaming
-    /// (`alone`) sets it and renews the swapchain.
+    /// The present mode and the upscaler are the window's: only a launch with no other side
+    /// streaming (`alone`) sets them and renews the swapchain.
     fn adopt_launch(&mut self, side: SideId, p: &SessionParams, alone: bool) {
         self.stats_verbosity = p.stats_verbosity;
         if self.pacing_active {
@@ -1120,6 +1120,9 @@ impl Shell {
         }
         o.video_fit = p.video_fit;
         self.presenter.set_video_fit(side, p.video_fit);
+        if alone {
+            self.presenter.set_upscale(p.upscale);
+        }
         if p.fullscreen && !self.fullscreen {
             self.fullscreen = true;
             if let Err(e) = self.window.set_fullscreen(true) {
@@ -2043,6 +2046,7 @@ mod tests {
             host: "192.168.1.50".into(),
             port: 9777,
             pin: [7; 32],
+            advert_pq: None,
             launch: None,
             profile: None,
             connect_timeout: Duration::from_secs(5),

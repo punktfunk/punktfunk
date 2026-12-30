@@ -525,6 +525,12 @@ impl NvencD3d11Encoder {
         self.s.full_range = full;
     }
 
+    /// Keep one reference picture, for a client whose decoder keeps one. Call before the session
+    /// opens; a re-init keeps it.
+    pub fn set_single_reference(&mut self, single: bool) {
+        self.s.single_reference = single;
+    }
+
     /// Build the encode session now, so [`caps`](Encoder::caps) describes the hardware.
     ///
     /// [`submit`](Encoder::submit) calls this on its own, but a caller that reads caps before

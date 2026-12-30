@@ -268,6 +268,7 @@ pub(crate) fn open(
                 hdr,
                 full_range,
                 p.slices,
+                p.single_reference,
                 knobs,
             ) {
                 Ok(e) => {
@@ -300,6 +301,7 @@ pub(crate) fn open(
             full_range,
             p.cursor_blend && resolved.vaapi_blends(bit_depth == 10, hdr),
             p.slices,
+            p.single_reference,
             knobs,
         )
         .map(|e| (Box::new(e) as Box<dyn Encoder>, "vaapi-native"))
@@ -365,7 +367,7 @@ fn open_nvenc(p: &OpenParams, knobs: &Knobs) -> Result<Box<dyn Encoder>> {
             cuda = p.cuda,
             "Linux direct-SDK NVENC"
         );
-        Ok(Box::new(nvenc_cuda::NvencCudaEncoder::open(
+        let mut enc = nvenc_cuda::NvencCudaEncoder::open(
             p.codec,
             p.format,
             p.width,
@@ -380,7 +382,9 @@ fn open_nvenc(p: &OpenParams, knobs: &Knobs) -> Result<Box<dyn Encoder>> {
             p.slices,
             p.full_range,
             knobs,
-        )?) as Box<dyn Encoder>)
+        )?;
+        enc.set_single_reference(p.single_reference);
+        Ok(Box::new(enc) as Box<dyn Encoder>)
     }
     #[cfg(not(feature = "nvenc"))]
     {
@@ -1340,6 +1344,7 @@ mod tests {
             chroma: ChromaFormat::Yuv420,
             cursor_blend: false,
             slices: 4,
+            single_reference: false,
             full_range: true,
         }
     }

@@ -104,6 +104,11 @@ pub(crate) struct UnlockChallenge {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = String, required = false, example = "9a3f1c2b7e40")]
     pub(super) profile: Option<String>,
+    /// The fingerprint this host knows the calling device by, 64 lowercase hex characters, as
+    /// the signed message names the device. It is that of the certificate the device paired
+    /// with, which isn't the one it calls with once it moved to ML-DSA-87.
+    #[schema(example = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae")]
+    pub(super) device: String,
 }
 
 /// A device signed in to a profile on a person's own Linux account, or on a locked profile's
@@ -180,6 +185,10 @@ pub(crate) struct SeatPublic {
     /// The device playing on it while `occupied`.
     #[serde(skip_serializing_if = "Option::is_none")]
     occupant: Option<String>,
+    /// Who uses it, other than the asking device. Absent when nobody does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = InUse, required = false)]
+    in_use: Option<InUse>,
     /// The certificate fingerprint of the host at `port`, hex, when it is a seat's own: a
     /// client dialing `port` directly pins it. Absent: the pin of this host.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,6 +211,28 @@ pub(crate) struct SeatPublic {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(required = false)]
     mgmt_port: Option<u16>,
+}
+
+/// Who uses a profile's seat, and whether the asking device may take it over.
+#[derive(Serialize, ToSchema, Clone, PartialEq, Eq, Debug)]
+pub(crate) struct InUse {
+    by: UsedBy,
+    /// Seconds since the seat's last input. `null` when its host doesn't say.
+    #[schema(required = true, example = 720)]
+    last_used_s: Option<u64>,
+    /// The asking device may ask its person whether to play there instead, and connect with
+    /// `take_over` once they agree. Without that a connect is refused.
+    may_take: bool,
+}
+
+/// A client that doesn't know a word reads the seat as in use and asks nothing.
+#[derive(Serialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UsedBy {
+    /// Another device streams it.
+    Device,
+    /// Its person's own login is open at the host, locked or not, and no other device streams it.
+    Desk,
 }
 
 /// What a profile's seat is. A door places every profile on a seat, so a profile on the box's own
@@ -284,7 +315,7 @@ fn public(
         home: p.home,
         // A door plays every profile on a seat, the owner's included.
         seat: (pf_paths::seat::role().is_door() || !matches!(p.os_account, OsAccount::Operator))
-            .then(|| seat(st, p, seats, operator)),
+            .then(|| seat(st, p, device, seats, operator)),
         last_used_unix: p.last_used_unix,
         legacy_seat: device
             .zip(p.legacy_device.as_deref())
@@ -294,9 +325,15 @@ fn public(
     }
 }
 
-/// A seat of its own reads its ledger row, and so does everything on a door. `operator`: the
-/// console is asking, and may read why a seat failed.
-fn seat(st: &MgmtState, p: &Profile, seats: &Snapshot, operator: bool) -> SeatPublic {
+/// A seat of its own reads its ledger row, and so does everything on a door. `device`: the one
+/// asking, by fingerprint. `operator`: the console is asking, and may read why a seat failed.
+fn seat(
+    st: &MgmtState,
+    p: &Profile,
+    device: Option<&str>,
+    seats: &Snapshot,
+    operator: bool,
+) -> SeatPublic {
     if let OsAccount::Windows { account_name, .. } = &p.os_account {
         return take_turns_seat(st, &p.display_name, account_name);
     }
@@ -306,7 +343,7 @@ fn seat(st: &MgmtState, p: &Profile, seats: &Snapshot, operator: bool) -> SeatPu
     };
     SeatPublic {
         kind,
-        ..seat_line(st, p, seats, operator)
+        ..seat_line(st, p, device, seats, operator)
     }
 }
 
@@ -379,6 +416,7 @@ fn take_turns_seat(st: &MgmtState, display_name: &str, account: &str) -> SeatPub
         detail_params,
         port: st.app.native_port.get().copied().unwrap_or(0),
         occupant: None,
+        in_use: None,
         pin: None,
         kind: SeatKind::Desktop,
         take_turns: true,
@@ -388,8 +426,15 @@ fn take_turns_seat(st: &MgmtState, display_name: &str, account: &str) -> SeatPub
 }
 
 /// The seat's state and port, with a placeholder kind that [`seat`] replaces. The `operator`
-/// also reads the account of a seat on an existing one.
-fn seat_line(st: &MgmtState, p: &Profile, seats: &Snapshot, operator: bool) -> SeatPublic {
+/// also reads the account of a seat on an existing one, and `device` whether it may take a seat
+/// in use over.
+fn seat_line(
+    st: &MgmtState,
+    p: &Profile,
+    device: Option<&str>,
+    seats: &Snapshot,
+    operator: bool,
+) -> SeatPublic {
     let port = st.app.native_port.get().copied().unwrap_or(0);
     let unavailable = |(id, why): (&str, &str)| SeatPublic {
         state: SeatState::Unavailable,
@@ -398,6 +443,7 @@ fn seat_line(st: &MgmtState, p: &Profile, seats: &Snapshot, operator: bool) -> S
         detail_params: BTreeMap::new(),
         port,
         occupant: None,
+        in_use: None,
         pin: None,
         kind: SeatKind::Desktop,
         take_turns: false,
@@ -411,6 +457,7 @@ fn seat_line(st: &MgmtState, p: &Profile, seats: &Snapshot, operator: bool) -> S
             .map(|(row, _)| row.account.clone());
         return SeatPublic {
             account,
+            in_use: in_use(seats, id, device),
             ..seated(seats, id, operator)
         };
     }
@@ -428,6 +475,7 @@ fn seat_line(st: &MgmtState, p: &Profile, seats: &Snapshot, operator: bool) -> S
             detail_params: BTreeMap::new(),
             port,
             occupant: None,
+            in_use: None,
             pin: None,
             kind: SeatKind::Desktop,
             take_turns: false,
@@ -442,7 +490,9 @@ fn seat_line(st: &MgmtState, p: &Profile, seats: &Snapshot, operator: bool) -> S
 }
 
 /// A seat's line: its ledger row, who plays there, and its host's pin. Why a seat failed is the
-/// supervisor's own text (unit, account, ports): only the `operator` reads it.
+/// supervisor's own text (unit, account, ports): only the `operator` reads it. To a device a
+/// failed seat is `unavailable` while the failure is new ([`Snapshot::failed_lately`]) and
+/// `stopped` after that, because an app starts a stopped seat and never dials an unavailable one.
 fn seated(seats: &Snapshot, id: &str, operator: bool) -> SeatPublic {
     let line = |state, port, detail: Option<(&str, &str)>| SeatPublic {
         state,
@@ -451,6 +501,7 @@ fn seated(seats: &Snapshot, id: &str, operator: bool) -> SeatPublic {
         detail_params: BTreeMap::new(),
         port,
         occupant: None,
+        in_use: None,
         pin: None,
         kind: SeatKind::Desktop,
         take_turns: false,
@@ -505,17 +556,80 @@ fn seated(seats: &Snapshot, id: &str, operator: bool) -> SeatPublic {
         RuntimeState::Failed if operator && seat.runtime.detail.is_some() => {
             said(SeatState::Unavailable)
         }
-        RuntimeState::Failed => line(
+        RuntimeState::Failed if operator || seats.failed_lately.contains(id) => line(
             SeatState::Unavailable,
             port,
             Some(("seatline_not_started", "This seat didn't start.")),
         ),
-        RuntimeState::Stopping | RuntimeState::Stopped | RuntimeState::Unknown => {
-            line(SeatState::Stopped, port, None)
-        }
+        RuntimeState::Failed
+        | RuntimeState::Stopping
+        | RuntimeState::Stopped
+        | RuntimeState::Unknown => line(SeatState::Stopped, port, None),
     };
     out.pin = seat.fingerprint.clone();
     out
+}
+
+/// Who uses the running seat `id` besides `device`. A controller there streams nothing, so it is
+/// no use of the seat. `may_take` is true only where the ask changes what the device's connect
+/// gets ([`DisplayPolicyStore::seat_rule`]); an asker with no pairing never may, and the owner's
+/// host decides by its own rule.
+///
+/// [`DisplayPolicyStore::seat_rule`]: crate::vdisplay::policy::DisplayPolicyStore::seat_rule
+fn in_use(seats: &Snapshot, id: &str, device: Option<&str>) -> Option<InUse> {
+    let (row, _) = seats.seat(id)?;
+    if !seats.on || row.runtime.state != RuntimeState::Running {
+        return None;
+    }
+    let mine = |client: &str| device.is_some_and(|fp| crate::session_status::is_client(client, fp));
+    seats.occupants.get(id)?.iter().find(|o| !mine(&o.client))?;
+    Some(InUse {
+        by: UsedBy::Device,
+        last_used_s: (seats.statuses.get(id)).and_then(|status| status["last_input_s"].as_u64()),
+        may_take: !row.kind.is_owner() && ask_takes(device),
+    })
+}
+
+/// Whether the ask is what makes `device`'s connect a takeover.
+fn ask_takes(device: Option<&str>) -> bool {
+    let rule = |asked| crate::vdisplay::policy::prefs().seat_rule(device, asked);
+    device.is_some() && rule(true) != rule(false)
+}
+
+/// The use of a person's seat by their own login at the host. `open`: it is unlocked and in the
+/// foreground, so `device` may ask for it. A locked one opens without a question, and one behind
+/// another user's session for nobody.
+fn desk_use(open: bool, device: Option<&str>) -> InUse {
+    InUse {
+        by: UsedBy::Desk,
+        last_used_s: None,
+        may_take: open && ask_takes(device),
+    }
+}
+
+/// The accounts of the people in `seats` whose own login is open at the host, each with whether
+/// that login is unlocked and in the foreground. Only Linux serves such a login.
+#[cfg(target_os = "linux")]
+async fn desks(seats: &Snapshot) -> BTreeMap<String, bool> {
+    let people = seats.seats.iter().filter(|row| row.kind.starts_on_proof());
+    let people: Vec<String> = people.map(|row| row.account.clone()).collect();
+    if people.is_empty() {
+        return BTreeMap::new();
+    }
+    let logins = tokio::task::spawn_blocking(move || pf_seats::linux::desk_logins(&people));
+    by_account(logins.await.unwrap_or_default())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn desks(_: &Snapshot) -> BTreeMap<String, bool> {
+    BTreeMap::new()
+}
+
+#[cfg(target_os = "linux")]
+fn by_account(logins: Vec<pf_seats::linux::DeskLogin>) -> BTreeMap<String, bool> {
+    let open = pf_seats::linux::DeskState::Open;
+    let each = logins.into_iter().map(|l| (l.account, l.state == open));
+    each.collect()
 }
 
 /// The seats as they are now, as a door reaches them or else the supervisor; the empty snapshot
@@ -682,6 +796,7 @@ fn backend_status(code: Option<&str>) -> StatusCode {
             | "unlock_required"
             | "seat_over_limit"
             | "pad_not_present"
+            | "pad_not_connected"
             | "pad_not_a_controller"
             | "pads_full"
             | "pads_unsupported",
@@ -944,6 +1059,7 @@ pub(crate) async fn enumerate_profiles(
     let operator = lane == AuthLane::Admin;
     let list = profiles.list();
     let needs = unlock_needs(&st, &seats, &list, device.as_deref()).await;
+    let desks = desks(&seats).await;
     let mut rows: Vec<ProfilePublic> = Vec::with_capacity(list.len());
     for p in &list {
         let need = needs.get(&p.id).copied().unwrap_or(UnlockNeed::None);
@@ -961,7 +1077,7 @@ pub(crate) async fn enumerate_profiles(
                 .is_ok(),
             None => false,
         };
-        let row = public(
+        let mut row = public(
             &st,
             p,
             owner.as_deref(),
@@ -969,6 +1085,12 @@ pub(crate) async fn enumerate_profiles(
             &seats,
             operator,
         );
+        let login = seats.person_row(&p.os_account);
+        let login = login.and_then(|person| desks.get(&person.account));
+        if let (Some(seat), Some(&open)) = (row.seat.as_mut(), login) {
+            seat.in_use
+                .get_or_insert_with(|| desk_use(open, device.as_deref()));
+        }
         rows.push(ProfilePublic {
             unlock: Some(unlock),
             person,
@@ -1798,20 +1920,22 @@ pub(crate) async fn unlock_challenge(
     let Some(Extension(PairedDevice(fp))) = device else {
         return api_error_coded(StatusCode::FORBIDDEN, "unlock_challenge_device_only");
     };
+    let device = fp.to_ascii_lowercase();
     let seat = match person_seat(&st, &id).await {
         Ok(Some(seat)) => seat,
-        Ok(None) => return super::locks::challenge(&st, &id, &fp.to_ascii_lowercase()),
+        Ok(None) => return super::locks::challenge(&st, &id, device),
         Err(resp) => return resp,
     };
     let command = Command::Challenge {
         id: seat,
-        fingerprint: fp.to_ascii_lowercase(),
+        fingerprint: device.clone(),
     };
     match ask_door(&st, command).await {
         Ok(CommandResult::Challenge { challenge, seat }) => Json(UnlockChallenge {
             challenge,
             seat: Some(seat.as_str().to_string()),
             profile: None,
+            device,
         })
         .into_response(),
         Ok(_) => unexpected(),
@@ -1968,7 +2092,134 @@ mod tests {
             seats: vec![seat],
             occupants,
             statuses: Default::default(),
+            failed_lately: Default::default(),
         }
+    }
+
+    /// A picker reads who else uses a seat, and may ask to take it over only where that ask
+    /// changes the answer to its connect: takeover on, a paired device whose rule is *Gets its own
+    /// screen* and that no friend invite let in, another device's stream, and a seat that is not
+    /// the owner's.
+    #[test]
+    fn a_seat_in_use_says_who_may_take_it_over() {
+        use crate::test_support::in_scratch_child_with;
+        use crate::vdisplay::policy::{ClientOverlay, DisplayPolicy, ModeConflict};
+        const TEST: &str = "a_seat_in_use_says_who_may_take_it_over";
+        let mut in_child = false;
+        for takeover in ["1", "0"] {
+            let vars = [("PUNKTFUNK_SEAT_TAKEOVER", takeover)];
+            in_child = in_scratch_child_with(module_path!(), TEST, &vars);
+        }
+        if !in_child {
+            return;
+        }
+        let on = pf_host_config::config().seat_takeover;
+        let [own, steals, joins, busy, friend] =
+            ["a1", "b2", "c3", "d4", "e5"].map(|b| b.repeat(32));
+        let np = crate::test_support::scratch().join("paired.json");
+        let np = crate::native_pairing::NativePairing::load_with(Some(np), None, false);
+        let np = Arc::new(np.unwrap());
+        np.add_with_access("Tablet", &own, None).unwrap();
+        np.admit_a_friend(&friend);
+        np.tell_who_came_by_invite();
+        let mut rules = DisplayPolicy::default();
+        for (fp, rule) in [
+            (&steals, ModeConflict::Steal),
+            (&joins, ModeConflict::Join),
+            (&busy, ModeConflict::Reject),
+        ] {
+            let mut overlay = ClientOverlay::default();
+            overlay.mode_conflict = Some(rule);
+            rules.clients.insert(fp.clone(), overlay);
+        }
+        crate::vdisplay::policy::prefs().set(rules).unwrap();
+        let used = |last_used_s, may_take| {
+            Some(InUse {
+                by: UsedBy::Device,
+                last_used_s,
+                may_take,
+            })
+        };
+
+        let mut seats = snap(true, RuntimeState::Running, true);
+        assert_eq!(in_use(&seats, ID, Some(&own)), used(None, on));
+        assert_eq!(
+            serde_json::to_value(used(None, true)).unwrap(),
+            serde_json::json!({"by": "device", "last_used_s": null, "may_take": true})
+        );
+        let status = serde_json::json!({"sessions": [], "last_input_s": 720});
+        seats.statuses.insert(ID.into(), status);
+        assert_eq!(in_use(&seats, ID, Some(&own)), used(Some(720), on));
+        for fp in [&steals, &joins, &busy, &friend] {
+            assert_eq!(in_use(&seats, ID, Some(fp)), used(Some(720), false), "{fp}");
+        }
+        assert_eq!(
+            in_use(&seats, ID, None),
+            used(Some(720), false),
+            "no pairing"
+        );
+        let mut owner = seats.clone();
+        owner.seats[0].kind = pf_seats::model::RowKind::owner();
+        assert_eq!(in_use(&owner, ID, Some(&own)), used(Some(720), false));
+
+        let mine = Occupant {
+            client: own[..12].into(),
+            name: None,
+        };
+        seats.occupants.get_mut(ID).unwrap().push(mine.clone());
+        assert_eq!(in_use(&seats, ID, Some(&own)), used(Some(720), on));
+        seats.occupants.insert(ID.into(), vec![mine]);
+        assert_eq!(in_use(&seats, ID, Some(&own)), None, "this device alone");
+        let pads = serde_json::json!({"sessions": [], "controllers": [{"client": "112233445566"}]});
+        let there = crate::seats::occupants_in(&pads);
+        seats.occupants.insert(ID.into(), there);
+        assert_eq!(in_use(&seats, ID, Some(&own)), None, "a controller alone");
+        let free = snap(true, RuntimeState::Running, false);
+        assert_eq!(in_use(&free, ID, Some(&own)), None, "nobody");
+
+        // A person's own login at the host: the same devices may ask, and only while it is open.
+        assert_eq!(
+            serde_json::to_value(desk_use(true, Some(&own))).unwrap(),
+            serde_json::json!({"by": "desk", "last_used_s": null, "may_take": on})
+        );
+        // It opens without an ask for a device under *Takes over*, so that one is offered none.
+        let opens = |asked| crate::native::unlock::takes_over(asked, Some(&steals));
+        assert_eq!([opens(false), opens(true)], [on, on]);
+        assert!(!desk_use(true, Some(&steals)).may_take);
+        let shut = desk_use(false, Some(&own));
+        assert!(!shut.may_take, "locked, or behind another user");
+        for fp in [
+            Some(&steals),
+            Some(&joins),
+            Some(&busy),
+            Some(&friend),
+            None,
+        ] {
+            assert!(!desk_use(true, fp.map(String::as_str)).may_take, "{fp:?}");
+        }
+    }
+
+    /// A login at the host is listed in every state, and only an unlocked one in the foreground is
+    /// asked for: a locked one opens anyway, and one behind another user for nobody.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_login_at_the_host_is_listed_and_only_an_open_one_is_asked_for() {
+        use pf_seats::linux::{DeskLogin, DeskState};
+        let logins = [
+            ("ada", DeskState::Locked),
+            ("ben", DeskState::Open),
+            ("cleo", DeskState::Background),
+        ];
+        let logins = logins.map(|(account, state)| DeskLogin {
+            account: account.into(),
+            session: "7".into(),
+            state,
+        });
+        let listed = by_account(logins.into());
+        assert_eq!(
+            listed.into_iter().collect::<Vec<_>>(),
+            [("ada", false), ("ben", true), ("cleo", false)].map(|(a, open)| (a.to_owned(), open))
+        );
     }
 
     /// A seat on an existing account needs a desktop of its own and a password, and Linux takes
@@ -2088,9 +2339,21 @@ mod tests {
         let mut failed = snap(true, RuntimeState::Failed, false);
         failed.seats[0].runtime.detail =
             Some("systemctl_failed: systemctl start punktfunk-seat@pf-seat-2".into());
+        failed.failed_lately.insert(ID.into());
         let detail = |operator| seated(&failed, ID, operator).detail;
         assert_eq!(detail(false).as_deref(), Some("This seat didn't start."));
         assert!(detail(true).unwrap().starts_with("systemctl_failed"));
+    }
+
+    /// A device may start a seat again once its failure is old. The console keeps the failure.
+    #[test]
+    fn an_old_failure_lists_as_stopped_to_a_device() {
+        let mut failed = snap(true, RuntimeState::Failed, false);
+        let state = |snap: &Snapshot, operator| seated(snap, ID, operator).state;
+        assert_eq!(state(&failed, false), SeatState::Stopped);
+        assert_eq!(state(&failed, true), SeatState::Unavailable);
+        failed.failed_lately.insert(ID.into());
+        assert_eq!(state(&failed, false), SeatState::Unavailable);
     }
 
     #[test]
@@ -2105,7 +2368,6 @@ mod tests {
         let state = |on, s| seated(&snap(on, s, false), ID, false).state;
         assert_eq!(state(true, RuntimeState::Starting), SeatState::Starting);
         assert_eq!(state(true, RuntimeState::Stopped), SeatState::Stopped);
-        assert_eq!(state(true, RuntimeState::Failed), SeatState::Unavailable);
         assert_eq!(state(false, RuntimeState::Running), SeatState::Unavailable);
         let gone = seated(
             &snap(true, RuntimeState::Running, false),

@@ -554,6 +554,12 @@ fun ConnectScreen(
             onDismiss = { ask.answer.complete(null) },
         )
     }
+    ctl.takeoverAsk?.let { ask ->
+        TakeoverDialog(ask.question) { yes ->
+            ctl.takeoverAsk = null
+            ask.answer.complete(yes)
+        }
+    }
     ctl.seatWait?.let { w ->
         SeatWaitDialog(w, onCancel = { w.cancelled.complete(Unit); ctl.seatWait = null })
     }
@@ -605,6 +611,7 @@ fun ConnectScreen(
         onConfirmLinkConnect = ctl::confirmLinkConnect,
         onDismissLinkConnect = { ctl.pendingLinkConnect = null },
         awaitingHostName = ctl.awaitingHostName,
+        awaitingCode = ctl.awaitingCode,
         onCancelApproval = ctl::cancelApproval,
         speedTest = speedTest,
         speedTestTarget = speedTestTarget,

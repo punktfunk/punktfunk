@@ -1,9 +1,9 @@
 # Native Linux client screenshots for the app/marketing listings. The client renders
 # host-free mock scenes (PUNKTFUNK_SHOT_SCENE) under a virtual X display; the driver
 # (clients/linux/tools/screenshots.sh) grabs each one — no host, GPU, or Wayland. The
-# Linux analogue of apple.yml's `screenshots` job, gated to STABLE RELEASE tags only.
+# Linux analogue of apple.yml's `screenshots` job, run on release tags and nightly.
 # Standalone + best-effort: a failure here reds nothing else. PNGs land as a 30-day
-# artifact; they are not committed or published.
+# artifact; a release tag also publishes them.
 name: linux-client-screenshots
 # One pending run per workflow+ref: a newer push supersedes the queued/running one and cancels
 # it (a canary only needs the latest commit; each release tag is its own ref so tag runs never
@@ -17,6 +17,9 @@ concurrency:
 on:
   push:
     tags: ["v*"]
+  # Nightly: no push or pull request runs these captures, so a tag must not be their first run.
+  schedule:
+    - cron: '45 1 * * *'
   workflow_dispatch:
 
 # Shared compile cache: sccache -> RustFS S3 (storage.unom.io, LAN-pinned via ci-core's
@@ -43,7 +46,6 @@ env:
 
 jobs:
   screenshots:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     # Same image as ci.yml/deb.yml — already carries the Rust toolchain + GTK/SDL build deps.
     container:
@@ -140,10 +142,11 @@ jobs:
 
       # The artifact above is browser-only (Gitea's API doesn't serve v3 artifacts), which
       # blocked reusing these shots for the docs. Publish them to the generic package registry
-      # too — fixed version `ci`, delete-then-PUT so each run overwrites, anonymous GET on a
-      # public repo:
+      # too — fixed version `ci`, delete-then-PUT so each release tag overwrites, anonymous GET
+      # on a public repo:
       #   https://git.unom.io/api/packages/unom/generic/punktfunk-linux-client-screenshots/ci/<scene>.png
       - name: Publish screenshots to the package registry
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           TOKEN: ${{ secrets.REGISTRY_TOKEN }}
         run: |

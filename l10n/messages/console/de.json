@@ -303,7 +303,8 @@
 	"console_palette_sage": "Salbei",
 	"console_palette_meadow": "Wiese",
 	"console_palette_lagoon": "Lagune",
-	"console_palette_title": "Hintergrund",
+	"console_style_title": "Anpassen",
+	"console_style_original_hint": "Leise Klicks aus dem Lautsprecher des Controllers, falls er einen hat.",
 	"console_palette_tone_light": "hell",
 	"console_palette_tone_dark": "dunkel",
 	"console_palette_selected": "ausgewählt",
@@ -340,7 +341,6 @@
 	"console_switch_applet_mode": "Punktfunk wurde aus dem Album geöffnet, hat daher wenig Speicher und wird womöglich beendet. Halte beim Starten eines Spiels {button} gedrückt, um Punktfunk mit vollem Speicher zu öffnen.",
 	"console_pad_fallback_name": "Controller",
 	"console_pad_player": "Spieler {number}",
-	"console_pad_switch_detail": "Über Bluetooth erscheint ein Steam Controller erst mit „Steam Controller 2 durchreichen“.",
 	"console_pad_none_line_see_card": "Einer fehlt? Sieh unter „Nicht dabei?“ nach",
 	"console_pad_link_usb": "USB",
 	"console_pad_link_bluetooth": "Bluetooth",
@@ -427,5 +427,12 @@
 	"console_side_moved_here": "Spieler {number} spielt jetzt auf dieser Seite",
 	"console_side_no_controller_body": "Ein anderer Spieler kann über „Geteilter Bildschirm“ hierher wechseln.",
 	"console_side_second_stream_title": "Der zweite Stream konnte nicht gestartet werden",
-	"console_side_second_stream_body": "Der andere Stream läuft weiter. Wechsle stattdessen auf eine Seite, auf der schon gespielt wird."
+	"console_side_second_stream_body": "Der andere Stream läuft weiter. Wechsle stattdessen auf eine Seite, auf der schon gespielt wird.",
+	"console_power_sleep": "Schlafen legen",
+	"console_power_sleep_both": "Dieses Gerät und {host} schlafen legen",
+	"console_power_restart": "Neu starten",
+	"console_power_shutdown": "Herunterfahren",
+	"console_power_exit": "Zurück zum Desktop",
+	"console_power_unsupported": "Dieses Gerät unterstützt das nicht",
+	"console_power_refused": "Vielleicht verhindert es ein anderer Nutzer oder eine App"
 }

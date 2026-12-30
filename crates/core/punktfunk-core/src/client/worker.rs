@@ -85,8 +85,9 @@ pub(crate) struct ClientShared {
     pub(crate) reconnect: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Ends the data pump's wait between datagrams ([`Self::wake_pump`]). Every dial replaces it.
     pub(crate) pump_wake: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
-    /// The host answered `Pending`: its operator is deciding about this device.
-    pub(crate) pending: AtomicBool,
+    /// Set once the host answers `Pending`, usually because its operator is deciding about this
+    /// device: the device code to show.
+    pub(crate) pending: std::sync::OnceLock<String>,
     /// Keyframe asks sent; the pump drains them per report window as the ABR recovery signal.
     pub(crate) recovery_kf: AtomicU32,
     /// Keyframe asks no lost frame stands behind: a starved, rebuilt or shed decoder's.
@@ -102,6 +103,9 @@ pub(crate) struct ClientShared {
     pub(crate) draining: AtomicBool,
     /// This dial asked for probes only ([`crate::quic::EXT_DELIVERY_PROBE_ONLY`]).
     pub(crate) probe_only: AtomicBool,
+    /// The embedder wants no video ([`super::NativeClient::set_video_paused`]). The pump follows
+    /// it.
+    pub(crate) video_paused: AtomicBool,
     /// A clone of the data socket: the same socket as the pump's, so its receive drops and
     /// buffer grant can be read on demand without touching the pump.
     pub(crate) data_sock: Mutex<Option<std::net::UdpSocket>>,
@@ -175,6 +179,8 @@ pub(crate) struct ClientShared {
     pub(crate) end_reject_code: AtomicU32,
     /// What the host said with that close. Set once, only when it said something.
     pub(crate) end_reject_said: std::sync::OnceLock<crate::quic::Refused>,
+    /// A whole video frame arrived, whether or not a decoder exists.
+    pub(crate) frame_arrived: AtomicBool,
     /// A frame reached the embedder: the host got as far as streaming.
     pub(crate) streamed: AtomicBool,
     /// AU memory the embedder installed and the pump has not yet handed its session
@@ -216,7 +222,7 @@ impl ClientShared {
             pts_index: Mutex::default(),
             reconnect: Mutex::new(None),
             pump_wake: Mutex::new(None),
-            pending: AtomicBool::new(false),
+            pending: std::sync::OnceLock::new(),
             recovery_kf: AtomicU32::new(0),
             starved_kf: AtomicU32::new(0),
             client_link: Mutex::default(),
@@ -224,6 +230,7 @@ impl ClientShared {
             wake_shape: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             probe_only: AtomicBool::new(false),
+            video_paused: AtomicBool::new(false),
             data_sock: Mutex::default(),
             demux: Mutex::default(),
             local_ip: Mutex::default(),
@@ -256,6 +263,7 @@ impl ClientShared {
             host_caps: Mutex::default(),
             end_reject_code: AtomicU32::new(0),
             end_reject_said: std::sync::OnceLock::new(),
+            frame_arrived: AtomicBool::new(false),
             streamed: AtomicBool::new(false),
             au_memory: Mutex::default(),
             screens: Default::default(),

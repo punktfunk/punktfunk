@@ -278,6 +278,7 @@ fn failed(body: &str) -> LibraryPhase {
         title: "Couldn't load the library".into(),
         body: body.into(),
         can_retry: true,
+        pair: false,
     }
 }
 
@@ -942,6 +943,27 @@ fn a_failed_list_offers_retry_and_a_way_up() {
     assert_eq!(bed.zone(), Zone::State);
     let (_, fx) = bed.press(Confirm);
     assert!(!fx.cmds.is_empty());
+}
+
+/// A host that has to be paired again gets the action its card has, in place of Retry.
+#[test]
+fn a_list_that_needs_a_pairing_offers_it() {
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+    let LibraryPhase::Error { title, body, .. } = failed("Pair again with the PIN.") else {
+        unreachable!();
+    };
+    let refused = LibraryPhase::Error {
+        title,
+        body,
+        can_retry: false,
+        pair: true,
+    };
+    bed.library.set_phase(&bed.library.req(), refused);
+    bed.frames(1);
+    let (pulse, fx) = bed.press(Confirm);
+    assert!(matches!(pulse, Some(MenuPulse::Confirm)));
+    assert!(fx.cmds.is_empty(), "the host is not asked again");
+    assert!(matches!(fx.nav, Some(Nav::Push(s)) if matches!(*s, Screen::Pair(_))));
 }
 
 /// A failed list's line that wraps pushes Retry down: between the line's last row and the
@@ -2149,6 +2171,7 @@ fn dump_library() {
                 title: "Couldn't load the library".into(),
                 body: "The host didn't answer. Check that it is awake and on this network.".into(),
                 can_retry: true,
+                pair: false,
             }),
         ),
         ("L7-games-loading", None),

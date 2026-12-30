@@ -26,7 +26,8 @@ does an account that another profile uses.
 ## Connect
 
 When someone picks the profile, the app asks for the account's password. The Apple, Android, Linux and
-Windows apps can ask for it, also on a TV or with a controller. So can the
+Windows apps can ask for it, also on a TV or with a controller. On Linux, `punktfunk launch` and
+`punktfunk-session` ask on a terminal with echo off. So can the
 [browser client](/docs/browser-client), when the browser
 [connects straight to the host](#who-can-open-it).
 
@@ -73,9 +74,21 @@ Each is marked **Signed in for now**, **Stays signed in** or **Unlocks with a fi
 
 ## What to expect
 
-- **The person at the PC comes first.** While that person is logged in at the PC, the profile doesn't
-  start. If it is running when they log in, it closes within seconds. Their desktop at the PC is left
-  alone.
+- **The person at the PC comes first.** If the profile is running when that person logs in at the PC,
+  it closes within seconds.
+- **A desktop left open at the PC can be streamed.** When the person is still logged in at the PC,
+  their password, face or fingerprint opens that desktop, with everything that runs in it. Its
+  monitors turn off meanwhile, and they come back when the stream ends.
+  - *Locked:* it opens right away. The lock screen is back when you leave.
+  - *Not locked:* the device's
+    [**A second device connects**](/docs/profiles#when-another-device-is-playing) setting decides. Under
+    **Gets its own screen** the app asks first, and under **Takes over** the desktop opens without
+    asking. Under the other two the profile doesn't start. Nor does it start when **Allow profile
+    takeover** is off on the host, or for a device that came in through an invite.
+  - *Someone else is using the PC:* the profile doesn't start.
+  - Ten minutes after the last device left, every device needs the password, face or fingerprint
+    again.
+  - On Hyprland, the lock screen stays in the stream unless your `hypridle` has an `unlock_cmd`.
 - **The desktop keeps running** after the player leaves, however long nobody plays. **Stop** on the
   profile's card logs it off, and unsaved work in it is lost.
 - **Games come from their own Steam.** The profile shows your host's library, but a Steam game has to
@@ -84,7 +97,8 @@ Each is marked **Signed in for now**, **Stays signed in** or **Unlocks with a fi
   KWallet. Where logging in at the PC opens it, typing the password in the app opens it too. After a
   face or fingerprint, KDE asks for the wallet's password in the stream.
 - **Nothing in the account is changed.** When you **Remove** the profile, only its running desktop
-  ends. The account and its files stay.
+  ends. The account and its files stay. A stream of the desktop at the PC changes its screens, and the
+  desktop may save that layout.
 - **If the account's password expires,** log in at the PC as that person once and set a new one.
   There is no password to update in the console.
 
@@ -104,7 +118,7 @@ You can still [hide games](/docs/profile-library) for the profile and set an age
 ### The app says `This profile needs its account password, and this version of Punktfunk can't send it. Update Punktfunk on this device.`
 
 That app can't ask for a password. [Update it](/docs/update-client), or connect from the Apple,
-Android, Linux or Windows app, or from a browser.
+Android, Linux or Windows app, from the Linux command line on a terminal, or from a browser.
 
 ### `This profile opens only over a direct connection to the host, or in the Punktfunk app.`
 

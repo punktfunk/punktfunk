@@ -1,10 +1,9 @@
 //! A tray of named keys at the foot of a screen: a keyboard's keys by name, or a pad's buttons.
 //!
 //! A screen draws it while a player picks one. It is a [`modal`](crate::render::Attr::Modal) node, as
-//! the [`Keyboard`](super::Keyboard) is. Focus is the key's face in the accent and no plate, and a
-//! press flashes on it.
+//! the [`Keyboard`](super::Keyboard) is. A key that is in use is filled with ink.
 
-use super::keyboard::{Tray, SLOT_GAP};
+use super::keyboard::{Tray, Where, SLOT_GAP};
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{corner, Fonts, Frame};
 use crate::view::prelude::*;
@@ -28,7 +27,7 @@ pub(crate) fn named(grid: &[&[&'static str]], legend: impl Fn(&str) -> String) -
 #[component]
 pub(crate) fn KeyTray(
     keys: Named,
-    /// The keys that are in use already, washed in the accent.
+    /// The keys that are in use already.
     #[props(default)]
     chosen: Vec<&'static str>,
     /// The key that has focus first. Without it, or where no key is called this, the first one.
@@ -52,7 +51,7 @@ pub(crate) fn KeyTray(
         column { fill: true, height: height + SLOT_GAP, least: 0.0,
             column { height, pin: Pin { x: Align::Fill, y: Align::End, air: 0.0 },
                 Tray {
-                    height, least: height, width: NAMES_W, gap: NAME_GAP,
+                    height, least: height, width: NAMES_W, gap: NAME_GAP, place: Where::Screen,
                     ondone: onclose, onclose, onbeside: onclose,
                     for (r, row) in keys.iter().enumerate() {
                         row { key: "{r}", height: NAME_KEY_H, line: true,
@@ -63,8 +62,9 @@ pub(crate) fn KeyTray(
                                     key: "{name}",
                                     id: "key {name}",
                                     least: 0.0,
-                                    bare: true,
-                                    focusable: corner::KEY,
+                                    focusable: corner::CONTROL,
+                                    // The rim inside a filled key's edge would not show.
+                                    flush: !chosen.contains(&name),
                                     autofocus: on == Some(name),
                                     painter: Painted::new(Name { legend, chosen: chosen.contains(&name) }),
                                     onactivate: move |_| onpick.call(name),
@@ -96,13 +96,11 @@ impl Painter for Name {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
-        let pressed = look.on.then_some(look.pressed);
         draw_name(
             canvas,
             ui,
             fonts,
             &self.legend,
-            pressed,
             self.chosen,
             rect,
             look.room.width().into(),

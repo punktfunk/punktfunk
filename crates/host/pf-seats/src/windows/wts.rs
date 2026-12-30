@@ -17,9 +17,10 @@ use crate::windows::util::{backend_error, computer_name, io_error, WinResult};
 use windows::core::PWSTR;
 use windows::Wdk::System::SystemServices::RtlCompareUnicodeStrings;
 use windows::Win32::System::RemoteDesktop::{
-    WTSActive, WTSDisconnected, WTSDomainName, WTSEnumerateSessionsW, WTSFreeMemory,
-    WTSGetActiveConsoleSessionId, WTSLogoffSession, WTSQuerySessionInformationW, WTSSessionInfo,
-    WTSUserName, WTSINFOW, WTS_CONNECTSTATE_CLASS, WTS_SESSION_INFOW,
+    WTSActive, WTSDisconnected, WTSDomainName, WTSEnumerateProcessesW, WTSEnumerateSessionsW,
+    WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSLogoffSession, WTSQuerySessionInformationW,
+    WTSSessionInfo, WTSUserName, WTSINFOW, WTS_CONNECTSTATE_CLASS, WTS_PROCESS_INFOW,
+    WTS_SESSION_INFOW,
 };
 
 #[derive(Clone, Debug)]
@@ -80,6 +81,32 @@ pub(super) fn enumerate() -> WinResult<Vec<Session>> {
             }
         })
         .collect())
+}
+
+/// The session and process id of every running program called `name`, in any session.
+pub(super) fn processes(name: &str) -> WinResult<Vec<(u32, u32)>> {
+    let mut buffer: *mut WTS_PROCESS_INFOW = std::ptr::null_mut();
+    let mut count = 0_u32;
+    // SAFETY: null server selects the local machine; both output pointers remain live.
+    unsafe { WTSEnumerateProcessesW(None, 0, 1, &mut buffer, &mut count) }
+        .map_err(|error| io_error("wts_processes", "WTSEnumerateProcessesW failed", error))?;
+    if buffer.is_null() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: WTS returned `count` consecutive records in the live allocation.
+    let found = unsafe { std::slice::from_raw_parts(buffer, count as usize) }
+        .iter()
+        .filter(|process| {
+            !process.pProcessName.is_null()
+                // SAFETY: a name that isn't null is a NUL-terminated string in the allocation.
+                && unsafe { process.pProcessName.to_string() }
+                    .is_ok_and(|found| found.eq_ignore_ascii_case(name))
+        })
+        .map(|process| (process.SessionId, process.ProcessId))
+        .collect();
+    // SAFETY: this is the allocation returned by WTSEnumerateProcessesW and is freed once.
+    unsafe { WTSFreeMemory(buffer.cast()) };
+    Ok(found)
 }
 
 /// Whether this computer's `account` has any session right now: console or not, active or

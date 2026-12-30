@@ -546,6 +546,10 @@ fn a_tray_leaves_the_list_two_rows() {
 /// The rows, the question, a tray, the list of actions and the recorder come and go by the rules.
 #[test]
 fn the_row_moves_by_the_rules() {
+    // The walk draws every frame itself, so that it sees each.
+    fn tell(bed: &mut RowBed, msg: RowMsg) {
+        bed.with(|s, ctx, fx| s.tell(msg, ctx, fx));
+    }
     let make = || edit(1);
     let low = || {
         let mut bed = edit(1);

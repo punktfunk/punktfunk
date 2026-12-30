@@ -615,7 +615,7 @@ impl StreamState {
 
     /// Poll every ready AU into the send thread, then watch for a stall. `Continue` = the
     /// encoder is another one and the held frame not for it; `Break` = the send thread is gone.
-    fn drain_ready(&mut self, stamps: &Stamps) -> Result<Flow> {
+    pub(super) fn drain_ready(&mut self, stamps: &Stamps) -> Result<Flow> {
         let mut send_gone = false;
         let mut poll_err: Option<anyhow::Error> = None;
         while !self.clock.inflight.is_empty() {
@@ -999,7 +999,7 @@ impl StreamState {
     }
 
     /// A stop or the link's close: the loop is leaving, so a hand-off waits for neither.
-    fn leaving(&self) -> bool {
+    pub(super) fn leaving(&self) -> bool {
         self.facts.life.stopping() || self.facts.conn.close_reason().is_some()
     }
 
@@ -1581,7 +1581,7 @@ enum Polled {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     /// An in-place reset closes a frame the wire had open and stamps the keyframe cooldown,
     /// as a swap does.
     #[test]
@@ -2034,7 +2034,9 @@ mod tests {
     }
 
     /// The loop's AUs go to a channel the test holds, so a poll that takes one goes on.
-    fn sink(st: &mut super::StreamState) -> std::sync::mpsc::Receiver<super::super::send::SendMsg> {
+    pub(in crate::native::stream) fn sink(
+        st: &mut super::StreamState,
+    ) -> std::sync::mpsc::Receiver<super::super::send::SendMsg> {
         let (tx, rx) = std::sync::mpsc::sync_channel(256);
         st.send =
             super::super::send::SendThread::new(std::sync::Arc::new(tx), std::thread::spawn(|| {}));

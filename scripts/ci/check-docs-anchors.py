@@ -49,7 +49,9 @@ for p in [*content.rglob('*.md'), *content.rglob('*.mdx')]:
 link = re.compile(r'(?:/docs/|DocsLink path=")([a-z0-9/-]*)#([A-Za-z0-9_-]+)')
 grep = ['git', 'grep', '-nE', r'(/docs/|DocsLink path=")[a-z0-9/-]*#', '--', 'docs-site/content',
         'web/src', 'crates', 'clients', 'packaging', 'scripts', '*.md', ':!*/vendor/*',
-        ':!**/tests/golden/**', ':!docs/releases', ':!CHANGELOG.md']
+        ':!**/tests/golden/**', ':!docs/releases', ':!CHANGELOG.md',
+        # Test vectors hold links that an app must refuse.
+        ':!clients/shared/*-vectors.json']
 out = subprocess.run(grep, text=True, cwd=root, capture_output=True).stdout
 bad = 0
 for line in out.splitlines():

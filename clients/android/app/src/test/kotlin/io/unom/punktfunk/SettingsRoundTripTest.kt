@@ -44,6 +44,7 @@ class SettingsRoundTripTest {
         micEnabled = true,
         echoCancel = false,
         audioOutput = AudioOutput.HOST,
+        lowLatencyAudio = false,
         statsVerbosity = StatsVerbosity.DETAILED,
         touchMode = TouchMode.POINTER,
         gamepadUiEnabled = false,

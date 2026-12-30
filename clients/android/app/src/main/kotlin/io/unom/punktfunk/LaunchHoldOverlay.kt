@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import io.unom.punktfunk.components.launcherIcon
 import io.unom.punktfunk.kit.HostText
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
@@ -75,10 +77,16 @@ import kotlinx.coroutines.withContext
 /**
  * How long the hold waits on a title the host still calls `launching`, or `running` without its
  * window (a cold Steam boot with shader work runs to minutes), and on one the host never lists
- * (the launch did not resolve).
+ * (the launch did not resolve). Both count from [launchLimitsFrom].
  */
 private const val LAUNCH_HOLD_MAX_S = 120.0
 private const val LAUNCH_NO_LEASE_S = 15.0
+
+/**
+ * How long a launcher holds once the host lists it. A host that can't see the launcher's window
+ * says all it will at once; the cover has landed by then.
+ */
+private const val LAUNCHER_HOLD_MIN_S = 2.5
 
 /**
  * Why the hold is giving up, in one sentence, or null while it should keep waiting.
@@ -88,22 +96,49 @@ private const val LAUNCH_NO_LEASE_S = 15.0
  * lists nothing for it at all — which is what a refusal it said nothing about looks like. Every
  * sentence this returns ends the hold with a message and its three actions; `running`, `untracked`
  * and `grace` return null and the caller shows the stream, because those are launches that worked.
+ * A [launcher] has one sentence for all three: it did not open.
  */
-internal fun launchGaveUp(title: String, state: String?, elapsed: Double, why: Say? = null): Say? = when {
-    why != null -> why
-    state == null && elapsed >= LAUNCH_NO_LEASE_S -> say(R.string.lib_hold_gave_up_not_started, title)
-    state == "launching" && elapsed >= LAUNCH_HOLD_MAX_S -> say(R.string.lib_hold_gave_up_slow, title)
-    state == "exited" -> say(R.string.lib_hold_gave_up_exited, title)
-    else -> null
+internal fun launchGaveUp(
+    title: String,
+    state: String?,
+    elapsed: Double,
+    why: Say? = null,
+    launcher: Boolean = false,
+): Say? {
+    val line = when {
+        why != null -> return why
+        state == null && elapsed >= LAUNCH_NO_LEASE_S -> R.string.lib_hold_gave_up_not_started
+        state == "launching" && elapsed >= LAUNCH_HOLD_MAX_S -> R.string.lib_hold_gave_up_slow
+        state == "exited" -> R.string.lib_hold_gave_up_exited
+        else -> return null
+    }
+    return say(if (launcher) R.string.lib_hold_gave_up_not_opened else line, title)
 }
 
 /**
  * Keep holding: the host lists nothing yet, still calls it `launching`, or has it `running` with a
- * window still to come. Past [LAUNCH_HOLD_MAX_S] a running game is shown as it is.
+ * window still to come. Past [LAUNCH_HOLD_MAX_S] a running game is shown as it is. A launcher
+ * the host has listed for [launcherListed] seconds holds for [LAUNCHER_HOLD_MIN_S] whatever the
+ * host says; null for a game.
  */
-internal fun launchStillHeld(state: String?, awaitingWindow: Boolean, elapsed: Double): Boolean =
+internal fun launchStillHeld(
+    state: String?,
+    awaitingWindow: Boolean,
+    elapsed: Double,
+    launcherListed: Double? = null,
+): Boolean =
     state == null || state == "launching" ||
-        (state == "running" && awaitingWindow && elapsed < LAUNCH_HOLD_MAX_S)
+        (state == "running" && awaitingWindow && elapsed < LAUNCH_HOLD_MAX_S) ||
+        (launcherListed != null && launcherListed < LAUNCHER_HOLD_MIN_S)
+
+/**
+ * When the hold's two limits began, null before: at the stream's first [picture], or when the host
+ * first lists the title ([state]) if that is sooner. The host starts a title only on a display that
+ * shows a picture, and a Steam that updates first keeps it from one for minutes. Once [began], it
+ * stays.
+ */
+internal fun launchLimitsFrom(began: Long?, picture: Boolean, state: String?, now: Long): Long? =
+    began ?: now.takeIf { picture || state != null }
 
 /** The cover's flight: `response ≈ 0.75 s`, loose enough that the turn reads on the way. */
 private const val FLIGHT_STIFFNESS = 70f
@@ -131,7 +166,8 @@ object TileFrames {
  * The launch hold: the picked title's cover leaves its shelf tile and holds the screen until the
  * game is actually up.
  *
- * Opaque, so the launcher and desktop behind it are never seen — that is the whole job. Polls the
+ * Opaque, so the desktop behind it, and the launcher that starts a game, are never seen — that is
+ * the whole job. A launcher tile holds the same way until the launcher is up. Polls the
  * host's `/status` once a second (the Resume badge's lane) and session [handle]'s launch verdict,
  * and calls [onShow] once the title is up; a tap does the same. When the launch did not produce a
  * game it says so, in the host's words when it sent some, and offers the three moves
@@ -175,7 +211,8 @@ fun LaunchHoldOverlay(
             return@LaunchedEffect
         }
         loader = art
-        var began = SystemClock.elapsedRealtime()
+        var began: Long? = null
+        var listed: Long? = null
         while (isActive) {
             val status = withContext(Dispatchers.IO) {
                 LibraryClient.fetchStatus(
@@ -188,10 +225,12 @@ fun LaunchHoldOverlay(
             // The host's own sentence for a launch it did not start: nothing outwaits it.
             val refused = HostText.message(NativeBridge.nativeLaunchRefusal(handle))
             // The host fetches the title's files before it starts it: no cap while they come, and
-            // the clocks start over once they are in.
+            // the limits start over once they are in.
+            val picture = NativeBridge.nativeVideoDecodedSize(handle) != null
+            began = launchLimitsFrom(began, picture, state, SystemClock.elapsedRealtime())
             if (refused == null && dl?.live == true) {
                 download = dl
-                began = SystemClock.elapsedRealtime()
+                began = began?.let { SystemClock.elapsedRealtime() }
                 delay(1_000)
                 continue
             }
@@ -199,14 +238,18 @@ fun LaunchHoldOverlay(
             // A download that stopped is why nothing started: that, not the generic sentence.
             val stopped = dl?.takeIf { state == null || state == "launching" }
                 ?.stopped(hold.game.title)
-            val elapsed = (SystemClock.elapsedRealtime() - began) / 1000.0
-            val said = launchGaveUp(hold.game.title, state, elapsed, refused ?: stopped)
+            val elapsed = began?.let { (SystemClock.elapsedRealtime() - it) / 1000.0 } ?: 0.0
+            val launcher = hold.game.isLauncher
+            val said = launchGaveUp(hold.game.title, state, elapsed, refused ?: stopped, launcher)
             if (said != null) {
                 gaveUp = said
                 return@LaunchedEffect
             }
+            if (state != null && listed == null) listed = SystemClock.elapsedRealtime()
+            val launcherListed = listed?.takeIf { launcher }
+                ?.let { (SystemClock.elapsedRealtime() - it) / 1000.0 }
             // Anything else the host names is a launch that worked.
-            if (!launchStillHeld(state, game?.awaitingWindow == true, elapsed)) {
+            if (!launchStillHeld(state, game?.awaitingWindow == true, elapsed, launcherListed)) {
                 onShow()
                 return@LaunchedEffect
             }
@@ -416,6 +459,7 @@ fun LaunchHoldOverlay(
                         when {
                             windowWait -> stringResource(R.string.lib_hold_waiting_window)
                             startLine != null -> startLine.asString()
+                            hold.game.isLauncher -> stringResource(R.string.lib_hold_opening, hold.game.title)
                             else -> stringResource(R.string.lib_hold_connecting)
                         },
                         color = Color.White.copy(alpha = 0.5f),
@@ -449,7 +493,8 @@ fun LaunchHoldOverlay(
                 TextButton(onClick = onShow) {
                     Text(stringResource(R.string.lib_hold_show_desktop), color = Color.White)
                 }
-                TextButton(
+                // The host follows no launcher, so it has none to end.
+                if (!hold.game.isLauncher) TextButton(
                     enabled = ending == null,
                     onClick = {
                         ending = say(R.string.lib_hold_ending)
@@ -482,15 +527,25 @@ fun LaunchHoldOverlay(
     }
 }
 
-/** The shelf's poster: each candidate in turn, the title when none loads. */
+/** The shelf's poster: each candidate in turn, then a launcher's brand mark, else the title. */
 @Composable
 private fun HoldPosterArt(game: GameEntry, loader: ImageLoader) {
     PosterArt(game, loader) {
-        Text(
-            game.title,
-            color = Color.White.copy(alpha = 0.7f),
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxSize().wrapContentHeight().padding(12.dp),
-        )
+        val mark = launcherIcon(game.iconToken).takeIf { game.isLauncher }
+        if (mark != null) {
+            Icon(
+                imageVector = mark,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier.fillMaxSize(0.45f),
+            )
+        } else {
+            Text(
+                game.title,
+                color = Color.White.copy(alpha = 0.7f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxSize().wrapContentHeight().padding(12.dp),
+            )
+        }
     }
 }

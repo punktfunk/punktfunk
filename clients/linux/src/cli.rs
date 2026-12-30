@@ -95,7 +95,8 @@ fn session_flags(args: impl IntoIterator<Item = String>) -> Vec<String> {
     ];
     let (mut out, mut args) = (Vec::new(), args.into_iter().peekable());
     while let Some(a) = args.next() {
-        if a == "--fullscreen" || a == "--stats" || a == "--all-screens" {
+        let bare = ["--fullscreen", "--stats", "--all-screens", "--take-over"];
+        if bare.contains(&a.as_str()) {
             out.push(a);
         } else if forward.contains(&a.as_str()) {
             out.push(a);
@@ -320,6 +321,7 @@ pub fn headless_set_host(selector: &str) -> glib::ExitCode {
         port,
         macs,
         fp: None,
+        pq: None,
     };
     let Some(sel) = parse_selector(selector) else {
         return fail(format!("no usable port in {selector:?}"));

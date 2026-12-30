@@ -83,7 +83,10 @@ internal fun PromptText(text: String) {
     )
 }
 
-/** First connection to a host that advertised pair=optional: offer TOFU, but pitch PIN pairing. */
+/**
+ * First connection to a host that advertised pair=optional: offer TOFU, but pitch PIN pairing. The
+ * fingerprint is the one the connection will be held to, so a match with the host's own proves it.
+ */
 @Composable
 fun TrustNewHostPrompt(
     pt: PendingTrust,
@@ -101,7 +104,7 @@ fun TrustNewHostPrompt(
         ),
     ) {
         PromptText(stringResource(R.string.trust_first_connection, "${pt.host}:${pt.port}"))
-        pt.advertisedFp?.let {
+        pt.shownFp?.let {
             PromptText(stringResource(R.string.android_trust_fingerprint, it.take(16)))
         }
         PromptText(stringResource(R.string.trust_explain))
@@ -184,8 +187,8 @@ fun LinkConnectPrompt(
 
 /**
  * The no-PIN "request access" wait: the connect is parked on the host until the operator approves
- * this device. Cancel returns the UI immediately — the caller trips the per-attempt flag so a late
- * approval is dropped silently (see ConnectController.requestAccess) and resumes discovery.
+ * this device. [deviceCode] is null until the host asks them. Cancel withdraws the request and
+ * returns the UI at once (see ConnectController.requestAccess).
  *
  * Outside taps are ignored: a connect is parked on the host, and a stray tap beside the card is not
  * a decision to abandon it.

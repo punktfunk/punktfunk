@@ -111,6 +111,14 @@ export const HostStrip: FC<{
 						{h.gamestream && (
 							<Fact label={m.host_gamestream_version()} value={h.app_version} />
 						)}
+						{/* Whole, because a person compares it with what an app shows. */}
+						{h.pq_fingerprint && (
+							<Facts label={m.host_fingerprint()}>
+								<span className="break-all font-mono text-xs">
+									{h.pq_fingerprint}
+								</span>
+							</Facts>
+						)}
 						<Facts label={m.host_codecs()}>
 							{h.codecs.map((c) => (
 								<Badge key={c} variant="secondary">

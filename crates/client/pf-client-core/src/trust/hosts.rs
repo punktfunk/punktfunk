@@ -519,6 +519,9 @@ pub struct HostEdit {
     /// An advertised pin to save the host under (`hosts add --fp`). Only
     /// [`KnownHosts::add`] reads it; an edit never re-pins a record.
     pub fp: Option<String>,
+    /// The ML-DSA-87 fingerprint advertised beside `fp` (`hosts add --pq`). It lands only where
+    /// `fp` does, on a record that had no pin.
+    pub pq: Option<[u8; 32]>,
 }
 
 /// What [`KnownHosts::add`] did to the store.
@@ -1049,7 +1052,9 @@ impl KnownHosts {
     /// `addr:port` may be the other OS of a dual-boot box, so only the placeholder there takes
     /// the edit. With no pin offered, that placeholder, else a new one. With a pin: the record
     /// already pinned to it here, else the placeholder here, else the record pinned to it
-    /// elsewhere moves here, else a new pinned record. A pin never replaces another.
+    /// elsewhere moves here, else a new pinned record. A pin never replaces another. An offered
+    /// ML-DSA-87 pin is taken only for a name no record has: an advert can carry a saved host's
+    /// name beside its own pin.
     ///
     /// An offered pin's name is an advert's: it lands only on a record still named after its
     /// address. The first trust decision pins a placeholder
@@ -1060,6 +1065,13 @@ impl KnownHosts {
         let port = edit.port.unwrap_or(crate::deeplink::DEFAULT_PORT);
         let fp = edit.fp.as_deref().unwrap_or_default().trim();
         let pinned_to = |h: &KnownHost| !fp.is_empty() && h.fp_hex.eq_ignore_ascii_case(fp);
+        let (pq_pin, pq_confirmed) = match self.hosts.iter().find(|h| pinned_to(h)) {
+            Some(h) => (h.pq_pin.clone(), h.pq_confirmed),
+            None => {
+                let offered = edit.pq.filter(|_| !fp.is_empty());
+                (offered.map(|pq| super::hex(&pq)).unwrap_or_default(), false)
+            }
+        };
         if self
             .hosts
             .iter()
@@ -1076,6 +1088,7 @@ impl KnownHosts {
                 });
             }
             h.fp_hex = fp.to_ascii_lowercase();
+            (h.pq_pin, h.pq_confirmed) = (pq_pin, pq_confirmed);
             let label = edit.name.as_deref().map(str::trim).unwrap_or_default();
             if !label.is_empty() && h.name == h.addr {
                 h.name = label.to_string();
@@ -1092,6 +1105,7 @@ impl KnownHosts {
             addr: addr.to_string(),
             port,
             fp_hex: fp.to_ascii_lowercase(),
+            pq_pin,
             ..Default::default()
         };
         h.apply_edit(edit);
@@ -2546,6 +2560,47 @@ pub(crate) mod tests {
         assert_eq!(k.hosts[0].name, "Desk");
         assert_eq!(k.hosts[0].mac, macs);
         assert!(k.add(&HostEdit::default()).is_err());
+    }
+
+    /// An advert with a saved host's name beside a pin of its own changes no pin: not where the
+    /// host is saved, not where it moves to, and not on a placeholder at another address. A
+    /// record from trust on first use holds as one from a PIN does.
+    #[test]
+    fn a_saved_name_lends_itself_to_no_other_pin() {
+        let (name, own) = ("ab".repeat(32), "07".repeat(32));
+        let saved = |pq_pin: &str| KnownHost {
+            fp_hex: name.clone(),
+            addr: "10.0.0.2".into(),
+            port: 9777,
+            pq_pin: pq_pin.into(),
+            pq_confirmed: !pq_pin.is_empty(),
+            ..Default::default()
+        };
+        let placeholder = KnownHost {
+            addr: "10.0.0.3".into(),
+            port: 9777,
+            ..Default::default()
+        };
+        let forged = |addr: &str| HostEdit {
+            fp: Some(name.clone()),
+            pq: Some([9; 32]),
+            ..HostEdit::typed("Desk".into(), addr.into(), 9777)
+        };
+        for held in [own.as_str(), ""] {
+            for addr in ["10.0.0.2", "10.0.0.3", "10.0.0.4"] {
+                let mut k = KnownHosts {
+                    hosts: vec![saved(held), placeholder.clone()],
+                };
+                k.add(&forged(addr)).unwrap();
+                let named = k.hosts.iter().filter(|h| h.fp_hex == name);
+                let pins: Vec<_> = named.map(|h| (&*h.pq_pin, h.pq_confirmed)).collect();
+                assert!(!pins.is_empty());
+                assert!(
+                    pins.iter().all(|p| *p == (held, !held.is_empty())),
+                    "{held:?} at {addr}: {pins:?}"
+                );
+            }
+        }
     }
 
     /// `add` files a pin once and never over another. A placeholder takes an advertised pin,

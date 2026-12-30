@@ -29,13 +29,27 @@ use std::time::Instant;
 /// back here.
 pub const DEFAULT_MGMT_PORT: u16 = 47990;
 
-/// Cover URLs as the host sends them: CDN for custom entries, host-relative
-/// `/api/v1/library/art/...` for Steam. Wire also has `logo`; it is not a poster
-/// kind, so it is not a field here.
+/// Which picture of a title a place shows ([`Artwork::candidates`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArtKind {
+    /// What a grid's 2:3 tile shows: the portrait, else the header, else the hero.
+    Cover,
+    /// What a page has behind it: the hero. Not the header: a store draws the title's name
+    /// into that one, and it is too small to fill a page.
+    Wide,
+    /// What a tile that opens wide shows of a title with no hero: the header. It says the
+    /// title's name itself, so nothing is set on it.
+    Header,
+    /// The title's name as a picture with a transparent background, to lie over the wide one.
+    Logo,
+}
+
+/// A title's pictures as the host names them: a CDN's URL, or the host-relative
+/// `/api/v1/library/art/...` of one the host serves itself.
 ///
 /// `Serialize` so [`crate::library_cache`] can write a catalog back verbatim.
 /// `skip_serializing_if` keeps omitted host fields omitted, not `null`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Artwork {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portrait: Option<String>,
@@ -43,13 +57,35 @@ pub struct Artwork {
     pub hero: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
 }
 
 impl Artwork {
+    /// The pictures that serve as `kind`, best first.
+    fn of(&self, kind: ArtKind) -> impl Iterator<Item = &String> {
+        let named = match kind {
+            ArtKind::Cover => [&self.portrait, &self.header, &self.hero],
+            ArtKind::Wide => [&self.hero, &None, &None],
+            ArtKind::Header => [&self.header, &None, &None],
+            ArtKind::Logo => [&self.logo, &None, &None],
+        };
+        named.into_iter().flatten()
+    }
+
+    /// Whether the host names a picture that serves as `kind`.
+    pub fn has(&self, kind: ArtKind) -> bool {
+        self.of(kind).next().is_some()
+    }
+
+    /// The URLs to try for a cover, best first, host-relative ones at `base`.
     pub fn poster_candidates(&self, base: &str) -> Vec<String> {
-        [&self.portrait, &self.header, &self.hero]
-            .into_iter()
-            .flatten()
+        self.candidates(ArtKind::Cover, base)
+    }
+
+    /// The URLs to try for the picture of `kind`, best first, host-relative ones at `base`.
+    pub fn candidates(&self, kind: ArtKind, base: &str) -> Vec<String> {
+        self.of(kind)
             .map(|u| {
                 if u.starts_with('/') {
                     format!("{base}{u}")
@@ -60,9 +96,9 @@ impl Artwork {
             .collect()
     }
 
-    /// Separate from `poster_candidates` so the caller need not invent a `base`.
+    /// Whether there is nothing to show as a cover. A logo alone is no cover.
     pub fn is_empty(&self) -> bool {
-        self.portrait.is_none() && self.header.is_none() && self.hero.is_none()
+        !self.has(ArtKind::Cover)
     }
 }
 
@@ -88,6 +124,20 @@ pub struct GameEntry {
     pub release_year: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<String>,
+    /// What a title's page says about it. A text over [`DESCRIPTION_MAX`] is cut as it is read.
+    #[serde(
+        default,
+        deserialize_with = "cut_description",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub description: Option<String>,
+    /// How many can play at once on one machine.
+    #[serde(
+        default,
+        deserialize_with = "lenient_count",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub players: Option<u8>,
     /// What age boards gave the title, which the shelf's age filter goes by.
     #[serde(
         default,
@@ -114,6 +164,27 @@ pub struct GameEntry {
     /// from a host that sets nothing, or predates game overrides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<GameOverrides>,
+}
+
+/// Bytes kept of a title's description. A catalog has thousands of titles, each text is held
+/// twice and cached once, and the host passes on what a library plugin sends at any length.
+const DESCRIPTION_MAX: usize = 16 * 1024;
+
+fn cut_description<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let mut text = Option::<String>::deserialize(d)?;
+    if let Some(t) = text.as_mut().filter(|t| t.len() > DESCRIPTION_MAX) {
+        let whole = (0..=DESCRIPTION_MAX).rev().find(|&i| t.is_char_boundary(i));
+        t.truncate(whole.unwrap_or(0));
+        t.shrink_to_fit();
+    }
+    Ok(text)
+}
+
+/// A count that does not fit reads as absent, as it does on the host: one title's number must
+/// not fail the whole catalog.
+fn lenient_count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| u8::try_from(v.as_u64()?).ok()))
 }
 
 /// The limits a shelf of `games` offers in its age filter: none when no title has a rating.
@@ -306,6 +377,8 @@ pub enum LibraryError {
     NotPaired,
     /// Host cert did not hash to the pinned fingerprint (impostor or rotated).
     PinMismatch,
+    /// The host has no ML-DSA-87 certificate: its version is older than this client takes.
+    HostNeedsUpdate,
     Http(u16),
     /// Nothing answered: a refused connection, no route, or the connect limit spent.
     Unreachable(String),
@@ -327,8 +400,17 @@ impl LibraryError {
         match self {
             Self::Unreachable(_) | Self::Timeout(_) | Self::BadReply(_) => true,
             Self::Http(status) => *status >= 500,
-            Self::NotPaired | Self::PinMismatch | Self::Tls(_) | Self::Identity(_) => false,
+            Self::NotPaired
+            | Self::PinMismatch
+            | Self::HostNeedsUpdate
+            | Self::Tls(_)
+            | Self::Identity(_) => false,
         }
+    }
+
+    /// Whether pairing with the host again is what helps.
+    pub fn needs_pairing(&self) -> bool {
+        matches!(self, Self::NotPaired | Self::PinMismatch)
     }
 
     /// Whether the call ended without the host's verdict. `false` is a refusal, which stays
@@ -336,7 +418,7 @@ impl LibraryError {
     #[cfg(any(fetch, test))]
     fn unanswered(&self) -> bool {
         match self {
-            Self::NotPaired | Self::PinMismatch | Self::Http(_) => false,
+            Self::NotPaired | Self::PinMismatch | Self::HostNeedsUpdate | Self::Http(_) => false,
             Self::Unreachable(_)
             | Self::Timeout(_)
             | Self::BadReply(_)
@@ -356,6 +438,7 @@ impl std::fmt::Display for LibraryError {
         match self {
             LibraryError::NotPaired => f.write_str(m::error_mgmt_not_paired()),
             LibraryError::PinMismatch => f.write_str(m::error_mgmt_pin_mismatch()),
+            LibraryError::HostNeedsUpdate => f.write_str(pf_l10n::host::reject_host_needs_update()),
             LibraryError::Http(code) => f.write_str(&m::error_mgmt_refused(code)),
             LibraryError::Unreachable(why)
             | LibraryError::Timeout(why)
@@ -393,18 +476,14 @@ impl Budget {
     };
 }
 
-/// [`agent_within`] the desktop's limits, for the host named `pin`. A host whose ML-DSA-87 pin
-/// a connect confirmed is called on that pin with this client's ML-DSA-87 identity, both from
-/// the known-hosts store ([`crate::trust::mgmt_certs`]).
+/// [`crate::trust::mgmt_certs`], as a management call fails.
 #[cfg(fetch)]
-pub fn agent(identity: &(String, String), pin: [u8; 32]) -> Result<ureq::Agent, LibraryError> {
-    let (identity, pin) = crate::trust::mgmt_certs(identity, pin);
-    agent_within(identity, pin, Budget::DESKTOP)
+fn certs(name: [u8; 32]) -> Result<(&'static (String, String), [u8; 32]), LibraryError> {
+    crate::trust::mgmt_certs(name).map_err(|e| LibraryError::Identity(e.to_string()))
 }
 
 /// mTLS agent: client cert from `identity`, server checked by `pin`, each request within
-/// `budget`. Both certificates are used as given, for a caller that keeps its hosts in a store
-/// of its own and picks them with [`crate::trust::mgmt_certs_of`].
+/// `budget`. Both certificates are used as given.
 #[cfg(fetch)]
 pub fn agent_within(
     identity: &(String, String),
@@ -538,10 +617,12 @@ impl HostApi {
         }
     }
 
-    /// [`agent`] for this host. A host with no pin has no certificate to be checked against, so
-    /// no call goes out to it: it fails as not paired.
+    /// [`agent_within`] the desktop's limits for this host, on the certificates
+    /// [`crate::trust::mgmt_certs`] picks. A host with no pin has no certificate to be checked
+    /// against, so no call goes out to it: it fails as not paired.
     pub fn agent(&self) -> Result<ureq::Agent, LibraryError> {
-        agent(&self.identity, self.pin.ok_or(LibraryError::NotPaired)?)
+        let (identity, pin) = certs(self.pin.ok_or(LibraryError::NotPaired)?)?;
+        agent_within(identity, pin, Budget::DESKTOP)
     }
 
     /// `https://addr:mgmt_port`, the origin host-relative art resolves against.
@@ -579,13 +660,12 @@ impl HostApi {
                 content_type: body.map(|b| b.0),
                 body: body.map_or(&[], |b| b.1),
             };
-            let pinned = self
-                .pin
-                .map(|pin| crate::trust::mgmt_certs(&self.identity, pin));
-            let (identity, pin) = pinned.map_or((&self.identity, None), |(i, p)| (i, Some(p)));
+            let (identity, pin) = certs(self.pin.ok_or(LibraryError::NotPaired)?)?;
             let id = (identity.0.as_str(), identity.1.as_str());
             let (addr, port) = (self.dial(), self.stream_port);
-            match punktfunk_core::client::mgmt::request(addr, port, id, pin, TUNNEL_WAIT, &req) {
+            let answer =
+                punktfunk_core::client::mgmt::request(addr, port, id, Some(pin), TUNNEL_WAIT, &req);
+            match answer {
                 Ok(r) => {
                     let reply = Reply {
                         status: r.status,
@@ -598,6 +678,9 @@ impl HostApi {
                 }
                 Err(punktfunk_core::PunktfunkError::Crypto) => {
                     return Err(LibraryError::PinMismatch)
+                }
+                Err(punktfunk_core::PunktfunkError::Rejected(..)) => {
+                    return Err(LibraryError::HostNeedsUpdate)
                 }
                 Err(e) => {
                     tracing::debug!(error = %e, path, "stream port did not answer — asking HTTPS")
@@ -804,7 +887,7 @@ impl HostApi {
     pub fn watch(&self, since: u64) -> Option<punktfunk_core::client::library_watch::LibraryWatch> {
         use punktfunk_core::client::library_watch::LibraryWatch;
         let pin = self.pin.filter(|_| self.stream_port != 0)?;
-        let (identity, pin) = crate::trust::mgmt_certs(&self.identity, pin);
+        let (identity, pin) = certs(pin).ok()?;
         let id = (identity.0.as_str(), identity.1.as_str());
         let watch = LibraryWatch::open(self.dial(), self.stream_port, id, Some(pin), since);
         watch
@@ -1395,11 +1478,13 @@ impl GameEnd {
         }
     }
 
-    /// [`Self::from_status`], except a `403` whose body says the host's door refused the
-    /// profile the call named: that is the host's own sentence, not an expired access.
+    /// [`Self::from_status`], except a `403` whose body names another reason than an expired
+    /// access: that is the host's own sentence. A `403` with no reason is an older host's
+    /// expired access.
     pub fn from_reply(code: u16, body: &[u8]) -> GameEnd {
-        let coded = serde_json::from_slice::<serde_json::Value>(body);
-        if code == 403 && coded.is_ok_and(|v| v["code"] == "profile_change_not_allowed") {
+        let coded = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
+        let why = coded["code"].as_str().unwrap_or("device_access_expired");
+        if code == 403 && why != "device_access_expired" {
             let said = crate::host_text::api_error(&String::from_utf8_lossy(body));
             return GameEnd::Failed(
                 said.unwrap_or_else(|| pf_l10n::client::error_mgmt_refused(code)),
@@ -2148,7 +2233,9 @@ impl<H> Drop for ArtPool<H> {
 /// The kind of a failure ureq hands back, with ureq's words as its cause.
 #[cfg(fetch)]
 pub fn classify(e: ureq::Error) -> LibraryError {
-    use rustls::{CertificateError::ApplicationVerificationFailure, Error::InvalidCertificate};
+    use rustls::AlertDescription::HandshakeFailure;
+    use rustls::CertificateError::ApplicationVerificationFailure;
+    use rustls::Error::{AlertReceived, InvalidCertificate};
     use ureq::{Error, Timeout};
     let why = e.to_string();
     // The pinned connector shakes hands inside its first write or read, so its rustls error
@@ -2161,6 +2248,8 @@ pub fn classify(e: ureq::Error) -> LibraryError {
     match (tls, &e) {
         // What `PinVerify` raises for another fingerprint, and nothing else does.
         (Some(InvalidCertificate(ApplicationVerificationFailure)), _) => LibraryError::PinMismatch,
+        // What a host with only a P-256 certificate answers an ML-DSA-87 identity.
+        (Some(AlertReceived(HandshakeFailure)), _) => LibraryError::HostNeedsUpdate,
         (Some(_), _) | (_, Error::Tls(_)) => LibraryError::Tls(why),
         (_, Error::StatusCode(401 | 403)) => LibraryError::NotPaired,
         (_, Error::StatusCode(code)) => LibraryError::Http(*code),
@@ -2279,6 +2368,7 @@ mod tests {
         let changed =
             || Rustls::InvalidCertificate(CertificateError::ApplicationVerificationFailure);
         let expired = Rustls::InvalidCertificate(CertificateError::Expired);
+        let no_mldsa87 = Rustls::AlertReceived(rustls::AlertDescription::HandshakeFailure);
         let no_scheme = ureq::http::Uri::builder()
             .path_and_query("/x")
             .scheme("https");
@@ -2292,6 +2382,7 @@ mod tests {
             (Error::Rustls(Rustls::DecryptError), "Tls"),
             (handshake(Rustls::DecryptError), "Tls"),
             (handshake(expired), "Tls"),
+            (handshake(no_mldsa87), "HostNeedsUpdate"),
             (Error::Tls("no server name"), "Tls"),
             (io(ErrorKind::ConnectionRefused), "Unreachable"),
             (io(ErrorKind::ConnectionReset), "Unreachable"),
@@ -2318,7 +2409,7 @@ mod tests {
             let (said, cause) = (format!("{error:?}"), error.to_string());
             let kind = format!("{:?}", classify(error));
             match want {
-                "NotPaired" | "PinMismatch" | "Http(404)" | "Http(500)" => {
+                "NotPaired" | "PinMismatch" | "HostNeedsUpdate" | "Http(404)" | "Http(500)" => {
                     assert_eq!(kind, want, "{said}");
                 }
                 _ => assert_eq!(kind, format!("{want}({cause:?})"), "{said}"),
@@ -3002,8 +3093,16 @@ mod tests {
         let refused = br#"{"error":"x","code":"profile_change_not_allowed"}"#;
         let said = pf_l10n::host::apierr_profile_change_not_allowed().to_string();
         assert_eq!(GameEnd::from_reply(403, refused), GameEnd::Failed(said));
-        let expired = br#"{"error":"x","code":"device_access_expired"}"#;
-        assert_eq!(GameEnd::from_reply(403, expired), GameEnd::Expired);
+        let refused = br#"{"error":"x","code":"client_update_required"}"#;
+        let said = pf_l10n::host::apierr_client_update_required().to_string();
+        assert_eq!(GameEnd::from_reply(403, refused), GameEnd::Failed(said));
+        for expired in [
+            br#"{"error":"x","code":"device_access_expired"}"#.as_slice(),
+            br#"{"error":"x"}"#,
+            b"",
+        ] {
+            assert_eq!(GameEnd::from_reply(403, expired), GameEnd::Expired);
+        }
         // How a split side names its profile; the door's test sends this path.
         let path = named("/api/v1/game/end", Some("a1b2c3d4e5f6"));
         assert_eq!(path, "/api/v1/game/end?as=a1b2c3d4e5f6");
@@ -3125,6 +3224,7 @@ mod tests {
             portrait: Some("/api/v1/library/art/steam:570/portrait".into()),
             hero: Some("https://cdn.example/hero.jpg".into()),
             header: Some("/api/v1/library/art/steam:570/header".into()),
+            logo: Some("/api/v1/library/art/steam:570/logo".into()),
         };
         assert_eq!(
             art.poster_candidates("https://192.168.1.42:47990"),
@@ -3137,6 +3237,34 @@ mod tests {
         assert!(Artwork::default()
             .poster_candidates("https://h:47990")
             .is_empty());
+    }
+
+    /// Each kind has its own pictures: a header never stands in for the wide one, and a logo is
+    /// no cover.
+    #[test]
+    fn a_kind_names_only_the_pictures_that_serve_it() {
+        let named = |json: &str| serde_json::from_str::<Artwork>(json).unwrap();
+        let kinds = [
+            ArtKind::Cover,
+            ArtKind::Wide,
+            ArtKind::Header,
+            ArtKind::Logo,
+        ];
+        let has = |art: &Artwork| kinds.map(|kind| art.has(kind));
+        let four = named(r#"{"portrait":"/p","hero":"/h","logo":"/l","header":"/w"}"#);
+        assert_eq!(has(&four), [true; 4]);
+        assert_eq!(four.candidates(ArtKind::Wide, "https://h"), ["https://h/h"]);
+        assert_eq!(
+            four.candidates(ArtKind::Header, "https://h"),
+            ["https://h/w"]
+        );
+        assert_eq!(four.candidates(ArtKind::Logo, "https://h"), ["https://h/l"]);
+        let header = named(r#"{"header":"/w"}"#);
+        assert_eq!(has(&header), [true, false, true, false]);
+        let logo = named(r#"{"logo":"/l"}"#);
+        assert_eq!(has(&logo), [false, false, false, true]);
+        assert!(logo.is_empty(), "nothing to show as a cover");
+        assert_eq!(has(&named("{}")), [false; 4]);
     }
 
     #[test]
@@ -3157,6 +3285,56 @@ mod tests {
             games[1].platform.is_none(),
             "pre-metadata hosts still parse"
         );
+    }
+
+    /// The logo, the description and the player count, as the host's flattened metadata sends
+    /// them. A count that does not fit costs the title its count and nothing else, and what a
+    /// host leaves out stays out of the cache's copy.
+    #[test]
+    fn game_entry_keeps_what_a_titles_page_shows() {
+        let wire = r#"[
+            {"id":"custom:a","store":"custom","title":"A","description":"Rip and tear.",
+             "players":4,"publisher":"id","tags":["kids"],"region":"World",
+             "art":{"hero":"/h","logo":"/api/v1/library/art/custom:a/logo?v=1"}},
+            {"id":"custom:b","store":"custom","title":"B","art":{},"players":300},
+            {"id":"custom:c","store":"custom","title":"C","art":{},"players":"two"},
+            {"id":"custom:d","store":"custom","title":"D","art":{}}
+        ]"#;
+        let games: Vec<GameEntry> = serde_json::from_str(wire).unwrap();
+        let cached = serde_json::to_string(&games).unwrap();
+        let back: Vec<GameEntry> = serde_json::from_str(&cached).unwrap();
+        for list in [&games, &back] {
+            assert_eq!(list[0].description.as_deref(), Some("Rip and tear."));
+            assert_eq!(
+                list[0].art.logo.as_deref(),
+                Some("/api/v1/library/art/custom:a/logo?v=1")
+            );
+            let players: Vec<_> = list.iter().map(|g| g.players).collect();
+            assert_eq!(players, [Some(4), None, None, None]);
+            assert_eq!(list[3].description, None);
+        }
+        let plain = serde_json::to_string(&games[3]).unwrap();
+        for key in ["logo", "description", "players"] {
+            assert!(!plain.contains(key), "{key} in {plain}");
+        }
+    }
+
+    /// A description over the limit is cut before the character that crosses it. One that just
+    /// fits is kept whole.
+    #[test]
+    fn a_long_description_is_cut_at_a_character() {
+        let read = |text: &str| {
+            let wire = serde_json::json!({
+                "id": "custom:a", "store": "custom", "title": "A", "description": text,
+            });
+            let game: GameEntry = serde_json::from_value(wire).unwrap();
+            game.description.unwrap()
+        };
+        let fits = "x".repeat(DESCRIPTION_MAX - 1);
+        let whole = format!("{fits}y");
+        assert_eq!(read(&whole), whole);
+        // The two bytes of `é` lie on either side of the limit.
+        assert_eq!(read(&format!("{fits}é and more")), fits);
     }
 
     #[cfg(fetch)]

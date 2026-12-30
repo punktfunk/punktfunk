@@ -82,8 +82,21 @@ class UnlockVectorsTest {
             }
             assertEquals("$c", opt(c, "seat"), parsed!!.seat)
             assertEquals("$c", opt(c, "profile"), parsed.profile)
+            assertEquals("$c", opt(c, "device"), parsed.device?.let(::hex))
             assertArrayEquals(ByteArray(32) { 0x0a }, parsed.challenge)
         }
+    }
+
+    /** The host names this device by either certificate. A name that is neither's signs nothing. */
+    @Test
+    fun aChallengeNamesOneOfThisDevicesOwnFingerprints() {
+        val p256 = ByteArray(32) { 0x0a }
+        val pq = ByteArray(32) { 0x0b }
+        fun named(device: ByteArray?) = UnlockChallenge(ByteArray(32), null, "kid", device).nameAmong(listOf(p256, pq))
+        assertArrayEquals("a host before 1.0.0", p256, named(null))
+        assertArrayEquals(p256, named(p256.copyOf()))
+        assertArrayEquals(pq, named(pq.copyOf()))
+        assertNull(named(ByteArray(32) { 0x0c }))
     }
 
     @Test

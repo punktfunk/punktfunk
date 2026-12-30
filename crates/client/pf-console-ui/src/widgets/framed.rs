@@ -1,0 +1,555 @@
+//! A title's picture in its frame: its cover, the wide picture that a cover opens into, or the
+//! title's name set as a cover where nobody has a picture of it.
+//!
+//! Three painters draw one, in the same rectangle: [`Under`] the shadow and what stands in for a
+//! picture, [`Picture`] the picture and nothing else, [`Over`] the line along its edge, its badge, its
+//! name and the words below. So the picture is a node of its own, which can be drawn in any rectangle.
+//!
+//! The reduced interface draws no shadow. The focus plate lies outside of all that, round the picture.
+
+use super::cover::draw_cover;
+use super::{Lead, Look as PillLook, Pill, Size};
+use crate::art::pictures::{Named, Wide};
+use crate::art::Pic;
+use crate::icons::Icon;
+use crate::render::{Look, Painter};
+use crate::theme::{
+    art_sampling, corner, drop_shadow, fill, shaded, shaded_stroke, size, space, stroke, Fonts,
+    Frame, Tone, Type, HAIRLINE, HALF_CAP, ONLINE_GREEN,
+};
+use skia_safe::{gradient, Canvas, Color4f, Point, RRect, Rect, TileMode};
+use std::rc::Rc;
+
+/// The shadow under a picture, on a dark field.
+const SHADOW: f32 = 0.40;
+/// How far that reaches past the picture, design units.
+const SHADOW_REACH: f64 = 40.0;
+/// A picture's line on a dark field: along its top, and round the rest of it.
+const LINE: [f32; 2] = [0.28, 0.07];
+/// The same line on a pale field, where it is ink.
+const LINE_PALE: [f32; 2] = [0.10, 0.10];
+/// The outline of a cover whose picture is on its way, from its top to its foot.
+const OUTLINE: [f32; 2] = [0.17, 0.04];
+/// A name set as a cover: its face from the upper left to the lower right corner, and its line.
+const NAME_FACE: [f32; 2] = [0.12, 0.04];
+const NAME_LINE: [f32; 2] = [0.12, 0.12];
+/// A cover narrower than this sets its name a size smaller, so that a word of ten letters fits.
+const NARROW: f64 = 130.0;
+/// The most a logo takes of an opened cover, of its width and its height.
+const LOGO: [f64; 2] = [0.45, 0.42];
+/// The shade under a name that is set on a picture, at the picture's foot, and where that starts.
+const NAME_SHADE: [Color4f; 2] = [
+    Color4f::new(0.0, 0.0, 0.0, 0.0),
+    Color4f::new(0.0, 0.0, 0.0, 0.72),
+];
+const SHADE_FROM: f32 = 0.45;
+/// The dot between two facts, as a share of their ink.
+const DOT: f32 = 0.65;
+/// The height of a line of words under a cover, em.
+pub(crate) const LEADING: f64 = 1.2;
+
+/// A running title's dark green word on its fixed green, on every palette.
+const RUNNING_INK: Color4f = Color4f::new(0.024, 0.145, 0.059, 1.0);
+/// Any other badge's dark plate, which reads over every picture, and its white.
+const BADGE_PLATE: Color4f = Color4f::new(0.024, 0.016, 0.102, 0.72);
+const BADGE_INK: Color4f = Color4f::new(1.0, 1.0, 1.0, 0.94);
+
+/// A word on a cover, in its upper left corner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Badge {
+    pub(crate) words: String,
+    pub(crate) icon: Option<Icon>,
+    /// The title runs: the badge is green.
+    pub(crate) runs: bool,
+}
+
+/// What a cover shows while it is not open.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Front {
+    /// Its picture is on its way: an empty frame.
+    Waits,
+    /// It has none: the title's name, set as a cover.
+    Name,
+    Picture(Pic),
+}
+
+/// When the name and the facts stand under a cover. One that is open says its name itself, and has the
+/// facts alone there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Words {
+    Never,
+    /// While it has focus.
+    #[default]
+    Focus,
+    Always,
+}
+
+/// One title as its painters have it. Each of their nodes takes [`Self::goals`] as its numbers.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Framed {
+    pub(crate) name: String,
+    pub(crate) facts: Vec<String>,
+    pub(crate) front: Front,
+    /// The title's wide picture, also while the cover is not open: it fades out as that closes.
+    pub(crate) wide: Option<Wide>,
+    pub(crate) open: bool,
+    /// Its corners are a large cover's while it is not open too.
+    pub(crate) large: bool,
+    pub(crate) badge: Option<Badge>,
+    pub(crate) off: bool,
+    pub(crate) words: Words,
+}
+
+/// The most room the logo has on a picture `high`, across and down.
+pub(crate) fn logo_room(high: f64) -> (f64, f64) {
+    (high * WIDE * LOGO[0], high * LOGO[1])
+}
+
+/// The shapes of a cover: how wide one is for its height, closed and open.
+pub(crate) const TALL: f64 = 2.0 / 3.0;
+pub(crate) const WIDE: f64 = 16.0 / 9.0;
+
+/// How far a cover's own picture has come, how far it is open, how far its logo has come, 0–1 each.
+#[derive(Clone, Copy)]
+struct Stage {
+    come: f32,
+    open: f32,
+    logo: f32,
+}
+
+impl Stage {
+    fn of(look: &Look) -> Stage {
+        let at = |i: usize| {
+            look.numbers
+                .get(i)
+                .map_or(0.0, |n| n.pos.clamp(0.0, 1.0) as f32)
+        };
+        Stage {
+            come: at(0),
+            open: at(1),
+            logo: at(2),
+        }
+    }
+
+    /// Nothing of it changes in the next frame: its look is worth keeping.
+    fn rests(self) -> bool {
+        [self.come, self.open, self.logo]
+            .iter()
+            .all(|n| n.fract() == 0.0)
+    }
+
+    fn bits(self) -> [u32; 3] {
+        [self.come, self.open, self.logo].map(f32::to_bits)
+    }
+}
+
+/// `ui` for what is off.
+fn dimmed(ui: &Frame, off: bool) -> Option<Frame> {
+    off.then(|| ui.dim(Tone::OFF.share()))
+}
+
+/// The corners of a cover, design units: closed and open.
+fn corners(large: bool) -> [f64; 2] {
+    let closed = if large {
+        corner::COVER_LARGE
+    } else {
+        corner::COVER
+    };
+    [closed, corner::COVER_LARGE]
+}
+
+/// `rect` with the corner between those two, `open` of the way.
+fn rounded(rect: Rect, corners: [f64; 2], open: f32, k: f64) -> RRect {
+    let corner = corners[0] + (corners[1] - corners[0]) * f64::from(open);
+    let round = (corner * k) as f32;
+    RRect::new_rect_xy(rect, round, round)
+}
+
+impl Framed {
+    /// The numbers its nodes take to where they belong, 0 or 1 each ([`Stage`]). A picture that is
+    /// there from the start stands at once, and one that comes later fades in.
+    pub(crate) fn goals(&self) -> Vec<f64> {
+        let logo = matches!(&self.wide, Some(w) if matches!(w.name, Named::Logo(Some(_))));
+        let front = matches!(self.front, Front::Picture(_));
+        [front, self.open, logo]
+            .map(|on| f64::from(u8::from(on)))
+            .into()
+    }
+
+    pub(crate) fn picture(&self) -> Picture {
+        Picture {
+            front: match &self.front {
+                Front::Picture(pic) => Some(pic.clone()),
+                Front::Waits | Front::Name => None,
+            },
+            wide: self.wide.as_ref().map(|w| w.picture.clone()),
+            corners: corners(self.large),
+            off: self.off,
+        }
+    }
+
+    /// How much of a frame with something in it there is.
+    fn there(&self, at: Stage) -> f32 {
+        match self.front {
+            Front::Waits => at.open,
+            Front::Name => 1.0,
+            Front::Picture(_) => at.come.max(at.open),
+        }
+    }
+
+    /// Its name stands as a cover, and nothing covers that whole.
+    fn bare(&self, at: Stage) -> bool {
+        matches!(self.front, Front::Name) && at.open < 1.0
+    }
+
+    fn name_as_cover(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rr: RRect, k: f64) {
+        let rect = *rr.rect();
+        let mut face = shaded();
+        let ends = (
+            Point::new(rect.left, rect.top),
+            Point::new(rect.right, rect.bottom),
+        );
+        face.set_shader(ramp(ends, &NAME_FACE.map(|a| ui.fg(a)), None));
+        canvas.draw_rrect(rr, &face);
+        line(canvas, ui, rr, NAME_LINE, 0.0, k);
+        let pad = space::COVER_NAME * k;
+        let room = f64::from(rect.width()) - 2.0 * pad;
+        let small = f64::from(rect.width()) < NARROW * k;
+        let style = if small { Type::CONTROL } else { Type::TILE };
+        let (weight, size, ink) = (style.weight, style.size * k, ui.ink(Tone::FULL));
+        let high = fonts.title_height(&self.name, weight, size, ink, room);
+        let (x, y) = (
+            f64::from(rect.left) + pad,
+            f64::from(rect.bottom) - pad - high,
+        );
+        fonts.title(canvas, &self.name, weight, size, ink, x, y, room);
+    }
+
+    /// The logo at the lower left of an open cover, or the name in its place.
+    fn name_on_picture(
+        &self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        rect: Rect,
+        come: f32,
+        k: f64,
+    ) {
+        let pad = (space::CARD_INSET * k) as f32;
+        let (left, foot) = (rect.left + pad, rect.bottom - pad);
+        match self.wide.as_ref().map(|w| &w.name) {
+            Some(Named::Logo(Some(logo))) => {
+                let (w, h) = (logo.0.width() as f32, logo.0.height() as f32);
+                let (most_w, most_h) = logo_room(f64::from(rect.height()));
+                let s = (most_w as f32 / w).min(most_h as f32 / h);
+                let at = Rect::from_ltrb(left, foot - h * s, left + w * s, foot);
+                let mut paint = shaded();
+                paint.set_alpha_f(come * ui.opacity);
+                let sampling = art_sampling();
+                (canvas).draw_image_rect_with_sampling_options(&logo.0, None, at, sampling, &paint);
+            }
+            Some(Named::Set) => {
+                let mut shade = shaded();
+                let ends = (Point::new(0.0, rect.top), Point::new(0.0, rect.bottom));
+                let colors = NAME_SHADE.map(|c| Color4f {
+                    a: c.a * ui.opacity,
+                    ..c
+                });
+                shade.set_shader(ramp(ends, &colors, Some(&[SHADE_FROM, 1.0])));
+                canvas.draw_rect(rect, &shade);
+                let light = ui.on_dark();
+                let ink = light.as_ref().unwrap_or(ui).ink(Tone::FULL);
+                let room = f64::from(rect.width() - 2.0 * pad);
+                let style = fonts.at(Type::SECTION, k);
+                style.draw_clipped(canvas, &self.name, left.into(), foot.into(), ink, room);
+            }
+            Some(Named::Logo(None) | Named::Drawn) | None => {}
+        }
+    }
+
+    /// The name and the facts under it, `shown` of their strength.
+    #[allow(clippy::too_many_arguments)]
+    fn words_below(
+        &self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        rect: Rect,
+        shown: f32,
+        open: f32,
+        k: f64,
+    ) {
+        let (x, room) = (f64::from(rect.left), f64::from(rect.width()));
+        let top = f64::from(rect.bottom) + space::COVER_WORDS * k;
+        let high = |style: Type| style.size * LEADING * k;
+        if shown * (1.0 - open) > 0.0 {
+            let ui = &ui.dim(shown * (1.0 - open));
+            let name = fonts.at(Type::STRONG, k);
+            let base = top + high(Type::STRONG) / 2.0 + name.size() * HALF_CAP;
+            name.draw_clipped(canvas, &self.name, x, base, ui.ink(Tone::FULL), room);
+            let next = top + high(Type::STRONG) + space::LINE_GAP * k;
+            let at = (x, next + high(Type::FINE) / 2.0);
+            let ink = ui.ink(Tone::SECOND);
+            draw_facts(canvas, fonts, &self.facts, Type::FINE, ink, at, room, k);
+        }
+        if shown * open > 0.0 {
+            let ui = &ui.dim(shown * open);
+            let at = (x, top + high(Type::BODY) / 2.0);
+            let ink = ui.ink(Tone::SECOND);
+            draw_facts(canvas, fonts, &self.facts, Type::BODY, ink, at, room, k);
+        }
+    }
+}
+
+/// What lies under a title's picture: its shadow, and until it has one an empty frame or the name.
+#[derive(PartialEq)]
+pub(crate) struct Under(pub(crate) Rc<Framed>);
+
+impl Painter for Under {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let (framed, at) = (&*self.0, Stage::of(look));
+        let off = dimmed(ui, framed.off);
+        let ui = off.as_ref().unwrap_or(ui);
+        let (there, bare) = (framed.there(at), framed.bare(at));
+        let draw = |canvas: &Canvas| {
+            let rr = rounded(rect, corners(framed.large), at.open, k);
+            if !ui.reduced_ui && there > 0.0 {
+                let corner = rr.simple_radii().x / k as f32;
+                drop_shadow(canvas, ui, rect, corner, k as f32, SHADOW * there);
+            }
+            if bare {
+                framed.name_as_cover(canvas, ui, fonts, rr, k);
+            } else if there < 1.0 {
+                line(canvas, ui, rr, OUTLINE, rect.height(), k);
+            }
+        };
+        let reach = (SHADOW_REACH * k).ceil() as f32;
+        let name = bare.then_some(&framed.name);
+        let key = ("under", name, framed.large, at.bits(), kept_as(ui, k));
+        let area = rect.with_outset((reach, reach));
+        if !at.rests() || !crate::kept::draw(canvas, key, area, 1.0, draw) {
+            draw(canvas);
+        }
+    }
+}
+
+/// What a picture that is kept depends on beside what it shows.
+fn kept_as(ui: &Frame, k: f64) -> impl std::hash::Hash {
+    let ink = (ui.ink(Tone::FULL).to_bytes(), ui.shadow(1.0).to_bits());
+    (ink, ui.reduced_ui, k.to_bits())
+}
+
+/// A picture that fills whatever rectangle it is drawn in, cut about its middle, with round corners. A
+/// cover's own and the wide one that it opens into are one of these: `wide` lies over `front`, as far as
+/// the cover is open.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Picture {
+    pub(crate) front: Option<Pic>,
+    pub(crate) wide: Option<Pic>,
+    /// Its corner, design units: closed and open.
+    pub(crate) corners: [f64; 2],
+    pub(crate) off: bool,
+}
+
+impl Picture {
+    /// One that stands by itself, with sharp corners. Its node has 1 as its first number.
+    pub(crate) fn alone(pic: Pic) -> Picture {
+        Picture {
+            front: Some(pic),
+            wide: None,
+            corners: [0.0; 2],
+            off: false,
+        }
+    }
+}
+
+impl Painter for Picture {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let at = Stage::of(look);
+        let strength = ui.opacity * if self.off { Tone::OFF.share() } else { 1.0 };
+        let front = self
+            .front
+            .as_ref()
+            .filter(|_| at.come > 0.0 && at.open < 1.0);
+        let wide = self.wide.as_ref().filter(|_| at.open > 0.0);
+        if front.is_none() && wide.is_none() {
+            return;
+        }
+        let draw = |canvas: &Canvas| {
+            let rr = rounded(rect, self.corners, at.open, k);
+            for (pic, share) in [(front, at.come), (wide, at.open)] {
+                if let Some(pic) = pic {
+                    draw_cover(canvas, &pic.0, rect, rr, share * strength);
+                }
+            }
+        };
+        let ids = [front, wide].map(|p| p.map(|p| p.0.unique_id()));
+        let round = self.corners.map(f64::to_bits);
+        let key = ("picture", ids, round, strength.to_bits(), k.to_bits());
+        if !at.rests() || !crate::kept::draw(canvas, key, rect, 1.0, draw) {
+            draw(canvas);
+        }
+    }
+}
+
+/// What lies on a title's picture: the line along its edge, its name where it is open, its badge. The
+/// words below it are here too.
+#[derive(PartialEq)]
+pub(crate) struct Over(pub(crate) Rc<Framed>);
+
+impl Painter for Over {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let (framed, at) = (&*self.0, Stage::of(look));
+        let off = dimmed(ui, framed.off);
+        let ui = off.as_ref().unwrap_or(ui);
+        let rr = rounded(rect, corners(framed.large), at.open, k);
+        if at.open > 0.0 {
+            canvas.save();
+            canvas.clip_rrect(rr, None, true);
+            framed.name_on_picture(canvas, &ui.dim(at.open), fonts, rect, at.logo, k);
+            canvas.restore();
+        }
+        let there = framed.there(at);
+        if there > 0.0 && !framed.bare(at) {
+            let pale = ui.ink.scrim.r > 0.5;
+            let all = if pale { LINE_PALE } else { LINE };
+            let round = rr.simple_radii().y;
+            line(canvas, ui, rr, all.map(|a| a * there), round, k);
+        }
+        if let Some(badge) = &framed.badge {
+            badge.paint(canvas, ui, fonts, rect, k);
+        }
+        let shown = match framed.words {
+            Words::Never => 0.0,
+            Words::Focus => look.focus as f32,
+            Words::Always => 1.0,
+        };
+        framed.words_below(canvas, ui, fonts, rect, shown, at.open, k);
+    }
+}
+
+impl Badge {
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, cover: Rect, k: f64) {
+        let (plate, ink) = match self.runs {
+            true => (ONLINE_GREEN, RUNNING_INK),
+            false => (BADGE_PLATE, BADGE_INK),
+        };
+        let own = |c: Color4f| Color4f {
+            a: c.a * ui.opacity,
+            ..c
+        };
+        let mut pill = Pill::new(Size::Badge, PillLook::Fill(own(plate)), &self.words);
+        pill = pill.ink(own(ink));
+        if let Some(icon) = self.icon {
+            pill = pill.lead(Lead::Icon(icon));
+        }
+        let air = space::COVER_BADGE * k;
+        let high = size::BADGE_H * k;
+        // Its ends are half circles, so it is as much wider as it is higher than the pill's own.
+        let wide = pill.measure(fonts, k) + high - pill.height(k);
+        let wide = wide.min(f64::from(cover.width()) - 2.0 * air);
+        let (x, y) = (f64::from(cover.left) + air, f64::from(cover.top) + air);
+        let at = Rect::from_xywh(x as f32, y as f32, wide as f32, high as f32);
+        pill.paint(canvas, ui, fonts, at, k);
+    }
+}
+
+/// The frame of a cover that is yet to come, with nothing in it.
+pub(crate) fn waits(canvas: &Canvas, ui: &Frame, rect: Rect, k: f64) {
+    let round = (corner::COVER * k) as f32;
+    let rr = RRect::new_rect_xy(rect, round, round);
+    line(canvas, ui, rr, OUTLINE, rect.height(), k);
+}
+
+/// `facts` in one line from `at`, its left end and its middle, with a dot between each two. What has
+/// no `room` is cut, px.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_facts(
+    canvas: &Canvas,
+    fonts: &Fonts,
+    facts: &[String],
+    style: Type,
+    ink: Color4f,
+    at: (f64, f64),
+    room: f64,
+    k: f64,
+) {
+    let style = fonts.at(style, k);
+    let (gap, dot) = (space::FACT_GAP * k, size::FACT_DOT * k);
+    let base = at.1 + style.size() * HALF_CAP;
+    let end = at.0 + room;
+    let mut x = at.0;
+    for (i, fact) in facts.iter().enumerate() {
+        if i > 0 {
+            let next = x + 2.0 * gap + dot;
+            if next >= end {
+                return;
+            }
+            let mark = Color4f {
+                a: ink.a * DOT,
+                ..ink
+            };
+            let mid = ((x + gap + dot / 2.0) as f32, at.1 as f32);
+            canvas.draw_circle(mid, (dot / 2.0) as f32, &fill(mark));
+            x = next;
+        }
+        style.draw_clipped(canvas, fact, x, base, ink, end - x);
+        x += f64::from(style.measure(fact));
+        if x >= end {
+            return;
+        }
+    }
+}
+
+/// How wide [`draw_facts`] draws `facts` with room for all of them, px.
+pub(crate) fn facts_width(fonts: &Fonts, facts: &[String], style: Type, k: f64) -> f64 {
+    let words = facts
+        .iter()
+        .map(|f| f64::from(fonts.at(style, k).measure(f)));
+    let between = (2.0 * space::FACT_GAP + size::FACT_DOT) * k;
+    words.sum::<f64>() + between * facts.len().saturating_sub(1) as f64
+}
+
+/// The line round a frame, just inside its edge: `top` strong along its top, and `rest` from `down` px
+/// under that on.
+fn line(canvas: &Canvas, ui: &Frame, rr: RRect, [top, rest]: [f32; 2], down: f32, k: f64) {
+    let width = (HAIRLINE * k) as f32;
+    let inside = rr.with_inset((width / 2.0, width / 2.0));
+    if top == rest {
+        canvas.draw_rrect(inside, &stroke(ui.fg(top), width));
+        return;
+    }
+    let from = rr.rect().top;
+    let mut paint = shaded_stroke(width);
+    let ends = (Point::new(0.0, from), Point::new(0.0, from + down));
+    paint.set_shader(ramp(ends, &[ui.fg(top), ui.fg(rest)], None));
+    canvas.draw_rrect(inside, &paint);
+}
+
+/// A straight run of colours between two points, evenly or `at` these shares of the way.
+pub(crate) fn ramp(
+    ends: (Point, Point),
+    colors: &[Color4f],
+    at: Option<&[f32]>,
+) -> Option<skia_safe::Shader> {
+    gradient::shaders::linear_gradient(
+        ends,
+        &gradient::Gradient::new(
+            gradient::Colors::new(colors, at, TileMode::Clamp, None),
+            gradient::Interpolation::default(),
+        ),
+        None,
+    )
+}

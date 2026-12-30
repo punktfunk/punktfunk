@@ -10,7 +10,7 @@
 # Builds as you, runs the container through sudo as host-userns root over a snapshot of `/`
 # (isolates trusted dev tests from host state; not a sandbox for untrusted code). Needs
 # systemd-nspawn (systemd-container on Debian and Fedora). With no filter it runs every ignored
-# Linux test of the crate.
+# Linux test of the crate except the one that needs a controller.
 #
 # With SELinux enforcing, no password can be set in the container and the three login tests fail.
 # `sudo setenforce 0` before the run and `sudo setenforce 1` after it avoid that.
@@ -47,7 +47,7 @@ case "$repo$target" in
     ;;
 esac
 
-[ "$#" -gt 0 ] || set -- linux::
+[ "$#" -gt 0 ] || set -- linux:: --skip an_attached_pad
 
 # The login test refuses an existing PAM file; removing it only affects the snapshot. Its own
 # network keeps a running host's ports free, --as-pid2 keeps Ctrl-C and reaping working, and

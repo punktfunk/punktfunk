@@ -290,7 +290,9 @@ pub fn resolve_gamescope_route(
 /// Dedicated headless gamescope for this session.
 ///
 /// A seat profile always gets one, launch or not: a second person never takes the box's own
-/// session. Otherwise it needs a launch and dedicated policy for this `client` (its overlay
+/// session. On a person's host at the desk ([`pf_paths::seat::HostRole::is_person_desk`]) the
+/// open login is that person's, so the profile gets no other session there. Otherwise it needs
+/// a launch and dedicated policy for this `client` (its overlay
 /// over the host's; `None` is the host policy). Either way gamescope must be available, else
 /// it degrades to `auto`. Handshake value, threaded into [`resolve_gamescope_route`] /
 /// [`resolve_compositor`]; no new env knob.
@@ -300,6 +302,7 @@ pub fn wants_dedicated_game_session(
     seat_profile: bool,
 ) -> bool {
     use policy::GameSession;
+    let seat_profile = seat_profile && !pf_paths::seat::role().is_person_desk();
     let session = policy::prefs()
         .get()
         .game_session_for(policy::fp_hex(client).as_deref());
@@ -700,6 +703,13 @@ pub fn gamescope_presenting(appid: u32, seat: Option<&str>) -> bool {
     gamescope::display_presenting(appid, seat).is_some()
 }
 
+/// Show the running Steam game that `cmd` launches, on the seat's gamescope. `false` when it has
+/// no window there. Blocking: a `/proc` scan and X round trips.
+#[cfg(target_os = "linux")]
+pub fn gamescope_show_running_game(cmd: &str, seat: Option<&str>) -> bool {
+    gamescope::show_running_game(cmd, seat)
+}
+
 /// Dedicated game gone: `node_id` does not reappear shortly after capture loss.
 /// `true` ends the session cleanly instead of a capture-loss rebuild. Scoped
 /// to this session's node so a coexisting gamescope cannot mask the exit.
@@ -794,6 +804,18 @@ pub fn managed_session_available() -> bool {
 
 #[cfg(not(target_os = "linux"))]
 pub fn managed_session_available() -> bool {
+    false
+}
+
+/// Whether the gamescope the host starts is installed, ours or the distro's. Starts no process,
+/// so a catalog build can ask. Always `false` off Linux.
+#[cfg(target_os = "linux")]
+pub fn gamescope_installed() -> bool {
+    gamescope::is_installed()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn gamescope_installed() -> bool {
     false
 }
 

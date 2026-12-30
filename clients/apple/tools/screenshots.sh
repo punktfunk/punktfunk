@@ -205,20 +205,15 @@ shoot_sim() {
   local dd owned=0
   if [ -n "${PF_SHOT_DERIVED_DATA:-}" ]; then dd="$PF_SHOT_DERIVED_DATA"; else dd="$(mktemp -d)"; owned=1; fi
   mkdir -p "$dd"
-  # tvOS-SIMULATOR trap (Xcode 26.6 and the 27 beta, local only so far): the build planner
-  # schedules the SwiftPM MACRO plugin targets that swiftui-navigation-transitions pulls in
-  # (OnceMacro/SwizzlingMacro/AssociationMacro) for the *tvOS* triple and never plans their
-  # swift-syntax dependencies at all — "unable to resolve module dependency: 'SwiftSyntax'".
-  # Device archives and iOS builds don't hit it (only the tvOS target links that package), and
-  # prebuilt-vs-source swift-syntax makes no difference. Until Xcode fixes the planner, the
-  # workaround is temporarily unlinking SwiftUINavigationTransitions from the tvOS target
-  # (HomeView's use is canImport-guarded — the push transition degrades to the crossfade).
+  # No -sdk: it applies to every target, so the macro plugins the tvOS app links would build for
+  # the simulator instead of this Mac. The destination alone picks the platform.
   # -skipMacroValidation: nobody is there to approve a package's macros in a headless build.
   xcodebuild -project Punktfunk.xcodeproj -scheme "$scheme" -configuration Debug \
-    -sdk "$sdk" -destination "id=$udid" -derivedDataPath "$dd" -skipMacroValidation \
+    -destination "id=$udid" -derivedDataPath "$dd" -skipMacroValidation \
     CODE_SIGNING_ALLOWED=NO build >/dev/null \
     || die "$prefix: xcodebuild failed"
-  local app; app="$(find "$dd/Build/Products" -maxdepth 2 -name '*.app' -type d | head -1)"
+  # A pinned root holds the app of every platform built there: look only at this one's.
+  local app; app="$(find "$dd/Build/Products/Debug-$sdk" -maxdepth 1 -name '*.app' -type d | head -1)"
   [ -n "$app" ] || die "$prefix: no .app built"
   if [ "$prefix" = ipad-13 ]; then
     # The iPad set is landscape and the simulator boots upright. An app that only asks for a

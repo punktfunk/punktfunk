@@ -118,7 +118,9 @@ impl LinuxBackend {
             "No graphics card render node was found, so seats can't stream.",
         );
         check(
-            which("kwin_wayland").is_some() || which("gamescope").is_some(),
+            ["kwin_wayland", "punktfunk-gamescope", "gamescope"]
+                .into_iter()
+                .any(|compositor| which(compositor).is_some()),
             "compositor",
             ["seatcheck_compositor_ok", "seatcheck_compositor_missing"],
             "A seat compositor is installed",

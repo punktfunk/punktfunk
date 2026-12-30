@@ -303,7 +303,8 @@
 	"console_palette_sage": "Sage",
 	"console_palette_meadow": "Meadow",
 	"console_palette_lagoon": "Lagoon",
-	"console_palette_title": "Background",
+	"console_style_title": "Customize",
+	"console_style_original_hint": "Quiet ticks from the controller's speaker, if it has one.",
 	"console_palette_tone_light": "light",
 	"console_palette_tone_dark": "dark",
 	"console_palette_selected": "selected",
@@ -340,7 +341,6 @@
 	"console_switch_applet_mode": "Punktfunk was opened from the Album, so it has little memory and may close. Hold {button} while starting a game to open it with full memory.",
 	"console_pad_fallback_name": "Controller",
 	"console_pad_player": "Player {number}",
-	"console_pad_switch_detail": "Over Bluetooth, a Steam Controller needs Steam Controller 2 passthrough to show up.",
 	"console_pad_none_line_see_card": "Missing one? See “Not showing?”",
 	"console_pad_link_usb": "USB",
 	"console_pad_link_bluetooth": "Bluetooth",
@@ -427,5 +427,12 @@
 	"console_side_moved_here": "Player {number} plays on this side now",
 	"console_side_no_controller_body": "Another player can move here from “Split screen”.",
 	"console_side_second_stream_title": "Couldn't start a second stream",
-	"console_side_second_stream_body": "The other stream plays on. Join a side that plays instead."
+	"console_side_second_stream_body": "The other stream plays on. Join a side that plays instead.",
+	"console_power_sleep": "Sleep",
+	"console_power_sleep_both": "Sleep this device and {host}",
+	"console_power_restart": "Restart",
+	"console_power_shutdown": "Shut down",
+	"console_power_exit": "Exit to desktop",
+	"console_power_unsupported": "This device doesn't support it",
+	"console_power_refused": "Someone else may be signed in, or an app prevents it"
 }

@@ -6,6 +6,7 @@
 //! [`crate::coverflow`], the palettes [`crate::palette`]. Rendering is `screens::library`.
 
 use crate::model::RequestKey;
+use pf_client_core::library::{ArtKind, Artwork};
 use skia_safe::{ConditionallySend, Image};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -52,6 +53,9 @@ pub enum LibraryPhase {
         title: String,
         body: String,
         can_retry: bool,
+        /// Pairing the host again is what helps, and the shelf offers it.
+        #[serde(default)]
+        pair: bool,
     },
     Empty,
     Ready,
@@ -77,6 +81,17 @@ pub struct LibraryGame {
     pub year: Option<u16>,
     #[serde(default)]
     pub genres: Vec<String>,
+    /// The host's text about the title, for its page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// How many can play at once on one machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub players: Option<u8>,
+    /// Which pictures the host names. A page asks for the wide one and the logo by it
+    /// ([`LibraryShared::take_picture_asks`]); a shell that answers no such ask leaves it empty,
+    /// and its covers come as ever.
+    #[serde(default, skip_serializing_if = "no_art")]
+    pub art: Artwork,
     /// What age boards gave the title, for the shelf's age filter.
     #[serde(
         default,
@@ -106,6 +121,10 @@ pub struct LibraryGame {
     /// What the host set for this title ([`pf_client_core::library::GameEntry::overrides`]).
     #[serde(default)]
     pub overrides: Option<pf_client_core::library::GameOverrides>,
+}
+
+fn no_art(art: &Artwork) -> bool {
+    *art == Artwork::default()
 }
 
 /// What a shell that reads `/status` itself pushes: `{"downloads": [...], "grants": 255}`.
@@ -199,6 +218,27 @@ impl Stale {
     }
 }
 
+/// A wide picture or a logo that a page waits for.
+struct PictureAsk {
+    id: String,
+    kind: ArtKind,
+    state: Asked,
+}
+
+enum Asked {
+    /// No producer has seen it.
+    Waits,
+    /// A producer fetches it.
+    Out,
+    /// `None`: the host has no such picture.
+    Answered(Option<Arc<[u8]>>),
+}
+
+/// Asks kept, past which the one wanted longest ago goes. A console waits for two pictures of each
+/// of its [`ArtBudget::wide`](crate::art::ArtBudget) titles at most: were this less, an ask would
+/// go while it is wanted, and its picture be fetched again and again. An answer is up to 16 MiB.
+const PICTURE_ASKS: usize = 12;
+
 struct Shared {
     phase: LibraryPhase,
     /// Shared with each screen's copy: a writer clones the list only when a screen still
@@ -213,6 +253,9 @@ struct Shared {
     /// Posters a host decoded on its own thread, waiting to be adopted. Separate from
     /// [`Shared::art`] because taking one costs nothing: the work is already done.
     decoded_in: VecDeque<(String, DecodedPoster)>,
+    /// The pictures besides covers, each fetched only once a page asks: a host sends them as
+    /// they are stored. The most wanted first.
+    asks: VecDeque<PictureAsk>,
     /// The scale the shelf caches art at, published for hosts that decode off-thread so they
     /// size it the way this crate would. `None` until a shelf has drawn once.
     art_scale: Option<f64>,
@@ -300,6 +343,7 @@ impl Default for LibraryShared {
             stale: Stale::No,
             art: HashMap::new(),
             decoded_in: VecDeque::new(),
+            asks: VecDeque::new(),
             art_scale: None,
             generation: 0,
             order: 0,
@@ -353,6 +397,7 @@ impl LibraryShared {
         s.stale = Stale::No;
         s.art.clear();
         s.decoded_in.clear();
+        s.asks.clear();
         s.generation += 1;
     }
 
@@ -594,6 +639,66 @@ impl LibraryShared {
         self.0.lock().unwrap().decoded_in.push_back((id, poster));
     }
 
+    /// The wide pictures and logos that pages have asked for since the last call, the most wanted
+    /// first, by title id: for each, fetch [`Artwork::candidates`] and answer with
+    /// [`Self::push_picture`].
+    pub fn take_picture_asks(&self) -> Vec<(String, ArtKind)> {
+        let mut s = self.0.lock().unwrap();
+        let waits = (s.asks.iter_mut()).filter(|a| matches!(a.state, Asked::Waits));
+        waits
+            .map(|a| {
+                a.state = Asked::Out;
+                (a.id.clone(), a.kind)
+            })
+            .collect()
+    }
+
+    /// The encoded picture of `kind` for title `id`, or `None` once the host answered that it has
+    /// none: the place then shows the next thing it can. Dropped when no page waits for it any
+    /// more. As with [`Self::push_art`], a worker first checks [`Self::fetch_epoch`].
+    pub fn push_picture(&self, id: &str, kind: ArtKind, bytes: Option<Vec<u8>>) {
+        let mut s = self.0.lock().unwrap();
+        if let Some(a) = s.asks.iter_mut().find(|a| a.id == id && a.kind == kind) {
+            a.state = Asked::Answered(bytes.map(Into::into));
+        }
+    }
+
+    /// The pictures a page lacks this frame, the most wanted first. Each is asked for once, until
+    /// [`Self::take_picture`] has taken its answer.
+    pub(crate) fn ask_pictures(&self, lacks: Vec<(String, ArtKind)>) {
+        let mut s = self.0.lock().unwrap();
+        for (id, kind) in lacks.into_iter().rev() {
+            // The shell fetches every cover unasked.
+            if kind == ArtKind::Cover {
+                continue;
+            }
+            let at = s.asks.iter().position(|a| a.id == id && a.kind == kind);
+            let ask = at.and_then(|at| s.asks.remove(at)).unwrap_or(PictureAsk {
+                id,
+                kind,
+                state: Asked::Waits,
+            });
+            s.asks.push_front(ask);
+        }
+        s.asks.truncate(PICTURE_ASKS);
+    }
+
+    /// Title `id`'s picture of `kind`, encoded, once it is here: `Some(None)` when there is none.
+    /// Its bytes are let go of here. A cover's stay, as [`Self::art_for`] says.
+    pub(crate) fn take_picture(&self, id: &str, kind: ArtKind) -> Option<Option<Arc<[u8]>>> {
+        let mut s = self.0.lock().unwrap();
+        if kind == ArtKind::Cover {
+            return s.art.get(id).cloned().map(Some);
+        }
+        let here =
+            |a: &PictureAsk| a.id == id && a.kind == kind && matches!(a.state, Asked::Answered(_));
+        let at = s.asks.iter().position(here)?;
+        match s.asks.remove(at)?.state {
+            Asked::Answered(bytes) => Some(bytes),
+            Asked::Waits | Asked::Out => None,
+        }
+    }
+
     /// The scale a host should decode at, once a shelf has published one. `None` before that —
     /// a host with nothing to go on should push encoded bytes and let the shelf size them.
     #[must_use]
@@ -726,6 +831,9 @@ fn desktop_tile() -> LibraryGame {
         developer: None,
         year: None,
         genres: Vec::new(),
+        description: None,
+        players: None,
+        art: Artwork::default(),
         age_ratings: Vec::new(),
         stats: None,
         running: false,
@@ -772,6 +880,66 @@ mod tests {
             shared.art_for(["g0", "g1"], 9).is_empty(),
             "a new fetch starts clean"
         );
+    }
+
+    /// A title's pictures, text and player count survive the JSON a shell pushes, and a shell that
+    /// sends none of them is read as before.
+    #[test]
+    fn a_pushed_title_carries_what_its_page_shows() {
+        let read = |json: &str| serde_json::from_str::<LibraryGame>(json).unwrap();
+        let old = r#"{"id":"a","title":"A","store":"custom","launcher":false,"icon":"",
+            "platform":null,"running":false}"#;
+        let old = read(old);
+        assert_eq!((&old.description, old.players), (&None, None));
+        assert!(!old.art.has(ArtKind::Cover));
+        let wrote = serde_json::to_string(&old).unwrap();
+        for key in ["description", "players", "art"] {
+            assert!(!wrote.contains(&format!("\"{key}\"")), "{key} in {wrote}");
+        }
+        let full = LibraryGame {
+            description: Some("Rip and tear.".into()),
+            players: Some(4),
+            art: Artwork {
+                logo: Some("/l".into()),
+                ..Default::default()
+            },
+            ..old
+        };
+        assert!(read(&serde_json::to_string(&full).unwrap()) == full);
+    }
+
+    /// A picture is asked for once, however often a page lacks it, and the most wanted first. An
+    /// answer that no page waits for is dropped, the asks are bounded, and a fetch starts clean.
+    #[test]
+    fn a_picture_is_asked_for_once_and_taken_once() {
+        const WIDE: ArtKind = ArtKind::Wide;
+        let shared = LibraryShared::default();
+        let lack = |ids: &[&str]| {
+            shared.ask_pictures(ids.iter().map(|id| (id.to_string(), WIDE)).collect());
+            let asks = shared.take_picture_asks();
+            asks.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+        };
+        shared.push_picture("a", WIDE, Some(vec![0]));
+        assert!(shared.take_picture("a", WIDE).is_none(), "nobody had asked");
+        assert_eq!(lack(&["a", "b"]), ["a", "b"]);
+        assert_eq!(lack(&["b", "c", "a"]), ["c"], "each ask once");
+
+        shared.push_picture("a", WIDE, Some(vec![1]));
+        shared.push_picture("b", WIDE, None);
+        let none: [&str; 0] = [];
+        assert_eq!(lack(&["a", "b"]), none, "answered, not taken");
+        assert_eq!(shared.take_picture("a", WIDE), Some(Some([1].into())));
+        assert_eq!(shared.take_picture("b", WIDE), Some(None), "it has none");
+        assert_eq!(shared.take_picture("a", WIDE), None);
+        assert_eq!(lack(&["a"]), ["a"], "taken, and wanted again");
+
+        shared.ask_pictures(vec![("cover".into(), ArtKind::Cover)]);
+        let ids: Vec<String> = (0..PICTURE_ASKS + 3).map(|i| format!("g{i}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        assert_eq!(lack(&ids), ids[..PICTURE_ASKS], "the least wanted go");
+        shared.begin_fetch();
+        shared.push_picture("g0", WIDE, Some(vec![2]));
+        assert_eq!(shared.take_picture("g0", WIDE), None, "of the last fetch");
     }
 
     /// Persisted view name is a file format. Unknown → grid.

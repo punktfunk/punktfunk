@@ -550,6 +550,7 @@ pub static SETTINGS: &[Setting] = &[
     // --- Game Mode
     row("gamescope_hdr", "PUNKTFUNK_GAMESCOPE_HDR", Kind::Bool, D::Bool(true), GameMode, NextSession, "Game Mode HDR", "gamescope").only(LINUX),
     row("vr_game_on_screen", "PUNKTFUNK_VR_GAME_ON_SCREEN", Kind::Bool, D::Bool(false), GameMode, Now, "VR game on the host's screen", "gamescope").only(LINUX),
+    row("gamescope_mouse_speed", "PUNKTFUNK_GAMESCOPE_MOUSE_SPEED", Kind::Int { min: 10, max: 500, unit: "%" }, D::Int(100), GameMode, Now, "Mouse speed", "input").only(LINUX),
     row("gamescope_managed", "PUNKTFUNK_GAMESCOPE_MANAGED", Kind::Bool, D::Bool(false), GameMode, NextSession, "Force managed mode", "gamescope").advanced().only(LINUX),
     row("gamescope_vrr", "PUNKTFUNK_GAMESCOPE_VRR", Kind::Bool, D::Bool(true), GameMode, NextSession, "Adaptive sync", "gamescope").advanced().only(LINUX),
     row("gamescope_sdr_nits", "PUNKTFUNK_GAMESCOPE_SDR_NITS", Kind::Int { min: 1, max: 10_000, unit: "nits" }, D::Int(203), GameMode, NextSession, "SDR brightness", "hdr").advanced().only(LINUX),
@@ -582,6 +583,8 @@ pub static SETTINGS: &[Setting] = &[
     row("seat_end_on_game_exit", "PUNKTFUNK_SEAT_END_ON_GAME_EXIT", Kind::Bool, D::Bool(true), Seats, NextSession, "End a seat's stream when its game exits", "profiles").only(LINUX_WINDOWS),
     // `WIDTHxHEIGHT@HZ`; empty is no cap. A device's own cap outranks it.
     row("seat_max_mode", "PUNKTFUNK_SEAT_MAX_MODE", Kind::Text { max_len: 24 }, D::Str(""), Seats, NextSession, "Highest mode per seat", "profiles").only(LINUX_WINDOWS),
+    // Off refuses a second device on a seat's one screen unless it shares it.
+    row("seat_takeover", "PUNKTFUNK_SEAT_TAKEOVER", Kind::Bool, D::Bool(true), Seats, NextSession, "Allow profile takeover", "profiles").only(LINUX_WINDOWS),
     // Off mounts the owner's Steam libraries read-only in a seat: it plays what is installed and
     // can't update or install there. The supervisor reads it at each seat start.
     row("seat_library_writable", "PUNKTFUNK_SEAT_LIBRARY_WRITABLE", Kind::Bool, D::Bool(true), Seats, NextSession, "Seats update your games", "profiles").only(LINUX),
@@ -757,6 +760,7 @@ mod tests {
             "seat_idle_stop",
             "seat_end_on_game_exit",
             "seat_max_mode",
+            "seat_takeover",
             "seat_library_writable",
         ] {
             assert_eq!(

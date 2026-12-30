@@ -3,8 +3,9 @@
 //
 // iOS, visionOS and tvOS surface nothing for an SC2, so there it drives the gamepad UI, over BLE,
 // for the app's lifetime. macOS shows it to GameController as a twin without grips or trackpads,
-// so there it runs only while the console's input test is up: over USB when a pad is attached and
-// Input Monitoring already allows it (a test never prompts), else BLE — `Sc2Capture`'s pick.
+// so there it runs only while the console's input test is up: over USB when a pad is attached,
+// else BLE — `Sc2Capture`'s pick — and either only where macOS already allows it, because a test
+// never prompts.
 //
 // One pad, no wire: state reports are parsed to `Sc2Device.State` and kept in `snapshot` for
 // `GamepadMenuInput`'s 60 Hz poll and the input test. Nothing here claims a wire slot, forwards
@@ -123,6 +124,9 @@ final class Sc2MenuPad {
         #endif
     }
 
+    /// `Sc2BleLink.allowScan`.
+    func allowScan(_ on: Bool) { link.allowScan(on) }
+
     /// Take reports again and start (or restart) the link.
     private func listen() {
         lock.lock()
@@ -134,6 +138,7 @@ final class Sc2MenuPad {
             if Sc2UsbLink.canOpenAttached() { usbLink.start() }
             return
         }
+        guard Sc2BleLink.accessGranted else { return }
         #endif
         link.start()
     }

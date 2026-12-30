@@ -13,7 +13,8 @@ use super::{jni_guard, SESSIONS};
 /// Kotlin supplies its ranked codec (`""` selects the platform default), latency/presenter policy,
 /// panel rate, the display's vsync offset and presentation deadline, and live surface size. A
 /// missing key or an existing worker changes nothing. An invalid window or a failed thread spawn
-/// starts the keep-alive drain, so the frame queue never stands; the session stays retryable.
+/// starts the keep-alive drain, so the frame queue never stands; the session stays retryable. The
+/// host's video, paused by that drain, starts again once the decoder is up.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartVideo(
@@ -391,10 +392,10 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoNoPict
 /// `NativeBridge.nativeVideoDrain(handle, on)` — the background keep-alive's video drain.
 ///
 /// While the app is backgrounded the decode thread is down: its `Surface` was destroyed with the
-/// window. Nothing else pops the frame queue, so it stands, the jump-to-live detector trips, and
-/// the host is asked for a keyframe every `FLUSH_COOLDOWN` until the user comes back. `on` starts a
-/// thread that pops and discards instead; `off` stops and joins it. Idempotent either way, and a
-/// no-op on `0`.
+/// window. `on` asks the host to send no video, and starts a thread that pops and discards what
+/// comes all the same: an older host sends on, and a frame queue nobody pops asks it for a
+/// keyframe every `FLUSH_COOLDOWN`. `off` stops and joins the thread; the pause lasts until the
+/// next decoder is up. Idempotent either way, and a no-op on `0`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoDrain(
     _env: EnvUnowned,
@@ -711,6 +712,34 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartAudio(
             p
         };
         h.audio.start(open, |_| ());
+    })
+}
+
+/// `NativeBridge.nativeSetLowLatencyAudio(enabled)`: the player's "Low-latency audio" switch,
+/// for every output opened from now on. See [`crate::audio::set_low_latency_audio`].
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSetLowLatencyAudio(
+    _env: EnvUnowned,
+    _this: JObject,
+    enabled: jboolean,
+) {
+    jni_guard((), || crate::audio::set_low_latency_audio(enabled))
+}
+
+/// `NativeBridge.nativeTestSurround(channels, lowLatencyMode, isTv)` — see
+/// [`crate::audio::test_surround`]. Returns at once.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeTestSurround(
+    _env: EnvUnowned,
+    _this: JObject,
+    channels: jint,
+    low_latency_mode: jboolean,
+    is_tv: jboolean,
+) {
+    jni_guard((), || {
+        crate::audio::test_surround(channels as u8, low_latency_mode, is_tv);
     })
 }
 

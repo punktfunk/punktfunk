@@ -10,18 +10,18 @@
 //! runtime (`pf_portal`); the calling thread only enqueues via
 //! [`LibeiInjector::inject`].
 //!
-//! Keyboard codes are Linux evdev. The compositor supplies the keymap, so there is
-//! no keymap to upload and no modifier mask to serialize — modifier keys arrive as
-//! normal key events.
+//! Keyboard codes are Linux evdev. The compositor supplies the keymap, and modifier keys arrive
+//! as normal key events. Only committed text on GNOME uploads one ([`crate::mutter_text`]).
 
 use super::InputInjector;
 use crate::gamescope_text::TextPipe;
 use crate::head_pick::{self, HeadFacts, StreamTarget};
-use crate::plan::{Abs, Op, Plan};
+use crate::mutter_text::{self, Bind};
+use crate::plan::{Abs, MouseSpeed, Op, Plan};
 use crate::scroll::{mutter_axis_calls, ScrollBackend, ScrollMapper, ScrollOp};
-use crate::typed_keys::read_keymap;
+use crate::typed_keys::{compile, keymap_text};
 use crate::{AbsoluteAnchor, Queued};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context as _, Result};
 use ashpd::desktop::{
     remote_desktop::{
         ConnectToEISOptions, DeviceType, RemoteDesktop, SelectDevicesOptions, StartOptions,
@@ -29,15 +29,23 @@ use ashpd::desktop::{
     CreateSessionOptions, PersistMode,
 };
 use ashpd::zbus;
-use futures_util::StreamExt;
 use punktfunk_core::input::{InputEvent, InputKind};
 use reis::ei;
-use reis::event::{DeviceCapability, EiEvent};
-use std::collections::HashMap;
+use reis::event::{DeviceCapability, EiEvent, EiEventConverter};
+use reis::handshake::EiHandshaker;
+use reis::PendingRequestResult;
+use std::cell::Cell;
+use std::collections::{HashMap, VecDeque};
+use std::io::ErrorKind;
+use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::io::Interest;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
 use xkbcommon::xkb;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,11 +63,42 @@ pub enum EiSource {
     SocketPathFile(std::path::PathBuf),
 }
 
+/// How long after its open the worker holds input for the first device. Mutter resumes one 4 ms
+/// to 1 s after the open. Older input is stale.
+const DEVICE_WAIT: Duration = Duration::from_secs(2);
+
+/// Whether a connection is still coming up: until its first device has resumed and the server
+/// has made the others, for [`DEVICE_WAIT`] at most. Input is held that long and no longer: from
+/// then on an event no device takes drops.
+#[derive(Clone)]
+struct Startup {
+    over: Arc<AtomicBool>,
+    until: Instant,
+}
+
+impl Startup {
+    fn new() -> Self {
+        Self {
+            over: Arc::default(),
+            until: Instant::now() + DEVICE_WAIT,
+        }
+    }
+
+    fn end(&self) {
+        self.over.store(true, Ordering::Release);
+    }
+
+    fn holds(&self) -> bool {
+        !self.over.load(Ordering::Acquire) && Instant::now() < self.until
+    }
+}
+
 /// Hands events to the EI worker thread. Each carries its session's end flag, which the worker
 /// tests again right before it injects, so a backlog never outlives its session.
 pub struct LibeiInjector {
     tx: UnboundedSender<Queued>,
     typed: TypedKeys,
+    startup: Startup,
 }
 
 /// [`InputInjector::typed_keys`] of the keymap in force, which the worker writes when the
@@ -75,20 +114,31 @@ impl LibeiInjector {
         let (tx, rx) = unbounded_channel::<Queued>();
         let typed = TypedKeys::default();
         let publish = typed.clone();
+        let startup = Startup::new();
+        let coming_up = startup.clone();
         std::thread::Builder::new()
             .name("punktfunk-libei".into())
-            .spawn(move || worker(rx, source, publish))
+            .spawn(move || worker(rx, source, publish, coming_up))
             .map_err(|e| anyhow!("spawn libei worker thread: {e}"))?;
         // Handshake stays off the caller's thread (the injector service's): a slow or denied
-        // portal would hold up every input event. Events enqueue until a device resumes; a few
-        // early ones drop.
-        Ok(Self { tx, typed })
+        // portal would hold up every input event. Events enqueue until a device resumes.
+        Ok(Self { tx, typed, startup })
     }
 }
 
 impl InputInjector for LibeiInjector {
+    /// While the connection comes up this waits for the keymap: the key is held for a device
+    /// anyway, and without a keymap it would go to its US position.
     fn typed_keys(&mut self) -> Vec<(u8, char)> {
-        self.typed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        loop {
+            // Read first: a keymap that came before the startup ended is in `typed` by then.
+            let coming_up = self.startup.holds() && !self.tx.is_closed();
+            let typed = self.typed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if !coming_up || !typed.is_empty() {
+                return typed;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn inject(&mut self, event: &InputEvent) -> Result<()> {
@@ -105,7 +155,7 @@ impl InputInjector for LibeiInjector {
 /// Runs the EI session on this thread, raised by the [`crate::set_thread_boost`] hook: every
 /// event the injector sends wakes it, and an event whose session has ended is dropped here
 /// unless [`Queued::admitted`] keeps it.
-fn worker(rx: UnboundedReceiver<Queued>, source: EiSource, typed: TypedKeys) {
+fn worker(rx: UnboundedReceiver<Queued>, source: EiSource, typed: TypedKeys, startup: Startup) {
     crate::boost_this_thread();
     // Shared, never dropped (`pf_portal`): the session's bus connection reads on it until
     // the session closes.
@@ -116,13 +166,22 @@ fn worker(rx: UnboundedReceiver<Queued>, source: EiSource, typed: TypedKeys) {
             return;
         }
     };
-    rt.block_on(session_main(rx, source, typed));
+    rt.block_on(session_main(rx, source, typed, startup));
 }
 
-async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed: TypedKeys) {
+async fn session_main(
+    mut rx: UnboundedReceiver<Queued>,
+    source: EiSource,
+    typed: TypedKeys,
+    startup: Startup,
+) {
     // Closing the portal session (end of fn) closes EIS. Bound setup so an unanswered
     // approval dialog cannot hang the worker.
-    let gamescope = matches!(source, EiSource::SocketPathFile(_));
+    let relay = match &source {
+        EiSource::SocketPathFile(file) => Some(file.clone()),
+        _ => None,
+    };
+    let gamescope = relay.is_some();
     let (keepalive, context, mut events, output_hint, mutter, eis) = match tokio::time::timeout(
         Duration::from_secs(30),
         connect(source),
@@ -150,6 +209,7 @@ async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed
         state.set_keymap(system_keymap());
     }
     state.output_hint = output_hint;
+    state.relay = relay;
     state.gamescope = gamescope;
     state.text_socket = eis;
     state.scroll = ScrollMapper::new(if gamescope {
@@ -159,30 +219,56 @@ async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed
     } else {
         ScrollBackend::Libei
     });
+    if let Some(session) = &mutter {
+        if mutter_text::supported() {
+            state.spare = Some(SpareKeys::new(session.clone()));
+        }
+    }
     state.mutter_axis = mutter.map(mutter_axis_sender);
     // 5s: a live EIS resumes a device right after handshake. Past that the socket
     // was stale — exit so InjectorService reopens instead of swallowing every event.
     let resume_deadline = tokio::time::sleep(Duration::from_secs(5));
     tokio::pin!(resume_deadline);
     let mut resumed_once = false;
+    // Mutter makes all its devices in one go, the keyboard after the pointer, and reads nothing
+    // meanwhile. So its answer to a sync sent at the first resume comes after the last device.
+    let (answer, mut answered) = oneshot::channel::<()>();
+    let mut answer = Some(answer);
+    // Taken off `rx` while looking for more text, and injected before anything still on it.
+    let mut ahead = VecDeque::new();
     loop {
+        let held = startup.holds();
         let scroll_due = state.scroll.stop_due();
+        let idle_due = state.spare_idle_due();
         tokio::select! {
             ei = events.next() => match ei {
                 Some(Ok(ev)) => {
                     state.handle_ei(ev, &context);
                     if !resumed_once && state.devices.iter().any(|d| d.resumed) {
                         resumed_once = true;
+                        let answer = answer.take();
+                        events.sync(move || drop(answer));
+                        let _ = context.flush();
                     }
                 }
                 Some(Err(e)) => { tracing::warn!(error = %e, "libei: event stream error"); break; }
                 None => { tracing::info!("libei: EIS disconnected"); break; }
             },
-            msg = rx.recv() => match msg {
-                Some(input) if input.admitted() => state.inject(&input.ev, &context),
+            msg = next_input(&mut ahead, &mut rx), if !held => match msg {
+                Some(input) if input.admitted() => {
+                    if state.lacks(&input).is_some() {
+                        ahead.extend(std::iter::from_fn(|| rx.try_recv().ok()));
+                        let text = std::iter::once(&input).chain(&ahead);
+                        let wanted: Vec<char> = text.filter_map(|q| state.lacks(q)).collect();
+                        state.bind_text(&wanted, &mut events, &context).await;
+                    }
+                    state.inject(&input.ev, &context)
+                }
                 Some(_) => {}
                 None => { tracing::info!("libei: injector closed — ending session"); break; }
             },
+            _ = tokio::time::timeout_at(startup.until.into(), &mut answered), if held =>
+                startup.end(),
             // A held finger stop whose momentum never came goes out now.
             _ = tokio::time::sleep_until(scroll_due.unwrap_or_else(Instant::now).into()),
                 if scroll_due.is_some() =>
@@ -190,6 +276,8 @@ async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed
                 let ops = state.scroll.flush_due(Instant::now());
                 state.exec_scroll(ops, &context);
             }
+            _ = tokio::time::sleep_until(idle_due.unwrap_or_else(Instant::now).into()),
+                if idle_due.is_some() => state.give_keyboard_back(&mut events, &context).await,
             _ = &mut resume_deadline, if !resumed_once => {
                 tracing::warn!(
                     "libei: no input device resumed within 5s of connecting — treating the EIS \
@@ -199,10 +287,113 @@ async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed
             }
         }
     }
+    // From here a send fails, so the service reopens for that event instead of losing it here.
+    rx.close();
     // Mutter keeps the implicit grab of a destroyed device's held button until the
     // focused app restarts. Release before the EIS connection (and its devices) go.
     state.release_all(&context);
+    if let Some(keys) = state.spare.filter(|keys| !keys.bound.is_empty()) {
+        // Mutter keeps the keymap of a session that is gone.
+        let _ = tokio::time::timeout(KEYMAP_BUDGET, mutter_text::reset(&keys.session)).await;
+    }
     keepalive.close().await;
+}
+
+/// The next event to inject: what was looked at already, then what comes.
+async fn next_input(
+    ahead: &mut VecDeque<Queued>,
+    rx: &mut UnboundedReceiver<Queued>,
+) -> Option<Queued> {
+    match ahead.pop_front() {
+        Some(input) => Some(input),
+        None => rx.recv().await,
+    }
+}
+
+/// The EIS server's events. `reis` has a stream of them, which sleeps through a message when a
+/// read before it came back empty, and keeps the answer to a sync to itself.
+struct EisEvents {
+    context: ei::Context,
+    /// The context's own socket, to wait on.
+    socket: tokio::net::UnixStream,
+    converter: EiEventConverter,
+}
+
+impl EisEvents {
+    async fn connect(context: &ei::Context) -> Result<Self> {
+        let socket = UnixStream::from(context.as_fd().try_clone_to_owned()?);
+        let socket = tokio::net::UnixStream::from_std(socket)?;
+        let sender = ei::handshake::ContextType::Sender;
+        let mut handshaker = EiHandshaker::new("punktfunk-host", sender);
+        loop {
+            let message = read_message(context, &socket).await;
+            let message = message.ok_or_else(|| anyhow!("EIS disconnected"))??;
+            if let Some(resp) = handshaker.handle_event(message)? {
+                let converter = EiEventConverter::new(context, resp);
+                let context = context.clone();
+                return Ok(Self {
+                    context,
+                    socket,
+                    converter,
+                });
+            }
+        }
+    }
+
+    async fn next(&mut self) -> Option<Result<EiEvent>> {
+        loop {
+            if let Some(event) = self.converter.next_event() {
+                return Some(Ok(event));
+            }
+            if let Err(e) = self.read().await? {
+                return Some(Err(e));
+            }
+        }
+    }
+
+    /// One message, which may leave the converter any number of events. `None` at the end.
+    async fn read(&mut self) -> Option<Result<()>> {
+        let message = read_message(&self.context, &self.socket).await?;
+        Some(message.and_then(|m| Ok(self.converter.handle_event(m)?)))
+    }
+
+    /// Asks the server to say when it has taken everything sent so far, and runs `done` then.
+    fn sync(&mut self, done: impl FnOnce() + 'static) {
+        let callback = self.converter.connection().connection().sync(1);
+        self.converter
+            .add_callback_handler(callback, move |_| done());
+    }
+}
+
+/// The next message of `context`, whose socket is `socket`. `None` once the server has hung up.
+/// Dropping the future loses nothing.
+async fn read_message(
+    context: &ei::Context,
+    socket: &tokio::net::UnixStream,
+) -> Option<Result<ei::Event>> {
+    loop {
+        match context.pending_event() {
+            Some(PendingRequestResult::Request(event)) => return Some(Ok(event)),
+            Some(PendingRequestResult::ParseError(e)) => return Some(Err(e.into())),
+            // The server destroyed the object while the message was under way.
+            Some(PendingRequestResult::InvalidObject(_)) => continue,
+            None => {}
+        }
+        if let Err(e) = socket.readable().await {
+            return Some(Err(e.into()));
+        }
+        // Reads all there is. Only a read that finds nothing says to wait for more.
+        let read = socket.try_io(Interest::READABLE, || match context.read()? {
+            0 => Err(ErrorKind::WouldBlock.into()),
+            _ => Ok(()),
+        });
+        match read {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return None,
+            Err(e) => return Some(Err(e.into())),
+        }
+    }
 }
 
 /// What holds the EIS server's session open, and how it ends. The portal session, Mutter's
@@ -245,7 +436,7 @@ impl Keepalive {
 type Connected = (
     Keepalive,
     ei::Context,
-    reis::tokio::EiConvertEventStream,
+    EisEvents,
     // Relay-file "WxH" scale target when EIS advertises a degenerate region
     // (gamescope). `None` on the portal, Mutter and KWin, whose regions are real.
     Option<(u32, u32)>,
@@ -290,15 +481,13 @@ async fn connect(source: EiSource) -> Result<Connected> {
     let context = ei::Context::new(stream).map_err(|e| anyhow!("reis EI context: {e}"))?;
     // `UnixStream::connect` succeeds as soon as the path exists; a stale gamescope
     // socket never completes the EI handshake. Bound so InjectorService can reopen.
-    let (_conn, events) = tokio::time::timeout(
-        Duration::from_secs(8),
-        context.handshake_tokio("punktfunk-host", ei::handshake::ContextType::Sender),
-    )
-    .await
-    .map_err(|_| {
-        anyhow!("EI handshake timed out (EIS server not responding — stale/half-ready socket?)")
-    })?
-    .map_err(|e| anyhow!("EI handshake: {e}"))?;
+    let connect = EisEvents::connect(&context);
+    let events = tokio::time::timeout(Duration::from_secs(8), connect)
+        .await
+        .map_err(|_| {
+            anyhow!("EI handshake timed out (EIS server not responding — stale/half-ready socket?)")
+        })?
+        .context("EI handshake")?;
     Ok((keepalive, context, events, output_hint, mutter, eis_socket))
 }
 
@@ -464,9 +653,31 @@ async fn connect_mutter() -> Result<(Box<dyn Send>, zbus::Proxy<'static>, std::o
     ))
 }
 
-/// Poll `file` for the EIS socket path (gamescope relays `LIBEI_SOCKET` there), then
-/// connect, and return the stream, the hint and that path. A bare name is resolved against
+/// A relay file's lines: the EIS socket's name, empty until gamescope wrote it, and the
+/// output's `WxH` when the host knows it.
+fn parse_relay(text: &str) -> (&str, Option<(u32, u32)>) {
+    let mut lines = text.lines();
+    let name = lines.next().unwrap_or("").trim();
+    let hint = lines.next().and_then(|l| {
+        let (w, h) = l.trim().split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    });
+    (name, hint)
+}
+
+/// The path of the EIS socket a relay file names. A bare name is resolved against
 /// `XDG_RUNTIME_DIR`, matching libei.
+fn relayed_socket(name: &str) -> Result<std::path::PathBuf> {
+    if name.starts_with('/') {
+        return Ok(name.into());
+    }
+    let runtime = pf_host_config::session::runtime_dir()
+        .ok_or_else(|| anyhow!("XDG_RUNTIME_DIR unset (needed to resolve EIS socket '{name}')"))?;
+    Ok(std::path::Path::new(&runtime).join(name))
+}
+
+/// Poll `file` for the EIS socket path (gamescope relays `LIBEI_SOCKET` there), then
+/// connect, and return the stream, the hint and that path.
 /// Line 2, when present, is compositor output `WxH` — gamescope's EIS region is
 /// degenerate, so geometry cannot come from the protocol. A file still empty at the
 /// deadline is a gamescope built without libei: it has no EIS to connect to.
@@ -491,22 +702,10 @@ async fn connect_socket_file(
             ));
         }
         if let Ok(s) = std::fs::read_to_string(file) {
-            let mut file_lines = s.lines();
-            let name = file_lines.next().unwrap_or("").trim();
+            let (name, hint) = parse_relay(&s);
             blank = name.is_empty();
-            let hint = file_lines.next().and_then(|l| {
-                let (w, h) = l.trim().split_once('x')?;
-                Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
-            });
             if !name.is_empty() {
-                let full = if name.starts_with('/') {
-                    std::path::PathBuf::from(name)
-                } else {
-                    let runtime = pf_host_config::session::runtime_dir().ok_or_else(|| {
-                        anyhow!("XDG_RUNTIME_DIR unset (needed to resolve EIS socket '{name}')")
-                    })?;
-                    std::path::Path::new(&runtime).join(name)
-                };
+                let full = relayed_socket(name)?;
                 if logged != name {
                     tracing::info!(socket = %full.display(), "libei: connecting to EIS socket");
                     logged = name.to_string();
@@ -580,6 +779,8 @@ struct DeviceSlot {
     resumed: bool,
     /// `start_emulating` issued since the last resume.
     emulating: bool,
+    /// The serial of our own keymap a keyboard came with ([`mutter_text::serial_of`]).
+    keymap_serial: Option<u32>,
 }
 
 /// Bound devices plus the serial and sequence the EI protocol requires.
@@ -600,8 +801,15 @@ struct EiState {
     /// Compositor output size (relay-file "WxH") — scale target when the device's
     /// region is degenerate. Without it the fallback is raw client pixels.
     output_hint: Option<(u32, u32)>,
+    /// gamescope only: the relay file, and the capture bring-up `output_hint` was last read
+    /// after ([`EiState::refresh_hint`]).
+    relay: Option<std::path::PathBuf>,
+    hint_generation: u64,
     /// Connected through gamescope's relayed socket, whose EIS counts scroll in clicks.
     gamescope: bool,
+    /// gamescope only: it moves the pointer one pixel a count and has no speed to set while it
+    /// runs. Every other compositor applies its own.
+    speed: MouseSpeed,
     /// Scroll lowering; the backend inside follows the EIS source.
     scroll: ScrollMapper,
     /// Mutter only: scroll goes to the session's `NotifyPointerAxis`, never to EIS.
@@ -610,10 +818,85 @@ struct EiState {
     text_socket: Option<std::path::PathBuf>,
     /// That input method, opened on the first character.
     text: Option<TextPipe>,
-    /// The compositor's keymap and its layout in force, which [`TypedKeys`] is read from.
+    /// GNOME only, from Mutter 50.1: committed text on spare keys of its keymap.
+    spare: Option<SpareKeys>,
+    /// The compositor's keymap, its layout in force, which [`TypedKeys`] is read from, and the
+    /// modifiers it has locked.
     keymap: Option<xkb::Keymap>,
     layout: u32,
+    locked: u32,
     typed: TypedKeys,
+}
+
+/// Shift, Control, Alt and Meta of both sides, as evdev codes. Right Alt is AltGr.
+const MODIFIERS: [u16; 8] = [42, 54, 29, 97, 56, 100, 125, 126];
+
+/// How long a changed keymap may take to come back on a new EIS keyboard. Mutter 50.1 needs
+/// about 12 ms.
+const KEYMAP_BUDGET: Duration = Duration::from_millis(500);
+
+/// After a keymap that failed, text on spare keys is dropped for this long, so a Mutter that
+/// refuses holds the other input up only once.
+const KEYMAP_PAUSE: Duration = Duration::from_secs(30);
+
+/// With no text for this long the keyboard goes back to the desktop's setting: other programs
+/// can read from our keymap which characters were typed.
+const KEYMAP_IDLE: Duration = Duration::from_secs(10);
+
+/// An X11 app reads the keymap when it gets to a key, not when the key was pressed. A key keeps
+/// its character for this long after its press.
+const KEY_READ: Duration = Duration::from_millis(50);
+
+/// What GNOME's keymap types on spare keys ([`crate::mutter_text`]).
+struct SpareKeys {
+    /// Mutter's RemoteDesktop session, which takes the keymaps.
+    session: zbus::Proxy<'static>,
+    /// The desktop's own keymap, which ours are made from, and its spare keys.
+    own: Option<(String, Vec<u16>)>,
+    /// The keymap asked for last: its serial and binds.
+    asked: (u32, Vec<Bind>),
+    /// The binds of the keymap in force, by last use. Empty while it is the desktop's own.
+    bound: Vec<Bind>,
+    /// The last press of a spare key.
+    pressed: Instant,
+    /// No keymap is asked for before this.
+    paused_until: Option<Instant>,
+    warned: bool,
+}
+
+impl SpareKeys {
+    fn new(session: zbus::Proxy<'static>) -> Self {
+        Self {
+            session,
+            own: None,
+            asked: (0, Vec::new()),
+            bound: Vec::new(),
+            pressed: Instant::now(),
+            paused_until: None,
+            warned: false,
+        }
+    }
+
+    /// Mutter's keyboard came with keymap `text`, ours as `serial`.
+    fn keymap_came(&mut self, text: &str, keymap: Option<&xkb::Keymap>, serial: Option<u32>) {
+        match serial {
+            Some(serial) if serial == self.asked.0 => self.bound = self.asked.1.clone(),
+            // A host that was killed left it behind.
+            Some(_) => {
+                self.bound.clear();
+                let session = self.session.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = mutter_text::reset(&session).await {
+                        tracing::warn!(error = %e, "libei: GNOME kept an earlier host's keymap");
+                    }
+                });
+            }
+            None => {
+                self.bound.clear();
+                self.own = keymap.map(|k| (text.to_owned(), mutter_text::spare_keys(k)));
+            }
+        }
+    }
 }
 
 /// Last-warned unmatched anchor, so a sticky miss logs once per change rather
@@ -723,13 +1006,18 @@ impl EiState {
             plan: Plan::default(),
             degraded_touch: None,
             output_hint: None,
+            relay: None,
+            hint_generation: crate::aim_generation(),
             gamescope: false,
+            speed: MouseSpeed::default(),
             scroll: ScrollMapper::new(ScrollBackend::Libei),
             mutter_axis: None,
             text_socket: None,
             text: None,
+            spare: None,
             keymap: None,
             layout: 0,
+            locked: 0,
             typed: TypedKeys::default(),
         }
     }
@@ -745,10 +1033,173 @@ impl EiState {
         *self.typed.lock().unwrap_or_else(|e| e.into_inner()) = typed;
     }
 
-    /// Type `code` through gamescope's input method. A pipe that fails is dropped, and the
-    /// next character opens a new one.
-    fn type_text(&mut self, code: u32) {
-        let (Some(socket), Some(c)) = (&self.text_socket, char::from_u32(code)) else {
+    /// The key that types `c` now, and the modifier keys to hold for it. A held modifier or Caps
+    /// Lock changes what the layout's own keys type, so then only a spare key will do.
+    fn key_for(&self, c: char) -> Option<(u16, Vec<u16>)> {
+        let (spare, keymap) = (self.spare.as_ref()?, self.keymap.as_ref()?);
+        let caps = 1u32.checked_shl(keymap.mod_get_index(xkb::MOD_NAME_CAPS));
+        let changed = self.locked & caps.unwrap_or(0) != 0
+            || MODIFIERS.iter().any(|&key| self.plan.holds(key));
+        let own = || mutter_text::own_key(keymap, self.layout, c);
+        let bound = spare.bound.iter().find(|(b, _)| *b == c);
+        let bound = bound.map(|&(_, key)| (key, Vec::new()));
+        bound.or_else(|| own().filter(|_| !changed))
+    }
+
+    /// The character of `input` when it is text no key types now and a spare one could.
+    fn lacks(&self, input: &Queued) -> Option<char> {
+        let spare = self.spare.as_ref().filter(|s| s.own.is_some())?;
+        let paused = spare.paused_until.is_some_and(|t| Instant::now() < t);
+        if input.ev.kind != InputKind::TextInput || paused || !input.admitted() {
+            return None;
+        }
+        let c = char::from_u32(input.ev.code).filter(|c| !c.is_control())?;
+        self.key_for(c).is_none().then_some(c)
+    }
+
+    /// Put as many of `wanted` on spare keys as fit. The caller types the first.
+    async fn bind_text(&mut self, wanted: &[char], events: &mut EisEvents, ctx: &ei::Context) {
+        let Some(spare) = &mut self.spare else { return };
+        let Some((own, keys)) = &spare.own else {
+            return;
+        };
+        let (binds, took) = mutter_text::add_binds(&spare.bound, wanted, keys);
+        let serial = spare.asked.0 + 1;
+        let Some(text) = mutter_text::with_binds(own, serial, &binds) else {
+            tracing::warn!("libei: couldn't write a keymap for the text");
+            spare.paused_until = Some(Instant::now() + KEYMAP_PAUSE);
+            return;
+        };
+        spare.asked = (serial, binds);
+        if took {
+            tokio::time::sleep_until((spare.pressed + KEY_READ).into()).await;
+        }
+        let changed = self.change_keymap(Some((serial, text)), events, ctx);
+        if let Err(e) = changed.await {
+            tracing::warn!(error = %format!("{e:#}"), "libei: GNOME did not take the text's keymap");
+            if let Some(spare) = &mut self.spare {
+                spare.paused_until = Some(Instant::now() + KEYMAP_PAUSE);
+            }
+        }
+    }
+
+    /// When the keyboard goes back to the desktop's setting. Never under a held key: the change
+    /// lets go of it.
+    fn spare_idle_due(&self) -> Option<Instant> {
+        let spare = self.spare.as_ref().filter(|s| !s.bound.is_empty())?;
+        self.plan
+            .keys()
+            .is_empty()
+            .then(|| spare.pressed + KEYMAP_IDLE)
+    }
+
+    async fn give_keyboard_back(&mut self, events: &mut EisEvents, ctx: &ei::Context) {
+        if let Err(e) = self.change_keymap(None, events, ctx).await {
+            tracing::warn!(error = %format!("{e:#}"), "libei: GNOME kept the text's keymap");
+            if let Some(spare) = &mut self.spare {
+                spare.pressed = Instant::now();
+            }
+        }
+    }
+
+    /// Give Mutter our keymap `(serial, text)`, or none for the desktop's own, and wait for the
+    /// keyboard that carries it. No key is lost: the server has taken every earlier one before
+    /// the call, and the caller sends none until this returns. Mutter counts the old keyboard's
+    /// keys as still down and ignores their next press, so held keys go up first. Modifiers go
+    /// down again after; a letter would be typed twice.
+    async fn change_keymap(
+        &mut self,
+        keymap: Option<(u32, String)>,
+        events: &mut EisEvents,
+        ctx: &ei::Context,
+    ) -> Result<()> {
+        let Some(session) = self.spare.as_ref().map(|s| s.session.clone()) else {
+            return Ok(());
+        };
+        let held = self.plan.keys();
+        for &evdev in &held {
+            self.send(Op::Key { evdev, down: false }, ctx, 0, false);
+        }
+        let layout = self.layout;
+        let serial = keymap.as_ref().map(|(serial, _)| *serial);
+        let changed = async {
+            let taken = Rc::new(Cell::new(false));
+            let set = taken.clone();
+            events.sync(move || set.set(true));
+            let _ = ctx.flush();
+            while !taken.get() {
+                self.read_eis(events, ctx).await?;
+            }
+            match &keymap {
+                Some((_, text)) => mutter_text::set(&session, text, layout).await?,
+                None => mutter_text::reset(&session).await?,
+            }
+            while !self.keyboard_carries(serial) {
+                self.read_eis(events, ctx).await?;
+            }
+            Ok(())
+        };
+        let changed = tokio::time::timeout(KEYMAP_BUDGET, changed).await;
+        for evdev in held {
+            if MODIFIERS.contains(&evdev) {
+                self.send(Op::Key { evdev, down: true }, ctx, 0, false);
+            }
+        }
+        changed.map_err(|_| anyhow!("no keyboard with it within {KEYMAP_BUDGET:?}"))?
+    }
+
+    /// Read one message of the EIS server and handle what it brought.
+    async fn read_eis(&mut self, events: &mut EisEvents, ctx: &ei::Context) -> Result<()> {
+        let read = events.read().await;
+        read.ok_or_else(|| anyhow!("EIS disconnected"))??;
+        while let Some(event) = events.converter.next_event() {
+            self.handle_ei(event, ctx);
+        }
+        Ok(())
+    }
+
+    /// Whether a keyboard can be typed on that carries our keymap `serial`, or none of ours.
+    fn keyboard_carries(&self, serial: Option<u32>) -> bool {
+        let keyboard = self.device_for(DeviceCapability::Keyboard);
+        keyboard.is_some_and(|idx| self.devices[idx].keymap_serial == serial)
+    }
+
+    /// Press the key that types `c`. Without one it is dropped, with one warning a connection.
+    fn press_text(&mut self, c: char, ctx: &ei::Context) {
+        let Some((key, held)) = self.key_for(c) else {
+            let spare = self.spare.as_mut();
+            if spare.is_some_and(|s| !std::mem::replace(&mut s.warned, true)) {
+                tracing::warn!("libei: a character GNOME's keymap has no key for was not typed");
+            }
+            return;
+        };
+        let mut press = |evdev, down| self.send(Op::Key { evdev, down }, ctx, 0, false);
+        for &evdev in &held {
+            press(evdev, true);
+        }
+        press(key, true);
+        press(key, false);
+        for &evdev in held.iter().rev() {
+            press(evdev, false);
+        }
+        let Some(spare) = &mut self.spare else { return };
+        if let Some(i) = spare.bound.iter().position(|(_, k)| *k == key) {
+            let used = spare.bound.remove(i);
+            spare.bound.push(used);
+            spare.pressed = Instant::now();
+        }
+    }
+
+    /// Type `code` through gamescope's input method, or on GNOME with a key. A pipe that fails
+    /// is dropped, and the next character opens a new one.
+    fn type_text(&mut self, code: u32, ctx: &ei::Context) {
+        let Some(c) = char::from_u32(code) else {
+            return;
+        };
+        if self.spare.is_some() {
+            return self.press_text(c, ctx);
+        }
+        let Some(socket) = &self.text_socket else {
             return;
         };
         let typed = match &mut self.text {
@@ -826,12 +1277,20 @@ impl EiState {
             }
             EiEvent::DeviceAdded(e) => {
                 tracing::info!(device = ?e.device.name(), ty = ?e.device.device_type(), "libei: device added");
+                let mut keymap_serial = None;
                 if let Some(sent) = e.device.keymap() {
                     let fd = sent.fd.try_clone().ok();
-                    self.set_keymap(fd.and_then(|fd| read_keymap(fd, sent.size)));
+                    let text = fd.and_then(|fd| keymap_text(fd, sent.size));
+                    let keymap = text.as_deref().and_then(compile);
+                    if let (Some(spare), Some(text)) = (&mut self.spare, &text) {
+                        keymap_serial = mutter_text::serial_of(text);
+                        spare.keymap_came(text, keymap.as_ref(), keymap_serial);
+                    }
+                    self.set_keymap(keymap);
                 }
                 self.devices.push(DeviceSlot {
                     device: e.device,
+                    keymap_serial,
                     resumed: false,
                     emulating: false,
                 });
@@ -872,6 +1331,7 @@ impl EiState {
             // Server reports resulting modifier/group state; we do not set it.
             EiEvent::KeyboardModifiers(e) => {
                 self.last_serial = e.serial;
+                self.locked = e.locked;
                 if self.layout != e.group {
                     self.layout = e.group;
                     self.publish_typed();
@@ -977,7 +1437,19 @@ impl EiState {
         let loud = first || n <= 5 || n % 600 == 0;
         if matches!(ev.kind, InputKind::MouseScroll | InputKind::Scroll) {
             self.inject_scroll(ev, ctx, n, loud);
-        } else if let Some(op) = self.plan.step(ev) {
+            return;
+        }
+        let ev = if self.gamescope {
+            // Read for each event: a changed speed applies during the stream.
+            let percent = pf_host_config::seat_defaults::mouse_speed();
+            let Some(ev) = self.speed.scale(ev, percent) else {
+                return;
+            };
+            ev
+        } else {
+            *ev
+        };
+        if let Some(op) = self.plan.step(&ev) {
             self.send(op, ctx, n, loud);
         }
     }
@@ -1010,7 +1482,7 @@ impl EiState {
     /// goes to gamescope's input method.
     fn send(&mut self, op: Op, ctx: &ei::Context, n: u64, loud: bool) {
         if let Op::Text(code) = op {
-            self.type_text(code);
+            self.type_text(code, ctx);
             return;
         }
         let Some(cap) = capability_for(&op) else {
@@ -1072,10 +1544,27 @@ impl EiState {
         )
     }
 
+    /// Read the output's size again after each capture bring-up. A gamescope resized in place
+    /// keeps this connection, and its relay file then names the new size. A file that names
+    /// another gamescope's socket says nothing of this one.
+    fn refresh_hint(&mut self) {
+        let Some(file) = &self.relay else { return };
+        let generation = crate::aim_generation();
+        if std::mem::replace(&mut self.hint_generation, generation) == generation {
+            return;
+        }
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        let (name, hint) = parse_relay(&text);
+        if !name.is_empty() && relayed_socket(name).ok() == self.text_socket {
+            self.output_hint = hint;
+        }
+    }
+
     /// Emit `op` on device `idx` in its own frame. `false` when the device lacks the interface.
     fn emit(&mut self, idx: usize, op: Op) -> bool {
         let dev = self.devices[idx].device.device().clone();
         self.ensure_emulating(idx, &dev);
+        self.refresh_hint();
 
         let mut emitted = true;
         let slot = &self.devices[idx].device;
@@ -1193,6 +1682,10 @@ fn abs_point(
 }
 
 #[cfg(test)]
+#[path = "libei_reopen_tests.rs"]
+mod reopen_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1234,6 +1727,27 @@ mod tests {
             (640.0, 400.0)
         );
         assert_eq!(abs_point(&raw, &none, None, &abs), (960.0, 540.0));
+    }
+
+    /// A gamescope resized in place names its new size in the relay file, and the next sample
+    /// after the capture came back scales to it. Another gamescope's file changes nothing.
+    #[test]
+    fn a_capture_bring_up_reads_the_output_size_again() {
+        let file = std::env::temp_dir().join(format!("pf-relay-hint-{}", std::process::id()));
+        let mut state = EiState::new();
+        state.relay = Some(file.clone());
+        state.text_socket = Some("/run/gs-ei".into());
+        state.output_hint = Some((1920, 1080));
+        let mut after_bring_up = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            crate::publish_aim(true, |_| {});
+            state.refresh_hint();
+            state.output_hint
+        };
+        assert_eq!(after_bring_up("/run/gs-ei\n1280x800"), Some((1280, 800)));
+        assert_eq!(after_bring_up("/run/other\n640x480"), Some((1280, 800)));
+        assert_eq!(after_bring_up(""), Some((1280, 800)));
+        let _ = std::fs::remove_file(&file);
     }
 
     /// Only a KWin that lacks the direct API sends input through the portal: any other refusal

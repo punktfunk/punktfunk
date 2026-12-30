@@ -120,6 +120,7 @@ public enum ConsoleSettings {
         .int("bitrate_kbps", DefaultsKey.bitrateKbps, SettingDefault.bitrateKbps),
         .double("pyrowave_bpp", DefaultsKey.pyrowaveBpp, SettingDefault.pyrowaveBpp),
         .double("render_scale", DefaultsKey.renderScale, SettingDefault.renderScale),
+        .bool("upscale", DefaultsKey.upscale, SettingDefault.upscale),
         .string("video_fit", DefaultsKey.videoFit, SettingDefault.videoFit),
         .string("screens", DefaultsKey.screens, SettingDefault.screens),
         .string("codec", DefaultsKey.codec, SettingDefault.codec),
@@ -169,6 +170,7 @@ public enum ConsoleSettings {
         .bool("vsync", DefaultsKey.vsync, SettingDefault.vsync),
         .bool("allow_vrr", DefaultsKey.allowVRR, SettingDefault.allowVRR),
         .string("ui_palette", DefaultsKey.uiPalette, SettingDefault.uiPalette),
+        .string("menu_sounds", DefaultsKey.menuSounds, SettingDefault.menuSounds),
         .string("library_sort", DefaultsKey.librarySort, SettingDefault.librarySort),
         .string("library_sections", DefaultsKey.librarySections, SettingDefault.librarySections),
         // Unset stays unset: the console's own default is the Games tab's grid.
@@ -194,7 +196,6 @@ public enum ConsoleSettings {
         // cross-client key.
         .bool("android.rumble_on_phone", DefaultsKey.rumbleOnDevice, SettingDefault.rumbleOnDevice),
         .bool("android.gyro_on_phone", DefaultsKey.gyroFromDevice, SettingDefault.gyroFromDevice),
-        .bool("android.sc2_capture", DefaultsKey.sc2Capture, SettingDefault.sc2Capture),
         .bool("visionos.spatial_audio", DefaultsKey.spatialAudio, SettingDefault.spatialAudio),
         .string("visionos.screen", DefaultsKey.screen, SettingDefault.screen),
         // Never read back: a document the console was handed before the player took the consent

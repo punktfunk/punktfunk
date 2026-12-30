@@ -18,9 +18,7 @@ import io.unom.punktfunk.R as AppR
 import io.unom.punktfunk.console.fetchArt
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.library.GameEntry
-import io.unom.punktfunk.kit.link.DeepLinkResult
 import io.unom.punktfunk.kit.link.DeepLinks
-import io.unom.punktfunk.kit.link.LinkError
 import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.KnownHost
 
@@ -208,11 +206,8 @@ internal fun linkFromLauncherFile(context: Context, uri: Uri): String? {
 
 /**
  * A launcher file's link: its first non-blank line (a byte-order mark from a Windows editor
- * dropped), if that is one of ours. The routers vet the rest like any other URL.
+ * dropped), if that has our scheme. The routers vet the rest like any other URL.
  */
-internal fun launcherFileLink(text: String): String? {
-    val line = text.removePrefix("﻿").lineSequence().map(String::trim)
-        .firstOrNull(String::isNotEmpty) ?: return null
-    val parsed = DeepLinks.parse(line)
-    return line.takeUnless { parsed is DeepLinkResult.Refused && parsed.error == LinkError.NOT_OUR_SCHEME }
-}
+internal fun launcherFileLink(text: String): String? =
+    text.removePrefix("\uFEFF").lineSequence().map(String::trim).firstOrNull(String::isNotEmpty)
+        ?.takeIf { it.substringBefore("://", "").lowercase() in setOf("punktfunk", "pf") }

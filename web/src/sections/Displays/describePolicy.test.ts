@@ -28,7 +28,7 @@ const PRESETS: Record<string, EffectivePolicy> = {
 		mode_conflict: "steal",
 	}),
 	"shared-desktop": policy({ keep_alive: { mode: "off" }, topology: "extend" }),
-	hotdesk: policy({ topology: "primary", mode_conflict: "reject" }),
+	hotdesk: policy({ topology: "primary", mode_conflict: "steal" }),
 	workstation: policy({ topology: "exclusive", mode_conflict: "join" }),
 };
 
@@ -48,7 +48,7 @@ describe("describePolicy (en)", () => {
 		],
 		[
 			"hotdesk",
-			"Each device gets the main screen. The screen stays 10 s after the device disconnects. A second device is told the host is busy.",
+			"Each device gets the main screen. The screen stays 10 s after the device disconnects. A second device takes over.",
 		],
 		[
 			"workstation",

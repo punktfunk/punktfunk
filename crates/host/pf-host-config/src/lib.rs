@@ -290,6 +290,10 @@ pub struct HostConfig {
     /// `PUNKTFUNK_GAMESCOPE_GRAB_CURSOR` — `--force-grab-cursor` on a real game
     /// launch. Default OFF: relative mode breaks absolute-pointer titles and menus.
     pub gamescope_grab_cursor: bool,
+    /// `PUNKTFUNK_GAMESCOPE_MOUSE_SPEED` — percent of a client mouse's counts that gamescope
+    /// gets. gamescope has no pointer speed of its own to set while it runs. A seat reads the
+    /// box's value: go through [`seat_defaults::mouse_speed`].
+    pub gamescope_mouse_speed: u32,
     /// `PUNKTFUNK_GAMESCOPE_SPLASH` — splash on every bare headless gamescope spawn.
     /// gamescope only composites (and pushes PipeWire) when a client paints.
     /// **Default ON**; `=0` is the escape hatch.
@@ -314,6 +318,9 @@ pub struct HostConfig {
     /// `PUNKTFUNK_SEAT_MAX_MODE` — the highest mode a seat grants a device without a cap of its
     /// own, `WIDTHxHEIGHT@HZ`. Handed to every seat in [`seat_defaults`].
     pub seat_max_mode: Option<String>,
+    /// `PUNKTFUNK_SEAT_TAKEOVER` — a device may end another's stream on a seat to play there
+    /// itself. **Default ON**. Read through [`seat_defaults::takeover`].
+    pub seat_takeover: bool,
     /// `PUNKTFUNK_SEAT_LIBRARY_WRITABLE` — a seat updates and installs into the owner's Steam
     /// libraries. **Default ON**; off mounts them read-only. Handed on in [`seat_defaults`].
     pub seat_library_writable: bool,
@@ -439,6 +446,7 @@ impl HostConfig {
             seat_max_mode: val("PUNKTFUNK_SEAT_MAX_MODE")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            seat_takeover: row_bool("PUNKTFUNK_SEAT_TAKEOVER"),
             seat_library_writable: row_bool("PUNKTFUNK_SEAT_LIBRARY_WRITABLE"),
             seat_background_input: row_bool("PUNKTFUNK_SEAT_BACKGROUND_INPUT"),
             dualsense_usbip: row_bool("PUNKTFUNK_DUALSENSE_USBIP"),
@@ -492,6 +500,9 @@ impl HostConfig {
         self.vdisplay_hz_mult = get("vdisplay_hz_mult")
             .as_u64()
             .map_or(0, |m| m.min(4) as u32);
+        self.gamescope_mouse_speed = get("gamescope_mouse_speed")
+            .as_u64()
+            .map_or(100, |n| n as u32);
         self.audio_output_mode =
             AudioOutputMode::parse(&text("audio_output_mode")).unwrap_or_default();
         self.audio_voice_chat =

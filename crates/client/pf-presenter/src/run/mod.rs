@@ -99,6 +99,8 @@ pub struct SessionOpts {
     pub vsync: bool,
     /// Prefer a present mode that drives VRR when the session starts fullscreen.
     pub allow_vrr: bool,
+    /// Upscale a stream shown larger than it was sent, from `Settings::upscale`.
+    pub upscale: bool,
     pub json_status: bool,
     /// The parent's commands for the first side's stream, and the `state` line that answers
     /// them ([`pf_client_core::session_control`]).
@@ -335,6 +337,10 @@ struct Shell {
     shortcut_rx: async_channel::Receiver<ShortcutFired>,
     /// SDL's screen saver hold as last set. SDL holds it from start, so this begins `true`.
     screen_held: bool,
+    /// The same hold on the screen saver's bus name, for a flatpak, where SDL's reaches no
+    /// Steam Game Mode. Held exactly while `screen_held` is.
+    #[cfg(target_os = "linux")]
+    screen_hold: Option<pf_client_core::screen_hold::ScreenHold>,
     /// A title this device's own host started plays on every side: the console draws nothing
     /// and holds no screen saver ([`Overlay::playing_here`]). Each side lets its pads go on
     /// its own ([`Side::let_go`]).

@@ -1,4 +1,4 @@
-//! Desk pads: a game controller plugged into the box, lent to one seat.
+//! Desk pads: a game controller attached to the box, over USB or Bluetooth, lent to one seat.
 //!
 //! The ledger says which row holds a pad, and the backend applies that to the hardware. A lend,
 //! a move and a take-back each save the row first, then ask the backend to hand the hardware
@@ -12,7 +12,7 @@ use crate::ipc::{ApiError, CommandResult, DeskPad, ErrorCode, PadState};
 use crate::model::{valid_pad_key, Ledger, LentPad, RuntimeState, Seat, SeatId, ValidationError};
 
 impl<B: PlatformBackend> SeatService<B> {
-    /// Every pad plugged in that may be lent, and every lent one, plugged in or not.
+    /// Every pad attached that may be lent, and every lent one, attached or not.
     pub(super) fn pads(&self) -> Result<CommandResult, ApiError> {
         let ledger = self.ledger();
         let present = self.backend().desk_pads(&ledger).map_err(ApiError::from)?;
@@ -127,8 +127,8 @@ fn live(seat: &Seat) -> bool {
     )
 }
 
-/// The list the console shows: each plugged-in pad with its holder, then each lent pad that is
-/// unplugged, by name and key.
+/// The list the console shows: each attached pad with its holder, then each lent pad that isn't
+/// attached, by name and key.
 fn listing(ledger: &Ledger, present: Vec<PresentPad>) -> Vec<DeskPad> {
     let state = |holder: Option<&Seat>| match holder {
         None => PadState::Desk,

@@ -311,30 +311,146 @@ mod session_main {
         parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 
-    /// `--as` takes a profile id or name; the wire takes the id, so a name is looked up in the
-    /// host's list. A minted id (12 hex) is sent as is, and so is anything the host can't list
-    /// or, joined through an invite, has no address to be asked at.
+    /// Whether this process may prompt on a terminal for a profile unlock: never when secrets or
+    /// control commands already own stdin (`--unlock-stdin` / `--ctl-stdin`).
+    fn prompt_allowed(unlock_stdin: bool, controlled: bool, tty: bool) -> bool {
+        !unlock_stdin && !controlled && tty
+    }
+
+    /// Outcome of looking up `--as` against the host's profile list.
+    struct LookedUpProfile {
+        id: String,
+        display_name: String,
+        unlock: Option<pf_client_core::profiles::UnlockNeed>,
+    }
+
+    /// Resolves `--as` to a profile id and, when `will_prompt` is true, its display name and
+    /// unlock requirement from the host's profile list (see
+    /// [`pf_client_core::unlock_prompt::needs_lookup`]). A name can't be dialed without its id,
+    /// so it gets the full `fetch_enumerate` timeout, which reaches the HTTPS fallback. A minted
+    /// id only asks for its unlock, within [`pf_client_core::profiles::ASK_BUDGET`].
     fn as_profile(
         addr: &str,
+        port: u16,
         host: Option<&trust::KnownHost>,
         identity: &(String, String),
         pin: [u8; 32],
         wanted: String,
-    ) -> String {
-        let minted = wanted.len() == 12 && wanted.bytes().all(|b| b.is_ascii_hexdigit());
-        if minted || addr.is_empty() {
-            return wanted;
+        will_prompt: bool,
+    ) -> LookedUpProfile {
+        as_profile_with(
+            addr,
+            port,
+            host,
+            wanted,
+            will_prompt,
+            |addr, mgmt, stream_port| {
+                pf_client_core::profiles::fetch_within(
+                    addr,
+                    mgmt,
+                    stream_port,
+                    identity,
+                    Some(pin),
+                    pf_client_core::profiles::ASK_BUDGET,
+                )
+                .flatten()
+            },
+            |addr, mgmt, stream_port| {
+                pf_client_core::profiles::fetch_enumerate(
+                    addr,
+                    mgmt,
+                    stream_port,
+                    identity,
+                    Some(pin),
+                )
+                .ok()
+                .flatten()
+            },
+        )
+    }
+
+    fn as_profile_with(
+        addr: &str,
+        port: u16,
+        host: Option<&trust::KnownHost>,
+        wanted: String,
+        will_prompt: bool,
+        fetch_bounded: impl FnOnce(
+            &str,
+            u16,
+            u16,
+        ) -> Option<Vec<pf_client_core::profiles::ListedProfile>>,
+        fetch_full: impl FnOnce(&str, u16, u16) -> Option<Vec<pf_client_core::profiles::ListedProfile>>,
+    ) -> LookedUpProfile {
+        if addr.is_empty() || !pf_client_core::unlock_prompt::needs_lookup(&wanted, will_prompt) {
+            return LookedUpProfile {
+                display_name: wanted.clone(),
+                id: wanted,
+                unlock: None,
+            };
         }
         let mgmt = host.map_or(pf_client_core::library::DEFAULT_MGMT_PORT, |h| {
             h.effective_mgmt_port()
         });
-        let port = host.map_or(0, |h| h.port);
-        match pf_client_core::profiles::fetch_enumerate(addr, mgmt, port, identity, Some(pin)) {
-            Ok(Some(listed)) => {
-                pf_client_core::profiles::find(&listed, &wanted).map_or(wanted, |p| p.id.clone())
-            }
-            _ => wanted,
+        let stream_port = host.map_or(port, |h| h.port);
+        let listed = match pf_client_core::unlock_prompt::is_minted_id(&wanted) {
+            true => fetch_bounded(addr, mgmt, stream_port),
+            false => fetch_full(addr, mgmt, stream_port),
+        };
+        match listed.and_then(|rows| pf_client_core::profiles::find(&rows, &wanted).cloned()) {
+            Some(p) => LookedUpProfile {
+                id: p.id,
+                display_name: p.display_name,
+                unlock: Some(p.unlock),
+            },
+            None => LookedUpProfile {
+                display_name: wanted.clone(),
+                id: wanted,
+                unlock: None,
+            },
         }
+    }
+
+    /// Resolves `--as` and prompts for a terminal unlock when needed and no unlock arrived over
+    /// `--unlock-stdin`. Returns `Err(0)` on cancel (ending without a stdout line, like a closed
+    /// window) and `Err(exit::CONNECT_FAILED)` when three invalid entries are exhausted.
+    fn resolve_as_unlock(
+        wanted: Option<String>,
+        existing: Option<punktfunk_core::quic::v2::msg::ProfileUnlock>,
+        will_prompt: bool,
+        lookup: impl FnOnce(String, bool) -> LookedUpProfile,
+        ask: impl FnOnce(
+            pf_client_core::profiles::UnlockNeed,
+            &str,
+        ) -> pf_client_core::unlock_prompt::PromptOutcome,
+    ) -> Result<
+        (
+            Option<String>,
+            Option<punktfunk_core::quic::v2::msg::ProfileUnlock>,
+        ),
+        u8,
+    > {
+        let looked = wanted.map(|w| lookup(w, will_prompt));
+        let profile = looked.as_ref().map(|p| p.id.clone());
+        let unlock = match existing {
+            Some(u) => Some(u),
+            None => match looked.as_ref().and_then(|p| {
+                p.unlock
+                    .filter(|n| pf_client_core::unlock_prompt::asks(*n))
+                    .map(|n| (n, p.display_name.as_str()))
+            }) {
+                Some((n, name)) if will_prompt => match ask(n, name) {
+                    pf_client_core::unlock_prompt::PromptOutcome::Unlocked(u) => Some(u),
+                    pf_client_core::unlock_prompt::PromptOutcome::Cancelled => return Err(0),
+                    pf_client_core::unlock_prompt::PromptOutcome::Exhausted => {
+                        return Err(exit::CONNECT_FAILED)
+                    }
+                    pf_client_core::unlock_prompt::PromptOutcome::NoTerminal => None,
+                },
+                _ => None,
+            },
+        };
+        Ok((profile, unlock))
     }
 
     /// `--preset <id|name>` — the preset this one session runs with, overriding the host's own
@@ -373,7 +489,7 @@ mod session_main {
         clipboard_override: Option<bool>,
         addr: String,
         port: u16,
-        pin: [u8; 32],
+        (pin, advert_pq): ([u8; 32], Option<[u8; 32]>),
         identity: (String, String),
         (launch, profile): (Option<String>, Option<&str>),
         (gamepad, side): (&GamepadService, SideId),
@@ -395,7 +511,7 @@ mod session_main {
             spec,
             addr,
             port,
-            pin,
+            (pin, advert_pq),
             identity,
             launch,
             (gamepad, side),
@@ -477,13 +593,20 @@ mod session_main {
     /// `--sound`: a controller session also plays the host's sound on this device.
     const SOUND_ARG: &str = "--sound";
 
+    /// Whether `--redial` dials again after `failed`. A host whose identity does not match stays
+    /// refused, and so does a locked profile whose unlock went out with the first dial.
+    fn redials(failed: &pf_client_core::pad_session::Failed, unlocked: bool) -> bool {
+        let locked = failed.refused == Some(punktfunk_core::reject::RejectReason::ProfileLocked);
+        !(failed.trust_rejected || (unlocked && locked))
+    }
+
     /// `--controller`: this device's controllers play on the host, with no window and no
     /// picture. The host's sound plays here with [`SOUND_ARG`], or once a parent sends
     /// `{"mute":false}`; a redial keeps what was asked last. It runs until the host ends it,
     /// the leave shortcut is held on a controller, the process is told to end, or stdin closes
-    /// under `--ctl-stdin`. With `redial` only the last three and a host whose identity does
-    /// not match end it: a failed dial, an ended session and a lost connection are each
-    /// followed by another dial. A device with a screen shows the same from its app's host card.
+    /// under `--ctl-stdin`. With `redial` only the last three and what [`redials`] rules out end
+    /// it: a failed dial, an ended session and a lost connection are each followed by another
+    /// dial. A device with a screen shows the same from its app's host card.
     fn controller(
         mut dial: pf_client_core::pad_session::PadDial,
         settings: &trust::Settings,
@@ -520,12 +643,13 @@ mod session_main {
             false
         };
         let mut wants_sound = arg_flag(SOUND_ARG);
+        let unlocked = dial.unlock.is_some();
         loop {
-            let pending = || emit(SessionLine::AwaitingApproval);
+            let pending = |code: String| emit(SessionLine::AwaitingApproval(&code));
             let client = match pad_session::connect(dial.again(), ending.clone(), pending) {
                 Ok(client) => client,
                 Err(_) if ending.load(Ordering::SeqCst) => return 0,
-                Err(failed) if redial && !failed.trust_rejected => {
+                Err(failed) if redial && redials(&failed, unlocked) => {
                     tracing::warn!(reason = %failed.msg, "pad session did not start, dialing again");
                     if quit_within(REDIAL_PAUSE, &mut held) {
                         return 0;
@@ -620,7 +744,7 @@ mod session_main {
         spec: ResolvedSpec,
         addr: String,
         port: u16,
-        pin: [u8; 32],
+        (pin, advert_pq): ([u8; 32], Option<[u8; 32]>),
         identity: (String, String),
         launch: Option<String>,
         (gamepad, side): (&GamepadService, SideId),
@@ -665,6 +789,7 @@ mod session_main {
                 host: addr,
                 port,
                 pin,
+                advert_pq,
                 launch,
                 // The caller sets it on the params: only a launch knows its profile.
                 profile: None,
@@ -1176,6 +1301,8 @@ mod session_main {
         }
         // `--fp` names its own record; only a bare address falls back to what it answers with.
         let fp_arg = arg_value("--fp").map(|f| f.to_ascii_lowercase());
+        // The host's ML-DSA-87 fingerprint as its advert has it, for a host with no record.
+        let advert_pq = arg_value("--pq").and_then(|pq| trust::parse_hex32(&pq));
         let (addr, port) = if let Some(target) = arg_value("--connect") {
             parse_host_port(&target)
         } else if fp_arg.is_some() {
@@ -1183,7 +1310,7 @@ mod session_main {
             (String::new(), pf_client_core::deeplink::DEFAULT_PORT)
         } else {
             eprintln!(
-                "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--preset REF] [--as PROFILE] [--fullscreen] [--all-screens] [--ctl-stdin]\n\
+                "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--preset REF] [--as PROFILE] [--take-over] [--fullscreen] [--all-screens] [--ctl-stdin]\n\
                  \x20      punktfunk-session --controller --connect host[:port] [--fp HEX] [--as PROFILE] [--sound] [--redial] [--ctl-stdin]\n\
                  \x20      punktfunk-session --browse [host[:port]] [--mgmt PORT] [--fullscreen] [--all-screens] [--json-status] [--until-no-controller]\n\
                  \x20      punktfunk-session --pair - --connect host[:port] [--name LABEL]\n\
@@ -1194,6 +1321,7 @@ mod session_main {
                  library; --until-no-controller returns once the last controller is gone\n\
                  and no stream is up. --preset picks a preset by id or name for this session\n\
                  only (\"\" = the global defaults); without it the host's own preset applies.\n\
+                 --take-over moves the profile to this device while another one plays as it.\n\
                  --all-screens asks for a host screen per monitor, as the Screens setting does.\n\
                  --ctl-stdin takes commands as JSON lines on stdin and ends the session when\n\
                  stdin closes; the developer docs list them.\n\
@@ -1368,15 +1496,30 @@ mod session_main {
         }
 
         let host_label = arg_value("--host-label")
-            .or_else(|| known_host.map(|h| h.name.clone()))
+            .filter(|n| !n.is_empty())
+            .or_else(|| known_host.map(|h| h.name.clone()).filter(|n| !n.is_empty()))
             .unwrap_or_else(|| addr.clone());
+        let will_prompt = prompt_allowed(
+            arg_flag(orchestrate::UNLOCK_STDIN_ARG),
+            controlled,
+            pf_client_core::unlock_prompt::terminal_ready(),
+        );
+        let (profile, unlock) = match resolve_as_unlock(
+            arg_value("--as"),
+            unlock,
+            will_prompt,
+            |wanted, prompts| as_profile(&addr, port, known_host, &identity, pin, wanted, prompts),
+            |need, name| pf_client_core::unlock_prompt::ask_terminal(need, name, &host_label),
+        ) {
+            Ok(resolved) => resolved,
+            Err(code) => return code,
+        };
         if arg_flag(orchestrate::CONTROLLER_ARG) {
-            let profile = arg_value("--as")
-                .map(|wanted| as_profile(&addr, known_host, &identity, pin, wanted));
             let dial = pf_client_core::pad_session::PadDial {
                 host: addr,
                 port,
                 pin,
+                advert_pq,
                 identity,
                 profile,
                 // `controller` asks the controllers themselves.
@@ -1409,6 +1552,7 @@ mod session_main {
             present_priority: settings.present_priority(),
             vsync: settings.vsync,
             allow_vrr: settings.allow_vrr,
+            upscale: settings.upscale,
             json_status: true,
             control,
             on_connected: Some(Box::new(note_connected)),
@@ -1426,9 +1570,8 @@ mod session_main {
         };
 
         let all_screens = arg_flag("--all-screens");
-        let profile =
-            arg_value("--as").map(|wanted| as_profile(&addr, known_host, &identity, pin, wanted));
         let prompts_unlock = arg_flag(orchestrate::PROMPTS_UNLOCK_ARG);
+        let take_over = arg_flag(pf_client_core::profiles::TAKE_OVER_ARG);
         // Straight into a stream: one controller plays at once, several each wait for a press.
         let pads = pf_client_core::gamepad::GamepadService::pumped(false);
         let outcome = pf_presenter::run_session(
@@ -1440,7 +1583,7 @@ mod session_main {
                         spec,
                         addr,
                         port,
-                        pin,
+                        (pin, advert_pq),
                         identity,
                         launch,
                         (gamepad, SideId::FIRST),
@@ -1456,7 +1599,7 @@ mod session_main {
                         None,
                         addr,
                         port,
-                        pin,
+                        (pin, advert_pq),
                         identity,
                         (launch, profile.as_deref()),
                         (gamepad, SideId::FIRST),
@@ -1470,6 +1613,7 @@ mod session_main {
                 params.shows_screens |= all_screens;
                 params.prompts_unlock = prompts_unlock;
                 params.unlock = Arc::new(std::sync::Mutex::new(unlock));
+                params.take_over = Arc::new(AtomicBool::new(take_over));
                 if let Some(join) = join {
                     params.join_through(join);
                 }
@@ -1598,6 +1742,148 @@ mod session_main {
                 s.set_stats_verbosity(chosen);
                 assert_eq!(stats_tier_with(s.stats_verbosity(), false), chosen);
             }
+        }
+
+        /// Terminal prompting is forbidden whenever stdin already carries `--unlock-stdin` or
+        /// `--ctl-stdin`, and otherwise follows `terminal_ready()`.
+        #[test]
+        fn prompt_is_gated_off_when_stdin_is_owned() {
+            assert!(prompt_allowed(false, false, true));
+            assert!(!prompt_allowed(true, false, true));
+            assert!(!prompt_allowed(false, true, true));
+            assert!(!prompt_allowed(false, false, false));
+        }
+
+        /// A name gets the full lookup timeout, on a terminal too. A minted id is looked up only
+        /// for its unlock, within `ASK_BUDGET`.
+        #[test]
+        fn a_name_gets_the_full_lookup_and_an_id_the_bounded_one() {
+            use pf_client_core::profiles::{ListedProfile, UnlockNeed};
+            let rows = || {
+                Some(vec![ListedProfile {
+                    id: "0123456789ab".into(),
+                    display_name: "Alice".into(),
+                    accent: None,
+                    avatar: None,
+                    owner: false,
+                    seat: None,
+                    legacy_seat: false,
+                    unlock: UnlockNeed::Password,
+                    person: true,
+                }])
+            };
+
+            for on_tty in [false, true] {
+                let named = as_profile_with(
+                    "192.168.1.50",
+                    9777,
+                    None,
+                    "Alice".into(),
+                    on_tty,
+                    |_, _, _| panic!("a name must keep the full lookup timeout"),
+                    |_, _, _| rows(),
+                );
+                assert_eq!(named.id, "0123456789ab");
+                assert_eq!(named.display_name, "Alice");
+            }
+
+            let minted = as_profile_with(
+                "192.168.1.50",
+                9777,
+                None,
+                "0123456789ab".into(),
+                true,
+                |_, _, _| rows(),
+                |_, _, _| panic!("an id must use the bounded lookup"),
+            );
+            assert_eq!(minted.id, "0123456789ab");
+            assert_eq!(minted.display_name, "Alice");
+            assert_eq!(minted.unlock, Some(UnlockNeed::Password));
+        }
+
+        /// A locked profile is asked for once, by its display name. An unlock from
+        /// `--unlock-stdin` is kept and never asked again. A cancel ends with 0, and three
+        /// invalid entries with `CONNECT_FAILED`.
+        #[test]
+        fn a_locked_profile_is_asked_for_once() {
+            use pf_client_core::profiles::UnlockNeed;
+            use pf_client_core::unlock_prompt::PromptOutcome;
+
+            let make = |pw: &[u8]| {
+                let pw = punktfunk_core::quic::v2::msg::Zeroizing::new(pw.to_vec());
+                pf_client_core::unlock::prompt_unlock(pw, false, None).unwrap()
+            };
+            let found = |unlock: UnlockNeed| LookedUpProfile {
+                id: "0123456789ab".into(),
+                display_name: "Alice".into(),
+                unlock: Some(unlock),
+            };
+            let alice = || Some("Alice".to_string());
+            let sent = |r: Result<(Option<String>, Option<_>), u8>| {
+                r.map(
+                    |(id, u): (_, Option<punktfunk_core::quic::v2::msg::ProfileUnlock>)| {
+                        (id.unwrap(), u.unwrap().secret.to_vec())
+                    },
+                )
+            };
+
+            let typed = resolve_as_unlock(
+                alice(),
+                None,
+                true,
+                |_, prompts| {
+                    assert!(prompts);
+                    found(UnlockNeed::Password)
+                },
+                |need, name| {
+                    assert_eq!((need, name), (UnlockNeed::Password, "Alice"));
+                    PromptOutcome::Unlocked(make(b"pw"))
+                },
+            );
+            assert_eq!(sent(typed), Ok(("0123456789ab".into(), b"pw".to_vec())));
+
+            let from_stdin = resolve_as_unlock(
+                alice(),
+                Some(make(b"from-stdin")),
+                false,
+                |_, _| found(UnlockNeed::Password),
+                |_, _| panic!("must not prompt when the unlock arrived on stdin"),
+            );
+            assert_eq!(
+                sent(from_stdin),
+                Ok(("0123456789ab".into(), b"from-stdin".to_vec()))
+            );
+
+            for (outcome, code) in [
+                (PromptOutcome::Cancelled, 0),
+                (PromptOutcome::Exhausted, exit::CONNECT_FAILED),
+            ] {
+                let ended = resolve_as_unlock(
+                    alice(),
+                    None,
+                    true,
+                    |_, _| found(UnlockNeed::Pin),
+                    |_, _| outcome,
+                );
+                assert_eq!(sent(ended), Err(code));
+            }
+        }
+
+        /// A redial carries no unlock, so a profile this process unlocked once and finds locked
+        /// again ends the loop. One it never unlocked may open on the host, and is dialed again.
+        #[test]
+        fn a_redial_ends_on_a_profile_that_locked_again() {
+            use punktfunk_core::reject::RejectReason;
+            let failed = |refused, trust_rejected| pf_client_core::pad_session::Failed {
+                msg: String::new(),
+                trust_rejected,
+                refused,
+            };
+            let locked = || failed(Some(RejectReason::ProfileLocked), false);
+            assert!(!redials(&locked(), true));
+            assert!(redials(&locked(), false));
+            assert!(redials(&failed(None, false), true));
+            assert!(!redials(&failed(None, true), false));
         }
     }
 }

@@ -19,6 +19,7 @@ mod encode;
 mod facts;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod fake_desk;
+mod pause;
 mod pipeline;
 mod ramp;
 mod rebuild;
@@ -135,12 +136,12 @@ pub(super) fn software_stream(
     mode: punktfunk_core::config::Mode,
     bitrate_kbps: u32,
     stop: &AtomicBool,
-    probe_rx: &std::sync::mpsc::Receiver<ProbeShaped>,
-    probe_result_tx: &tokio::sync::mpsc::UnboundedSender<ProbeResult>,
+    ends: &StreamEnds,
     fec_target: &AtomicU8,
     probe_seq: bool,
 ) -> Result<()> {
     use crate::capture::Capturer;
+    let (probe_rx, probe_result_tx) = (&ends.probe_rx, &ends.probe_result_tx);
     anyhow::ensure!(
         codec == crate::encode::Codec::H264,
         "the software source encodes H.264 only, and {codec:?} was negotiated"
@@ -154,15 +155,24 @@ pub(super) fn software_stream(
         pf_encode::open_software_h264(frame.format, w, h, fps, u64::from(bitrate_kbps) * 1000)
             .context("open the software encoder")?;
     let interval = std::time::Duration::from_nanos(1_000_000_000 / u64::from(fps));
+    let mut keyframes = crate::encode_recovery::KeyframeGate::new(
+        crate::encode_recovery::keyframe_coalesce_window(interval),
+    );
     let mut frames = 0u64;
     while !stop.load(Ordering::SeqCst) {
         apply_fec_target(session, fec_target);
+        let asked =
+            ends.keyframe.try_iter().last().is_some() | ends.rfi.try_iter().last().is_some();
+        if keyframes.due(asked, std::time::Instant::now()) {
+            encoder.request_keyframe();
+        }
         service_probes(session, stop, probe_rx, probe_result_tx, probe_seq);
         encoder.submit(&frame).context("encode submit")?;
         while let Some(au) = encoder.poll().context("encode poll")? {
             let mut flags = u32::from(FLAG_PIC);
             if au.keyframe {
                 flags |= u32::from(FLAG_SOF);
+                keyframes.emitted(std::time::Instant::now());
             }
             if session.submit_frame(&au.data, au.pts_ns, flags).is_err() {
                 tracing::info!(frames, "software stream ended: the transport refused");
@@ -187,8 +197,7 @@ pub(super) fn software_stream(
     _mode: punktfunk_core::config::Mode,
     _bitrate_kbps: u32,
     _stop: &AtomicBool,
-    _probe_rx: &std::sync::mpsc::Receiver<ProbeShaped>,
-    _probe_result_tx: &tokio::sync::mpsc::UnboundedSender<ProbeResult>,
+    _ends: &StreamEnds,
     _fec_target: &AtomicU8,
     _probe_seq: bool,
 ) -> Result<()> {
@@ -821,37 +830,11 @@ mod tests {
     }
 
     #[test]
-    fn reconfig_allowed_gates_gamescope_and_per_client_mode() {
-        use crate::vdisplay::Compositor::{
-            Gamescope, Hyprland, Kwin, Mutter, Niri, Umbriel, Wlroots,
-        };
-        assert!(!reconfig_allowed(Some(Gamescope), false, false));
-        assert!(!reconfig_allowed(Some(Gamescope), true, false));
-        assert!(!reconfig_allowed(Some(Kwin), true, false));
-        assert!(!reconfig_allowed(Some(Mutter), true, false));
-        assert!(!reconfig_allowed(None, true, false));
-        for c in [Kwin, Mutter, Wlroots, Hyprland, Niri, Umbriel] {
-            assert!(
-                reconfig_allowed(Some(c), false, false),
-                "{c:?} should allow live reconfigure"
-            );
-        }
-        assert!(reconfig_allowed(None, false, false));
-    }
-
-    #[test]
-    fn reconfig_allowed_rejects_a_monitor_mirror_on_every_backend() {
-        use crate::vdisplay::Compositor::{Hyprland, Kwin, Mutter, Niri, Umbriel, Wlroots};
-        for c in [Kwin, Mutter, Wlroots, Hyprland, Niri, Umbriel] {
-            assert!(
-                reconfig_allowed(Some(c), false, false),
-                "{c:?} without a pin should still allow live reconfigure"
-            );
-            assert!(
-                !reconfig_allowed(Some(c), false, true),
-                "{c:?} mirroring a physical head must reject a resize"
-            );
-        }
+    fn a_resize_is_refused_where_the_mode_is_not_the_sessions_to_change() {
+        assert!(reconfig_allowed(false, false, false));
+        assert!(!reconfig_allowed(true, false, false), "a fixed mode");
+        assert!(!reconfig_allowed(false, true, false), "a slot per mode");
+        assert!(!reconfig_allowed(false, false, true), "a mirrored monitor");
     }
 
     /// The resize gate reads the device's own identity. Under a host-wide per-client, only the

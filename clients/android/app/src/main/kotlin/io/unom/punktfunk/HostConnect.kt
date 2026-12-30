@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -42,6 +43,18 @@ const val UNLOCK_TIMEOUT_MS = 150_000
 
 /** How often a dial in flight checks whether the host parked it for its operator. */
 const val PENDING_POLL_MS = 250L
+
+/**
+ * The device code to show for the dial or access request in flight ([NativeBridge.nativePendingCode]):
+ * returns once the host asks its operator, and waits until then. The caller cancels it when the
+ * call is over.
+ */
+suspend fun awaitPendingCode(): String {
+    while (true) {
+        NativeBridge.nativePendingCode().ifEmpty { null }?.let { return it }
+        delay(PENDING_POLL_MS)
+    }
+}
 
 /** The session [HostServices.dial] hands every shell once a dial lands. */
 object SessionFactory {
@@ -213,7 +226,7 @@ internal fun dialRequest(
         pinHex = if (invite == null) spec.pinHex else "",
         inviteServer = invite?.server.orEmpty(), inviteCode = invite?.code.orEmpty(),
         inviteRejoinHex = invite?.rejoin.orEmpty(),
-        // Always offered: core dials on the ML-DSA-87 pin once it is confirmed, else offers this.
+        // The certificate the host is shown, and the only one core dials with when it is here.
         pqCertPem = spec.identity.pqCertPem, pqKeyPem = spec.identity.pqKeyPem,
         pqPinHex = spec.pqPin, pqPinConfirmed = spec.pqConfirmed,
         bitrateKbps = 0, compositorPref = 0, gamepadPref = gamepadPref,
@@ -240,10 +253,10 @@ internal fun dialRequest(
 
 /** The native dial of [request] for [spec], off the main thread. Wipes [unlock]. */
 private fun dialNative(spec: DialSpec, request: ConnectRequest, unlock: Unlock?): Long {
-    if (!spec.promptsUnlock && unlock == null) return NativeBridge.nativeConnect(request.toJson())
+    if (!spec.promptsUnlock && unlock == null) return NativeBridge.nativeConnect(request.toJson(), spec.takeOver)
     try {
         return NativeBridge.nativeConnectWithUnlock(
-            request.toJson(), spec.promptsUnlock || unlock != null, unlock?.kind ?: 0, unlock?.secret,
+            request.toJson(), spec.takeOver, spec.promptsUnlock || unlock != null, unlock?.kind ?: 0, unlock?.secret,
             unlock?.staySignedIn == true, unlock?.enrollAlg ?: 0, unlock?.enrollKey,
         )
     } finally {
@@ -260,10 +273,11 @@ private fun dialNative(spec: DialSpec, request: ConnectRequest, unlock: Unlock?)
  * ([VideoDecoders.snapshot]), waits for the last session's close and the vendor key read, and
  * dials off the main thread. The dial cannot be interrupted, so it runs `NonCancellable`. [unlock]
  * crosses as byte arrays and is wiped when the native call returns. Returns the session handle, or
- * `0` on failure.
+ * `0` on failure. Native gets "Low-latency audio" first: the dial's rate check opens an output.
  */
 suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = null): Long {
     val settings = spec.settings.underHost(spec.overrides)
+    NativeBridge.nativeSetLowLatencyAudio(settings.lowLatencyAudio)
     val said = dialRequest(
         // "Automatic" resolves to a concrete pad type from the connected controller's VID/PID.
         spec, Gamepad.resolvePref(settings.gamepad), deviceName(context), appVersion(context), unlocks = unlock != null,

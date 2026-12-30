@@ -9,6 +9,7 @@ use std::fmt::Write;
 use taffy::{NodeId, TraversePartialTree};
 
 mod drawn;
+mod flight;
 mod headed;
 mod keys;
 mod modal;

@@ -55,6 +55,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleCrea
     mut env: EnvUnowned,
     _this: JObject,
     options: JString,
+    assets: JObject,
 ) -> jlong {
     env.with_env(|env| -> jni::errors::Result<jlong> {
         let Some(mut opts) = json_arg::<CreateOptions>(env, &options) else {
@@ -64,7 +65,10 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleCrea
         // row cannot offer a picture this GPU would never decode. Cached per process.
         opts.device.pyrowave_ok = crate::pyro::available();
         let (console_opts, entry, store) = opts.into_console(Platform::Android);
-        let host = match ConsoleHost::start(console_opts, entry, store) {
+        let sounds = crate::menu_sound::sink(env, &assets)
+            .inspect_err(|e| log::warn!("console: no menu sounds: {e:#}"))
+            .ok();
+        let host = match ConsoleHost::start(console_opts, entry, store, sounds) {
             Ok(host) => host,
             Err(e) => {
                 log::error!("console: render thread spawn failed: {e}");
@@ -109,6 +113,21 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePlayers<'lo
             .unwrap_or_else(|_| r#"{"event":"tick"}"#.into());
         let board = pf_client_core::players::table::step_json(&event);
         env.new_string(board)
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// `NativeBridge.nativeParseLink(url)`: a `punktfunk://` link's fields as JSON, or why it was
+/// refused (`pf_client_core::deeplink::parse_json` names both).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeParseLink<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    url: JString<'local>,
+) -> JString<'local> {
+    env.with_env(|env| {
+        let url = url.try_to_string(env)?;
+        env.new_string(pf_client_core::deeplink::parse_json(&url))
     })
     .resolve::<LogErrorAndDefault>()
 }

@@ -64,7 +64,7 @@ fields. The start of a stream, shortened:
 |---|---|---|
 | `hello` | First, before anything else | `version`, and `commands`: the commands this build reads on stdin, empty without `--ctl-stdin` |
 | `start` | The host is preparing the first picture | `stage`, and `percent` from 0 to 100 or `null` |
-| `awaiting_approval` | The host waits for its owner to approve this device | none |
+| `awaiting_approval` | The host waits for its owner to approve this device | `code`, the device code the owner sees |
 | `ready` | The first picture is on screen, or with `--controller` the controllers play on the host | none |
 | `state` | With `--ctl-stdin`: once connected, then on each change | [What the commands set](#what-you-write) |
 | `stats` | Once a second while the statistics overlay is on, and always with `--ctl-stdin` | Every figure of the [statistics overlay](/docs/stats). The names are the fields of `StatsSnapshot` in [`hud.rs`](https://git.unom.io/unom/punktfunk/src/branch/main/crates/core/punktfunk-core/src/hud.rs). |

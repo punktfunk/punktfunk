@@ -13,14 +13,15 @@ pub struct ConnectTarget {
     /// The pinned host fingerprint, the host's name. Always present: the pin *is* the pair
     /// state, and every launch path bails on an unpaired host before building one of these.
     pub fingerprint: [u8; 32],
-    /// The host's ML-DSA-87 pin as its record holds it; a dial that changes it updates this.
+    /// The ML-DSA-87 pin the host is held to: its record's, or its advert's when it has no
+    /// record. A dial that changes it updates this.
     pub pq: Option<PqPin>,
-    /// A saved, paired record names the host, so a pin the dial brings back has a place to go.
-    pub saved: bool,
     /// Library entry id to launch, or `None` for desktop.
     pub launch: Option<String>,
     /// The host profile to play as; `None` lets the host choose.
     pub profile: Option<String>,
+    /// The dial takes the profile over. A redial of a lost link clears it.
+    pub take_over: bool,
     /// What the host set for the launched game: its size, rate, HDR and pad.
     pub overrides: Option<pf_client_core::library::GameOverrides>,
 }

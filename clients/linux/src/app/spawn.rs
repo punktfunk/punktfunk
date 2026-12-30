@@ -46,6 +46,9 @@ pub fn spawn_session(
     };
     let unlock = dial.who.unlock.take();
     let (mut cmd, spec) = orchestrate::session_command(&plan);
+    if dial.take_over {
+        cmd.arg(pf_client_core::profiles::TAKE_OVER_ARG);
+    }
     if let Some(name) = name {
         cmd.arg(format!("{}={name}", orchestrate::PROFILE_NAME_ARG));
     }
@@ -58,8 +61,8 @@ pub fn spawn_session(
         stderr,
         Secrets::of(&plan, unlock),
         move |ev| match ev {
-            SessionEvent::AwaitingApproval => {
-                let _ = sender.send(AppMsg::AwaitingApproval(key.clone()));
+            SessionEvent::AwaitingApproval(code) => {
+                let _ = sender.send(AppMsg::AwaitingApproval(key.clone(), code));
             }
             SessionEvent::Start(status) => {
                 let _ = sender.send(AppMsg::SessionStarting(key.clone(), status));
@@ -109,7 +112,7 @@ pub fn spawn_console(
         // This shell draws nothing for a ready, an approval wait, a stats or a sound line (the
         // console draws its own), and `spawn_child` saves the window size.
         SessionEvent::Ready
-        | SessionEvent::AwaitingApproval
+        | SessionEvent::AwaitingApproval(_)
         | SessionEvent::Start(_)
         | SessionEvent::Window { .. }
         | SessionEvent::Joined(_)

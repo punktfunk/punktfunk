@@ -71,7 +71,7 @@ something else: they hold stream settings such as the resolution.
 | **Default** | Most setups | Screen kept 10 s | Turn off | Gets its own screen |
 | **Play together** | Friends playing or watching one screen | Screen kept 10 s | Turn off | Shares the screen |
 | **Desk PC** | A PC you also use in person | Screen removed at once | Stay on | Gets its own screen |
-| **Hot-desk** | One person moving between devices | Screen kept 5 min | Turn off | Is told the host is busy |
+| **Hot-desk** | One person moving between devices | Screen kept 5 min | Turn off | Takes over the stream |
 | **Workstation** | Daily work on several screens you arranged yourself | Screen kept 5 min | Turn off | Gets its own screen |
 | **No monitor** | A PC with no monitor | Screen kept until released | Turn off | Takes over the stream |
 
@@ -139,6 +139,10 @@ Some hosts behave differently:
 - **Is told it's busy**: the connection is refused.
 
 A device that reconnects always gets its own stream back, whatever the answer.
+
+A [seat](/docs/profiles#what-a-seat-can-do) has only one screen. Under **Gets its own screen**, a
+second device there asks its player whether to take the profile over instead
+([When another device is playing](/docs/profiles#when-another-device-is-playing)).
 
 **Moonlight** differs in two ways, because the host streams to only one Moonlight device at a time:
 

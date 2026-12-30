@@ -1,15 +1,15 @@
 //! A Windows seat's Steam client. It is copied from the box's install into the seat's profile
 //! the first time the seat's session is up. [`crate::steam`] says why a seat needs a copy.
 //!
-//! Every usual way of opening Steam on a seat starts that copy, under the seat's IPC name:
+//! Every usual way of opening Steam on a seat starts that copy:
 //!
 //! - The box's shared Desktop and Start menu shortcuts go through `punktfunk-tray --steam`,
 //!   which reads the seat's `SeatSteam` registry key.
 //! - The seat's `steam://` handler and its autostart line name the copy.
 //!
-//! The seat can read those keys but can't change them. A Steam started any other way is the
-//! box's install. It starts under the default name, and that start closes the Steam already
-//! running.
+//! The seat can read those keys but can't change them. A start of the box's `steam.exe` itself,
+//! from a shortcut of the account's own or another program, is turned into one of the copy by
+//! [`super::steam_sessions`], which also lets the copies run beside the box's Steam.
 
 use crate::ipc::Diagnostic;
 use crate::model::SeatId;
@@ -48,7 +48,7 @@ use winreg::RegKey;
 
 /// Marks the `steam://` handler this module wrote, under the seat's classes key.
 const HANDLER_MARKER: &str = "PunktfunkSeat";
-/// The seat's copy and IPC name for `punktfunk-tray --steam`, under the seat's own hive.
+/// The seat's copy for `punktfunk-tray --steam`, under the seat's own hive.
 const SEAT_STEAM_KEY: &str = r"Software\Punktfunk\SeatSteam";
 /// The Seats key value keeping what the box's shared Steam shortcuts pointed at.
 const KEPT_LINKS: &str = "SteamLinks";
@@ -88,8 +88,8 @@ pub(super) fn registered_install() -> Option<PathBuf> {
 }
 
 /// Put the machine-wide registration back on the box's Steam where it names a seat's copy.
-/// The box's Steam and other software find Steam by it. Called once no seat runs: a running
-/// copy keeps the entry it wrote.
+/// The box's Steam and other software find Steam by it. A copy writes the entry at its start and
+/// doesn't read it again.
 pub(super) fn restore_registration() {
     let Some(install) = box_install() else {
         return;
@@ -106,7 +106,7 @@ pub(super) fn restore_registration() {
             continue;
         }
         match key.set_value("InstallPath", &install) {
-            Ok(()) => tracing::info!(key = name, %install, "steam registration back on the box"),
+            Ok(()) => tracing::debug!(key = name, %install, "steam registration back on the box"),
             Err(error) => tracing::warn!(key = name, %error, "steam registration not restored"),
         }
     }
@@ -153,22 +153,22 @@ pub(super) fn profile_dir(sid: &str) -> Option<PathBuf> {
 }
 
 /// Undoes what [`ensure_launchers`] wrote for `sid`, a person's account a seat gives back: the
-/// `SeatSteam` key, the `steam://` handler marked as ours, and an autostart line that names a
-/// seat's IPC name. Steam writes its own line again at its next start with the setting on. An
+/// `SeatSteam` key, the `steam://` handler marked as ours, and an autostart line that names the
+/// seat's copy. Steam writes its own line again at its next start with the setting on. An
 /// account that never signed in has nothing to undo. Logs, never fails, on a hive that won't load.
 pub(super) fn unwire(sid: &str) {
     let Some(profile) = profile_dir(sid) else {
         return;
     };
     let rid = sid.rsplit('-').next().unwrap_or(sid);
+    let copy = format!("\"{}\"", profile.join(r"Steam\steam.exe").display()).to_ascii_lowercase();
     let user = |hive: &RegKey| {
         delete_tree(hive, SEAT_STEAM_KEY);
         let run = hive.open_subkey_with_flags(RUN_KEY, KEY_READ | KEY_SET_VALUE);
         if let Ok(run) = run
-            && run.get_value::<String, _>("Steam").is_ok_and(|line| {
-                line.to_ascii_lowercase()
-                    .contains("-master_ipc_name_override")
-            })
+            && run
+                .get_value::<String, _>("Steam")
+                .is_ok_and(|line| line.to_ascii_lowercase().starts_with(&copy))
             && let Err(error) = run.delete_value("Steam")
         {
             tracing::warn!(sid, %error, "seat steam autostart not removed");
@@ -296,7 +296,7 @@ pub(super) fn ensure_copy(session: u32, account: &str, seat_id: &str, share: boo
             .is_ok_and(|probe| probe.join().unwrap_or(false))
     });
     if copied {
-        ensure_launchers(account, seat_id, &exe);
+        ensure_launchers(account, session, &exe);
     }
     if !claim(account) {
         return;
@@ -313,7 +313,7 @@ pub(super) fn ensure_copy(session: u32, account: &str, seat_id: &str, share: boo
                 Ok(Ok(())) if copied => {}
                 Ok(Ok(())) => {
                     tracing::info!(account = %owned, dst = %dst.display(), "seat steam copied");
-                    ensure_launchers(&owned, &seat_id, &exe);
+                    ensure_launchers(&owned, session, &exe);
                 }
                 Ok(Err(error)) => {
                     tracing::warn!(account = %owned, %error, "seat steam setup did not complete")
@@ -330,28 +330,28 @@ pub(super) fn ensure_copy(session: u32, account: &str, seat_id: &str, share: boo
     }
 }
 
-/// Points every usual start of Steam on the seat at the seat's copy, `exe`, under the seat's IPC
-/// name. In order: the seat's `SeatSteam` key, which the box's shared shortcuts read through
+/// Points every usual start of Steam on the seat at the seat's copy, `exe`, then starts what waited
+/// for it. In order: the seat's `SeatSteam` key, which the box's shared shortcuts read through
 /// the tray, then the seat's autostart line, then the seat's `steam://` handler. The handler is
 /// written on a thread of its own: its classes hive loads a moment after logon.
-fn ensure_launchers(account: &str, seat_id: &str, exe: &Path) {
+fn ensure_launchers(account: &str, session: u32, exe: &Path) {
     let Some(sid) = accounts::sid_string(account) else {
         tracing::warn!(account, "seat account has no SID; steam launchers skipped");
         return;
     };
-    let ipc = steam::ipc_name(seat_id);
     let exe = exe.to_string_lossy().into_owned();
-    if let Err(error) = seat_steam_key(&sid, &exe, &ipc) {
+    if let Err(error) = seat_steam_key(&sid, &exe) {
         tracing::warn!(account, %error, "seat steam key not written");
     }
-    if let Err(error) = autostart(&sid, &exe, &ipc) {
+    if let Err(error) = autostart(&sid, &exe) {
         tracing::warn!(account, %error, "seat steam autostart not rewritten");
     }
+    super::steam_sessions::copy_ready(session);
     let owned = account.to_owned();
     let spawned = std::thread::Builder::new()
         .name("seat-steam-url".into())
         .spawn(move || {
-            if let Err(error) = url_handler(&sid, &exe, &ipc) {
+            if let Err(error) = url_handler(&sid, &exe) {
                 tracing::warn!(account = %owned, %error, "seat steam:// handler not written");
             }
         });
@@ -360,14 +360,22 @@ fn ensure_launchers(account: &str, seat_id: &str, exe: &Path) {
     }
 }
 
-/// `HKU\<sid>\Software\Punktfunk\SeatSteam`: the copy and its IPC name, which
-/// `punktfunk-tray --steam` starts when the seat opens one of the box's Steam shortcuts.
-fn seat_steam_key(sid: &str, exe: &str, ipc: &str) -> std::io::Result<()> {
+/// The copy that `sid`'s launchers name. `None` until it is made, and once it is deleted.
+pub(super) fn wired_copy(sid: &str) -> Option<PathBuf> {
+    RegKey::predef(HKEY_USERS)
+        .open_subkey_with_flags(format!(r"{sid}\{SEAT_STEAM_KEY}"), KEY_READ)
+        .and_then(|key| key.get_value::<String, _>("Exe"))
+        .ok()
+        .map(PathBuf::from)
+        .filter(|exe| exe.is_file())
+}
+
+/// `HKU\<sid>\Software\Punktfunk\SeatSteam`: the copy, which `punktfunk-tray --steam` starts when
+/// the seat opens one of the box's Steam shortcuts.
+fn seat_steam_key(sid: &str, exe: &str) -> std::io::Result<()> {
     let users = RegKey::predef(HKEY_USERS);
     let path = format!(r"{sid}\{SEAT_STEAM_KEY}");
-    let current = users.open_subkey_with_flags(&path, KEY_READ).ok();
-    let read = |name: &str| current.as_ref()?.get_value::<String, _>(name).ok();
-    if read("Exe").as_deref() == Some(exe) && read("Ipc").as_deref() == Some(ipc) {
+    if wired_copy(sid).as_deref() == Some(Path::new(exe)) {
         return Ok(());
     }
     match users.delete_subkey_all(&path) {
@@ -377,17 +385,15 @@ fn seat_steam_key(sid: &str, exe: &str, ipc: &str) -> std::io::Result<()> {
     users.create_subkey(format!(r"{sid}\Software\Punktfunk"))?;
     create_read_only_key(&path, sid)?;
     let key = users.open_subkey_with_flags(&path, KEY_ALL_ACCESS)?;
-    key.set_value("Exe", &exe)?;
-    key.set_value("Ipc", &ipc)
+    key.set_value("Exe", &exe)
 }
 
 /// How long [`url_handler`] waits for the seat's classes hive to load after its logon.
 const CLASSES_WAIT: Duration = Duration::from_secs(30);
 
-/// `steam://` for the seat, in its classes hive: the seat's copy under its IPC name. The key is
-/// SYSTEM's and only readable to the seat, so its Steam can't point the links back at itself
-/// without the name. Rewritten only when the command differs.
-fn url_handler(sid: &str, exe: &str, ipc: &str) -> std::io::Result<()> {
+/// `steam://` for the seat, in its classes hive: the seat's copy. The key is SYSTEM's and only
+/// readable to the seat. Rewritten only when the command differs.
+fn url_handler(sid: &str, exe: &str) -> std::io::Result<()> {
     let users = RegKey::predef(HKEY_USERS);
     let classes = format!("{sid}_Classes");
     let deadline = Instant::now() + CLASSES_WAIT;
@@ -398,7 +404,7 @@ fn url_handler(sid: &str, exe: &str, ipc: &str) -> std::io::Result<()> {
         std::thread::sleep(Duration::from_millis(500));
     }
     let path = format!(r"{classes}\steam");
-    let command = steam::seat_command(exe, ipc, r#"-- "%1""#);
+    let command = steam::seat_command(exe, r#"-- "%1""#);
     let current = users
         .open_subkey_with_flags(&path, KEY_READ)
         .ok()
@@ -453,8 +459,8 @@ fn create_read_only_key(path: &str, sid: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Steam's `Run` entry for the seat, when it has one, starting the copy under its IPC name.
-fn autostart(sid: &str, exe: &str, ipc: &str) -> std::io::Result<()> {
+/// Steam's `Run` entry for the seat, when it has one, starting the copy.
+fn autostart(sid: &str, exe: &str) -> std::io::Result<()> {
     let run = match RegKey::predef(HKEY_USERS).open_subkey_with_flags(
         format!(r"{sid}\Software\Microsoft\Windows\CurrentVersion\Run"),
         KEY_READ | KEY_SET_VALUE,
@@ -466,7 +472,7 @@ fn autostart(sid: &str, exe: &str, ipc: &str) -> std::io::Result<()> {
     let Ok(line) = run.get_value::<String, _>("Steam") else {
         return Ok(());
     };
-    let fixed = steam::autostart_line(&line, exe, ipc);
+    let fixed = steam::autostart_line(&line, exe);
     if fixed == line {
         return Ok(());
     }
@@ -694,15 +700,20 @@ fn release(account: &str) {
     }
 }
 
-/// `work` on this thread as the user signed in to `session`, given that user's token. Call it
-/// only on a thread of its own: a failed revert leaves the thread impersonating.
-fn as_user<T>(session: u32, work: impl FnOnce(HANDLE) -> T) -> WinResult<T> {
+/// The token of the user signed in to `session`. For SYSTEM alone.
+pub(super) fn user_token(session: u32) -> WinResult<OwnedHandle> {
     let mut token = HANDLE::default();
     // SAFETY: `session` is a plain id and `token` a live out-param; SYSTEM holds SE_TCB.
     unsafe { WTSQueryUserToken(session, &mut token) }
         .map_err(|error| io_error("seat_user", "WTSQueryUserToken failed", error))?;
     // SAFETY: the query succeeded, so this frame alone owns the fresh token handle.
-    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    Ok(unsafe { OwnedHandle::from_raw_handle(token.0) })
+}
+
+/// `work` on this thread as the user signed in to `session`, given that user's token. Call it
+/// only on a thread of its own: a failed revert leaves the thread impersonating.
+fn as_user<T>(session: u32, work: impl FnOnce(HANDLE) -> T) -> WinResult<T> {
+    let token = user_token(session)?;
     let raw = HANDLE(token.as_raw_handle());
     // SAFETY: `token` is live; this thread reverts below before anything else runs on it.
     unsafe { ImpersonateLoggedOnUser(raw) }

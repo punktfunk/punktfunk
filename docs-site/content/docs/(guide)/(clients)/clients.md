@@ -44,6 +44,11 @@ it depends on the device:
 To change when it opens by itself, use **Controller interface** and **Show it** in the app's
 [settings](/docs/client-settings).
 
+On Linux and Windows, press **B** on the main screen until **Power** opens. There you put the device
+in front of you to sleep, restart it, shut it down or leave the app. If your default host is on and
+[lets this device put it to sleep](/docs/host-power), one row sleeps both. In Steam's Gaming Mode, use
+Steam's own power menu.
+
 ## A host with more than one address
 
 A host can have several addresses: one at home, one in your VPN, and perhaps one on a direct cable or
@@ -183,6 +188,8 @@ punktfunk network-check <host-ref>            # the speed test, then what slows 
 - `join` takes the invite link from stdin with `-`, or from a file with `--link-file`. It prints this
   device's code, waits for the approval and saves the host. After that, use `launch`.
 - `open` asks before it connects, unless the link names the host by its id. `--yes` answers for you.
+- `launch` and `punktfunk-session` ask for a locked profile's account password or PIN with echo off
+  on a Linux terminal (cancelling exits 0).
 
 A script can read the exit code:
 

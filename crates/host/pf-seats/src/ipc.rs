@@ -107,10 +107,14 @@ pub enum Command {
     },
     /// Linux, a person's row: let `device` onto it with `proof`, starting the session when the
     /// proof may. Answers `unlocked` only while the session runs and the device is admitted.
+    /// `take_over`: the box lets this device have a desktop its person left open and unlocked at
+    /// the machine.
     Unlock {
         id: SeatId,
         device: Device,
         proof: Proof,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        take_over: bool,
     },
     /// Linux, a person's row: what `fingerprint` must send to get on.
     UnlockState {
@@ -137,7 +141,7 @@ pub enum Command {
     Devices {
         id: SeatId,
     },
-    /// Every game controller plugged into the box that may be lent, and every lent one.
+    /// Every game controller attached to the box that may be lent, and every lent one.
     Pads,
     /// Lend the desk pad `key` to seat `id`, from the desk or from the seat that holds it.
     /// Answers `pads` as they are after.
@@ -168,7 +172,8 @@ pub enum PadState {
     Parked,
 }
 
-/// A game controller plugged into the box, or one a seat holds, as the console lists it.
+/// A game controller attached to the box, over USB or Bluetooth, or one a seat holds, as the
+/// console lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeskPad {
     pub key: String,
@@ -176,7 +181,7 @@ pub struct DeskPad {
     pub name: String,
     pub vendor_id: u16,
     pub product_id: u16,
-    /// Plugged in now.
+    /// Attached now.
     pub present: bool,
     pub state: PadState,
     /// The seat it is lent to.
@@ -811,17 +816,23 @@ mod tests {
             alg: KeyAlg::P256,
             public: "04".into(),
         };
-        let unlock = |proof| Command::Unlock {
+        let asks = |proof, take_over| Command::Unlock {
             id: id(),
             device: device.clone(),
             proof,
+            take_over,
         };
+        let unlock = |proof| asks(proof, false);
         let head = format!(
             r#"{{"type":"unlock","id":"{}","device":{{"fingerprint":"{fp}","name":"Jane's iPhone"}},"proof":"#,
             id()
         );
         for (command, wire) in [
             (unlock(Proof::None), format!(r#"{head}{{"kind":"none"}}}}"#)),
+            (
+                asks(Proof::None, true),
+                format!(r#"{head}{{"kind":"none"}},"take_over":true}}"#),
+            ),
             (
                 unlock(Proof::Password {
                     password: Secret::new("hunter2 Bärbel".into()),

@@ -291,7 +291,8 @@
 	"console_palette_sage": "Sálvia",
 	"console_palette_meadow": "Campo",
 	"console_palette_lagoon": "Lagoa",
-	"console_palette_title": "Plano de fundo",
+	"console_style_title": "Personalizar",
+	"console_style_original_hint": "Cliques suaves no alto-falante do controle, se ele tiver um.",
 	"console_palette_tone_light": "claro",
 	"console_palette_tone_dark": "escuro",
 	"console_palette_selected": "selecionado",
@@ -328,7 +329,6 @@
 	"console_switch_applet_mode": "O Punktfunk foi aberto pelo Álbum, por isso tem pouca memória e pode fechar. Segure {button} ao iniciar um jogo para abrir o Punktfunk com toda a memória.",
 	"console_pad_fallback_name": "Controle",
 	"console_pad_player": "Jogador {number}",
-	"console_pad_switch_detail": "Por Bluetooth, um Steam Controller só aparece com “Repasse do Steam Controller 2”.",
 	"console_pad_none_line_see_card": "Falta um? Veja em “Não aparece?”",
 	"console_pad_link_usb": "USB",
 	"console_pad_link_bluetooth": "Bluetooth",
@@ -415,5 +415,12 @@
 	"console_side_moved_here": "O jogador {number} agora joga nesta área",
 	"console_side_no_controller_body": "Outro jogador pode vir para cá pela “Tela dividida”.",
 	"console_side_second_stream_title": "Não foi possível iniciar uma segunda transmissão",
-	"console_side_second_stream_body": "A outra transmissão continua. Entre em uma área onde já estão jogando."
+	"console_side_second_stream_body": "A outra transmissão continua. Entre em uma área onde já estão jogando.",
+	"console_power_sleep": "Suspender",
+	"console_power_sleep_both": "Suspender este dispositivo e {host}",
+	"console_power_restart": "Reiniciar",
+	"console_power_shutdown": "Desligar",
+	"console_power_exit": "Sair para a área de trabalho",
+	"console_power_unsupported": "Este dispositivo não oferece suporte a isso",
+	"console_power_refused": "Talvez haja outra sessão aberta ou um app impedindo"
 }

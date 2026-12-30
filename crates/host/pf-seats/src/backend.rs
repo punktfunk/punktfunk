@@ -19,19 +19,37 @@ pub(crate) const HOST_CERT_FILE: &str = "native-cert.pem";
 /// The certificate a seat's host serves an ML-DSA-87 dial, beside [`HOST_CERT_FILE`].
 pub(crate) const HOST_MLDSA_CERT_FILE: &str = "native-mldsa87-cert.pem";
 
+/// What a device brings to a person's row it wants to play on. The default is a plain start, which
+/// no device asked for.
+#[derive(Clone, Copy, Default)]
+pub struct Opening<'a> {
+    /// The device proved just now that its person is there. Nothing starts without it.
+    pub proved: bool,
+    /// The password of that proof, when it was one. Linux may open the person's session with it;
+    /// nothing keeps it past the start.
+    pub password: Option<&'a Secret>,
+    /// This box lets the device have a desktop that is open and unlocked at the machine.
+    pub take_over: bool,
+}
+
 pub trait PlatformBackend: Send + Sync + 'static {
     fn provision(&self, seat: &Seat) -> Result<(), BackendError>;
     fn start(&self, seat: &Seat) -> Result<RuntimeStatus, BackendError>;
 
-    /// [`Self::start`] of a seat its person proved the start for with `password`. Linux may open
-    /// their session with it; nothing keeps it past the start.
-    fn start_with_password(
-        &self,
-        seat: &Seat,
-        _password: &Secret,
-    ) -> Result<RuntimeStatus, BackendError> {
-        self.start(seat)
+    /// Opens a person's row for a device: starts it on a proof, or checks that a device without
+    /// one may join it as it runs. Linux may refuse either while the person has a login open at
+    /// the machine.
+    fn open(&self, seat: &Seat, ask: Opening<'_>) -> Result<RuntimeStatus, BackendError> {
+        if ask.proved {
+            self.start(seat)
+        } else {
+            self.status(seat)
+        }
     }
+
+    /// The starts the supervisor makes for itself when it comes up are over; someone asks for
+    /// each start from here on.
+    fn startup_over(&self) {}
 
     fn stop(&self, seat: &Seat) -> Result<RuntimeStatus, BackendError>;
     fn remove(&self, seat: &Seat) -> Result<(), BackendError>;
@@ -166,13 +184,13 @@ pub trait PlatformBackend: Send + Sync + 'static {
         Err(no_box_emulators())
     }
 
-    /// Every game controller plugged into the box that may be lent, and every plugged-in one a
-    /// row of `ledger` holds.
+    /// Every game controller attached to the box that may be lent, and every attached one a row of
+    /// `ledger` holds.
     fn desk_pads(&self, _ledger: &Ledger) -> Result<Vec<PresentPad>, BackendError> {
         Err(no_lending())
     }
 
-    /// The plugged-in pad `key` names, when it may be lent: a game controller and nothing else.
+    /// The attached pad `key` names, when it may be lent: a game controller and nothing else.
     /// A key a row of `ledger` lends names the pad that lend does. The backend reads the
     /// hardware itself; nothing the caller says about it counts.
     fn lendable_pad(&self, _key: &str, _ledger: &Ledger) -> Result<PresentPad, BackendError> {
@@ -200,7 +218,7 @@ pub trait PlatformBackend: Send + Sync + 'static {
     }
 }
 
-/// A game controller plugged into the box, as the backend reads it now.
+/// A game controller attached to the box, over USB or Bluetooth, as the backend reads it now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresentPad {
     /// [`crate::model::valid_pad_key`] holds for it.
@@ -221,8 +239,15 @@ pub(crate) fn no_lending() -> BackendError {
     .said("pads_unsupported")
 }
 
-/// The pad a lend names isn't plugged in.
-pub fn pad_not_present() -> BackendError {
+/// The pad a lend names isn't plugged in, or isn't connected when it is a `bluetooth` one.
+pub fn pad_not_present(bluetooth: bool) -> BackendError {
+    if bluetooth {
+        return BackendError::new(
+            "pad_not_present",
+            "That controller isn't connected. Turn it on, then try again.",
+        )
+        .said("pad_not_connected");
+    }
     BackendError::new(
         "pad_not_present",
         "That controller isn't plugged in. Plug it in, then try again.",
@@ -239,8 +264,15 @@ pub fn pad_not_a_controller() -> BackendError {
     .said("pad_not_a_controller")
 }
 
-/// The hardware didn't change hands.
-pub fn pad_handover() -> BackendError {
+/// The hardware didn't change hands. A `bluetooth` pad has no cable to pull.
+pub fn pad_handover(bluetooth: bool) -> BackendError {
+    if bluetooth {
+        return BackendError::new(
+            "pad_handover",
+            "Couldn't hand the controller over. Turn it off, turn it back on, then try again.",
+        )
+        .said("pad_handover_bluetooth");
+    }
     BackendError::new(
         "pad_handover",
         "Couldn't hand the controller over. Unplug it, plug it back in, then try again.",

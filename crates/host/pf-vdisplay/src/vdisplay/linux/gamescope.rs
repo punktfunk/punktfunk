@@ -47,17 +47,19 @@ pub(crate) use argv::captured_pointer;
 pub use argv::CapturedPointer;
 pub(crate) use discovery::{
     display_presenting, foreign_gamescope_running, game_session_exited,
-    gamescope_can_composite_cursor, gamescope_captures_sdr10, gamescope_hdr_capable,
-    gamescope_offers_tiled_capture, gamescope_offers_tiled_planar_capture,
-    gamescope_planar_capture_in_vram, gamescope_runs_exact_rates, is_available,
-    release_left_on_screen, steam_appid_from_launch, steam_owns_desk, wait_for_steam_game_exit,
-    xwayland_cursor_targets, SteamGameWatch,
+    gamescope_can_composite_cursor, gamescope_can_resize_game_mode, gamescope_can_resize_output,
+    gamescope_captures_sdr10, gamescope_hdr_capable, gamescope_offers_tiled_capture,
+    gamescope_offers_tiled_planar_capture, gamescope_planar_capture_in_vram,
+    gamescope_resizes_under_a_stream, gamescope_runs_exact_rates, is_available, is_installed,
+    release_left_on_screen, show_running_game, steam_appid_from_launch, steam_owns_desk,
+    wait_for_steam_game_exit, xwayland_cursor_targets, SteamGameWatch,
 };
 pub use discovery::{HdrContent, HeldOnScreen};
 pub(crate) use heads::list_monitors;
 pub(crate) use spawn::log_silent_spawn;
 pub use spawn::{logs, GpuNeedsReset, NoVulkanDriver};
 pub(crate) use splash::run as splash_run;
+pub use steam_launch::SteamStillRunning;
 pub(crate) use steam_launch::{
     flatpak_with_args, home_steam_pid, is_steam_launch, launch_into_session,
 };
@@ -65,9 +67,9 @@ pub(crate) use steam_launch::{
 pub(crate) use takeover::hold_box_session;
 pub(crate) use takeover::{
     box_left_idled_session, box_session_waits, cancel_pending_restore, cancel_restore_unless,
-    held_takeover, preflight_takeover_privilege, release_autologin_mask, release_takeover,
-    restore_takeover_now, restore_takeover_on_startup, schedule_restore_tv_session,
-    start_restore_worker, takeover_privilege_verdict, HeldTakeover,
+    held_takeover, managed_viewers, preflight_takeover_privilege, release_autologin_mask,
+    release_takeover, restore_takeover_now, restore_takeover_on_startup,
+    schedule_restore_tv_session, start_restore_worker, takeover_privilege_verdict, HeldTakeover,
 };
 use {argv::*, bind::*, discovery::*, dropins::*, spawn::*, steam_launch::*, takeover::*, wsi::*};
 
@@ -317,7 +319,7 @@ impl VirtualDisplay for GamescopeDisplay {
             return None;
         }
         // Asked before the lock: the first ask runs `gamescope --version`.
-        let moves = gamescope_can_resize_game_mode() && !managed_session_watched();
+        let moves = gamescope_can_resize_game_mode() && managed_viewers() == 0;
         let t = takeover();
         let session = t.managed.as_ref();
         Some(session.filter(|s| moves || s.matches(mode, s.hdr))?.hdr)
@@ -355,14 +357,23 @@ impl VirtualDisplay for GamescopeDisplay {
             return false;
         }
         stop_unwatched_session();
-        // The size first, so Steam fits its interface to the new mode on the new screen.
-        set_output_size(seat, screen.glass().picture);
-        resize_kept_output(seat, screen.mode())
+        move_spawned(seat, screen)
     }
 
     fn rejoin_kept(&mut self, seat: Option<&str>, screen: &crate::Screen) {
         stop_unwatched_session();
         set_output_size(seat, screen.glass().picture);
+    }
+
+    fn resize_live(&mut self, seat: Option<&str>, screen: &crate::Screen) -> Option<u32> {
+        match self.ownership() {
+            // A kept Game Mode session beside the stream stays: only a connect stops it.
+            DisplayOwnership::Spawned => {
+                move_spawned(seat, screen).then(|| session_mhz(screen.mode()))
+            }
+            DisplayOwnership::SessionManaged => resize_streamed_session(screen),
+            _ => None,
+        }
     }
 
     fn set_join_live(&mut self, on: bool) {
@@ -481,7 +492,9 @@ impl GamescopeDisplay {
             // so that any Steam left is the desktop's.
             end_kept_steam();
             // Desktop Steam holds the instance too; autologin stop cannot see it.
-            desktop_steam = if free_desktop_steam()? {
+            let report = self.start_report.as_ref();
+            desktop_steam = if free_desktop_steam(report)? {
+                say(report, StartStage::StartingSteam);
                 Some(DesktopSteamAway::begin())
             } else {
                 DesktopSteamAway::held()
@@ -557,7 +570,8 @@ impl GamescopeDisplay {
         );
         // After spawn succeeds, so a failed create never blanks the screen. Refcounted in
         // `panel_dpms`: every spawn is its own group, so a group-float would re-light when the
-        // first of two concurrent spawns ends. KWin refuses zero enabled outputs, so DPMS-off.
+        // first of two concurrent spawns ends. What turns them off depends on the
+        // desktop: a stand-in output on KWin, DPMS elsewhere.
         if exclusive {
             self.pending_restore = Some(darken_for_stream());
         }
@@ -740,7 +754,7 @@ fn create_managed_session(
     // First, so that any Steam left is the desktop's.
     free_spawned_steam()?;
     // Desktop Steam also holds the instance; SESSION_UNIT's own Steam is exempt via cgroup.
-    free_desktop_steam()?;
+    free_desktop_steam(report)?;
     // The rule the handshake chose the encoder's GPU by, so both land on one GPU.
     let gpu = pf_gpu::session::session_gpu(true);
     let pin = gpu.as_ref().map(|g| g.node());
@@ -822,28 +836,67 @@ fn create_managed_session(
 /// mode is moved there and recorded so, unless a stream shows it: its capture would change size
 /// under it. `None` leaves the caller its relaunch.
 fn session_node_at(unit: &str, mode: Mode, mm: Option<(u16, u16)>, at_mode: bool) -> Option<u32> {
-    let scope = Scope::Unit(unit);
-    if !at_mode {
-        if !gamescope_can_resize_game_mode() || managed_session_watched() {
-            return None;
-        }
-        let seat = seat_in(scope);
-        // The size first, so Steam fits its interface to the new mode on the new screen.
-        set_output_size(seat.as_deref(), mm);
-        // Whole hertz, as the session's launch gives the rate.
-        let whole = Mode {
-            refresh_mhz: 0,
-            ..mode
-        };
-        if !resize_kept_output(seat.as_deref(), whole) {
-            tracing::warn!("gamescope session: the running session did not take the client's mode");
-            return None;
-        }
-        if let Some(session) = takeover().managed.as_mut() {
-            session.set_mode(mode);
-        }
+    if !at_mode && (managed_viewers() > 0 || !move_session(unit, mode, mm)) {
+        return None;
     }
-    find_gamescope_node(scope)
+    find_gamescope_node(Scope::Unit(unit))
+}
+
+/// Move the spawned gamescope on `seat` to `screen`'s mode. `false`: it stays at its mode.
+fn move_spawned(seat: Option<&str>, screen: &crate::Screen) -> bool {
+    // The size first, so Steam fits its interface to the new mode on the new screen.
+    set_output_size(seat, screen.glass().picture);
+    resize_kept_output(seat, screen.mode())
+}
+
+/// Move the running session in `unit` to `mode` on a screen of `mm`, and record it so.
+/// `false`: it stays at its mode.
+fn move_session(unit: &str, mode: Mode, mm: Option<(u16, u16)>) -> bool {
+    if !gamescope_can_resize_game_mode() {
+        return false;
+    }
+    let seat = seat_in(Scope::Unit(unit));
+    // The size first, so Steam fits its interface to the new mode on the new screen.
+    set_output_size(seat.as_deref(), mm);
+    // Whole hertz, as the session's launch gives the rate.
+    let whole = Mode {
+        refresh_mhz: 0,
+        ..mode
+    };
+    if !resize_kept_output(seat.as_deref(), whole) {
+        tracing::warn!("gamescope session: the running session did not take the client's mode");
+        return false;
+    }
+    if let Some(session) = takeover().managed.as_mut() {
+        session.set_mode(mode);
+    }
+    true
+}
+
+/// [`VirtualDisplay::resize_live`] for the managed session: moved while one stream shows it and
+/// no connect is launching or joining it. A managed route that fell back to an attach has no
+/// session of ours to move.
+fn resize_streamed_session(screen: &crate::Screen) -> Option<u32> {
+    let _launching = Launching::try_begin()?;
+    let lit = takeover().managed.as_ref()?.hdr;
+    if managed_viewers() != 1 {
+        return None;
+    }
+    let steamos = steamos_session_present();
+    let unit = match steamos {
+        true => STEAMOS_SESSION_UNIT,
+        false => SESSION_UNIT,
+    };
+    let (mode, mm) = (screen.mode(), screen.glass().picture);
+    if !move_session(unit, mode, mm) {
+        return None;
+    }
+    if steamos {
+        name_steamos_mode(pf_gpu::session::session_gpu(true).as_ref(), mode, lit, mm);
+    }
+    // The pointer's scale is the output's size.
+    point_injector_at_eis(Scope::Unit(unit));
+    Some(mode.refresh_hz.saturating_mul(1000))
 }
 
 /// Whether the tracked managed session runs at `mode` and serves an `hdr` ask, so a `join`

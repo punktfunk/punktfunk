@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use pf_client_core::display_targets::{self, DisplayTarget, Pick};
 use pf_client_core::library::{agent_within, fetch_host_art, Budget, HostApi, LibraryError};
-use pf_client_core::{host_actions, host_text, profiles};
+use pf_client_core::{host_actions, host_text, profiles, trust};
 use punktfunk_core::quic::endpoint::{fingerprint_of_pem, generate_identity};
 use serde_json::json;
 use test_host::{json, reply, Asked, TestHost};
@@ -25,7 +25,7 @@ const JPEG_OR_PNG: [&str; 2] = ["image/jpeg", "image/png"];
 /// A console paired with one host.
 struct Desk {
     host: TestHost,
-    /// This console's P-256 identity.
+    /// The identity the host hears: this console's, or the desktop's own ML-DSA-87 one.
     me: (String, String),
     api: HostApi,
     https: ureq::Agent,
@@ -334,7 +334,10 @@ fn the_desktop_reads_the_same_answers_its_own_way() {
 
 fn desktop() {
     let ask = |answer: Vec<u8>| {
-        let desk = Desk::new(move |_| answer.clone());
+        let mut desk = Desk::new(move |_| answer.clone());
+        desk.me = trust::pq_identity()
+            .expect("the desktop's identity")
+            .clone();
         let (port, me, pin) = (desk.host.port, desk.me.clone(), Some(desk.host.pin));
         (HostApi::new("127.0.0.1", port, 0, &me, pin), desk)
     };

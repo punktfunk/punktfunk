@@ -9,41 +9,38 @@ import PunktfunkShared
 public struct MgmtTarget: Sendable {
     public let address: String
     public let port: UInt16
-    /// SHA-256 of the certificate the host must show; the transport refuses any other. The
-    /// host's name until a connect confirmed its ML-DSA-87 pin, that pin from then on.
+    /// SHA-256 of the certificate the host must show; the transport refuses any other. The saved
+    /// ML-DSA-87 pin, else `name`, which only a host that has not moved to ML-DSA-87 proves.
     public let pin: Data
     /// The host's name: what keys everything this device keeps about it, art included.
     let name: Data
-    /// This device's name, the fingerprint of its P-256 certificate, whichever identity signs.
-    let device: Data
+    /// The names a host may list this device under, its own two fingerprints: the P-256 one,
+    /// which a device paired before 1.0.0 has, then the ML-DSA-87 one.
+    let devices: [Data]
     /// The stream port, where a host answers management without TCP. 0: not known.
     let streamPort: UInt16
-    /// The identity the call is made as, for core's TLS: this device's ML-DSA-87 identity once
-    /// the host's ML-DSA-87 pin is saved, else its P-256 one.
+    /// This device's ML-DSA-87 identity, which the call is made as.
     let certPEM: String
     let keyPEM: String
 
-    /// The target for `host` as `identity`, or as `pqIdentity` once `host`'s ML-DSA-87 pin is
-    /// saved, confirmed or not: the host admits no P-256 certificate from the moment it saw the
-    /// ML-DSA-87 one, which can be before this device heard so. `port` overrides the saved
-    /// management port; nil or 0 keeps it. An unpaired host fails here rather than at the
-    /// transport, so every caller gets the same remedy, and so does one joined through an
-    /// invite: a join opens a path for the stream alone.
+    /// The target for `host` as `pqIdentity`; `identity` is this device's P-256 one, for its
+    /// name. `port` overrides the saved management port; nil or 0 keeps it. An unpaired host
+    /// fails here rather than at the transport, so every caller gets the same remedy, and so
+    /// does one joined through an invite: a join opens a path for the stream alone.
     public static func make(
         host: StoredHost, port: UInt16? = nil, identity: ClientIdentity?,
-        pqIdentity: ClientIdentity? = nil
+        pqIdentity: ClientIdentity?
     ) -> Result<MgmtTarget, MgmtTargetMissing> {
-        guard let identity else { return .failure(.identity) }
-        guard host.hasLibrary, let name = host.pinnedSHA256 else { return .failure(.pairing(host.displayName)) }
-        guard let device = identity.fingerprint else { return .failure(.keychain) }
-        var (signer, pin) = (identity, name)
-        if let held = host.pqPin, held.sha256.count == 32, let pqIdentity {
-            (signer, pin) = (pqIdentity, held.sha256)
+        guard let pqIdentity else { return .failure(.identity) }
+        guard host.hasLibrary, let pins = [host].pins(for: host) else {
+            return .failure(.pairing(host.displayName))
         }
+        guard let own = pqIdentity.fingerprint else { return .failure(.keychain) }
         let mgmt = port.flatMap { $0 > 0 ? $0 : nil } ?? host.effectiveMgmtPort
         return .success(MgmtTarget(
-            address: host.address, port: mgmt, pin: pin, name: name, device: device,
-            streamPort: host.port, certPEM: signer.certPEM, keyPEM: signer.keyPEM))
+            address: host.address, port: mgmt, pin: pins.certificate, name: pins.name,
+            devices: [identity?.fingerprint, own].compactMap { $0 }, streamPort: host.port,
+            certPEM: pqIdentity.certPEM, keyPEM: pqIdentity.keyPEM))
     }
 }
 

@@ -6,14 +6,14 @@ use crate::icons::Icon;
 use crate::render::{Absent, ScopeKey, Speed};
 use crate::screens::{Bg, Ctx, Outbox, Screen};
 use crate::stream::OpenMap;
-use crate::theme::{fade, scale_for, sized, space, Fonts, Styled, EDGE_INSET};
+use crate::theme::{fade, scale_for, sized, space, Fonts, Styled, Type, EDGE_INSET};
 #[cfg(any(
     test,
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
 ))]
 use crate::view::shell::seam;
 use crate::view::shell::{
-    title_shape, Chip, Passage, Scene, Shown, Shows, Strip, Title, ROOT_TAB, TAB_GAP, TAB_PAD,
+    title_shape, Chip, Passage, Scene, Shown, Shows, Strip, Title, TAB_GAP, TAB_PAD,
 };
 use crate::widgets::Tag;
 use pf_client_core::menu_nav::{PadBattery, PadInfo};
@@ -388,6 +388,8 @@ impl Shell {
         on_stage.for_each(|s| s.view_mut().join(&tree));
         let root = self.stack.len() == 1;
         let (front, how) = (self.front().view().scope(), self.passage(w / k));
+        let opens = matches!(self.motion, Motion::Nav { .. });
+        tree.borrow_mut().share_pictures(opens);
         self.picture.stage(front, how);
         let gone = |s: &Screen| !self.picture.standing().contains(&s.view().scope());
         self.parting.retain(|s| !gone(s));
@@ -810,7 +812,7 @@ fn tab_width(label: Styled, tab: Tab, pad: f64) -> f64 {
 /// The root tabs from the first one's left edge to the last one's right, px, each with `pad`
 /// px of air round its label and `gap` px to the next.
 fn tabs_run(fonts: &Fonts, pad: f64, gap: f64, k: f64) -> f64 {
-    let label = fonts.at(ROOT_TAB, k);
+    let label = fonts.at(Type::TAB, k);
     let gaps = gap * (TABS.len() - 1) as f64;
     TABS.iter()
         .map(|&tab| tab_width(label, tab, pad))

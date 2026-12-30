@@ -19,7 +19,7 @@ use pf_console_app::core::settings::default_document;
 use pf_console_app::services::paths::{self, AppFacts};
 use pf_console_app::services::store::shared::{launch_settings, migrate_mouse_mode};
 use pf_console_app::services::store::{
-    load, load_or_create_identity, pq_identity_or_log, save, ConsoleSettings, Settings,
+    load, load_or_create_identity, load_or_create_pq_identity, save, ConsoleSettings, Settings,
 };
 use punktfunk_core::quic::endpoint::{generate_identity, generate_identity_mldsa87};
 
@@ -438,7 +438,7 @@ fn a_usable_identity_is_read_not_rewritten() {
         load_or_create_identity().unwrap(),
         (cert.clone(), key.clone())
     );
-    let pq = pq_identity_or_log().expect("the ML-DSA-87 pair loads");
+    let pq = load_or_create_pq_identity().expect("the ML-DSA-87 pair loads");
     assert_eq!(*pq, (pq_cert.clone(), pq_key.clone()));
 
     for (name, pem) in pems {

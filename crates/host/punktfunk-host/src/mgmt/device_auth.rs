@@ -263,11 +263,15 @@ pub(crate) async fn post_device_token(
     State(st): State<Arc<MgmtState>>,
     Json(req): Json<TokenRequest>,
 ) -> Response {
-    // A key this host refuses is told so whether or not it is paired, which reveals nothing.
+    // A key this host refuses is told so whether or not it is paired, which reveals nothing. Only
+    // a signed request names a listed device to the owner.
     let b64 = base64::engine::general_purpose::STANDARD;
     let spki = b64.decode(&req.device_key).unwrap_or_default();
     let alg = crate::https::DeviceKey::parse(&spki).map(|k| k.alg);
-    if st.native.as_ref().is_some_and(|n| n.refuses(alg)) {
+    if let Some(np) = st.native.as_ref().filter(|n| n.refuses(alg)) {
+        if let Ok(proven) = proven_device(&st, &req) {
+            np.note_refused(&proven.name);
+        }
         return api_error_coded(StatusCode::UNAUTHORIZED, "device_key_retired");
     }
     // One error for a key that proved nothing, deliberately. Telling "this key is not paired"

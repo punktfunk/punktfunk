@@ -35,8 +35,8 @@ impl PendingConnect {
             .is_none_or(std::thread::JoinHandle::is_finished)
     }
 
-    /// `true` once: the host's operator is deciding about this console.
-    pub(super) fn take_pending(&self) -> bool {
+    /// Once, while the host's operator decides about this console: the code that operator sees.
+    pub(super) fn take_pending(&self) -> Option<String> {
         self.attempt.take_pending()
     }
 
@@ -145,9 +145,9 @@ pub(super) fn spawn(
                     device_name,
                     pin: Some(target.fingerprint),
                     pq: target.pq,
-                    offer_pq: target.saved,
                     launch: target.launch,
                     profile: target.profile,
+                    take_over: target.take_over,
                     timeout: crate::services::budget::CONNECT,
                     waits_for_approval,
                     codec: settings.codec_pref(),
@@ -156,9 +156,13 @@ pub(super) fn spawn(
                     gamepad_type: settings.gamepad_type(),
                     // Pad-only: the host draws the cursor.
                     cursor_capture: true,
-                    // Bit 0 is haptics, where the audio route plays them: the settings' haptics
-                    // row is not offered on a console whose every pad has coils.
-                    pad_audio_caps: u8::from(media.audio.haptics()),
+                    // No console here offers Controller haptics: Controller rumble turns the
+                    // coils off too.
+                    pad_audio_caps: session::haptics::caps(
+                        media.audio.as_ref(),
+                        settings.pad_rumble,
+                        &settings.pad_speaker,
+                    ),
                     present_priority: queued_present_priority(&settings),
                     // A spelling the wire can't carry is no wish.
                     screen_wish: ScreenWish::parse(&settings.host_screen),
@@ -179,9 +183,12 @@ pub(super) struct Launch {
     pub addr: String,
     pub port: u16,
     pub fp_hex: String,
+    /// The ML-DSA-87 fingerprint in the host's advert, for a host with no record.
+    pub advert_pq: Option<[u8; 32]>,
     pub launch: Option<String>,
     pub preset: Option<String>,
     pub profile: Option<String>,
+    pub take_over: bool,
     /// What the host set for the game, from the library it was picked in.
     pub overrides: Option<GameOverrides>,
 }
@@ -247,7 +254,8 @@ fn session_settings(
 }
 
 /// What a launch dials: the pin of the record the shell's row names ([`shared::resolve`]), else
-/// the one the shell sent, and the ML-DSA-87 pin of the record that pin names.
+/// the one the shell sent, and the ML-DSA-87 pin of the record that pin names. Only a host with
+/// no record is held to its advert's: anything on the network can send one.
 fn target(state: &Persisted, want: Launch) -> Result<ConnectTarget> {
     let known = shared::resolve(&state.known_hosts, &want.fp_hex, &want.addr, want.port)
         .map(|i| &state.known_hosts[i]);
@@ -261,8 +269,11 @@ fn target(state: &Persisted, want: Launch) -> Result<ConnectTarget> {
         fingerprint,
         launch: want.launch,
         profile: want.profile,
-        pq: state.pq_of(&fingerprint),
-        saved: state.known_hosts.iter().any(|h| h.is_named(&fingerprint)),
+        take_over: want.take_over,
+        pq: match state.named(&fingerprint) {
+            Some(host) => host.pq(),
+            None => want.advert_pq.map(PqPin::Pending),
+        },
         overrides: want.overrides,
     })
 }
@@ -270,11 +281,7 @@ fn target(state: &Persisted, want: Launch) -> Result<ConnectTarget> {
 /// What to do on the way out to `host`, the one streamed last: only a host that answered its
 /// last reachability check, since a host already down costs the whole budget. The plan names the
 /// host; its certificates are read when it runs, so a pin a later dial kept is used.
-pub(super) fn exit_plan(
-    service: &Service,
-    identity: &(String, String),
-    host: Option<[u8; 32]>,
-) -> Option<ExitPlan> {
+pub(super) fn exit_plan(service: &Service, host: Option<[u8; 32]>) -> Option<ExitPlan> {
     let state = service.store.snapshot();
     let known = state.named(&host?)?;
     known.exit_action.action_id()?;
@@ -287,7 +294,6 @@ pub(super) fn exit_plan(
         mgmt_port: known
             .mgmt_port
             .unwrap_or(crate::services::library::DEFAULT_MGMT_PORT),
-        identity: identity.clone(),
         name: known.fingerprint()?,
         action: known.exit_action,
     })
@@ -317,14 +323,17 @@ mod tests {
             addr: addr.into(),
             port: 9777,
             fp_hex,
+            advert_pq: Some([9; 32]),
             launch: None,
             preset: None,
             profile: None,
+            take_over: false,
             overrides: None,
         }
     }
 
-    /// A launch dials the record's ML-DSA-87 pin beside its name; a record without one, none.
+    /// A launch dials the record's ML-DSA-87 pin beside its name; a record without one, none. A
+    /// host with no record is held to its advert.
     #[test]
     fn a_target_carries_the_records_pin() {
         let pin = PqPin::Confirmed([7; 32]);
@@ -335,15 +344,12 @@ mod tests {
         state.known_hosts[0].set_pq(Some(pin));
         let dialed = target(&state, want("10.0.0.2", String::new())).unwrap();
         assert_eq!((dialed.fingerprint, dialed.pq), ([0x11; 32], Some(pin)));
-        assert!(dialed.saved);
         let unpinned = target(&state, want("10.0.0.3", String::new())).unwrap();
-        assert_eq!((unpinned.pq, unpinned.saved), (None, true));
+        assert_eq!(unpinned.pq, None, "never the advert's");
         assert!(target(&state, want("10.0.0.9", String::new())).is_err());
         let unsaved = target(&state, want("10.0.0.9", hex(&[0x33; 32]))).unwrap();
-        assert_eq!(
-            (unsaved.fingerprint, unsaved.pq, unsaved.saved),
-            ([0x33; 32], None, false)
-        );
+        let advert = Some(PqPin::Pending([9; 32]));
+        assert_eq!((unsaved.fingerprint, unsaved.pq), ([0x33; 32], advert));
     }
 
     /// A row's pin finds its record wherever the row says it is. Another pin at the record's
@@ -355,15 +361,11 @@ mod tests {
         host.set_pq(Some(PqPin::Confirmed([2; 32])));
         state.known_hosts.push(host);
         let found = target(&state, want("10.0.0.7", hex(&[1; 32]))).unwrap();
-        assert_eq!(
-            (found.fingerprint, found.pq, found.saved),
-            ([1; 32], Some(PqPin::Confirmed([2; 32])), true),
-        );
+        let held = Some(PqPin::Confirmed([2; 32]));
+        assert_eq!((found.fingerprint, found.pq), ([1; 32], held));
         let sibling = target(&state, want("10.0.0.2", hex(&[3; 32]))).unwrap();
-        assert_eq!(
-            (sibling.fingerprint, sibling.pq, sibling.saved),
-            ([3; 32], None, false)
-        );
+        let advert = Some(PqPin::Pending([9; 32]));
+        assert_eq!((sibling.fingerprint, sibling.pq), ([3; 32], advert));
     }
 
     /// What the host set for a game fits the console's output: its lines and rate, never above

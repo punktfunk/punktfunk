@@ -7,6 +7,7 @@
 //! shell never touches video.
 
 mod connect;
+pub mod driver;
 pub mod gate;
 mod host_ops;
 mod profile;
@@ -119,6 +120,13 @@ pub enum AppMsg {
     },
     /// A circle in the picker was chosen. `connect`: it dials. `saves`: it becomes the host's
     /// saved pick, as the picker read it when it opened.
+    /// The player said yes to "Play on this device instead?".
+    TakeOver {
+        req: ConnectRequest,
+        fp_hex: String,
+        row: Box<ProfileRow>,
+        redial: bool,
+    },
     ProfilePicked {
         req: ConnectRequest,
         fp_hex: String,
@@ -229,14 +237,17 @@ pub enum AppMsg {
     Toast(String),
     /// A title left a shelf of the Library: the line, with Undo for that title on that shelf.
     Hidden(String, Box<HiddenTitle>),
-    /// A plain connect the host parked for its operator: show the session's waiting dialog.
-    AwaitingApproval(connect::SessionKey),
+    /// A plain connect the host parked for its operator: show the session's waiting dialog,
+    /// with the code that operator sees.
+    AwaitingApproval(connect::SessionKey, String),
     /// The app's own update.
     Update(updates::UpdateMsg),
 }
 
 pub struct AppInit {
     pub gamepad: crate::gamepad::GamepadService,
+    /// The NVIDIA driver version this Flatpak has no copy of.
+    pub missing_driver: Option<String>,
 }
 
 pub struct AppWidgets {}
@@ -472,6 +483,9 @@ impl SimpleComponent for AppModel {
         }
         window.present();
         model.apply_fullscreen();
+        if let Some(version) = &init.missing_driver {
+            driver::present_missing(&model.window, version);
+        }
         if crate::shots::shot_scene().is_none() {
             model.update_startup();
         }
@@ -553,6 +567,12 @@ impl SimpleComponent for AppModel {
                 switch,
                 listed,
             } => self.profile_asked(req, fp_hex, switch, listed, &sender),
+            AppMsg::TakeOver {
+                req,
+                fp_hex,
+                row,
+                redial,
+            } => self.take_over(req, fp_hex, *row, redial, &sender),
             AppMsg::ProfilePicked {
                 req,
                 fp_hex,
@@ -690,7 +710,7 @@ impl SimpleComponent for AppModel {
                 });
                 self.toasts.add_toast(toast);
             }
-            AppMsg::AwaitingApproval(key) => {
+            AppMsg::AwaitingApproval(key, code) => {
                 let Some(flight) = self.flights.sessions.get(&key) else {
                     return;
                 };
@@ -719,7 +739,7 @@ impl SimpleComponent for AppModel {
                                     &self.window,
                                     &flight.waiting,
                                     host,
-                                    &self.identity,
+                                    Some(code),
                                     cancel,
                                 );
                             }
@@ -871,6 +891,10 @@ pub fn run() -> glib::ExitCode {
         return crate::cli::exec_session();
     }
     set_language();
+    let missing_driver = pf_client_core::nvidia_flatpak::missing();
+    if missing_driver.is_some() {
+        driver::draw_without_gpu();
+    }
     // X11's WM_CLASS is the program name; a desktop entry matches the window by it.
     glib::set_prgname(Some(APP_ID));
 
@@ -917,7 +941,10 @@ pub fn run() -> glib::ExitCode {
     glib::idle_add_once(|| {
         glib::timeout_add_once(std::time::Duration::from_millis(50), || {});
     });
-    app.run::<AppModel>(AppInit { gamepad });
+    app.run::<AppModel>(AppInit {
+        gamepad,
+        missing_driver,
+    });
     glib::ExitCode::SUCCESS
 }
 

@@ -868,6 +868,7 @@ pub(crate) mod tests {
             d3d11_p010: false,
             d3d11_present: false,
             d3d11_fence: false,
+            d3d11_upscale: None,
             #[cfg(windows)]
             d3d11_device: None,
             adapter_luid: None,

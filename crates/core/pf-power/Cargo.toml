@@ -1,0 +1,30 @@
+# Sleep, restart and shut down of the machine this process runs on: the host's, asked by a paired
+# device, and a living-room PC's, asked in the client's controller interface. One implementation
+# of a privileged call, with the caller's own rights.
+[package]
+name = "pf-power"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "punktfunk machine power: whether this machine can sleep, restart or shut down now, and doing it."
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# logind over the system bus, with the features and backend the host and the clients already link.
+zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Power",
+    "Win32_System_Shutdown",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-io-kit = { workspace = true }
+
+[lints]
+workspace = true

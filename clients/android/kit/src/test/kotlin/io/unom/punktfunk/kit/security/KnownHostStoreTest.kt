@@ -71,22 +71,20 @@ class KnownHostStoreTest {
         assertEquals(pq, j.getString("pq_pin"))
         assertTrue(j.getBoolean("pq_confirmed"))
         assertEquals(rolled, KnownHostStore.decode(KnownHostStore.encode(rolled)))
-        // A record written before the rollover has neither key and reads back as no pin.
+        // A record saved before the host gave a pin has neither key and reads back as no pin.
         val legacy = JSONObject(KnownHostStore.encode(rolled)).apply { remove("pq_pin"); remove("pq_confirmed") }
         assertEquals(plain, KnownHostStore.decode(legacy.toString()))
         assertEquals(HostPins(name, pq, true), rolled.pins)
     }
 
-    /** What a connect learned lands on a paired record only, pending then confirmed. */
+    /** A record trusted on first use keeps the pin as a paired one does, or its next connect would ask to pair. */
     @Test
-    fun aLearnedPinIsKeptOnAPairedRecordOnly() {
-        val paired = KnownHost("10.0.0.5", 9777, "HTPC", name, true)
-        val pending = paired.learning(LearnedPin(pq, confirmed = false))
-        assertEquals(HostPins(name, pq, false), pending.pins)
-        val confirmed = pending.learning(LearnedPin(pq, confirmed = true))
-        assertEquals(HostPins(name, pq, true), confirmed.pins)
-        val tofu = paired.copy(paired = false)
-        assertEquals(tofu, tofu.learning(LearnedPin(pq, confirmed = true)))
+    fun aLearnedPinIsKeptOnEveryRecord() {
+        for (paired in listOf(true, false)) {
+            val host = KnownHost("10.0.0.5", 9777, "HTPC", name, paired)
+            val held = host.learning(LearnedPin(pq, confirmed = true))
+            assertEquals(host.copy(pqPin = pq, pqConfirmed = true), held)
+        }
     }
 
     /** Pairing again starts the host's pin over; anything short of pairing leaves it. */

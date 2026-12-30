@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::core::hold::{
-    launch_gave_up, Over, LAUNCH_HOLD_MAX, LAUNCH_NO_LEASE, LAUNCH_POLL_STALL, LOCAL_GONE,
+    launch_gave_up, Over, LAUNCHER_HOLD_MIN, LAUNCH_HOLD_MAX, LAUNCH_NO_LEASE, LAUNCH_POLL_STALL,
+    LOCAL_GONE,
 };
 use crate::library::LibraryGame;
 use pf_client_core::library::{LocalLaunch, RunningGame};
@@ -42,6 +43,7 @@ pub(super) fn intent(id: &str) -> ConnectIntent {
         profile: None,
         ask: None,
         seat: None,
+        take_over: false,
         local: false,
         joins: false,
     }
@@ -196,6 +198,7 @@ fn the_hold_ignores_state_read_before_the_launch_and_says_so_without_a_lease() {
         s.holds_stream(),
         "a read from before the launch is not this launch"
     );
+    s.first_picture();
     at(&mut s, 100.0 + LAUNCH_NO_LEASE);
     s.sync();
     // Sliding away here would land the player on a desktop they did not ask for, unable to
@@ -210,6 +213,48 @@ fn the_hold_ignores_state_read_before_the_launch_and_says_so_without_a_lease() {
     );
     s.handle_menu(MenuEvent::Confirm);
     assert!(s.in_stream, "and a press is \"show the desktop anyway\"");
+}
+
+/// The host starts a title once its display shows a picture. A Steam that updates first keeps it
+/// from one for minutes, so until the picture or a row the hold waits as the connect card does.
+#[test]
+fn the_hold_gives_up_only_after_the_first_picture() {
+    let failed = |s: &Shell| s.connect.launching().is_some_and(|l| l.failed.is_some());
+    for title in ["steam:570", "steam:ui"] {
+        let (mut s, library, _bus) = on_shelf();
+        s.start_connect(intent(title));
+        s.session_streaming();
+        library.set_running(&[]);
+        s.sync();
+        at(&mut s, 140.0);
+        s.sync();
+        assert!(s.holds_stream() && !failed(&s), "{title}: no picture yet");
+        s.console.set_first_picture();
+        s.sync();
+        at(&mut s, 139.0 + LAUNCH_NO_LEASE);
+        s.sync();
+        assert!(s.holds_stream() && !failed(&s), "{title}: the limit runs");
+        at(&mut s, 140.0 + LAUNCH_NO_LEASE);
+        s.sync();
+        assert!(failed(&s), "{title}: a picture, and still no row");
+
+        // A press leaves it before the picture, and a stream that ends takes it down.
+        s.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
+        s.start_connect(intent(title));
+        s.session_streaming();
+        s.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
+        assert!(
+            !s.holds_stream() && !s.in_stream,
+            "{title}: the stream ended"
+        );
+        s.start_connect(intent(title));
+        s.session_streaming();
+        s.handle_menu(MenuEvent::Confirm);
+        assert!(
+            s.in_stream && !s.holds_stream(),
+            "{title}: a press shows it"
+        );
+    }
 }
 
 /// The host's own sentence for a launch it did not start ends the hold at once; one that lands
@@ -247,6 +292,7 @@ fn the_hold_gives_up_on_the_states_that_produced_no_game() {
     let long = Over {
         no_lease: true,
         longest: true,
+        ..Over::default()
     };
     assert_eq!(
         launch_gave_up("Eden", Some("exited"), soon).as_deref(),
@@ -291,6 +337,7 @@ fn the_hold_waits_for_the_window_where_the_host_reports_one() {
     s.start_connect(intent("steam:570"));
     s.session_streaming();
     library.set_running(&loading("running"));
+    s.sync();
     at(&mut s, 100.0 + LAUNCH_HOLD_MAX);
     s.sync();
     assert!(s.in_stream, "no window by the cap: show what is there");
@@ -350,21 +397,43 @@ fn a_download_that_stopped_is_the_holds_sentence() {
     );
 }
 
+/// A launcher tile gets a game's hold, in a launcher's words. A host that can't see its window says
+/// `untracked` at once: the hold stands for its floor and then shows the stream.
 #[test]
-fn launcher_tiles_skip_the_hold_and_a_press_ends_it() {
-    let (mut s, _library, _bus) = on_shelf();
+fn a_launcher_tile_holds_until_the_host_has_said_all_it_will() {
+    let word = |s: &Shell| s.cards().1.map(|c| c.hold.word);
+    let (mut s, library, _bus) = on_shelf();
     s.start_connect(intent("steam:ui"));
-    assert!(
-        s.connect.card().is_some(),
-        "a launcher tile keeps the plain connect card"
-    );
+    assert!(s.holds_stream(), "a launcher has a hold");
+    assert_eq!(word(&s).as_deref(), Some("Connecting…"));
     s.session_streaming();
-    assert!(
-        s.in_stream && !s.holds_stream(),
-        "the host never tracks a launcher"
-    );
+    assert!(s.holds_stream() && !s.in_stream);
+    assert_eq!(word(&s).as_deref(), Some("Opening Big Picture…"));
 
+    library.set_running(&running("steam:ui", "untracked"));
+    s.sync();
+    assert!(s.holds_stream(), "the floor has only begun");
+    at(&mut s, 100.0 + LAUNCHER_HOLD_MIN);
+    s.sync();
+    assert!(s.in_stream && !s.holds_stream(), "the floor is over");
+
+    // A host that waits for the window keeps the hold up past the floor.
     s.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
+    s.start_connect(intent("steam:ui"));
+    s.session_streaming();
+    library.set_running(&running("steam:ui", "launching"));
+    s.sync();
+    at(&mut s, 160.0);
+    s.sync();
+    assert!(s.holds_stream(), "its window is still to come");
+    library.set_running(&running("steam:ui", "untracked"));
+    s.sync();
+    assert!(s.in_stream && !s.holds_stream(), "the window is up");
+}
+
+#[test]
+fn a_press_ends_the_hold() {
+    let (mut s, _library, _bus) = on_shelf();
     s.start_connect(intent("steam:570"));
     s.session_streaming();
     assert!(s.holds_stream());
@@ -731,7 +800,10 @@ fn another_launch_replaces_the_watch() {
 
     let (mut s, library, _bus) = watching();
     s.start_connect(here("steam:ui"));
-    assert!(matches!(s.connect, Connect::Idle), "a launcher has no hold");
+    assert!(
+        matches!(s.connect, Connect::Idle),
+        "a launcher has no hold on this device"
+    );
     library.set_running(&desk("steam:570", "running"));
     s.sync();
     assert!(!s.playing_here());
@@ -775,16 +847,6 @@ fn a_connect_no_press_raised_never_shows_the_shelf() {
         "no tile shows for the cover to leave"
     );
     assert!(s.holds_stream());
-}
-
-/// A launcher tile listed after its dial keeps the card: the host tracks no launcher.
-#[test]
-fn a_launcher_listed_after_the_dial_keeps_its_card() {
-    let (mut s, library, _bus) = on_shelf();
-    s.start_connect(intent("steam:bp"));
-    library.set_games(&library.req(), vec![game("steam:bp", "Big Picture", true)]);
-    s.sync();
-    assert!(s.connect.card().is_some() && !s.holds_stream());
 }
 
 /// A press on a shelf tile still fades its hold in over the shelf, from the tile.

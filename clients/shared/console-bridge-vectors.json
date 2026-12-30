@@ -1,6 +1,6 @@
 {
   "$comment": "The console bridge's JSON (pf-console-ui bridge.rs), pinned by pf-console-ui bridge::tests, the Kotlin ConsoleBridgeVectorTest and the Swift ConsoleJSONTests and ConsoleCommandTests. Hand-written: this file is the contract, not what serde emits today. A new ConsoleCmd variant or pushed shape adds a sample here.",
-  "create": {"device_name": "Pixel", "device_code": "K7Q-4M2", "gpu_cache_bytes": 100663296, "fallback_ui": true, "tv": true, "system_keyboard": true, "spatial": true, "av1_ok": false, "pyrowave_ok": true, "hdr_no_headroom": true, "hides": true, "profiles": true, "prompts_unlock": true, "settings": {}, "screen": [2400, 1080], "safe_area": [2320, 1080], "languages": ["de-AT", "en"]},
+  "create": {"device_name": "Pixel", "device_code": "K7Q-4M2", "version": "9.8.7-ci65", "gpu_cache_bytes": 100663296, "fallback_ui": true, "tv": true, "system_keyboard": true, "spatial": true, "av1_ok": false, "pyrowave_ok": true, "hdr_no_headroom": true, "hides": true, "profiles": true, "prompts_unlock": true, "settings": {}, "screen": [2400, 1080], "safe_area": [2320, 1080], "languages": ["de-AT", "en"]},
   "$create": "What a host hands at create (bridge::CreateOptions), every device key off its default. screen and safe_area are landscape [w, h]; a host on a TV sends neither.",
   "commands": [
     {"FetchLibrary": {"addr": "10.0.0.2", "port": 9777, "mgmt": 47990, "fp_hex": "ab12", "req": {"host": "ab12", "epoch": 3}}},
@@ -85,7 +85,8 @@
       {"req": {"host": "ab12", "epoch": 3}, "phase": "Loading"},
       {"req": {"host": "ab12", "epoch": 3}, "phase": "Empty"},
       {"req": {"host": "ab12", "epoch": 3}, "phase": "Ready"},
-      {"req": {"host": "ab12", "epoch": 3}, "phase": {"Error": {"title": "Not paired", "body": "Pair this device first.", "can_retry": false}}}
+      {"req": {"host": "ab12", "epoch": 3}, "phase": {"Error": {"title": "Not paired", "body": "Pair this device first.", "can_retry": false}}},
+      {"req": {"host": "ab12", "epoch": 3}, "phase": {"Error": {"title": "Not paired", "body": "Pair this device first.", "can_retry": false, "pair": true}}}
     ],
     "GamesPush": [
       {"req": {"host": "ab12", "epoch": 3}, "games": [
@@ -156,14 +157,15 @@
     "device_code": "K7Q-4M2",
     "dial_end": {"msg": "Wrong password.", "refused": "profile-locked", "trust_rejected": false},
     "seat_wake": {"fp_hex": "ab12", "id": "a1b2c3d4e5f6", "answer": "Refused"},
-    "pad_session": {"req": {"host": "ab12", "epoch": 6}, "phase": {"Live": {"leave": "Hold Start and Select to leave."}}}
+    "pad_session": {"req": {"host": "ab12", "epoch": 6}, "phase": {"Live": {"leave": "Hold Start and Select to leave."}}},
+    "first_picture": true
   },
   "$pushes": "One push per kind, by its name: the JSON a host hands with that kind. Each lands on a console whose shell has sent FetchLibrary under {\"host\": \"ab12\", \"epoch\": 3} and runs a speed test on ab12; library_stale lands on a cached shelf. The wake is one a host started on its own (epoch 0), so it lands with no wake card up.",
   "codes": {
     "phase": ["connecting", "streaming", "failed", "ended", "reconnecting", "retired", "awaiting_approval", "retired"],
     "stale": ["fresh", "waking", "offline"],
     "menu": ["up", "down", "left", "right", "confirm", "back", "secondary", "tertiary", "jump_back", "jump_forward", "ok_down", "ok_up", "menu"],
-    "push": ["hosts", "pair", "wake", "notice", "speed", "library_begin", "library_phase", "library_games", "library_cached", "library_running", "library_stale", "settings", "presets", "known_hosts", "pads", "navigate", "prompt", "licenses", "pad_test", "library_downloads", "profiles", "hidden", "hide", "launch_refused", "device_code", "dial_end", "seat_wake", "pad_session"]
+    "push": ["hosts", "pair", "wake", "notice", "speed", "library_begin", "library_phase", "library_games", "library_cached", "library_running", "library_stale", "settings", "presets", "known_hosts", "pads", "navigate", "prompt", "licenses", "pad_test", "library_downloads", "profiles", "hidden", "hide", "launch_refused", "device_code", "dial_end", "seat_wake", "pad_session", "first_picture"]
   },
   "$codes": "The integer codes a host passes, each list indexed by code (bridge::phase_code, stale_code, menu_code, Push::from_code). A phase, menu or push code past its list is refused; a stale code past it reads as fresh."
 }

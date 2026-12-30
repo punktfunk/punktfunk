@@ -48,7 +48,7 @@ fn row(account: &str, id: &str, owner: bool, adopted_uid: Option<u32>) -> Seat {
         account: account.into(),
         display_slot: 12,
         native_port: 9779,
-        mgmt_port: 48_123,
+        mgmt_port: 28_123,
         autostart: false,
         runtime: RuntimeStatus::stopped(),
         kind,
@@ -191,6 +191,9 @@ const OWNER_ID: &str = "0123456789abcdef0123456789abcd08";
 const OWNER_UID: u32 = 1700;
 const PERSON_ID: &str = "0123456789abcdef0123456789abcd09";
 const PERSON_UID: u32 = 1800;
+/// How a person's start asks whether logind has the class of their session.
+const KNOWS_USER_EARLY: &str = "busctl get-property org.freedesktop.login1 \
+    /org/freedesktop/login1 org.freedesktop.login1.Manager SleepOperation";
 
 const SHOW: &str = "systemctl show punktfunk-seat@ACCOUNT.service -p ActiveState -p SubState \
      -p Result -p ExecMainCode -p ExecMainStatus";
@@ -538,7 +541,7 @@ fn a_made_seat_s_cold_and_warm_start_run_exactly_these() {
          PUNKTFUNK_PAIRING=\"refused\"\n\
          PUNKTFUNK_LIBRARY_DIR=\"<state>/trust/{id}\"\n\
          PUNKTFUNK_NATIVE_PORT=\"9779\"\n\
-         PUNKTFUNK_MGMT_BIND=\"127.0.0.1:48123\"\n\
+         PUNKTFUNK_MGMT_BIND=\"127.0.0.1:28123\"\n\
          PUNKTFUNK_HOST_NAME=\"Desk\"\n\
          PUNKTFUNK_GAMESTREAM=\"0\"\n\
          PUNKTFUNK_MDNS=\"0\"\n\
@@ -625,7 +628,7 @@ fn the_owner_s_cold_and_warm_start_run_exactly_these() {
          PUNKTFUNK_TRUST_DIR=\"<state>/trust/{id}\"\n\
          PUNKTFUNK_PAIRING=\"refused\"\n\
          PUNKTFUNK_NATIVE_PORT=\"9779\"\n\
-         PUNKTFUNK_MGMT_BIND=\"127.0.0.1:48123\"\n\
+         PUNKTFUNK_MGMT_BIND=\"127.0.0.1:28123\"\n\
          PUNKTFUNK_MDNS=\"0\"\n\
          PUNKTFUNK_WEBTRANSPORT=\"0\"\n\
          PUNKTFUNK_MGMT_TOKEN=<token>\n"
@@ -682,6 +685,8 @@ fn a_person_s_cold_start_runs_exactly_these() {
         "loginctl list-sessions --no-legend",
         SHOW,
         "getent passwd punktfunk",
+        KNOWS_USER_EARLY,
+        "systemctl daemon-reload",
         "systemctl reset-failed punktfunk-seat@ACCOUNT.service",
         "systemctl start punktfunk-seat@ACCOUNT.service",
         SHOW,
@@ -702,7 +707,7 @@ fn a_person_s_cold_start_runs_exactly_these() {
          PUNKTFUNK_PAIRING=\"refused\"\n\
          PUNKTFUNK_LIBRARY_DIR=\"<state>/trust/{id}\"\n\
          PUNKTFUNK_NATIVE_PORT=\"9779\"\n\
-         PUNKTFUNK_MGMT_BIND=\"127.0.0.1:48123\"\n\
+         PUNKTFUNK_MGMT_BIND=\"127.0.0.1:28123\"\n\
          PUNKTFUNK_HOST_NAME=\"Desk\"\n\
          PUNKTFUNK_GAMESTREAM=\"0\"\n\
          PUNKTFUNK_MDNS=\"0\"\n\
@@ -711,7 +716,56 @@ fn a_person_s_cold_start_runs_exactly_these() {
     );
     assert_eq!(
         files,
-        [("/run/punktfunk/seats/pfperson.env".into(), 0o600, env)]
+        [
+            ("/run/punktfunk/seats/pfperson.env".into(), 0o600, env),
+            (
+                "/run/systemd/system/punktfunk-seat@pfperson.service.d/class.conf".into(),
+                0o644,
+                "[Service]\nEnvironment=XDG_SESSION_CLASS=user-early\n".into()
+            ),
+        ]
+    );
+}
+
+/// udev runs its rules on a lent controller as its record appears, and gives it only to a person
+/// whose environment file is there. After a boot no file is, so the start writes it first: no
+/// program the start runs finds the record without it.
+#[test]
+#[ignore = "needs root: hands the row's folders to the person and writes under /run"]
+fn a_person_s_first_start_writes_their_environment_before_a_lent_controller_s_record() {
+    let _alone = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    clear_run("pfperson", PERSON_UID);
+    let rig = rig();
+    let mut seat = row("pfperson", PERSON_ID, false, Some(PERSON_UID));
+    seat.lent = vec![lent_pad()];
+    let record = rig
+        .state
+        .join("run/punktfunk/pads/lent")
+        .join(&seat.lent[0].key);
+    let passwd = format!(
+        "pfperson:x:{PERSON_UID}:{PERSON_UID}:Per:{}:/bin/bash\n",
+        rig.home.display()
+    );
+    let answer = machine(passwd, &[INACTIVE, FAILED, FAILED], Arc::default());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (see, lent) = (Arc::clone(&seen), record.clone());
+    let _fake = fake::install(move |program, args| {
+        if lent.exists() {
+            see.lock()
+                .unwrap()
+                .push(session::env_path("pfperson").exists());
+        }
+        answer(program, args)
+    });
+
+    assert_eq!(rig.backend.start(&seat).unwrap_err().code, "seat_exited");
+    let holder = std::fs::read_to_string(&record);
+    clear_run("pfperson", PERSON_UID);
+    assert_eq!(holder.unwrap(), "pfperson\n");
+    let seen = seen.lock().unwrap();
+    assert!(
+        !seen.is_empty() && seen.iter().all(|&there| there),
+        "{seen:?}"
     );
 }
 
@@ -741,7 +795,7 @@ fn a_person_s_password_start_runs_exactly_these() {
     let _fake = fake::install(machine(passwd, &shows, Arc::clone(&logins)));
 
     let password = Secret::new("hunter2".into());
-    let ended = rig.backend.start_with_password(&seat, &password);
+    let ended = rig.backend.open(&seat, person_tests::proved(&password));
     let left = session::dropin_dir("pfperson").join("login.conf").exists();
     clear_run("pfperson", PERSON_UID);
     assert_eq!(ended.unwrap_err().code, "seat_exited");
@@ -751,6 +805,8 @@ fn a_person_s_password_start_runs_exactly_these() {
         "loginctl list-sessions --no-legend",
         SHOW,
         "getent passwd punktfunk",
+        KNOWS_USER_EARLY,
+        "systemctl daemon-reload",
         "systemctl daemon-reload",
         "systemctl reset-failed punktfunk-seat@ACCOUNT.service",
         "systemctl start punktfunk-seat@ACCOUNT.service",
@@ -1093,7 +1149,7 @@ const RESET: &str = "systemctl reset-failed punktfunk-seat@ACCOUNT.service";
 /// `loginctl`'s two questions, with one session listed.
 const SESSIONS: &str = "loginctl list-sessions --no-legend";
 const SHOW_SESSION: &str =
-    "loginctl show-session -p Id -p Name -p Seat -p Class -p Remote -p State 7";
+    "loginctl show-session -p Id -p Name -p User -p Seat -p Class -p Remote -p State -p LockedHint 7";
 /// The owner's own host, reached through their user manager: `setpriv` becomes them without a PAM
 /// session.
 const RESTART_HOST: &str = "setpriv --reuid UID --regid UID --init-groups env \
@@ -1199,7 +1255,10 @@ fn the_owner_s_start_at_the_desk_starts_its_own_host() {
 
     let asked = rig.backend.stops(&seat.id);
     rig.backend.ask_stop(&seat.id);
-    let ended = rig.backend.start_row(&seat, asked, None).unwrap_err();
+    let ended = rig
+        .backend
+        .start_row(&seat, asked, Opening::default())
+        .unwrap_err();
     let calls = calls_from(0);
     let written = session::env_path("pfowner").exists();
     clear_run("pfowner", OWNER_UID);

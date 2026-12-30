@@ -2,9 +2,10 @@
 //! allows past it. `library-age-limit.json` in the profile's layer, written by the operator alone.
 //!
 //! [`AgeRating::admits`] decides. A title with no known rating is held back like one rated above
-//! the limit, launchers too, until the operator allows it. A profile's own title counts as one
-//! with no rating: its person wrote it. The limit is on the library and on what starts from it;
-//! it closes neither the desktop nor a store's own window.
+//! the limit, launchers too, until the operator allows it. A profile's own title that no plugin
+//! found ([`GameEntry::by_hand`]) counts as one with no rating: its person may have written it. The
+//! limit is on the library and on what starts from it; it closes neither the desktop nor a store's
+//! own window.
 
 use super::*;
 use punktfunk_core::age_rating::AgeRating;
@@ -51,7 +52,7 @@ impl AgeLimit {
 
     /// `None` for a title within the limit, or with no limit set.
     pub(crate) fn standing(&self, g: &GameEntry) -> Option<AgeStanding> {
-        let ratings: &[AgeRating] = if g.own { &[] } else { &g.meta.age_ratings };
+        let ratings: &[AgeRating] = if g.by_hand { &[] } else { &g.meta.age_ratings };
         if self.limit?.admits(ratings) == Some(true) {
             return None;
         }
@@ -128,9 +129,11 @@ mod tests {
         assert_eq!(of(&game("steam:4", &[])), Some(AgeStanding::Allowed));
         // A launcher, and the host's own tile: neither has a rating.
         assert_eq!(of(&game(GAME_MODE_ID, &[])), Some(AgeStanding::Held));
-        // A person rates their own title as they like, so its rating counts for nothing.
+        // An own title counts by its rating, unless its person may have typed that rating.
         let mut own = game("own:3f9a0c1b2d4e", &["PEGI 3"]);
         own.own = true;
+        assert_eq!(of(&own), None);
+        own.by_hand = true;
         assert_eq!(of(&own), Some(AgeStanding::Held));
 
         let none = AgeLimit {

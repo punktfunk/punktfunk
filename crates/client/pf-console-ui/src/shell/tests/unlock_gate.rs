@@ -185,7 +185,7 @@ fn pending_on_an_unlock_dial_is_the_desktop_starting() {
     connect_locked(&mut s, &console, &row);
     sign_in(&mut s, "pw");
     launched(&mut s);
-    s.session_phase(SessionPhase::AwaitingApproval);
+    s.session_phase(SessionPhase::AwaitingApproval(""));
     let card = s.connect.card().expect("the connect card");
     assert_eq!(
         card.starting.as_deref(),
@@ -198,7 +198,7 @@ fn pending_on_an_unlock_dial_is_the_desktop_starting() {
     s.fake_clock = Some((10.0 + 60.0, 0.0));
     s.sync();
     launched(&mut s);
-    s.session_phase(SessionPhase::AwaitingApproval);
+    s.session_phase(SessionPhase::AwaitingApproval(""));
     let card = s.connect.card().expect("the connect card");
     assert!(card.approval && card.starting.is_none());
 }

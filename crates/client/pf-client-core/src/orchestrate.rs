@@ -238,6 +238,10 @@ impl ConnectPlan {
         if let Some(fp) = self.host.pin() {
             args.push(format!("--fp={fp}"));
         }
+        // Read only for a host with no record, as one trusted on first use has none yet.
+        if let Some(pq) = &self.host.pq {
+            args.push(format!("--pq={}", crate::trust::hex(pq)));
+        }
         if let Some(launch) = &self.launch {
             args.push(format!("--launch={launch}"));
         }
@@ -277,6 +281,7 @@ impl ConnectPlan {
                 host: self.host.addr.clone(),
                 port: self.host.port,
                 pin,
+                advert_pq: self.host.pq,
                 launch: self.launch.clone(),
                 profile: self.profile.clone(),
                 connect_timeout: Duration::from_secs(
@@ -314,6 +319,8 @@ pub struct UnknownHost {
     /// Fingerprint the link expects. Pre-fills the sheet so the first connect is
     /// verified, not blind TOFU.
     pub fp: Option<String>,
+    /// The ML-DSA-87 fingerprint the link expects. A request for access holds the host to it.
+    pub pq: Option<String>,
     pub launch: Option<String>,
     pub preset: Option<String>,
     /// The link's `as=`, as typed. It rides the pairing detour into the connect.
@@ -403,6 +410,7 @@ pub fn plan_from_link(
                     port: plan.host.port,
                     name: Some(plan.host.name),
                     fp: link.fp.clone(),
+                    pq: link.pq.clone(),
                     launch: link.launch.clone(),
                     preset: link.preset.clone(),
                     profile: link.as_profile.clone(),
@@ -433,6 +441,7 @@ pub fn plan_from_link(
             port,
             name,
             fp,
+            pq: link.pq.clone(),
             launch: link.launch.clone(),
             preset: link.preset.clone(),
             profile: link.as_profile.clone(),
@@ -688,8 +697,9 @@ impl ResolvedSpec {
 pub enum SessionEvent {
     /// First frame presented — the stream is up.
     Ready,
-    /// `{"awaiting_approval":{}}`: the host parked the dial for its operator.
-    AwaitingApproval,
+    /// `{"awaiting_approval":{"code":…}}`: the host parked the dial for its operator, who sees
+    /// this code beside the request. Empty from a session that names none.
+    AwaitingApproval(String),
     /// `{"start":{"stage":…,"percent":…}}`: what the host waits on before the first picture
     /// ([`crate::connect::start_line`]).
     Start(punktfunk_core::quic::StartStatus),
@@ -733,7 +743,10 @@ pub fn parse_session_line(line: &str) -> Option<SessionEvent> {
     let (name, body) = message.into_iter().next()?;
     match name.as_str() {
         "ready" => Some(SessionEvent::Ready),
-        "awaiting_approval" => Some(SessionEvent::AwaitingApproval),
+        "awaiting_approval" => {
+            let code = text(&body, "code").unwrap_or_default();
+            Some(SessionEvent::AwaitingApproval(code.to_string()))
+        }
         "start" => {
             use punktfunk_core::quic::{StartStage, StartStatus};
             let stage = number(&body, "stage").and_then(|s| u8::try_from(s).ok());
@@ -936,7 +949,8 @@ pub enum SessionLine<'a> {
         commands: &'a [&'a str],
     },
     Ready,
-    AwaitingApproval,
+    /// The code the host's operator sees beside this device's request.
+    AwaitingApproval(&'a str),
     Start(punktfunk_core::quic::StartStatus),
     /// `trust_rejected: None` leaves the field out, which readers take as `false`.
     Error {
@@ -989,7 +1003,9 @@ impl SessionLine<'_> {
         match *self {
             SessionLine::Hello { version, commands } => line("hello", &Hello { version, commands }),
             SessionLine::Ready => line("ready", &json!({})),
-            SessionLine::AwaitingApproval => line("awaiting_approval", &json!({})),
+            SessionLine::AwaitingApproval(code) => {
+                line("awaiting_approval", &json!({ "code": code }))
+            }
             SessionLine::Start(s) => {
                 let body = json!({ "stage": s.stage as u8, "percent": s.percent });
                 line("start", &body)
@@ -1242,8 +1258,29 @@ pub fn spawn_session(
     cancel: Option<CancelHandle>,
     on_event: impl FnMut(SessionEvent) + Send + 'static,
 ) -> Result<CancelHandle, String> {
+    spawn_session_with_unlock(plan, cancel, None, on_event)
+}
+
+/// [`spawn_session`] for a dial that carries `unlock` over `--unlock-stdin`.
+pub fn spawn_session_with_unlock(
+    plan: &ConnectPlan,
+    cancel: Option<CancelHandle>,
+    unlock: Option<punktfunk_core::quic::v2::msg::ProfileUnlock>,
+    on_event: impl FnMut(SessionEvent) + Send + 'static,
+) -> Result<CancelHandle, String> {
     let (cmd, spec_path) = session_command(plan);
-    let secrets = Secrets::of(plan, None);
+    spawn_session_with_cmd(cmd, spec_path, plan, cancel, unlock, on_event)
+}
+
+fn spawn_session_with_cmd(
+    cmd: Command,
+    spec_path: Option<std::path::PathBuf>,
+    plan: &ConnectPlan,
+    cancel: Option<CancelHandle>,
+    unlock: Option<punktfunk_core::quic::v2::msg::ProfileUnlock>,
+    on_event: impl FnMut(SessionEvent) + Send + 'static,
+) -> Result<CancelHandle, String> {
+    let secrets = Secrets::of(plan, unlock);
     let stderr = std::io::stderr();
     let slot = spawn_child_with(cmd, spec_path, cancel, stderr, secrets, on_event)?;
     tracing::info!(
@@ -1639,6 +1676,11 @@ mod tests {
             ]
         );
 
+        // The fingerprint of an advert goes with the pin, for a host the session has no record of.
+        plan.host.pq = Some([0xcd; 32]);
+        let pq = format!("--pq={}", "cd".repeat(32));
+        assert_eq!(plan.session_args()[2], pq);
+
         // A host's id led by `--` stays the value of its own element.
         plan.launch = Some("--browse".into());
         let args = plan.session_args();
@@ -1719,6 +1761,7 @@ mod tests {
         // Pure inputs — the test never touches the config directory.
         let catalog = PresetsFile::default();
         let base = Settings::default();
+        let pq = "cd".repeat(32);
         let plan =
             |url: &str| plan_from_link(&deeplink::parse(url).unwrap(), &known, &catalog, &base);
 
@@ -1769,7 +1812,7 @@ mod tests {
         // Unknown address: confirmation sheet, never auto-connect. Carries the claimed
         // name and expected pin so the first connect is verified, not TOFU.
         match plan(&format!(
-            "punktfunk://connect/10.0.0.9:7000?name=Studio&fp={fp}"
+            "punktfunk://connect/10.0.0.9:7000?name=Studio&fp={fp}&pq={pq}"
         ))
         .unwrap()
         {
@@ -1780,6 +1823,7 @@ mod tests {
                     port: 7000,
                     name: Some("Studio".into()),
                     fp: Some(fp.clone()),
+                    pq: Some(pq.clone()),
                     launch: None,
                     preset: None,
                     profile: None,
@@ -2333,8 +2377,12 @@ mod tests {
         assert_eq!(SessionLine::Ready.render(), r#"{"ready":{}}"#);
         assert_eq!(parse(SessionLine::Ready), Some(SessionEvent::Ready));
         assert_eq!(
-            parse(SessionLine::AwaitingApproval),
-            Some(SessionEvent::AwaitingApproval)
+            parse(SessionLine::AwaitingApproval("4F2A 91C3 07BE D512")),
+            Some(SessionEvent::AwaitingApproval("4F2A 91C3 07BE D512".into()))
+        );
+        assert_eq!(
+            parse_session_line(r#"{"awaiting_approval":{}}"#),
+            Some(SessionEvent::AwaitingApproval(String::new()))
         );
         use punktfunk_core::quic::{StartStage, StartStatus};
         for s in [
@@ -2789,5 +2837,68 @@ mod tests {
         assert_eq!(params(2.0, Some(1080)), ((1920, 1080), view));
         assert_eq!(params(2.0, Some(768)), ((1366, 768), None));
         assert_eq!(params(2.0, Some(720)), ((1280, 720), None));
+    }
+
+    /// `spawn_session_with_unlock` forwards `--unlock-stdin` and the encoded unlock frame to the
+    /// child when `Some(unlock)` is given, and leaves stdin empty with no flag when `None`.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_session_with_unlock_forwards_frame_over_stdin() {
+        let h = host(
+            "Desk",
+            "192.168.1.50",
+            "11111111-2222-4333-8444-555555555555",
+            &"ab".repeat(32),
+        );
+        let plan = ConnectPlan::resolve(
+            &h,
+            None,
+            None,
+            &PresetsFile::default(),
+            &Settings::default(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+
+        let run = |name: &str, unlock: Option<punktfunk_core::quic::v2::msg::ProfileUnlock>| {
+            let args_file = dir.path().join(format!("{name}.args"));
+            let stdin_file = dir.path().join(format!("{name}.stdin"));
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                "af=$1; sf=$2; shift 2; printf '%s\\n' \"$@\" > \"$af\"; cat > \"$sf\"",
+                "_",
+            ])
+            .arg(&args_file)
+            .arg(&stdin_file);
+            let (tx, rx) = std::sync::mpsc::channel();
+            spawn_session_with_cmd(cmd, None, &plan, None, unlock, move |ev| {
+                let _ = tx.send(ev);
+            })
+            .unwrap();
+            while let Ok(ev) = rx.recv() {
+                if matches!(ev, SessionEvent::Exited(_)) {
+                    break;
+                }
+            }
+            (
+                std::fs::read_to_string(&args_file).unwrap(),
+                std::fs::read(&stdin_file).unwrap(),
+            )
+        };
+
+        let unlock = crate::unlock::prompt_unlock(
+            punktfunk_core::quic::v2::msg::Zeroizing::new(b"s3cr3t".to_vec()),
+            false,
+            None,
+        )
+        .unwrap();
+        let (args, stdin) = run("with", Some(unlock));
+        assert!(args.lines().any(|a| a == UNLOCK_STDIN_ARG), "args: {args}");
+        let (_, back) = read_secrets(&stdin[..], false, true, false).unwrap();
+        assert_eq!(back.unwrap().secret.as_slice(), b"s3cr3t");
+
+        let (args, stdin) = run("without", None);
+        assert!(!args.lines().any(|a| a == UNLOCK_STDIN_ARG), "args: {args}");
+        assert!(stdin.is_empty());
     }
 }

@@ -84,8 +84,9 @@ pub(crate) enum Refusal {
     Ioctl,
     /// It completed with a short reply: the far side did adopt.
     ShortReply,
-    /// It completed and opened no encoder, with this status and the `noswap` stage.
-    Status(u32),
+    /// The next `asks` complete with no encoder, as Windows has assigned no swap chain. Each
+    /// takes the driver `held`.
+    NoSwapChain { asks: u32, held: Duration },
 }
 
 /// What the source asked of the far side, what the far side answers, and its encoder.
@@ -195,8 +196,13 @@ impl FarSide {
                     want: 56,
                 }))
             }
-            Some(Refusal::Status(status)) => {
-                reply.status = status;
+            Some(Refusal::NoSwapChain { asks, held }) => {
+                clock::advance(held);
+                self.refuse = (asks > 1).then_some(Refusal::NoSwapChain {
+                    asks: asks - 1,
+                    held,
+                });
+                reply.status = encode::SET_ENCODE_NO_DEVICE;
                 reply.name[..6].copy_from_slice(b"noswap");
                 return Ok(reply);
             }
@@ -359,6 +365,7 @@ pub(crate) fn params(width: u32, height: u32, hdr: bool, wire_seq_base: u32) -> 
         sdr_fp16: false,
         full_range: true,
         slices: 1,
+        single_reference: false,
         wire_chunk_bytes: 0,
         backends: [backend::AMF, 0, 0, 0],
         wire_seq_base,
@@ -600,6 +607,39 @@ pub(crate) mod sessions {
             (episode.stages[0].0, episode.stages[0].1),
             ("encoder_reset", "applied")
         );
+    }
+
+    /// A video pause closes the encoder. The source is no suspect in it, however long it lasts
+    /// and whatever moves on the desktop, nor when the next encoder opens.
+    #[test]
+    fn a_source_without_an_encoder_is_no_suspect() {
+        let hd = geometry(1920, 1080, PixelFormat::Nv12);
+        let mut s = Loop::new(EncoderSite::Driver, Supervision::Ladder, hd);
+        let moves = |s: &mut Loop, ticks: u32| {
+            for tick in 0..ticks {
+                clock::advance(STEP);
+                let local = Local {
+                    cursor_gap_px: 10_000,
+                    ..Local::default()
+                };
+                s.run(|src| src.tick(Some(hd), local, &mut NoRungs))
+                    .unwrap();
+                assert_eq!(s.class(), "healthy", "tick {tick}");
+                assert!(s.events().is_empty(), "tick {tick}");
+            }
+        };
+        s.open(hd);
+        s.far().frame(true);
+        moves(&mut s, 1);
+        s.enc = None;
+        assert_eq!(
+            s.far().open_generation(),
+            None,
+            "the far side encodes nothing"
+        );
+        moves(&mut s, 240);
+        s.open(hd);
+        moves(&mut s, 2);
     }
 
     /// A mirrored monitor's session with one access unit read.

@@ -27,10 +27,11 @@ ACTION!="remove", DEVPATH=="/devices/platform/vhci_hcd*/usb*/*", \
 # helper reads the account from its name.
 ACTION!="remove", SUBSYSTEM=="cuse", DEVPATH=="/devices/virtual/cuse/punktfunk!uinput-*", \
     IMPORT{program}="/usr/libexec/punktfunk/punktfunk-seats node-owner"
-# A real USB device's nodes, while a desk pad is lent: the helper hands a lent pad's nodes to
-# the seat its record names, makes a parked pad's and its keyboard and mouse nodes root's, and
-# says nothing of any device no record names.
-ACTION!="remove", SUBSYSTEMS=="usb", DEVPATH!="/devices/platform/vhci_hcd*", \
+# The nodes of a real USB device or a Bluetooth one, while a desk pad is lent: the helper hands
+# a lent pad's nodes to the seat its record names, makes a parked pad's and its keyboard and
+# mouse nodes root's, and says nothing of any device no record names. BlueZ makes most Bluetooth
+# pads through uhid, whose line above runs the helper too.
+ACTION!="remove", SUBSYSTEMS=="usb|bluetooth", DEVPATH!="/devices/platform/vhci_hcd*", \
     TEST=="/run/punktfunk/pads/lent", IMPORT{program}="/usr/libexec/punktfunk/punktfunk-seats node-owner"
 ACTION!="remove", SUBSYSTEM=="input|hidraw|usb|sound|tty|cuse", ENV{PF_SEAT_USER}=="?*", \
     OWNER:="$env{PF_SEAT_USER}", GROUP:="root", MODE:="0600", TAG-="uaccess", \

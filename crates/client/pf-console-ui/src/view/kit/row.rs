@@ -3,7 +3,7 @@
 
 use crate::anim::EntranceAt;
 use crate::render::{Look, Painter};
-use crate::theme::{space, Fonts, Frame};
+use crate::theme::{Fonts, Frame};
 use crate::widgets::heading::{self, Kind};
 use crate::widgets::{Control, RowLook, RowSpec, Slip, HEADER_H, HEADER_RISE, ROW_H, ROW_RISE};
 use skia_safe::{Canvas, Rect};
@@ -39,20 +39,24 @@ impl Painter for Row {
 
 /// The words over a group of rows. They move as the row under them does.
 #[derive(PartialEq)]
-pub(super) struct Heading(pub(super) &'static str);
+pub(super) struct Heading {
+    pub(super) words: &'static str,
+    /// Between two rows of the list, design units.
+    pub(super) gap: f64,
+}
 
 impl Painter for Heading {
     /// With the gap under it, it takes the room a list has over a group.
     fn measure(&self, _: &Fonts, _: f64, width: Option<f32>) -> (f32, f32) {
-        (width.unwrap_or(0.0), (HEADER_H - space::ROW_GAP) as f32)
+        (width.unwrap_or(0.0), (HEADER_H - self.gap) as f32)
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
         let EntranceAt { travel, .. } = look.arrived;
         let base = f64::from(rect.bottom)
             + look.recoil
-            + ((1.0 - travel) * ROW_RISE - (HEADER_RISE - space::ROW_GAP)) * k;
+            + ((1.0 - travel) * ROW_RISE - (HEADER_RISE - self.gap)) * k;
         let x = f64::from(rect.left) + 16.0 * k;
-        heading::draw(canvas, ui, fonts, Kind::Group, None, self.0, x, base, k);
+        heading::draw(canvas, ui, fonts, Kind::Group, None, self.words, x, base, k);
     }
 }

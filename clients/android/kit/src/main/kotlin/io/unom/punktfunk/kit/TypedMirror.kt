@@ -3,7 +3,8 @@ package io.unom.punktfunk.kit
 /**
  * The per-transition plane's change ledger, shared by every capture link ([DsCapture],
  * [Sc2Capture]): a parsed state goes out as button transitions and axis values ON CHANGE ONLY,
- * so a 250 Hz report rate does not become 250 Hz of identical wire events.
+ * so a 250 Hz report rate does not become 250 Hz of identical wire events. The left stick also
+ * aims an open ring, which no axis value reaches.
  */
 internal class TypedMirror {
     private var wireButtons = 0
@@ -27,6 +28,7 @@ internal class TypedMirror {
             changed = changed and bit.inv()
         }
         wireButtons = buttons
+        p.aim(lsX, lsY)
         axis(p, Gamepad.AXIS_LS_X, lsX)
         axis(p, Gamepad.AXIS_LS_Y, lsY)
         axis(p, Gamepad.AXIS_RS_X, rsX)

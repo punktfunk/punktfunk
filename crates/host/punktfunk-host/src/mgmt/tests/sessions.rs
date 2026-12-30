@@ -561,6 +561,33 @@ async fn status_reflects_runtime_state() {
     assert!(!body.to_string().contains("gcm"));
 }
 
+/// A launcher still opening reads `launching`, which holds a client's cover over the stream. The
+/// host can't end a launcher, so not even the operator is offered it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_launcher_that_is_opening_is_not_offered_to_end() {
+    use crate::gamelease::{LauncherWindows, WindowSource};
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    let app = test_app(test_state(), None);
+    for launcher in [true, false] {
+        let mut req = crate::gamelease::tests::req("steam:ui", Default::default(), true);
+        req.launcher = launcher;
+        req.window = LauncherWindows::never()
+            .filter(|_| launcher)
+            .map(WindowSource::Launcher);
+        let lease = crate::gamelease::open(req, Box::new(|| {}));
+        let _session = crate::session_status::register(crate::session_status::Registration {
+            game: Some(lease.shared()),
+            ..crate::session_status::Registration::fake("test-client")
+        });
+        let (_, body) = send(&app, get_req("/api/v1/status")).await;
+        let row = &body["games"][0];
+        let state = if launcher { "launching" } else { "running" };
+        assert_eq!(row["state"], state, "{row}");
+        assert_eq!(row["endable"] == true, !launcher, "{row}");
+    }
+}
+
 #[tokio::test]
 async fn stop_session_clears_runtime_state() {
     // This route quits every live native session, a sibling test's included.
@@ -639,6 +666,35 @@ async fn stop_session_for_power_closes_as_power() {
     assert!(closing.has_changed().unwrap() && later.has_changed().unwrap());
     assert!(*later.borrow_and_update(), "the second stop closes typed");
     crate::power::set_closing(false);
+}
+
+/// A door taking a seat over for another device ends the seat host's sessions as taken, not
+/// as a quit: the desktop and its game stay for the device taking over. A controller's session
+/// goes on: it holds no screen.
+#[tokio::test]
+async fn stop_session_for_a_take_over_ends_as_stolen() {
+    use crate::events::SessionEndReason;
+    use crate::session_status::pads;
+    let _registry = crate::session_status::tests::REGISTRY.lock().await;
+    let app = test_app(test_state(), None);
+    let (_g, live) = crate::session_status::tests::fake_session("aabbccddeeff");
+    let pad = crate::lifecycle::Lifecycle::new();
+    let _pad = pads::register(pads::PadSession {
+        id: crate::session_status::next_id(),
+        life: pad.clone(),
+        controls: crate::session_status::SessionControls::open(),
+        client: "112233445566".into(),
+        client_name: None,
+        plane: crate::events::Plane::Native,
+        started: std::time::Instant::now(),
+    });
+    let del = axum::http::Request::delete("/api/v1/session?reason=taken&by=c0ffee")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&app, del).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(live.reason(), Some(SessionEndReason::Stolen));
+    assert!(!live.quit_flag().load(Ordering::SeqCst));
+    assert_eq!(pad.reason(), None, "the controller stays");
 }
 
 /// A paired device with the launch grant, and its call from this machine: the rest of the

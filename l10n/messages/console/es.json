@@ -291,7 +291,8 @@
 	"console_palette_sage": "Salvia",
 	"console_palette_meadow": "Prado",
 	"console_palette_lagoon": "Laguna",
-	"console_palette_title": "Fondo",
+	"console_style_title": "Personalizar",
+	"console_style_original_hint": "Clics suaves en el altavoz del mando, si tiene uno.",
 	"console_palette_tone_light": "claro",
 	"console_palette_tone_dark": "oscuro",
 	"console_palette_selected": "seleccionado",
@@ -328,7 +329,6 @@
 	"console_switch_applet_mode": "Punktfunk se abrió desde el Álbum, así que tiene poca memoria y puede cerrarse. Mantén pulsado {button} mientras inicias un juego para abrirlo con toda la memoria.",
 	"console_pad_fallback_name": "Mando",
 	"console_pad_player": "Jugador {number}",
-	"console_pad_switch_detail": "Por Bluetooth, un Steam Controller necesita «Passthrough de Steam Controller 2» para aparecer.",
 	"console_pad_none_line_see_card": "¿Falta uno? Mira en «¿No aparece?»",
 	"console_pad_link_usb": "USB",
 	"console_pad_link_bluetooth": "Bluetooth",
@@ -415,5 +415,12 @@
 	"console_side_moved_here": "El jugador {number} juega ahora en esta zona",
 	"console_side_no_controller_body": "Otro jugador puede pasarse aquí desde «Pantalla dividida».",
 	"console_side_second_stream_title": "No se pudo iniciar una segunda transmisión",
-	"console_side_second_stream_body": "La otra transmisión sigue. Únete a una zona donde ya se está jugando."
+	"console_side_second_stream_body": "La otra transmisión sigue. Únete a una zona donde ya se está jugando.",
+	"console_power_sleep": "Suspender",
+	"console_power_sleep_both": "Suspender este dispositivo y {host}",
+	"console_power_restart": "Reiniciar",
+	"console_power_shutdown": "Apagar",
+	"console_power_exit": "Salir al escritorio",
+	"console_power_unsupported": "Este dispositivo no lo admite",
+	"console_power_refused": "Quizá haya otra sesión abierta o una app lo impida"
 }
