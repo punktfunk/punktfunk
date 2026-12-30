@@ -356,7 +356,7 @@ impl Typed {
             return None;
         }
         let raw = |o: usize| [0, 2, 4].map(|i| i32::from(i16_at(r, at + o + i)));
-        let (accel, gyro) = (raw(0), raw(6));
+        let (accel, mut gyro) = (raw(0), raw(6));
         if (accel, gyro) == ([0; 3], [0; 3]) {
             return std::mem::take(&mut self.turning).then_some(RichInput::Motion {
                 pad,
@@ -368,6 +368,9 @@ impl Typed {
             if self.clock.replace(clock).is_none_or(|last| last == clock) {
                 return None;
             }
+        }
+        if is_classic(r) {
+            gyro[1] = -gyro[1]; // SDL and hid-steam read this axis against the newer pads' sign
         }
         let gyro = steam_to_wire(gyro, 2000 * MOTION_GYRO_LSB_PER_DEG_S);
         self.accel = steam_to_wire(accel, 2 * MOTION_ACCEL_LSB_PER_G);
@@ -737,7 +740,8 @@ mod tests {
         f.declare(Some(GamepadPref::DualSense), true);
         let mut r = classic(0);
         r[28..40].copy_from_slice(&touched(ID_STATE, 0, (0, 0), 0)[34..46]);
-        assert_eq!(typed(&mut f, &r), Some(moving), "a 2015 pad");
+        let rolled = motion([20_000, 0, -10_000], [0, 10_000, 10_000]);
+        assert_eq!(typed(&mut f, &r), Some(rolled), "a 2015 pad");
         let on = f.imu_on.take_owed().expect("asked at once");
         assert_eq!((on.len(), &on[..6]), (65, &[0, 0x87, 3, 0x30, 0x18, 0][..]));
 
