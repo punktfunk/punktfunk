@@ -329,7 +329,9 @@ impl VkBridge {
     }
 
     /// Import the host's NVENC slot (an OPAQUE_FD export of its Vulkan memory) as a storage
-    /// buffer. Replaces an earlier import under the same id. Takes the fd.
+    /// buffer. Replaces an earlier import under the same id. Takes the fd. The buffer is created
+    /// as the exporter's: `size` and [`SLOT_USAGE`](crate::imp::vkslot::SLOT_USAGE) give the same
+    /// requirements, so the allocation size and the memory type match the export.
     pub fn register_slot(&mut self, id: u32, fd: OwnedFd, size: u64) -> Result<()> {
         // SAFETY: raw Vulkan on this bridge's own device: every info struct is a local that
         // outlives the call, each fallible step destroys what it created, and `device_wait_idle`
@@ -343,11 +345,7 @@ impl VkBridge {
                 .create_buffer(
                     &vk::BufferCreateInfo::default()
                         .size(size)
-                        // TRANSFER_DST: a producer NV12/P010 is copied in, not converted.
-                        .usage(
-                            vk::BufferUsageFlags::STORAGE_BUFFER
-                                | vk::BufferUsageFlags::TRANSFER_DST,
-                        )
+                        .usage(crate::imp::vkslot::SLOT_USAGE)
                         .push_next(&mut ext),
                     None,
                 )
