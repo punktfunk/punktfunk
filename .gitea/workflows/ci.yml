@@ -231,9 +231,19 @@ jobs:
           # its debris and a push replaces it.
           key: cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-target-debug-v4-${{ env.rustc }}-
+      # actions/cache drops a download after five silent seconds and never asks again. The cache
+      # server's disk stalls that long under load, and a cold build costs 35 GB and half an hour.
+      - name: Restore target, second try
+        id: target2
+        if: steps.target.outputs.cache-hit == ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-target-debug-v4-${{ env.rustc }}-
       # One full build is 19 GB, two are 33 or more.
       - name: Drop a partial or doubled target restore
-        run: sh scripts/ci/drop-partial-target.sh "${{ steps.target.outputs.cache-hit }}" "cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}" 25000
+        run: sh scripts/ci/drop-partial-target.sh "${{ steps.target.outputs.cache-hit || steps.target2.outputs.cache-hit }}" "cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}" 25000
 
       # Cargo judges path crates by mtime, and this checkout is new. Every job that saves this
       # target cache must run this first: scripts/ci/src-mtimes.rs.
