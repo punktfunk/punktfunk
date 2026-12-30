@@ -385,7 +385,7 @@ impl CpuPlanarFrame {
     ///
     /// Refuses rather than truncates: a short plane is a geometry disagreement,
     /// and reading the rows that are there would paint uninitialized memory.
-    pub(crate) fn from_i420(
+    pub fn from_i420(
         width: u32,
         height: u32,
         planes: [&[u8]; 3],

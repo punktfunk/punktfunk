@@ -595,11 +595,35 @@ impl ScalePass {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use punktfunk_core::video_fit::{place, VideoFit};
 
     type Px = [f32; 4];
+
+    /// PQ signal in 0..1 to nits.
+    pub(crate) fn pq_to_nits(e: f64) -> f64 {
+        let p = e.max(0.0).powf(1.0 / 78.84375);
+        10_000.0
+            * ((p - 0.8359375).max(0.0) / (18.8515625 - 18.6875 * p)).powf(1.0 / 0.1593017578125)
+    }
+
+    /// Nits to PQ signal in 0..1.
+    pub(crate) fn nits_to_pq(n: f64) -> f64 {
+        let p = (n / 10_000.0).clamp(0.0, 1.0).powf(0.1593017578125);
+        ((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p)).powf(78.84375)
+    }
+
+    /// One `A2B10G10R10` texel, opaque, from 10-bit R, G and B codes.
+    pub(crate) fn pack10(c: [u32; 3]) -> [u8; 4] {
+        (3 << 30 | c[2] << 20 | c[1] << 10 | c[0]).to_le_bytes()
+    }
+
+    /// The 10-bit R, G and B codes of an `A2B10G10R10` texel.
+    pub(crate) fn unpack10(px: [u8; 4]) -> [u32; 3] {
+        let v = u32::from_le_bytes(px);
+        [v & 1023, v >> 10 & 1023, v >> 20 & 1023]
+    }
 
     /// `scale.frag`'s arithmetic on the CPU, pass for pass. Pixel centres sit at +0.5, as
     /// `gl_FragCoord` does.
@@ -856,9 +880,9 @@ mod tests {
         }
     }
 
-    /// A headless device, one frame at a time. Test-only; nothing here is reused by the
-    /// presenter.
-    mod gpu {
+    /// A headless device, one frame at a time, for the tests of the passes that draw into the
+    /// swapchain image. Test-only; nothing here is reused by the presenter.
+    pub(crate) mod gpu {
         use super::super::{Filter, ScalePass};
         use crate::vk::gpu::{allocate, barrier};
         use anyhow::{Context as _, Result};
@@ -867,11 +891,19 @@ mod tests {
 
         const FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
+        /// An image of 4-byte texels: what it holds, its size and its format.
+        pub struct Texels<'a> {
+            /// Empty: the image starts undefined.
+            pub px: &'a [[u8; 4]],
+            pub size: (u32, u32),
+            pub format: vk::Format,
+        }
+
         pub struct Gpu {
             _entry: ash::Entry,
             instance: ash::Instance,
-            device: ash::Device,
-            mem_props: vk::PhysicalDeviceMemoryProperties,
+            pub device: ash::Device,
+            pub mem_props: vk::PhysicalDeviceMemoryProperties,
             queue: vk::Queue,
             pool: vk::CommandPool,
         }
@@ -882,8 +914,13 @@ mod tests {
                 unsafe {
                     let entry = ash::Entry::load()?;
                     let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_1);
+                    // The overlay pass ends in PRESENT_SRC, a layout of the swapchain extension.
+                    let surface = [ash::khr::surface::NAME.as_ptr()];
+                    let swapchain = [ash::khr::swapchain::NAME.as_ptr()];
                     let instance = entry.create_instance(
-                        &vk::InstanceCreateInfo::default().application_info(&app),
+                        &vk::InstanceCreateInfo::default()
+                            .application_info(&app)
+                            .enabled_extension_names(&surface),
                         None,
                     )?;
                     let (pdev, qfi) = instance
@@ -903,7 +940,9 @@ mod tests {
                         .queue_priorities(&priorities)];
                     let device = instance.create_device(
                         pdev,
-                        &vk::DeviceCreateInfo::default().queue_create_infos(&queues),
+                        &vk::DeviceCreateInfo::default()
+                            .queue_create_infos(&queues)
+                            .enabled_extension_names(&swapchain),
                         None,
                     )?;
                     let pool = device.create_command_pool(
@@ -923,6 +962,7 @@ mod tests {
 
             fn image(
                 &self,
+                format: vk::Format,
                 (w, h): (u32, u32),
                 usage: vk::ImageUsageFlags,
             ) -> Result<(vk::Image, vk::DeviceMemory, vk::ImageView)> {
@@ -931,7 +971,7 @@ mod tests {
                     let image = self.device.create_image(
                         &vk::ImageCreateInfo::default()
                             .image_type(vk::ImageType::TYPE_2D)
-                            .format(FORMAT)
+                            .format(format)
                             .extent(vk::Extent3D {
                                 width: w,
                                 height: h,
@@ -954,7 +994,7 @@ mod tests {
                         &vk::ImageViewCreateInfo::default()
                             .image(image)
                             .view_type(vk::ImageViewType::TYPE_2D)
-                            .format(FORMAT)
+                            .format(format)
                             .subresource_range(range()),
                         None,
                     )?;
@@ -987,6 +1027,27 @@ mod tests {
                 }
             }
 
+            /// `pass` over the whole of `view`, for as long as the caller's draw needs it.
+            pub fn framebuffer(
+                &self,
+                pass: vk::RenderPass,
+                view: vk::ImageView,
+                (w, h): (u32, u32),
+            ) -> Result<vk::Framebuffer> {
+                // SAFETY: test harness; the caller destroys it.
+                Ok(unsafe {
+                    self.device.create_framebuffer(
+                        &vk::FramebufferCreateInfo::default()
+                            .render_pass(pass)
+                            .attachments(&[view])
+                            .width(w)
+                            .height(h)
+                            .layers(1),
+                        None,
+                    )
+                }?)
+            }
+
             /// Upload `src`, run [`ScalePass`] with `filter` into a `view`-sized RGBA8 target,
             /// read it back.
             pub fn run(
@@ -999,109 +1060,105 @@ mod tests {
             ) -> Result<Vec<[u8; 4]>> {
                 let d = &self.device;
                 let mut scale = ScalePass::new(d, FORMAT)?;
-                let (src_img, src_mem, src_view) = self.image(
-                    frame,
-                    vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
-                )?;
-                let (dst_img, dst_mem, dst_view) = self.image(
-                    view,
-                    vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
-                )?;
-                let (up, up_mem) =
-                    self.buffer(src.len() * 4, vk::BufferUsageFlags::TRANSFER_SRC)?;
-                let (down, down_mem) = self.buffer(
-                    (view.0 * view.1 * 4) as usize,
-                    vk::BufferUsageFlags::TRANSFER_DST,
-                )?;
-                scale.prepare(d, &self.mem_props, frame.1, p, src_view, filter)?;
+                let mut fb = vk::Framebuffer::null();
+                let src = Texels {
+                    px: src,
+                    size: frame,
+                    format: FORMAT,
+                };
+                let target = Texels {
+                    px: &[],
+                    size: view,
+                    format: FORMAT,
+                };
+                let end = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+                let out = self.draw(&src, &target, end, |cmd, src_view, (_, dst_view)| {
+                    scale.prepare(d, &self.mem_props, frame.1, p, src_view, filter)?;
+                    fb = self.framebuffer(scale.pass.render_pass, dst_view, view)?;
+                    let extent = vk::Extent2D {
+                        width: view.0,
+                        height: view.1,
+                    };
+                    // SAFETY: test harness; `cmd` is recording and `fb` lives past the wait.
+                    unsafe { scale.record(d, cmd, frame, p, fb, extent, filter) };
+                    Ok(())
+                })?;
+                // SAFETY: test harness; `draw` waited the queue idle.
+                unsafe { d.destroy_framebuffer(fb, None) };
+                scale.destroy(d);
+                Ok(out)
+            }
+
+            /// Upload `src` and what `target` holds, let `record` draw from the one view into
+            /// the other image, and read that back from the `end` layout the draw leaves it in.
+            pub fn draw(
+                &self,
+                src: &Texels<'_>,
+                target: &Texels<'_>,
+                end: vk::ImageLayout,
+                record: impl FnOnce(
+                    vk::CommandBuffer,
+                    vk::ImageView,
+                    (vk::Image, vk::ImageView),
+                ) -> Result<()>,
+            ) -> Result<Vec<[u8; 4]>> {
+                let d = &self.device;
+                let sampled = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+                let drawn = vk::ImageUsageFlags::COLOR_ATTACHMENT
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+                    | vk::ImageUsageFlags::TRANSFER_DST;
+                let (src_img, src_mem, src_view) = self.image(src.format, src.size, sampled)?;
+                let (dst_img, dst_mem, dst_view) = self.image(target.format, target.size, drawn)?;
+                let texels = (target.size.0 * target.size.1) as usize;
+                let (down, down_mem) =
+                    self.buffer(texels * 4, vk::BufferUsageFlags::TRANSFER_DST)?;
+                let copy = |(width, height)| {
+                    vk::BufferImageCopy::default()
+                        .image_subresource(
+                            vk::ImageSubresourceLayers::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .layer_count(1),
+                        )
+                        .image_extent(vk::Extent3D {
+                            width,
+                            height,
+                            depth: 1,
+                        })
+                };
+                let mut uploads = Vec::new();
                 // SAFETY: test harness; one command buffer, waited to completion before any
                 // destroy below.
                 unsafe {
-                    let ptr =
-                        d.map_memory(up_mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?;
-                    std::ptr::copy_nonoverlapping(
-                        src.as_ptr().cast::<u8>(),
-                        ptr.cast(),
-                        src.len() * 4,
-                    );
-                    d.unmap_memory(up_mem);
-                    let fb = d.create_framebuffer(
-                        &vk::FramebufferCreateInfo::default()
-                            .render_pass(scale.pass.render_pass)
-                            .attachments(&[dst_view])
-                            .width(view.0)
-                            .height(view.1)
-                            .layers(1),
-                        None,
-                    )?;
                     let cmd = d.allocate_command_buffers(
                         &vk::CommandBufferAllocateInfo::default()
                             .command_pool(self.pool)
                             .command_buffer_count(1),
                     )?[0];
                     d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default())?;
-                    let layers = vk::ImageSubresourceLayers::default()
-                        .aspect_mask(vk::ImageAspectFlags::COLOR)
-                        .layer_count(1);
-                    barrier(
-                        d,
-                        cmd,
-                        src_img,
-                        vk::ImageLayout::UNDEFINED,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    );
-                    d.cmd_copy_buffer_to_image(
-                        cmd,
-                        up,
-                        src_img,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        &[vk::BufferImageCopy::default()
-                            .image_subresource(layers)
-                            .image_extent(vk::Extent3D {
-                                width: frame.0,
-                                height: frame.1,
-                                depth: 1,
-                            })],
-                    );
-                    barrier(
-                        d,
-                        cmd,
-                        src_img,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    );
-                    scale.record(
-                        d,
-                        cmd,
-                        frame,
-                        p,
-                        fb,
-                        vk::Extent2D {
-                            width: view.0,
-                            height: view.1,
-                        },
-                        filter,
-                    );
-                    barrier(
-                        d,
-                        cmd,
-                        dst_img,
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    );
-                    d.cmd_copy_image_to_buffer(
-                        cmd,
-                        dst_img,
-                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                        down,
-                        &[vk::BufferImageCopy::default()
-                            .image_subresource(layers)
-                            .image_extent(vk::Extent3D {
-                                width: view.0,
-                                height: view.1,
-                                depth: 1,
-                            })],
-                    );
+                    let reads = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+                    let draws = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+                    for (texels, image, ready) in [(src, src_img, reads), (target, dst_img, draws)]
+                    {
+                        if texels.px.is_empty() {
+                            continue;
+                        }
+                        let bytes = texels.px.as_flattened();
+                        let (up, up_mem) =
+                            self.buffer(bytes.len(), vk::BufferUsageFlags::TRANSFER_SRC)?;
+                        uploads.push((up, up_mem));
+                        let ptr =
+                            d.map_memory(up_mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?;
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast(), bytes.len());
+                        d.unmap_memory(up_mem);
+                        let filled = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+                        barrier(d, cmd, image, vk::ImageLayout::UNDEFINED, filled);
+                        d.cmd_copy_buffer_to_image(cmd, up, image, filled, &[copy(texels.size)]);
+                        barrier(d, cmd, image, filled, ready);
+                    }
+                    record(cmd, src_view, (dst_img, dst_view))?;
+                    let read = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+                    barrier(d, cmd, dst_img, end, read);
+                    d.cmd_copy_image_to_buffer(cmd, dst_img, read, down, &[copy(target.size)]);
                     d.end_command_buffer(cmd)?;
                     d.queue_submit(
                         self.queue,
@@ -1111,7 +1168,7 @@ mod tests {
                     d.queue_wait_idle(self.queue)?;
                     let ptr =
                         d.map_memory(down_mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?;
-                    let mut out = vec![[0u8; 4]; (view.0 * view.1) as usize];
+                    let mut out = vec![[0u8; 4]; texels];
                     std::ptr::copy_nonoverlapping(
                         ptr.cast::<u8>(),
                         out.as_mut_ptr().cast(),
@@ -1119,8 +1176,8 @@ mod tests {
                     );
                     d.unmap_memory(down_mem);
                     d.free_command_buffers(self.pool, &[cmd]);
-                    d.destroy_framebuffer(fb, None);
-                    for (b, m) in [(up, up_mem), (down, down_mem)] {
+                    uploads.push((down, down_mem));
+                    for (b, m) in uploads {
                         d.destroy_buffer(b, None);
                         d.free_memory(m, None);
                     }
@@ -1129,7 +1186,6 @@ mod tests {
                         d.destroy_image(i, None);
                         d.free_memory(m, None);
                     }
-                    scale.destroy(d);
                     Ok(out)
                 }
             }

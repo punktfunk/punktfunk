@@ -201,10 +201,13 @@ enum DirectSrc {
     Pyro,
 }
 
-/// Premultiplied-alpha quad blended over the swapchain image after the video blit.
-/// Recorded only when an overlay frame arrives.
+/// The premultiplied overlay drawn over the swapchain image after the video. Recorded only
+/// when an overlay frame arrives.
 #[derive(Default)]
 struct OverlayPipe {
+    /// An HDR10 swapchain: the pass reads the video under the overlay and writes the mix,
+    /// where an SDR one blends.
+    pq: bool,
     pass: gpu::Pass,
     desc_set: vk::DescriptorSet,
 }
