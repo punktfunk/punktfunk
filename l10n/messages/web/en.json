@@ -1883,7 +1883,7 @@
 	"profiles_add_failed": "Couldn't add the profile",
 	"profiles_outcome_desktop_hint": "A Windows desktop of its own, with its own sign-ins.",
 	"profiles_outcome_seats_off": "Turn seats on first",
-	"profiles_outcome_needs_server": "Needs Windows Server",
+	"profiles_outcome_needs_server": "This edition of Windows runs one desktop at a time",
 	"profiles_outcome_account": "Own account (take turns)",
 	"profiles_outcome_account_hint": "Its own Windows account, Steam and saves. One person streams at a time.",
 	"profiles_outcome_account_none": "Create a Windows account on the host first, then sign in to it once.",

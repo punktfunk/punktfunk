@@ -160,7 +160,8 @@ whose account is an administrator.
 
 Windows 11 runs one desktop at a time. This limit comes from Microsoft, not from Punktfunk: seats
 themselves work on Windows 11. While the limit is in place, **Own desktop** stays grayed out, with
-**Needs Windows Server** under it, and people can [take turns](/docs/profiles#on-windows).
+**This edition of Windows runs one desktop at a time** under it, and people can
+[take turns](/docs/profiles#on-windows).
 
 Third-party tools patch Windows to lift the limit, for example a Remote Desktop wrapper such as
 TermWrap. Punktfunk doesn't include, install or recommend one, for two reasons:

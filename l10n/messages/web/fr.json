@@ -1731,7 +1731,7 @@
 	"profiles_add_failed": "Impossible d’ajouter le profil",
 	"profiles_outcome_desktop_hint": "Un bureau Windows dédié, avec ses propres connexions.",
 	"profiles_outcome_seats_off": "Activez d’abord les postes",
-	"profiles_outcome_needs_server": "Nécessite Windows Server",
+	"profiles_outcome_needs_server": "Cette édition de Windows n’exécute qu’un bureau à la fois",
 	"profiles_outcome_account": "Compte personnel (à tour de rôle)",
 	"profiles_outcome_account_hint": "Son propre compte Windows, son Steam et ses sauvegardes. Une seule personne joue en streaming à la fois.",
 	"profiles_outcome_account_none": "Créez d’abord un compte Windows sur l’hôte, puis ouvrez une session avec ce compte une première fois.",

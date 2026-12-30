@@ -1683,7 +1683,7 @@
 	"profiles_add_failed": "Das Profil konnte nicht hinzugefügt werden",
 	"profiles_outcome_desktop_hint": "Ein eigener Windows-Desktop mit eigenen Anmeldungen.",
 	"profiles_outcome_seats_off": "Schalte zuerst Seats ein",
-	"profiles_outcome_needs_server": "Braucht Windows Server",
+	"profiles_outcome_needs_server": "Diese Windows-Edition führt nur einen Desktop gleichzeitig aus",
 	"profiles_outcome_account": "Eigenes Konto (abwechselnd)",
 	"profiles_outcome_account_hint": "Eigenes Windows-Konto, eigenes Steam und eigene Spielstände. Es streamt immer nur eine Person.",
 	"profiles_outcome_account_none": "Lege zuerst ein Windows-Konto auf dem Host an und melde dich einmal damit an.",

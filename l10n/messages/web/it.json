@@ -1731,7 +1731,7 @@
 	"profiles_add_failed": "Impossibile aggiungere il profilo",
 	"profiles_outcome_desktop_hint": "Un desktop Windows tutto suo, con i propri accessi.",
 	"profiles_outcome_seats_off": "Attiva prima le postazioni",
-	"profiles_outcome_needs_server": "Richiede Windows Server",
+	"profiles_outcome_needs_server": "Questa edizione di Windows esegue un solo desktop alla volta",
 	"profiles_outcome_account": "Account dedicato (a turno)",
 	"profiles_outcome_account_hint": "Un account Windows tutto suo, con Steam e salvataggi propri. Gioca una persona alla volta.",
 	"profiles_outcome_account_none": "Crea prima un account Windows sull’host, poi accedici una volta.",
