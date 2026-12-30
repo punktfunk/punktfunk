@@ -104,6 +104,10 @@ it again to let it go.
 On Android 9 and 10 the row is at the top of the screen. On an iPad with a keyboard attached, the
 row shows alone at the bottom.
 
+In **Direct pointer** and **Touch passthrough** on an iPhone or iPad, the picture moves up while the
+keyboard covers it, so the place you last touched stays in view. It follows once you lift your
+finger, and goes back when the keyboard closes. In **Trackpad** it stays where it is.
+
 To choose what is in the row, open **Quick actions** in settings, then **Keyboard row**. Each button
 is a key or a quick action: tap one to change it. To move one, hold and drag it on Android, or tap
 **Edit** on an iPhone or iPad. **Show keyboard row** turns the whole row off.

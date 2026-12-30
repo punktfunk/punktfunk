@@ -41,6 +41,8 @@ struct SideView<Shell: View>: View {
     /// What the screen's rounded corners and the camera take from each side of the session, which
     /// ignores it.
     @State private var safeArea = EdgeInsets()
+    /// The window row a keyboard starts at, infinite without one.
+    @State private var keyboardTop = CGFloat.infinity
 
     private var model: SessionModel { side.model }
     private var ring: RingState { side.ring }
@@ -397,7 +399,7 @@ struct SideView<Shell: View>: View {
             StreamScene(
                 model: model, ring: ring,
                 captureEnabled: owner.streamTakesInput, keyboard: keyboard, split: split,
-                statsVerbosity: statsVerbosity, safeArea: safeArea,
+                statsVerbosity: statsVerbosity, safeArea: safeArea, keyboardTop: keyboardTop,
                 showTouchExit: $side.showTouchExit)
                 // Blur the live stream during the trust prompt (heavy) and during a resize (lighter
                 // — the deliberate "hold on" while the host rebuilds its pipeline and the decoder
@@ -466,6 +468,10 @@ struct SideView<Shell: View>: View {
         .ignoresSafeArea()
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeArea = $0 }
         .ignoresSafeArea(.keyboard) // typing must not move the statistics
+        // Out here the safe area ends at the keyboard. Its key row alone hides next to nothing.
+        .onGeometryChange(for: CGFloat.self) {
+            $0.safeAreaInsets.bottom > 100 ? $0.frame(in: .global).maxY : .infinity
+        } action: { keyboardTop = $0 }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         #else

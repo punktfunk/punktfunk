@@ -68,7 +68,7 @@ public struct StreamView: UIViewControllerRepresentable {
     private let captureEnabled: Bool
     private let onCaptureChange: ((Bool) -> Void)?
     private let onShortcut: ((Shortcuts.Action, Shortcuts.Phase) -> Void)?
-    private let onDial: ((DialEvent) -> Void)?
+    private var onDial: ((DialEvent) -> Void)?
     private let onFrame: (@Sendable (AccessUnit) -> Void)?
     private let onSessionEnd: (@Sendable () -> Void)?
     private let onResizeTarget: ResizeTarget?
@@ -79,6 +79,7 @@ public struct StreamView: UIViewControllerRepresentable {
     #endif
     #if os(iOS)
     private var keyRowClient: KeyRowClient?
+    private var lift: KeyboardLift?
     #endif
 
     /// `onShortcut` (main queue) is a keyboard shortcut that fired on an iPad keyboard, as on
@@ -123,6 +124,24 @@ public struct StreamView: UIViewControllerRepresentable {
         view.keyRowClient = client
         return view
     }
+
+    /// Lifts the picture clear of a keyboard that starts at `row` of the window.
+    @MainActor public func clear(ofKeyboardAt row: CGFloat, by lift: KeyboardLift) -> some View {
+        var view = self
+        view.lift = lift
+        view.onDial = onDial.map { dial in { dial($0.raised(by: lift.height)) } }
+        return view.offset(y: -lift.height)
+            .animation(
+                UIAccessibility.isReduceMotionEnabled ? nil : .easeOut(duration: 0.25), value: lift.height)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { lift.top = $0 }
+            .onGeometryChange(for: CGFloat.self) {
+                let frame = $0.frame(in: .global)
+                return row < frame.maxY ? row - frame.minY : .infinity
+            } action: { lift.free = $0 }
+            // The Touch mode action may have left the modes that lift.
+            .onReceive(NotificationCenter.default.publisher(
+                for: .punktfunkStreamSlot, object: connection)) { _ in lift.settle() }
+    }
     #endif
 
     public func makeUIViewController(context: Context) -> StreamViewController {
@@ -139,6 +158,7 @@ public struct StreamView: UIViewControllerRepresentable {
         controller.onDecodedSize = onDecodedSize
         #if os(iOS)
         controller.keyRowClient = keyRowClient
+        controller.lift = lift
         #endif
         controller.start(connection: connection, onFrame: onFrame, onSessionEnd: onSessionEnd)
         return controller
@@ -272,6 +292,7 @@ public final class StreamViewController: StreamViewControllerBase {
     var keyRowClient: KeyRowClient? {
         didSet { if isViewLoaded { streamView.keyRowClient = keyRowClient } }
     }
+    var lift: KeyboardLift?
     #endif
     /// The two-finger twist turning the quick-action ring (forwarded from the stream view).
     var onDial: ((DialEvent) -> Void)?
@@ -738,6 +759,7 @@ public final class StreamViewController: StreamViewControllerBase {
         streamView.penEnabled = connection.hostSupportsPen
         streamView.touchPassthroughEnabled = connection.hostSupportsTouch
         streamView.textInputEnabled = connection.hostSupportsText
+        streamView.lift?.settle()
         #if os(iOS)
         streamView.refreshTouchpad()
         #endif
@@ -1148,6 +1170,8 @@ public final class StreamViewController: StreamViewControllerBase {
         presenter.setPanel(PanelInfo(minHz: maxHz, maxHz: maxHz))
         #endif
         #if os(iOS)
+        streamView.lift = onExternal ? nil : lift // a keyboard here hides nothing over there
+        lift?.settle()
         if onExternal {
             let scale = externalVideo.traitCollection.displayScale
             presenter.layout(in: externalVideo.bounds, contentsScale: scale > 0 ? scale : 1)
@@ -1662,6 +1686,19 @@ final class StreamLayerUIView: UIView {
     )?
     /// The two-finger twist turning the quick-action ring, or the passthrough edge pull.
     var onDial: ((DialEvent) -> Void)?
+    /// Follows the pointer to keep it clear of a keyboard (`StreamView.clear`), in the touch modes
+    /// that send places. In Trackpad mode only the host knows where its pointer is.
+    var lift: KeyboardLift? {
+        didSet {
+            guard lift !== oldValue else { return }
+            oldValue?.placed = nil
+            oldValue?.touched = false
+            lift?.placed = { [weak self] in
+                guard let self, [.pointer, .touch].contains(self.fingerMode) else { return nil }
+                return self.placed().map { ($0.at, $0.scale) }
+            }
+        }
+    }
     #if os(iOS)
     /// Reads the host's touchpad now: it presents one, and its OS clicks on taps.
     var touchpadHost: (() -> (presents: Bool, taps: Bool))?
@@ -1705,8 +1742,15 @@ final class StreamLayerUIView: UIView {
             self.onTouchEvent?(event)
         }
         mouse.hostPoint = { [weak self] point in self?.hostPoint(from: point) }
-        mouse.onKeyboardGesture = { [weak self] show in self?.setSoftKeyboardVisible(show) }
-        mouse.onDial = { [weak self] event in self?.onDial?(event) }
+        mouse.place = { [weak self] touch, view in self?.place(of: touch) ?? touch.location(in: view) }
+        mouse.onKeyboardGesture = { [weak self] show in
+            self?.lift?.disregardGesture()
+            self?.setSoftKeyboardVisible(show)
+        }
+        mouse.onDial = { [weak self] event in
+            self?.lift?.disregardGesture()
+            self?.onDial?(event)
+        }
         return mouse
     }()
     /// The `off` model: the same gestures (twist, keyboard swipe, stats tap) with no `send`,
@@ -1757,6 +1801,8 @@ final class StreamLayerUIView: UIView {
         pencilNoted = (false, false)
         #if os(iOS)
         endTouchpadPinch()
+        lift?.touched = false
+        lift?.pointer = nil
         touchTrusted = false
         syncTouchpadFrames() // the lift, while the session's surface sink is still set
         frames.refresh(presents: false, taps: false)
@@ -2006,10 +2052,13 @@ final class StreamLayerUIView: UIView {
 
     /// Route direct fingers by the touch-input model, latched for the whole gesture:
     /// passthrough → real wire touches; trackpad/pointer/off → a TouchMouse gesture engine. In
-    /// frame mode every event also sends the fingers down as contacts, after the engine.
+    /// frame mode every event also sends the fingers down as contacts, after the engine. The
+    /// picture keeps its place until they lift.
     private func forwardFingers(_ touches: Set<UITouch>, kind: TouchKind) {
         #if os(iOS)
         if fingerRoute == nil { syncTouchpadFrames() } // a mode switch applies from a gesture's start
+        lift?.touched = true
+        defer { lift?.touched = fingerRoute != nil }
         #endif
         let mode = fingerMode
         fingerRoute = mode
@@ -2166,7 +2215,7 @@ final class StreamLayerUIView: UIView {
                 onTouchEvent?(.touchUp(id: id))
                 continue
             }
-            guard let h = hostPoint(from: touch.location(in: self)) else { continue }
+            guard let h = hostPoint(from: place(of: touch)) else { continue }
             onTouchEvent?(
                 kind == .down
                     ? .touchDown(id: id, x: h.x, y: h.y, surfaceWidth: h.w, surfaceHeight: h.h)
@@ -2185,7 +2234,7 @@ final class StreamLayerUIView: UIView {
         case .down:
             let width = bounds.width
             for touch in touches {
-                let p = touch.location(in: self)
+                let p = place(of: touch)
                 guard let edge = EdgeDial.edge(of: p, width: width) else { continue }
                 edgeTracks[ObjectIdentifier(touch)] = EdgeTrack(edge: edge, start: p, now: p)
             }
@@ -2193,7 +2242,7 @@ final class StreamLayerUIView: UIView {
             for touch in touches {
                 let key = ObjectIdentifier(touch)
                 guard var track = edgeTracks[key] else { continue }
-                track.now = touch.location(in: self)
+                track.now = place(of: touch)
                 edgeTracks[key] = track
             }
             guard let (a, b) = firstCompletedPull() else { return }
@@ -2206,6 +2255,7 @@ final class StreamLayerUIView: UIView {
                 }
             }
             edgeTracks.removeAll()
+            lift?.disregardGesture()
             onDial?(.open(at: EdgeDial.centre(a, b)))
         case .up, .cancel:
             for touch in touches { edgeTracks.removeValue(forKey: ObjectIdentifier(touch)) }
@@ -2331,10 +2381,24 @@ final class StreamLayerUIView: UIView {
         onScroll?(Float(t.x), Float(t.y), source, wirePhase)
     }
 
+    /// Where a finger is in this view. Measured in the window, less the lift: a view still on its
+    /// way there would add its own motion to the finger's.
+    private func place(of touch: UITouch) -> CGPoint {
+        var place = touch.location(in: self)
+        if let lift { place.y = touch.location(in: nil).y - lift.top + lift.height }
+        return place
+    }
+
     /// Map a view-space point through the presenter's placement into host-mode pixels, unrounded,
     /// at the display scale the drawable is sized with, with the mode it maps into. Points on a
     /// bar or a cropped-away edge land on the picture's edge. nil until a mode is negotiated.
     private func framePoint(from p: CGPoint) -> (point: CGPoint, mode: CGSize)? {
+        guard let (placement, mode, s) = placed() else { return nil }
+        return (placement.frame(fromView: CGPoint(x: p.x * s, y: p.y * s)), mode)
+    }
+
+    /// The presenter's placement in this view's pixels, the mode it shows, and the display scale.
+    private func placed() -> (at: VideoPlacement, size: CGSize, scale: CGFloat)? {
         guard let hostMode = currentHostMode?(), hostMode.width > 0, hostMode.height > 0
         else { return nil }
         #if os(visionOS)
@@ -2346,14 +2410,16 @@ final class StreamLayerUIView: UIView {
             view: (Int((bounds.width * s).rounded()), Int((bounds.height * s).rounded())),
             frame: (Int(hostMode.width), Int(hostMode.height)))
         guard !placement.isEmpty else { return nil }
-        return (placement.frame(fromView: CGPoint(x: p.x * s, y: p.y * s)), hostMode)
+        return (placement, hostMode, s)
     }
 
     /// `framePoint` in whole pixels, clamped to the last one: the touch and mouse paths' integers.
+    /// Whatever asks sends the pointer there, so the lift follows it.
     private func hostPoint(from p: CGPoint) -> HostPoint? {
         guard let (f, mode) = framePoint(from: p) else { return nil }
         let x = Int32(f.x.rounded().clamped(to: 0...(mode.width - 1)))
         let y = Int32(f.y.rounded().clamped(to: 0...(mode.height - 1)))
+        lift?.pointer = CGPoint(x: CGFloat(x), y: CGFloat(y))
         return HostPoint(x: x, y: y, w: UInt32(mode.width), h: UInt32(mode.height))
     }
 
