@@ -1,4 +1,4 @@
-//! Hyprland virtual-output backend via `hyprctl` IPC and the xdg ScreenCast portal
+//! Hyprland virtual-output backend via its request socket and the xdg ScreenCast portal
 //! (xdg-desktop-portal-hyprland / xdph).
 //!
 //! Distinct from [`super::wlroots`]: Hyprland names headless outputs explicitly
@@ -23,9 +23,8 @@ use crate::monitors::DISABLE_BUDGET;
 use crate::output_name::{head_name, is_managed_output};
 use crate::topology_journal::{self as journal, Head, Undo};
 use anyhow::{bail, Context, Result};
-use std::io::BufRead;
+use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Once, Weak};
 use std::thread;
@@ -614,7 +613,7 @@ struct OutputKeepalive {
 /// `topology: exclusive` head disables; the registry switches those off again, never once
 /// teardown's [`restore_heads`] has started to light them.
 fn watch_config_reloads(name: String, rule: Arc<Mutex<Rule>>) -> Option<ReloadWatcher> {
-    let path = event_socket_path()?;
+    let path = instance_socket(".socket2.sock")?;
     let sock = match UnixStream::connect(&path) {
         Ok(s) => s,
         Err(e) => {
@@ -685,17 +684,16 @@ impl Drop for ReloadWatcher {
     }
 }
 
-/// Event socket for the instance we are driving. Same signature [`hyprctl_command`]
-/// threads onto every child, so the watch and the commands cannot aim at
-/// different compositors.
-fn event_socket_path() -> Option<std::path::PathBuf> {
+/// The socket `file` of the running Hyprland. Requests and events take the instance from here,
+/// so they cannot aim at different compositors. `None` when none is found.
+fn instance_socket(file: &str) -> Option<std::path::PathBuf> {
     let sig = crate::session::hypr_signature()?;
     let runtime = pf_host_config::session::runtime_dir()
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
             std::path::PathBuf::from(format!("/run/user/{}", crate::proc::current_uid()))
         });
-    Some(runtime.join("hypr").join(sig).join(".socket2.sock"))
+    Some(runtime.join("hypr").join(sig).join(file))
 }
 
 /// Hyprland's `.socket2.sock` speaks `<name>>><data>`. Match the NAME: a
@@ -1380,16 +1378,7 @@ fn disable_lua_expr(name: &str) -> String {
 
 /// Poll until `name` reports `disabled: true` (the rule applies asynchronously).
 fn wait_head_disabled(name: &str, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if matches!(head_is_enabled(name), Ok(Some(false))) {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
+    wait_for(timeout, || matches!(head_is_enabled(name), Ok(Some(false))))
 }
 
 /// Is head `name` enabled? `None` if absent. Reads `-j monitors all` — the
@@ -1466,28 +1455,50 @@ impl Drop for OutputGuard {
     }
 }
 
-/// Budget for one `hyprctl` call ([`crate::proc`]). `hyprctl` waits on the
-/// instance socket, so against a wedged compositor it never returns. These
-/// run on the session's stream thread; a hung query wedges the session. Five
-/// seconds is generous next to a healthy call (single-digit milliseconds).
+/// Budget for each read and write of one request. Hyprland answers from its main loop, so a
+/// wedged one never does, and a request runs on the session's stream thread. A healthy answer
+/// takes under a millisecond.
 const HYPRCTL_BUDGET: Duration = Duration::from_secs(5);
 
-/// Run `hyprctl <args>`, returning stdout. `HYPRLAND_INSTANCE_SIGNATURE` is set
-/// on this child ([`hyprctl_command`]), not exported into the host. Non-zero on
-/// hard failure; dispatch can print an error at status 0 — see [`hyprctl_dispatch`].
+/// The step of every wait here ([`wait_for`]). One look costs 0.1 ms.
+const POLL: Duration = Duration::from_millis(5);
+
+/// What `hyprctl <args>` prints, asked on Hyprland's request socket itself: a connect asks
+/// about ten times, and a process costs 7 ms each. Hyprland refuses in the reply's text, which
+/// [`hyprctl_dispatch`] reads.
 fn hyprctl(args: &[&str]) -> Result<String> {
-    let mut cmd = hyprctl_command(args, crate::session::hypr_signature());
-    let out = crate::proc::output_within(&mut cmd, HYPRCTL_BUDGET)
-        .context("run hyprctl (is Hyprland installed?)")?;
-    if !out.status.success() {
-        bail!(
-            "hyprctl {:?} failed: {}{}",
-            args,
-            String::from_utf8_lossy(&out.stdout).trim(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+    let path = instance_socket(".socket.sock").context("no running Hyprland found")?;
+    let ask = || -> std::io::Result<Vec<u8>> {
+        let mut socket = crate::session::connect_within(&path)?;
+        socket.set_read_timeout(Some(HYPRCTL_BUDGET))?;
+        socket.set_write_timeout(Some(HYPRCTL_BUDGET))?;
+        socket.write_all(request(args).as_bytes())?;
+        let mut reply = Vec::new();
+        socket.read_to_end(&mut reply)?;
+        Ok(reply)
+    };
+    let reply = ask().with_context(|| format!("hyprctl {args:?} on {}", path.display()))?;
+    Ok(String::from_utf8_lossy(&reply).into_owned())
+}
+
+/// `args` as `hyprctl` sends them: the flags, a slash, the command.
+fn request(args: &[&str]) -> String {
+    match args {
+        ["-j", command @ ..] => format!("j/{}", command.join(" ")),
+        command => format!("/{}", command.join(" ")),
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Look every [`POLL`] until `done`. `false` once `budget` is over.
+fn wait_for(budget: Duration, done: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + budget;
+    while !done() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(POLL);
+    }
+    true
 }
 
 /// The protocol of our Hyprland capture plugin (repository `punktfunk/hyprland-plugin`) that
@@ -1538,21 +1549,6 @@ fn monitor(name: &str, include_disabled: bool) -> Result<Option<serde_json::Valu
             .find(|m| m.get("name").and_then(|v| v.as_str()) == Some(name))
             .cloned()
     }))
-}
-
-/// `hyprctl` invocation with the live instance signature on the child.
-///
-/// `Command::env` gives it to exactly that child. A process-wide `set_var` would race
-/// `getenv` on every other thread of a live host. `sig` is `None`
-/// when no instance is findable: leave the child's env alone so an inherited
-/// signature (host started inside the session) still wins.
-fn hyprctl_command(args: &[&str], sig: Option<String>) -> Command {
-    let mut cmd = Command::new("hyprctl");
-    cmd.args(args);
-    if let Some(sig) = sig {
-        cmd.env("HYPRLAND_INSTANCE_SIGNATURE", sig);
-    }
-    cmd
 }
 
 /// Every head Hyprland reports, for [`crate::monitors::list`].
@@ -1627,9 +1623,9 @@ fn printed_scale(printed: Option<f64>) -> f64 {
 }
 
 /// Run a `hyprctl` dispatch (`output …`, `keyword …`, `eval …`) that reports
-/// success by printing `ok`. hyprctl often exits 0 on rejection, printing the
-/// error to stdout — treat a known marker as failure (also how
-/// [`set_monitor_rule`] tells the two config eras apart).
+/// success by answering `ok`. Hyprland states a rejection only in that text, so a
+/// known marker is a failure (also how [`set_monitor_rule`] tells the two config
+/// eras apart).
 fn hyprctl_dispatch(args: &[&str]) -> Result<()> {
     let out = hyprctl(args)?;
     let t = out.trim();
@@ -1658,16 +1654,10 @@ fn hyprctl_dispatch(args: &[&str]) -> Result<()> {
 
 /// Poll until `name` appears in `hyprctl -j monitors`. Create returns before it does.
 fn wait_monitor_ready(name: &str, timeout: Duration) -> Result<()> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if monitor_exists(name)? {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            bail!("output create succeeded but monitor {name} never appeared");
-        }
-        thread::sleep(Duration::from_millis(50));
+    if !wait_for(timeout, || matches!(monitor(name, false), Ok(Some(_)))) {
+        bail!("output create succeeded but monitor {name} never appeared");
     }
+    Ok(())
 }
 
 fn monitor_exists(name: &str) -> Result<bool> {
@@ -1764,6 +1754,9 @@ fn head_follows(name: &str, mode: Mode, hdr: bool) -> bool {
 /// [`set_monitor_rule`], HDR first. A compositor that rejects the colour keys, or backs
 /// them with an 8-bit framebuffer, gets the SDR rule instead; the latch tells the next
 /// handshake, and this session ends at its first HDR capture with the reconnect advice.
+///
+/// Hyprland applies the rule on its next frame, and a head that already has `mode`'s size
+/// shows its old format until then: hence the wait. 250 ms is 15 frames at 60 Hz.
 fn apply_monitor_rule(
     name: &str,
     mode: Mode,
@@ -1774,7 +1767,9 @@ fn apply_monitor_rule(
         return set_monitor_rule(name, mode, scale, None, None).map(|()| None);
     };
     let lit = match set_monitor_rule(name, mode, scale, Some(rule), None) {
-        Ok(()) => monitor_format(name).is_some_and(|f| ten_bit_format(&f)),
+        Ok(()) => wait_for(Duration::from_millis(250), || {
+            monitor_format(name).is_some_and(|f| ten_bit_format(&f))
+        }),
         Err(e) => {
             tracing::debug!(output = %name, error = %format!("{e:#}"), "HDR monitor rule rejected");
             false
@@ -1952,17 +1947,11 @@ fn set_monitor_rule(
 /// Poll until `name` reports exactly `mode`'s width×height (the rule applies
 /// asynchronously). `false` on timeout.
 fn wait_exact_mode(name: &str, mode: Mode, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if matches!(monitor_size(name), Ok(Some((w, h))) if w == mode.width as u64 && h == mode.height as u64)
-        {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
+    let size = (u64::from(mode.width), u64::from(mode.height));
+    wait_for(
+        timeout,
+        || matches!(monitor_size(name), Ok(Some(now)) if now == size),
+    )
 }
 
 /// `(width, height)` from `hyprctl -j monitors all` (includes disabled), or
@@ -2383,31 +2372,14 @@ mod tests {
         assert_ne!(lua_focus_expr("PF-1"), focus_argv("PF-1").join(" "));
     }
 
-    /// `HYPRLAND_INSTANCE_SIGNATURE` reaches `hyprctl` as a per-child override,
-    /// never as a `set_var` on the host — that write would race `getenv`
-    /// on every other thread of a live session. A discovered signature is
-    /// set on the child; an undiscoverable one leaves the child's env untouched.
+    /// Hyprland splits a request at the first slash: flags before it, the command after.
     #[test]
-    fn the_instance_signature_travels_on_the_child_not_the_process_env() {
-        let overrides = |sig: Option<String>| -> Vec<(String, Option<String>)> {
-            hyprctl_command(&["-j", "version"], sig)
-                .get_envs()
-                .map(|(k, v)| {
-                    (
-                        k.to_string_lossy().into_owned(),
-                        v.map(|v| v.to_string_lossy().into_owned()),
-                    )
-                })
-                .collect()
-        };
+    fn a_request_is_what_hyprctl_sends() {
+        assert_eq!(request(&["-j", "monitors", "all"]), "j/monitors all");
         assert_eq!(
-            overrides(Some("abc123".to_string())),
-            [(
-                "HYPRLAND_INSTANCE_SIGNATURE".to_string(),
-                Some("abc123".to_string())
-            )]
+            request(&["output", "create", "headless", "PF-1"]),
+            "/output create headless PF-1"
         );
-        assert!(overrides(None).is_empty());
     }
 
     /// A dead host's output is removed only from the Hyprland that named it. With no match
@@ -2938,28 +2910,44 @@ mod tests {
         );
     }
 
-    /// A fake `hyprctl`: logs each call to `$HOME/hyprctl.log`, refuses `output create`, lists
-    /// no monitor, and answers a remove with `$HOME/remove-answer`.
-    const FAKE_HYPRCTL: &str = r#"echo "$*" >> "$HOME/hyprctl.log"
-case "$*" in
-  "output create headless "*) exit 1 ;;
-  "output remove "*) cat "$HOME/remove-answer" ;;
-  "-j "*) echo '[]' ;;
-  *) echo ok ;;
-esac
-"#;
+    /// A Hyprland for the body of an `in_child` test: logs each request to `$HOME/requests.log`,
+    /// refuses `output create`, lists no monitor, and answers a remove with `$HOME/remove-answer`.
+    fn fake_hyprland() {
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+        let instance = home.join("hypr/t");
+        std::fs::create_dir_all(&instance).unwrap();
+        let socket = instance.join(".socket.sock");
+        let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        thread::spawn(move || {
+            for peer in listener.incoming() {
+                let (mut peer, mut buffer) = (peer.unwrap(), [0; 4096]);
+                let read = peer.read(&mut buffer).unwrap();
+                let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                crate::fake::note_home("requests.log", &request);
+                let reply = match request.as_str() {
+                    r if r.starts_with("/output create headless ") => "Invalid output".into(),
+                    r if r.starts_with("/output remove ") => {
+                        std::fs::read_to_string(home.join("remove-answer")).unwrap()
+                    }
+                    r if r.starts_with("j/") => "[]".into(),
+                    _ => "ok".to_string(),
+                };
+                peer.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+    }
 
     /// A refused or timed-out create dispatch may still have run in Hyprland, so the head is
     /// removed after it. The journal entry goes on `ok` and on `output not found` alike.
     #[test]
     fn a_create_that_fails_at_its_dispatch_removes_the_head() {
         let test = "a_create_that_fails_at_its_dispatch_removes_the_head";
-        let (bin, path) = crate::fake::fake_tool(test, "hyprctl", FAKE_HYPRCTL);
-        crate::fake::in_child(module_path!(), test, &[("PATH", &path)], || {
+        crate::fake::in_child(module_path!(), test, &[], || {
+            fake_hyprland();
             let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
             for answer in ["ok", "output not found"] {
                 std::fs::write(home.join("remove-answer"), answer).unwrap();
-                let _ = std::fs::remove_file(home.join("hyprctl.log"));
+                let _ = std::fs::remove_file(home.join("requests.log"));
                 let mut vd = HyprlandDisplay::new().unwrap();
                 let screen = crate::Screen::without_client(vd.kind(), MODE);
                 let err = vd.create(&screen).err().expect("the dispatch is refused");
@@ -2968,17 +2956,16 @@ esac
                     err.starts_with("hyprctl output create headless PF-"),
                     "{err}"
                 );
-                let log = crate::fake::home_lines("hyprctl.log");
+                let log = crate::fake::home_lines("requests.log");
                 let at = |line: &str| log.iter().position(|l| l.starts_with(line));
-                let created = at("output create headless PF-").expect("dispatched");
+                let created = at("/output create headless PF-").expect("dispatched");
                 let head = log[created].rsplit(' ').next().unwrap().to_string();
-                let removed = at(&format!("output remove {head}")).expect("removed");
+                let removed = at(&format!("/output remove {head}")).expect("removed");
                 assert!(created < removed, "{log:?}");
                 let journal = crate::fake::journal_text();
                 assert!(!journal.contains(&head), "{answer}: {journal}");
             }
         });
-        let _ = std::fs::remove_dir_all(bin);
     }
 
     /// A head's casts, the session's and a joiner's, close before its remove: removing a head
@@ -2986,11 +2973,11 @@ esac
     #[test]
     fn the_casts_of_a_head_close_before_its_remove() {
         let test = "the_casts_of_a_head_close_before_its_remove";
-        let (bin, path) = crate::fake::fake_tool(test, "hyprctl", FAKE_HYPRCTL);
-        crate::fake::in_child(module_path!(), test, &[("PATH", &path)], || {
+        crate::fake::in_child(module_path!(), test, &[], || {
+            fake_hyprland();
             let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
             std::fs::write(home.join("remove-answer"), "ok").unwrap();
-            let note = |line: &'static str| move || crate::fake::note_home("hyprctl.log", line);
+            let note = |line: &'static str| move || crate::fake::note_home("requests.log", line);
             let _session = crate::portal_cast::test_cast("PF-1-9", note("closed session"));
             let _join = crate::portal_cast::test_cast("PF-1-9", note("closed join"));
             let name = "PF-1-9".to_string();
@@ -3000,9 +2987,9 @@ esac
                 name: "PF-1-9".into(),
                 seq,
             });
-            let log = crate::fake::home_lines("hyprctl.log");
+            let log = crate::fake::home_lines("requests.log");
             let at = |line: &str| log.iter().position(|l| l == line).expect(line);
-            let removed = at("output remove PF-1-9");
+            let removed = at("/output remove PF-1-9");
             assert!(at("closed session") < removed, "{log:?}");
             assert!(at("closed join") < removed, "{log:?}");
             assert_eq!(
@@ -3011,7 +2998,6 @@ esac
                 "the remove settles the entry"
             );
         });
-        let _ = std::fs::remove_dir_all(bin);
     }
 }
 
