@@ -1088,6 +1088,8 @@
 	"player_allow_vrr_hint": "Eine Anzeige mit variabler Bildwiederholrate folgt der Bildrate des Streams – für flüssigere Bewegung.",
 	"player_upscale": "Hochskalierung",
 	"player_upscale_hint": "Schärft einen Stream, der kleiner als der Bildschirm ist, und beansprucht dafür mehr Grafikleistung dieses Geräts.",
+	"player_sharpen": "Nachschärfen",
+	"player_sharpen_hint": "Schärft das Bild des Streams nach und beansprucht dafür mehr Grafikleistung dieses Geräts.",
 	"player_compositor": "Compositor des Hosts",
 	"player_compositor_auto": "Automatisch",
 	"player_compositor_hint": "Der Compositor, der deinen Bildschirm auf dem Host erzeugt. Hat der Host ihn nicht, wählt er einen anderen.",

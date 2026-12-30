@@ -686,6 +686,7 @@ fn stream(
     let mut scale = chrome_scale(height, size);
     let period = Duration::from_nanos(app.display.refresh().period_ns());
     app.display.set_stream(true, Fit::Contain);
+    app.display.set_sharpen(settings.sharpen);
 
     let started = Instant::now();
     ui.begin(started);

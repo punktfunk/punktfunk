@@ -38,6 +38,8 @@ pub enum RowId {
     Refresh,
     RenderScale,
     Upscale,
+    /// `trust::Settings::sharpen`: the Switch's sharpen pass.
+    Sharpen,
     /// `trust::Settings::video_fit`: bars, crop or stretch when the stream's shape differs.
     VideoFit,
     /// `trust::Settings::screens`: this monitor, or a host screen on each monitor.
@@ -402,6 +404,14 @@ impl RowId {
                 on: WINDOWED,
                 store: flag(|s| s.upscale, |s| &mut s.upscale),
                 ..preset("maximize", "upscale")
+            },
+            RowId::Sharpen => RowFacts {
+                advanced: true,
+                // The PS5, the Switch and Kodi share this list. `row_applies` keeps the row to
+                // the Switch.
+                on: &[Ps5],
+                store: flag(|s| s.sharpen, |s| &mut s.sharpen),
+                ..setting("maximize", "sharpen")
             },
             RowId::Audio => preset("volume-2", "audio_channels"),
             RowId::AudioFormat => RowFacts {
@@ -1064,6 +1074,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::SmoothBuffer,
             RowId::RenderScale,
             RowId::Upscale,
+            RowId::Sharpen,
             RowId::Chroma444,
             RowId::TenBitSdr,
             RowId::Vsync,
@@ -1467,6 +1478,8 @@ pub fn row_applies(id: RowId, ctx: &Ctx) -> bool {
         // Hidden while follow_os_theme; sits below the switch that drops it.
         RowId::Palette => !(ctx.settings.follow_os_theme && crate::os_theme::available()),
         RowId::MenuSounds => ctx.device.menu_sounds,
+        // The Switch's presenter alone has the pass. The PS5 and Kodi share its row list.
+        RowId::Sharpen => ctx.device.platform == crate::platform::Platform::Switch,
         // Where the host has an updater, and never over a stream.
         RowId::Update | RowId::UpdateCheck => ctx.device.update.is_some() && !ctx.streaming,
         _ => true,
@@ -1897,6 +1910,7 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
         RowId::Vsync => (None, "V-Sync", extra()),
         RowId::AllowVrr => (None, m::player_allow_vrr(), extra()),
         RowId::Upscale => (None, m::player_upscale(), extra()),
+        RowId::Sharpen => (None, m::player_sharpen(), extra()),
         RowId::Audio => (
             None,
             m::player_audio_channels(),
@@ -2111,6 +2125,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::Vsync => m::player_vsync_hint().into(),
         RowId::AllowVrr => m::player_allow_vrr_hint().into(),
         RowId::Upscale => m::player_upscale_hint().into(),
+        RowId::Sharpen => m::player_sharpen_hint().into(),
         RowId::Audio => m::player_audio_channels_hint().into(),
         // The host answers Opus here; say why beside the pick.
         RowId::AudioFormat

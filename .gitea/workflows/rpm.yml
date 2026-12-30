@@ -128,6 +128,7 @@ on:
       - 'scripts/ci/ensure-sccache.sh'
       - 'scripts/ci/gitea-release.sh'
       - 'scripts/ci/pf-version.sh'
+      - 'ci/skia-binaries.sh'
       - 'scripts/ci/retry.sh'
       - 'scripts/alsa-ucm2/**'
       - 'ci/bun.env'
@@ -193,6 +194,8 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_HOME: /usr/local/cargo
+      # Prebuilt Skia from disk, never github.com; see ci/skia-binaries.sh.
+      SKIA_BINARIES_URL: file:///opt/skia-binaries/skia-binaries-{key}.tar.gz
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -200,6 +203,9 @@ jobs:
       # images; this heals the job while the running :latest predates the bake.
       - name: sccache (no-op once the image bakes it)
         run: sh scripts/ci/ensure-sccache.sh
+
+      - name: Prebuilt Skia
+        run: sh ci/skia-binaries.sh x86_64-unknown-linux-gnu
 
       # rpmbuild + git archive need the checkout trusted.
       - name: Prep

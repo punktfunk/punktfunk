@@ -1110,6 +1110,8 @@
 	"player_allow_vrr_hint": "A variable-refresh display follows the stream's frame rate, for smoother motion.",
 	"player_upscale": "Upscaling",
 	"player_upscale_hint": "Sharpens a stream smaller than the screen, and uses more of this device's graphics power.",
+	"player_sharpen": "Sharpening",
+	"player_sharpen_hint": "Sharpens the stream's picture, and uses more of this device's graphics power.",
 	"player_compositor": "Host compositor",
 	"player_compositor_auto": "Automatic",
 	"player_compositor_hint": "The compositor that creates your screen on the host. If the host doesn't have it, it picks another.",

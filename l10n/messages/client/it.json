@@ -1041,6 +1041,8 @@
 	"player_allow_vrr_hint": "Uno schermo a frequenza variabile segue la frequenza fotogrammi dello streaming, per un movimento più fluido.",
 	"player_upscale": "Upscaling",
 	"player_upscale_hint": "Rende più nitido uno streaming più piccolo dello schermo, ma pesa di più sulla grafica di questo dispositivo.",
+	"player_sharpen": "Nitidezza",
+	"player_sharpen_hint": "Rende più nitida l’immagine dello streaming, ma pesa di più sulla grafica di questo dispositivo.",
 	"player_compositor": "Compositor dell’host",
 	"player_compositor_auto": "Automatico",
 	"player_compositor_hint": "Il compositor che crea il tuo schermo sull’host. Se l’host non lo ha, ne usa un altro.",

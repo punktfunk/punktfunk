@@ -11,12 +11,13 @@
 #
 # Usage: sh ci/skia-binaries.sh <target-triple>...
 # `<target-triple>/cpu` is the archive without a GPU backend, for the Kodi client.
+# SKIA_BINARIES_DIR is another folder than /opt/skia-binaries, for the Windows runner.
 set -e
 
 VERSION=0.158.0
 KEY=92f4495fa0fd94959e3b
 FEATURES=ganesh-jpegd-jpege-pdf-textlayout-vulkan
-DEST=/opt/skia-binaries
+DEST=${SKIA_BINARIES_DIR:-/opt/skia-binaries}
 
 # A newer skia-bindings wants archives nobody pinned; stop before cargo falls back to a source build.
 if [ -f Cargo.lock ] && ! grep -A1 '^name = "skia-bindings"$' Cargo.lock | grep -qx "version = \"$VERSION\""; then
@@ -35,6 +36,8 @@ for want in "$@"; do
     aarch64-unknown-linux-gnu/cpu)
       sha=2dad2b6a3135a46cf8116babf6aef3d01d1f028168986a7f3a4cdbf89f633a36
       features=jpegd-jpege-pdf-textlayout ;;
+    x86_64-pc-windows-msvc) sha=8d8618ba3e8763844f87792f80988ac702d3bab0b3e3ba77f6f6c1a058cc3ab2 ;;
+    aarch64-pc-windows-msvc) sha=63714412a9e983b0228e3374c58608c1edc92301f321e53c1aee2cce93b064ea ;;
     # rust-skia's wasm archive uses emscripten exceptions, which Rust's wasm std cannot link.
     # This one is built with -fwasm-exceptions by punktfunk/client-web's build.sh.
     wasm32-unknown-emscripten)
