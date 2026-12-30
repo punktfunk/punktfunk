@@ -381,6 +381,12 @@ fn plays_here(fp: &str, side: Side) -> bool {
     snapshot().iter().any(|s| is_client(&s.client, fp)) || pads::held_by(fp)
 }
 
+/// The paired device `req` comes from.
+fn device_of(req: &Request) -> Option<axum::Extension<PairedDevice>> {
+    let device = req.extensions().get::<PairedDevice>().cloned();
+    device.map(axum::Extension)
+}
+
 /// Whether a device's call for `side` is the owner's host's; `local` for one from this machine.
 fn for_owner(side: Side, local: bool) -> bool {
     side == Side::Owner || (side == Side::Desk && local)
@@ -475,6 +481,16 @@ pub(crate) async fn pass_on(
         }
         _ => return next.run(req).await,
     };
+    // The owner's host removes the files and can't see who plays on another seat.
+    if let (&Method::DELETE, Some(id), Some(lane)) =
+        (req.method(), rest.strip_prefix("library/install/"), lane)
+        && super::downloads::manages(&st, lane, device_of(&req).as_ref())
+    {
+        let id = crate::webtransport::mgmt::percent_decode(id);
+        if let Some(refused) = super::downloads::played_on_a_seat(&st, &id).await {
+            return refused;
+        }
+    }
     let (parts, body) = req.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, BODY_LIMIT).await else {
         return api_error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
