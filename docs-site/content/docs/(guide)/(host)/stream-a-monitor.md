@@ -36,8 +36,8 @@ desktop behind a prompt, while your input goes to the prompt. To answer a prompt
 again: a device that connects while the PC is locked, signed out or showing a prompt gets a virtual
 display, which shows it. The next connection after that streams the monitor again.
 
-**On Linux**, this works on KDE Plasma, GNOME, Sway, Hyprland, niri, Umbriel, mango and in Steam's Game
-Mode, and no window asks you which screen to share. A gamescope that shows on no monitor, such as one
+**On Linux**, this works on KDE Plasma, GNOME, Sway, Hyprland, niri, Umbriel, mango, Aqueous and in
+Steam's Game Mode, and no window asks you which screen to share. A gamescope that shows on no monitor, such as one
 the host started for a stream, has nothing to pick.
 
 ## Set the monitor in host.env

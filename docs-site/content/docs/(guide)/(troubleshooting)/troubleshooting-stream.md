@@ -246,9 +246,9 @@ and restart.
 | The host is set to stream the monitor “…”, but finds no monitors at all. | Turn that setting off on **Displays**: [Stream a real monitor](/docs/stream-a-monitor) |
 | The host isn't allowed to record its screen. | Allow it: [Black screen from a Mac host](#black-screen-from-a-mac-host) |
 
-niri, Umbriel and mango have their own messages: [niri](/docs/niri#troubleshooting),
-[Umbriel](/docs/umbriel#troubleshooting), [mango](/docs/mango#troubleshooting). If the app
-can't reach the host or isn't let in, see [Connecting and pairing](/docs/troubleshooting-connect).
+niri, Umbriel, mango and Aqueous have their own messages: [niri](/docs/niri#troubleshooting),
+[Umbriel](/docs/umbriel#troubleshooting), [mango](/docs/mango#troubleshooting),
+[Aqueous](/docs/aqueous#troubleshooting). If the app can't reach the host or isn't let in, see [Connecting and pairing](/docs/troubleshooting-connect).
 
 ### "The host accepted the connection but couldn't start the stream"
 
