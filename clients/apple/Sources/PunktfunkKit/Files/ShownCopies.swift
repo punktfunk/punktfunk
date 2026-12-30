@@ -92,6 +92,8 @@ private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
     private let lock = NSLock()
     /// One for each time macOS started the extension.
     private var links: [NSXPCConnection] = []
+    /// The reads that run, by the name of the file each one writes.
+    private var reads: [String: Progress] = [:]
     /// The items this app may read, until the copy is removed.
     private var opened: [URL] = []
     private var token = NOTIFY_TOKEN_INVALID
@@ -151,6 +153,7 @@ private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
         let showing = showing
         showing?.cancel()
         notify_cancel(token)
+        lock.withLock { Array(reads.values) }.forEach { $0.cancel() }
         Task { [self] in
             await showing?.value
             try? await NSFileProviderManager.remove(domain)
@@ -211,19 +214,24 @@ private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
         _ path: String, reply: @escaping (_ name: String?, _ end: CopyReadEnd) -> Void
     ) -> Progress {
         let progress = Progress(totalUnitCount: 1)
-        let name = UUID().uuidString
+        let file = UUID().uuidString
+        lock.withLock { reads[file] = progress }
+        let reply = { [self] (name: String?, end: CopyReadEnd) in
+            lock.withLock { _ = reads.removeValue(forKey: file) }
+            reply(name, end)
+        }
         guard let inbox = CopyLink.inbox(getpid()),
               (try? FileManager.default.createDirectory(
                 at: inbox, withIntermediateDirectories: true)) != nil,
               let pull = connection.pull(
-                seq: seq, path: path, to: inbox.appendingPathComponent(name),
+                seq: seq, path: path, to: inbox.appendingPathComponent(file),
                 progress: { got, total in
                     progress.totalUnitCount = Int64(clamping: max(1, total))
                     progress.completedUnitCount = Int64(clamping: got)
                 },
                 done: { end in
                     switch end {
-                    case .done: reply(name, .done)
+                    case .done: reply(file, .done)
                     case .cancelled: reply(nil, .cancelled)
                     default: reply(nil, .lost)
                     }
