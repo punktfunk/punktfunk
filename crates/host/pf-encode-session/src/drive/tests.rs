@@ -278,8 +278,8 @@ impl FrameSource for ScriptedPool<'_> {
         raw(self.wake)
     }
 
-    fn has_full(&self) -> bool {
-        !lock(&self.state).script.is_empty()
+    fn queued(&self) -> usize {
+        lock(&self.state).script.len()
     }
 
     fn drop_one(&self) -> u64 {

@@ -534,8 +534,8 @@ impl FrameSource for Pool {
         self.event.as_raw().0
     }
 
-    fn has_full(&self) -> bool {
-        lock(&self.state).slots.has_full()
+    fn queued(&self) -> usize {
+        lock(&self.state).slots.queued()
     }
 
     fn drop_one(&self) -> u64 {
@@ -872,14 +872,17 @@ mod tests {
         assert!(matches!(pool.offer(&device, &tex, 2), Offer::Direct(2)));
         assert_eq!(pool.take_within(0), (None, 1), "no credit");
         assert!(pool.wait_release().is_none(), "not held for credit");
-        assert!(!pool.has_full());
+        assert_eq!(pool.queued(), 0);
         assert!(pool.retain(&device, &tex));
-        assert!(pool.has_full(), "the drive waits for credit");
+        assert_eq!(pool.queued(), 1, "the drive waits for credit");
         let (slot, qpc, seq) = pool.take_within(1).0.expect("the last picture");
         assert!(slot != DIRECT && pool.frame(slot, 0).is_ok());
         assert_eq!((qpc, seq), (0, 2));
         pool.release(slot);
-        assert!(!pool.has_full() && pool.republish().is_some(), "sent once");
+        assert!(
+            pool.queued() == 0 && pool.republish().is_some(),
+            "sent once"
+        );
     }
 
     /// A pointer that shows after the pass and before the encode is in neither: it stays owed.
