@@ -81,7 +81,8 @@ object VideoDecoders {
             }
         }
         return DecoderSnapshot(
-            facts, need?.tenBit == true, pyrowaveCapable(), api, vendorApiLevel(), infos != null, census,
+            facts, need?.tenBit == true, pyrowaveCapable(), api, vendorApiLevel(), socModel(),
+            infos != null, census,
         )
     }
 
@@ -103,6 +104,10 @@ object VideoDecoders {
             .getMethod("getInt", String::class.java, Int::class.javaPrimitiveType)
             .invoke(null, "ro.vendor.api_level", 0) as Int
     }.getOrDefault(0)
+
+    /** `Build.SOC_MODEL`, empty below Android 12, which has none. */
+    private fun socModel(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else ""
 
     /**
      * [width]×[height], shrunk if needed to the largest size of its shape a hardware decoder takes
@@ -321,6 +326,7 @@ class DecoderSnapshot internal constructor(
     pyrowave: Boolean,
     api: Int,
     vendorApi: Int,
+    soc: String,
     private val listed: Boolean,
     /** Every decoder for H.264, HEVC and AV1 at the need, one line for the log bundle. */
     val census: String,
@@ -353,10 +359,11 @@ class DecoderSnapshot internal constructor(
     }
 
     /**
-     * Whether this device's display shows full-range BT.709 video as studio range: the
-     * `FEATURE_STUDIO_RANGE` ask, so the host sends studio SDR. See [limitedOnlyBt709Hal].
+     * Whether the host is asked for studio-range SDR, the `FEATURE_STUDIO_RANGE` ask: this
+     * device's display shows full-range BT.709 video as studio range ([limitedOnlyBt709Hal]) or
+     * gives it no video plane ([fullRangeBt709LosesPlane]).
      */
-    val showsFullRangeAsStudio: Boolean = picks.any { (_, pick) ->
+    val needsStudioSdr: Boolean = fullRangeBt709LosesPlane(soc) || picks.any { (_, pick) ->
         pick != null && limitedOnlyBt709Hal(pick.name, vendorApi)
     }
 
@@ -536,3 +543,12 @@ internal fun limitedOnlyBt709Hal(decoder: String, vendorApi: Int): Boolean {
     val qualcomm = name.startsWith("c2.qti") || name.startsWith("omx.qcom")
     return qualcomm && vendorApi < Build.VERSION_CODES.TIRAMISU
 }
+
+/**
+ * Rockchip's hardware composer for the RK3588 gives no video plane to a YUV layer tagged
+ * BT.709 full range (`Vop3588::CheckGLESLayer`): the display controller has no conversion for
+ * it. SurfaceFlinger then draws the picture on the GPU into an 8-bit RGB buffer. A layer at
+ * studio range, or in BT.2020, keeps the plane. [soc] is `Build.SOC_MODEL`; the composer for
+ * the RK356x, RK3528 and RK3562 has no such rule.
+ */
+internal fun fullRangeBt709LosesPlane(soc: String): Boolean = soc.startsWith("RK3588", ignoreCase = true)

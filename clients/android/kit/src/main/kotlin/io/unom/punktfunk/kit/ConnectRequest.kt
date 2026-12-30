@@ -101,8 +101,8 @@ data class ConnectRequest(
     /** PyroWave quality in hundredths of a bit per pixel, between `punktfunk_core::pyrowave`'s
      *  `BPP_FLOOR` and `BPP_MAX`; `0` leaves the host's own. */
     val pyrowaveBppX100: Int = 0,
-    /** This display shows full-range video as studio ([DecoderSnapshot.showsFullRangeAsStudio]):
-     *  asks the host for studio-range SDR. An older host ignores it. */
+    /** Asks the host for studio-range SDR ([DecoderSnapshot.needsStudioSdr]). An older host
+     *  ignores it. */
     val studioRange: Boolean = false,
     /** The size the picture is shown at when the mode is larger (render scale above 1x): a host
      *  that reads it encodes this instead. `0`×`0` names none. An older host ignores it. */

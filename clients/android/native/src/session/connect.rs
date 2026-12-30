@@ -605,7 +605,7 @@ struct ConnectRequest {
     /// The host profile to play as; rides the Hello as `profile`.
     #[serde(default)]
     profile: Option<String>,
-    /// This display shows full-range video as studio (Kotlin's Qualcomm decoder probe): the
+    /// This display needs studio-range SDR (Kotlin's `needsStudioSdr`): the
     /// `FEATURE_STUDIO_RANGE` ask.
     #[serde(default)]
     studio_range: bool,
@@ -1008,9 +1008,8 @@ fn connect(
         preset,
         profile,
         take_over,
-        // An older Qualcomm display HAL (sm8150's `SelectCscType`) shows full-range BT.709 as
-        // studio, so ask for studio SDR. The decode path takes the range from the Welcome either
-        // way.
+        // The display needs studio SDR (Kotlin's `needsStudioSdr`), so ask for it. The decode
+        // path takes the range from the Welcome either way.
         studio_range,
         view: view_of(view_width.into(), view_height.into()),
         screen_wish: ScreenWish::parse(&host_screen),
