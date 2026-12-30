@@ -60,6 +60,7 @@ A title's play stats are the owner's and every seat's, added up from the
 | Pairing (`native/*`), friend invites (`invites/*`), `profiles/*`, power (`actions/*`), `update/*`, `client-logs/*`, `logs`, `events` and `events/relay` | The door itself |
 | Reads of the library copy (`library`, `library/page`, `library/changes`, `library/art/*`) | The door itself |
 | `host` (with the owner's `gamestream`), `host/settings`, `status`, `diagnostics`, `diagnostics/refresh` and `diagnostics/export` | The door, merged with the owner's host's answer |
+| A device's screen actions (`actions/display.next`, `actions/display.release`), and their rows in `GET actions` | The host of the seat the device plays on, which answers as it would to that device. The door has no screen of its own. |
 | A device's `game/end`, `GET display/targets`, `PUT display/clients/*` and `GET compositors` | The host of the seat the device plays on, which answers as it would to that device. A `game/end` from the box itself goes to the owner's host. |
 | A device's `library/install/*` and `game/launch` | The owner's host, which answers as it would to that device. Its plugins download into the shared game files. |
 | A device's changes to a locked profile, once the door has found that the device is that profile's [person](/docs/developers/multi-seat-contract/profile-locks#the-person) | The owner's host |

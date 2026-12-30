@@ -369,6 +369,45 @@ fn device_seat(
     }
 }
 
+/// [`device_seat`], by the ledger and the device's redirect records as they are now.
+async fn reach(
+    st: &MgmtState,
+    seats: &Arc<dyn Seats>,
+    fp: &str,
+    named: Option<&str>,
+    side: Side,
+) -> Reach {
+    let (ledger, sent) = {
+        let (seats, fp) = (seats.clone(), fp.to_string());
+        tokio::task::spawn_blocking(move || (seats.recent_ledger(), seats.sent_to(&fp)))
+            .await
+            .unwrap_or_default()
+    };
+    device_seat(st, &ledger, sent, fp, named, side)
+}
+
+/// On a door, the answer of the host whose seat `fp` plays on to `method` `rest`, asked as that
+/// device. `None` where this host answers: no door, no device or a device with no seat. A seat
+/// that sleeps is not woken.
+pub(super) async fn ask_its_seat(
+    st: &MgmtState,
+    fp: Option<&str>,
+    method: &str,
+    rest: String,
+) -> Option<Answer> {
+    let (seats, fp) = (st.door.clone()?, fp?);
+    let Reach::Seat(seat) = reach(st, &seats, fp, None, Side::Seat).await else {
+        return None;
+    };
+    let call = Forwarded {
+        method: method.into(),
+        device: Some(fp.into()),
+        ..Forwarded::get(rest)
+    };
+    let caller = Caller::Device(fp.into());
+    Some(call_seat(seats, Target::Seat(seat), caller, call).await)
+}
+
 /// Whether a call of `fp` for `side` is about its play on this host: a game it launched here for
 /// a `game/end` ([`Side::Desk`]), else a live session here.
 fn plays_here(fp: &str, side: Side) -> bool {
@@ -460,13 +499,7 @@ pub(crate) async fn pass_on(
             if for_owner(side, local) {
                 Target::Owner
             } else {
-                let (ledger, sent) = {
-                    let (seats, fp) = (seats.clone(), fp.clone());
-                    tokio::task::spawn_blocking(move || (seats.recent_ledger(), seats.sent_to(&fp)))
-                        .await
-                        .unwrap_or_default()
-                };
-                match device_seat(&st, &ledger, sent, &fp, named.as_deref(), side) {
+                match reach(&st, &seats, &fp, named.as_deref(), side).await {
                     Reach::Seat(id) => Target::Seat(id),
                     Reach::Here => return next.run(req).await,
                     Reach::Refused => return super::person::refused(),
