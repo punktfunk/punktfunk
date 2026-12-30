@@ -1661,6 +1661,8 @@ struct GsWire {
     keyframes: KeyframeGate,
     /// `None` before the opening IDR.
     repair: Option<Repair>,
+    /// HEVC with a narrow picture count goes out recoded.
+    count: super::wide_count::WideCount,
 }
 
 impl GsWire {
@@ -1735,6 +1737,7 @@ impl GsEncoder {
                 inflight: 0,
                 keyframes,
                 repair: None,
+                count: Default::default(),
             },
             watchdog: EncoderWatchdog::new(),
         })
@@ -2538,7 +2541,12 @@ impl GsLoop<'_> {
                 Some(present) => present.min(tick_start),
                 None => tick_start,
             };
-            aus.push((au.data, ft, idx, from));
+            let mut data = au.data;
+            if self.cfg.codec == Codec::H265 && self.video.wire.count.apply(&mut data, au.keyframe)
+            {
+                self.video.wire.keyframes.owe();
+            }
+            aus.push((data, ft, idx, from));
             self.video.wire.inflight = self.video.wire.inflight.saturating_sub(1);
             self.video.watchdog.on_au();
             if self.delivered {
@@ -3372,6 +3380,7 @@ mod tests {
                             inflight: owed,
                             keyframes,
                             repair: None,
+                            count: Default::default(),
                         },
                         watchdog: EncoderWatchdog::new(),
                     },
@@ -4013,6 +4022,7 @@ mod tests {
                 inflight: 0,
                 keyframes: KeyframeGate::new(Duration::from_millis(100)),
                 repair: None,
+                count: Default::default(),
             };
             let (enc, asks) = TwoSlots::new(&FULL_THEN_DROPPED, Default::default());
             lp.video.enc = Box::new(enc);
@@ -4088,6 +4098,51 @@ mod tests {
                     lp.rebuilds, rebuilds,
                     "delivered: {delivered}, encoded: {encoded}"
                 );
+            }
+        }
+
+        /// HEVC with a 4-bit picture count goes out recoded to 16 bits. A session of any other
+        /// codec sends the same bytes as they came.
+        #[test]
+        fn a_narrow_picture_count_is_recoded_for_hevc_alone() {
+            use pf_bitstream::h265::poc_widen::poc_lsb_bits;
+            use pf_bitstream::testing::{split_h265_aus, H265_POC4};
+            let came: Vec<&[u8]> = split_h265_aus(H265_POC4)[..3].to_vec();
+            for (codec, bits) in [(Codec::H265, 16), (Codec::H264, 4)] {
+                let mut rig = Rig::new();
+                let mut lp = rig.gs_loop(true, 3);
+                lp.cfg.codec = codec;
+                lp.video.enc = Box::new(Coded(came.iter().map(|au| au.to_vec()).collect()));
+                let (aus, err) = lp.poll_aus(Instant::now(), false);
+                assert!(err.is_none());
+                assert_eq!(poc_lsb_bits(&aus[0].0), Some(bits));
+                let same = aus.iter().zip(&came).all(|((sent, ..), came)| sent == came);
+                assert_eq!(same, codec == Codec::H264);
+                assert_eq!(rig.asked.lock().unwrap().keyframes, 0);
+            }
+        }
+
+        /// An encoder that hands out these units, the first one a keyframe.
+        struct Coded(std::collections::VecDeque<Vec<u8>>);
+
+        impl encode::Encoder for Coded {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> anyhow::Result<Option<encode::EncodedFrame>> {
+                let keyframe = self.0.len() == 3;
+                Ok(self.0.pop_front().map(|data| encode::EncodedFrame {
+                    data,
+                    pts_ns: 0,
+                    keyframe,
+                    recovery_anchor: false,
+                    recovery_point: false,
+                    recovery_close: false,
+                    chunk_aligned: false,
+                }))
+            }
+            fn flush(&mut self) -> anyhow::Result<()> {
+                Ok(())
             }
         }
 
