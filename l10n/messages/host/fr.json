@@ -413,6 +413,7 @@
 	}],
 	"close_lock_pin_wrong": "Ce n’est pas le PIN de ce profil.",
 	"close_lock_signed_out": "Cet appareil a été déconnecté de ce profil.",
+	"close_aqueous_no_capture": "L’hôte ne peut pas diffuser cette session Aqueous sans encodeur GPU.",
 	"close_mango_no_capture": "L’hôte ne peut pas diffuser cette session mango sans encodeur GPU.",
 	"close_monitor_missing": "L’hôte est configuré pour diffuser le moniteur « {monitor} », qui n’est pas connecté. Choisissez-en un autre sur la page « Écrans » de la console web de l’hôte.",
 	"close_monitor_none": "L’hôte est configuré pour diffuser le moniteur « {monitor} », mais ne trouve aucun moniteur. Désactivez ce réglage sur la page « Écrans » de la console web de l’hôte pour diffuser plutôt un écran virtuel.",

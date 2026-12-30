@@ -229,6 +229,8 @@ compositor_names! {
     Umbriel = 8, "umbriel", [], true;
     /// mango, a dwl-based wlroots compositor: named headless outputs over its IPC.
     Mango = 9, "mango", ["mangowm", "mangowc"], true;
+    /// Aqueous, a River fork on wlroots: virtual outputs made and removed at runtime.
+    Aqueous = 10, "aqueous", [], true;
     /// The Windows virtual display, that host's only backend. A Welcome echo, never a choice.
     Windows = 6, "windows", [], false;
 }
@@ -1044,6 +1046,7 @@ mod tests {
         assert_eq!(CompositorPref::from_u8(7), CompositorPref::Niri);
         assert_eq!(CompositorPref::from_u8(8), CompositorPref::Umbriel);
         assert_eq!(CompositorPref::from_u8(9), CompositorPref::Mango);
+        assert_eq!(CompositorPref::from_u8(10), CompositorPref::Aqueous);
         assert_eq!(CompositorPref::from_name("nope"), None);
         // Unknown wire byte degrades to Auto.
         assert_eq!(CompositorPref::from_u8(200), CompositorPref::Auto);
@@ -1064,6 +1067,7 @@ mod tests {
             (Niri, 7, "niri"),
             (Umbriel, 8, "umbriel"),
             (Mango, 9, "mango"),
+            (Aqueous, 10, "aqueous"),
         ];
         assert_eq!(wire.len(), CompositorPref::ALL.len());
         for (p, byte, name) in wire {
@@ -1135,6 +1139,7 @@ mod tests {
             ("mango", Some(Mango)),
             ("mangowm", Some(Mango)),
             ("mangowc", Some(Mango)),
+            ("aqueous", Some(Aqueous)),
             ("gamescope", Some(Gamescope)),
             // wanted: the wire carries these four; a pin and an `apps.json` entry refuse them
             ("auto", Some(Auto)),

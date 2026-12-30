@@ -91,7 +91,8 @@ async fn compositors_lists_all_backends_with_flags() {
                 "hyprland",
                 "niri",
                 "umbriel",
-                "mango"
+                "mango",
+                "aqueous"
             ]
         );
     }

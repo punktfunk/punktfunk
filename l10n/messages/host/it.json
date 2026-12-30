@@ -413,6 +413,7 @@
 	}],
 	"close_lock_pin_wrong": "Quello non è il PIN di questo profilo.",
 	"close_lock_signed_out": "Questo dispositivo è stato disconnesso da questo profilo.",
+	"close_aqueous_no_capture": "L’host non può trasmettere questa sessione Aqueous senza un encoder GPU.",
 	"close_mango_no_capture": "L’host non può trasmettere questa sessione mango senza un encoder GPU.",
 	"close_monitor_missing": "L’host è impostato per trasmettere il monitor “{monitor}”, che non è collegato. Scegline un altro nella pagina “Schermi” della console web dell’host.",
 	"close_monitor_none": "L’host è impostato per trasmettere il monitor “{monitor}”, ma non trova alcun monitor. Disattiva l’impostazione nella pagina “Schermi” della console web dell’host per trasmettere invece uno schermo virtuale.",

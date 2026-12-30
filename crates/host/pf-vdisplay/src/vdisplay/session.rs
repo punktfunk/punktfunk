@@ -180,6 +180,8 @@ pub enum ActiveKind {
     DesktopUmbriel,
     /// mango: JSON IPC on `$MANGO_INSTANCE_SIGNATURE`, wlr virtual input.
     DesktopMango,
+    /// Aqueous: JSON IPC on `$AQUEOUS_SOCKET`, wlr virtual input.
+    DesktopAqueous,
     None,
 }
 
@@ -233,6 +235,7 @@ struct EnvProbe {
     niri_socket: Option<String>,
     umbriel_socket: Option<String>,
     mango_socket: Option<String>,
+    aqueous_socket: Option<String>,
 }
 
 impl EnvProbe {
@@ -251,6 +254,7 @@ impl EnvProbe {
             niri_socket: v("NIRI_SOCKET"),
             umbriel_socket: v("UMBRIEL_SOCKET"),
             mango_socket: v("MANGO_INSTANCE_SIGNATURE"),
+            aqueous_socket: v("AQUEOUS_SOCKET"),
         })
     }
 }
@@ -323,7 +327,7 @@ pub(crate) fn lookups_for(kind: ActiveKind) -> Lookups {
         ..NONE
     };
     match kind {
-        ActiveKind::DesktopKde | ActiveKind::DesktopMango => WAYLAND,
+        ActiveKind::DesktopKde | ActiveKind::DesktopMango | ActiveKind::DesktopAqueous => WAYLAND,
         ActiveKind::DesktopWlroots => Lookups {
             sway_socket: true,
             ..WAYLAND
@@ -358,6 +362,7 @@ pub(crate) fn xdg_name_for(kind: ActiveKind, scroll: bool) -> Option<&'static st
         ActiveKind::DesktopNiri => Some("niri"),
         ActiveKind::DesktopUmbriel => Some("umbriel"),
         ActiveKind::DesktopMango => Some("mango"),
+        ActiveKind::DesktopAqueous => Some("Aqueous"),
         ActiveKind::Gaming => Some("gamescope"),
         ActiveKind::None => None,
     }
@@ -680,6 +685,38 @@ pub(crate) fn mango_socket() -> Option<String> {
     let probe = EnvProbe::sample();
     let runtime = default_runtime_dir(&probe);
     find_mango_socket(&probe, &runtime, crate::proc::current_uid())
+}
+
+/// Live Aqueous shell IPC socket for this uid: the inherited `AQUEOUS_SOCKET`, else the newest
+/// owned `<instance>/<session>/ipc.sock`, where a build's instance name starts with `aqueous`.
+/// Either counts only while it takes a connection: a crashed Aqueous leaves the folder behind.
+#[cfg(target_os = "linux")]
+fn find_aqueous_socket(env: &EnvProbe, runtime: &str, uid: u32) -> Option<String> {
+    let live = |p: &std::path::Path| connect_within(p).is_ok();
+    if let Some(s) = env
+        .aqueous_socket
+        .as_ref()
+        .filter(|s| live(std::path::Path::new(s)))
+    {
+        return Some(s.clone());
+    }
+    newest_owned(std::path::Path::new(runtime), uid, |name, md, instance| {
+        if !md.is_dir() || !name.starts_with("aqueous") {
+            return None;
+        }
+        newest_owned(instance, uid, |_, _, session| {
+            let socket = session.join("ipc.sock");
+            live(&socket).then(|| socket.to_string_lossy().into_owned())
+        })
+    })
+}
+
+/// `AQUEOUS_SOCKET` for the Aqueous backend, resolved per call like [`mango_socket`].
+#[cfg(target_os = "linux")]
+pub(crate) fn aqueous_socket() -> Option<String> {
+    let probe = EnvProbe::sample();
+    let runtime = default_runtime_dir(&probe);
+    find_aqueous_socket(&probe, &runtime, crate::proc::current_uid())
 }
 
 /// The inode of the socket listening at `path`, from `/proc/net/unix` text. Accepted
@@ -1370,6 +1407,38 @@ mod tests {
         for name in ["mango-x.sock", "mango-12", "umbriel-12.sock"] {
             assert_eq!(mango_socket_pid(name), None, "{name}");
         }
+    }
+
+    /// Aqueous's socket counts only while it takes a connection, inherited or found under an
+    /// instance folder; a crashed session's folder holds a file nothing listens on.
+    #[test]
+    fn an_aqueous_socket_is_one_that_takes_a_connection() {
+        let rt = FakeRuntime::new("aqueous", &[]);
+        let session = |instance: &str, token: &str| {
+            let dir = rt.dir.join(instance).join(token);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir.join("ipc.sock")
+        };
+        let dead = session("aqueous", "dead");
+        std::fs::write(&dead, b"").unwrap();
+        let live = session("aqueous-git", "live");
+        let _listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
+        let other = session("umbriel", "live");
+        let _other = std::os::unix::net::UnixListener::bind(&other).unwrap();
+        let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let find = |env: &EnvProbe| find_aqueous_socket(env, rt.path(), rt.uid);
+        assert_eq!(find(&EnvProbe::default()), Some(path(&live)));
+        let inherited_dead = EnvProbe {
+            aqueous_socket: Some(path(&dead)),
+            ..EnvProbe::default()
+        };
+        assert_eq!(find(&inherited_dead), Some(path(&live)));
+        // An inherited socket that answers is taken wherever it lives.
+        let inherited = EnvProbe {
+            aqueous_socket: Some(path(&other)),
+            ..EnvProbe::default()
+        };
+        assert_eq!(find(&inherited), Some(path(&other)));
     }
 
     /// Only the listener carries `__SO_ACCEPTCON`; an accepted connection lists the same path.

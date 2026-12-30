@@ -470,6 +470,7 @@
 	],
 	"close_lock_pin_wrong": "That isn't this profile's PIN.",
 	"close_lock_signed_out": "This device was signed out of this profile.",
+	"close_aqueous_no_capture": "The host can't stream this Aqueous session without a GPU encoder.",
 	"close_mango_no_capture": "The host can't stream this mango session without a GPU encoder.",
 	"close_monitor_missing": "The host is set to stream the monitor “{monitor}”, which isn't connected. Pick another one on the Displays page of the host's web console.",
 	"close_monitor_none": "The host is set to stream the monitor “{monitor}”, but finds no monitors at all. Turn that off on the Displays page of the host's web console to stream a virtual display instead.",

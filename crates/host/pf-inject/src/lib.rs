@@ -475,9 +475,11 @@ fn backend_for_pin_or_desktop(pin: Option<&str>, desktop: impl FnOnce() -> Strin
         match pref {
             C::Gamescope => return Backend::GamescopeEi,
             C::Kwin => return Backend::KwinFakeInput,
-            // Hyprland, niri and mango serve the wlr virtual-input protocols, as sway and river
-            // do.
-            C::Wlroots | C::Hyprland | C::Niri | C::Mango => return Backend::WlrVirtual,
+            // Hyprland, niri, mango and Aqueous serve the wlr virtual-input protocols, as sway
+            // and river do.
+            C::Wlroots | C::Hyprland | C::Niri | C::Mango | C::Aqueous => {
+                return Backend::WlrVirtual
+            }
             C::Umbriel => return Backend::WlrLayout,
             // Mutter reads the desktop below, as a pin that names no backend does.
             C::Mutter | C::Auto | C::Windows => {}
@@ -1005,6 +1007,7 @@ fn eis_compositor_for(pin: Option<&str>, desktop: &str) -> EisCompositor {
         | C::Niri
         | C::Umbriel
         | C::Mango
+        | C::Aqueous
         | C::Windows => EisCompositor::Other,
     });
     if pinned == Some(EisCompositor::Mutter) || desktop.contains("GNOME") {
@@ -1054,6 +1057,7 @@ mod pin_tests {
         "niri",
         "umbriel",
         "mango",
+        "Aqueous",
         "gamescope",
         "XFCE",
         "kde",
@@ -1088,6 +1092,7 @@ mod pin_tests {
             ("mango", Some(WlrVirtual)),
             ("mangowm", Some(WlrVirtual)),
             ("mangowc", Some(WlrVirtual)),
+            ("aqueous", Some(WlrVirtual)),
             ("gamescope", Some(GamescopeEi)),
             // wanted: these four are wire values; a pin names a backend or nothing
             ("auto", None),
@@ -1129,6 +1134,7 @@ mod pin_tests {
             ("niri", WlrVirtual),
             ("umbriel", WlrLayout),
             ("mango", WlrVirtual),
+            ("Aqueous", WlrVirtual),
             // accident: detection stores `gamescope` for a Game Mode session and no arm reads it
             ("gamescope", WlrVirtual),
             ("XFCE", WlrVirtual),
@@ -1183,6 +1189,7 @@ mod pin_tests {
             ("mango", Other),
             ("mangowm", Other),
             ("mangowc", Other),
+            ("aqueous", Other),
             ("gamescope", Other),
             ("auto", Other),
             ("detect", Other),
@@ -1217,6 +1224,7 @@ mod pin_tests {
             ("niri", Other),
             ("umbriel", Other),
             ("mango", Other),
+            ("Aqueous", Other),
             ("gamescope", Other),
             ("XFCE", Other),
             ("kde", Kwin),

@@ -1262,14 +1262,20 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
     if let Some(m) = e.downcast_ref::<pf_vdisplay::UmbrielIpcMismatch>() {
         return Some(Said::new("close_umbriel_mismatch", m.user_message()));
     }
-    // Umbriel and mango are the Linux backends whose outputs have no PipeWire node. The backend
-    // in use says which one refused.
+    // Umbriel, mango and Aqueous are the Linux backends whose outputs have no PipeWire node. The
+    // backend in use says which one refused.
     #[cfg(target_os = "linux")]
     if e.downcast_ref::<pf_capture::NoPipeWireNode>().is_some() {
         if crate::vdisplay::in_use() == Some(crate::vdisplay::Compositor::Mango) {
             return Some(Said::new(
                 "close_mango_no_capture",
                 "The host can't stream this mango session without a GPU encoder.",
+            ));
+        }
+        if crate::vdisplay::in_use() == Some(crate::vdisplay::Compositor::Aqueous) {
+            return Some(Said::new(
+                "close_aqueous_no_capture",
+                "The host can't stream this Aqueous session without a GPU encoder.",
             ));
         }
         return Some(Said::new(

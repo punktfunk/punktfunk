@@ -190,6 +190,8 @@ pub fn input_backend_id(chosen: Compositor) -> &'static str {
         // niri 26.04 serves both too, and so does biri.
         // mango maps the pointer onto its suggested output, as dwl does.
         Compositor::Wlroots | Compositor::Hyprland | Compositor::Niri | Compositor::Mango => "wlr",
+        // Aqueous maps a virtual pointer onto its suggested output too.
+        Compositor::Aqueous => "wlr",
         // Same protocols, but Umbriel maps absolute motion over the whole layout and ignores
         // the pointer's output: the injector aims in layout space.
         Compositor::Umbriel => "wlr-layout",
@@ -390,6 +392,10 @@ pub fn focus_streamed_output(compositor: Compositor, name: &str) -> bool {
             mango::focus_output(name);
             true
         }
+        Compositor::Aqueous if output_name::is_managed_output(name) => {
+            aqueous::focus_output(name);
+            true
+        }
         // No `_` arm: a new backend must decide here. Silent "no focus" only
         // shows up as a game on the wrong screen.
         Compositor::Hyprland
@@ -400,6 +406,7 @@ pub fn focus_streamed_output(compositor: Compositor, name: &str) -> bool {
         | Compositor::Niri
         | Compositor::Umbriel
         | Compositor::Mango
+        | Compositor::Aqueous
         | Compositor::Windows => false,
     }
 }
@@ -465,7 +472,9 @@ fn map_tablet(
         },
         (Compositor::Hyprland | Compositor::Wlroots | Compositor::Kwin, None) => Ok(None),
         // No runtime per-device tablet mapping: the pen spans the layout.
-        (Compositor::Niri | Compositor::Umbriel | Compositor::Mango, _) => Ok(None),
+        (Compositor::Niri | Compositor::Umbriel | Compositor::Mango | Compositor::Aqueous, _) => {
+            Ok(None)
+        }
         // No pen is offered there.
         (Compositor::Gamescope | Compositor::Windows, _) => Ok(None),
     }
@@ -509,6 +518,7 @@ impl WorkspaceClaim {
             Compositor::Niri => niri::desktop::focus_workspace(self.restore),
             Compositor::Umbriel => umbriel::desktop::focus_workspace(&self.output, self.restore),
             Compositor::Mango => mango::desktop::focus_workspace(&self.output, self.restore),
+            Compositor::Aqueous => aqueous::desktop::focus_workspace(&self.output, self.restore),
             // No `_` arm: only a backend that claims can release.
             Compositor::Kwin | Compositor::Mutter | Compositor::Gamescope | Compositor::Windows => {
                 return
@@ -599,6 +609,9 @@ pub fn claim_workspace(
         Compositor::Mango if output_name::is_managed_output(name) => {
             mango::desktop::claim_workspace(name, want)
         }
+        Compositor::Aqueous if output_name::is_managed_output(name) => {
+            aqueous::desktop::claim_workspace(name, want)
+        }
         // No `_` arm: a new backend must decide here. KWin is a later step: its desktops span
         // every output unless 6.7's per-output desktops are on. Mutter 51 has no per-output
         // workspace; gamescope gives the game the whole session; Windows virtual desktops are
@@ -611,6 +624,7 @@ pub fn claim_workspace(
         | Compositor::Niri
         | Compositor::Umbriel
         | Compositor::Mango
+        | Compositor::Aqueous
         | Compositor::Windows => {
             tracing::info!(
                 compositor = compositor.id(), output = %name,

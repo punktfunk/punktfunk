@@ -328,6 +328,7 @@ pub(crate) fn cast_output(
         Compositor::Umbriel => crate::umbriel::stream_existing_output(connector),
         #[cfg(target_os = "linux")]
         Compositor::Mango => crate::mango::stream_existing_output(connector),
+        Compositor::Aqueous => crate::aqueous::stream_existing_output(connector),
         #[cfg(target_os = "linux")]
         Compositor::Hyprland => {
             crate::portal_cast::stream_existing_output(&crate::hyprland::SELECTOR, connector)
@@ -392,7 +393,8 @@ pub(crate) fn names_ours_conclusively(compositor: Compositor) -> bool {
         | Compositor::Hyprland
         | Compositor::Niri
         | Compositor::Umbriel
-        | Compositor::Mango => true,
+        | Compositor::Mango
+        | Compositor::Aqueous => true,
         // Sway's `HEADLESS-N` includes its own; Mutter has no distinguishing name;
         // gamescope only reports the real DRM head. A hint at most.
         Compositor::Wlroots | Compositor::Mutter | Compositor::Gamescope => false,
@@ -515,6 +517,7 @@ mod tests {
             (Compositor::Niri, "niri"),
             (Compositor::Umbriel, "umbriel"),
             (Compositor::Mango, "mango"),
+            (Compositor::Aqueous, "aqueous"),
             (Compositor::Windows, "windows"),
         ] {
             let mirror = MirrorDisplay::new(compositor, "DP-1".into()).unwrap();

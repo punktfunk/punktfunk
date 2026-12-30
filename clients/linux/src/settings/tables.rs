@@ -225,6 +225,7 @@ pub const COMPOSITORS: &[&str] = &[
     "niri",
     "umbriel",
     "mango",
+    "aqueous",
     "wlroots",
     "gamescope",
 ];

@@ -936,6 +936,8 @@ pub(crate) fn wake_head(compositor: crate::Compositor, connector: &str) -> anyho
         Compositor::Niri | Compositor::Mutter | Compositor::Gamescope | Compositor::Windows => {
             Ok(false)
         }
+        // Aqueous has no power command on either socket.
+        Compositor::Aqueous => Ok(false),
     }
 }
 
