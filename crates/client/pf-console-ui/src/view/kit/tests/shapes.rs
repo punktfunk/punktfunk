@@ -67,7 +67,7 @@ fn host_mark() -> Mark {
     Mark::Host {
         name: "Living Room PC".into(),
         os: "windows".into(),
-        on: true,
+        on: Some(true),
     }
 }
 
@@ -87,7 +87,7 @@ pub(crate) fn Top(over: Over, on_picture: bool) -> Element {
     let host = OnHost {
         name: "Living Room PC".into(),
         os: "windows".into(),
-        on: true,
+        on: Some(true),
     };
     let person = Person {
         name: "Mara".into(),

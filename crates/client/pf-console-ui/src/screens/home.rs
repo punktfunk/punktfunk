@@ -21,6 +21,7 @@ pub(crate) mod tests;
 mod tile;
 mod view;
 pub(crate) use state::{in_use, Home, Msg};
+pub(crate) use tile::host_says;
 
 /// Home as the shell holds it.
 pub(crate) type HomeScreen = Hosted<Home>;

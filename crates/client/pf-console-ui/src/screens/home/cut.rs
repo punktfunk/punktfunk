@@ -31,6 +31,8 @@ pub(super) struct From {
     /// The host, and whether it is this device's own, which has no desktop to stream.
     host: String,
     local: bool,
+    /// [`HostRow::unasked`].
+    unasked: bool,
     /// The list, or `None` where the shared one is another host's.
     pub(super) list: Option<u64>,
     /// [`Home::failed`](super::state::Home).
@@ -49,6 +51,7 @@ impl From {
         From {
             host: host.fp_hex.clone(),
             local: host.local,
+            unasked: host.unasked,
             list: own.then(|| ctx.library.generation()),
             failed,
             order: ctx.settings.library_sections.clone(),
@@ -109,6 +112,10 @@ impl Cut {
     pub(super) fn new(from: From, ctx: &Ctx, covers: &Covers) -> Cut {
         let snap = ctx.library.snapshot();
         let (phase, games) = match from.list {
+            // The list may have failed before the host had a chance to answer.
+            Some(_) if from.unasked && matches!(snap.phase, LibraryPhase::Error { .. }) => {
+                (LibraryPhase::Loading, snap.games)
+            }
             Some(_) => (snap.phase, snap.games),
             None => (LibraryPhase::Loading, Arc::default()),
         };

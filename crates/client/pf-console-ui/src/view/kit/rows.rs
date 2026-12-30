@@ -333,7 +333,8 @@ pub(crate) fn SheetRow<Pic: Painter + Clone + PartialEq + 'static>(
     onfocus: Option<EventHandler<()>>,
 ) -> Element {
     let spoken = [Some(&name), state.as_ref(), word.as_ref()];
-    let spoken: Vec<&str> = spoken.into_iter().flatten().map(String::as_str).collect();
+    let spoken = spoken.into_iter().flatten().map(String::as_str);
+    let spoken: Vec<&str> = spoken.filter(|s| !s.is_empty()).collect();
     rsx! {
         paint {
             id,

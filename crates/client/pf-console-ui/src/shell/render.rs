@@ -538,7 +538,7 @@ impl Shell {
 
     /// What the bar shows: the tab, the controllers in use, the host and who plays there. The page that
     /// asks who plays is that choice, so over it nobody does.
-    fn over(&self, pad_pref: Option<punktfunk_core::config::GamepadPref>) -> Top {
+    pub(super) fn over(&self, pad_pref: Option<punktfunk_core::config::GamepadPref>) -> Top {
         // The chip names the connected pad, so it draws that pad's family whatever drove last.
         let of = Some(pad_pref.unwrap_or_default());
         let players = player_tags(&self.pads);
@@ -565,7 +565,7 @@ impl Shell {
             host: host.map(|h| OnHost {
                 name: h.name.clone(),
                 os: h.os.clone(),
-                on: h.online,
+                on: (!h.unasked).then_some(h.online),
             }),
         }
     }

@@ -145,18 +145,28 @@ pub(super) fn host_status(h: &HostRow) -> Status {
     Status::from_parts(h.online, h.paired, h.wakes_on_ok(), &h.running, h.local)
 }
 
+/// What `h` says of itself, and its tile: that state, or no word and an outline while nobody knows
+/// it ([`HostRow::unasked`]).
+pub(crate) fn host_says(h: &HostRow) -> (String, Tile) {
+    if h.unasked {
+        return (String::new(), Tile::Outline);
+    }
+    let status = host_status(h);
+    (status.sentence(), status.tile(h.paired))
+}
+
 impl HostCard {
     pub(super) fn of(h: &HostRow) -> HostCard {
-        let status = host_status(h);
+        let (says, tile) = host_says(h);
         HostCard {
             key: h.key.clone(),
             name: h.name.clone(),
             line: match h.saved {
-                true => status.sentence(),
+                true => says,
                 false => pf_l10n::client::hosts_section_discovered().into(),
             },
             os: h.os.clone(),
-            badge: h.saved.then(|| status.tile(h.paired)),
+            badge: h.saved.then_some(tile),
             adds: false,
         }
     }

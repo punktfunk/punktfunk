@@ -5,11 +5,11 @@ use super::*;
 use crate::model::ConsoleCmd;
 use crate::screens::add_host::AddHost;
 use crate::screens::card_menu::CardMenu;
+use crate::screens::home::host_says;
 use crate::screens::pair::{Offer, Pair};
 use crate::theme::space;
 use crate::view::shell::sheets::{host_row, HostLine, Opened, PersonLine, Pick, Verb};
 use crate::view::Hosted;
-use pf_client_core::host_status::Status;
 use pf_client_core::profiles::{ProfilePick, UnlockNeed};
 
 /// The sheet that is open.
@@ -22,17 +22,6 @@ pub(super) enum Open {
     People,
 }
 
-/// What a host's row says of it.
-fn status(host: &HostRow) -> Status {
-    match host.invite_ended {
-        Some(ended) => Status::of_invite(ended),
-        None => {
-            let (wakes, running) = (host.wakes_on_ok(), &host.running);
-            Status::from_parts(host.online, host.paired, wakes, running, host.local)
-        }
-    }
-}
-
 /// What the options of `host` offer. One that nobody has saved has none. A host with an invite is only
 /// ever joined, and this device's own streams nothing.
 fn verbs(host: &HostRow) -> Vec<Verb> {
@@ -40,7 +29,7 @@ fn verbs(host: &HostRow) -> Vec<Verb> {
         return Vec::new();
     }
     let streams = host.paired && !host.local && host.invite_ended != Some(true);
-    let sleeps = host.can_wake && !host.online && host.invite_ended.is_none();
+    let sleeps = host.can_wake && host.away() && host.invite_ended.is_none();
     [
         (Verb::Stream, streams),
         (Verb::ConnectWith, streams),
@@ -261,14 +250,14 @@ impl Shell {
             Open::Hosts(options) => {
                 let of = options.as_ref().map(|(key, _)| key.as_str());
                 let line = |h: &HostRow| {
-                    let s = status(h);
+                    let (state, tile) = host_says(h);
                     HostLine {
                         key: h.key.clone(),
                         name: h.name.clone(),
                         os: h.os.clone(),
-                        state: s.sentence(),
+                        state,
                         tile: match h.saved {
-                            true => s.tile(h.paired),
+                            true => tile,
                             false => pf_client_core::host_status::Tile::Outline,
                         },
                         used: used.key == h.key,

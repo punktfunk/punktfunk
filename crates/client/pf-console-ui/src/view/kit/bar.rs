@@ -54,8 +54,12 @@ pub(crate) enum Mark {
     /// A controller by the outline of its kind.
     Pad(Icon),
     /// A host: its system's mark on a tile, else its first letter. The tile is grey while the host is
-    /// not `on`.
-    Host { name: String, os: String, on: bool },
+    /// not `on`, and an outline while nobody knows.
+    Host {
+        name: String,
+        os: String,
+        on: Option<bool>,
+    },
     /// A player's number.
     Player(Tag),
 }
@@ -71,7 +75,11 @@ impl Mark {
             }
             Mark::Pad(icon) => pad_mark(canvas, *icon, x + inset, cy, line, k, ui.ink(tone)),
             Mark::Host { name, os, on } => {
-                let tile = if *on { Tile::Lit } else { Tile::Asleep };
+                let tile = match on {
+                    Some(true) => Tile::Lit,
+                    Some(false) => Tile::Asleep,
+                    None => Tile::Outline,
+                };
                 draw_badge(canvas, ui, fonts, name, os, tile, x, y, side / BADGE);
             }
             Mark::Player(player) => tag(canvas, ui, fonts, *player, at),
@@ -146,7 +154,7 @@ pub(crate) fn Chip(
     tags: Vec<Tag>,
     /// The charge of the controller.
     battery: Option<PadBattery>,
-    /// Whether the host answers, as a dot.
+    /// Whether the host answers, as a dot. A host's chip keeps its place free while nobody knows.
     online: Option<bool>,
     /// It opens something: a chevron.
     #[props(default)]
@@ -195,7 +203,7 @@ struct Glass {
 /// One part of a chip after its mark.
 enum Part<'a> {
     Name(&'a str),
-    Dot(bool),
+    Dot(Option<bool>),
     Battery(PadBattery),
     Tags(&'a [Tag]),
     Chevron,
@@ -235,7 +243,7 @@ impl Glass {
             name,
             self.battery.map(|b| (Part::Battery(b), BATTERY)),
             (n > 0.0).then_some((Part::Tags(&self.tags), tags)),
-            self.online.map(|on| (Part::Dot(on), DOT)),
+            (self.is_host() || self.online.is_some()).then_some((Part::Dot(self.online), DOT)),
             self.opens.then_some((Part::Chevron, CHEVRON)),
         ]
         .into_iter()
@@ -295,7 +303,7 @@ impl Painter for Glass {
                     let words = fonts.at(style, k);
                     fitted(canvas, &words, name, x, cy, ui.ink(tone), wide * k);
                 }
-                Part::Dot(on) => dot(canvas, ui, x, cy, on, k),
+                Part::Dot(on) => on.iter().for_each(|on| dot(canvas, ui, x, cy, *on, k)),
                 Part::Battery(b) => battery_pip(canvas, ui, x, cy, BATTERY * k, k, b),
                 Part::Tags(tags) => {
                     for (i, t) in tags.iter().enumerate() {
@@ -330,8 +338,8 @@ pub(crate) struct OnHost {
     pub(crate) name: String,
     /// Its system, as the host names it.
     pub(crate) os: String,
-    /// It answers.
-    pub(crate) on: bool,
+    /// It answers. `None`: nobody knows yet.
+    pub(crate) on: Option<bool>,
 }
 
 /// Who plays.

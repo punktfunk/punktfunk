@@ -553,6 +553,7 @@ impl Service {
                     pairing,
                     discovered: discovery::Adverts::default(),
                     swept: Arc::default(),
+                    heard: Arc::default(),
                     probe_inflight: Arc::new(AtomicBool::new(false)),
                     power_asked: Arc::default(),
                     power_inflight: Arc::default(),
@@ -648,9 +649,11 @@ struct ServiceState {
     /// Bluetooth, where this session pairs controllers.
     pairing: Option<crate::pairing::Pairing>,
     discovered: discovery::Adverts,
-    /// The last sweep's answers, and the `--browse` seed's key when it answered at its address.
-    /// Written by the sweep's thread.
-    swept: Arc<Mutex<(trust::Presence, Option<CardKey>)>>,
+    /// The hosts' last answers, the `--browse` seed's among them. Written by the sweep's threads,
+    /// each host's as it answers.
+    swept: Arc<Mutex<trust::Presence>>,
+    /// A sweep heard something new: the rows are due.
+    heard: Arc<AtomicBool>,
     probe_inflight: Arc<AtomicBool>,
     /// The system is asked what the device's power may do. Not the sweep's thread: a system that
     /// doesn't answer holds up no host's presence.
@@ -827,6 +830,7 @@ impl ServiceState {
             if let Some(said) = self.pairing.as_mut().and_then(|p| p.publish(asker)) {
                 asker.set_notice(said);
             }
+            dirty |= self.heard.swap(false, Ordering::SeqCst);
             let streaming = self.hosts_asleep();
             self.updater.tick(self.any_streams());
             let probe_due = !streaming && self.to_probe().is_zero();
@@ -1211,10 +1215,13 @@ impl ServiceState {
         // Opening a library is the earliest signal that somebody intends to play, so the box
         // is woken HERE, not at connect time, with the MACs of the record the pin names, else
         // of the placeholder at `addr:port`. Empty with auto-wake off or no MAC on record: the
-        // fetch then asks once instead of retrying across a boot.
+        // fetch then asks once instead of retrying across a boot. So it does for a host that no
+        // sweep has asked: Home fetches at start, and that is no wish to play.
         let known = trust::KnownHosts::load();
         let host = known.resolve(Some(&fp_hex), &addr, port);
+        let asked = |h: &&trust::KnownHost| self.swept.lock().unwrap().asked(&h.card_key());
         let macs = host
+            .filter(asked)
             .filter(|_| trust::Settings::load().auto_wake)
             .map(|h| h.mac.clone())
             .unwrap_or_default();
@@ -2103,16 +2110,28 @@ impl ServiceState {
     }
 
     /// One reachability sweep, at most one in flight: [`trust::sweep`], then the `--browse` seed
-    /// while it is listed, which is neither saved nor advertised, asked at its address. Each
-    /// answer replaces the last sweep's.
+    /// while it is listed, which is neither saved nor advertised, asked at its address. A paired
+    /// host's answer is taken as it comes, and the sweep's as a whole replaces the last one's.
     fn sweep(&self, rows: &[HostRow]) {
         let seed = (self.seed.clone()).filter(|s| rows.iter().any(|r| r.key == s.key));
         let (known, adverts) = (trust::KnownHosts::load(), self.discovered.clone());
-        let swept = self.swept.clone();
+        let (swept, heard) = (self.swept.clone(), self.heard.clone());
+        let bus = self.consoles[0].handles.bus.clone();
         InFlight::run(&self.probe_inflight, "punktfunk-probe", move || {
-            swept.lock().unwrap().0 = trust::sweep(&known, &adverts);
-            let up = seed.filter(|s| trust::probe_one(&s.addr, s.port, "", trust::PROBE_TIMEOUT));
-            swept.lock().unwrap().1 = up.map(|s| CardKey::parse(&s.key));
+            let tell = |key, up| {
+                if swept.lock().unwrap().note(key, up) {
+                    heard.store(true, Ordering::SeqCst);
+                    bus.nudge();
+                }
+            };
+            let mut all = trust::sweep_each(&known, &adverts, &tell);
+            if let Some(s) = seed {
+                let up = trust::probe_one(&s.addr, s.port, "", trust::PROBE_TIMEOUT);
+                all.note(CardKey::parse(&s.key), up);
+            }
+            *swept.lock().unwrap() = all;
+            heard.store(true, Ordering::SeqCst);
+            bus.nudge();
         });
     }
 
@@ -2175,16 +2194,27 @@ impl ServiceState {
     fn rows(&mut self) -> Vec<HostRow> {
         self.learn_due |= self.stores.refresh();
         let swept = self.swept.lock().unwrap();
-        let (presence, seed_up) = &*swept;
-        build_rows(
+        let mut rows = build_rows(
             &self.stores.known,
             &self.stores.catalog,
             &self.discovered,
-            |key| presence.online(key) || seed_up.as_ref() == Some(key),
+            |key| swept.online(key),
             self.seed.as_ref(),
             trust::local::is_this_device,
             self.stores.settings.auto_wake,
-        )
+        );
+        mark_unasked(&mut rows, &swept);
+        rows
+    }
+}
+
+/// Says of each row whether its host has yet to be asked ([`HostRow::unasked`]). One with an invite
+/// or no address never is, and this device's own needs no answer.
+fn mark_unasked(rows: &mut [HostRow], swept: &trust::Presence) {
+    for r in rows {
+        let asks = r.invite_ended.is_none() && !r.addr.is_empty() && !r.local;
+        r.unasked = asks && !r.online && !swept.asked(&CardKey::parse(r.host_key()));
+        r.can_wake &= !r.unasked;
     }
 }
 

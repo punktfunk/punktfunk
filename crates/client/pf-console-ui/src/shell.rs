@@ -1247,10 +1247,14 @@ impl Shell {
         let Some(Screen::Home(home)) = self.stack.last() else {
             return false;
         };
-        let fetched = Events::fetched_host(&self.library);
         !self.dialing()
             && home
-                .wants(&self.hosts, &self.settings, self.split.as_ref(), &fetched)
+                .wants(
+                    &self.hosts,
+                    &self.settings,
+                    self.split.as_ref(),
+                    &self.library,
+                )
                 .is_some()
     }
 

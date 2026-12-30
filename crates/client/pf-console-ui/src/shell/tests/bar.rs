@@ -765,3 +765,45 @@ fn dump_shell() {
     s.push_screen(Screen::CardMenu(Hosted::of(details)));
     save(&mut s, "shell-pushed");
 }
+
+/// Hosts that nobody has asked yet make no claim in their sheet, in their options or in the bar, and OK
+/// on one's desktop dials with no wake card. After a real no they read as today.
+#[test]
+fn hosts_that_nobody_has_asked_make_no_claim() {
+    use crate::view::shell::sheets::{Opened, Verb};
+    use pf_client_core::host_status::Tile;
+    let (mut s, console) = console(vec![Screen::Home(HomeScreen::new())], 0);
+    let mut rows = s.hosts.clone();
+    for h in rows.iter_mut().filter(|h| h.saved) {
+        (h.online, h.unasked, h.can_wake) = (false, true, true);
+    }
+    let says = |s: &mut Shell, rows: &[HostRow]| {
+        console.set_hosts(rows.to_vec());
+        s.sync();
+        s.sheet = Some(sheets::Open::Hosts(Some(("bb22".into(), 0.0))));
+        let Some(Opened::Hosts { rows, options }) = s.opened() else {
+            panic!("no sheet");
+        };
+        s.sheet = None;
+        let wake = options.unwrap().0.contains(&Verb::Wake);
+        let saved = rows.into_iter().filter(|h| !h.found);
+        (saved.map(|h| (h.state, h.tile)).collect::<Vec<_>>(), wake)
+    };
+    let nothing = (String::new(), Tile::Outline);
+    assert_eq!(says(&mut s, &rows), (vec![nothing; 2], false));
+    assert_eq!(s.over(None).host.map(|h| h.on), Some(None));
+    super::draw(&mut s);
+    s.handle_menu(MenuEvent::Confirm);
+    assert!(s.wake.card().is_none());
+    let asked = s.bus.drain();
+    assert!(!asked.iter().any(|c| matches!(c, ConsoleCmd::Wake { .. })));
+    assert!(s.dialing() || s.take_action().is_some(), "it connects");
+
+    rows.iter_mut().for_each(|h| h.unasked = false);
+    let (said, wake) = says(&mut s, &rows);
+    assert!(
+        wake && said
+            .iter()
+            .all(|(state, tile)| !state.is_empty() && *tile == Tile::Asleep)
+    );
+}

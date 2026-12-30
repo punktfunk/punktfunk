@@ -13,7 +13,7 @@ use pf_client_core::trust::{hex, Answered, HostEdit};
 use pf_console_ui::{ConsoleCmd, ConsoleHandles, LibraryPhase, PairPhase, RequestKey};
 use punktfunk_core::client::{PairedHost, PqPin};
 
-use super::workers::{PairOutcome, Swept};
+use super::workers::{sweep, PairOutcome, SweepTarget, Swept};
 use super::{Browse, Client, Service};
 use crate::core::model::{GameEntry, KnownHost, Persisted, DESKTOP_PIN_ID};
 use crate::services::discovery::DiscoveredHost;
@@ -540,6 +540,87 @@ fn a_sweep_answer_offers_the_power_rows_the_pairing_holds() {
         run.service.wake_cancel.is_none(),
         "no wake address, no wake"
     );
+}
+
+/// Before its first answer a host is neither up nor asleep. One that is up says so at once, however
+/// long a silent one before it is waited for, and what it lets this console do comes after that.
+#[test]
+fn a_host_that_is_up_waits_for_no_silent_one() {
+    let mut desk = paired("Desk", "192.0.2.7", PIN);
+    desk.mac = vec!["02:00:00:00:00:07".into()];
+    let study = paired("Study", "192.0.2.8", OTHER);
+    let mut run = Run::new(hosts(vec![desk.clone(), study.clone()]));
+    let looks = |run: &Run| {
+        let rows = run.service.rows();
+        [0, 1].map(|i| (rows[i].unasked, rows[i].online, rows[i].can_wake))
+    };
+    let unknown = (true, false, false);
+    assert_eq!(looks(&run), [unknown; 2]);
+
+    let targets = [(PIN, desk), (OTHER, study)].map(|(pin, h)| SweepTarget {
+        key: hex(&pin),
+        host: h.shared.clone(),
+        fingerprint: Some(pin),
+        ..Default::default()
+    });
+    let (give_up, silent) = channel();
+    let silent = std::sync::Mutex::new(silent);
+    let tx = run.sweep.clone();
+    let sweeps = std::thread::spawn(move || {
+        let up = Answered {
+            at: Some(("192.0.2.8".into(), 9777)),
+            who: None,
+        };
+        let sleep = PowerRights {
+            sleep: true,
+            shutdown: false,
+        };
+        let ask = |each: &(dyn Fn(usize, &Answered) + Sync)| {
+            each(1, &up);
+            silent.lock().unwrap().recv().unwrap();
+            each(0, &Answered::default());
+        };
+        sweep(&targets, &tx, ask, |_, _| (Some(sleep), None));
+    });
+    let offers = |run: &Run| run.service.rows()[1].actions.len() == 1;
+    run.until("the power row of the host that is up", offers);
+    assert_eq!(looks(&run), [unknown, (false, true, false)]);
+
+    give_up.send(()).unwrap();
+    run.until("the silent host's no", |run| !run.service.rows()[0].unasked);
+    assert_eq!(looks(&run), [(false, false, true), (false, true, false)]);
+    sweeps.join().unwrap();
+}
+
+/// Of the hosts that wait to say what they let this console do, the one in use, the first target, is
+/// asked next.
+#[test]
+fn the_host_in_use_says_first_what_it_allows() {
+    let targets = [0, 1, 2].map(|i| SweepTarget {
+        key: i.to_string(),
+        fingerprint: Some([i; 32]),
+        ..Default::default()
+    });
+    let (tx, swept) = channel();
+    let (all, told) = std::sync::mpsc::channel();
+    let ask = |each: &(dyn Fn(usize, &Answered) + Sync)| {
+        let up = Answered {
+            at: Some(("192.0.2.7".into(), 9777)),
+            who: None,
+        };
+        [2, 1, 0].into_iter().for_each(|i| each(i, &up));
+        all.send(()).unwrap();
+    };
+    let more = |t: &SweepTarget, _: &str| {
+        if t.key == "2" {
+            told.recv().unwrap();
+        }
+        (None, None)
+    };
+    sweep(&targets, &tx, ask, more);
+    drop(tx);
+    let order: String = swept.iter().map(|s: Swept| s.key).collect();
+    assert_eq!(&order[order.len() - 3..], "201");
 }
 
 /// A pin a speed test's dial changed is kept on the host's record.

@@ -254,7 +254,9 @@ pub(super) fn desk_tile(canvas: &Canvas, ui: &Frame, fonts: &Fonts, h: &HostRow,
         (f64::from(r.right) - pad - rd) as f32,
         (t + side / 2.0) as f32,
     );
-    canvas.draw_circle(at, rd as f32, &fill(dot));
+    if !h.unasked {
+        canvas.draw_circle(at, rd as f32, &fill(dot));
+    }
     let w = f64::from(r.width()) - 2.0 * pad;
     let status_base = f64::from(r.bottom) - pad - 2.0 * k;
     let (line, ink) = (pf_l10n::client::lib_desktop(), ui.ink(Tone::SECOND));

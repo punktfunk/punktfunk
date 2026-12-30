@@ -154,7 +154,7 @@ fn Part(kind: &'static str) -> Element {
     let host = |name: &str, on: bool| Mark::Host {
         name: name.to_owned(),
         os: "windows".into(),
-        on,
+        on: Some(on),
     };
     let players = |n: u8| (1..=n).map(Player::player).collect::<Vec<_>>();
     let state = || {

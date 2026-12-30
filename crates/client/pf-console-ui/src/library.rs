@@ -412,6 +412,12 @@ impl LibraryShared {
         self.0.lock().unwrap().req.clone()
     }
 
+    /// The host did not answer that fetch. Titles it left before may show.
+    pub(crate) fn failed(&self) -> bool {
+        let s = self.0.lock().unwrap();
+        s.stale == Stale::Offline || matches!(s.phase, LibraryPhase::Error { .. })
+    }
+
     /// [`Self::begin`] for a producer's test, which plays the shell.
     #[doc(hidden)]
     pub fn begin_for_test(&self, req: &RequestKey) {

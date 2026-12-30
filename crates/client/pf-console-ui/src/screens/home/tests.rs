@@ -486,6 +486,65 @@ fn a_state_comes_and_goes_with_its_cause() {
     assert_eq!(says(&mut bed), None);
 }
 
+/// Until the host in use has said whether it is up, Home shows the titles this device kept of it, or
+/// that they load, and OK connects with no wake. A list that failed by then is asked for once more when
+/// the host is up. Only a real no reads as asleep.
+#[test]
+fn a_host_that_nobody_has_asked_is_not_called_asleep() {
+    crate::screens::settings::tests::fake_home();
+    let unasked = HostRow {
+        online: false,
+        unasked: true,
+        can_wake: true,
+        ..desk()
+    };
+    let mut bed = Testbed::new(HomeScreen::new(), std::slice::from_ref(&unasked));
+    let fetched = |bed: &mut Bed| {
+        bed.with(|s, ctx, fx| s.tell(Msg::Fetch, ctx, fx));
+        let cmds = std::mem::take(&mut bed.fx).cmds;
+        matches!(&cmds[..], [ConsoleCmd::FetchLibrary { .. }])
+    };
+    bed.frames(2);
+    assert_eq!((says(&mut bed), bed.focus()), (None, desktop()));
+    assert!(fetched(&mut bed));
+
+    let req = RequestKey::new("aa");
+    bed.library.begin_for_test(&req);
+    bed.library.set_games_cached(&req, gallery::games(&[]));
+    bed.frames(3);
+    assert_eq!((says(&mut bed), bed.focus()), (None, at("continue", 0)));
+    let ok = press(&mut bed, MenuEvent::Confirm);
+    assert!(ok.connect.is_some() && ok.cmds.is_empty());
+    assert!(!unasked.wakes_on_ok());
+    bed.library.set_stale(crate::library::Stale::Offline);
+    bed.frames(2);
+    assert_eq!(says(&mut bed), None);
+    assert!(!fetched(&mut bed), "nobody has answered yet");
+
+    bed.hosts[0] = desk();
+    assert!(
+        fetched(&mut bed),
+        "the host is up, and the list is not from it"
+    );
+    bed.frames(2);
+    assert_eq!(says(&mut bed), None);
+
+    bed.hosts[0] = unasked.clone();
+    let failed = LibraryPhase::Error {
+        title: "Couldn't load the library".into(),
+        body: "The host did not answer.".into(),
+        can_retry: true,
+        pair: false,
+    };
+    bed.library.begin_for_test(&req);
+    bed.library.set_phase(&req, failed);
+    bed.frames(2);
+    assert_eq!(says(&mut bed), None, "it may still answer");
+    bed.hosts[0].unasked = false;
+    bed.frames(2);
+    assert_eq!(says(&mut bed).unwrap().1, [Act::Wake, Act::Details]);
+}
+
 /// A host with no title is its desktop alone, which streams. This device's own host streams nothing,
 /// so there it is a sentence.
 #[test]

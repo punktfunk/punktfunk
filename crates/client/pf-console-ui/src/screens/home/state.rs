@@ -8,11 +8,11 @@
 use super::cut::{kept, Cut, From, Item};
 use super::layout::Layout;
 use super::rows::Holds;
-use super::tile::{host_status, HostCard};
+use super::tile::{host_says, HostCard};
 use crate::art::pictures::{Behind, TitleArt, Wide};
 use crate::art::{ArtBudget, Covers, Pic};
 use crate::glyphs::{Hint, HintKey};
-use crate::library::{LibraryGame, LibraryPhase, DESKTOP_ID};
+use crate::library::{LibraryGame, LibraryPhase, LibraryShared, DESKTOP_ID};
 use crate::model::{ConsoleCmd, HostRow};
 use crate::screens::add_host::AddHost;
 use crate::screens::card_menu::{Action, CardMenu, Cover, Msg as MenuMsg};
@@ -160,6 +160,8 @@ pub(crate) struct Home {
     retried: Option<u64>,
     /// Whose list the shared one is to be: the host, and who plays there.
     asked: Option<(String, Option<String>)>,
+    /// The host has come up since that list was asked for, and it did not come from there.
+    missed: bool,
     pub(super) covers: Box<Covers>,
     art: Box<TitleArt>,
     /// The covers in focus and next to it that have opened, or can.
@@ -223,9 +225,8 @@ impl ScreenState for Home {
                 None
             }
             Msg::Fetch => {
-                let host =
-                    self.wants(ctx.hosts, ctx.settings, ctx.split, &ctx.library.req().host)?;
-                self.asked = Some(who(host));
+                let host = self.wants(ctx.hosts, ctx.settings, ctx.split, ctx.library)?;
+                (self.asked, self.missed) = (Some(who(host)), false);
                 fx.cmds.push(ConsoleCmd::fetch_library(host));
                 None
             }
@@ -398,7 +399,7 @@ pub(super) fn leads(ctx: &Ctx) -> Vec<Lead> {
 fn desktop_line(ctx: &Ctx, h: &HostRow) -> String {
     let screen = (h.screens.as_ref()).and_then(|t| t.card_line_under(h.screen_preset()));
     let side = playing_side(ctx, h).map(str::to_owned);
-    let parts = [side, Some(host_status(h).sentence()), screen];
+    let parts = [side, Some(host_says(h).0).filter(|s| !s.is_empty()), screen];
     let parts: Vec<String> = parts.into_iter().flatten().collect();
     parts.join(" \u{b7} ")
 }
@@ -423,26 +424,27 @@ fn offer<'c>(ctx: &'c Ctx) -> Option<&'c str> {
 
 impl Home {
     /// The host in use whose titles are to be fetched. A sleeping host is left alone: a fetch wakes
-    /// it. `fetched` is the host of the shared list, which is this one's too while the same person
-    /// plays there.
+    /// it. One that nobody has asked yet is not woken, and the titles this device kept of it show
+    /// meanwhile. The shared list is this one's too while the same person plays there.
     pub(crate) fn wants<'h>(
         &self,
         hosts: &'h [HostRow],
         settings: &Settings,
         split: Option<&map::Split>,
-        fetched: &str,
+        list: &LibraryShared,
     ) -> Option<&'h HostRow> {
         let h = in_use(hosts, settings, split)?;
         let mine = |a: &(String, Option<String>)| a.0 != h.fp_hex || *a == who(h);
-        let here = fetched == h.fp_hex && self.asked.as_ref().is_none_or(mine);
-        ((h.online || h.local) && !here).then_some(h)
+        let here = list.req().host == h.fp_hex && self.asked.as_ref().is_none_or(mine);
+        let missed = self.missed || self.came_up(h, list);
+        (!h.away() && (!here || missed)).then_some(h)
     }
 
     pub(super) fn page<'c>(&self, ctx: &'c Ctx) -> Page<'c> {
         let Some(host) = in_use(ctx.hosts, ctx.settings, ctx.split) else {
             return Page::Asks(ctx.hosts.iter().filter(|h| h.pin.is_none()).collect());
         };
-        if !host.online && !host.local {
+        if host.away() {
             return Page::Says(match host.can_wake {
                 true => Says {
                     mark: "moon",
@@ -703,6 +705,7 @@ impl Home {
     fn frame(&mut self, seen: &Seen, ctx: &Ctx) {
         let host = in_use(ctx.hosts, ctx.settings, ctx.split);
         if self.host.as_deref() != host {
+            self.missed |= host.is_some_and(|h| self.came_up(h, ctx.library));
             self.host = host.cloned().map(Box::new);
         }
         // A list that another page had fetched is Home's too.
@@ -743,6 +746,16 @@ impl Home {
             .filter_map(|n| Some(n.split_once(' ')?.0.into()))
             .collect();
         self.shown.dedup();
+    }
+
+    /// The host in use, `now`, is up and was not in the last frame, and `list` has nothing from it: the
+    /// ask for it failed, or went to where the host no longer is.
+    fn came_up(&self, now: &HostRow, list: &LibraryShared) -> bool {
+        let at = |h: &HostRow| (h.addr.clone(), h.port, h.mgmt_port);
+        self.host.as_deref().is_some_and(|was| {
+            let up = was.key == now.key && now.online && !was.online;
+            up && list.req().host == now.fp_hex && (list.failed() || at(was) != at(now))
+        })
     }
 
     /// Asks for the wide pictures of the cover in focus and of those beside it, and says which can
@@ -892,7 +905,7 @@ fn follow(on: &str, was: &Cut, now: &Cut, leads: &[String]) -> Option<String> {
 impl Home {
     /// The titles, while they show.
     pub(crate) fn shelf(&self) -> Option<&Home> {
-        let there = self.host.as_ref().is_some_and(|h| h.online || h.local);
+        let there = self.host.as_ref().is_some_and(|h| !h.away());
         let list = self.last().is_some_and(|cut| cut.from.list.is_some());
         (there && list).then_some(self)
     }

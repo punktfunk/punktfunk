@@ -410,7 +410,7 @@ impl CardMenu {
             }
             (Subject::Host(h), _) => h,
         };
-        let wake = host.can_wake && !host.online;
+        let wake = host.can_wake && host.away();
         if self.mode == Mode::Details {
             let sections = self.sections(store);
             let Some(&shown) = sections.get(self.tab).or(sections.last()) else {
@@ -477,7 +477,7 @@ impl CardMenu {
             a.extend([Action::Clipboard, Action::Forget]);
             return a;
         }
-        if host.can_wake && !host.online {
+        if host.can_wake && host.away() {
             a.push(Action::Wake);
         }
         a.extend((0..host.actions.len()).map(Action::Host));

@@ -42,9 +42,8 @@ use crate::services::store::{self, shared};
 pub use workers::Pairings;
 use workers::{ArtReceiver, Swept};
 
-/// How often every row is re-probed for its presence pip. Ten seconds is the desktop's
-/// cadence; a console probes sequentially on one thread rather than in parallel, so the sweep
-/// itself is the slow part, not the interval.
+/// How often every row is re-probed for its presence pip. Ten seconds is about the desktop's
+/// cadence.
 const SWEEP_EVERY: Duration = Duration::from_secs(10);
 
 /// How often [`Service::tick`] does its work. The desktop's service loop runs at this cadence on
