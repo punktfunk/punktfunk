@@ -226,8 +226,15 @@ pub async fn run(
             }
             FileCommand::List { seq, path, told } => {
                 let asking = (link.clone(), (conn.clone(), ep.clone(), video_loss.clone()));
+                let session = conn.clone();
                 tokio::spawn(async move {
-                    let _ = told.send(list_host(&asking, seq, path).await);
+                    // A session that ends drops `told`, so nobody waits on for the answer.
+                    tokio::select! {
+                        listed = list_host(&asking, seq, path) => {
+                            let _ = told.send(listed);
+                        }
+                        _ = session.closed() => {}
+                    }
                 });
                 continue;
             }
@@ -1110,8 +1117,8 @@ mod tests {
         assert!(due > start + Duration::from_secs(1) - LATE);
     }
 
-    /// A connection to a loopback host, with what keeps it open.
-    async fn loopback() -> (quinn::Connection, impl Sized) {
+    /// A connection to a loopback host, the host's end of it, and what keeps both open.
+    async fn loopback() -> (quinn::Connection, quinn::Connection, impl Sized) {
         use crate::quic::endpoint;
         let host = endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
         let local = std::net::Ipv4Addr::LOCALHOST.into();
@@ -1124,7 +1131,7 @@ mod tests {
                 dialing.unwrap().await.unwrap()
             },
         );
-        (conn, (accepted, host, device))
+        (conn, accepted, (host, device))
     }
 
     /// A send climbs on a runtime whose timers all end with the system tick of Windows, and
@@ -1132,7 +1139,7 @@ mod tests {
     #[tokio::test]
     async fn a_coarse_timer_neither_holds_a_send_down_nor_makes_it_burst() {
         const TICK: Duration = Duration::from_micros(15_600);
-        let (conn, _open) = loopback().await;
+        let (conn, _host, _open) = loopback().await;
         // The runtime's clock stands still but for one step a tick.
         tokio::time::pause();
         let ticks = tokio::spawn(async {
@@ -1314,6 +1321,55 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// A file's pull asks for its bytes alone. A folder's asks for its lists too.
+    #[tokio::test]
+    async fn a_pull_of_one_file_lists_no_folder() {
+        let (scratch, dest) = (Scratch::new("pull-from"), Scratch::new("pull-to"));
+        scratch.write("Photos/2026/a.jpg", b"picture");
+        scratch.write("Photos/note.txt", b"hello");
+        let copied = Arc::new(Copied::new(vec![scratch.0.join("Photos")]));
+        let (conn, host, _open) = loopback().await;
+        let pace = Pace::new(host.clone(), Arc::new(|| 0));
+        let pace: SharedPace = Arc::new(tokio::sync::Mutex::new(pace));
+        tokio::spawn(async move {
+            while let Ok((mut send, mut recv)) = host.accept_bi().await {
+                v2io::read_stream_type(&mut recv).await.unwrap();
+                let (ty, body) = v2io::read_one_frame(&mut recv).await.unwrap();
+                let ask = copied::asked(ty, &body).unwrap();
+                let held = Some(copied.clone());
+                copied::tell(&mut send, &ask, held, &pace, || true)
+                    .await
+                    .unwrap();
+            }
+        });
+        let asks = std::sync::Mutex::new(Vec::new());
+        let pull = async |path: &str, to: &str| {
+            let ask = |what, path: String, offset| {
+                asks.lock().unwrap().push((what, path.clone()));
+                let conn = conn.clone();
+                async move { copied::ask(&conn, asking(1, what, path, offset)).await }
+            };
+            let pulled = copied::pull(ask, path, &dest.0.join(to), |_, _| {}).await;
+            (pulled, std::mem::take(&mut *asks.lock().unwrap()))
+        };
+
+        let (pulled, asked) = pull("Photos/2026/a.jpg", "a.jpg").await;
+        pulled.unwrap();
+        assert_eq!(asked, [(FILE_ASK_READ, "Photos/2026/a.jpg".to_owned())]);
+        assert_eq!(std::fs::read(dest.0.join("a.jpg")).unwrap(), b"picture");
+
+        let (pulled, asked) = pull("Photos", "Photos").await;
+        pulled.unwrap();
+        let lists = asked.iter().filter(|(what, _)| *what == FILE_ASK_LIST);
+        assert_eq!((asked.len(), lists.count()), (5, 2), "{asked:?}");
+        let note = std::fs::read(dest.0.join("Photos/note.txt")).unwrap();
+        assert_eq!(note, b"hello");
+
+        let (pulled, _) = pull("Photos/gone.txt", "gone.txt").await;
+        assert_eq!(pulled.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!dest.0.join("gone.txt").exists());
     }
 
     #[test]
