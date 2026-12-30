@@ -29,7 +29,7 @@ class StreamScreenTest {
 
     private fun compose(settings: Settings = Settings()) {
         compose.setContent {
-            StreamScreen(ActiveSession(handle = 0L, settings = settings, clipboardSync = false)) {
+            StreamScreen(ActiveSession(handle = 0L, settings = settings, clipboardSync = false), hinge = null) {
                 ended += it
             }
         }
@@ -82,7 +82,7 @@ class StreamScreenTest {
         val shown = androidx.compose.runtime.mutableStateOf(true)
         compose.setContent {
             if (shown.value) {
-                StreamScreen(ActiveSession(handle = 0L, settings = Settings(), clipboardSync = false)) {
+                StreamScreen(ActiveSession(handle = 0L, settings = Settings(), clipboardSync = false), hinge = null) {
                     ended += it
                 }
             }

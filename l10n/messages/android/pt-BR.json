@@ -99,6 +99,8 @@
 	"android_companion_layout_panel": "Painel embaixo",
 	"android_companion_layout_swapped": "Imagem embaixo",
 	"android_companion_layout_spanned": "Nas duas telas",
+	"android_companion_layout_watched": "Outra tela",
+	"android_companion_layout_mirrored": "Tela espelhada",
 	"android_companion_view_graphs": "Gráficos",
 	"android_companion_view_text": "Texto",
 	"android_companion_stats_waiting": "Os números chegam em até um segundo.",

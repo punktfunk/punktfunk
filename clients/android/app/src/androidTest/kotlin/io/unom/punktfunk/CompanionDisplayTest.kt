@@ -9,10 +9,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.unom.punktfunk.kit.SessionEndClass
@@ -71,23 +74,46 @@ class CompanionDisplayTest {
     private fun panelDisplay(): Int? = compose.onAllNodesWithText("Actions").fetchSemanticsNodes()
         .singleOrNull()?.let { (it.root as? ViewRootForTest)?.view?.display?.displayId }
 
+    /** Swaps the simulated second screen for one of [spec], `WxH/dpi`, and waits for it. */
+    private fun attach(spec: String): Display? {
+        val dm = compose.activity.getSystemService(DisplayManager::class.java)
+        shell("settings delete global overlay_display_devices")
+        var deadline = SystemClock.uptimeMillis() + 5_000
+        while (dm.displays.size > 1 && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(100)
+        shell("settings put global overlay_display_devices $spec")
+        deadline = SystemClock.uptimeMillis() + 5_000
+        while (dm.displays.size < 2 && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(100)
+        return companionDisplay(compose.activity, dm)
+    }
+
     /**
      * A 1080p panel at the 160 dpi default — what a USB-C add-on with no EDID size reports —
-     * counts on a handheld; the same panel at a real 45″ density does not.
+     * is a screen you hold on a handheld; the same panel at 120 dpi, 18″, is one you watch.
      */
     @Test
-    fun aSizelessPanelCountsAndATvDoesNot() {
-        val dm = compose.activity.getSystemService(DisplayManager::class.java)
-        fun attach(spec: String): Display? {
-            shell("settings put global overlay_display_devices $spec")
-            val deadline = SystemClock.uptimeMillis() + 5_000
-            while (dm.displays.size < 2 && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(100)
-            return companionDisplay(compose.activity, dm)
+    fun aSizelessPanelIsHeldAndATvIsWatched() {
+        assertEquals(false, attach("1920x1080/160")?.let { watched(compose.activity, it) })
+        assertEquals(true, attach("1920x1080/120")?.let { watched(compose.activity, it) })
+    }
+
+    /** 1920×1080 at 240 dpi is 9 inches, a screen you watch: the panel stays here until it mirrors. */
+    @Test
+    fun aWatchedScreenTakesThePictureAndMirroringDropsThePanel() {
+        val second = requireNotNull(attach("1920x1080/240")) { "no second screen came up" }
+        CompanionMemory.keepLayout(compose.activity, second.name, ScreenLayout.ON_WATCHED)
+        val own = compose.activity.display!!
+        compose.setContent {
+            StreamScreen(ActiveSession(handle = 0L, settings = Settings(), clipboardSync = false), hinge = null) { ended += it }
         }
-        assertEquals(true, attach("1920x1080/160") != null)
-        shell("settings delete global overlay_display_devices")
-        SystemClock.sleep(500)
-        assertEquals(null, attach("1920x1080/48"))
+        compose.waitUntil(5_000) { panelDisplay() == own.displayId }
+        assertEquals(second.displayId, pictureDisplay(compose.activity, own).displayId)
+        compose.onNodeWithText("Actions").performClick()
+
+        compose.onNodeWithText("Screens").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Actions").fetchSemanticsNodes().isEmpty() }
+        assertEquals(ScreenLayout.MIRRORED, CompanionMemory.layout(compose.activity, second.name))
+        assertEquals(own.displayId, pictureDisplay(compose.activity, own).displayId)
+        assertEquals(emptyList<SessionEndClass>(), ended)
     }
 
     @Test
@@ -95,11 +121,13 @@ class CompanionDisplayTest {
         var streaming by mutableStateOf(true)
         compose.setContent {
             if (streaming) {
-                StreamScreen(ActiveSession(handle = 0L, settings = Settings(), clipboardSync = false)) { ended += it }
+                StreamScreen(ActiveSession(handle = 0L, settings = Settings(), clipboardSync = false), hinge = null) { ended += it }
             }
         }
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Actions").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Actions").performClick()
+        // A small screen composes the leave tiles only once the grid is scrolled to them.
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("End stream"))
         compose.onNodeWithText("End stream").performClick()
         compose.waitForIdle()
         assertEquals(emptyList<SessionEndClass>(), ended)
@@ -116,7 +144,7 @@ class CompanionDisplayTest {
         val second = second()
         val own = compose.activity.display!!.displayId
         compose.setContent {
-            StreamScreen(ActiveSession(handle = 0L, settings = Settings(), clipboardSync = false)) { ended += it }
+            StreamScreen(ActiveSession(handle = 0L, settings = Settings(), clipboardSync = false), hinge = null) { ended += it }
         }
         compose.waitUntil(5_000) { panelDisplay() == second.displayId }
         compose.onNodeWithText("Actions").performClick()

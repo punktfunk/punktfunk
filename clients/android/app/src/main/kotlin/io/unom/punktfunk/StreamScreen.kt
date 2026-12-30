@@ -11,6 +11,7 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import android.text.InputType
 import android.util.Log
+import android.view.Display
 import android.view.KeyEvent
 import android.view.PointerIcon
 import android.view.SurfaceHolder
@@ -118,6 +119,8 @@ fun StreamScreen(
     wakeRedial: () -> Boolean = { false },
     /** Leaving the app is about to end the session; [onSessionEnded] follows. */
     onLeft: () -> Unit = {},
+    /** The picture is on a screen you watch, so this window holds only the controls; or no longer. */
+    onControlsOnly: (Boolean) -> Unit = {},
     onSessionEnded: (SessionEndClass) -> Unit,
 ) {
     val handle = session.handle
@@ -286,8 +289,9 @@ fun StreamScreen(
     val secondScreen = initialSettings.secondScreen
     val fold = hinge?.let { foldSplit(it, rootSize) }
     val hingeCompanion = secondScreen && fold?.carriesCompanion(rootSize.height) == true
-    val companionDisplay = rememberCompanionDisplay().takeIf { secondScreen && !hingeCompanion }
-    val companionUp = hingeCompanion || companionDisplay != null
+    val secondDisplay = rememberCompanionDisplay().takeIf { secondScreen && !hingeCompanion }
+    // A screen you watch takes the picture and leaves this one the controls, or mirrors this one.
+    val watching = remember(secondDisplay?.displayId) { secondDisplay?.let { watched(context, it) } == true }
     // Spanning the picture needs the ASurfaceControl presenter's second layer: API 29 up, never
     // ChromeOS. A static gate: an ASC init failure elsewhere leaves the second window dark,
     // which the pf-present log names.
@@ -295,23 +299,36 @@ fun StreamScreen(
     // Which screen of the pair holds the picture — or both: the layout the player cycled to,
     // kept per second screen. A hinge's two halves are one display, so they share one key. A
     // two-screen console's launch starts spanned and leaves the memory alone.
-    val screenKey = companionDisplay?.name ?: "hinge".takeIf { hingeCompanion }
+    val screenKey = secondDisplay?.name ?: "hinge".takeIf { hingeCompanion }
+    fun keptLayout(key: String): ScreenLayout =
+        secondDisplay?.let { displayLayout(context, it) } ?: CompanionMemory.layout(context, key)
     var layoutPick by remember(screenKey) {
         mutableStateOf(
             when {
                 screenKey == null -> ScreenLayout.PANEL
-                spannable && twoScreenPlatform(session.launchHold?.game?.platform) -> ScreenLayout.SPANNED
-                else -> CompanionMemory.layout(context, screenKey)
+                spannable && !watching && twoScreenPlatform(session.launchHold?.game?.platform) -> ScreenLayout.SPANNED
+                else -> keptLayout(screenKey)
             },
         )
     }
     val layoutsOffered = when {
         screenKey == null -> emptyList()
-        spannable -> ScreenLayout.entries
-        else -> listOf(ScreenLayout.PANEL, ScreenLayout.SWAPPED)
+        watching -> ScreenLayout.forWatched
+        spannable -> ScreenLayout.forHeld
+        else -> ScreenLayout.forHeld - ScreenLayout.SPANNED
     }
-    val layout = layoutPick.takeIf { it in layoutsOffered } ?: ScreenLayout.PANEL
+    val layout = layoutPick.takeIf { it in layoutsOffered } ?: layoutsOffered.firstOrNull() ?: ScreenLayout.PANEL
     val spanned = layout == ScreenLayout.SPANNED
+    // A mirrored screen is Android's to fill: no window goes there, and this screen is the whole stream.
+    val companionDisplay = secondDisplay.takeIf { layout != ScreenLayout.MIRRORED }
+    val companionUp = hingeCompanion || companionDisplay != null
+    // With the picture on a screen you watch this window holds only the controls, so it may
+    // turn. The virtual controller is a landscape layout and holds the window itself.
+    val controlsOnly = layout == ScreenLayout.ON_WATCHED
+    DisposableEffect(controlsOnly) {
+        onControlsOnly(controlsOnly)
+        onDispose {}
+    }
     // The POINTER grant gates every touch capture layer: "don't capture what can't land".
     val pointerOk = ui.accessGrants and SessionAccess.POINTER != 0
     val companionPages = companionPages(
@@ -319,8 +336,12 @@ fun StreamScreen(
         padShown || activity?.gamepadRouter?.sendsEnabled() == true,
         keyboard = ui.accessGrants and SessionAccess.KEYBOARD != 0,
     )
-    var companionPick by remember { mutableStateOf(CompanionMemory.page(context)) }
+    // A screen you watch makes this one the pointer first, until the player picks a page.
+    var companionPick by remember(watching) {
+        mutableStateOf(CompanionMemory.page(context, if (watching) CompanionPage.TRACKPAD else CompanionPage.STATS))
+    }
     val companionPage = companionPick.takeIf { it in companionPages } ?: CompanionPage.STATS
+    HoldLandscape("companion-pad", controlsOnly && companionPage == CompanionPage.PAD)
     // Black until touched: an OLED under a game then uses no power and can't burn in.
     var companionDark by remember { mutableStateOf(CompanionMemory.dark(context)) }
     fun darkenCompanion(dark: Boolean) {
@@ -526,11 +547,12 @@ fun StreamScreen(
      * What Automatic resolves for layout [l] on this pair, and its view, asked when the mode
      * differs from the live one: live where the host takes the switch, else from the next connect,
      * which resolves against the same screen ([pictureDisplay]) and the kept layout
-     * ([pictureSpanned]).
+     * ([pictureSpanned]). [moved] says a second display came or went: the ask then also runs
+     * with none left, for this screen's own mode.
      */
-    fun askModeFor(l: ScreenLayout) {
+    fun askModeFor(l: ScreenLayout, moved: Boolean = false) {
         val automatic = initialSettings.width <= 0 || initialSettings.height <= 0 || initialSettings.hz <= 0
-        if (companionDisplay == null || modePicked || !automatic) return
+        if ((secondDisplay == null && !moved) || modePicked || !automatic) return
         // The picture screen follows the KEPT layout, so a launch that spans over a kept swap
         // asks at the second screen's width; the next cycle sets it right.
         val base = initialSettings.effectiveMode(context, spanned = l == ScreenLayout.SPANNED)
@@ -553,9 +575,18 @@ fun StreamScreen(
         runCatching { NativeBridge.nativeLogDisplay("screens: ${layoutPick.name.lowercase()} $key") }
         askModeFor(layoutPick)
     }
-    // A layout the connect did not ask for — a two-screen console's launch — asks now.
-    LaunchedEffect(handle, screenKey) {
-        if (screenKey != null && layout != CompanionMemory.layout(context, screenKey)) askModeFor(layout)
+    // A layout the connect did not ask for — a two-screen console's launch — asks now. So does a
+    // second display that comes or goes mid-stream: the picture may move, and its mode with it.
+    val lastSecond = remember(handle) { intArrayOf(secondDisplay?.displayId ?: Display.INVALID_DISPLAY) }
+    LaunchedEffect(handle, screenKey, secondDisplay?.displayId) {
+        val id = secondDisplay?.displayId ?: Display.INVALID_DISPLAY
+        val moved = id != lastSecond[0]
+        lastSecond[0] = id
+        if (moved || (screenKey != null && layout != keptLayout(screenKey))) askModeFor(layout, moved)
+    }
+    // The second display took no window: the picture comes back to this screen, for this stream.
+    fun pictureHome() {
+        layoutPick = if (watching) ScreenLayout.MIRRORED else ScreenLayout.PANEL
     }
     // The host changed what the session may do: the cursor channel follows, and a mode it
     // refused before is asked again ([askModeFor] asks nothing while the live mode matches).
@@ -573,7 +604,7 @@ fun StreamScreen(
             handle,
             when {
                 spanned -> NativeBridge.PICTURE_FIRST or NativeBridge.PICTURE_SECOND
-                layout == ScreenLayout.SWAPPED && companionDisplay != null -> NativeBridge.PICTURE_SECOND
+                layout.pictureOnSecond && companionDisplay != null -> NativeBridge.PICTURE_SECOND
                 else -> NativeBridge.PICTURE_FIRST
             },
         )
@@ -1046,9 +1077,10 @@ fun StreamScreen(
             when {
                 // The picture below on a second display: the decoder's window stays in this one,
                 // hidden under the panel, so nothing restarts.
-                layout == ScreenLayout.SWAPPED && companionDisplay != null -> Box(upper) {
+                layout.pictureOnSecond && companionDisplay != null -> Box(upper) {
                     videoSurface(VideoFrame(videoFit, 0, 0).at(IntSize.Zero))
-                    companion()
+                    // On a phone the panel stays clear of the camera cutout.
+                    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)) { companion() }
                 }
                 layout == ScreenLayout.SWAPPED -> Box(upper) { companion() }
                 else -> picture(upper, ::upperFrame, videoSurface, true)
@@ -1067,14 +1099,17 @@ fun StreamScreen(
             }
             companionDisplay?.let {
                 when (layout) {
-                    ScreenLayout.SWAPPED -> CompanionOnDisplay(it, pictureHz = streamHz, lit = ui.screenHeld) {
-                        picture(Modifier.fillMaxSize(), ::videoFrame, pictureSurface, true)
-                    }
+                    ScreenLayout.SWAPPED, ScreenLayout.ON_WATCHED ->
+                        CompanionOnDisplay(it, pictureHz = streamHz, lit = ui.screenHeld, onRefused = ::pictureHome) {
+                            picture(Modifier.fillMaxSize(), ::videoFrame, pictureSurface, true)
+                        }
                     // The lower half keeps the panel's own rate: it is the touch screen under a game.
-                    ScreenLayout.SPANNED -> CompanionOnDisplay(it, pictureHz = 0, lit = ui.screenHeld) {
-                        picture(Modifier.fillMaxSize(), ::lowerFrame, pictureSurface, false)
-                    }
+                    ScreenLayout.SPANNED ->
+                        CompanionOnDisplay(it, pictureHz = 0, lit = ui.screenHeld, onRefused = ::pictureHome) {
+                            picture(Modifier.fillMaxSize(), ::lowerFrame, pictureSurface, false)
+                        }
                     ScreenLayout.PANEL -> CompanionOnDisplay(it, content = companion)
+                    ScreenLayout.MIRRORED -> {}
                 }
             }
             // Last, so it covers everything: the launched title's poster until its game is up.

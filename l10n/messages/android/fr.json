@@ -99,6 +99,8 @@
 	"android_companion_layout_panel": "Panneau en bas",
 	"android_companion_layout_swapped": "Image en bas",
 	"android_companion_layout_spanned": "Sur les deux",
+	"android_companion_layout_watched": "Autre écran",
+	"android_companion_layout_mirrored": "Écran dupliqué",
 	"android_companion_view_graphs": "Graphiques",
 	"android_companion_view_text": "Texte",
 	"android_companion_stats_waiting": "Les chiffres arrivent dans la seconde.",

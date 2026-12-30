@@ -43,8 +43,8 @@ import kotlin.math.roundToInt
  */
 
 /**
- * A screen you hold, not one you watch. A TV on USB-C and a cast target are displays too, and
- * they must keep mirroring the stream rather than show its controls.
+ * A screen you hold, not one you watch. A larger display never shows the controls: it takes the
+ * picture, or Android mirrors this screen onto it ([watched]).
  */
 private const val COMPANION_MAX_INCHES = 7f
 
@@ -69,28 +69,58 @@ private fun Display.sizeless(context: Context): Boolean {
 internal fun companionFits(diagonalInches: Float, sizeless: Boolean, handheld: Boolean): Boolean =
     diagonalInches <= COMPANION_MAX_INCHES || (sizeless && handheld)
 
-/** A public display, other than the default and [context]'s own, that [companionFits]. */
+/**
+ * The second screen of a pair: a public display, other than the default and [context]'s own, that
+ * [companionFits], else one that is [watched].
+ */
 internal fun companionDisplay(context: Context, dm: DisplayManager): Display? {
     val ownDisplay = ContextCompat.getDisplayOrDefault(context)
-    val handheld = ownDisplay.diagonalInches(context) <= COMPANION_MAX_INCHES
-    return dm.displays.firstOrNull { d ->
+    val others = dm.displays.filter { d ->
         d.displayId != Display.DEFAULT_DISPLAY && d.displayId != ownDisplay.displayId &&
-            d.flags and Display.FLAG_PRIVATE == 0 &&
-            companionFits(d.diagonalInches(context), d.sizeless(context), handheld)
+            d.flags and Display.FLAG_PRIVATE == 0
     }
+    return others.firstOrNull { held(context, it) } ?: others.firstOrNull { watched(context, it) }
 }
 
-/** The screen the picture goes to: the second screen the player put it on, else [own]. */
+/** [display] passes the size rule, seen from [context]'s own display. */
+private fun held(context: Context, display: Display): Boolean {
+    val handheld = ContextCompat.getDisplayOrDefault(context).diagonalInches(context) <= COMPANION_MAX_INCHES
+    return companionFits(display.diagonalInches(context), display.sizeless(context), handheld)
+}
+
+/**
+ * A screen you watch while this device is the controls: display glasses, a monitor, a cast
+ * target. Android offers it for presentations and it is too large to hold. The picture reaches it
+ * through the presenter's second layer, which needs API 29 and is never on ChromeOS. Never on a TV
+ * box, whose own screen is the TV.
+ */
+internal fun watched(context: Context, display: Display): Boolean =
+    display.flags and Display.FLAG_PRESENTATION != 0 && !held(context, display) &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !isTvDevice(context) &&
+        !context.packageManager.hasSystemFeature("org.chromium.arc")
+
+/** The layout kept for [display] among those its kind of pair offers, else that pair's default. */
+internal fun displayLayout(context: Context, display: Display): ScreenLayout {
+    val offered = if (watched(context, display)) ScreenLayout.forWatched else ScreenLayout.forHeld
+    return CompanionMemory.layout(context, display.name).takeIf { it in offered } ?: offered.first()
+}
+
+/** The screen the picture goes to: the second screen whose layout puts it there, else [own]. */
 internal fun pictureDisplay(context: Context, own: Display): Display {
     val dm = context.getSystemService(DisplayManager::class.java) ?: return own
-    return companionDisplay(context, dm)
-        ?.takeIf { CompanionMemory.layout(context, it.name) == ScreenLayout.SWAPPED } ?: own
+    return companionDisplay(context, dm)?.takeIf { displayLayout(context, it).pictureOnSecond } ?: own
 }
 
 /** True while the pair's kept layout spans the picture across a second display and this one. */
 internal fun pictureSpanned(context: Context): Boolean {
     val dm = context.getSystemService(DisplayManager::class.java) ?: return false
-    return companionDisplay(context, dm)?.let { CompanionMemory.layout(context, it.name) == ScreenLayout.SPANNED } == true
+    return companionDisplay(context, dm)?.let { displayLayout(context, it) == ScreenLayout.SPANNED } == true
+}
+
+/** True when a stream that starts now puts its picture on a screen you watch. */
+internal fun pictureOnWatched(context: Context): Boolean {
+    val dm = context.getSystemService(DisplayManager::class.java) ?: return false
+    return companionDisplay(context, dm)?.let { displayLayout(context, it) == ScreenLayout.ON_WATCHED } == true
 }
 
 /**
@@ -171,17 +201,20 @@ internal fun rememberCompanionDisplay(): Display? {
  * not focusable: a tap on a focusable window moves key focus to that display, and the handheld's
  * own buttons would stop reaching the stream. A [pictureHz] means the window holds the picture:
  * it stays lit while [lit], pins the panel to the stream's refresh and takes input unbuffered, as
- * [StreamWindow] does for the activity's window.
+ * [StreamWindow] does for the activity's window. [onRefused] runs when [display] takes no window,
+ * as one unplugged a moment ago does.
  */
 @Composable
 internal fun CompanionOnDisplay(
     display: Display,
     pictureHz: Int? = null,
     lit: Boolean = true,
+    onRefused: () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     val activity = LocalContext.current as? ComponentActivity ?: return
     val latest by rememberUpdatedState(content)
+    val refused by rememberUpdatedState(onRefused)
     // The picture's window, while one is up. Any window with the flag keeps the whole device
     // awake, so this one follows the stream's own window ([StreamWindow.holdAwake]).
     var pictureWindow by remember { mutableStateOf<Window?>(null) }
@@ -221,8 +254,10 @@ internal fun CompanionOnDisplay(
         // Added while started, the observer sees ON_START at once: that is the first show.
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> runCatching { p.show() }
-                    .onFailure { Log.w("pf.display", "companion display ${display.displayId} refused the panel", it) }
+                Lifecycle.Event.ON_START -> runCatching { p.show() }.onFailure {
+                    Log.w("pf.display", "second display ${display.displayId} refused the window", it)
+                    refused()
+                }
                 Lifecycle.Event.ON_STOP -> p.hide()
                 else -> {}
             }

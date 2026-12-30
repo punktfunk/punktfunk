@@ -214,9 +214,13 @@ fun App(forceGamepadUi: Boolean = false) {
     }
     // Orientation has the same one owner, for the same reason. A hinge across the stream lets
     // go, so a clamshell half-folded on a table stands upright and takes the tabletop split. A
-    // pad session has no picture to hold a phone sideways for.
+    // pad session has no picture to hold a phone sideways for, and neither has a stream whose
+    // picture is on a screen you watch: known as it starts, then kept current by the stream.
     val hinge = rememberFoldHinge()
-    HoldLandscape("shell", if (session != null) hinge == null && !session.padOnly else gamepadUi)
+    var controlsOnly by remember(session?.handle) {
+        mutableStateOf(session?.settings?.secondScreen == true && pictureOnWatched(context))
+    }
+    HoldLandscape("shell", if (session != null) hinge == null && !session.padOnly && !controlsOnly else gamepadUi)
 
     // A link may not preempt a live session, so one that reaches the streaming activity is refused
     // here. Pointing at the host already being streamed is the one exception: the intent has
@@ -444,6 +448,7 @@ fun App(forceGamepadUi: Boolean = false) {
             active != null -> StreamScreen(
                 active,
                 hinge,
+                onControlsOnly = { controlsOnly = it },
                 wakeRedial = {
                     val waking = redialServices.wakeRedial(active)
                     if (waking != null) {
