@@ -1697,7 +1697,9 @@ async fn a_box_without_a_door_shows_what_its_seats_play() {
     assert_eq!(summary["audio_streaming"], true, "{summary}");
     assert_eq!(summary["session"]["width"], 1280, "{summary}");
     assert_eq!(summary["client_name"], "Kid's Deck", "{summary}");
-    assert_eq!(summary["games"], serde_json::json!(["Hades"]));
+    // The desk's own rows are one table for the whole test binary.
+    let games = summary["games"].as_array().unwrap();
+    assert!(games.contains(&"Hades".into()), "{summary}");
 }
 
 /// On that box a device's call about its play on a seat goes there. The box keeps the calls about

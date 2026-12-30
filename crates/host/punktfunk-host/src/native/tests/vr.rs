@@ -128,9 +128,12 @@ fn bounded(mut child: std::process::Command, test: &str) -> std::process::Output
 /// The longest one test's child runs.
 const CHILD_WITHIN: std::time::Duration = std::time::Duration::from_secs(150);
 
-/// A synthetic host on `port` that serves `sessions` sessions, two at a time.
+/// A synthetic host on `port` that serves `sessions` sessions, two at a time. `serve` recovers a
+/// dead host's takeover for a virtual display alone, so this one does it before it serves.
 fn host(port: u16, sessions: u32) -> std::thread::JoinHandle<Result<()>> {
     let spawned = std::thread::spawn(move || {
+        crate::vdisplay::reclaim_topology_journal();
+        crate::vdisplay::restore_takeover_on_startup();
         run_ephemeral(Punktfunk1Options {
             port,
             source: Punktfunk1Source::Synthetic,
@@ -4542,8 +4545,7 @@ fn hand_back_planned() -> Option<bool> {
     crate::vdisplay::held_managed_session().map(|held| held.restore_in.is_some())
 }
 
-/// Wait until the host has taken over the record of the last one. Its port and its VR socket
-/// answer before that; its first connect is served after it.
+/// The host has taken over the record of the last one, and plans to hand it back.
 fn adopted() {
     assert!(wait_for(|| hand_back_planned() == Some(true)));
 }
