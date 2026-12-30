@@ -16,7 +16,7 @@
 //! state ([`SteamState`]), whose controls are this pad's, as a `0x42` report. The first raw report
 //! switches to as-is permanently.
 
-use super::steam_proto::{btn, SteamState, RAW_STALE};
+use super::steam_proto::{btn, trigger_u16, SteamState, RAW_STALE};
 use punktfunk_core::input::GamepadFrame;
 use punktfunk_core::quic::RichInput;
 use std::time::Instant;
@@ -78,16 +78,17 @@ pub mod tbtn {
     pub const LT_CLICK: u32 = 0x0800_0000;
 }
 
-/// Each Deck bit and the same control's bit here.
-const BUTTONS: [(u64, u32); 28] = [
+/// Trigger travel that sets the click bit. A Deck's full pull comes sooner, at 230.
+const TRIGGER_CLICK: u16 = trigger_u16(240);
+
+/// Each Deck bit and the same control's bit here. The trigger clicks are [`TRIGGER_CLICK`]'s.
+const BUTTONS: [(u64, u32); 26] = [
     (btn::A, tbtn::A),
     (btn::B, tbtn::B),
     (btn::X, tbtn::X),
     (btn::Y, tbtn::Y),
     (btn::LB, tbtn::LB),
     (btn::RB, tbtn::RB),
-    (btn::LT_FULL, tbtn::LT_CLICK),
-    (btn::RT_FULL, tbtn::RT_CLICK),
     (btn::VIEW, tbtn::VIEW),
     (btn::MENU, tbtn::MENU),
     (btn::STEAM, tbtn::STEAM),
@@ -239,10 +240,15 @@ impl TritonState {
 pub fn serialize_triton_state(buf: &mut [u8; TRITON_STATE_LEN], st: &TritonState, seq: u8) {
     let TritonState { typed: t, .. } = st;
     let pressed = t.pressed();
-    let buttons = BUTTONS
+    let mut buttons = BUTTONS
         .iter()
         .filter(|&&(deck, _)| pressed & deck != 0)
         .fold(0, |b, &(_, m)| b | m);
+    for (travel, click) in [(t.lt, tbtn::LT_CLICK), (t.rt, tbtn::RT_CLICK)] {
+        if travel >= TRIGGER_CLICK {
+            buttons |= click;
+        }
+    }
     buf[0] = ID_TRITON_CONTROLLER_STATE;
     buf[1] = seq;
     buf[2..6].copy_from_slice(&buttons.to_le_bytes());
@@ -659,8 +665,8 @@ mod tests {
             ls_y: -2000,
             rs_x: 3000,
             rs_y: -32768,
-            left_trigger: 255,
-            right_trigger: 229,
+            left_trigger: 240,
+            right_trigger: 239,
             ..GamepadFrame::default()
         };
         let st = TritonState::merge_frame(&st, &frame, t0());
@@ -672,7 +678,7 @@ mod tests {
                 | (tbtn::LPAD_TOUCH | tbtn::RPAD_TOUCH | tbtn::RPAD_CLICK)
         );
         let w = |o: usize| i16::from_le_bytes([r[o], r[o + 1]]);
-        assert_eq!([w(6), w(8)], [32767, 29426], "triggers");
+        assert_eq!([w(6), w(8)], [30839, 30711], "triggers");
         assert_eq!([w(10), w(12), w(14), w(16)], [1000, -2000, 3000, -32768]);
         assert_eq!([w(18), w(20), w(22)], [-5000, -600, 3000], "left pad");
         assert_eq!([w(24), w(26), w(28)], [7000, -600, 9000], "right pad");
