@@ -61,7 +61,7 @@ A title's play stats are the owner's and every seat's, added up from the
 | Reads of the library copy (`library`, `library/page`, `library/changes`, `library/art/*`) | The door itself |
 | `host` (with the owner's `gamestream`), `host/settings`, `status`, `diagnostics`, `diagnostics/refresh` and `diagnostics/export` | The door, merged with the owner's host's answer |
 | A device's `game/end`, `GET display/targets`, `PUT display/clients/*` and `GET compositors` | The host of the seat the device plays on, which answers as it would to that device. A `game/end` from the box itself goes to the owner's host. |
-| A device's `library/install/*` and `game/launch` | The owner's host, which answers as it would to that device. Its plugins download into the shared game files. |
+| A device's `library/install/*` and `game/launch` | The owner's host, which answers as it would to that device. Its plugins download into the shared game files. While a seat's host lists the title as played, the door refuses `DELETE library/install/*` itself, also from the console, because the owner's host can't see that seat. |
 | A device's changes to a locked profile, once the door has found that the device is that profile's [person](/docs/developers/multi-seat-contract/profile-locks#the-person) | The owner's host |
 | Every other admin call | The owner's host, over its loopback API |
 
