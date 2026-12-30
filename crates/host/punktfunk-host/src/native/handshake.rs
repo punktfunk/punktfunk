@@ -1945,11 +1945,8 @@ fn welcome_host_caps(n: &Negotiation<'_>, t: &SessionTerms) -> u8 {
     );
     // Sequence-gated gamepad snapshots; capable clients send those, not per-transition events.
     punktfunk_core::quic::HOST_CAP_GAMEPAD_STATE
-        // Clipboard when operator policy and a platform backend both exist. A page server's bridge
-        // carries no stream the host opens, so a paste from a relayed browser would come out empty.
-        | if pf_clipboard::cap_advertised()
-            && !(n.conn.is_web() && n.conn.via().relay.is_relayed())
-        {
+        // Clipboard when operator policy and a platform backend both exist.
+        | if pf_clipboard::cap_advertised() {
             punktfunk_core::quic::HOST_CAP_CLIPBOARD
         } else {
             0
