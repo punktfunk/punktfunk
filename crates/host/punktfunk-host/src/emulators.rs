@@ -1251,8 +1251,8 @@ fn pad_ref(kind: GamepadPref, slot: u8) -> hermir::PadRef {
             (name, USB, 0x057e, 0x2009, 0x8200, None)
         }
         K::SteamDeck => {
-            let hid = usb("Valve Software", "Steam Deck Controller", 0x0300);
-            let name = "Valve Software Steam Deck Controller".into();
+            let hid = usb("Valve Software", "Steam Controller", 0x0300);
+            let name = "Valve Software Steam Controller".into();
             (name, USB, 0x28de, 0x1205, 0x0110, hid)
         }
         K::SteamController => {

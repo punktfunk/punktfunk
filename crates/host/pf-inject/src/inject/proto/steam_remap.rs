@@ -1,5 +1,6 @@
 //! Steam Controller / Deck rich-input fallback when the host backend is not
-//! virtual `hid-steam` (DualSense / DualShock 4 / Xbox), plus Deck motion rescale.
+//! virtual `hid-steam` (DualSense / DualShock 4 / Xbox), plus a Steam pad's motion: the rescale
+//! and the orientation its firmware works out ([`Orientation`]).
 //!
 //! `PUNKTFUNK_STEAM_REMAP`: `key=value`, `,`/`;`-separated (`paddles=stickclicks`).
 //! Pin paddles here; motion units in `crates/host/pf-inject/tests/motion_contract.rs`.
@@ -9,6 +10,7 @@
 //! (two grips) folds PADDLE3/4.
 
 use punktfunk_core::input::gamepad as gs;
+use std::time::{Duration, Instant};
 
 /// Target for the four Steam back grips when the backend has no native HID slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -97,9 +99,199 @@ pub fn motion_wire_to_deck(gyro: [i16; 3], accel: [i16; 3]) -> ([i16; 3], [i16; 
     )
 }
 
+/// A Steam pad's orientation, which its firmware reports beside the raw IMU: the rotation from
+/// the pad's axes to a world with Z up, as a unit quaternion `[w, x, y, z]`. Tilt follows
+/// gravity. Heading has no reference, so it is the gyro's sum since the pad was made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Orientation {
+    q: [f32; 4],
+    /// When the last sample arrived; `None` before the first.
+    at: Option<Instant>,
+}
+
+impl Orientation {
+    /// Flat on a table, facing ahead.
+    pub const LEVEL: Orientation = Orientation {
+        q: [1.0, 0.0, 0.0, 0.0],
+        at: None,
+    };
+    /// Share of the tilt error gravity removes per second. With 0.2 the samples of a physical
+    /// Deck handled for 90 s give its own quaternion to 2 degrees.
+    const TILT_PER_S: f32 = 0.2;
+    /// A feed quiet for longer restarts: the tilt is read off gravity, the heading holds.
+    const GAP: Duration = Duration::from_millis(100);
+
+    /// Add one sample in a Deck's raw units and axes ([`motion_wire_to_deck`]).
+    pub fn turn(&mut self, gyro: [i16; 3], accel: [i16; 3], now: Instant) {
+        let dt = self
+            .at
+            .replace(now)
+            .map(|at| now.saturating_duration_since(at))
+            .filter(|dt| *dt <= Self::GAP)
+            .map(|dt| dt.as_secs_f32());
+        let half = gyro
+            .map(|v| (f32::from(v) / GYRO_NUM as f32).to_radians() * dt.unwrap_or_default() / 2.0);
+        let angle = norm(&half);
+        let sinc = if angle > 0.0 {
+            angle.sin() / angle
+        } else {
+            1.0
+        };
+        let [x, y, z] = half.map(|v| v * sinc);
+        self.q = mul(self.q, [angle.cos(), x, y, z]);
+
+        let g = norm(&accel.map(f32::from));
+        if g > 0.0 {
+            let up = accel.map(|v| f32::from(v) / g);
+            let share = dt.map_or(1.0, |dt| dt * Self::TILT_PER_S);
+            self.q = mul(self.q, arc(up, self.up(), share));
+        }
+        let n = norm(&self.q);
+        self.q = self.q.map(|v| v / n);
+    }
+
+    /// World up in the pad's axes: what the accelerometer reads at rest, in g.
+    fn up(&self) -> [f32; 3] {
+        let [w, x, y, z] = self.q;
+        [
+            2.0 * (x * z - w * y),
+            2.0 * (w * x + y * z),
+            1.0 - 2.0 * (x * x + y * y),
+        ]
+    }
+
+    /// The report's four words, little-endian, 32767 for 1.
+    pub fn to_le_bytes(self) -> [u8; 8] {
+        let mut r = [0; 8];
+        for (to, v) in r.chunks_exact_mut(2).zip(self.q) {
+            to.copy_from_slice(&((v * 32767.0).round() as i16).to_le_bytes());
+        }
+        r
+    }
+}
+
+impl Default for Orientation {
+    fn default() -> Orientation {
+        Orientation::LEVEL
+    }
+}
+
+fn norm(v: &[f32]) -> f32 {
+    v.iter().map(|v| v * v).sum::<f32>().sqrt()
+}
+
+/// Hamilton product: `b` turns in `a`'s own axes.
+fn mul([aw, ax, ay, az]: [f32; 4], [bw, bx, by, bz]: [f32; 4]) -> [f32; 4] {
+    [
+        aw * bw - ax * bx - ay * by - az * bz,
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    ]
+}
+
+/// About `share` of the shortest turn that takes unit vector `a` to `b`, as a unit quaternion.
+fn arc(a: [f32; 3], b: [f32; 3], share: f32) -> [f32; 4] {
+    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut turn = [
+        1.0 + dot,
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    // Opposite vectors have no shortest turn: any axis square to `a` does.
+    if turn[0] < 1e-4 {
+        turn = if a[0].abs() < 0.9 {
+            [0.0, 0.0, a[2], -a[1]]
+        } else {
+            [0.0, -a[2], 0.0, a[0]]
+        };
+    }
+    let n = norm(&turn);
+    let mut q = turn.map(|v| v / n * share);
+    q[0] += 1.0 - share;
+    let n = norm(&q);
+    q.map(|v| v / n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Degrees between where the pad's `axis` points and world direction `to`.
+    fn off(o: &Orientation, axis: [f32; 3], to: [f32; 3]) -> f32 {
+        let [w, x, y, z] = o.q;
+        let v = mul(mul(o.q, [0.0, axis[0], axis[1], axis[2]]), [w, -x, -y, -z]);
+        let dot = v[1] * to[0] + v[2] * to[1] + v[3] * to[2];
+        dot.clamp(-1.0, 1.0).acos().to_degrees()
+    }
+
+    const X: [f32; 3] = [1.0, 0.0, 0.0];
+    const Y: [f32; 3] = [0.0, 1.0, 0.0];
+    const Z: [f32; 3] = [0.0, 0.0, 1.0];
+
+    /// A quarter turn to the left on a table points the pad's Y at world −X, a further quarter
+    /// turn about its own X stands it up, and then it holds.
+    #[test]
+    fn orientation_sums_the_gyro_in_the_pads_own_axes() {
+        let mut o = Orientation::LEVEL;
+        let mut now = Instant::now();
+        let mut feed = |o: &mut Orientation, gyro, accel: &dyn Fn(f32) -> [i16; 3], n: u16| {
+            for i in 1..=n {
+                now += Duration::from_millis(4);
+                o.turn(gyro, accel(f32::from(i) / f32::from(n)), now);
+            }
+        };
+        let flat = |_| [0, 0, 16384];
+        feed(&mut o, [0; 3], &flat, 1);
+        assert_eq!(o.to_le_bytes(), [0xFF, 0x7F, 0, 0, 0, 0, 0, 0]);
+        // 90 °/s for one second, at 16 LSB per °/s.
+        feed(&mut o, [0, 0, 90 * 16], &flat, 250);
+        assert!(off(&o, Y, [-1.0, 0.0, 0.0]) < 0.5, "{o:?}");
+        assert!(off(&o, Z, Z) < 0.1, "{o:?}");
+        let rising = |t: f32| {
+            let a = (t * 90.0).to_radians();
+            [0, (a.sin() * 16384.0) as i16, (a.cos() * 16384.0) as i16]
+        };
+        feed(&mut o, [90 * 16, 0, 0], &rising, 250);
+        assert!(off(&o, Y, Z) < 0.5, "{o:?}");
+        assert!(off(&o, X, Y) < 0.5, "{o:?}");
+        let held = o;
+        feed(&mut o, [0; 3], &|_| [0, 16384, 0], 250);
+        assert!(off(&o, X, Y) < 0.5, "the heading holds: {held:?} {o:?}");
+    }
+
+    /// The first sample, and the first after a quiet feed, take the tilt from gravity whole,
+    /// upside down included. Later ones close a fifth of the error a second.
+    #[test]
+    fn orientation_takes_its_tilt_from_gravity() {
+        let t0 = Instant::now();
+        for (accel, axis) in [
+            ([0, 0, -16384], [0.0, 0.0, -1.0]),
+            ([16384, 0, 0], X),
+            ([0, 16384, 0], Y),
+        ] {
+            let mut o = Orientation::LEVEL;
+            o.turn([0; 3], accel, t0);
+            assert!(off(&o, axis, Z) < 0.1, "{accel:?}: {o:?}");
+            o.turn([0; 3], accel.map(|v: i16| -v), t0 + Duration::from_secs(5));
+            assert!(off(&o, axis.map(|v| -v), Z) < 0.1, "{accel:?} over: {o:?}");
+        }
+        let mut o = Orientation::LEVEL;
+        o.turn([0; 3], [0, 0, 16384], t0);
+        // 10 degrees about X, never seen by the gyro.
+        let tipped = [0, 2845, 16135];
+        for i in 1..=250 {
+            o.turn([0; 3], tipped, t0 + Duration::from_millis(4 * i));
+        }
+        let left = off(&o, Z, Z);
+        assert!((1.5..2.5).contains(&left), "{left} of 10 degrees closed");
+        o.turn([0; 3], [0; 3], t0 + Duration::from_millis(1004));
+        assert!(
+            (off(&o, Z, Z) - left).abs() < 0.01,
+            "free fall pulls nothing"
+        );
+    }
 
     #[test]
     fn parse_paddle_policy() {
