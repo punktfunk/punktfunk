@@ -93,8 +93,9 @@ pub(crate) struct HostInfo {
     /// `null` only if the identity could not be parsed.
     #[schema(example = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae")]
     pq_fingerprint: Option<String>,
-    /// This host has a screen of its own and starts games there for a client on the same
-    /// device (`POST /game/launch`). `false` on a seat and on the door.
+    /// This host starts games on a screen of its own for a client on the same device
+    /// (`POST /game/launch`). A door says so too: the owner's host takes that launch, and names
+    /// its own reason when it has no screen. `false` on a seat.
     local_play: bool,
     ports: PortMap,
 }
@@ -828,7 +829,7 @@ pub(crate) async fn get_host_info(
             .then(crate::hooks::elevated_on),
         fingerprint: st.identity_fingerprint.map(hex::encode),
         pq_fingerprint: st.pq_fingerprint.map(hex::encode),
-        local_play: crate::desk::has_desk(pf_paths::seat::role()),
+        local_play: crate::desk::takes_launches(pf_paths::seat::role()),
         ports: PortMap {
             mgmt: st.port,
             native: st.app.native_port.get().copied(),

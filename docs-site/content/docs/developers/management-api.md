@@ -190,8 +190,9 @@ refused. `punktfunk-host ctl launch <ID>` calls it.
   whose `state` goes `launching`, `running`, `window`. If the start fails, the row reads `exited` for a
   minute, with an `outcome` that holds a `code` and `params`.
 - **End it** with `POST /api/v1/game/end` and the `app_id`. A call without one leaves this game alone.
-- **Ask first** whether the host has a screen for this: `GET /api/v1/host` then says
-  `local_play: true`.
+- **Ask first** whether the host takes this call: `GET /api/v1/host` then says `local_play: true`. On
+  a Linux host with seats, the owner's host takes it, and answers `local_no_desk` when it has no
+  screen.
 
 [Play on this device](/docs/play-on-this-device) covers what the apps do with it.
 
