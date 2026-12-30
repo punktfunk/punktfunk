@@ -306,7 +306,7 @@ suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = nu
     // scales its display from them.
     val mm = pictureSizeMm(context, w to h, settings.videoFit, settings.secondScreen)
     // HDR only where the display shows it: else the host sends SDR, not PQ the panel mis-tone-maps.
-    val hdrEnabled = settings.hdrOn(displayHdr(context))
+    val hdrEnabled = settings.hdrOn(displayHdr(context, settings.secondScreen))
     // 10-bit on its own asks nothing of the PANEL: Main10 at BT.709 decodes and presents on an
     // ordinary display, and the compositor dithers what it cannot show. So this is the user's
     // setting alone, with no display probe — unlike HDR directly above it.
