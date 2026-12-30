@@ -65,8 +65,8 @@ pub(super) fn hurry(s: &mut Shell, d: &Dump) {
     s.handle_menu(MenuEvent::Tertiary);
 }
 
-/// All the way to a title's page and back each picture is drawn in its own shape: a cover never in that
-/// of the wide picture, nor the other way round. So it is where Back comes in the middle.
+/// All the way to a title's page and back each picture is drawn in a shape between those of its places: a
+/// cover never in that of the wide picture, nor the other way round. So it is where Back comes in the middle.
 #[test]
 fn a_picture_keeps_its_shape_on_the_way() {
     let d = Dump::blind((1280, 800), None);
@@ -87,12 +87,15 @@ fn a_picture_keeps_its_shape_on_the_way() {
                     let drew = DREW.take();
                     pictures += drew.len();
                     for (own, at) in drew {
-                        let own = own.width as f32 / own.height as f32;
-                        let off = at.width() / at.height() / own - 1.0;
+                        let (least, most) = match own.width > own.height {
+                            true => (16.0 / 9.0, 1280.0 / 600.0),
+                            false => (2.0 / 3.0, 2.0 / 3.0),
+                        };
+                        let shape = at.width() / at.height();
                         let wide = bare.is_empty();
                         assert!(
-                            off.abs() < 0.02,
-                            "{name}, wide {wide}, {key:?}: {off} in frame {frame}, {at:?}"
+                            shape > 0.98 * least && shape < 1.02 * most,
+                            "{name}, wide {wide}, {key:?}: {shape} in frame {frame}, {at:?}"
                         );
                     }
                 }
@@ -142,7 +145,7 @@ fn a_page_waits_for_its_wide_picture_without_another_one() {
 }
 
 /// A page asks for its wide picture once, from its first frame on at the size that it draws it in, whatever
-/// the way of the page itself.
+/// the way of the page itself, with what of it an open cover shows more.
 #[test]
 fn a_page_asks_for_its_wide_picture_once() {
     let d = Dump::blind((1280, 800), None);
@@ -162,7 +165,7 @@ fn a_page_asks_for_its_wide_picture_once() {
         draw(&mut s, &d, &mut d.surface(), 1);
         let drew = DREW.take();
         let (own, _) = drew.last().expect("a picture");
-        assert_eq!((own.width, own.height), (1280, 600));
+        assert_eq!((own.width, own.height), (1280, 720));
     }
 }
 
@@ -212,7 +215,7 @@ fn focus_that_rests_asks_for_the_pictures_of_the_page() {
         s.handle_menu(MenuEvent::Tertiary);
         DREW.take();
         draw(&mut s, &d, &mut d.surface(), 1);
-        let whole = |own: &skia_safe::ISize| (own.width, own.height) == (1280, 600);
+        let whole = |own: &skia_safe::ISize| (own.width, own.height) == (1280, 720);
         assert!(DREW.take().iter().any(|p| whole(&p.0)), "{name}");
         draw(&mut s, &d, &mut d.surface(), 30);
         assert_eq!(s.library.take_picture_asks(), [], "{name}, on the page");
@@ -313,6 +316,52 @@ fn a_cover_flies_to_its_wait_and_back() {
         assert_eq!(in_flight(&s), 1, "{name}, back");
         settle(&mut s, &d, &mut Pictures::default());
         assert_eq!(in_flight(&s), 0, "{name}, back");
+    }
+}
+
+/// From an open cover on Home the wide picture goes to the wait and to the title's page, and back from both.
+/// Until it is there it is in one place, which goes one way. After that Home has its own under the wait.
+#[test]
+fn an_open_cover_goes_to_its_pages_as_one_picture() {
+    type Act = fn(&mut Shell, &Dump);
+    let way: [(&str, Act); 4] = [
+        ("to the wait", launch),
+        ("back from the wait", |s, _| cancel(s)),
+        ("to the page", |s, _| _ = s.handle_menu(MenuEvent::Tertiary)),
+        ("back from the page", |s, _| {
+            _ = s.handle_menu(MenuEvent::Back)
+        }),
+    ];
+    for size in [(1422, 800), (1280, 800)] {
+        let d = Dump::blind(size, None);
+        let (mut s, _console) = on_home(&d, &[], false);
+        let wide = |s: &mut Shell, at: &str| {
+            DREW.take();
+            draw(s, &d, &mut d.surface(), 1);
+            let all = DREW.take().into_iter();
+            let all: Vec<Rect> = all
+                .filter(|p| p.0.width > p.0.height)
+                .map(|p| p.1)
+                .collect();
+            let same = all.iter().all(|at| *at == all[0]);
+            assert!(same || in_flight(s) == 0, "{size:?} {at}: {all:?}");
+            *all.last().expect("a picture")
+        };
+        for (name, act) in way {
+            let from = wide(&mut s, name);
+            act(&mut s, &d);
+            let first = wide(&mut s, name);
+            assert_eq!(in_flight(&s), 1, "{size:?} {name}");
+            let way: Vec<Rect> = (0..60)
+                .map(|i| wide(&mut s, &format!("{name}, {i}")))
+                .collect();
+            let to = way[59];
+            assert!((from.width() - to.width()).abs() > 400.0, "{name}: {to:?}");
+            let part = |at: &Rect| (at.width() - from.width()) / (to.width() - from.width());
+            assert!(part(&first) < 0.4, "{size:?} {name}: {first:?}");
+            let on = way.windows(2).all(|w| part(&w[1]) > part(&w[0]) - 0.01);
+            assert!(on, "{size:?} {name}: {way:?}");
+        }
     }
 }
 
@@ -939,21 +988,18 @@ fn dump_typed_faces() {
 #[ignore]
 fn dump_flights() {
     let d = Dump::from_env((1280, 800));
-    for (name, line) in [("grid", false), ("line", true)] {
-        let (mut s, _console) = on_games(&d.unseen(), &[], line);
+    for (name, (mut s, _console)) in [
+        ("home", on_home(&d.unseen(), &[], false)),
+        ("picture", on_home(&d.unseen(), &[], true)),
+        ("grid", on_games(&d.unseen(), &[], false)),
+        ("line", on_games(&d.unseen(), &[], true)),
+    ] {
         film(&mut s, &d, &format!("{name}-page"), |s| {
             s.handle_menu(MenuEvent::Tertiary);
         });
         film(&mut s, &d, &format!("{name}-back"), |s| {
             s.handle_menu(MenuEvent::Back);
         });
-        film(&mut s, &d, &format!("{name}-wait"), |s| {
-            launch(s, &d.unseen())
-        });
-        film(&mut s, &d, &format!("{name}-waited"), cancel);
-    }
-    for (name, picture) in [("home", false), ("picture", true)] {
-        let (mut s, _console) = on_home(&d.unseen(), &[], picture);
         film(&mut s, &d, &format!("{name}-wait"), |s| {
             launch(s, &d.unseen())
         });

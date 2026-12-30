@@ -224,10 +224,12 @@ struct Pages {
 }
 
 impl Pages {
-    /// In a window 400 units wide, where the picture of [`Page::Title`] has the shape of its cover. In any
-    /// other shape it would not fly.
+    /// In a window 400 units wide, where the picture of [`Page::Title`] has the shape of its cover.
     fn new(k: f64) -> Pages {
-        let size = ((400.0 * k) as i32, (300.0 * k) as i32);
+        Pages::within(((400.0 * k) as i32, (300.0 * k) as i32), k)
+    }
+
+    fn within(size: (i32, i32), k: f64) -> Pages {
         let tree = SharedTree::default();
         let mut shell = Host::new(Shell);
         shell.join(&tree);
@@ -657,40 +659,29 @@ fn a_picture_that_one_page_has_stays_in_it() {
     assert_eq!(own, 1);
 }
 
-/// Neither does one that the page which comes has in another shape: each page keeps its own. One in the
-/// air on its way to a page with its shape fades, where it is sent to such a page.
+/// One that the next page has in another shape flies there and back, also on from half-way to a third page:
+/// it is in one place all the way ([`Pages::follows_the_rules`]).
 #[test]
-fn a_picture_does_not_fly_into_another_shape() {
+fn a_picture_flies_into_another_shape() {
     let mut p = Pages::new(1.0);
     p.shows[WAIT] = Page::Tall(4);
-    for (to, own) in [(WAIT, ["covers", "wait"]), (COVERS, ["wait", "covers"])] {
-        p.shares = false;
-        p.pass(to, to == WAIT, true);
-        p.shares = false;
-        p.frame();
-        let mut drew = painters();
-        drew.sort_by_key(|page| own.iter().position(|own| own == page));
-        assert_eq!((p.flies(), drew), (0, own.to_vec()));
-        p.run(600);
+    for (to, opens, lands) in [
+        (WAIT, true, true),
+        (COVERS, false, true),
+        (TITLE, true, false),
+        (WAIT, true, true),
+    ] {
+        p.pass(to, opens, true);
+        p.run(100);
+        assert_eq!(p.flies(), 1);
+        if lands {
+            p.lands();
+            assert_eq!(p.run(5), p.stands(to));
+        }
     }
-
-    p.shares = true;
-    p.push(TITLE);
-    p.run(100);
-    assert_eq!(p.flies(), 1);
-    p.pass(WAIT, true, true);
-    p.shares = false;
-    let mut last = 1.0;
-    for _ in 0..600 {
-        p.frame();
-        let now = p.tree.borrow().in_flight().first().copied().unwrap_or(0.0);
-        assert!(now <= last, "{now}");
-        last = now;
-    }
-    assert_eq!((last, painters()), (0.0, vec!["wait"]));
 }
 
-/// Neither does one that a scroll has out of view, in the page that leaves or in the one that comes.
+/// One that a scroll has out of view does not fly, in the page that leaves or in the one that comes.
 #[test]
 fn a_picture_out_of_view_does_not_fly() {
     let mut p = Pages::new(1.0);
@@ -856,7 +847,7 @@ fn dump_a_flight() {
         (None, &[0, 80, 160, 320, 640][..]),
         (Some(160), &[200, 320]),
     ] {
-        let mut p = Pages::new(800.0 / 300.0);
+        let mut p = Pages::within((1422, 800), 800.0 / 300.0);
         for ms in 0..=640 {
             if ms == 1 {
                 p.push(TITLE);

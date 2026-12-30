@@ -5,7 +5,7 @@
 //! arrives builds no title anew.
 
 use crate::anim::{springs, Spring};
-use crate::art::pictures::Wide;
+use crate::art::pictures::{Named, Wide};
 use crate::art::Shown;
 use crate::render::{Align, Enter, Look, Numbers, Painted, Painter, Pin, Speed};
 use crate::theme::{corner, fade, Fonts, Frame, Tone};
@@ -42,6 +42,12 @@ impl Title {
     }
 }
 
+/// The key of a title's wide picture ([`crate::render::Attr::FliesAs`]), by that of its cover: they are two
+/// images.
+pub(super) fn wide_key(cover: &str) -> String {
+    format!("{cover}, wide")
+}
+
 /// How large the wide picture and the logo are on a cover `height` high that is open, px: what a screen
 /// asks [`TitleArt::want_opened`](crate::art::pictures::TitleArt::want_opened) for.
 pub(crate) fn opened_size(height: f64, k: f64) -> [(i32, i32); 2] {
@@ -71,8 +77,9 @@ pub(crate) fn Cover(
     #[props(default)]
     large: bool,
     #[props(default)] words: Words,
-    /// The name that this picture has on every page that shows it: from one page to the next it then
-    /// goes as one picture. A page has a name once. A drawn face stays with its tile.
+    /// The name that the title's cover has on every page that shows it: from one page to the next it then
+    /// goes as one picture. So does the wide picture of an open one, under a name of its own ([`wide_key`]).
+    /// A page has a name once. A drawn face and a header stay with their tile.
     flies_as: Option<String>,
     /// How it arrives with its page.
     enter: Option<Enter>,
@@ -107,6 +114,11 @@ pub(crate) fn Cover(
         air: 0.0,
     };
     let flies_as = flies_as.filter(|_| !framed.drawn());
+    let flies_as = match framed.wide.as_ref().filter(|_| open).map(|w| &w.name) {
+        Some(Named::Drawn) => None,
+        Some(Named::Logo(_) | Named::Set) => flies_as.map(|key| wide_key(&key)),
+        None => flies_as,
+    };
     let goals = framed.goals();
     let picture = Flown(framed.picture(), goals.clone());
     let numbers = Numbers(goals, Speed::Eased(fade::APPEAR));

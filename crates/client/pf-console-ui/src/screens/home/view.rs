@@ -22,6 +22,7 @@ use crate::view::kit::{
 };
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::framed::Words;
+use pf_client_core::library::ArtKind;
 use skia_safe::Image;
 use std::rc::Rc;
 
@@ -98,6 +99,9 @@ fn Rows(
     let high = cover_height(first_h, width());
     let dark = head.as_ref().is_some_and(|h| h.behind != Behind::Nothing);
     let picture = head.is_some();
+    // A tall page has the cover of the title in focus as its room, which is what flies then.
+    let in_room = |h: &Head| matches!(h.behind, Behind::Picture(_, _, ArtKind::Cover));
+    let in_room = head.as_ref().is_some_and(in_room);
     let mut shelves = cut.rows.iter().enumerate().map(|(r, row)| {
         let (id, first) = (row.key.id(), row.key == Key::Continue);
         let decks = matches!(row.holds, Holds::Collections(_));
@@ -136,7 +140,7 @@ fn Rows(
             _ => None,
         };
         let flies = match here {
-            Some(Item::Title(i)) => titles.get(i).map(|t| flies_as(&t.id)),
+            Some(Item::Title(i)) if !(low && in_room) => titles.get(i).map(|t| flies_as(&t.id)),
             _ => None,
         };
         let loading = (first && loads).then(|| pf_l10n::client::lib_loading().to_owned());

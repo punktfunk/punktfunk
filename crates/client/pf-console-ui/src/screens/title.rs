@@ -238,10 +238,12 @@ impl Ahead {
         let (Some(game), Some(room)) = (game, room) else {
             return;
         };
+        let (w, h) = whole(room, k, ctx);
+        art.borrow_mut().on_page(room_size(w, h));
         let on = on.filter(|on| on.0 == game.id);
         let (id, since) = on.unwrap_or_else(|| (game.id.clone(), ctx.t));
         if ctx.t - since >= FOCUS_RESTS {
-            pictures_of(&mut art.borrow_mut(), game, Some((whole(room, k, ctx), k)));
+            pictures_of(&mut art.borrow_mut(), game, Some(((w, h), k)));
         }
         self.on = Some((id, since));
     }

@@ -10,6 +10,7 @@ use crate::view::kit::*;
 use crate::widgets::framed::{Front, Words};
 use crate::widgets::sheet::Shape;
 use crate::widgets::{tray, Size, Tag as Player, Toward, TRAY_LEAD};
+use pf_client_core::library::ArtKind;
 use punktfunk_core::config::GamepadPref;
 use skia_safe::Surface;
 
@@ -238,7 +239,7 @@ fn shelf(id: &str, heading: Option<&str>, height: f64, wide_ones: bool) -> Eleme
 #[component]
 fn Shown(shows: Shows) -> Element {
     let past = [0.0, size::BAR_BAND, 0.0, size::LEGEND_BAND];
-    let behind = Behind::Picture(picture(0, (1280, 720)), None);
+    let behind = Behind::Picture(picture(0, (1280, 720)), None, ArtKind::Wide);
     match shows {
         Shows::Shelves => rsx! {
             BrowsePage {

@@ -976,12 +976,8 @@ impl<'a> Walk<'a> {
         let lifted = self.lifted.iter().any(|l| l.0 == node);
         let lifts = self.lifted.iter().find(|l| l.1 == node);
         let own = lifts.map_or(n, |l| self.get(l.0));
-        let flies = n.flies_as.as_ref().is_some_and(|key| {
-            let mut up = std::iter::successors(Some(node), |n| self.nodes.parent(*n));
-            let leaves = up.any(|n| self.get(n).leaves());
-            let mut air = self.pass.air.iter();
-            air.any(|f| f.replaces(node, key, leaves))
-        });
+        let air = self.pass.air;
+        let flies = (n.flies_as.as_ref()).is_some_and(|key| air.iter().any(|f| f.replaces(key)));
         if lifts.is_some() {
             look.focus = own.lit;
         }

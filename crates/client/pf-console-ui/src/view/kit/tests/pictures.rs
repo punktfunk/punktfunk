@@ -11,6 +11,7 @@ use crate::view::kit::{
 };
 use crate::view::SharedTree;
 use crate::widgets::framed::{ramp, Badge, Framed, Front, Over, Under, Words, WIDE};
+use pf_client_core::library::ArtKind;
 use skia_safe::{surfaces, Color};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -608,7 +609,7 @@ fn a_page_at_rest_costs_nothing() {
         let mut bed = shelves();
         shows(&mut bed).grid = grid;
         shows(&mut bed).rows.truncate(if grid { 1 } else { 2 });
-        shows(&mut bed).behind = Behind::Picture(picture(1, (640, 300)), None);
+        shows(&mut bed).behind = Behind::Picture(picture(1, (640, 300)), None, ArtKind::Wide);
         bed.settle();
         bed.frames(1);
         assert_eq!(bed.screen.tree().last(), Default::default());
@@ -623,7 +624,7 @@ fn the_room_fades_from_one_picture_to_the_next() {
     let plain = |c: Color| {
         let mut surface = surfaces::raster_n32_premul((64, 36)).unwrap();
         surface.canvas().clear(c);
-        Behind::Picture(Pic(surface.image_snapshot()), None)
+        Behind::Picture(Pic(surface.image_snapshot()), None, ArtKind::Wide)
     };
     let mut bed = bed(Shop::new(vec![titles(0..3)], false));
     let at = (1200.0, 40.0);
@@ -789,9 +790,9 @@ fn plain(c: Color) -> Pic {
     Pic(surface.image_snapshot())
 }
 
-/// A page with a small cover, or one that has the same white picture as its room.
+/// A page with a small cover, or one that has a white picture of `kind` as its room.
 #[component]
-fn Shares(opened: bool, flies_as: String) -> Element {
+fn Shares(opened: bool, kind: ArtKind, flies_as: String) -> Element {
     let white = plain(Color::WHITE);
     match opened {
         false => rsx! {
@@ -800,7 +801,7 @@ fn Shares(opened: bool, flies_as: String) -> Element {
             }
         },
         true => rsx! {
-            column { grow: true, Room { behind: Behind::Picture(white, None), past: [0.0; 4], flies_as } }
+            column { grow: true, Room { behind: Behind::Picture(white, None, kind), past: [0.0; 4], flies_as } }
         },
     }
 }
@@ -827,10 +828,9 @@ fn lay<P: Clone + PartialEq + 'static>(host: &mut Host<P>, props: P, fonts: &Fon
     Host::lay(host, |h| h, props, &ui, fonts, all, 1.0, DT, step);
 }
 
-/// A cover and the room of the page that it opens are two pictures of two shapes. Neither turns into the
-/// other, though both are said to be of one title.
-#[test]
-fn a_cover_never_flies_into_a_room() {
+/// How many pictures are in the air at most as a page comes over the one with a closed cover, where its room
+/// has the picture of `kind`.
+fn flies_into_a_room(kind: ArtKind) -> usize {
     let fonts = crate::theme::test_fonts(&[]);
     let all = Rect::from_wh(400.0, 300.0);
     let tree = SharedTree::default();
@@ -845,6 +845,7 @@ fn a_cover_never_flies_into_a_room() {
         for (i, page) in pages[..standing].iter_mut().enumerate() {
             let props = SharesProps {
                 opened: i == 1,
+                kind,
                 flies_as: "title 0".into(),
             };
             lay(page, props, &fonts, all);
@@ -862,5 +863,18 @@ fn a_cover_never_flies_into_a_room() {
     tree.borrow_mut().share_pictures(true);
     tree.borrow_mut().enter(scopes[0]).leave(away);
     tree.borrow_mut().enter(scopes[1]).come(away);
-    (0..150).for_each(|_| assert_eq!(frame(2), 0));
+    (0..150).map(|_| frame(2)).max().unwrap()
+}
+
+/// A cover and a room with the wide picture are two images. Neither turns into the other, though both are said
+/// to be of one title.
+#[test]
+fn a_cover_never_flies_into_a_room() {
+    assert_eq!(flies_into_a_room(ArtKind::Wide), 0);
+}
+
+/// A tall page has the cover itself as its room, and that is where the cover flies.
+#[test]
+fn a_cover_flies_into_the_room_that_has_it() {
+    assert_eq!(flies_into_a_room(ArtKind::Cover), 1);
 }

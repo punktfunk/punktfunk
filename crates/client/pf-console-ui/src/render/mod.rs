@@ -281,8 +281,7 @@ pub(crate) trait Painter {
     }
 
     /// It is words, or a logo in their place: it draws the same wherever it has room. So on its way from
-    /// page to page ([`Attr::FliesAs`]) it goes to a place of any shape, and what both pages have alike is
-    /// drawn once.
+    /// page to page ([`Attr::FliesAs`]) what both pages have alike is drawn once.
     fn is_words(&self) -> bool {
         false
     }
