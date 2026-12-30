@@ -1782,8 +1782,7 @@ mod tests {
         browser.close(wtransport::VarInt::from_u32(QUIT_CLOSE_CODE), b"");
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), host_task).await;
 
-        // The bridge of a page server carries no fetch stream, so its browser is not offered the
-        // clipboard.
+        // A browser that comes through a page server's bridge is offered the clipboard too.
         {
             let (srv, dial) = loopback();
             let relayed = tokio::spawn({
@@ -1812,7 +1811,7 @@ mod tests {
                     .await
                     .unwrap();
             };
-            assert_eq!(welcome.host_caps & HOST_CAP_CLIPBOARD, 0);
+            assert_ne!(welcome.host_caps & HOST_CAP_CLIPBOARD, 0);
             browser.close(wtransport::VarInt::from_u32(QUIT_CLOSE_CODE), b"");
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), relayed).await;
         }
