@@ -254,6 +254,7 @@ some calls on:
   when they name a profile that has no seat. A `game/end` from the PC itself stays there too.
 - The console host answers every other call itself, because it keeps the library, the plugins and
   the settings.
+- It removes no title's files while a seat plays that title.
 
 While seats are off, the console host asks nobody and answers for itself.
 
