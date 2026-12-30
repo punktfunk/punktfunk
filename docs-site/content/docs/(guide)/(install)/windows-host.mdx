@@ -139,8 +139,9 @@ removes it.
 - **HDR.** You don't need to turn on **Use HDR** in Windows. The host turns HDR on for its own
   virtual display when a stream needs it. See [HDR → Windows](/docs/hdr#windows).
 - **Several people.** On Windows 11, people can take turns, each with their own Windows account, Steam
-  and saves. Playing at the same time needs Windows Server:
-  [Which way fits you](/docs/several-people).
+  and saves. Microsoft limits Windows 11 to one desktop at a time, so playing at the same time needs
+  Windows Server, or a PC where [you lifted that limit yourself](/docs/windows-seats#windows-11).
+  [Several people on one computer](/docs/several-people) compares the ways.
 - **Logs.** `%ProgramData%\punktfunk\logs\` holds `service.log` and `host.log`. Only administrators
   can read them there; the console shows the log under **Diagnostics** → **Troubleshooting**.
   `RUST_LOG=debug` in `host.env` adds detail.
