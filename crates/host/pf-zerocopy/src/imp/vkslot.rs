@@ -1713,6 +1713,64 @@ mod tests {
         vk.free_slots();
     }
 
+    /// Hardware: one vertical edge in luma and left-sited chroma, scaled down 1.5x and 2x. In the
+    /// scaled NV12 picture the two edges still sit on one line, to 0.05 pixel.
+    #[test]
+    #[ignore = "requires an NVIDIA GPU + driver"]
+    fn scaled_nv12_chroma_stays_on_the_luma_edge() {
+        /// Where the edge in `row` sits: the mean of the steps between neighbours, by height.
+        /// Sample `k` sits `at(k)` luma pixels from the left.
+        fn edge(row: &[u8], at: impl Fn(usize) -> f64) -> f64 {
+            let rise = f64::from(row[row.len() - 1]) - f64::from(row[0]);
+            row.windows(2)
+                .enumerate()
+                .map(|(k, v)| (at(k) + at(k + 1)) / 2.0 * (f64::from(v[1]) - f64::from(v[0])))
+                .sum::<f64>()
+                / rise
+        }
+        cuda::make_current().expect("shared CUDA context current");
+        let mut vk = VkSlotBlend::new(true).expect("Vulkan slot device");
+        let (w, h, middle) = (192usize, 48usize, 97.0);
+        let ramp = |x: f64| (128.0 + ((x - middle) * 16.0).clamp(-64.0, 64.0)).round() as u8;
+        let luma = |k: usize| k as f64 + 0.5;
+        let chroma = |k: usize| 2.0 * k as f64 + 0.5;
+        for (out, step) in [((128u32, 32u32), 1.5), ((96, 24), 2.0)] {
+            let src = vk
+                .alloc_slot(SlotFormat::Nv12, w as u32, h as u32)
+                .expect("staging slot");
+            let dst = vk
+                .alloc_slot(SlotFormat::Nv12, out.0, out.1)
+                .expect("NVENC slot");
+            let y_row: Vec<u8> = (0..w).map(|k| ramp(luma(k))).collect();
+            let uv_row: Vec<u8> = (0..w).map(|k| ramp(chroma(k / 2))).collect();
+            let picture = [y_row.repeat(h), uv_row.repeat(h / 2)].concat();
+            // SAFETY: `src` is the live staging slot above, whose NV12 layout holds `h * 3 / 2`
+            // rows of `pitch >= w`; the test made the shared context current.
+            unsafe { cuda::write_plane_from_host(src.ptr, src.pitch, &picture, w, h * 3 / 2) }
+                .expect("upload the staging slot");
+            let crop = [0, 0, w as u32, h as u32];
+            vk.reframe(&src, &dst, SlotFormat::Nv12, crop, out, false)
+                .expect("reframe");
+            let (ow, oh) = (out.0 as usize, out.1 as usize);
+            let got = cuda::read_plane_to_host(dst.ptr, dst.pitch, ow, oh * 3 / 2)
+                .expect("read the NVENC slot");
+            let y = edge(&got[..ow], luma);
+            let u: Vec<u8> = got[ow * oh..ow * (oh + 1)]
+                .iter()
+                .copied()
+                .step_by(2)
+                .collect();
+            let u = edge(&u, chroma);
+            println!("step {step}: luma edge at {y:.3}, chroma edge at {u:.3}");
+            assert!(
+                (y - middle / step).abs() < 0.05,
+                "step {step}: luma at {y:.3}"
+            );
+            assert!((u - y).abs() < 0.05, "step {step}: {u:.3} against {y:.3}");
+        }
+        vk.free_slots();
+    }
+
     /// Hardware: a red pointer on a grey NV12 slot, over one pixel and then two of a chroma
     /// sample's four. The chroma moves a quarter and a half of the way to the pointer's.
     #[test]

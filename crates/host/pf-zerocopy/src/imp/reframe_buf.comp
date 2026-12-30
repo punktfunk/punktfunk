@@ -3,7 +3,7 @@
 // scaled into an NVENC input slot, one plane at a time. Pass x filters the crop's rows into a
 // float intermediate (`outW × cropH`); pass y filters its columns and packs the slot's words.
 // Lanczos-3 widened by the downscale ratio, the kernel every client uses; a 1:1 axis copies.
-// Taps clamp inside the crop, so nothing cut off bleeds in.
+// Taps clamp inside the crop, so nothing cut off bleeds in. NV12's chroma keeps its left siting.
 //
 // A PQ picture is scaled in light: the intermediate holds nits, and each pass clamps its result
 // to its own taps, because ringing beside a highlight is far out of range as light. A mean of PQ
@@ -95,6 +95,9 @@ vec3 filtered(int o, int other, bool hold) {
     int lo = xpass ? pc.cropX : 0;
     int n = xpass ? pc.cropW : pc.cropH;
     float s = float(lo) + (float(o) + 0.5) * pc.stepv;
+    // An NV12 chroma sample sits on the left luma pixel of its pair (H.273 type 0), a quarter of
+    // a chroma pixel left of the pair's centre, in both pictures. Down the rows it is centred.
+    if (pc.lay == 4u && xpass) s -= 0.25 * (pc.stepv - 1.0);
     if (pc.stepv == 1.0) {
         int i = clamp(int(floor(s)), lo, lo + n - 1);
         return xpass ? read_src(i, other) : tmp_at(other, i);
