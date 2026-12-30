@@ -254,6 +254,8 @@ some calls on:
   when they name a profile that has no seat. A `game/end` from the PC itself stays there too.
 - The console host answers every other call itself, because it keeps the library, the plugins and
   the settings.
+- `POST update/apply` without `force` answers `update_session_active` while somebody plays on a seat,
+  or a running seat doesn't answer. The installer stops the service, which signs every seat out.
 
 While seats are off, the console host asks nobody and answers for itself.
 
