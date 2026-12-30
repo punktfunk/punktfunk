@@ -100,14 +100,14 @@ pub(crate) type EglImageTargetFn = unsafe extern "system" fn(u32, *mut c_void);
 pub(crate) const VERT_SRC: &[u8] = b"#version 330 core\nout vec2 v_tex;\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));v_tex=p;gl_Position=vec4(p*2.0-1.0,0.0,1.0);}\n";
 pub(crate) const FRAG_SRC: &[u8] = b"#version 330 core\nuniform sampler2D image;\nin vec2 v_tex;\nout vec4 o_color;\nvoid main(){o_color=texture(image,v_tex).bgra;}\n";
 
-/// BT.709 Y, U and V of `c` (RGB in [0,1]) as normalized GLSL: full range (0..255, 128±127.5),
-/// or studio (16+219, 128±112).
+/// BT.709 Y, U and V of `c` (RGB in [0,1]) as normalized GLSL: full range (Y 0..255) or studio
+/// (Y 16..235, UV 16..240). Chroma centres on code 128 in both, so grey carries no tint.
 fn bt709_glsl(full_range: bool) -> [&'static str; 3] {
     if full_range {
         [
             "0.2126*c.r+0.7152*c.g+0.0722*c.b",
-            "0.5-0.1146*c.r-0.3854*c.g+0.5000*c.b",
-            "0.5+0.5000*c.r-0.4542*c.g-0.0458*c.b",
+            "128.0/255.0-0.1146*c.r-0.3854*c.g+0.5000*c.b",
+            "128.0/255.0+0.5000*c.r-0.4542*c.g-0.0458*c.b",
         ]
     } else {
         [
@@ -211,13 +211,13 @@ pub(crate) unsafe fn compile_program_with(frag: &[u8]) -> Result<u32> {
 mod tests {
     use super::*;
 
-    /// Full range pins the exact unscaled shader source; studio scales every plane into
-    /// 16..235 / 16..240.
+    /// Full range pins the exact unscaled shader source, chroma centred on code 128; studio
+    /// scales every plane into 16..235 / 16..240.
     #[test]
     fn the_sources_follow_the_range() {
         let (y, uv) = nv12_frag_sources(true);
         assert_eq!(y, b"#version 330 core\nuniform sampler2D image;\nin vec2 v_tex;\nout vec4 o_color;\nvoid main(){vec3 c=texture(image,v_tex).rgb;float Y=0.2126*c.r+0.7152*c.g+0.0722*c.b;o_color=vec4(clamp(Y,0.0,1.0),0.0,0.0,1.0);}\n");
-        assert_eq!(uv, b"#version 330 core\nuniform sampler2D image;\nin vec2 v_tex;\nout vec4 o_color;\nvoid main(){float w=float(textureSize(image,0).x);vec3 c=0.5*(texture(image,v_tex).rgb+texture(image,vec2(max(v_tex.x-1.0/w,0.5/w),v_tex.y)).rgb);float U=0.5-0.1146*c.r-0.3854*c.g+0.5000*c.b;float V=0.5+0.5000*c.r-0.4542*c.g-0.0458*c.b;o_color=vec4(clamp(U,0.0,1.0),clamp(V,0.0,1.0),0.0,1.0);}\n");
+        assert_eq!(uv, b"#version 330 core\nuniform sampler2D image;\nin vec2 v_tex;\nout vec4 o_color;\nvoid main(){float w=float(textureSize(image,0).x);vec3 c=0.5*(texture(image,v_tex).rgb+texture(image,vec2(max(v_tex.x-1.0/w,0.5/w),v_tex.y)).rgb);float U=128.0/255.0-0.1146*c.r-0.3854*c.g+0.5000*c.b;float V=128.0/255.0+0.5000*c.r-0.4542*c.g-0.0458*c.b;o_color=vec4(clamp(U,0.0,1.0),clamp(V,0.0,1.0),0.0,1.0);}\n");
         let (y444, u444, _) = yuv444_frag_sources(true);
         assert_eq!(y444, y);
         assert!(!String::from_utf8_lossy(&u444).contains("224.0"));
