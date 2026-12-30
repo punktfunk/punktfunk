@@ -11,7 +11,6 @@ mod field;
 pub(crate) mod hold;
 mod picture;
 pub(crate) mod sheets;
-pub(crate) mod speed;
 mod toast;
 
 #[cfg(any(
@@ -25,14 +24,16 @@ pub(crate) use field::{Scene, TrayBlur};
 pub(crate) use picture::{Passage, Picture};
 pub(crate) use toast::Toast;
 
+use crate::art::pictures::Behind;
 use crate::glyphs::{GlyphStyle, Hint, HintKey};
 use crate::render::{Look, Painted, Painter, ScopeKey};
+use crate::screens::title::view::Face;
 use crate::shell::{Tab, TABS, TOP_BAND};
 use crate::theme::{Fonts, Frame};
 use crate::view::kit::{legend_middle, Bar, Legend, Mark, Notice, OnHost, Pads, Person, TitleLine};
 use crate::view::prelude::*;
 use crate::widgets::notice::{self, Lead, Stand};
-use crate::widgets::{self, Tag, Toward};
+use crate::widgets::{self, Toward};
 use skia_safe::{Canvas, Rect};
 
 /// All of the node around it.
@@ -78,7 +79,7 @@ pub(crate) struct Shows {
     /// Nobody plays on this side of a split window.
     pub(crate) nobody: bool,
     pub(crate) card: Option<Card>,
-    pub(crate) hold: Option<HoldCard>,
+    pub(crate) wait: Option<WaitCard>,
     pub(crate) toast: Option<Toast>,
     /// Reduce Motion.
     pub(crate) still: bool,
@@ -104,9 +105,12 @@ pub(crate) struct Top {
 /// What a pushed screen says in the place of the tabs ([`TitleLine`]).
 #[derive(Clone, PartialEq)]
 pub(crate) struct Title {
+    pub(crate) mark: Option<Mark>,
     pub(crate) name: String,
-    pub(crate) tag: Option<Tag>,
-    pub(crate) state: Option<String>,
+    /// The line under the name, part by part.
+    pub(crate) state: Vec<String>,
+    /// Whether what it names answers, as a dot before that line. `None` draws no dot.
+    pub(crate) online: Option<bool>,
 }
 
 /// A screen, and what the shell shows for it.
@@ -115,7 +119,8 @@ pub(crate) struct Shown {
     pub(crate) key: ScopeKey,
     /// What the shell keeps of the height under the screen.
     pub(crate) bottom: f64,
-    /// Without one it is a root, under the tabs.
+    /// What the bar says of it in the place of the tabs. A root and a page that keeps the bar have none,
+    /// as the tabs stand there, nor has a title's page, whose name is on its picture.
     pub(crate) title: Option<Title>,
     pub(crate) hints: Vec<Hint>,
     /// It has a title's picture behind it.
@@ -139,25 +144,21 @@ pub(crate) struct Card {
     /// How far it is up, 0–1.
     pub(crate) appear: f64,
     pub(crate) keys: Vec<Hint>,
-    pub(crate) page: Page,
+    pub(crate) spinner: bool,
+    pub(crate) title: String,
+    pub(crate) body: String,
 }
 
+/// The card of a wait for a title ([`hold::Wait`]).
 #[derive(Clone, PartialEq)]
-pub(crate) enum Page {
-    Words {
-        spinner: bool,
-        title: String,
-        body: String,
-    },
-    Speed(speed::SpeedPage),
-}
-
-/// The launch hold's card. Its ground can be up before its words are, from the card before it.
-#[derive(Clone, PartialEq)]
-pub(crate) struct HoldCard {
+pub(crate) struct WaitCard {
+    /// How far a takeover's ground is up, 0–1, which a card before this one can have left there.
     pub(crate) ground: f64,
+    /// How far the wait itself is, on a ground of its own.
+    pub(crate) up: f64,
+    pub(crate) face: Face,
+    pub(crate) state: hold::State,
     pub(crate) keys: Vec<Hint>,
-    pub(crate) hold: hold::Hold,
 }
 
 #[allow(non_snake_case)]
@@ -173,7 +174,7 @@ fn ShellView(shows: Shows) -> Element {
         sheet,
         nobody,
         card,
-        hold,
+        wait,
         toast,
         still,
     } = shows;
@@ -242,34 +243,35 @@ fn ShellView(shows: Shows) -> Element {
                 fades_whole: true,
                 paint { pin: ALL, painter: Painted::new(field::Ground(scene.clone())) }
                 {safe(insets, rsx! {
-                    match card.page {
-                        Page::Speed(page) => rsx! {
-                            paint { pin: ALL, painter: Painted::new(page) }
-                        },
-                        Page::Words { spinner, title, body } => rsx! {
-                            column { pin: ALL,
-                                Notice {
-                                    lead: if spinner { Lead::Spinner } else { Lead::None },
-                                    title,
-                                    line: body,
-                                    stand: Stand::Screen,
-                                    fades: false,
-                                }
-                            }
-                        },
+                    column { pin: ALL,
+                        Notice {
+                            lead: if card.spinner { Lead::Spinner } else { Lead::None },
+                            title: card.title,
+                            line: card.body,
+                            stand: Stand::Screen,
+                            fades: false,
+                        }
                     }
                     Keys { hints: card.keys, style }
                 })}
             }
         }
-        if let Some(HoldCard { ground, keys, hold }) = hold {
-            column { pin: ALL, held: (ground < 0.999).then_some(ground),
-                paint { pin: ALL, painter: Painted::new(field::Ground(scene.clone())) }
+        if let Some(WaitCard { ground, up, face, state, keys }) = wait {
+            if up < ground {
+                column { pin: ALL, held: (ground < 0.999).then_some(ground),
+                    paint { pin: ALL, painter: Painted::new(field::Ground(scene.clone())) }
+                }
             }
-            {safe(insets, rsx! {
-                paint { pin: ALL, painter: Painted::new(hold) }
-                Keys { hints: keys, style }
-            })}
+            // It comes as one: over the page of the same title that one's picture stays as it is.
+            column { pin: ALL, held: (up < 0.999).then_some(up), fades_whole: true,
+                paint { pin: ALL, painter: Painted::new(field::Ground(scene.clone())) }
+                {safe(insets, rsx! {
+                    column { pin: ALL, dark: face.behind != Behind::Nothing,
+                        hold::Wait { face: face.clone(), state, past: insets }
+                        Keys { hints: keys, style }
+                    }
+                })}
+            }
         }
         if let Some(toast) = toast {
             {safe(insets, rsx! {
@@ -300,9 +302,9 @@ fn Over(top: Top, titles: Vec<(ScopeKey, Title)>) -> Element {
             onpads: top.maps.then(|| EventHandler::new(|()| send(Hit::Pads))),
             onhost: |()| send(Hit::Host),
             onperson: |()| send(Hit::Person),
-            for (key, Title { name, tag, state }) in titles {
+            for (key, Title { mark, name, state, online }) in titles {
                 column { key: "{key:?}", pin: ALL, fades_as: FadesAs(vec![key]),
-                    TitleLine { mark: tag.map(Mark::Player), name, state: Vec::from_iter(state) }
+                    TitleLine { mark, name, state, online }
                 }
             }
         }

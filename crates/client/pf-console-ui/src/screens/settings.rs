@@ -1,17 +1,18 @@
 //! Console settings: the couch-facing subset of the shared Settings store.
 //!
-//! One row per setting, in the sections of [`TABS`], named in a strip of tabs over the
-//! list. Up from the first row, or B from any, reaches the sections; Left/Right there
-//! switch them, Down returns. Left/right steps the focused value (clamped); A cycles
-//! wrapping, except on Bitrate and Custom size, where it types; L1/R1 change section; B on the
-//! sections closes. Every change writes the
-//! store immediately so desktop shells round-trip the same file.
+//! One row per setting, in the sections of [`TABS`], which stand at the left of the rows. B from a
+//! row reaches the sections, and so does a step left from a row with nothing to step; a step along
+//! them switches, and a step aside or A returns to the row. Left/right steps the focused value
+//! (clamped); A cycles wrapping, except on Bitrate and Custom size, where it types; B on the
+//! sections closes. Every change writes the store immediately so desktop shells round-trip the same
+//! file.
 //! Each section remembers its row. Presets lists the catalog and ends on New preset;
 //! a preset's own screens ([`super::preset`]) edit it through the host.
 //!
 //! Section names match `settings_sections` in `clients/shared/console-vectors.json`.
 //! The rows themselves (ids, platform split, availability, spec, step) are [`rows`], and [`view`] is
-//! what the screen looks like.
+//! what the screen looks like. A preset's page ([`super::preset::PresetEdit`]) is the same view, with
+//! the same messages, over that preset's rows.
 
 use super::preset::Scope;
 use crate::glyphs::{Hint, HintKey};
@@ -25,7 +26,7 @@ use pf_client_core::menu_nav::MenuPulse;
 use pf_l10n::{client, common, console};
 
 pub(crate) mod rows;
-mod view;
+pub(crate) mod view;
 use rows::*;
 
 /// What the open typed field sets. A or Y opens it on Bitrate; A on Custom size or Y on
@@ -96,7 +97,7 @@ impl Page {
 
 pub(crate) struct SettingsScreen {
     tab: usize,
-    /// Focus is on the strip of sections. A TV remote has no shoulders and no Tab key.
+    /// Focus is on the sections.
     strip: bool,
     /// The row that had focus last in each section, and where it stood there.
     left: [Option<(RowId, usize)>; TABS.len()],
@@ -108,23 +109,21 @@ pub(crate) struct SettingsScreen {
     typing: Option<(Field, String)>,
 }
 
-/// What the strip of sections is called.
-const STRIP: &str = "sections";
+/// What the current section is called.
+pub(crate) const STRIP: &str = "sections";
 
 /// What a person did, a row by its place in the section on show.
 pub(crate) enum Msg {
-    /// The strip has focus.
+    /// The sections have focus.
     Strip,
     /// A row has it.
     On(usize),
-    /// To the section this many further on, which comes round at the ends.
-    Turn(isize),
-    /// A press on a section.
+    /// A step to a section, or a press on it.
     Show(usize),
-    /// Down or OK on the strip.
+    /// A step aside or OK on the sections.
     Rows,
     Back,
-    /// The strip is to have focus.
+    /// The sections are to have focus.
     Enter,
     /// OK, a click or a tap on a row.
     Choose(usize),
@@ -134,6 +133,8 @@ pub(crate) enum Msg {
     Seek(usize, f32),
     /// Y opens the typed bitrate, size or scale of the row with focus.
     Type,
+    /// X on a preset's row: it follows the global value again.
+    Clear(usize),
     Typed(Typed),
     /// The catalog may have changed.
     Look,
@@ -154,7 +155,7 @@ impl SettingsScreen {
         }
     }
 
-    /// Down from the shell's tabs lands on the strip, not on the rows under it.
+    /// Down from the shell's tabs lands on the sections, not on the rows beside them.
     pub(crate) fn enter_from_top(&mut self) {
         self.strip = true;
     }
@@ -260,11 +261,7 @@ impl SettingsScreen {
     /// The place among `ids` of the row that has focus in the section on show, or had it last. One
     /// that is gone leaves its place to the row there now.
     fn at(&self, ids: &[RowId]) -> usize {
-        let Some((row, was)) = self.left[self.tab] else {
-            return 0;
-        };
-        let now = ids.iter().position(|id| *id == row);
-        now.unwrap_or(was.min(ids.len().saturating_sub(1)))
+        place(self.left[self.tab], ids)
     }
 
     /// The row there.
@@ -274,7 +271,7 @@ impl SettingsScreen {
     }
 
     /// Sends focus to `row`.
-    fn stand(row: RowId, fx: &mut Outbox) {
+    pub(crate) fn stand(row: RowId, fx: &mut Outbox) {
         fx.focus = Some(Focus::On(format!("{row:?}")));
     }
 
@@ -348,6 +345,20 @@ impl SettingsScreen {
     }
 }
 
+/// Where among `ids` the row stands that had focus last, `left` with its place then.
+pub(crate) fn place(left: Option<(RowId, usize)>, ids: &[RowId]) -> usize {
+    let Some((row, was)) = left else {
+        return 0;
+    };
+    let now = ids.iter().position(|id| *id == row);
+    now.unwrap_or(was.min(ids.len().saturating_sub(1)))
+}
+
+/// Left and right on a row whose value steps, and nothing where it is off.
+pub(crate) fn step_hint(on: bool) -> Option<Hint> {
+    on.then(|| Hint::new(HintKey::Adjust, common::common_change()))
+}
+
 /// A press on an About update row. The switch asks the updater to flip; the Update row
 /// checks, or opens what a check found. The updater stores both, so nothing here writes. `by` is a
 /// step, and `None` is OK.
@@ -392,11 +403,6 @@ impl ScreenState for SettingsScreen {
                 self.strip = false;
                 self.left[self.tab] = row(self, i, ctx).map(|row| (row, i));
             }
-            Msg::Turn(by) => {
-                let count = TABS.len() as isize;
-                self.tab = (self.tab as isize + by).rem_euclid(count) as usize;
-                return Some(MenuPulse::Tab);
-            }
             Msg::Show(tab) => {
                 self.tab = tab;
                 return Some(MenuPulse::Tab);
@@ -425,6 +431,7 @@ impl ScreenState for SettingsScreen {
                 }
             }
             Msg::Type if self.strip => return None,
+            Msg::Clear(_) => return None,
             // The version's opens the developer's Feel screen, which no hint offers.
             Msg::Type => {
                 return self.open(match self.row(ctx)? {
@@ -453,18 +460,9 @@ impl ScreenState for SettingsScreen {
         Some(MenuPulse::Move)
     }
 
-    /// What a screen reader speaks: the section while the strip holds focus, otherwise the
-    /// focused row's label and the value drawn beside it.
-    fn announcement(&self, ctx: &Ctx) -> Option<String> {
-        if self.strip {
-            return Some(TABS[self.tab].0.spoken().into());
-        }
-        let ids = self.row_ids(ctx);
-        let row = self.spec(*ids.get(self.at(&ids))?, &ids, ctx);
-        Some(match row.value {
-            Some(value) => format!("{}, {}", row.label, value),
-            None => row.label,
-        })
+    /// The section while the sections have focus. A row says its own.
+    fn announcement(&self, _ctx: &Ctx) -> Option<String> {
+        self.strip.then(|| TABS[self.tab].0.spoken().into())
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
@@ -476,90 +474,55 @@ impl ScreenState for SettingsScreen {
             };
             return Typing::digits(ctx.device).hints(ctx.device, done);
         }
-        let done = || Hint::new(HintKey::Back, common::common_done());
-        let adjust = || Hint::new(HintKey::Adjust, common::common_adjust());
-        // Strip-focused: hints describe the D-pad, not the rows.
-        if self.strip {
-            return vec![
-                Hint::new(HintKey::Adjust, console::console_hint_section()),
-                Hint::new(HintKey::Confirm, console::console_hint_rows()),
-                done(),
-            ];
-        }
-        let focused = self.row(ctx);
-        let mut hints = vec![Hint::new(
-            HintKey::Shoulders,
-            console::console_hint_section(),
-        )];
-        hints.extend(match (focused, focused.and_then(RowId::action)) {
-            (Some(RowId::Preset(_)), _) => vec![
-                Hint::new(HintKey::Confirm, console::console_hint_preset_options()),
-                done(),
-            ],
-            (Some(RowId::NewPreset), _) => vec![
-                Hint::new(HintKey::Confirm, console::console_hint_create()),
-                done(),
-            ],
-            (Some(RowId::ResetSettings), _) => {
-                vec![
-                    Hint::new(HintKey::Confirm, console::console_hint_reset()),
-                    done(),
-                ]
+        let ok = |words: &str| Hint::new(HintKey::Confirm, words);
+        let y = |words: &str| Hint::new(HintKey::Secondary, words);
+        let steps = |id: RowId| step_hint(row_spec(id, ctx, &self.presets).adjustable);
+        let back = Hint::new(HintKey::Back, common::common_back());
+        let row = self.row(ctx).filter(|_| !self.strip);
+        let hints = match (row, row.and_then(RowId::action)) {
+            (None, _) => [None, self.strip.then(|| ok(console::console_hint_rows()))],
+            (Some(RowId::Preset(_)), _) => [None, Some(ok(console::console_hint_preset_options()))],
+            (Some(RowId::NewPreset), _) => [None, Some(ok(console::console_hint_create()))],
+            (Some(RowId::ResetSettings), _) => [None, Some(ok(console::console_hint_reset()))],
+            (Some(RowId::CustomSize), _) => {
+                [None, Some(ok(console::console_resolution_type_action()))]
             }
-            (Some(RowId::CustomSize), _) => vec![
-                Hint::new(HintKey::Confirm, console::console_resolution_type_action()),
-                done(),
-            ],
-            (Some(id @ (RowId::Update | RowId::UpdateCheck)), _) => {
-                let u = super::update::view(ctx.device);
-                let ok = match id {
-                    RowId::UpdateCheck if u.check_locked => None,
-                    RowId::UpdateCheck => Some(common::common_change()),
-                    _ => match super::update::row_press(u) {
-                        super::update::RowPress::Open => Some(common::common_open()),
-                        super::update::RowPress::Check => {
-                            Some(pf_l10n::client::appupdate_check_now())
-                        }
-                        super::update::RowPress::Wait => None,
-                    },
+            (Some(RowId::UpdateCheck), _) => {
+                let locked = super::update::view(ctx.device).check_locked;
+                [step_hint(!locked), None]
+            }
+            (Some(RowId::Update), _) => {
+                use super::update::{row_press, view, RowPress};
+                let word = match row_press(view(ctx.device)) {
+                    RowPress::Open => Some(common::common_open()),
+                    RowPress::Check => Some(client::appupdate_check_now()),
+                    RowPress::Wait => None,
                 };
-                let ok = ok.map(|word| Hint::new(HintKey::Confirm, word));
-                ok.into_iter().chain([done()]).collect()
+                [None, word.map(ok)]
             }
-            (None, _) | (_, Some(RowAction::Info)) => vec![done()],
+            (_, Some(RowAction::Info)) => [None, None],
             // Every other action row opens what it names.
-            (_, Some(_)) => vec![Hint::new(HintKey::Confirm, common::common_open()), done()],
-            (Some(RowId::Bitrate), _) if !pyrowave_rate(ctx) => vec![
-                adjust(),
-                Hint::new(
-                    HintKey::Confirm,
-                    console::console_bitrate_kbps_type_action(),
-                ),
-                done(),
+            (_, Some(_)) => [None, Some(ok(common::common_open()))],
+            (Some(id @ RowId::Bitrate), _) if !pyrowave_rate(ctx) => [
+                steps(id),
+                Some(ok(console::console_bitrate_kbps_type_action())),
             ],
-            (Some(RowId::Resolution), _) => vec![
-                adjust(),
-                Hint::new(
-                    HintKey::Secondary,
-                    console::console_resolution_type_action(),
-                ),
-                done(),
+            (Some(id @ RowId::Resolution), _) => [
+                steps(id),
+                Some(y(console::console_resolution_type_action())),
             ],
-            (Some(RowId::RenderScale), _) => vec![
-                adjust(),
-                Hint::new(
-                    HintKey::Secondary,
-                    console::console_render_scale_type_action(),
-                ),
-                done(),
+            (Some(id @ RowId::RenderScale), _) => [
+                steps(id),
+                Some(y(console::console_render_scale_type_action())),
             ],
-            _ => vec![
-                adjust(),
-                Hint::new(HintKey::Confirm, common::common_change()),
-                done(),
-            ],
-        });
-        hints
+            (Some(id), _) => [steps(id), None],
+        };
+        hints.into_iter().flatten().chain([back]).collect()
+    }
+
+    /// Back leads from a row to the sections, which the legend says on this page.
+    fn names_every_key(&self) -> bool {
+        true
     }
 
     fn title(&self) -> String {

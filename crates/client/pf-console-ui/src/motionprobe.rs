@@ -17,6 +17,9 @@ use std::collections::BTreeMap;
 /// The step between two frames, seconds.
 pub(crate) const DT: f64 = 1.0 / 1000.0;
 
+/// [`Rules::jolt`] of a plate: it goes 800 units at the most.
+const PLATE_JOLT: f32 = 1.15;
+
 /// One thing a frame drew: a name that stays its own between frames, where it is, its opacity.
 pub(crate) type Drew = (String, Rect, f32);
 
@@ -77,8 +80,12 @@ impl Rules {
                 let [a, b, c] = [first, last, rect].map(|r| sides(*r));
                 let jolt = (0..4).filter(|i| !self.reduced || i % 2 == 0);
                 let jolt = most(jolt.map(|i| (c[i] - b[i]) - (b[i] - a[i])));
-                // The front edge of a plate gains 0.0012 of its way in each frame.
-                let most = if plate { self.jolt.max(1.0) } else { self.jolt };
+                // The front edge of a plate gains 0.0014 of its way in each frame.
+                let most = if plate {
+                    self.jolt.max(PLATE_JOLT)
+                } else {
+                    self.jolt
+                };
                 if jolt > most * self.k {
                     broken.push((format!("{name} jumps"), jolt));
                 }

@@ -43,9 +43,12 @@ fn verbs(host: &HostRow) -> Vec<Verb> {
 }
 
 impl Shell {
-    /// Opens a sheet from its chip, which has focus again once it closes.
+    /// Opens a sheet from its chip, which has focus again once it closes. Where focus cannot go into
+    /// the bar no sheet opens from it.
     pub(super) fn open_sheet(&mut self, open: Open) -> Option<MenuPulse> {
-        self.enter_bar();
+        if !self.enter_bar() {
+            return None;
+        }
         self.picture.go_to(match open {
             Open::Hosts(_) => "host",
             Open::People => "person",

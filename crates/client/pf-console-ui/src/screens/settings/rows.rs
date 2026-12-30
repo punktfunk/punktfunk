@@ -1019,7 +1019,7 @@ impl Section {
     }
 
     /// What a screen reader says when the section takes focus.
-    pub(super) fn spoken(self) -> &'static str {
+    pub(crate) fn spoken(self) -> &'static str {
         match self {
             Section::General => console::console_prefs_category_general_a11y(),
             Section::Display => console::console_prefs_category_display_a11y(),
@@ -1035,7 +1035,7 @@ impl Section {
 // The sections, the rows a player touches most first and the [`advanced`] ones last. A child
 // row sits right under the switch it dims or drops with. Presets is empty here: its rows come
 // from the catalog.
-pub(super) const TABS: [(Section, &[RowId]); 7] = [
+pub(crate) const TABS: [(Section, &[RowId]); 7] = [
     (
         Section::General,
         &[

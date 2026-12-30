@@ -1,6 +1,6 @@
 //! What the ring does with an input, what it asks of its host, and what it draws.
 
-use super::state::SheetRow;
+use super::state::Item;
 use super::view::{slot_icon, RADIUS, SLOT_D};
 use super::*;
 use crate::motionprobe::{Rules, DT};
@@ -11,6 +11,8 @@ use pf_l10n::client as c;
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::{gamepad as wire, PadMouseMode};
 use skia_safe::Color4f;
+
+mod menu;
 
 fn facts() -> RingFacts {
     RingFacts {
@@ -56,27 +58,35 @@ fn redraws(r: &mut Ring) -> bool {
 
 /// Where the last frame drew each disc, the centre last.
 fn discs(r: &mut Ring) -> Vec<Rect> {
-    r.host.tree().parts()
+    (r.host.tree().parts().into_iter()).filter(round).collect()
 }
 
-/// The sheet offers to stop a file send only while one runs. Picking the row closes the ring
+/// A disc is as wide as it is high. The keys at the foot of the menu are parts too, and are not.
+fn round(part: &Rect) -> bool {
+    (part.width() - part.height()).abs() < 1.0
+}
+
+/// Every tile of the menu, tab after tab.
+fn items(r: &Ring) -> Vec<Item> {
+    let tabs = r.state.tabs().into_iter();
+    tabs.flat_map(|(_, items)| items).collect()
+}
+
+/// The menu offers to stop a file send only while one runs. Picking the tile closes the ring
 /// and asks the embedder to stop it.
 #[test]
 fn stopping_a_send_is_offered_only_while_one_runs() {
     let mut r = Ring::new();
     r.set_facts(&facts());
     r.input(RingInput::Toggle { x: 1.0, y: 1.0 });
-    assert!(!r.state.sheet_rows().contains(&SheetRow::StopSend));
+    assert!(!items(&r).contains(&Item::StopSend));
     r.set_facts(&RingFacts {
         sending: true,
         ..facts()
     });
-    assert!(r.state.sheet_rows().contains(&SheetRow::StopSend));
-    assert_eq!(
-        r.state.sheet_row_spec(&SheetRow::StopSend).label,
-        "Stop sending files"
-    );
-    r.tell(Msg::Pick(SheetRow::StopSend));
+    assert!(items(&r).contains(&Item::StopSend));
+    assert_eq!(r.state.tile(&Item::StopSend).label, "Stop sending files");
+    r.tell(Msg::Pick(Item::StopSend));
     assert!(!r.open());
     assert_eq!(r.take_command(), Some(RingCommand::StopSend));
 }
@@ -88,17 +98,11 @@ fn split_screen_is_offered_only_on_a_consoles_side() {
     let mut r = Ring::new();
     r.set_facts(&facts());
     r.input(RingInput::Toggle { x: 1.0, y: 1.0 });
-    assert!(
-        !r.state.sheet_rows().contains(&SheetRow::Split),
-        "no console"
-    );
+    assert!(!items(&r).contains(&Item::Split), "no console");
     r.offer_split(true);
-    assert!(r.state.sheet_rows().contains(&SheetRow::Split));
-    assert_eq!(
-        r.state.sheet_row_spec(&SheetRow::Split).label,
-        "Split screen"
-    );
-    r.tell(Msg::Pick(SheetRow::Split));
+    assert!(items(&r).contains(&Item::Split));
+    assert_eq!(r.state.tile(&Item::Split).label, "Split screen");
+    r.tell(Msg::Pick(Item::Split));
     assert!(!r.open(), "the map takes the ring's place");
     assert_eq!(r.take_command(), None);
     assert!(r.take_map());
@@ -115,28 +119,21 @@ fn scroll_inversion_sheet_tracks_live_value_and_grants() {
     r.set_facts(&f);
     r.input(RingInput::Toggle { x: 1.0, y: 1.0 });
     assert_eq!(
-        r.state
-            .sheet_row_spec(&SheetRow::ScrollInvert)
-            .value
-            .as_deref(),
+        r.state.tile(&Item::ScrollInvert).value.as_deref(),
         Some("Off")
     );
-    r.tell(Msg::Pick(SheetRow::ScrollInvert));
+    r.tell(Msg::Pick(Item::ScrollInvert));
     assert_eq!(r.take_command(), Some(RingCommand::ToggleScrollInvert));
     f.invert_scroll = true;
     r.set_facts(&f);
     assert_eq!(
-        r.state
-            .sheet_row_spec(&SheetRow::ScrollInvert)
-            .value
-            .as_deref(),
+        r.state.tile(&Item::ScrollInvert).value.as_deref(),
         Some("On")
     );
     f.pointer_granted = false;
     r.set_facts(&f);
-    assert!(!r.state.sheet_row_spec(&SheetRow::ScrollInvert).enabled);
-    r.tell(Msg::Pick(SheetRow::ScrollInvert));
-    r.tell(Msg::Adjust(SheetRow::ScrollInvert, 1));
+    assert!(r.state.tile(&Item::ScrollInvert).off);
+    r.tell(Msg::Pick(Item::ScrollInvert));
     assert_eq!(r.take_command(), None);
 }
 
@@ -232,12 +229,10 @@ fn the_sheet_offers_every_action_this_platform_can_fire() {
 fn sheet_offers_every_fireable_action(f: &RingFacts) {
     let mut r = Ring::new();
     r.set_facts(f);
-    let on_sheet: Vec<String> = r
-        .state
-        .sheet_rows()
+    let on_sheet: Vec<String> = items(&r)
         .iter()
-        .filter_map(|row| match row {
-            SheetRow::Slot(s) => Some(s.id()),
+        .filter_map(|item| match item {
+            Item::Slot(s) => Some(s.id()),
             _ => None,
         })
         .collect();
@@ -328,12 +323,7 @@ fn a_modifier_alone_is_a_key_combination_the_ring_sends() {
 fn end_game_follows_the_streamed_game_and_arms_first() {
     let mut r = Ring::new();
     r.set_facts(&facts());
-    let listed = |r: &Ring| {
-        r.state
-            .sheet_rows()
-            .iter()
-            .any(|row| matches!(row, SheetRow::Slot(SlotId::EndGame)))
-    };
+    let listed = |r: &Ring| items(r).contains(&Item::Slot(SlotId::EndGame));
     assert!(!listed(&r), "a desktop stream has no game to end");
     r.state.fire(&SlotId::EndGame);
     assert_eq!(r.take_command(), None, "nothing to end: it says why");
@@ -547,28 +537,56 @@ fn a_dimmed_slot_says_why_and_sends_nothing() {
         .is_some_and(|h| h.contains("microphone")));
 }
 
+/// What the open tile offers, and which of it is marked.
+fn offers(r: &Ring) -> Vec<(String, bool)> {
+    let all = r.state.choices().into_iter();
+    all.map(|c| (c.label, c.on)).collect()
+}
+
+/// Resolution and Refresh rate offer the screen's own first and none twice, whatever that is. A pick
+/// asks for it and closes the choices, and a pick of what the stream has asks for nothing.
 #[test]
-fn the_resolution_row_cycles_presets_from_native() {
+fn the_choices_name_each_mode_once() {
     let mut r = Ring::new();
     r.set_facts(&facts());
-    r.state.adjust(&SheetRow::Resolution, 1);
+    r.input(RingInput::Toggle { x: 1.0, y: 1.0 });
+    r.menu(MenuEvent::Confirm);
+    let own = |label: &str, on| (label.to_owned(), on);
+    r.tell(Msg::Pick(Item::Resolution));
     assert_eq!(
-        r.take_command(),
-        Some(RingCommand::RequestMode {
-            width: 2560,
-            height: 1440,
-            refresh_hz: 60
-        })
+        offers(&r),
+        [
+            own("Native (1920×1080)", true),
+            own("1440p", false),
+            own("720p", false)
+        ]
     );
-    r.state.adjust(&SheetRow::Resolution, -1);
+    r.tell(Msg::Choose((1280, 720, 60)));
+    assert_eq!(r.state.opened, None);
     assert_eq!(
         r.take_command(),
         Some(RingCommand::RequestMode {
             width: 1280,
             height: 720,
             refresh_hz: 60
-        }),
-        "wraps the other way"
+        })
+    );
+    r.tell(Msg::Pick(Item::Refresh));
+    assert_eq!(offers(&r), [own("60 Hz", true), own("120 Hz", false)]);
+    r.tell(Msg::Choose((1920, 1080, 60)));
+    assert_eq!(r.take_command(), None, "the stream has it");
+    r.set_facts(&RingFacts {
+        native_mode: (3840, 2160, 144),
+        ..facts()
+    });
+    r.tell(Msg::Pick(Item::Refresh));
+    assert_eq!(
+        offers(&r),
+        [
+            own("144 Hz", false),
+            own("120 Hz", false),
+            own("60 Hz", true)
+        ]
     );
 }
 
@@ -707,25 +725,6 @@ fn the_stick_points_at_a_slot_and_the_dpad_steps_only_when_it_lets_go() {
     assert!(!r.state.stick);
 }
 
-/// On a tall window at 100 % the sheet holds every row: its list does not scroll.
-#[test]
-fn a_sheet_with_room_holds_every_row() {
-    let mut r = Ring::new();
-    r.set_facts(&facts());
-    r.input(RingInput::Toggle { x: 640.0, y: 600.0 });
-    r.menu(MenuEvent::Confirm);
-    draw(&mut r, (1280, 2400), 1.0, 120);
-    let last = r.state.sheet_rows().len() - 1;
-    let row = r.host.row_rect(last).expect("the sheet laid out its rows");
-    // The sheet holds its rows 8 in on every side.
-    let foot = r.host.tree().modal_rect().unwrap().bottom - 8.0;
-    assert!(
-        row.bottom <= foot + 0.5,
-        "row {last} ends at {} past {foot}",
-        row.bottom
-    );
-}
-
 /// A ring opened at the window's foot rises until the label under it is in the window.
 #[test]
 fn the_label_stays_in_the_window_at_its_foot() {
@@ -803,15 +802,16 @@ fn every_built_in_slot_has_an_icon() {
     assert!(slot_icon("shortcut:s1", false).is_none());
 }
 
-/// The sheet open and drawn, so its rows have real rects to press; row 0 is End stream.
+/// The menu open and drawn, so its tiles have real rects to press. End stream has focus.
 fn rendered_sheet() -> (Ring, Rect) {
     let mut r = Ring::new();
     r.set_facts(&facts());
     r.input(RingInput::Toggle { x: 640.0, y: 300.0 });
     r.menu(MenuEvent::Confirm); // the lit centre opens the sheet
     draw(&mut r, (1280, 800), 1.0, 120);
-    let row = r.host.row_rect(0).expect("the sheet drew its rows");
-    (r, row)
+    let (on, tile) = r.host.tree().focused().expect("a tile has focus");
+    assert_eq!(on, "end_stream");
+    (r, tile)
 }
 
 /// The largest colour channel in `r` of an opaque N32 surface, 0-255.
@@ -829,7 +829,7 @@ fn brightest(surface: &mut skia_safe::Surface, r: skia_safe::IRect) -> u8 {
         .unwrap_or(0)
 }
 
-/// On a pale palette the sheet's rows read light on its dark plate, as on a dark one.
+/// On a pale palette the menu's tiles read light on its dark plate, as on a dark one.
 #[test]
 fn the_sheets_rows_read_light_on_a_pale_palette() {
     let paper = crate::palette::palette("paper");
@@ -839,8 +839,8 @@ fn the_sheets_rows_read_light_on_a_pale_palette() {
     r.input(RingInput::Toggle { x: 640.0, y: 300.0 });
     r.menu(MenuEvent::Confirm);
     let mut surface = draw_as(&mut r, (1280, 800), 1.0, 120, &ui);
-    // An unfocused row's label, Resolution: its half of the row.
-    let row = r.host.row_rect(2).expect("the sheet drew its rows");
+    // The label of a tile without focus: Disconnect, its half of the tile. The tab is the first stop.
+    let row = r.host.row_rect(2).expect("the menu drew its tiles");
     let label = skia_safe::IRect::from_ltrb(
         row.left as i32,
         row.top as i32,
@@ -851,10 +851,10 @@ fn the_sheets_rows_read_light_on_a_pale_palette() {
     assert!(ink > 160, "the label's brightest channel is {ink}");
 }
 
-/// A finger swipe on the sheet steps its rows and fires none. The same contact
+/// A finger swipe on the menu fires no tile. The same contact
 /// lifted in place is the tap, fired on the lift at the anchor.
 #[test]
-fn a_touch_swipe_scrolls_the_sheet_without_firing_a_row() {
+fn a_touch_swipe_fires_no_tile() {
     use crate::pointer::Touch;
     use pf_client_core::console::{PointerButton, PointerInput};
     let (mut r, row) = rendered_sheet();
@@ -886,8 +886,6 @@ fn a_touch_swipe_scrolls_the_sheet_without_firing_a_row() {
             button: PointerButton::Primary,
         },
     );
-    let on = r.host.tree().focused().expect("a row has focus").0;
-    assert_ne!(on, "end_stream", "the swipe stepped the rows");
     assert!(r.state.sheet, "the sheet stayed up");
     assert_eq!(r.state.armed, None, "a swipe across a row fires nothing");
     assert_eq!(r.take_command(), None);
@@ -963,7 +961,7 @@ impl Moves {
         let on = tree.focused().filter(|_| tree.has_plate());
         broken.extend(self.all.plate(on, tree.plate_busy()));
         // Under Reduce Motion a lit disc has its size at once.
-        let discs = tree.parts().into_iter().enumerate();
+        let discs = tree.parts().into_iter().filter(round).enumerate();
         let discs = discs.filter(|(_, r)| !r.is_empty()).map(|(i, r)| {
             let r = if self.reduced { middle(r) } else { r };
             (format!("disc {i}"), r, 1.0)

@@ -5,29 +5,33 @@
 //! handler it was given, and the screen's handler [`send`](super::prelude::send)s.
 
 mod bar;
+#[cfg_attr(not(test), allow(dead_code))] // No screen draws it.
 mod blurb;
 mod button;
 #[allow(dead_code)] // No screen draws it yet, nor any below that says so.
 mod card;
+mod cards;
+mod choices;
 mod collection;
-#[cfg_attr(not(test), allow(dead_code))] // No screen draws one yet.
 mod cover;
+mod coverflow;
 mod explainer;
 mod face;
 #[allow(dead_code)]
 mod facts;
 mod field;
+#[cfg_attr(not(test), allow(dead_code))] // No screen draws it.
 mod foot;
-#[cfg_attr(not(test), allow(dead_code))]
 mod grid;
 mod heading;
 mod key_tray;
 mod keyboard;
 mod legend;
 mod list;
+mod looks;
 mod notice;
-#[cfg_attr(not(test), allow(dead_code))]
 mod pad_art;
+mod pad_column;
 #[allow(dead_code)]
 mod page;
 mod pill;
@@ -37,6 +41,7 @@ mod room;
 mod row;
 #[allow(dead_code)]
 mod rows;
+mod says;
 mod search;
 mod sections;
 mod sheet;
@@ -58,16 +63,21 @@ pub(crate) mod tests;
 mod tile;
 mod typing;
 
+#[cfg(test)]
 pub(crate) use blurb::Blurb;
 pub(crate) use button::Button;
-pub(crate) use collection::CollectionTile;
+pub(crate) use cards::RowCards;
+pub(crate) use choices::Choices;
 #[cfg(test)]
 pub(crate) use collection::COLLECTION;
+pub(crate) use collection::{tiles_across, CollectionTile};
+#[cfg(test)]
 pub(crate) use foot::Foot;
 pub(crate) use key_tray::{named, KeyTray, Named};
 pub(crate) use keyboard::Keyboard;
 pub use keyboard::{KeyMsg, Keyed};
 pub(crate) use list::List;
+pub(crate) use looks::{Looks, Scene};
 #[allow(unused_imports)] // No screen names the props.
 pub(crate) use notice::{Notice, NoticeProps};
 #[allow(unused_imports)] // No screen that needs it is drawn from a component yet.
@@ -99,25 +109,32 @@ pub(crate) use {
 #[allow(unused_imports)]
 pub(crate) use cover::{opened_size, Cover, CoverProps, Title};
 #[allow(unused_imports)]
+pub(crate) use coverflow::{Coverflow, CoverflowProps};
+#[allow(unused_imports)]
 pub(crate) use face::{Face, FaceProps};
 #[allow(unused_imports)]
 pub(crate) use grid::{Grid, GridProps, Letters, LettersProps};
-#[allow(unused_imports)]
+#[allow(unused_imports)] // No screen names the props.
 pub(crate) use pad_art::{PadArt, PadArtProps};
+pub(crate) use pad_column::{
+    ColumnNotes, ColumnSays, ColumnWaits, PadColumn, PadName, PadRow, SideHead,
+};
 #[allow(unused_imports)]
 pub(crate) use room::{room_size, Room, RoomProps};
 #[allow(unused_imports)]
+pub(crate) use says::{Act, SaysPage};
+#[allow(unused_imports)]
 pub(crate) use shelf::{cover_height, on_shelf, Shelf, ShelfProps};
 #[allow(unused_imports)]
-pub(crate) use swatch::{Swatch, SwatchProps};
+pub(crate) use swatch::{light, Swatch, SwatchProps};
 #[allow(unused_imports)]
 pub(crate) use {
     bar::{Bar, Chip, Mark, OnHost, Pads, Person, TitleLine},
     explainer::ExplainerProps,
     legend::{legend_middle, Legend},
     page::{
-        logo_size, Blocks, BrowsePage, ColumnsPage, Index, Leading, ListPage, PicturePage, Query,
-        Root, SectionsPage, StatementPage, TypingPage,
+        filters_high, logo_size, page_edge, AtFoot, Blocks, BrowsePage, ColumnsPage, Index,
+        Leading, ListPage, PicturePage, Query, Root, SectionsPage, StatementPage, TypingPage,
     },
     sheet::TileSpec,
 };

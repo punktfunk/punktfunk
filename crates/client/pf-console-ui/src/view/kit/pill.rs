@@ -37,6 +37,7 @@ pub(crate) enum Lead {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Trail {
     /// The pill opens a choice.
+    #[cfg_attr(not(test), allow(dead_code))] // No screen has one yet.
     Chevron,
     #[cfg_attr(not(test), allow(dead_code))] // Only the gallery draws it, and the tags.
     Battery(PadBattery),

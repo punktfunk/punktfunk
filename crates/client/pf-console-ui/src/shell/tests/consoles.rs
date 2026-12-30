@@ -51,6 +51,7 @@ fn two_consoles_pair_one_host_wake_another_and_keep_their_answers() {
         "the hosts are listed once for both"
     );
 
+    super::bar::settle(&mut a);
     // A asks the attic's host for access; B connects to Office Tower, which sleeps.
     a.handle_menu(MenuEvent::Confirm);
     b.apply(Outbox {
@@ -254,7 +255,11 @@ fn marked(w: i32, h: i32) -> skia_safe::Surface {
     surface
 }
 
-fn pixels(surface: &mut skia_safe::Surface, at: (i32, i32), size: (i32, i32)) -> Vec<u8> {
+pub(super) fn pixels(
+    surface: &mut skia_safe::Surface,
+    at: (i32, i32),
+    size: (i32, i32),
+) -> Vec<u8> {
     let info = skia_safe::ImageInfo::new_n32_premul(size, None);
     let mut px = vec![0u8; (size.0 * size.1 * 4) as usize];
     assert!(surface.read_pixels(&info, &mut px, (size.0 * 4) as usize, at));

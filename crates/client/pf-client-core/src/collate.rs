@@ -425,6 +425,7 @@ mod tests {
             role: launcher.then(|| "launcher".to_string()),
             icon: None,
             stats: None,
+            first_seen_unix_ms: None,
         }
     }
 
@@ -603,6 +604,7 @@ mod tests {
                 role: e["role"].as_str().map(str::to_string),
                 icon: e["icon"].as_str().map(str::to_string),
                 stats: serde_json::from_value(e["stats"].clone()).expect("stats"),
+                first_seen_unix_ms: None,
             })
             .collect();
         let ids =

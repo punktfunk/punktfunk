@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use pf_client_core::display_targets::{DisplayTarget, Targets};
 use pf_client_core::library::GameOverrides;
 use pf_client_core::trust::{hex, Answered, HostEdit};
-use pf_console_ui::{ConsoleCmd, ConsoleHandles, LibraryPhase, PairPhase, RequestKey};
+use pf_console_ui::{ConsoleCmd, ConsoleHandles, LibraryGame, LibraryPhase, PairPhase, RequestKey};
 use punktfunk_core::client::{PairedHost, PqPin};
 
 use super::workers::{sweep, PairOutcome, SweepTarget, Swept};
@@ -350,26 +350,81 @@ fn an_advert_lights_its_saved_host_and_teaches_it_a_wake_address() {
 }
 
 fn game(id: &str, overrides: Option<GameOverrides>) -> GameEntry {
-    GameEntry {
-        id: id.into(),
-        title: id.into(),
-        art: Default::default(),
-        icon: None,
-        platform: None,
-        overrides,
-    }
+    let store = id.split_once(':').map_or(id, |(store, _)| store);
+    let wire = serde_json::json!({"id": id, "title": id, "store": store});
+    let mut game: GameEntry = serde_json::from_value(wire).unwrap();
+    game.overrides = overrides;
+    game
 }
 
 /// Collections group by platform, so the string the host sends reaches the shelf; a title
 /// without one says nothing.
 #[test]
 fn a_games_platform_reaches_the_shelf() {
-    let wire = r#"[{"id":"custom:1","title":"Okami","platform":"PS2"},
-                   {"id":"steam:2","title":"Portal"}]"#;
+    let wire = r#"[{"id":"custom:1","store":"custom","title":"Lantern","platform":"PS2"},
+                   {"id":"steam:2","store":"steam","title":"Gatehouse"}]"#;
     let games: Vec<GameEntry> = serde_json::from_str(wire).unwrap();
     let shelf = super::rows::to_model(&games);
     let platforms: Vec<_> = shelf.iter().map(|g| g.platform.as_deref()).collect();
     assert_eq!(platforms, [Some("PS2"), None]);
+}
+
+/// Every field of a shelf's title comes from the host's entry. The destructuring names them
+/// all, so a new field does not build here until this bridge fills it.
+#[test]
+fn a_shelf_title_carries_every_field_the_host_sends() {
+    let wire = r#"[{"id":"custom:1","store":"custom","title":"Lantern","platform":"PS2",
+        "role":"launcher","icon":"steam","developer":"Mara","release_year":2004,
+        "genres":["Puzzle"],"description":"A lamp.","players":4,
+        "art":{"portrait":"/p","hero":"/h","header":"/d","logo":"/l"},
+        "age_ratings":["PEGI 12"],
+        "stats":{"last_played_unix_ms":7,"play_time_ms":60000},
+        "install":{"state":"missing"},"overrides":{"hz":60}}]"#;
+    let games: Vec<GameEntry> = serde_json::from_str(wire).unwrap();
+    let LibraryGame {
+        id,
+        title,
+        store,
+        launcher,
+        icon,
+        platform,
+        developer,
+        year,
+        genres,
+        description,
+        players,
+        art,
+        age_ratings,
+        stats,
+        running,
+        endable,
+        resumable,
+        install,
+        overrides,
+    } = super::rows::to_model(&games).remove(0);
+    assert_eq!(
+        (id.as_str(), title.as_str(), store.as_str()),
+        ("custom:1", "Lantern", "custom")
+    );
+    assert_eq!((launcher, icon.as_str()), (true, "steam"));
+    assert_eq!(platform.as_deref(), Some("PS2"));
+    assert_eq!((developer.as_deref(), year), (Some("Mara"), Some(2004)));
+    assert_eq!(genres, ["Puzzle"]);
+    assert_eq!(
+        (description.as_deref(), players),
+        (Some("A lamp."), Some(4))
+    );
+    assert_eq!(art, games[0].art);
+    assert_eq!(art.logo.as_deref(), Some("/l"));
+    assert!(!age_ratings.is_empty());
+    assert_eq!(
+        stats.map(|s| (s.last_played_unix_ms, s.play_time_ms)),
+        Some((7, 60000))
+    );
+    assert!(install.is_some_and(|f| f.install.missing()));
+    assert!(overrides.is_some_and(|o| !o.is_empty()));
+    // Host state from `/status`, which this bridge does not read.
+    assert!(!running && !endable && !resumable);
 }
 
 /// A loaded library reaches the shelf it was asked for, each title with what its host set for

@@ -53,7 +53,6 @@ pub(crate) fn send<M: 'static>(msg: M) {
 /// Has a screen show the component of another state that it holds: the messages `M` of that state,
 /// which the components under this one send, reach the screen as `wrap` makes them its own. Every
 /// other message passes.
-#[cfg_attr(not(test), allow(dead_code))] // No screen draws another one's component.
 pub(crate) fn use_messages<M: 'static, N: 'static>(wrap: fn(M) -> N) {
     use_hook(|| {
         let around: Post = dioxus_core::consume_context();

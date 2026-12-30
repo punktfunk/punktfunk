@@ -110,7 +110,10 @@ fn the_editor_takes_a_click_as_a_pick_and_a_carry_as_a_swap() {
     let (from, to) = (disc(&mut bed, 0), disc(&mut bed, 1));
     let near = |at: Point, x: f32, y: f32| Point::new(at.x + x, at.y + y);
     let beside = near(from, 60.0, -10.0);
-    assert!(!bed.point(beside, Press), "between the discs");
+    bed.point(beside, Press);
+    bed.point(beside, Release);
+    let none = !bed.screen.carries() && bed.screen.picking.is_none();
+    assert!(none, "between the discs");
     assert!(bed.point(from, Press));
     assert_eq!(bed.fx.cue, None, "a disc may go along");
     assert!(bed.point(near(from, 2.0, 1.0), Release));
@@ -241,7 +244,7 @@ fn the_label_is_as_small_as_its_ring() {
     (bed.k, bed.rect) = (0.9, Rect::from_ltrb(0.0, 79.0, 960.0, 379.0));
     bed.settle();
     let small = label(&mut bed);
-    let fit = view::Plan::of((960.0 / 0.9, 300.0 / 0.9), 40.0).fit;
+    let fit = view::fit(f64::MAX, 300.0 / 0.9);
     assert!(fit < 0.9, "{fit}");
     assert!((small.height() - LABEL_H * fit as f32 * 0.9).abs() <= 1.0);
     assert!(small.width() < whole.width() * 0.85, "{small:?} {whole:?}");

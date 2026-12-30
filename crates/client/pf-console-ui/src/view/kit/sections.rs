@@ -3,9 +3,9 @@
 //!
 //! Only the current section is a focus target, so the list is one stop: a step into it goes to the
 //! section that shows, and a step aside leads into its rows. Along the list a step changes the
-//! section. One up from the first leads to what lies over the page, and one down from the last
-//! goes nowhere. The screen owns which one is current. Its shoulder buttons are a jump, which it
-//! hears at the node around sections and rows.
+//! section. One up from the first leads to what lies over the page, and one past the last goes
+//! nowhere. The screen owns which one is current. Its shoulder buttons are a jump, which it hears at
+//! the node around sections and rows.
 //!
 //! The words of a section stand on the page's margin, and its fill hangs [`HANG`] out from there:
 //! a page starts the list that much left of its margin.
@@ -44,10 +44,11 @@ pub(crate) fn Sections(
     let step = move |e: Event<MenuDir>| {
         let to = match (*e.data(), across) {
             // The rows are a step aside, though some of them lie further down.
-            (MenuDir::Down, false) if at == last => return e.prevent_default(),
+            (MenuDir::Down, false) | (MenuDir::Right, true) if at == last => {
+                return e.prevent_default();
+            }
             (MenuDir::Up, false) | (MenuDir::Left, true) => at.checked_sub(1),
-            (MenuDir::Down, false) => Some(at + 1),
-            (MenuDir::Right, true) => Some(at + 1).filter(|to| *to <= last),
+            (MenuDir::Down, false) | (MenuDir::Right, true) => Some(at + 1),
             _ => None,
         };
         if let Some(to) = to {

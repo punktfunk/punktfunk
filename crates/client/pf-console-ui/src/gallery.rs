@@ -6,7 +6,8 @@
 //! pictures' sheets too): `type` styles, `ink` tones, `corners` radii, `outlines` panels, `pills`
 //! pills, tags and switches, `over` sheets, a notice, headings and cards.
 //! `gallery::pictures::dump_pictures`: `covers` states, `cover-kinds` open covers and badges,
-//! `people` faces, `swatches` backgrounds, `pads` controllers, `page-*` shelves, grids, rooms.
+//! `people` faces, `swatches` backgrounds, `pads` controllers, `page-*` shelves,
+//! grids, coverflows and rooms.
 //! `gallery::surfaces::dump_surfaces`, `surfaces-<name>`: `surfaces` fills, `list` a page, `rows`,
 //! `sheet` with a menu, `tiles`, `buttons`, `words` statements, `typing` keyboards, `tray` under a
 //! field, `names` key tray, `notice`, `focus` each target in focus, `states` long names and fields,

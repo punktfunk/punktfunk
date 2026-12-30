@@ -117,8 +117,7 @@ impl Cut {
     fn new(from: From, minute: u64, ctx: &Ctx, covers: &Covers) -> Cut {
         let snap = ctx.library.snapshot();
         let (phase, games) = match from.list {
-            // The list may have failed before the host had a chance to answer.
-            Some(_) if from.unasked && matches!(snap.phase, LibraryPhase::Error { .. }) => {
+            Some(_) if snap.phase.can_still_come(from.unasked) => {
                 (LibraryPhase::Loading, snap.games)
             }
             Some(_) => (snap.phase, snap.games),
@@ -283,11 +282,6 @@ impl Cut {
     /// The title whose cover is called `name` in the tree.
     pub(super) fn drawn(&self, name: &str) -> Option<usize> {
         self.at.get(name.split_once(' ')?.1).copied()
-    }
-
-    /// Title `id` of the list.
-    pub(super) fn listed(&self, id: &str) -> Option<&LibraryGame> {
-        self.games.get(*self.at.get(id)?)
     }
 
     /// Where focus is on arrival: the first title of Continue, else its first tile, else the first

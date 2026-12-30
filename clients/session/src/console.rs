@@ -2508,41 +2508,8 @@ fn push_posters(
     mine()
 }
 
-/// The wire catalog in the shell's own terms.
-///
-/// One conversion, because there are four callers (a live fetch, a cached one, the hidden
-/// shelf and the dev hook) and one that quietly dropped a field would be a shelf missing its
-/// launcher grouping or its platform line on one path only.
-///
-/// `running` is deliberately NOT derived here: it is host state that arrives from `/status`,
-/// separately and later, and the catalog this reads from is the same shape that gets written to
-/// the disk cache. Seeding it from a catalog would be how a cached shelf comes back claiming a
-/// game is up because it was up the last time anybody looked.
 fn to_model(games: &[library::GameEntry]) -> Vec<LibraryGame> {
-    games
-        .iter()
-        .map(|g| LibraryGame {
-            id: g.id.clone(),
-            title: g.title.clone(),
-            store: g.store.clone(),
-            launcher: g.is_launcher(),
-            icon: g.icon_token().unwrap_or_default().to_string(),
-            platform: g.platform.clone(),
-            developer: g.developer.clone(),
-            year: g.release_year,
-            genres: g.genres.clone(),
-            description: g.description.clone(),
-            players: g.players,
-            art: g.art.clone(),
-            age_ratings: g.age_ratings.clone(),
-            stats: g.stats,
-            running: false,
-            endable: false,
-            resumable: false,
-            install: g.install.clone().map(Into::into),
-            overrides: g.overrides.clone(),
-        })
-        .collect()
+    games.iter().map(LibraryGame::from).collect()
 }
 
 /// The input test of each console that runs one: its side, the controller it names, and the

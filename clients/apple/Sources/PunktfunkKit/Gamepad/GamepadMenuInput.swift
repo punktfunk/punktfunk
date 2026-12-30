@@ -133,8 +133,10 @@ public final class GamepadMenuInput {
     /// reads every controller no stream holds.
     public var side: UUID?
     /// While set, only these controllers steer, on whatever side, and none a stream holds: a
-    /// map open for one controller hears only it, and one open for the keyboard none.
+    /// map open for one controller hears only it.
     public var only: Set<Int32>?
+    /// While set, Back is the one press passed on: a map open for the keyboard closes with it.
+    public var backAlone = false
     private var pollTimer: Timer?
     /// Whether a pad the poll can read is attached: the two sources `livePads` reads.
     private var padWatch: AnyCancellable?
@@ -286,15 +288,16 @@ public final class GamepadMenuInput {
             return
         }
 
-        edge(\.confirm, of: steer, &wasConfirmPressed) { _ in onConfirm?() }
-        edge(\.secondary, of: steer, &wasSecondaryPressed) { _ in onSecondary?() }
-        edge(\.tertiary, of: steer, &wasTertiaryPressed) { _ in onTertiary?() }
+        let all = !backAlone
+        edge(\.confirm, of: steer, &wasConfirmPressed) { _ in if all { onConfirm?() } }
+        edge(\.secondary, of: steer, &wasSecondaryPressed) { _ in if all { onSecondary?() } }
+        edge(\.tertiary, of: steer, &wasTertiaryPressed) { _ in if all { onTertiary?() } }
         edge(\.back, of: steer, &wasBackPressed) { _ in onBack?() }
-        edge(\.leftShoulder, of: steer, &wasLeftShoulderPressed) { _ in onShoulder?(false) }
-        edge(\.rightShoulder, of: steer, &wasRightShoulderPressed) { _ in onShoulder?(true) }
-        edge(\.menu, of: steer, &wasMenuPressed) { onMenu?($0) }
+        edge(\.leftShoulder, of: steer, &wasLeftShoulderPressed) { _ in if all { onShoulder?(false) } }
+        edge(\.rightShoulder, of: steer, &wasRightShoulderPressed) { _ in if all { onShoulder?(true) } }
+        edge(\.menu, of: steer, &wasMenuPressed) { if all { onMenu?($0) } }
 
-        let direction = directionFrom(pad)
+        let direction = all ? directionFrom(pad) : nil
         if direction != nil, direction != currentDirection,
             let by = steer.first(where: { directionFrom($0.pad) == direction })
         {

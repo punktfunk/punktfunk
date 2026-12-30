@@ -273,8 +273,8 @@ impl Picture {
         let shown = shown.as_ref().expect("a frame was drawn");
         let screens = shown.screens.iter().map(|s| &s.hints);
         let cards = shown.card.iter().map(|c| &c.keys);
-        let holds = shown.hold.iter().map(|c| &c.keys);
-        let all = screens.chain(cards).chain(holds).filter(|h| !h.is_empty());
+        let waits = shown.wait.iter().map(|c| &c.keys);
+        let all = screens.chain(cards).chain(waits).filter(|h| !h.is_empty());
         let drawn = self.around().heard("legend");
         let keyed = all.zip(drawn).map(|(hints, (_, boxes))| {
             let each = hints.iter().map(|h| h.key).zip(boxes);

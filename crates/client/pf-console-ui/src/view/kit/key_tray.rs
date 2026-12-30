@@ -3,11 +3,11 @@
 //! A screen draws it while a player picks one. It is a [`modal`](crate::render::Attr::Modal) node, as
 //! the [`Keyboard`](super::Keyboard) is. A key that is in use is filled with ink.
 
-use super::keyboard::{Tray, Where, SLOT_GAP};
+use super::keyboard::{Lifted, Tray, Where, SLOT_GAP};
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{corner, Fonts, Frame};
 use crate::view::prelude::*;
-use crate::widgets::{draw_name, name_w, NAMES_W, NAME_GAP, NAME_KEY_H, TRAY_PAD};
+use crate::widgets::{draw_name, name_w, RowSpec, NAMES_W, NAME_GAP, NAME_KEY_H, TRAY_PAD};
 use skia_safe::{Canvas, Rect};
 
 /// Rows of keys, each a stored name and the legend it shows.
@@ -30,6 +30,9 @@ pub(crate) fn KeyTray(
     /// The keys that are in use already.
     #[props(default)]
     chosen: Vec<&'static str>,
+    /// The row that the keys are for, which then stands over them. It has an id.
+    #[props(default)]
+    row: Option<RowSpec>,
     /// The key that has focus first. Without it, or where no key is called this, the first one.
     at: Option<String>,
     onpick: EventHandler<&'static str>,
@@ -48,6 +51,9 @@ pub(crate) fn KeyTray(
         rsx! { paint { least: 0.0, painter: Painted::new(Side { keys, row }) } }
     };
     rsx! {
+        if let Some(row) = row {
+            Lifted { row: RowSpec { header: None, ..row } }
+        }
         column { fill: true, height: height + SLOT_GAP, least: 0.0,
             column { height, pin: Pin { x: Align::Fill, y: Align::End, air: 0.0 },
                 Tray {

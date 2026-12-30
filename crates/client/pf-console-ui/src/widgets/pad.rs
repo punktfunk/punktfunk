@@ -4,7 +4,8 @@
 
 use crate::model::PadTestState;
 use crate::pad_art::{self, PadArt, Part};
-use crate::theme::{fill, over, shaded, stroke, Fonts, Frame, W};
+use crate::theme::surface::on_ink;
+use crate::theme::{fill, over, shaded, stroke, Fonts, Frame, Tone, W};
 use punktfunk_core::config::GamepadPref;
 use skia_safe::utils::parse_path;
 use skia_safe::{
@@ -104,12 +105,17 @@ impl Drawing {
 /// A cap's radius and its travel, as fractions of the well's.
 const CAP: f32 = 0.72;
 const TRAVEL: f32 = 0.42;
+/// What is held: the glow around it, and the well of a trackpad that is pressed, shares of the
+/// foreground.
+const GLOW: f32 = 0.9;
+const PRESSED: f32 = 0.4;
 
 /// `drawing` at `scale` px per millimetre, top-left at `(x, y)`, lit from `state` (a default
 /// state is a pad at rest), on `face`: the opaque colour under it, or `None` on a glass card,
 /// where the tones keep their alpha and let the field through. A part's fill replaces the
-/// parts under it, so a bumper hides the trigger behind it on either face. The web console's
-/// `PadDiagram.tsx` draws the same parts with the same tones.
+/// parts under it, so a bumper hides the trigger behind it on either face. What is held is full
+/// ink, which stands out on a page in the accent's own hue. The web console's `PadDiagram.tsx`
+/// draws the same parts, with the same tones at rest.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_pad(
     canvas: &Canvas,
@@ -143,9 +149,10 @@ pub(crate) fn draw_pad(
         p.set_stroke_join(PaintJoin::Round);
         p
     };
-    let ink = |on: bool| if on { ui.on_accent() } else { tone(0.75) };
+    let lit = ui.ink(Tone::FULL);
+    let ink = |on: bool| if on { on_ink(ui) } else { tone(0.75) };
     let glow = || {
-        let mut p = fill(ui.accent(0.9));
+        let mut p = fill(ui.fg(GLOW));
         p.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 1.5 * px, None));
         p
     };
@@ -189,8 +196,8 @@ pub(crate) fn draw_pad(
                 if on {
                     canvas.draw_path(path, &glow());
                 }
-                canvas.draw_path(path, &cover(if on { ui.accent(1.0) } else { tone(0.14) }));
-                canvas.draw_path(path, &rim(if on { ui.accent(1.0) } else { tone(0.3) }, 1.0));
+                canvas.draw_path(path, &cover(if on { lit } else { tone(0.14) }));
+                canvas.draw_path(path, &rim(if on { lit } else { tone(0.3) }, 1.0));
                 // The box ignores a pad's tilt (the SC2's ~10°); the clip keeps the dot inside.
                 if let Some((fx, fy)) = state.finger(id) {
                     let b = path.bounds();
@@ -201,11 +208,7 @@ pub(crate) fn draw_pad(
                     );
                     canvas.save();
                     canvas.clip_path(path, None, true);
-                    canvas.draw_circle(
-                        at,
-                        r,
-                        &fill(if on { ui.on_accent() } else { ui.accent(1.0) }),
-                    );
+                    canvas.draw_circle(at, r, &fill(if on { on_ink(ui) } else { lit }));
                     canvas.restore();
                 }
             }
@@ -217,15 +220,11 @@ pub(crate) fn draw_pad(
                     let b = path.bounds();
                     canvas.save();
                     canvas.clip_path(path, None, true);
-                    let lit = Rect::from_ltrb(b.left, b.top, b.right, b.top + b.height() * pull);
-                    canvas.draw_rect(lit, &fill(ui.accent(1.0)));
+                    let far = Rect::from_ltrb(b.left, b.top, b.right, b.top + b.height() * pull);
+                    canvas.draw_rect(far, &fill(lit));
                     canvas.restore();
                 }
-                let edge = if pull > 0.0 {
-                    ui.accent(1.0)
-                } else {
-                    tone(0.3)
-                };
+                let edge = if pull > 0.0 { lit } else { tone(0.3) };
                 canvas.draw_path(path, &rim(edge, 1.0));
             }
             (&Part::Stick { id, cx, cy, r, pad }, _) => {
@@ -233,7 +232,7 @@ pub(crate) fn draw_pad(
                 let (dx, dy) = state.tilt(id);
                 let travel = r * if pad { 0.8 } else { TRAVEL };
                 let well = if on && pad {
-                    on_face(ui.accent(0.4))
+                    on_face(ui.fg(PRESSED))
                 } else {
                     black(0.32)
                 };
@@ -242,19 +241,19 @@ pub(crate) fn draw_pad(
                 let cap = Point::new(cx + dx * travel, cy + dy * travel);
                 if pad {
                     if dx != 0.0 || dy != 0.0 {
-                        canvas.draw_circle(cap, r * 0.16, &fill(ui.accent(1.0)));
+                        canvas.draw_circle(cap, r * 0.16, &fill(lit));
                     }
                     continue;
                 }
                 if on {
                     canvas.draw_circle(cap, r * CAP, &glow());
                 }
-                let top = if on { ui.accent(1.0) } else { tone(0.24) };
+                let top = if on { lit } else { tone(0.24) };
                 canvas.draw_circle(cap, r * CAP, &cover(top));
-                let edge = if on { ui.accent(1.0) } else { tone(0.45) };
+                let edge = if on { lit } else { tone(0.45) };
                 canvas.draw_circle(cap, r * CAP, &rim(edge, 1.0));
                 // The cap's dish.
-                let dish = if on { ui.on_accent() } else { tone(0.12) };
+                let dish = if on { on_ink(ui) } else { tone(0.12) };
                 canvas.draw_circle(cap, r * CAP * 0.58, &rim(dish, 1.0));
             }
             (Part::Glyph { on, w, .. }, Some(path)) => {
@@ -318,6 +317,30 @@ mod tests {
         assert_eq!(state(&["LT"], &[("LT", 0.6)]).pull("LT"), 0.6);
         assert_eq!(state(&["LT"], &[("LT", 0.0)]).pull("LT"), 1.0, "a click");
         assert_eq!(state(&["RT"], &[("LT", 0.0)]).pull("LT"), 0.0);
+    }
+
+    /// A held button is white on a dark page and dark on a pale one, whatever the accent is.
+    #[test]
+    fn what_is_held_is_full_ink() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let d = Drawing::new(art_for(Some(GamepadPref::XboxOne)));
+        let parts = d.art.parts.iter().zip(&d.paths);
+        let mut a = parts.filter(|(p, _)| matches!(p, Part::Button("A", _)));
+        let a = a.next().unwrap().1.as_ref().unwrap().bounds();
+        // Over its letter.
+        let at = (4.0 * a.center_x(), 4.0 * (a.top + 0.15 * a.height()));
+        let at = (at.0 as i32, at.1 as i32);
+        for palette in &crate::palette::PALETTES {
+            let ui = Frame::new(crate::theme::Ink::of(palette), false, false, 0.0);
+            let mut surface = skia_safe::surfaces::raster_n32_premul((700, 500)).unwrap();
+            let (canvas, held) = (surface.canvas(), state(&["A"], &[]));
+            draw_pad(canvas, &ui, &fonts, &d, &held, None, 0.0, 0.0, 4.0, 1.0);
+            let c = surface.peek_pixels().unwrap().get_color(at);
+            let full = ui.ink(Tone::FULL).to_color();
+            let off = [(c.r(), full.r()), (c.g(), full.g()), (c.b(), full.b())];
+            let same = off.iter().all(|(is, ink)| is.abs_diff(*ink) <= 1);
+            assert!(same, "{}: {c:?}, not {full:?}", palette.id);
+        }
     }
 
     /// Every pad kind has its own drawing; only Auto borrows one.

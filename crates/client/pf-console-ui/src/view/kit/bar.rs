@@ -60,6 +60,13 @@ pub(crate) enum Mark {
         os: String,
         on: Option<bool>,
     },
+    /// What is not on this device yet: a thing to add by its `icon`, or a host that was found, as
+    /// [`Mark::Host`] marks it. Its tile is dashed.
+    Offered {
+        icon: Option<Icon>,
+        name: String,
+        os: String,
+    },
     /// A player's number.
     Player(Tag),
 }
@@ -81,6 +88,23 @@ impl Mark {
                     None => Tile::Outline,
                 };
                 draw_badge(canvas, ui, fonts, name, os, tile, x, y, side / BADGE);
+            }
+            Mark::Offered { icon, name, os } => {
+                let ink = ui.ink(tone);
+                let round = (side * BADGE_CORNER / BADGE / k) as f32;
+                let edge = PanelStroke::EdgeDashed;
+                panel(canvas, ui, at, round, None, edge, k as f32);
+                let box_ = at.with_inset((inset as f32, inset as f32));
+                if let Some(icon) = icon {
+                    line_icon(canvas, *icon, x + inset, cy, line / k, k, ink);
+                } else if let Some(path) = crate::os_marks::os_mark(os, box_) {
+                    canvas.draw_path(&path, &fill(ink));
+                } else {
+                    let first = name.trim().chars().next().into_iter();
+                    let letter: String = first.flat_map(char::to_uppercase).collect();
+                    let font = fonts.at(Type::FIELD, k);
+                    font.mid_centered(canvas, &letter, at.center_x().into(), cy, ink);
+                }
             }
             Mark::Player(player) => tag(canvas, ui, fonts, *player, at),
         }
@@ -225,7 +249,7 @@ impl Glass {
     /// The mark's side and the gap between two parts.
     fn lay(&self) -> (f64, f64) {
         match self.mark {
-            Mark::Host { .. } => (CHIP_TILE, PART_GAP_HOST),
+            Mark::Host { .. } | Mark::Offered { .. } => (CHIP_TILE, PART_GAP_HOST),
             Mark::Player(_) => (CHIP_TAG, PART_GAP),
             Mark::Icon(_) | Mark::Pad(_) => (CHIP_ICON, PART_GAP),
         }

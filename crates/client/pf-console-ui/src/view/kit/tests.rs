@@ -17,6 +17,8 @@ use MenuDir::{Down, Left, Right, Up};
 
 pub(crate) mod blurb;
 mod card;
+mod cards;
+mod coverflow;
 mod foot;
 mod key_tray;
 mod over;
@@ -25,7 +27,7 @@ mod pieces;
 mod pill;
 mod prose;
 pub(crate) mod shapes;
-pub(crate) mod tabs;
+mod tabs;
 mod typing;
 
 /// What a list told its screen.

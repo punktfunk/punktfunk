@@ -492,7 +492,7 @@ impl Service {
                 ..
             } => self.set_screen(addr, mgmt, fp_hex, Pick { screen, topology }, label),
             // Nothing to do: no status client (Resume badges stay off), no clipboard, no prompt
-            // here, no title is endable or installable (`rows::to_model`), no shelf hides a
+            // here, no title is endable or offers an install (both need `/status`), no shelf hides a
             // title, no card offers a Keep address row, no row is `local`, no updater runs, and the
             // device's own power is not offered.
             ConsoleCmd::RefreshRunning { .. }

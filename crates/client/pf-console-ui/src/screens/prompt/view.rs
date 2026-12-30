@@ -1,21 +1,21 @@
-//! What a question looks like: what it asks, over a row for each answer.
+//! What a question looks like: a sheet with what it asks and a row for each answer.
 
 use super::{Msg, Own, Question};
 use crate::screens::Ctx;
-use crate::view::kit::{Blurb, List};
+use crate::view::kit::Choices;
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
 
 #[component]
-pub(crate) fn View(message: String, rows: Vec<RowSpec>) -> Element {
+pub(crate) fn View(title: String, message: String, rows: Vec<RowSpec>) -> Element {
     rsx! {
-        column { fill: true, grow: true, onback: |_| send(Msg::Answer(None)),
-            Blurb { words: message }
-            List {
-                rows,
-                onpick: |i| send(Msg::Answer(Some(i))),
-                onfocus: |i| send(Msg::On(i)),
-            }
+        Choices {
+            title,
+            words: message,
+            rows,
+            onpick: |i| send(Msg::Answer(Some(i))),
+            onfocus: |i| send(Msg::On(i)),
+            onclose: |()| send(Msg::Answer(None)),
         }
     }
 }
@@ -28,11 +28,11 @@ impl Drawn for Question {
         let reset = matches!(self.own, Some(Own::ResetSettings));
         let choices = self.prompt.choices.iter().enumerate();
         let rows = choices.map(|(i, label)| RowSpec {
-            label: label.clone(),
             danger: reset && i == 1,
-            ..RowSpec::default()
+            ..RowSpec::action(label.clone(), true)
         });
         ViewProps {
+            title: self.prompt.title.clone(),
             message: self.prompt.message.clone(),
             rows: rows.collect(),
         }

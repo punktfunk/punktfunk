@@ -5,11 +5,12 @@ use super::*;
 use crate::art::pictures::{Behind, Named};
 use crate::glyphs::GlyphStyle;
 use crate::icons::{by_name, Icon, PAD_XBOX_ONE};
-use crate::theme::{size, Fonts, Tone, Type};
+use crate::theme::{size, CardState, Fonts, Tone, Type};
 use crate::view::kit::*;
 use crate::widgets::framed::{Front, Words};
 use crate::widgets::sheet::Shape;
 use crate::widgets::{tray, Size, Tag as Player, Toward};
+use punktfunk_core::config::GamepadPref;
 use skia_safe::Surface;
 
 /// What stands on the screen.
@@ -17,11 +18,15 @@ use skia_safe::Surface;
 pub(crate) enum Shows {
     Shelves,
     Grid,
+    /// The grid while the search field is open.
+    Finding,
     Sections,
     List,
     Aside,
     /// So many of them.
     Columns(usize),
+    /// Columns of controllers, on two sides of a window.
+    Sides,
     /// A title with a wide picture, and one that has a cover alone.
     Picture,
     Cover,
@@ -29,6 +34,7 @@ pub(crate) enum Shows {
     Typing,
     Pin,
     Statement,
+    Says,
     Tiles,
     Hung,
 }
@@ -185,6 +191,8 @@ fn search() -> Query {
         text: String::new(),
         key: Some(HintKey::Secondary),
         glyphs: GlyphStyle::Letters,
+        typing: None,
+        found: String::new(),
     }
 }
 
@@ -238,6 +246,7 @@ fn Shown(shows: Shows) -> Element {
                 letters: ('A'..='Z').map(String::from).collect(),
                 at: Some(7),
                 jumps: false,
+                rail: true,
             };
             rsx! {
                 BrowsePage {
@@ -248,6 +257,25 @@ fn Shown(shows: Shows) -> Element {
                     letters,
                     Grid {
                         titles: titles(0..40), covers: covers(40), on: 2, letters: true, words: Words::Focus,
+                        onpick: |_| {}, onfocus: |_| {},
+                    }
+                }
+            }
+        }
+        Shows::Finding => {
+            let open = Query {
+                text: "red".into(),
+                typing: Some(Typing::default()),
+                found: "3 of 412".into(),
+                ..search()
+            };
+            rsx! {
+                BrowsePage {
+                    search: open,
+                    filters: pills(&["All", "Favorites"], "filter", true),
+                    options: pills(&["Name"], "option", false),
+                    Grid {
+                        titles: titles(0..3), covers: covers(3), words: Words::Always,
                         onpick: |_| {}, onfocus: |_| {},
                     }
                 }
@@ -288,6 +316,37 @@ fn Shown(shows: Shows) -> Element {
                 (i.to_string(), of)
             };
             rsx! { ColumnsPage { columns: (0..n).map(column).collect::<Vec<_>>() } }
+        }
+        Shows::Sides => {
+            let pads = [
+                GamepadPref::XboxOne,
+                GamepadPref::DualSense,
+                GamepadPref::JoyConPair,
+            ];
+            let column = |i: usize| {
+                let of = match pads.get(i) {
+                    Some(pref) => rsx! {
+                        PadColumn { player: Player::player(i as u8 + 1), art: *pref, current: i == 0,
+                            {row(&format!("of {i}"), "Identify", "", End::None)}
+                        }
+                    },
+                    None => rsx! { PadColumn { state: CardState::Offered } },
+                };
+                (i.to_string(), of)
+            };
+            let head = |i: usize, name: &str, person: Option<&str>| {
+                rsx! {
+                    column { id: "head {i}", fill: true,
+                        SideHead { name, person: person.map(str::to_owned), plays: person.map(|_| "Plays as Mara on Living Room PC".to_owned()) }
+                    }
+                }
+            };
+            rsx! {
+                ColumnsPage {
+                    columns: (0..4).map(column).collect::<Vec<_>>(),
+                    heads: vec![(2, head(0, "This side", None)), (1, head(1, "Right side", Some("Mara")))],
+                }
+            }
         }
         Shows::Picture | Shows::Cover => {
             let cover = Front::Picture(picture(0, (464, 696)));
@@ -339,6 +398,19 @@ fn Shown(shows: Shows) -> Element {
                 }
             }
         }
+        Shows::Says => rsx! {
+            SaysPage {
+                icon: "moon", quiet: true,
+                sentence: "Living Room PC sleeps",
+                line: "Wake it to see its games.",
+                acts: vec![
+                    Act { id: "wake", label: "Wake", icon: Some("power") },
+                    Act { id: "details", label: "Details", icon: None },
+                ],
+                on: 0,
+                onpress: |_| (), onfocus: |_| (),
+            }
+        },
         Shows::Statement | Shows::Tiles | Shows::Hung => rsx! {
             StatementPage {
                 column { id: "said", fill: true,
@@ -486,6 +558,7 @@ fn a_page_is_complete_in_its_first_frame() {
     for shows in [
         Shows::Shelves,
         Shows::Grid,
+        Shows::Finding,
         Shows::Sections,
         Shows::Columns(4),
         Shows::Cover,
@@ -590,6 +663,23 @@ fn columns_share_the_width_then_run_past_the_edge() {
     assert_eq!(column(&short, 0).height(), 604.0, "it keeps its height");
 }
 
+/// A heading stands over its columns and is as wide as they are. All columns start under it, and their
+/// feet stay where they are.
+#[test]
+fn a_heading_stands_over_its_columns() {
+    let s = Stands::page(WIDE, Shows::Sides);
+    let [one, two, three] = [0, 1, 2].map(|i| s.at(&format!("column {i}")));
+    let [first, second] = [0, 1].map(|i| s.at(&format!("head {i}")));
+    assert_eq!((first.left, first.right), (one.left, two.right));
+    assert_eq!((second.left, second.right), (three.left, three.right));
+    let (top, foot) = ends(WIDE);
+    assert_eq!((first.top, one.top, one.bottom), (top, top + 56.0, foot));
+    assert_eq!(s.at("column 3").top, one.top, "one with no heading too");
+    let row = |i: usize| s.at(&format!("of {i}"));
+    assert_eq!(row(0).bottom, one.bottom - 8.0);
+    assert_eq!(row(0).left, one.left + 8.0);
+}
+
 #[test]
 fn a_page_of_titles_folds_its_filters() {
     let wide = Stands::page(WIDE, Shows::Grid);
@@ -615,6 +705,42 @@ fn a_page_of_titles_folds_its_filters() {
         short.at("t2").top - short.at("search").bottom > 30.0,
         "it goes up with them"
     );
+}
+
+/// The keys stand beside what the search finds, and under it where the screen is not wide. They cover
+/// none of it, and no filter is left to go to.
+#[test]
+fn an_open_search_field_has_its_keys_by_the_titles() {
+    for (size, beside) in [
+        (WIDE, true),
+        (MEDIUM, false),
+        (NARROW, false),
+        (SHORT, true),
+    ] {
+        let s = Stands::page(size, Shows::Finding);
+        let [field, first, last, keys] = ["search", "t0", "t2", "key 0 0"].map(|id| s.at(id));
+        assert!(
+            s.says("3 of 412") && s.find("filter 0").is_none(),
+            "{size:?}"
+        );
+        assert!(field.bottom < first.top, "{size:?}");
+        match beside {
+            true => {
+                assert!(last.right < keys.left, "{size:?}: {last:?} {keys:?}");
+                let end = s.at("key 0 9").right;
+                assert!(
+                    end <= size.0 as f32 - 40.0,
+                    "{size:?}: {end} keeps the margin"
+                );
+            }
+            false => assert!(keys.top > first.top, "{size:?}: {first:?} {keys:?}"),
+        }
+        assert!(
+            s.at("key 4 0").bottom <= ends(size).1 + 8.0,
+            "{size:?}: {:?}",
+            s.at("key 4 0")
+        );
+    }
 }
 
 #[test]
@@ -647,6 +773,8 @@ fn a_title_stands_at_the_foot_of_its_picture() {
     assert_eq!((play.left, play.bottom), (312.0, cover.bottom));
     let narrow = Stands::page(NARROW, Shows::Cover);
     assert!(narrow.find("cover").is_none(), "it is the room there");
+    let (short, (top, end)) = (Stands::page(SHORT, Shows::Cover), ends(SHORT));
+    assert_eq!(short.at("cover").height(), end - top - 38.0);
 
     // The logo and the name are as high as they are drawn, right over the facts.
     for (size, most) in [(WIDE, 380.0), (MEDIUM, 380.0), (NARROW, 288.0)] {
@@ -705,6 +833,18 @@ fn a_statement_stands_above_the_middle_until_it_has_no_room() {
     }
     let short = Stands::page(SHORT, Shows::Statement);
     assert!(short.at("add").bottom <= ends(SHORT).1);
+}
+
+/// The mark's page keeps its buttons over the legend and the first one in focus.
+#[test]
+fn a_page_that_says_one_thing_has_its_buttons_in_the_middle() {
+    for size in [WIDE, MEDIUM, NARROW, SHORT] {
+        let s = Stands::page(size, Shows::Says);
+        assert!(s.says("Living Room PC sleeps"), "{size:?}");
+        let both = Rect::join2(s.at("wake"), s.at("details"));
+        assert!((both.center_x() - size.0 as f32 / 2.0).abs() < 1.0);
+        assert!(both.bottom <= ends(size).1, "{size:?}: {both:?}");
+    }
 }
 
 #[test]

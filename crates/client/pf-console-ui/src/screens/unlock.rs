@@ -13,8 +13,10 @@
 //! looks like.
 
 use crate::glyphs::{Hint, HintKey};
+use crate::screens::card_menu::host_mark;
 use crate::screens::{ConnectIntent, Ctx, Focus, Outbox, ScreenState};
 use crate::view::kit::{Typed, Typing};
+use crate::view::shell::Title;
 use crate::widgets::Entry;
 use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::unlock;
@@ -23,12 +25,12 @@ use punktfunk_core::quic::v2::msg::{Zeroizing, UNLOCK_PASSWORD_MAX};
 
 mod view;
 
-/// The rows: the field, the switch and Sign In. [`view`] gives each its name.
+/// What takes focus: the field, the switch and Sign In. [`view`] gives each its name.
 const PASSWORD: usize = 0;
 const STAY: usize = 1;
 const SIGN_IN: usize = 2;
-/// What the field's row is called.
-const FIELD: &str = "password";
+/// What the field is called in the tree.
+const FIELD: &str = "field";
 
 pub(crate) struct Unlock {
     /// The dial this prompt opens, its profile named. Boxed, as every other screen would take as much
@@ -43,7 +45,7 @@ pub(crate) struct Unlock {
     pin: bool,
     /// Set while the field is open.
     open: Option<Typing>,
-    /// The row that has focus, and the field while it is open.
+    /// What has focus: the field for as long as it is open.
     on: usize,
     stay: bool,
     /// The host's sentence after a refusal, or why the password can't be sent.
@@ -51,9 +53,9 @@ pub(crate) struct Unlock {
 }
 
 pub(crate) enum Msg {
-    /// Focus came to a row.
+    /// Focus came to one of them.
     On(usize),
-    /// OK on a row.
+    /// OK on one.
     Pick(usize),
     Typed(Typed),
 }
@@ -76,8 +78,8 @@ fn admits_digit(text: &str, ch: char) -> bool {
 }
 
 impl Unlock {
-    /// The prompt for `intent`'s profile `name` on `host`, `error` under the field; for its
-    /// PIN when `pin`.
+    /// The prompt for `intent`'s profile `name` on `host`, for its PIN when `pin`. `error` says why the
+    /// last try was refused.
     pub(crate) fn new(
         intent: ConnectIntent,
         (name, host): (String, String),
@@ -103,7 +105,7 @@ impl Unlock {
     }
 
     /// Sign In: the dial with this password or PIN, past the checks it already passed. One
-    /// the wire refuses stays in the field with the reason under it.
+    /// the wire refuses stays in the field, and the page says why.
     fn submit(&mut self, fx: &mut Outbox) -> MenuPulse {
         self.close(fx);
         let problem = match self.pin {
@@ -138,7 +140,7 @@ impl Unlock {
         }
     }
 
-    /// Puts the open field away. Focus goes to its row, also where Sign In opened it.
+    /// Puts the open field away. Focus goes to it, also where Sign In opened it.
     fn close(&mut self, fx: &mut Outbox) {
         if self.open.take().is_some() {
             fx.focus = Some(Focus::On(FIELD.into()));
@@ -147,10 +149,17 @@ impl Unlock {
 
     fn typed(&mut self, typed: Typed, fx: &mut Outbox) -> Option<MenuPulse> {
         let admits = if self.pin { admits_digit } else { admits };
+        let returns = typed == Typed::Return;
         let (entry, pulse) = (self.open.as_mut()?).step(typed, &mut self.password, admits, fx);
         match entry {
             Entry::Stay => {}
-            Entry::Close => self.close(fx),
+            Entry::Close => {
+                self.close(fx);
+                // Return on a hardware keyboard leads on: the next one signs in.
+                if returns && !self.password.is_empty() {
+                    fx.focus = Some(Focus::On("sign in".into()));
+                }
+            }
             Entry::Done => return Some(self.submit(fx)),
         }
         pulse
@@ -186,6 +195,17 @@ impl ScreenState for Unlock {
 
     fn title(&self) -> String {
         client::unlock_title(&self.name)
+    }
+
+    fn titled(&self, ctx: &Ctx) -> Title {
+        let fp = &self.intent.fp_hex;
+        let host = (ctx.hosts.iter()).find(|h| !h.fp_hex.is_empty() && h.fp_hex == *fp);
+        Title {
+            mark: host.map(host_mark),
+            name: self.title(),
+            state: vec![self.host.clone()],
+            online: None,
+        }
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {

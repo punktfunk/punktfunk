@@ -26,6 +26,14 @@ impl Wake {
         }
     }
 
+    /// The connect that waits for the host.
+    pub(crate) fn intent(&self) -> Option<&ConnectIntent> {
+        match self {
+            Wake::Up { waiting, .. } => waiting.as_deref(),
+            Wake::Down => None,
+        }
+    }
+
     fn waiting(self) -> Option<Box<ConnectIntent>> {
         match self {
             Wake::Up { waiting, .. } => waiting,

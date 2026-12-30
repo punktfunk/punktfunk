@@ -1,21 +1,20 @@
-//! How the console looks and sounds: one card per sound font, then one per palette, its field in
-//! miniature. Reached from the Background and the Menu sounds rows, each at its own part.
+//! How the console looks, and how its menus sound: a page for each, reached from the Background and
+//! the Menu sounds rows.
 //!
-//! OK writes `ui_palette` or `menu_sounds` and saves. The shell recompiles the field on the next
-//! frame, so a picked palette shows behind the cards. A step to a sound card plays in that
-//! card's font. [`mod@view`] is what it looks like.
+//! The console wears the background in focus for as long as focus is on it, and plays the font in
+//! focus. OK writes `ui_palette` or `menu_sounds` and saves. [`mod@view`] is what they look like.
 
 use crate::glyphs::{Hint, HintKey};
 use crate::palette::PALETTES;
 use crate::screens::{Ctx, Outbox, ScreenState};
 use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::menu_sound::Font;
-use pf_l10n::{client, console};
-use std::borrow::Cow;
+use pf_l10n::{client, common};
+use std::cell::Cell;
 
 mod view;
 
-/// One of the screen's two groups of cards.
+/// Which of the two pages it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Part {
     Sounds,
@@ -23,13 +22,16 @@ pub(crate) enum Part {
 }
 
 pub(crate) struct StyleScreen {
-    /// Where it opens.
     part: Part,
-    /// The card with focus.
-    on: Option<Card>,
+    /// The font with focus.
+    font: Option<Font>,
+    /// The stored background, while the console wears another one that has focus.
+    stored: Option<String>,
+    /// How strong the last frame drew the page, 0–1. It goes once that falls.
+    strength: Cell<f32>,
 }
 
-/// A card: a font, or a palette by its place in [`PALETTES`].
+/// What a person can pick: a font, or a palette by its place in [`PALETTES`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Card {
     Sound(Font),
@@ -39,12 +41,20 @@ pub(crate) enum Card {
 pub(crate) enum Msg {
     /// Focus came to it.
     On(Card),
+    /// Focus is on no background any more.
+    Off,
+    Leave,
     Pick(Card),
 }
 
 impl StyleScreen {
     pub(crate) fn at(part: Part) -> StyleScreen {
-        StyleScreen { part, on: None }
+        StyleScreen {
+            part,
+            font: None,
+            stored: None,
+            strength: Cell::default(),
+        }
     }
 }
 
@@ -67,13 +77,27 @@ impl ScreenState for StyleScreen {
 
     fn step(&mut self, msg: Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         let card = match msg {
-            Msg::On(card) => {
-                self.on = Some(card);
-                fx.font = match card {
-                    Card::Sound(font) => Some(font),
-                    Card::Palette(_) => None,
-                };
+            Msg::On(Card::Sound(font)) => {
+                self.font = Some(font);
+                fx.font = self.font;
                 return Some(MenuPulse::Move);
+            }
+            // Only the settings in memory change: every write reads the stored ones again first.
+            Msg::On(Card::Palette(i)) => {
+                let worn = std::mem::replace(&mut ctx.settings.ui_palette, PALETTES[i].id.into());
+                self.stored.get_or_insert(worn);
+                return Some(MenuPulse::Move);
+            }
+            Msg::Off => {
+                self.stored = None;
+                ctx.settings.ui_palette = ctx.store.load().ui_palette;
+                return None;
+            }
+            // Under Reduce Motion no frame draws the page as it goes, so it says so itself.
+            Msg::Leave => {
+                self.step(Msg::Off, ctx, fx);
+                fx.pop();
+                return None;
             }
             Msg::Pick(card) => card,
         };
@@ -86,31 +110,30 @@ impl ScreenState for StyleScreen {
             *stored = id.to_string();
             changed
         });
-        Some(if changed {
-            MenuPulse::Confirm
-        } else {
-            MenuPulse::Boundary
+        // What the console wears is stored now.
+        self.stored = None;
+        Some(match changed {
+            true => MenuPulse::Confirm,
+            false => MenuPulse::Boundary,
         })
     }
 
     fn title(&self) -> String {
-        console::console_style_title().into()
+        match self.part {
+            Part::Sounds => client::player_menu_sounds().into(),
+            Part::Background => client::player_ui_palette().into(),
+        }
+    }
+
+    fn title_line(&self, _ctx: &Ctx) -> Option<String> {
+        (self.part == Part::Background).then(|| client::player_ui_palette_hint().into())
     }
 
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
         vec![
-            Hint::new(HintKey::Confirm, pf_l10n::common::common_select()),
-            Hint::new(HintKey::Back, pf_l10n::common::common_done()),
+            Hint::new(HintKey::Confirm, common::common_choose()),
+            Hint::new(HintKey::Back, common::common_back()),
         ]
-    }
-
-    /// Original is silent without a controller that has a speaker, so its card says so.
-    fn foot(&self, _ctx: &Ctx) -> Option<Cow<'static, str>> {
-        Some(match self.on? {
-            Card::Sound(Font::Original) => console::console_style_original_hint().into(),
-            Card::Sound(_) => client::player_menu_sounds_hint().into(),
-            Card::Palette(_) => client::player_ui_palette_hint().into(),
-        })
     }
 }
 
@@ -121,11 +144,13 @@ mod tests {
     use crate::screens::Nav;
     use crate::store::SettingsStore;
     use crate::testbed::Testbed;
-    use crate::view::{Drawn, Hosted};
+    use crate::view::Hosted;
     use pf_client_core::menu_nav::{MenuDir, MenuEvent};
     use skia_safe::{Point, Rect};
 
-    fn picker(chosen: &str) -> Testbed<Hosted<StyleScreen>> {
+    type Bed = Testbed<Hosted<StyleScreen>>;
+
+    fn picker(chosen: &str) -> Bed {
         let mut bed = Testbed::new(Hosted::of(StyleScreen::at(Part::Background)), &[]);
         bed.settings.ui_palette = chosen.into();
         bed.store.save(&bed.settings);
@@ -163,11 +188,54 @@ mod tests {
         assert_eq!(first.as_deref(), Some(PALETTES[0].id), "none is in force");
     }
 
+    /// The console wears each background as focus comes to it, dark or pale, and the store keeps the
+    /// one that was picked. Another setting that is saved meanwhile does not take it along.
+    #[test]
+    fn the_console_wears_the_background_in_focus() {
+        let mut bed = picker("violet");
+        let mut worn = Vec::new();
+        for i in 0..PALETTES.len() {
+            // Along a row, and from its end to the start of the next one.
+            bed.with(|s, ctx, fx| s.tell(Msg::Off, ctx, fx));
+            bed.with(|s, ctx, fx| s.tell(Msg::On(Card::Palette(i)), ctx, fx));
+            worn.push(bed.settings.ui_palette.clone());
+            assert_eq!(bed.store.load().ui_palette, "violet");
+        }
+        assert!(worn.iter().eq(PALETTES.iter().map(|p| p.id)));
+        let (dark, pale) = PALETTES.split_at(20);
+        assert!(pale.len() == 16 && pale.iter().all(|p| p.light));
+        assert!(dark.iter().all(|p| !p.light), "the dark ones come first");
+        bed.with(|_, ctx, _| {
+            ctx.write(|c| {
+                c.settings.reduce_motion = true;
+                true
+            })
+        });
+        assert_eq!(bed.store.load().ui_palette, "violet");
+    }
+
+    /// A step right wears the next one, and the check stays on the stored one until OK.
+    #[test]
+    fn a_step_wears_the_next_background_and_keeps_the_check() {
+        let mut bed = picker("violet");
+        bed.go(MenuDir::Right);
+        bed.frames(1);
+        assert_eq!(bed.settings.ui_palette, PALETTES[1].id);
+        assert_eq!(
+            bed.spoken().as_deref(),
+            Some(&*format!("{}, dark", (PALETTES[1].name)()))
+        );
+        bed.go(MenuDir::Left);
+        assert_eq!(bed.spoken().as_deref(), Some("Violet, dark, selected"));
+    }
+
     /// A finger focuses a card and then picks it. It takes the grid along 1:1.
     #[test]
     fn a_finger_picks_a_card_with_its_second_press() {
         let mut bed = picker("violet");
-        let at = |bed: &mut Testbed<Hosted<StyleScreen>>, id: &str| {
+        bed.rect.bottom = 480.0;
+        bed.settle();
+        let at = |bed: &mut Bed, id: &str| {
             let r = bed.place(id);
             Point::new(r.center_x(), r.center_y())
         };
@@ -175,10 +243,11 @@ mod tests {
             let card = at(&mut bed, "oled");
             bed.point(card, Press);
             assert_eq!(bed.focus().as_deref(), Some("oled"));
-            assert_eq!(bed.settings.ui_palette, chosen);
+            assert_eq!(bed.store.load().ui_palette, chosen);
+            assert_eq!(bed.settings.ui_palette, "oled", "the console wears it");
         }
         let from = at(&mut bed, "oled");
-        let dy = -150.0;
+        let dy = -90.0;
         let drag: [PointerKind; 3] = [
             PanStart { horizontal: false },
             Pan { dx: 0.0, dy },
@@ -191,38 +260,58 @@ mod tests {
         assert_eq!(at(&mut bed, "oled").y - from.y, dy as f32);
     }
 
-    /// As many cards across as fit, two at least, and focus stays on its card as they regroup.
+    /// As many across as fit, six at most and two at least, and focus stays on its own as they
+    /// regroup.
     #[test]
     fn a_narrower_console_regroups_the_cards() {
         let mut bed = picker("graphite");
         bed.go(MenuDir::Left);
         let on = bed.focus();
-        let across = |bed: &mut Testbed<Hosted<StyleScreen>>| {
+        let across = |bed: &mut Bed| {
             let top = bed.place(PALETTES[0].id).top;
             let beside = PALETTES.iter().filter(|p| bed.place(p.id).top == top);
             beside.count()
         };
-        assert_eq!(across(&mut bed), 4);
-        bed.rect = Rect::from_xywh(0.0, 0.0, 390.0, 800.0);
-        bed.settle();
-        assert_eq!(across(&mut bed), 2);
-        assert_eq!(bed.focus(), on);
+        for (wide, cols) in [(1280.0, 6), (800.0, 4), (390.0, 2)] {
+            bed.rect = Rect::from_xywh(0.0, 0.0, wide, 800.0);
+            bed.settle();
+            assert_eq!(across(&mut bed), cols, "{wide}");
+            assert_eq!(bed.focus(), on);
+        }
     }
 
-    /// The sound fonts stand over the palettes, where the host plays them. A step plays in the
-    /// font it lands on, a pick stores it, and a palette's card plays the font in force.
+    /// The directions alone reach every background and lead back to the first.
+    #[test]
+    fn directions_reach_every_background() {
+        let mut bed = picker(PALETTES[0].id);
+        let mut seen = Vec::new();
+        for line in 0..PALETTES.len() / 6 {
+            for _ in 0..6 {
+                seen.extend(bed.focus());
+                bed.go(if line % 2 == 0 {
+                    MenuDir::Right
+                } else {
+                    MenuDir::Left
+                });
+            }
+            bed.go(MenuDir::Down);
+        }
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), PALETTES.len());
+        (0..PALETTES.len() / 6).for_each(|_| _ = bed.go(MenuDir::Up));
+        assert_eq!(bed.focus().as_deref(), Some(PALETTES[0].id));
+    }
+
+    /// A step plays in the font it lands on, and a pick stores it.
     #[test]
     fn a_sound_font_is_heard_before_it_is_picked() {
         let mut bed = Testbed::new(Hosted::of(StyleScreen::at(Part::Sounds)), &[]);
-        bed.device.menu_sounds = true;
         bed.settle();
         assert_eq!(bed.focus().as_deref(), Some("sound-original"));
         assert_eq!(bed.spoken().as_deref(), Some("Original, selected"));
-        let foot = |bed: &mut Testbed<Hosted<StyleScreen>>| bed.with(|s, ctx, _| s.foot(ctx));
-        let silent = foot(&mut bed);
-        assert_eq!(bed.go(MenuDir::Right), Some(MenuPulse::Move));
+        assert_eq!(bed.go(MenuDir::Down), Some(MenuPulse::Move));
         assert_eq!(bed.fx.font.take(), Some(Font::Tape));
-        assert_ne!(foot(&mut bed), silent);
         assert_eq!(
             bed.store.load().menu_sounds,
             "original",
@@ -230,29 +319,31 @@ mod tests {
         );
         assert_eq!(bed.pad(MenuEvent::Confirm), Some(MenuPulse::Confirm));
         assert_eq!(bed.store.load().menu_sounds, "tape");
+        bed.frames(1);
+        assert_eq!(bed.spoken().as_deref(), Some("Tape, selected"));
         assert_eq!(bed.pad(MenuEvent::Confirm), Some(MenuPulse::Boundary));
-        bed.go(MenuDir::Down);
-        assert_eq!(bed.fx.font.take(), Some(Font::Nebula), "the card under it");
-        bed.go(MenuDir::Down);
-        assert_eq!(bed.focus().as_deref(), Some(PALETTES[1].id));
-        assert_eq!(
-            bed.fx.font.take(),
-            None,
-            "a palette plays the font in force"
-        );
+        for _ in 0..Font::ALL.len() {
+            bed.go(MenuDir::Down);
+        }
+        assert_eq!(bed.fx.font.take(), Font::ALL.last().copied());
         assert_eq!(bed.settings.ui_palette, "violet");
+        bed.pad(MenuEvent::Back);
+        assert!(matches!(bed.fx.nav, Some(Nav::Pop)));
     }
 
-    /// A theme that the desktop sets leaves no palette to pick, and a host without sound no font.
     #[test]
-    fn each_part_shows_only_where_it_does_something() {
-        let mut bed = picker("violet");
-        assert_eq!(bed.with(|s, ctx, _| s.props(ctx).font), None);
-        bed.device.menu_sounds = true;
-        assert_eq!(
-            bed.with(|s, ctx, _| s.props(ctx).font),
-            Some(Font::Original)
-        );
-        assert!(bed.with(|s, ctx, _| s.props(ctx).palette.is_some()));
+    fn both_pages_move_by_the_rules() {
+        let steps: [fn(&mut Bed); 6] = [
+            |bed| _ = bed.go(MenuDir::Right),
+            |bed| _ = bed.go(MenuDir::Down),
+            |bed| _ = bed.go(MenuDir::Down),
+            |bed| _ = bed.go(MenuDir::Down),
+            |bed| _ = bed.go(MenuDir::Left),
+            |bed| _ = bed.go(MenuDir::Up),
+        ];
+        for part in [Part::Background, Part::Sounds] {
+            let bed = || Testbed::new(Hosted::of(StyleScreen::at(part)), &[]);
+            Testbed::walk(bed, 120, &steps);
+        }
     }
 }

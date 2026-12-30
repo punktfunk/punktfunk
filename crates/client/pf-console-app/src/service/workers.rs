@@ -225,8 +225,15 @@ impl Service {
         self.handles.library.set_games(&req, rows::to_model(&games));
         self.handles.library.set_stale(Stale::No);
         self.art = loaded.fingerprint.map(|pin| {
-            let (host, mgmt) = (loaded.host, loaded.mgmt_port);
-            spawn_art(host, mgmt, loaded.port, loaded.identity, pin, games)
+            let (host, mgmt, identity) = (loaded.host, loaded.mgmt_port, loaded.identity);
+            // The same flag ends them: a newer library fetch drops the receiver.
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let shelf = &self.handles.library;
+            let at = (host.as_str(), mgmt);
+            crate::services::art::answer_picture_asks(
+                shelf, &games, at, &identity, pin, &cancelled,
+            );
+            spawn_art(host, mgmt, loaded.port, identity, pin, games, cancelled)
         });
     }
 
@@ -787,9 +794,9 @@ fn spawn_art(
     identity: (String, String),
     pin: [u8; 32],
     games: Vec<GameEntry>,
+    cancelled: Arc<AtomicBool>,
 ) -> ArtReceiver {
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
-    let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancelled.clone();
     spawn("pf-console-art", move || {
         let limits = budget::limits(budget::REQUEST);
@@ -855,7 +862,8 @@ fn spawn_art(
     ArtReceiver { rx, cancelled }
 }
 
-/// Covers as a shelf's art worker sends them. Dropping it stops the worker.
+/// Covers as a shelf's art worker sends them. Dropping it stops that worker and the shelf's
+/// picture workers.
 pub(super) struct ArtReceiver {
     rx: Receiver<(String, Vec<u8>)>,
     cancelled: Arc<AtomicBool>,

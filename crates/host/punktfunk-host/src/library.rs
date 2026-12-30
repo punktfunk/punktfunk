@@ -26,6 +26,7 @@ mod art;
 mod custom;
 mod detect;
 pub mod downloads;
+mod first_seen;
 mod hidden;
 mod launch;
 mod metadata;
@@ -40,6 +41,7 @@ pub use age_limit::*;
 pub use art::*;
 pub use custom::*;
 pub use detect::*;
+pub(crate) use first_seen::first_seen;
 pub use hidden::*;
 pub use launch::*;
 pub use metadata::*;
@@ -298,6 +300,11 @@ pub struct GameEntry {
     /// time from `library-stats.json`, never stored on the entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stats: Option<EntryStats>,
+    /// Unix ms this host first listed the title, kept when it leaves and returns. 0 for one
+    /// listed before the host kept the time. Absent on the Game Mode tile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = u64, required = false)]
+    pub first_seen_unix_ms: Option<u64>,
     /// The stream settings this host sets for the title (`overrides.rs`), resolved: its own, a
     /// shared override's with that one's `name`, or its source's. Joined at read time.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -649,6 +656,8 @@ fn collect_games(view: &View) -> Vec<GameEntry> {
     // Every row of the box's passes [`source_off`]: its source's toggle and the seat rules. The
     // profile's own titles are its account's: no rule for the box's rows applies to them.
     let mut rows = load_custom();
+    // Before the toggles: a source switched off and on again is not new.
+    let seen = first_seen(rows.iter().chain(&own_entries(view)));
     rows.retain(|e| !source_off(e, &gate));
     let own = own_beside(view, &rows);
     let mut games: Vec<GameEntry> = rows
@@ -659,6 +668,7 @@ fn collect_games(view: &View) -> Vec<GameEntry> {
         .collect();
     for g in &mut games {
         g.stats = stats.get(&g.id).map(|t| t.entry(None));
+        g.first_seen_unix_ms = seen.get(&g.id).copied();
         g.overrides = overrides.resolve(&g.id);
         fills.apply(g);
     }
@@ -696,6 +706,7 @@ pub(crate) fn game_mode_entry(gamescope_session: bool, contract_seat: bool) -> O
         detect: DetectSpec::default(),
         on_window: OnWindow::default(),
         stats: None,
+        first_seen_unix_ms: None,
         // A launcher of the host's own: a game override would set a mode for Steam's UI.
         overrides: None,
         ids: BTreeMap::new(),
@@ -789,6 +800,7 @@ mod tests {
             detect: DetectSpec::default(),
             on_window: OnWindow::default(),
             stats: None,
+            first_seen_unix_ms: None,
             overrides: None,
             ids: BTreeMap::new(),
             filled: BTreeMap::new(),

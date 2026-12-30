@@ -4,7 +4,10 @@
 //! [`Keyboard`](super::Keyboard), whose keys stand in a card on such a page. A field in a list is a
 //! row of that list instead ([`List`](super::List)).
 
+use super::rows::{fitted, mark};
+use super::search::{LENS, LENS_AIR, PAD as FIND_PAD, WORDS};
 use super::typing::{Typed, Typing};
+use crate::icons::Icon;
 use crate::input::Key;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{corner, fill, size, surface, Fonts, Frame, Tone, Type};
@@ -14,10 +17,11 @@ use skia_safe::{Canvas, Rect};
 
 /// The field's sides to its text, design units.
 const PAD: f64 = 22.0;
-/// The caret: its width, its height in a field and in the field of a PIN, and its air.
+/// The caret: its width, its height in a field, in that of a PIN and in one that finds, and its air.
 const CARET_W: f64 = 2.0;
 const CARET_H: f64 = 30.0;
 const PIN_CARET_H: f64 = 40.0;
+const FIND_CARET_H: f64 = 17.0;
 const CARET_AIR: f64 = 3.0;
 /// Between two digits of a PIN.
 const DIGIT_GAP: f64 = 22.0;
@@ -36,6 +40,10 @@ pub(crate) fn Field(
     /// It holds a PIN: digits apart from each other, in the middle.
     #[props(default)]
     pin: bool,
+    /// It is the search field of a row of filters while that is open: as low as a pill, with the
+    /// magnifier before its text.
+    #[props(default)]
+    finds: bool,
     /// Set while it is open: it has the caret, and what a keyboard of the platform types goes to
     /// `ontyped`.
     #[props(default)]
@@ -43,6 +51,9 @@ pub(crate) fn Field(
     ontyped: Option<EventHandler<Typed>>,
     id: Option<String>,
     #[props(default)] autofocus: bool,
+    /// It stands on the tray of its keys, which have focus.
+    #[props(default)]
+    on_tray: bool,
     /// OK, a click or a tap, which opens it.
     onpick: Option<EventHandler<()>>,
     onfocus: Option<EventHandler<()>>,
@@ -57,10 +68,10 @@ pub(crate) fn Field(
         paint {
             id,
             fill: true,
-            focusable: corner::CARD,
+            focusable: (!on_tray).then_some(if finds { size::PILL_H / 2.0 } else { corner::CARD }),
             autofocus,
             label: format!("{label}, {spoken}"),
-            painter: Painted::new(Line { text, hint, pin, open: input.is_some() }),
+            painter: Painted::new(Line { text, hint, pin, finds, open: input.is_some() }),
             input,
             ontext: move |e: Event<Zeroizing<String>>| {
                 typed.iter().for_each(|f| f.call(Typed::Text((*e.data()).clone())));
@@ -83,22 +94,33 @@ struct Line {
     text: String,
     hint: String,
     pin: bool,
+    finds: bool,
     open: bool,
 }
 
 impl Painter for Line {
     fn measure(&self, _: &Fonts, _: f64, width: Option<f32>) -> (f32, f32) {
-        let h = if self.pin {
-            size::PIN_FIELD_H
-        } else {
-            size::FIELD_H
+        let h = match (self.pin, self.finds) {
+            (true, _) => size::PIN_FIELD_H,
+            (_, true) => size::PILL_H,
+            _ => size::FIELD_H,
         };
         (width.unwrap_or(0.0), h as f32)
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        surface::rest(canvas, ui, rect, corner::CARD, k);
+        let round = if self.finds {
+            size::PILL_H / 2.0
+        } else {
+            corner::CARD
+        };
+        surface::rest(canvas, ui, rect, round, k);
         let cy = f64::from(rect.center_y());
+        if self.finds {
+            let lens = Icon(pf_client_core::lucide::SEARCH);
+            let x = f64::from(rect.left) + FIND_PAD * k;
+            mark(canvas, lens, x, cy, LENS, k, ui.ink(Tone::SECOND));
+        }
         let caret = match self.pin {
             true => self.digits(canvas, ui, fonts, rect, k),
             false => self.words(canvas, ui, fonts, rect, k),
@@ -106,7 +128,11 @@ impl Painter for Line {
         if !self.open {
             return;
         }
-        let h = if self.pin { PIN_CARET_H } else { CARET_H } * k;
+        let h = match (self.pin, self.finds) {
+            (true, _) => PIN_CARET_H,
+            (_, true) => FIND_CARET_H,
+            _ => CARET_H,
+        } * k;
         let bar = Rect::from_xywh(
             caret as f32,
             (cy - h / 2.0) as f32,
@@ -125,15 +151,31 @@ impl Line {
     /// The text from the left, its start cut off where it is longer than the field, and where the
     /// caret stands, px.
     fn words(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64) -> f64 {
-        let font = fonts.at(Type::FIELD, k);
-        let (left, cy) = (f64::from(rect.left) + PAD * k, f64::from(rect.center_y()));
+        let (font, start, pad) = match self.finds {
+            true => (WORDS, FIND_PAD + LENS + LENS_AIR, FIND_PAD),
+            false => (Type::FIELD, PAD, PAD),
+        };
+        let font = fonts.at(font, k);
+        let (left, cy) = (f64::from(rect.left) + start * k, f64::from(rect.center_y()));
+        let right = f64::from(rect.right) - pad * k;
         let composed = if self.open { ui.preedit.as_str() } else { "" };
         if self.text.is_empty() && composed.is_empty() {
-            font.mid(canvas, &self.hint, left, cy, ui.ink(Tone::OFF));
-            return left - CARET_AIR * k;
+            fitted(
+                canvas,
+                &font,
+                &self.hint,
+                left,
+                cy,
+                ui.ink(Tone::OFF),
+                right - left,
+            );
+            return if self.finds {
+                left
+            } else {
+                left - CARET_AIR * k
+            };
         }
         let whole = format!("{}{composed}", self.text);
-        let right = f64::from(rect.right) - PAD * k;
         let w = f64::from(font.measure(&whole));
         let x = left.min(right - w);
         canvas.save();

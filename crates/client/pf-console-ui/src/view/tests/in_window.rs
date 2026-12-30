@@ -8,7 +8,7 @@ use crate::model::{ConsoleBus, ConsoleShared, HostRow};
 use crate::screens::home::HomeScreen;
 use crate::screens::library::LibraryScreen;
 use crate::screens::players::PlayersScreen;
-use crate::screens::profiles::{ProfileBook, ProfilesScreen};
+use crate::screens::profiles::ProfilesScreen;
 use crate::screens::style::{Part, StyleScreen};
 use crate::screens::{ConnectIntent, ProfileAsk, Screen};
 use crate::shell::{ConsoleOptions, Shell};
@@ -117,20 +117,6 @@ fn who_plays_keeps_focus_in_the_window() {
             let ask = ProfileAsk::of(h).expect("a paired host");
             let intent = ConnectIntent::to_host(h, None);
             let screen = ProfilesScreen::before(intent, ask, profiles(), None, None);
-            Setup::over_home(Screen::Profiles(Hosted::of(screen)))
-        },
-    );
-}
-
-#[test]
-fn host_and_profile_keeps_focus_in_the_window() {
-    check(
-        "Host and profile",
-        |w| w.under_each(),
-        || {
-            let h = &hosts()[0];
-            let book = ProfileBook::with(&h.fp_hex, profiles());
-            let screen = ProfilesScreen::games(h, &hosts(), &book);
             Setup::over_home(Screen::Profiles(Hosted::of(screen)))
         },
     );

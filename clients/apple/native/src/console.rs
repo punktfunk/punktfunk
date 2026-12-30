@@ -11,6 +11,7 @@ use crate::sides::{side_id, PunktfunkSides};
 use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{OverlayAction, SessionPhase};
 use pf_client_core::haptics::{self, Feel};
+use pf_client_core::library::ArtKind;
 use pf_client_core::sides::board::Board;
 use pf_client_core::sides::{MapAction, Who};
 use pf_console_ui::bridge::{self, CreateOptions, Event, MenuCode, Pads, Published, Push, Routed};
@@ -1032,6 +1033,74 @@ pub unsafe extern "C" fn punktfunk_console_art(
     })
 }
 
+/// The wide pictures and logos that pages have asked for since the last call, the most wanted
+/// first, as `[{"id", "kind"}]`, or NULL when none. `kind` is the title's art field that serves
+/// it: `hero`, `header` or `logo`. Answer each with `punktfunk_console_picture`. Free with
+/// `punktfunk_console_string_free`.
+///
+/// # Safety
+/// `c` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_console_picture_asks(c: *const PunktfunkConsole) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: live per the contract.
+        let Some(c) = (unsafe { c.as_ref() }) else {
+            return std::ptr::null_mut();
+        };
+        let asks: Vec<_> = (c.handles.library.take_picture_asks().into_iter())
+            .filter_map(|(id, kind)| {
+                let field = picture_field(kind)?;
+                Some(serde_json::json!({ "id": id, "kind": field }))
+            })
+            .collect();
+        if asks.is_empty() {
+            return std::ptr::null_mut();
+        }
+        out_string(serde_json::Value::from(asks).to_string())
+    })
+}
+
+/// The art field a page's ask of `kind` is served by. A cover comes unasked.
+fn picture_field(kind: ArtKind) -> Option<&'static str> {
+    match kind {
+        ArtKind::Cover => None,
+        ArtKind::Wide => Some("hero"),
+        ArtKind::Header => Some("header"),
+        ArtKind::Logo => Some("logo"),
+    }
+}
+
+/// The answer to one of `punktfunk_console_picture_asks`: the picture, encoded, or `len` 0 where
+/// there is none.
+///
+/// # Safety
+/// `c` is live; `id` and `kind` are NUL-terminated strings; `bytes` is `len` readable bytes, or
+/// `len` is 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_console_picture(
+    c: *const PunktfunkConsole,
+    id: *const c_char,
+    kind: *const c_char,
+    bytes: *const u8,
+    len: usize,
+) {
+    guard((), || {
+        // SAFETY: live and NUL-terminated per the contract.
+        let (Some(c), Some(id), Some(kind)) = (unsafe { (c.as_ref(), str_arg(id), str_arg(kind)) })
+        else {
+            return;
+        };
+        let kinds = [ArtKind::Wide, ArtKind::Header, ArtKind::Logo];
+        let Some(kind) = (kinds.into_iter()).find(|k| picture_field(*k) == Some(kind)) else {
+            return;
+        };
+        // SAFETY: `len` readable bytes per the contract, where there are any.
+        let bytes = (!bytes.is_null() && len > 0)
+            .then(|| unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec());
+        c.handles.library.push_picture(id, kind, bytes);
+    })
+}
+
 /// A profile's picture, encoded, under the URL `ConsoleCmd::FetchAvatar` named.
 ///
 /// # Safety
@@ -1532,6 +1601,9 @@ mod tests {
         unsafe {
             punktfunk_console_set_sides(c, s, 0);
             assert!(punktfunk_console_take_map(c, s).is_null(), "nothing asked");
+            assert!(punktfunk_console_picture_asks(c).is_null(), "no page yet");
+            // An answer nothing waits for, and one with no picture, are both let go.
+            punktfunk_console_picture(c, c"a".as_ptr(), c"logo".as_ptr(), std::ptr::null(), 0);
             punktfunk_console_open_map(c, s, true, 0);
             assert_eq!(punktfunk_console_map_who(c, &mut pad), 1, "the keyboard's");
             punktfunk_console_menu(c, 4, 0);

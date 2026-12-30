@@ -34,6 +34,18 @@ const END_AIR: f64 = 8.0;
 const VALUE_SHARE: f64 = 0.55;
 /// How far a stepped value travels to its place.
 const SLIP: f64 = 14.0;
+/// The track of a value that has a range, and how far past its ends a press still takes hold of it.
+const TRACK_W: f64 = 120.0;
+const TRACK_H: f64 = 6.0;
+const TRACK_REACH: f64 = 8.0;
+/// The radius of the dot that marks a value.
+const DOT: f64 = 4.0;
+/// The caret after what is typed, and the line under text that an input method still composes: under
+/// the words, and its height.
+const CARET_W: f64 = 2.0;
+const CARET_H: f64 = 18.0;
+const CARET_AIR: f64 = 3.0;
+const COMPOSED: [f64; 2] = [2.0, 1.5];
 /// A sheet row's sides to its mark.
 pub(super) const SHEET_PAD: f64 = 12.0;
 /// Between the name and the state under it: the middles of the two lines, from the row's own.
@@ -106,12 +118,15 @@ pub(crate) fn Row(
     onstep: Option<EventHandler<i32>>,
     onfocus: Option<EventHandler<()>>,
 ) -> Element {
+    // A value beside the check says it in words of its own.
+    let said = end == End::Check && value.is_none();
     let spoken = [
-        Some(&label),
-        value.as_ref().or(hint.as_ref()),
-        note.as_ref(),
+        Some(&*label),
+        value.as_deref().or(hint.as_deref()),
+        note.as_deref(),
+        said.then(pf_l10n::console::console_palette_selected),
     ];
-    let spoken: Vec<&str> = spoken.into_iter().flatten().map(String::as_str).collect();
+    let spoken: Vec<&str> = spoken.into_iter().flatten().collect();
     let knob = match end {
         End::Switch(on) => Some(To(f64::from(u8::from(on)), springs::FOCUS.kc())),
         _ => None,
@@ -128,7 +143,7 @@ pub(crate) fn Row(
             label: spoken.join(", "),
             value: value.clone().filter(|_| end == End::Steps),
             number: knob,
-            painter: Painted::new(Line { label, icon, value, hint, note, end, low, danger, chosen, off, loading }),
+            painter: Painted::new(Line { label, icon, value, hint, note, end, low, danger, chosen, off, loading, ..Line::default() }),
             onactivate: move |_| onpick.iter().for_each(|f| f.call(())),
             onpress: move |_| onpress.iter().for_each(|f| f.call(())),
             onfocus: move |_| onfocus.iter().for_each(|f| f.call(())),
@@ -147,19 +162,27 @@ pub(crate) fn Row(
     }
 }
 
-#[derive(PartialEq)]
-struct Line {
-    label: String,
-    icon: Option<Icon>,
-    value: Option<String>,
-    hint: Option<String>,
-    note: Option<String>,
-    end: End,
-    low: bool,
-    danger: bool,
-    chosen: bool,
-    off: bool,
-    loading: bool,
+/// [`Row`]'s painter, and that of a [`RowCards`](super::RowCards) row, which has the last three.
+#[derive(Default, PartialEq)]
+pub(super) struct Line {
+    pub(super) label: String,
+    pub(super) icon: Option<Icon>,
+    pub(super) value: Option<String>,
+    pub(super) hint: Option<String>,
+    pub(super) note: Option<String>,
+    pub(super) end: End,
+    pub(super) low: bool,
+    pub(super) danger: bool,
+    pub(super) chosen: bool,
+    pub(super) off: bool,
+    pub(super) loading: bool,
+    /// How far along its range the value is, 0–1, as a track after it.
+    pub(super) track: Option<f32>,
+    /// Whether the value is this page's own, as a dot at the end. A list with one such row leaves the
+    /// room for it on every row.
+    pub(super) dot: Option<bool>,
+    /// It is typed into: the caret stands after the value.
+    pub(super) caret: bool,
 }
 
 impl Painter for Line {
@@ -178,7 +201,7 @@ impl Painter for Line {
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
         coming(canvas, rect, k, look, || {
-            if self.chosen {
+            if self.chosen || self.caret {
                 chosen(canvas, ui, rect, corner::BLOCK, k);
             }
             let ink = |tone| ui.ink(if self.off { Tone::OFF } else { tone });
@@ -222,7 +245,17 @@ impl Line {
     ) -> f64 {
         let ink = |tone| ui.ink(if self.off { Tone::OFF } else { tone });
         let cy = f64::from(rect.center_y());
-        let right = f64::from(rect.right) - ROW_PAD * k;
+        let mut right = f64::from(rect.right) - ROW_PAD * k;
+        if let Some(on) = self.dot {
+            if on {
+                let at = ((right - DOT * k) as f32, cy as f32);
+                canvas.draw_circle(at, (DOT * k) as f32, &fill(surface::accent_ink(ui)));
+            }
+            right -= (2.0 * DOT + ARROW_AIR) * k;
+        }
+        if self.caret {
+            return self.typed(canvas, ui, fonts, rect, right, k);
+        }
         if self.loading {
             let r = size::SPINNER / 2.0 * k;
             spinner(canvas, ui, right - r, cy, r, look.t);
@@ -241,7 +274,33 @@ impl Line {
         };
         let steps = self.end == End::Steps && !self.off;
         let lit = if steps { look.focus } else { 0.0 };
-        let right = at.map_or(right, |at| at - END_AIR * k) - lit * (ARROW + ARROW_AIR) * k;
+        let arrow = faded(ui.ink(Tone::SECOND), lit);
+        if let Some(share) = self.track {
+            // The track keeps its place whatever the value is, so that a press finds it.
+            mark(
+                canvas,
+                icons::CHEVRON_RIGHT,
+                right - ARROW * k,
+                cy,
+                ARROW,
+                k,
+                arrow,
+            );
+            let track = track_in(rect, self.dot.is_some(), k);
+            let round = track.height() / 2.0;
+            let full =
+                Rect::from_xywh(track.left, track.top, track.width() * share, track.height());
+            canvas.draw_round_rect(track, round, round, &fill(ui.fg(wash::SWITCH_OFF)));
+            canvas.draw_round_rect(full, round, round, &fill(ink(Tone::FULL)));
+            let left = f64::from(track.left) - (ARROW_AIR + ARROW) * k;
+            mark(canvas, icons::CHEVRON_LEFT, left, cy, ARROW, k, arrow);
+            right = left - ARROW_AIR * k;
+        }
+        let (steps, lit) = match self.track {
+            Some(_) => (0.0, lit),
+            None => (lit, lit),
+        };
+        let right = at.map_or(right, |at| at - END_AIR * k) - steps * (ARROW + ARROW_AIR) * k;
         let most = f64::from(rect.width()) * VALUE_SHARE;
         let tint = between(ink(rest), ink(Tone::FULL), lit);
         let left = stepped(
@@ -254,8 +313,7 @@ impl Line {
             k,
             look.swap,
         );
-        if lit > 0.01 {
-            let arrow = faded(ui.ink(Tone::SECOND), lit);
+        if steps > 0.01 {
             let (l, r) = (left - (ARROW_AIR + ARROW) * k, right + ARROW_AIR * k);
             mark(canvas, icons::CHEVRON_LEFT, l, cy, ARROW, k, arrow);
             mark(canvas, icons::CHEVRON_RIGHT, r, cy, ARROW, k, arrow);
@@ -263,6 +321,68 @@ impl Line {
         }
         left
     }
+
+    /// The text that is being typed, up to `right`, with what an input method still composes and the
+    /// caret after it. A text that is longer than its room loses its start.
+    fn typed(
+        &self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        rect: Rect,
+        right: f64,
+        k: f64,
+    ) -> f64 {
+        let (cy, composed) = (f64::from(rect.center_y()), ui.preedit.as_str());
+        let right = right - (CARET_AIR + CARET_W) * k;
+        let (text, ink) = match (&self.value, composed) {
+            (None, "") => (self.hint.clone().unwrap_or_default(), ui.ink(Tone::OFF)),
+            (value, _) => {
+                let text = format!("{}{composed}", value.as_deref().unwrap_or_default());
+                (text, ui.ink(Tone::FULL))
+            }
+        };
+        let words = fonts.at(Type::CONTROL, k);
+        let left = right - f64::from(rect.width()) * VALUE_SHARE;
+        let x = right - f64::from(words.measure(&text));
+        canvas.save();
+        let room = Rect::from_ltrb(left as f32, rect.top, right as f32, rect.bottom);
+        canvas.clip_rect(room, None, true);
+        words.mid(canvas, &text, x, cy, ink);
+        if !composed.is_empty() {
+            let own = words.measure(composed);
+            let under = (cy + words.size() / 2.0 + COMPOSED[0] * k) as f32;
+            let line = Rect::from_xywh(right as f32 - own, under, own, (COMPOSED[1] * k) as f32);
+            canvas.draw_rect(line, &fill(ui.ink(Tone::SECOND)));
+        }
+        canvas.restore();
+        let (w, h) = ((CARET_W * k) as f32, (CARET_H * k) as f32);
+        let bar = Rect::from_xywh((right + CARET_AIR * k) as f32, cy as f32 - h / 2.0, w, h);
+        canvas.draw_rect(bar, &fill(ui.ink(Tone::FULL)));
+        let device = canvas.local_to_device_as_3x3();
+        let (field, _) = device.map_rect(rect);
+        let at = device.map_point((bar.left, rect.top)).x;
+        ui.caret.set(Some((field, at - field.left)));
+        x.max(left)
+    }
+}
+
+/// Where the track of a row in `rect` lies, px. `dots` says whether the row leaves the room of a dot.
+fn track_in(rect: Rect, dots: bool, k: f64) -> Rect {
+    let dot = if dots { 2.0 * DOT + ARROW_AIR } else { 0.0 };
+    let right = f64::from(rect.right) - (ROW_PAD + dot + ARROW + ARROW_AIR) * k;
+    let (w, h) = (TRACK_W * k, TRACK_H * k);
+    let top = f64::from(rect.center_y()) - h / 2.0;
+    Rect::from_xywh((right - w) as f32, top as f32, w as f32, h as f32)
+}
+
+/// How far along the track of a row `width` wide `x` is, 0–1. A press as far as [`TRACK_REACH`] past
+/// an end is on that end. `None` beside it. Design units.
+pub(super) fn along_track(x: f64, width: f64, dots: bool) -> Option<f32> {
+    let track = track_in(Rect::from_wh(width as f32, size::ROW_H as f32), dots, 1.0);
+    let (x, reach) = (x as f32, TRACK_REACH as f32);
+    let on = x >= track.left - reach && x < track.right + reach;
+    on.then(|| ((x - track.left) / track.width()).clamp(0.0, 1.0))
 }
 
 /// `value` up to `right`, semibold as far as `lit` says. After a step the former one makes way for
@@ -537,12 +657,8 @@ pub(super) fn fitted(
     ink: Color4f,
     room: f64,
 ) {
-    if f64::from(words.measure(text)) <= room + 0.5 {
-        words.mid(canvas, text, x, cy, ink);
-    } else {
-        let baseline = cy + words.size() * HALF_CAP;
-        words.draw_clipped(canvas, text, x, baseline, ink, room.max(0.0));
-    }
+    let baseline = cy + words.size() * HALF_CAP;
+    words.draw_clipped(canvas, text, x, baseline, ink, room.max(0.0) + 0.5);
 }
 
 /// `ink` at this share of its strength.

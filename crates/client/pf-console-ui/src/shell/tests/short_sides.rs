@@ -44,16 +44,16 @@ fn frames(s: &mut crate::shell::Shell, vp: &Viewport, pads: &[PadInfo], n: usize
     crate::textprobe::end()
 }
 
-/// Games in the Steam Deck's quartered side (444 dp high): the focused-title band gives way and
-/// every line focus walks onto stands whole, plate included, between the tabs and the hint bar.
-/// At the Deck's whole height the band names the focused card.
+/// Games in the Steam Deck's quartered side (444 dp high): every line focus walks onto stands whole,
+/// plate included, between the tabs and the hint bar.
 #[test]
-fn a_short_side_shows_the_focused_item_whole_and_no_band_over_it() {
+fn a_short_side_shows_the_focused_item_whole() {
     let host = super::hosts()[0].clone();
     let (mut s, _console, library) = shell(vec![Screen::Library(LibraryScreen::new(&host))]);
-    library.set_games(&library.req(), games());
     s.fake_clock = Some((100.0, 1.0 / 60.0));
     let vp = side(640, 400);
+    frames(&mut s, &vp, &[], 1);
+    library.set_games(&library.req(), games());
     let k = crate::theme::SIDE_FLOOR;
     let (top, foot) = ((TOP_BAND * k) as f32, (400.0 - BOTTOM_BAND * k) as f32);
     for step in 0..6 {
@@ -61,16 +61,13 @@ fn a_short_side_shows_the_focused_item_whole_and_no_band_over_it() {
         let Some(Screen::Library(l)) = s.stack.last() else {
             panic!("Games is on top");
         };
-        assert_eq!(s.reach.get(), (0.0, 0.0), "step {step}: the band gives way");
-        let (plate, _) = l.plate_vs_focus().expect("focus rests on an item");
+        let (plate, _) = l.peek().plate_rect().expect("focus rests on an item");
         assert!(
             plate.top >= top && plate.bottom <= foot,
             "step {step}: the plate {plate:?} runs out of {top}..{foot}"
         );
         s.handle_menu(MenuEvent::Move(MenuDir::Down));
     }
-    frames(&mut s, &Viewport::plain(1280, 800), &[], 90);
-    assert_ne!(s.reach.get(), (0.0, 0.0), "a whole Deck keeps the band");
 }
 
 /// The hint bar and a toast in its band never show in one frame, from the toast's arrival
@@ -174,17 +171,17 @@ fn a_remote_toast_lands_on_no_word() {
     }
 }
 
-/// What scrolls up under a title band fades out before the title's words: the Background
-/// picker scrolled to its last row draws the band above the fade as it draws with nothing
-/// scrolled under it.
+/// What scrolls up under a title band fades out before the title's words: the list of cues
+/// scrolled to its last row draws the band above the fade as it draws with nothing scrolled
+/// under it.
 #[test]
 fn a_title_band_hides_what_scrolls_under_it() {
-    use crate::screens::style::{Part, StyleScreen};
+    use crate::screens::feel::FeelScreen;
     let fonts = crate::theme::build_fonts().unwrap();
     let band = |down: usize| {
-        let picker = Screen::Style(crate::view::Hosted::of(StyleScreen::at(Part::Background)));
+        let cues = Screen::Feel(crate::view::Hosted::of(FeelScreen));
         let home = Screen::Home(crate::screens::home::HomeScreen::new());
-        let (mut s, _console, _library) = shell(vec![home, picker]);
+        let (mut s, _console, _library) = shell(vec![home, cues]);
         s.settings.reduce_motion = true;
         s.fake_clock = Some((100.0, 1.0 / 60.0));
         let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
@@ -208,7 +205,10 @@ fn a_title_band_hides_what_scrolls_under_it() {
         assert!(surface.read_pixels(&info, &mut px, 640 * 4, (0, 0)));
         px
     };
-    let (top, bottom) = (band(0), band(crate::palette::PALETTES.len()));
+    let (top, bottom) = (
+        band(0),
+        band(pf_client_core::menu_nav::MenuPulse::ALL.len()),
+    );
     let differ = top
         .chunks(4)
         .zip(bottom.chunks(4))
@@ -316,11 +316,7 @@ fn a_short_side_keeps_the_library_state_whole() {
     let mut report = String::new();
     for lang in ["en", "de", "es", "fr", "it", "pt-BR"] {
         pf_l10n::with_language(lang, || {
-            let words = [
-                pf_l10n::client::lib_empty_title(),
-                pf_l10n::client::lib_empty_body(),
-                pf_l10n::client::lib_loading(),
-            ];
+            let words = [pf_l10n::client::lib_empty(), pf_l10n::client::lib_loading()];
             for (w, h) in SHORT {
                 for empty in [true, false] {
                     let screen = Screen::Library(LibraryScreen::new(&host));
@@ -402,15 +398,12 @@ fn title_and_the_rest(s: &mut crate::shell::Shell, vp: &Viewport) -> (f32, usize
 }
 
 /// A title takes two lines at most, and nothing of its screen stands beside or on a line of it:
-/// the content's words and its focus plates start under the title's last line. The profile
-/// pickers and Host and profile, whose titles wrap where a side is narrow, at 475x800 dp and
-/// in the short sides.
+/// the content's words and its focus plates start under the title's last line. The page that pins a preset
+/// with a long name, whose title wraps where a side is narrow, at 475x800 dp and in the short sides.
 #[test]
 fn nothing_stands_beside_a_title() {
-    use crate::model::ProfilesAnswer;
-    use crate::screens::profiles::ProfilesScreen;
+    use crate::screens::pin_hosts::PinHosts;
     use crate::view::Hosted;
-    use pf_client_core::profiles::{ListedProfile, ProfilePick};
     let tall_narrow = Viewport {
         scale: Some(1.125),
         ..Viewport::plain(534, 900)
@@ -422,15 +415,6 @@ fn nothing_stands_beside_a_title() {
         side(960, 540),
         Viewport::plain(1280, 800),
     ];
-    let listed: Vec<ListedProfile> = ["Ben", "Mia Rossi", "Kid"]
-        .iter()
-        .map(|n| ListedProfile {
-            id: n.to_lowercase(),
-            display_name: (*n).into(),
-            ..Default::default()
-        })
-        .collect();
-    let answer = ProfilesAnswer::Listed(listed.clone());
     for vp in sizes {
         let at = |name: &str| format!("{}x{} at {:?}, {name}", vp.width, vp.height, vp.scale);
         let check = |s: &mut crate::shell::Shell, name: &str| {
@@ -455,29 +439,12 @@ fn nothing_stands_beside_a_title() {
                 );
             }
         };
-        let mut rows = super::hosts();
-        rows[0].profile = Some(ProfilePick {
-            id: "theo".into(),
-            display_name: "Theo".into(),
-            remember: true,
-            ..Default::default()
-        });
         let (mut s, _console, _library) =
             shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
         s.fake_clock = Some((100.0, 1.0 / 60.0));
-        let intent = crate::screens::ConnectIntent::to_host(&rows[0], None);
-        let ask = intent.ask.clone().unwrap();
-        let gone = Some("Theo".to_string());
-        let pick = ProfilesScreen::before(intent, ask, listed.clone(), gone, None);
-        s.stack.push(Screen::Profiles(Hosted::of(pick)));
-        check(&mut s, "the connect picker");
-        s.profiles.learn("aa11", &answer);
-        let switch = ProfilesScreen::switch(&rows[0], &s.profiles).unwrap();
-        s.stack.push(Screen::Profiles(Hosted::of(switch)));
-        check(&mut s, "the switch");
-        let games = ProfilesScreen::games(&rows[0], &rows, &s.profiles);
-        s.stack.push(Screen::Profiles(Hosted::of(games)));
-        check(&mut s, "Host and profile");
+        let pin = PinHosts::new("p1".into(), "Living room television".into());
+        s.stack.push(Screen::PinHosts(Hosted::of(pin)));
+        check(&mut s, "Pin to hosts");
     }
 }
 

@@ -455,7 +455,11 @@ ring's editor.
 **Slot**: one of the ring's six places. It holds an action, or nothing. In the editor a person moves
 what a slot holds: lifts it with a controller, or carries it with a pointer.
 
-**Disc**: a circle of the ring: one for each slot, and one in the middle that opens the ring's sheet.
+**Disc**: a circle of the ring: one for each slot, and one in the middle that opens the
+stream's menu.
+
+**The stream's menu**: the sheet that takes the ring's place over a stream: every action on a tile, in
+up to six tabs. A tab with no tile is not there.
 
 **Dial**: the seven discs with the label under them, as the ring and its editor both show them.
 
@@ -627,6 +631,12 @@ library, and a launch opens on it. It is the stored default host, or the first p
 is. Each side of a split window has its own: a side opens on the stored one, and only the side that
 has been open longest stores what is picked there. Who plays on a host is each side's own in the same
 way.
+
+**Cut**: the titles that Games shows, in their order: those that the search, the filter and the age
+limit leave of the library of the host in use.
+
+**Coverflow**: Games' Shelf view: one row of large covers, with the one in focus in the middle and its
+name under it.
 
 **Home row**: one of the rows of titles on Home, named for why its titles are in it, such as Continue
 or Play again. Continue comes first. A person orders the others and hides them, and one without a

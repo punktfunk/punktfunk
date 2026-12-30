@@ -52,7 +52,7 @@ fn told(shows: Told) -> Element {
             onpick: |_| {},
             ontyped: send::<Typed>,
         }
-        Foot { words, mark: MARK, under: !open.is_some_and(|t| t.drawn()) }
+        Foot { words, mark: MARK, under: open.is_none_or(|t| t.system) }
         Keyboard { rows, typing: open, ontyped: send::<Typed> }
     }
 }

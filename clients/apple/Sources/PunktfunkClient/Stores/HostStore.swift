@@ -60,6 +60,9 @@ final class HostStore: ObservableObject {
     /// counterpart to discovery presence, OR'd into the "online" pip so a routed/VPN host that
     /// never advertises still reads Online. Not persisted (it's live reachability, not config).
     @Published var probedOnline: Set<StoredHost.ID> = []
+    /// Hosts a probe has answered for, up or down, since the app started. One not in it is not
+    /// known to be asleep yet.
+    @Published var probedAsked: Set<StoredHost.ID> = []
 
     /// The App-Group suite — shared with the Widget/Live-Activity extension so a launcher widget
     /// sees the same saved hosts. A process without the group entitlement gets a suite private
@@ -334,9 +337,12 @@ final class HostStore: ObservableObject {
             for host in hosts {
                 group.addTask { (host.id, await self.isReachable(host, discovery: discovery)) }
             }
-            for await (id, up) in group where up {
-                online.insert(id)
-                if !probedOnline.contains(id) { probedOnline.insert(id) }
+            for await (id, up) in group {
+                if up {
+                    online.insert(id)
+                    if !probedOnline.contains(id) { probedOnline.insert(id) }
+                }
+                if !probedAsked.contains(id) { probedAsked.insert(id) }
             }
         }
         // An unchanged set publishes nothing: every screen watching the store redraws on a publish.
@@ -384,6 +390,7 @@ final class HostStore: ObservableObject {
     func debugSetProbedOnline(_ ids: Set<StoredHost.ID>) {
         probePinned = true
         probedOnline = ids
+        probedAsked = Set(hosts.map(\.id))
     }
     #endif
 

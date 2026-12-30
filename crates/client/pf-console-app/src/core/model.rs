@@ -589,34 +589,8 @@ impl Default for Persisted {
     }
 }
 
-/// Cover-art paths for a title (host-relative, fetched via mTLS). Covers prefer
-/// `portrait` then `header` then `hero`.
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct Artwork {
-    pub portrait: Option<String>,
-    pub hero: Option<String>,
-    pub header: Option<String>,
-}
-
-/// One title in the host's unified library. `id` is store-qualified (`steam:<appid>`,
-/// `custom:<id>`) and doubles as the launch handle `session::connect`'s `launch`
-/// parameter takes — the host resolves the actual launch spec itself from `id`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct GameEntry {
-    pub id: String,
-    pub title: String,
-    #[serde(default)]
-    pub art: Artwork,
-    /// Packaged brand mark token, such as `steam`, for art-less launcher cards.
-    #[serde(default)]
-    pub icon: Option<String>,
-    /// The host's display string for the game's platform, such as `PC` or `PS2`.
-    #[serde(default)]
-    pub platform: Option<String>,
-    /// What the host set for this game, applied at the connect that launches it.
-    #[serde(default)]
-    pub overrides: Option<pf_client_core::library::GameOverrides>,
-}
+/// A title of the host's library, as every Rust client reads it.
+pub use pf_client_core::library::{Artwork, GameEntry};
 
 #[cfg(test)]
 mod tests {

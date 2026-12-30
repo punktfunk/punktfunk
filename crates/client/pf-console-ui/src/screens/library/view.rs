@@ -1,992 +1,417 @@
-//! What the games page looks like: its lines in one page that scrolls, over the band that names the
-//! title in focus.
-//!
-//! [`Geom`] is every size, from the room the page has. The page goes only as far as a step takes and
-//! runs on under the bars above and below it. The grid is a window per section, so a long library
-//! holds the rows around what shows. The cards arrive outward from the title the page opens on.
-//!
-//! [`Under`] is the grid alone, in the page that Home scrolls with its hosts.
+//! What the Games page looks like: the search field, the filters and the options over a grid of covers, a
+//! line of large ones or the tiles of the collections, or one sentence in their place.
 
-use super::bar::{Bar, Choice, BAR_H};
-use super::card::{self, Card, DESK_H, DESK_W};
-use super::games::{title_id, Band, Item, Line, Stack, Zone};
-use super::shelf::{self, Shelf};
-use super::{Arrival, Library, LibraryScreen, Msg, StateAction, Titles, Was};
-use crate::anim::{Entrance, EntranceAt, ENTER_RISE, ENTER_SCALE};
-use crate::art::Decoded;
+use super::cut::{Cut, Pill as Shelved};
+use super::says::Says;
+use super::{Choice, Library, Msg, Page, Pick, Place, Seen, HIDDEN, SEARCH};
+use crate::art::Shown;
 use crate::collate::SortKey;
 use crate::glyphs::GlyphStyle;
-use crate::grid::{GridShape, GRID_GAP, GRID_H, GRID_W};
-use crate::library::{LibraryPhase, Section};
-use crate::model::HostRow;
-use crate::render::{Look, Painted, Painter, Tree};
-use crate::screens::Ctx;
-use crate::theme::{corner, space, CardState, Fonts, Frame, Tone, Type};
-use crate::view::kit::{self, Notice, Pill};
-use crate::view::{prelude::*, shell, Drawn};
-use crate::widgets::cover::{paint_tile, TILE_CORNER, TILE_H, TILE_W};
-use crate::widgets::heading::{self, Kind};
-use crate::widgets::{notice, FOOT_TITLE_H};
+use crate::icons::by_name;
+use crate::library::LibraryView;
+use crate::render::Tree;
+use crate::screens::{title_menu, Ctx};
+use crate::theme::{size, space, Width};
+use crate::view::kit::{
+    filters_high, tiles_across, BrowsePage, CollectionTile, Coverflow, End, Grid, Heading, Index,
+    Lead, Pill, Query, Row, SaysPage, Sheet, Statement, Trail,
+};
+use crate::view::{prelude::*, Drawn};
+use crate::widgets::framed::Words;
+use crate::widgets::sheet::Shape;
+use crate::widgets::Size;
+use pf_client_core::library::age_label;
 use pf_client_core::menu_nav::MenuDir;
-use pf_client_core::profiles::ProfilePick;
-use skia_safe::{Canvas, Image, Rect};
+use pf_l10n::{client as c, console as m};
+use skia_safe::Image;
 use std::rc::Rc;
 
-/// The node of the page that scrolls, and that of the room for the title band while that shows.
-pub(crate) const PAGE: &str = "page";
-const BAND: &str = "title band";
+/// The page, by its name in the tree.
+const PAGE: &str = "games";
 
-// Design units.
-/// Air between grid rows: a card's text and the plate's outset.
-const ROW_GAP: f64 = 24.0;
-/// A heading over the grid: its line and the air to row 0.
-const GRID_HEADING: f64 = 34.0;
-/// Row 0's air under the hosts with no heading over it: the plate's outset and a breath.
-const EMBED_AIR: f64 = 14.0;
-/// How far down in its room the baseline of a heading over the grid stands.
-const GRID_BASE: f64 = 0.56;
-/// A grid row down counts as this many entrance steps, 120 ms at
-/// [`crate::anim::entrances::GRID`], so rows follow one another instead of each rippling at once.
-const ROW_STEPS: usize = 3;
-/// Air under the sort/view row before the next line.
-const BAR_AIR: f64 = 4.0;
-/// A band is its heading, its row, then air.
-const BAND_HEADING: f64 = 30.0;
-const BAND_BASE: f64 = 0.62;
-const BAND_AIR: f64 = 24.0;
-/// What a band stands above its row where the field shows it whole: its heading and as much air.
-pub(super) const BAND_HEAD: f64 = BAND_HEADING + BAND_AIR;
-/// How far past the margins a line that scrolls sideways shows its items.
-pub(super) const LINE_PAST: f64 = 32.0;
-const CHIP_AIR: f64 = 4.0;
-const CHIP_H: f64 = 38.0;
-const CHIP_GAP: f64 = 10.0;
-const DESK_CORNER: f64 = 14.0;
-/// The state card's height among the tab's rows.
-const STATE_H: f64 = 190.0;
-/// Air a scroll keeps round the focused item.
-pub(crate) const REVEAL_AIR: f64 = 20.0;
-/// The least share of their size the covers under the hosts shrink to.
-const EMBED_LEAST: f64 = 0.75;
-
-/// What the sizes of a page depend on beside its room.
-#[derive(Clone, Copy, PartialEq, Default)]
-pub(crate) struct Form {
-    /// Titles in the field, and those that lead it.
-    pub(super) len: usize,
-    pub(super) lead: usize,
-    pub(super) shelf: bool,
-    pub(super) embedded: bool,
-    pub(super) sectioned: bool,
-    /// The hint bar shows at the foot of the screen.
-    pub(super) barred: bool,
-}
-
-/// The sizes of a page, design units.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) struct Geom {
-    pub(super) shape: GridShape,
-    /// A poster, and the card under it with its caption.
-    pub(super) cover: (f64, f64),
-    pub(super) card_h: f64,
-    /// From one card to the next.
-    pub(super) pitch: f64,
-    /// The width a card's caption takes where it is wider than the card, else 0.
-    pub(super) caption_w: f64,
-    pub(super) heading_h: f64,
-    pub(super) shelf: Option<shelf::Shape>,
-    pub(super) avail: f64,
-    /// Height above the title band's room, and that room.
-    pub(super) usable: f64,
-    tray: f64,
-    /// A whole row of cards stands above the title band.
-    pub(super) band_room: bool,
-    /// The state card's block: its own height among the tab's rows, else the view.
-    state_h: f64,
-    /// The air a reveal keeps round the focused item.
-    breath: f64,
-    /// No room for the band: the focused row has the field to itself.
-    pub(super) short: bool,
-}
-
-/// How many cards at `fit` of their size stand in a row `avail` wide.
-fn columns(avail: f64, fit: f64) -> usize {
-    // The last column has no trailing gap. As many as fit: the grid spans any width.
-    let all = (avail + GRID_GAP * fit) / ((GRID_W + GRID_GAP) * fit);
-    (all.floor() as usize).max(2)
-}
-
-/// How far the covers under the hosts shrink, 0–1, where `room` is left for a cover above the hint
-/// bar. A cover that fits keeps its size. One a little short shrinks by what it misses, to
-/// [`EMBED_LEAST`] at most; short by more, it keeps its size and the row runs on under the bar.
-fn embed_fit(room: f64) -> f64 {
-    let fit = room / GRID_H;
-    match fit >= EMBED_LEAST {
-        true => fit.min(1.0),
-        false => 1.0,
-    }
-}
-
-impl Geom {
-    /// `avail` lies between the margins, `high` is all of the page's height, or what the hosts over
-    /// it leave of that.
-    pub(super) fn new((avail, high): (f64, f64), of: Form) -> Geom {
-        let full = columns(avail, 1.0);
-        // Under the hosts a heading (the launchers' band) takes the whole band too.
-        let plain = GridShape::new(of.len, full, of.lead).split == 0;
-        let heading_h = match of.embedded && plain {
-            true => EMBED_AIR,
-            false => GRID_HEADING,
-        };
-        // Two columns can be wider than a narrow page: the cells shrink, never the headings.
-        let fit_w = |cols: usize| avail / (cols as f64 * (GRID_W + GRID_GAP) - GRID_GAP);
-        // A row of cards under its heading, with the reveal's air above and below it.
-        let row = |head: f64, fit: f64, air: f64| head + GRID_H * fit + card::text_h() + 2.0 * air;
-        let whole_row = row(heading_h, fit_w(full).min(1.0), REVEAL_AIR);
-        let band_room = whole_row <= high - FOOT_TITLE_H;
-        // A shelf keeps the band's room so its covers hold their size as focus moves.
-        let kept = !of.embedded && (band_room || of.shelf);
-        let tray = if kept { FOOT_TITLE_H } else { 0.0 };
-        let usable = (high - tray).max(0.0);
-        // With no room for the band the focused row takes the whole field, with only the
-        // plate's air round it: the rows beside it lie under the tabs and the hint bar. A
-        // shelf's rows keep their cards whole.
-        let short = !(of.embedded || band_room);
-        let breath = if short { space::ROW_GAP } else { REVEAL_AIR };
-        // The tallest row of the field, a band's heading over it on the tab, stands whole;
-        // its cards shrink only by what that still misses.
-        let head = match of.sectioned {
-            true => heading_h.max(BAND_HEAD),
-            false => heading_h,
-        };
-        // Under the hosts the covers clear the hint bar; a remote shows none.
-        let fit_h = match (short && !of.shelf, of.embedded && of.barred) {
-            (true, _) => ((usable - row(head, 0.0, breath)) / GRID_H).min(1.0),
-            (false, true) => embed_fit(usable - head - card::text_h()),
-            (false, false) => 1.0,
-        };
-        // Smaller cards fill the width with more columns. Under the hosts they keep the
-        // whole cards' columns and captions, so the shrink cuts no caption.
-        let kept = of.embedded && fit_h < 1.0;
-        let cols = columns(avail, if kept { 1.0 } else { fit_h });
-        let fit = fit_w(cols).min(fit_h).clamp(0.25, 1.0);
-        let whole = fit_w(cols).min(1.0);
-        let (pitch, caption_w) = match kept {
-            true => ((GRID_W + GRID_GAP) * whole, GRID_W * whole),
-            false => ((GRID_W + GRID_GAP) * fit, 0.0),
-        };
-        let headed = of.sectioned || (of.lead > 0 && of.lead < of.len);
-        let over = BAR_H + BAR_AIR;
-        Geom {
-            shape: GridShape::new(of.len, cols, of.lead),
-            cover: (GRID_W * fit, GRID_H * fit),
-            card_h: GRID_H * fit + card::text_h(),
-            pitch,
-            caption_w,
-            heading_h,
-            shelf: (of.shelf).then(|| shelf::Shape::new(usable, avail, over, headed)),
-            avail,
-            usable,
-            tray,
-            band_room,
-            state_h: if of.sectioned { STATE_H } else { usable },
-            breath,
-            short,
-        }
-    }
-
-    /// The width and height of an item of a band. A poster band stands as tall as the grid's card.
-    pub(super) fn item(&self, section: Section) -> (f64, f64) {
-        match section {
-            Section::Desktops => (DESK_W, DESK_H),
-            Section::Collections => (TILE_W, TILE_H),
-            _ => (self.cover.0, self.card_h),
-        }
-    }
-}
-
-/// Decoded covers by title. They are the same ones as long as none came or went.
-#[derive(Clone)]
-pub(crate) struct Art(Rc<Decoded>);
-
-impl PartialEq for Art {
-    fn eq(&self, other: &Art) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Art {
-    pub(super) fn get(&self, id: &str) -> Option<&Image> {
-        self.0.get(id)
-    }
-}
-
-/// One cover. It is another only where the picture is.
-struct Pic(Image);
-
-impl PartialEq for Pic {
-    fn eq(&self, other: &Pic) -> bool {
-        self.0.unique_id() == other.0.unique_id()
-    }
-}
-
-/// Whether the field's cards show.
-#[derive(Clone, Copy, PartialEq)]
-enum Shows {
-    NotYet,
-    Arriving(Entrance),
-    There,
-}
-
-/// What every card of the page is drawn from.
+/// [`Page`], as the component has it.
 #[derive(Clone, PartialEq)]
-pub(crate) struct Cards {
-    pub(super) titles: Rc<Titles>,
-    pub(super) art: Art,
-    host: Rc<str>,
-    /// Titles that are there to bring back and not to play.
-    resting: bool,
-    shows: Shows,
-    /// The title that the cards arrive from.
-    pub(super) anchor: usize,
+pub(crate) enum Shows {
+    Says(Says),
+    Titles(Rc<Cut>),
 }
 
-impl Shows {
-    /// How far a card has arrived at `t`, `steps` from the one they arrive from.
-    fn at(self, steps: usize, t: f64) -> EntranceAt {
-        match self {
-            Shows::NotYet => EntranceAt {
-                travel: 0.0,
-                fade: 0.0,
-            },
-            Shows::Arriving(entrance) => entrance.at(steps, t),
-            Shows::There => EntranceAt::SETTLED,
-        }
-    }
+/// A pill that opens a sheet: what it is set to stands in it.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Set {
+    of: Choice,
+    to: Option<String>,
 }
 
-/// A card's ink: whole, or resting on a hidden shelf.
-fn dim(resting: bool, focused: bool) -> f32 {
-    match resting {
-        false => CardState::Live.share(focused),
-        true => CardState::Resting.share(focused),
-    }
+/// The rows of a sheet under their heading: what each picks, its words, and whether it is what applies.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Group {
+    of: Choice,
+    rows: Vec<(Pick, String, bool)>,
 }
 
-impl Cards {
-    /// How far a card has arrived at `t`, `steps` from the one they arrive from.
-    pub(super) fn arrived(&self, steps: usize, t: f64) -> EntranceAt {
-        self.shows.at(steps, t)
-    }
-
-    /// They arrive or will.
-    pub(super) fn arrive(&self) -> bool {
-        self.shows != Shows::There
-    }
-
-    pub(super) fn dim(&self, focused: bool) -> f32 {
-        dim(self.resting, focused)
-    }
-}
-
-/// A chip after the pills: its words, and the face of who plays there where that is a choice.
-type Chip = (String, Option<Option<ProfilePick>>);
-
-/// `on` is where focus shows. `waits`: nothing can show yet. `state` is what a list that is not
-/// ready says, and whether that is because it loads.
+/// `on` is what has focus, by its name in the tree, and `at` the place of the title that the line of
+/// covers stands at.
 #[component]
 pub(crate) fn View(
-    stack: Rc<Stack>,
-    cards: Cards,
-    cursor: usize,
-    on: Option<Zone>,
-    sectioned: bool,
-    barred: bool,
-    waits: bool,
-    applied: [usize; 2],
-    chips: Vec<Chip>,
-    state: (String, String, bool),
+    shows: Shows,
+    on: Option<String>,
+    at: usize,
+    covers: Shown,
+    /// The titles stand in one line.
+    line: bool,
+    /// What the page of the tab has over its titles, and one over that has not.
+    find: Option<Query>,
+    options: Vec<Set>,
+    /// The pill of what is hidden for a profile.
+    hides: Option<String>,
+    index: Option<Index>,
+    /// Back clears the search.
+    clears: bool,
+    sheet: Option<Vec<Group>>,
+    menu: Option<title_menu::ViewProps>,
 ) -> Element {
-    let mut wide = use_signal(|| 0.0);
-    let mut high = use_signal(|| 0.0);
-    if waits {
-        let on = on == Some(Zone::Grid);
-        return waiting(cursor, stack.stops.contains(&Line::Grid), on, None);
-    }
-    let form = Form {
-        len: stack.titles.view.len(),
-        lead: stack.titles.lead,
-        shelf: stack.shelf,
-        embedded: false,
-        sectioned,
-        barred,
+    use_messages(Msg::Menu);
+    let mut room = use_signal(|| (0.0, 0.0));
+    // The line goes by the cover it stands at, which is nowhere near a filter on a narrow page: Down from
+    // the row over it goes to that cover, and Up to the filter that applies.
+    let narrow = Width::of(room().0) == Width::Narrow;
+    let row = |on: &String| on.starts_with('\0') || on == SEARCH && !narrow;
+    let (comes, leaves) = match (&shows, &find, &on) {
+        (Shows::Titles(cut), Some(q), Some(on)) if line && q.typing.is_none() => (
+            row(on) && !cut.titles.is_empty(),
+            (narrow && cut.place(on).is_some()).then(|| cut.filter.name()),
+        ),
+        _ => (false, None),
     };
-    let geom = Geom::new((wide(), high()), form);
-    let cols = geom.shape.cols;
-    let field = stack.zone == Zone::Grid;
-    let page = match geom.short {
-        true => Page::Fades(space::CARD_GAP as f32),
-        false => Page::Whole,
-    };
-    // Where no whole row of cards stands above it, the band shows only for a shelf's cover, which has
-    // no caption of its own: every other item names itself under its picture.
-    let named = geom.band_room || (stack.shelf && field);
-    let key = |line: Line| match line {
-        Line::Bar => "bar",
-        Line::Chips => "chips",
-        Line::Band(at) => stack.bands[at].section.id(),
-        Line::Grid if stack.shelf => "shelf",
-        Line::Grid => "grid",
-        Line::State => "state",
-    };
-    let lines = stack.lines.iter().map(|&line| match line {
-        Line::Bar => rsx! {
-            column { key: "{key(line)}", whole: 0.0, edge: true, height: BAR_H + BAR_AIR,
-                Bar {
-                    all: Choice::all(&stack.titles),
-                    applied,
-                    on: on.and_then(|z| match z { Zone::Bar(i) => Some(i), _ => None }),
+    rsx! {
+        column {
+            id: PAGE,
+            fill: true,
+            grow: true,
+            least: 0.0,
+            onroom: move |e: Event<(f64, f64)>| {
+                if *room.peek() != *e.data() {
+                    room.set(*e.data());
                 }
+            },
+            onsecondary: |_| send(Msg::Options),
+            ontertiary: |_| send(Msg::Details),
+            onjump: |e: Event<isize>| send(Msg::Jump(*e.data())),
+            onback: move |_| if clears { send(Msg::Clear) },
+            onmove: move |e: Event<MenuDir>| match (*e.data(), &leaves) {
+                (MenuDir::Down, _) if comes => send(Msg::Down),
+                (MenuDir::Up, Some(filter)) => send(Msg::Go(filter.clone())),
+                _ => {}
+            },
+            {match shows {
+                Shows::Says(says) => rsx! { NoTitles { says, on } },
+                Shows::Titles(cut) => rsx! {
+                    Titles { cut, on, at, covers, line, find, options, hides, index, room: room() }
+                },
+            }}
+            if let Some(groups) = sheet {
+                Choices { groups, clear: filters_high(room()) }
             }
-        },
-        Line::Chips => rsx! {
-            column { key: "{key(line)}", whole: 0.0, edge: true, height: CHIP_AIR + CHIP_H + BAND_AIR,
-                column { height: CHIP_AIR }
-                Chips { chips: chips.clone(), on }
+            if let Some(menu) = menu {
+                title_menu::View { ..menu }
             }
-        },
-        Line::Band(at) => rsx! {
-            Row {
-                key: "{key(line)}",
-                bands: stack.bands.clone(),
-                at,
-                cards: cards.clone(),
-                geom,
-                on: on.and_then(|z| match z { Zone::Band { band, item } if band == at => Some(item), _ => None }),
+        }
+    }
+}
+
+#[component]
+fn NoTitles(says: Says, on: Option<String>) -> Element {
+    let acts: Vec<_> = says.acts.iter().map(|a| a.act()).collect();
+    let on = acts.iter().position(|a| on.as_deref() == Some(a.id));
+    let ids: Rc<[&'static str]> = acts.iter().map(|a| a.id).collect();
+    let does = says.acts;
+    rsx! {
+        SaysPage {
+            icon: says.icon,
+            quiet: says.icon == "moon",
+            sentence: says.sentence,
+            line: says.line,
+            waits: says.waits,
+            acts,
+            on,
+            onpress: move |i: usize| send(Msg::Do(does[i])),
+            onfocus: move |i: usize| send(Msg::Reached(ids[i].to_owned())),
+        }
+    }
+}
+
+#[component]
+fn Titles(
+    cut: Rc<Cut>,
+    on: Option<String>,
+    at: usize,
+    covers: Shown,
+    line: bool,
+    find: Option<Query>,
+    options: Vec<Set>,
+    hides: Option<String>,
+    index: Option<Index>,
+    room: (f64, f64),
+) -> Element {
+    let finds = find.is_some();
+    let typing = find.as_ref().is_some_and(|f| f.typing.is_some());
+    let titled = on.as_ref().is_some_and(|on| cut.place(on).is_some());
+    let past = beside(&cut, &options, hides.is_some(), Width::of(room.0)).filter(|_| finds);
+    let from = on.clone();
+    let onmove = move |e: Event<MenuDir>| {
+        let past = past.as_ref().map(|[first, last]| match *e.data() {
+            MenuDir::Left => Some(first),
+            MenuDir::Right => Some(last),
+            MenuDir::Up | MenuDir::Down => None,
+        });
+        if let Some((_, to)) = past.flatten().filter(|(end, _)| *end == from) {
+            send(Msg::Go((*to).to_owned()));
+        }
+    };
+    let filters = finds.then(|| {
+        rsx! { Filters { cut: cut.clone(), on: on.clone(), hides } }
+    });
+    let more = finds.then(|| {
+        rsx! {
+            Opens { of: Choice::All, label: String::new(), to: None, on: on.clone() }
+        }
+    });
+    let options = finds.then(|| {
+        rsx! {
+            for set in options {
+                Opens { key: "{set.of.name()}", of: set.of, label: set.of.label(), to: set.to, on: on.clone() }
             }
-        },
-        Line::Grid => match geom.shelf {
-            Some(shape) => rsx! {
-                column { key: "{key(line)}", whole: 0.0, edge: true,
-                    Shelf {
-                        cards: cards.clone(),
-                        shape,
-                        avail: geom.avail,
-                        cursor,
-                        on: on == Some(Zone::Grid),
-                        centred: !sectioned,
+        }
+    });
+    let lettered = index.is_some();
+    let none = cut.titles.is_empty() && cut.decks.is_empty();
+    rsx! {
+        column { fill: true, grow: true, least: 0.0, onmove,
+            BrowsePage {
+                search: find,
+                filters,
+                options,
+                more,
+                letters: index,
+                onsearch: |()| send(Msg::Search),
+                onsearchfocus: |()| send(Msg::Reached(SEARCH.into())),
+                ontyped: |typed| send(Msg::Typed(typed)),
+                onletter: |i| send(Msg::Letter(i)),
+                if room.1 <= 0.0 {
+                    // Its covers go by its height.
+                } else if none {
+                    Nothing { cut }
+                } else if !cut.decks.is_empty() {
+                    Decks { cut, covers, on, width: room.0 }
+                } else if line && !typing {
+                    Coverflow {
+                        titles: cut.titles.clone(), covers, at, on: titled, room: room.1,
+                        onpick: |_| send(Msg::Open),
+                        onfocus: |i| send(Msg::At(i)),
+                        onstep: |by| send(Msg::Step(by)),
+                    }
+                } else {
+                    Grid {
+                        titles: cut.titles.clone(),
+                        covers,
+                        on: titled.then_some(at),
+                        letters: lettered,
+                        high: room.1,
+                        words: if typing { Words::Always } else { Words::Focus },
+                        onpick: |_| send(Msg::Open),
+                        onfocus: |i| send(Msg::At(i)),
                     }
                 }
-            },
-            None => rsx! {
-                Grid {
-                    key: "{key(line)}",
-                    cards: cards.clone(),
-                    geom,
-                    cursor,
-                    on: on == Some(Zone::Grid),
-                    named: sectioned,
-                }
-            },
-        },
-        Line::State => rsx! {
-            State {
-                key: "{key(line)}",
-                state: state.clone(),
-                action: stack.action,
-                high: geom.state_h,
-                on: on == Some(Zone::State),
-            }
-        },
-    });
-    rsx! {
-        column {
-            grow: true,
-            onroom: move |e: Event<(f64, f64)>| high.set(e.data().1),
-            // Along a line that scrolls sideways the tree steps by itself.
-            onmove: move |e: Event<MenuDir>| {
-                if field || matches!(*e.data(), MenuDir::Up | MenuDir::Down) {
-                    send(Msg::Go(*e.data(), cols));
-                }
-            },
-            onjump: move |e: Event<isize>| send(Msg::Jump(*e.data(), cols)),
-            onwheel: move |e: Event<isize>| send(Msg::Wheel(*e.data(), cols)),
-            onsecondary: |_| send(Msg::Options),
-            scroll {
-                id: PAGE,
-                grow: true,
-                follow: Follow::Shown(geom.breath as f32),
-                page,
-                {lines}
-                // The last row clears the band.
-                column {
-                    edge: true,
-                    height: geom.heading_h,
-                    onroom: move |e: Event<(f64, f64)>| wide.set(e.data().0),
-                }
-            }
-            if geom.tray > 0.0 {
-                column { id: named.then_some(BAND), height: geom.tray }
             }
         }
     }
 }
 
-/// The spinner alone, before any card can show, `high` or as tall as there is room. With a title to
-/// play it takes focus for the one the page opens on: OK plays that before its card shows.
-fn waiting(cursor: usize, plays: bool, on: bool, high: Option<f64>) -> Element {
-    rsx! {
-        paint {
-            id: title_id(cursor),
-            grow: high.is_none(),
-            height: high,
-            focusable: plays.then_some(0.0),
-            bare: true,
-            autofocus: on,
-            painter: Painted::new(Loading),
-            onmove: |e: Event<MenuDir>| send(Msg::Go(*e.data(), 0)),
-            onactivate: |_| send(Msg::Open),
-        }
-    }
-}
-
-/// The games under the hosts on Home. `room` is what the hosts leave of the page while that stands
-/// at its start: the covers fit in there, and keep that size wherever the page goes. The page is
-/// Home's own, so a finger, a wheel and focus go from the hosts to the games in one scroll.
-#[component]
-pub(crate) fn Under(games: ViewProps, room: f64) -> Element {
-    let mut wide = use_signal(|| 0.0);
-    let ViewProps {
-        stack,
-        cards,
-        cursor,
-        on,
-        barred,
-        waits,
-        state,
-        ..
-    } = games;
-    let (on, field) = (on.is_some(), stack.stops.contains(&Line::Grid));
-    if waits {
-        return waiting(cursor, field || on, on, Some(room));
-    }
-    let form = Form {
-        len: stack.titles.view.len(),
-        lead: stack.titles.lead,
-        embedded: true,
-        barred,
-        ..Form::default()
+/// The first and the last filter, and what stands beside each of them: the search field and the first
+/// option. The filters scroll, and a step past their end goes nowhere by itself. On a narrow page they
+/// have a row of their own.
+fn beside(
+    cut: &Cut,
+    options: &[Set],
+    hides: bool,
+    width: Width,
+) -> Option<[(Option<String>, &'static str); 2]> {
+    let name = |pill: Option<&Shelved>| pill.map(|p| p.filter.name());
+    let last = match hides {
+        true => Some(HIDDEN.to_owned()),
+        false => name(cut.pills.last()),
     };
-    let geom = Geom::new((wide(), room), form);
-    let cols = geom.shape.cols;
-    rsx! {
-        column {
-            onmove: move |e: Event<MenuDir>| send(Msg::Go(*e.data(), cols)),
-            onjump: move |e: Event<isize>| send(Msg::Jump(*e.data(), cols)),
-            onwheel: move |e: Event<isize>| send(Msg::Wheel(*e.data(), cols)),
-            onsecondary: |_| send(Msg::Options),
-            if field {
-                Grid { cards, geom, cursor, on, named: false }
-            } else if stack.lines.contains(&Line::State) {
-                State { state, action: stack.action, high: geom.state_h, on: false }
-            }
-            // A page with nothing to walk has nothing to scroll.
-            column {
-                edge: true,
-                height: if field { geom.heading_h } else { 0.0 },
-                onroom: move |e: Event<(f64, f64)>| wide.set(e.data().0),
-            }
-        }
-    }
-}
-
-/// What a list that is not ready says, in the middle of what shows of its block, `high`: a phone's
-/// first screenful still says it.
-#[component]
-fn State(
-    state: (String, String, bool),
-    action: Option<StateAction>,
-    high: f64,
-    on: bool,
-) -> Element {
-    let mut shows = use_signal(|| f64::INFINITY);
-    let (title, line, loads) = state;
-    rsx! {
-        column {
-            whole: 0.0,
-            edge: true,
-            height: high,
-            onshows: move |e: Event<f64>| shows.set(*e.data()),
-            column { height: shows().min(high),
-                Notice {
-                    lead: if loads { notice::Lead::Spinner } else { notice::Lead::None },
-                    title,
-                    line,
-                    buttons: action.map(|a| a.label().to_owned()).into_iter().collect::<Vec<_>>(),
-                    autofocus: on,
-                    id: "state",
-                    onpick: |_| send(Msg::Open),
-                    onfocus: |_| send(Msg::Reached(Zone::State, 0)),
-                }
-            }
-        }
-    }
-}
-
-/// The host pill, then what else there is to choose for the page.
-#[component]
-fn Chips(chips: Vec<Chip>, on: Option<Zone>) -> Element {
-    rsx! {
-        scroll {
-            sideways: true,
-            follow: Follow::Current,
-            beyond: LINE_PAST,
-            height: CHIP_H,
-            gap: CHIP_GAP,
-            for (i, (label, face)) in chips.into_iter().enumerate() {
-                Pill {
-                    key: "{i}",
-                    id: "chip {i}",
-                    label,
-                    lead: face.map(kit::Lead::Face),
-                    trail: (i == 0).then_some(kit::Trail::Chevron),
-                    autofocus: on == Some(Zone::Chip(i)),
-                    aims: on == Some(Zone::Chip(i)),
-                    onpress: |()| send(Msg::Open),
-                    onfocus: move |()| send(Msg::Reached(Zone::Chip(i), 0)),
-                }
-            }
-        }
-    }
-}
-
-/// A section's row: its heading over items that scroll sideways. `on`: this one has focus.
-#[component]
-fn Row(bands: Rc<Vec<Band>>, at: usize, cards: Cards, geom: Geom, on: Option<usize>) -> Element {
-    let Band { section, items } = &bands[at];
-    let size = geom.item(*section);
-    let corner = match section {
-        Section::Desktops => DESK_CORNER,
-        Section::Collections => TILE_CORNER,
-        _ => corner::COVER,
+    let next = match width {
+        Width::Wide => options.first()?.of,
+        Width::Medium => Choice::All,
+        Width::Narrow => return None,
     };
-    let stat = (*section == Section::Recent).then_some(SortKey::Recent);
-    let items = items.iter().enumerate().map(|(i, item)| {
-        let painter = match item {
-            Item::Desktop(h) => Painted::new(Desk(h.clone())),
-            Item::Game(g) => Painted::new(Poster {
-                stat,
-                ..Poster::of(&cards, *g, &geom)
-            }),
-            Item::Collection(c) => Painted::new(Deck {
-                titles: cards.titles.clone(),
-                at: *c,
-                art: cards.art.clone(),
-            }),
-        };
+    Some([(name(cut.pills.first()), SEARCH), (last, next.name())])
+}
+
+/// The pills that narrow the page, and the one that leads to what is hidden for a profile.
+#[component]
+fn Filters(cut: Rc<Cut>, on: Option<String>, hides: Option<String>) -> Element {
+    let has = move |name: &str| on.as_deref() == Some(name);
+    rsx! {
+        for pill in cut.pills.iter().cloned() {
+            Pill {
+                key: "{pill.filter.name()}",
+                id: pill.filter.name(),
+                size: Size::Filter,
+                label: pill.label,
+                trail: Trail::Count(pill.count.to_string()),
+                chosen: pill.filter == cut.filter,
+                autofocus: has(&pill.filter.name()),
+                onpress: { let to = pill.filter.clone(); move |()| send(Msg::Narrow(to.clone())) },
+                onfocus: move |()| send(Msg::Reached(pill.filter.name())),
+            }
+        }
+        if let Some(label) = hides {
+            Pill {
+                key: "{HIDDEN}",
+                id: HIDDEN,
+                size: Size::Filter,
+                label,
+                autofocus: has(HIDDEN),
+                onpress: |()| send(Msg::Hidden),
+                onfocus: |()| send(Msg::Reached(HIDDEN.into())),
+            }
+        }
+    }
+}
+
+/// A pill that opens a sheet. The one for all choices is round and says nothing.
+#[component]
+fn Opens(of: Choice, label: String, to: Option<String>, on: Option<String>) -> Element {
+    let icon = by_name("sliders-horizontal").filter(|_| of == Choice::All);
+    rsx! {
+        Pill {
+            id: of.name(),
+            size: Size::Filter,
+            label,
+            lead: icon.map(Lead::Icon),
+            trail: to.map(Trail::Count),
+            autofocus: on.as_deref() == Some(of.name()),
+            onpress: move |()| send(Msg::Sheet(of)),
+            onfocus: move |()| send(Msg::Reached(of.name().into())),
+        }
+    }
+}
+
+/// The search or the age limit leaves nothing. The filters over it stay, so there is a way back.
+#[component]
+fn Nothing(cut: Rc<Cut>) -> Element {
+    let query = cut.from.query.trim();
+    let line = match (query.is_empty(), cut.age) {
+        (false, _) => Some(c::lib_no_match_body(query)),
+        (true, Some(age)) => Some(c::lib_age_no_match_body(age.name())),
+        (true, None) => None,
+    };
+    rsx! {
+        Statement { sentence: c::lib_no_matches(), line, style: crate::theme::Type::NAME }
+    }
+}
+
+/// The collections, as many tiles across as the page has room for.
+#[component]
+fn Decks(cut: Rc<Cut>, covers: Shown, on: Option<String>, width: f64) -> Element {
+    let (cols, wide) = tiles_across(width);
+    let rows = cut.decks.chunks(cols).map(|row| {
         rsx! {
-            Target {
-                key: "{i}",
-                id: "{section.id()} {i}",
-                zone: Zone::Band { band: at, item: i },
-                on: on == Some(i),
-                size,
-                corner,
-                painter,
+            row { key: "{row[0].name}", gap: space::GRID_GAP,
+                for deck in row {
+                    CollectionTile {
+                        key: "{deck.name}",
+                        id: deck.name.clone(),
+                        name: deck.of.label.clone(),
+                        line: c::lib_collection_titles(deck.of.count as u64),
+                        kind: deck.of.kind(),
+                        width: wide,
+                        covers: cut.fan(&deck.of, &covers),
+                        on: on.as_ref() == Some(&deck.name),
+                        onpick: |()| send(Msg::Open),
+                        onfocus: {
+                            let name = deck.name.clone();
+                            move |()| send(Msg::Reached(name.clone()))
+                        },
+                    }
+                }
             }
         }
     });
     rsx! {
-        column { whole: 0.0, edge: true,
-            {heading(Some(section.label()), BAND_HEADING * BAND_BASE, BAND_HEADING)}
-            scroll {
-                sideways: true,
-                follow: Follow::Current,
-                beyond: LINE_PAST,
-                height: size.1,
-                gap: GRID_GAP,
-                {items}
-            }
-            column { height: BAND_AIR }
-        }
+        column { fill: true, gap: space::GRID_GAP, {rows} }
     }
 }
 
-/// The titles as a grid, the ones that lead it in rows of their own. `on`: title `cursor` has focus.
+/// The sheet of a pill: its choices, the one that applies marked and first in focus. The sheet of all of
+/// them has each group under its heading.
 #[component]
-fn Grid(
-    cards: Cards,
-    geom: Geom,
-    cursor: usize,
-    on: bool,
-    /// Among the tab's rows the grid is named like the rest.
-    named: bool,
-) -> Element {
-    let shape = geom.shape;
-    let split = (shape.split > 0).then(|| shape.split_row());
-    let games = pf_l10n::client::lib_section_games();
-    let first = match split {
-        Some(_) => Some(pf_l10n::client::lib_section_launchers()),
-        None => named.then_some(games),
+fn Choices(groups: Vec<Group>, clear: f64) -> Element {
+    let title = match &groups[..] {
+        [one] => one.of.label(),
+        _ => Choice::All.label(),
     };
-    let base = geom.heading_h * GRID_BASE;
-    let (above, under) = (split.unwrap_or(shape.rows()), split);
+    let several = groups.len() > 1;
     rsx! {
-        column {
-            edge: true,
-            recoil: Recoil::Drawn,
-            {heading(first, base, geom.heading_h)}
-            Rows { cards: cards.clone(), geom, from: 0, to: above, cursor, on }
-            if let Some(split) = under {
-                {heading(Some(games), ROW_GAP + base, ROW_GAP + geom.heading_h)}
-                Rows { cards, geom, from: split, to: shape.rows(), cursor, on }
-            }
-            column { height: ROW_GAP }
-        }
-    }
-}
-
-/// The rows `from..to` of the grid, held while they are near what shows.
-#[component]
-fn Rows(cards: Cards, geom: Geom, from: usize, to: usize, cursor: usize, on: bool) -> Element {
-    let mut span = use_signal(Span::default);
-    let (shape, count) = (geom.shape, to - from);
-    let at = shape.cell_of(cursor).0.saturating_sub(from).min(count);
-    let anchor = shape.cell_of(cards.anchor.min(shape.len.saturating_sub(1)));
-    let sort = cards.titles.cut.sort;
-    let cell = |row: usize, col: usize| {
-        let i = shape.row_start(row) + col;
-        let poster = Poster {
-            stat: Some(sort),
-            resting: cards.resting,
-            shows: cards.shows,
-            steps: ROW_STEPS * anchor.0.abs_diff(row) + anchor.1.abs_diff(col),
-            ..Poster::of(&cards, cards.titles.view[i], &geom)
-        };
-        rsx! {
-            Target {
-                key: "{col}",
-                id: title_id(i),
-                zone: Zone::Grid,
-                i,
-                on: on && i == cursor,
-                size: (geom.cover.0, geom.card_h),
-                corner: corner::COVER,
-                painter: Painted::new(poster),
-                leaves: shape.cols,
-            }
-        }
-    };
-    rsx! {
-        window {
-            count,
-            extent: geom.card_h,
-            gap: ROW_GAP,
-            onrange: move |e: Event<Span>| span.set(*e.data()),
-            for r in span().with(at, count) {
-                row {
-                    key: "{r}",
-                    at: r,
-                    gap: geom.pitch - geom.cover.0,
-                    // The first one shows with the heading over it.
-                    whole: if from + r == 0 { geom.heading_h } else { 0.0 },
-                    {(0..shape.row_len(from + r)).map(|col| cell(from + r, col))}
+        Sheet {
+            title,
+            width: size::SHEET_W,
+            shape: Shape::Rows,
+            clear,
+            onclose: |()| send(Msg::Shut),
+            scroll { least: 0.0, gap: space::LIST_ROW_GAP,
+                for (g, group) in groups.into_iter().enumerate() {
+                    if several {
+                        Heading { key: "{group.of.name()}", words: group.of.label(), inside: true }
+                    }
+                    for (i, (pick, label, applies)) in group.rows.into_iter().enumerate() {
+                        Row {
+                            key: "{group.of.name()} {i}",
+                            id: "{group.of.name()} {i}",
+                            label,
+                            end: if applies { End::Check } else { End::None },
+                            chosen: applies,
+                            autofocus: g == 0 && applies,
+                            onpick: move |()| send(Msg::Pick(pick)),
+                        }
+                    }
                 }
             }
         }
-    }
-}
-
-/// What focus can stand on beside a pill. A press on the one with focus is OK, and on another only
-/// brings focus there: `on` is that before the press. `leaves` is how many columns the grid has
-/// where the page wants to hear that focus left it.
-#[component]
-pub(super) fn Target(
-    id: String,
-    zone: Zone,
-    /// The title, in the field.
-    #[props(default)]
-    i: usize,
-    on: bool,
-    size: (f64, f64),
-    corner: f64,
-    painter: Painted,
-    leaves: Option<usize>,
-) -> Element {
-    rsx! {
-        paint {
-            id,
-            width: size.0,
-            height: size.1,
-            focusable: corner,
-            autofocus: on,
-            aims: true,
-            painter,
-            onfocus: move |_| send(Msg::Reached(zone, i)),
-            onblur: move |_| leaves.into_iter().for_each(|cols| send(Msg::Left(cols))),
-            onpress: move |e: Event<()>| {
-                if !on {
-                    e.prevent_default();
-                }
-            },
-            onactivate: |_| send(Msg::Open),
-        }
-    }
-}
-
-/// The heading of a band or of the grid, its baseline `base` down in a room `high`. Without words it
-/// is that room.
-fn heading(label: Option<&'static str>, base: f64, high: f64) -> Element {
-    match label {
-        Some(label) => rsx! {
-            paint { height: high, painter: Painted::new(Heading { label, base }) }
-        },
-        None => rsx! {
-            column { height: high }
-        },
-    }
-}
-
-#[derive(PartialEq)]
-struct Heading {
-    label: &'static str,
-    base: f64,
-}
-
-impl Painter for Heading {
-    fn measure(&self, _: &Fonts, _: f64, width: Option<f32>) -> (f32, f32) {
-        (width.unwrap_or(0.0), 0.0)
-    }
-
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let (x, y) = (f64::from(rect.left), f64::from(rect.top) + self.base * k);
-        heading::draw(canvas, ui, fonts, Kind::Band, None, self.label, x, y, k);
-    }
-}
-
-/// The spinner of a list that loads, or whose cards wait for their covers. It turns under Reduce
-/// Motion too: one that stands reads as hung.
-#[derive(PartialEq)]
-struct Loading;
-
-impl Painter for Loading {
-    fn measure(&self, _: &Fonts, _: f64, width: Option<f32>) -> (f32, f32) {
-        (width.unwrap_or(0.0), 0.0)
-    }
-
-    fn reads_clock(&self, _: bool) -> bool {
-        true
-    }
-
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
-        let (cx, cy) = (f64::from(rect.center_x()), f64::from(rect.center_y()));
-        let (words, ink) = (pf_l10n::client::lib_loading(), ui.ink(Tone::THIRD));
-        let wide = f64::from(rect.width()) * 0.8;
-        (fonts.at(Type::BODY, k)).centered(canvas, words, ink, cx, cy + 26.0 * k, wide);
-        crate::theme::spinner(canvas, ui, cx, cy - 26.0 * k, 22.0 * k, look.t);
-    }
-}
-
-/// A title's card. Its title is in full ink while it has focus.
-#[derive(PartialEq)]
-struct Poster {
-    titles: Rc<Titles>,
-    game: usize,
-    art: Option<Pic>,
-    host: Rc<str>,
-    /// The poster's height, and the caption's width where that is wider than the poster.
-    high: f64,
-    caption_w: f64,
-    /// The sort whose figure its meta line ends with.
-    stat: Option<SortKey>,
-    resting: bool,
-    shows: Shows,
-    /// How many steps after the first card it arrives.
-    steps: usize,
-}
-
-impl Poster {
-    /// Title `game` of `cards`, there already.
-    fn of(cards: &Cards, game: usize, geom: &Geom) -> Poster {
-        Poster {
-            art: (cards.art.get(&cards.titles.games[game].id)).map(|i| Pic(i.clone())),
-            titles: cards.titles.clone(),
-            game,
-            host: cards.host.clone(),
-            high: geom.cover.1,
-            caption_w: geom.caption_w,
-            stat: None,
-            resting: false,
-            shows: Shows::There,
-            steps: 0,
-        }
-    }
-
-    /// The figure of the sort for the meta line, if the title has one.
-    fn figure(&self) -> Option<String> {
-        let s = self.titles.games[self.game].stats.as_ref()?;
-        match self.stat? {
-            SortKey::Recent if s.last_played_unix_ms > 0 => {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64);
-                let since = now.saturating_sub(s.last_played_unix_ms);
-                Some(crate::library::ago(since))
-            }
-            SortKey::PlayTime if s.play_time_ms >= 60_000 => {
-                let min = s.play_time_ms / 60_000;
-                Some(match min {
-                    0..60 => pf_l10n::client::lib_played_minutes(min),
-                    _ => pf_l10n::client::lib_played_hours(min / 60),
-                })
-            }
-            _ => None,
-        }
-    }
-}
-
-impl Painter for Poster {
-    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
-        (0.0, 0.0)
-    }
-
-    fn reads_clock(&self, _: bool) -> bool {
-        self.shows != Shows::There
-    }
-
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
-        let game = &self.titles.games[self.game];
-        let ent = self.shows.at(self.steps, look.t);
-        let scale = (ENTER_SCALE + (1.0 - ENTER_SCALE) * ent.travel) as f32;
-        let rise = ((1.0 - ent.travel) * ENTER_RISE * k) as f32;
-        let (cx, cy) = (rect.center_x(), rect.center_y());
-        canvas.save();
-        canvas.translate((cx, cy + rise));
-        canvas.scale((scale, scale));
-        canvas.translate((-cx, -cy));
-        let figure = self.figure();
-        let card = Card {
-            game,
-            art: self.art.as_ref().map(|p| &p.0),
-            title: &game.title,
-            meta: &card::meta(game, &self.host, figure.as_deref()),
-            focused: look.on,
-            caption_w: self.caption_w * k,
-        };
-        let ink = dim(self.resting, look.on);
-        card.paint(
-            canvas,
-            ui,
-            fonts,
-            rect,
-            self.high * k,
-            k,
-            ent.fade as f32 * ink,
-        );
-        canvas.restore();
-    }
-}
-
-/// A host's desktop.
-#[derive(PartialEq)]
-struct Desk(Box<HostRow>);
-
-impl Painter for Desk {
-    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
-        (0.0, 0.0)
-    }
-
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        card::desk_tile(canvas, ui, fonts, &self.0, rect, k);
-    }
-}
-
-/// A collection, with a deck of its covers.
-#[derive(PartialEq)]
-struct Deck {
-    titles: Rc<Titles>,
-    at: usize,
-    art: Art,
-}
-
-impl Painter for Deck {
-    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
-        (0.0, 0.0)
-    }
-
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let (t, art) = (&self.titles, &self.art.0);
-        paint_tile(
-            canvas,
-            ui,
-            fonts,
-            &t.collections[self.at],
-            &t.games,
-            art,
-            rect,
-            k,
-        );
     }
 }
 
 impl Library {
-    /// Where `tree` drew title `id` of the field, for a launch hold to grow out of. Empty where it did
-    /// not.
-    pub(crate) fn tile_rect(&self, id: &str, tree: &Tree) -> Rect {
-        let at = self.last().and_then(|t| t.find(id));
-        let drawn = at.and_then(|i| tree.drawn(&title_id(i)));
-        drawn.unwrap_or_else(Rect::new_empty)
-    }
-
-    /// The decoded poster of title `id`, for the launch hold over this page.
-    pub(crate) fn poster(&self, id: &str) -> Option<&Image> {
-        self.covers.poster(id)
-    }
-
-    /// Warm-up only: `art` for the titles, bare leading tiles and every third title, so the
-    /// warm-up draws each placeholder beside covers. The entrance runs as on a first visit;
-    /// both are programs the GPU would otherwise compile then.
-    pub(crate) fn warm(&mut self, art: &Image) {
-        let Some(titles) = self.last() else {
-            return;
+    /// The rows of the sheet that is up.
+    fn groups(&self, cut: &Cut, ctx: &Ctx) -> Option<Vec<Group>> {
+        let sheet = self.sheet?;
+        let of = match sheet {
+            Choice::All => self.options(cut),
+            one => vec![one],
         };
-        let covers = Rc::make_mut(&mut self.covers.art);
-        for (i, g) in titles.games.iter().enumerate() {
-            if !g.leads() && i % 3 != 2 {
-                covers.insert(g.id.clone(), art.clone());
-            }
-        }
-    }
-
-    /// What the state card says, and whether the list still loads.
-    pub(super) fn says(&self, stack: &Stack) -> (String, String, bool) {
-        let (title, line) = match &stack.phase {
-            LibraryPhase::Error { title, body, .. } => (title.clone(), body.clone()),
-            LibraryPhase::Empty => match &self.hidden {
-                Some(h) => (
-                    pf_l10n::client::lib_hidden_for(&h.name),
-                    pf_l10n::client::lib_hidden_none(&h.name),
-                ),
-                None => (
-                    pf_l10n::client::lib_empty_title().into(),
-                    pf_l10n::client::lib_empty_body().into(),
-                ),
-            },
-            LibraryPhase::Ready if self.finds_nothing(&stack.titles) => (
-                pf_l10n::client::lib_no_matches().into(),
-                match (&self.query, stack.titles.age) {
-                    (None, Some(limit)) => pf_l10n::client::lib_age_no_match_body(limit.name()),
-                    (query, _) => {
-                        pf_l10n::client::lib_no_match_body(query.as_deref().unwrap_or_default())
-                    }
-                },
-            ),
-            _ => {
-                let loads = pf_l10n::client::lib_loading();
-                return (String::new(), loads.into(), true);
-            }
+        let sort = Library::sort(ctx);
+        let view = Library::arrangement(ctx);
+        let rows = |of: Choice| match of {
+            Choice::Sort => (SortKey::ALL.into_iter())
+                .map(|s| (Pick::Sort(s), s.label().to_owned(), s == sort))
+                .collect(),
+            Choice::View => [LibraryView::Grid, LibraryView::Shelf]
+                .map(|v| (Pick::View(v), v.label().to_owned(), v == view))
+                .into(),
+            Choice::Age => std::iter::once(None)
+                .chain(cut.limits.iter().copied().map(Some))
+                .map(|a| (Pick::Age(a), age_label(a), a == cut.age))
+                .collect(),
+            Choice::All => Vec::new(),
         };
-        (title, line, false)
+        Some(
+            of.into_iter()
+                .map(|of| Group { of, rows: rows(of) })
+                .collect(),
+        )
     }
 }
 
@@ -995,72 +420,93 @@ impl Drawn for Library {
     const COMPONENT: fn(ViewProps) -> Element = View;
 
     fn props(&self, ctx: &Ctx) -> ViewProps {
-        let stack = self.stack(ctx);
-        let (shows, anchor) = match self.arrival {
-            Arrival::Waits(_) => (Shows::NotYet, 0),
-            Arrival::Began(entrance, anchor) if entrance.done(ctx.t) => (Shows::There, anchor),
-            Arrival::Began(entrance, anchor) => (Shows::Arriving(entrance), anchor),
+        let mut props = ViewProps {
+            shows: Shows::Titles(self.titles(ctx)),
+            on: self.at(ctx),
+            at: 0,
+            covers: self.covers.shown(),
+            line: Library::arrangement(ctx) == LibraryView::Shelf,
+            find: None,
+            options: Vec::new(),
+            hides: None,
+            index: None,
+            clears: self.rooted() && !self.query.is_empty() && self.typing.is_none(),
+            sheet: None,
+            menu: self.menu.props(ctx),
         };
-        let others = (1..stack.chips).filter_map(|i| Some((self.chip_label(i, ctx)?, None)));
-        let chips = std::iter::once(self.host_pill(ctx.hosts, ctx.profiles)).chain(others);
-        ViewProps {
-            cards: Cards {
-                titles: stack.titles.clone(),
-                art: Art(self.covers.art.clone()),
-                host: self.host.name.as_str().into(),
-                resting: self.hidden.is_some(),
-                shows,
-                anchor,
-            },
-            cursor: self.cursor,
-            on: Some(stack.zone),
-            sectioned: self.sectioned(),
-            barred: ctx.ui.glyphs != GlyphStyle::Remote,
-            waits: self.waits(&stack.phase),
-            applied: self.applied(ctx),
-            chips: if self.sectioned() {
-                chips.collect()
-            } else {
-                Vec::new()
-            },
-            state: self.says(&stack),
-            stack: Rc::new(stack),
+        let cut = match self.page(ctx) {
+            Page::Says(says) => {
+                props.shows = Shows::Says(says);
+                return props;
+            }
+            Page::Titles(cut) => cut,
+        };
+        props.at = self.stands(&cut);
+        if let Place::All = self.place {
+            props.find = Some(Query {
+                hint: c::lib_search_titles().into(),
+                text: self.query.clone(),
+                // No event of a pad leads here from elsewhere on the page.
+                key: None,
+                glyphs: GlyphStyle::Letters,
+                typing: self.typing,
+                found: m::console_lib_search_found(cut.view.len(), cut.total),
+            });
+            // Any rating is no limit, and the pill says no more than its name.
+            let limits = |of| of != Choice::Age || cut.age.is_some();
+            let set = |of| Set {
+                of,
+                to: limits(of).then(|| self.set_to(&cut, of, ctx)),
+            };
+            props.options = self.options(&cut).into_iter().map(set).collect();
+            let hides = super::hides_for(ctx, &self.host);
+            props.hides = hides.map(|p| c::lib_hidden_for(&p.display_name));
         }
+        let jumps = self.jumped.is_some() && self.jumped == self.on;
+        let shown = !cut.letters.is_empty();
+        props.index = shown.then(|| Index {
+            letters: cut.letters.clone(),
+            at: cut.letter(props.at),
+            jumps,
+            // The row of large covers runs through the margin.
+            rail: !props.line,
+        });
+        props.sheet = self.groups(&cut, ctx);
+        props.shows = Shows::Titles(cut);
+        props
     }
 
     fn on_change(&self, was: &ViewProps, now: &ViewProps) -> Option<Msg> {
-        (!now.stack.stands_as(&was.stack)).then(|| {
-            Msg::Moved(Was {
-                titles: was.stack.titles.clone(),
-                stops: was.stack.stops.clone(),
-                sections: was.stack.bands.iter().map(|b| b.section).collect(),
-                on: was.on.map(|zone| was.stack.id(zone, was.cursor)),
-            })
+        let tiles = |p: &ViewProps| p.hides.is_some();
+        (was.shows != now.shows || tiles(was) != tiles(now)).then(|| {
+            let cut = match &was.shows {
+                Shows::Titles(cut) => Some(cut.clone()),
+                Shows::Says(_) => None,
+            };
+            Msg::Changed(cut, was.on.clone())
         })
     }
 
     fn on_frame(&self, k: f64, tree: &Tree) -> Option<Msg> {
-        Some(Msg::Frame(k, tree.shows().map(str::to_owned).collect()))
+        let shows = tree.shows().map(str::to_owned).collect();
+        let spot = self.menu.spot(PAGE, k, tree);
+        Some(Msg::Frame(Seen { k, shows, spot }))
     }
 }
 
-/// Where the last frame had things, and the covers, for the shell and for who opened the page.
-impl LibraryScreen {
-    /// The title in focus, for the shell's tray, while its band is there: over the foot of the lines.
-    pub(crate) fn foot_title(&self, ctx: &Ctx) -> Option<shell::Foot> {
-        self.peek().room_from(BAND)?;
-        let band = self.title_band(ctx);
-        Some(shell::Foot {
-            high: FOOT_TITLE_H,
-            title: band.title,
-            subtitle: band.subtitle,
-            note: band.note.map(str::to_owned),
-            detail: None,
-        })
+impl Library {
+    /// The launch hold over this page draws `id`'s cover ([`Covers::keep_cover`]).
+    pub(crate) fn keep_cover(&mut self, id: &str) {
+        if let Some(cut) = self.last() {
+            self.covers.keep_cover(id, &cut.games);
+        }
     }
 
-    /// Takes the decoded covers of the screen that opened this one.
-    pub(crate) fn adopt_art(&mut self, art: impl Into<Rc<Decoded>>) {
-        self.state_mut().covers.art = art.into();
+    /// Warm-up only: every title shows `art`.
+    pub(crate) fn warm(&mut self, art: &Image) {
+        if let Some(cut) = self.last() {
+            let covers = Rc::make_mut(&mut self.covers.art);
+            covers.extend(cut.games.iter().map(|g| (g.id.clone(), art.clone())));
+        }
     }
 }

@@ -1,91 +1,120 @@
-//! What Settings looks like: the strip of sections over the rows of the one on show, and under them
-//! what explains the row with focus. The rows run on under both, on the shell's trays.
+//! What Settings looks like: the sections, the rows of the one on show, and beside them what the row
+//! with focus does. A preset's page looks the same ([`page`]).
 
-use super::rows::{detail, row_icon, RowId, TABS};
+use super::rows::{detail, RowId, TABS};
 use super::{Field, Msg, SettingsScreen, STRIP};
+use crate::screens::home::layout::{Layout, HOME_LAYOUTS};
 use crate::screens::Ctx;
-use crate::view::kit::{Foot, Keyboard, List, Tabs, Typing};
+use crate::view::kit::{
+    AtFoot, ExplainerProps, Keyboard, Looks, RowCards, Scene, SectionsPage, Typing,
+};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
 use pf_client_core::menu_nav::MenuDir;
 use pf_l10n::{client, common, console};
+use std::cell::Cell;
+use std::rc::Rc;
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Shows {
-    tab: usize,
-    /// Focus is on the strip.
-    strip: bool,
-    rows: Vec<RowSpec>,
-    /// The row with focus, or the one that gets it back from the strip.
-    at: usize,
-    /// Its explainer and its icon.
-    words: String,
-    mark: Option<&'static str>,
-    typing: Option<Typing>,
+    pub(crate) sections: Vec<String>,
+    /// The one on show.
+    pub(crate) tab: usize,
+    /// Focus is on it.
+    pub(crate) strip: bool,
+    pub(crate) rows: Vec<RowSpec>,
+    /// The row with focus, or the one that gets it back from the sections.
+    pub(crate) at: usize,
+    /// What that row does. Home's layouts are shown too, by which of them holds.
+    pub(crate) words: String,
+    pub(crate) layout: Option<Layout>,
+    pub(crate) typing: Option<Typing>,
     /// What the open field is called and holds.
-    told: Option<(String, String)>,
+    pub(crate) told: Option<(String, String)>,
     /// Which half second of the console's clock it is. A screen reads the catalog no more often
     /// than that ([`crate::store::SettingsStore::presets`]).
-    half: u64,
+    pub(crate) half: u64,
 }
 
-fn settings(shows: Shows) -> Element {
+/// The sections with the rows of one of them, for a screen that takes [`Msg`].
+pub(crate) fn page(shows: Shows) -> Element {
     let Shows {
+        sections,
         tab,
         strip,
         rows,
         at,
         words,
-        mark,
+        layout,
         typing,
         told,
         half: _,
     } = shows;
-    let names = TABS.iter().map(|(section, _)| section.name().to_owned());
-    // The keyboard brings a tray of its own.
-    let under = !typing.is_some_and(|t| t.drawn());
+    // Rows that take the place of another section's arrive as those did.
+    let first = use_hook(|| Rc::new(Cell::new(Some(tab))));
+    first.set(first.get().filter(|first| *first == tab));
+    let anew = first.get().is_none();
+    let looks = layout.map(|layout| {
+        rsx! {
+            Looks {
+                looks: vec![
+                    (Scene::Rows, HOME_LAYOUTS[0].1()),
+                    (Scene::Picture, HOME_LAYOUTS[1].1()),
+                ],
+                at: usize::from(layout == Layout::Picture),
+            }
+        }
+    });
+    let explains = rows.get(at).map(|row| {
+        ExplainerProps::builder()
+            .title(row.label.clone())
+            .words(words)
+            .children(looks.unwrap_or_else(|| rsx! {}))
+            .build()
+    });
     rsx! {
         column {
+            fill: true,
             grow: true,
-            onjump: |e: Event<isize>| send(Msg::Turn(*e.data())),
+            least: 0.0,
             onback: |_| send(Msg::Back),
             onsecondary: |_| send(Msg::Type),
-            column {
-                fill: true,
-                over: true,
-                onmove: |e: Event<MenuDir>| {
-                    if *e.data() == MenuDir::Down {
-                        send(Msg::Rows);
-                    }
-                },
-                Tabs {
-                    id: STRIP,
-                    labels: names.collect::<Vec<_>>(),
-                    at: tab,
-                    ontab: |to| send(Msg::Show(to)),
-                    onpick: |_| send(Msg::Rows),
-                    onfocus: |_| send(Msg::Strip),
+            // A step aside goes back to the row that was left, not to the nearest one.
+            onmove: move |e: Event<MenuDir>| {
+                if strip && matches!(*e.data(), MenuDir::Right | MenuDir::Down) {
+                    send(Msg::Rows);
                 }
-            }
-            for tab in [tab] {
-                List {
-                    key: "{tab}",
-                    rows: rows.clone(),
-                    at,
-                    waits: strip,
-                    under: true,
-                    typing,
-                    told: told.clone(),
-                    onpick: |i| send(Msg::Choose(i)),
-                    onadjust: |(i, by)| send(Msg::Change(i, by)),
-                    onseek: |(i, to)| send(Msg::Seek(i, to)),
-                    onfocus: |i| send(Msg::On(i)),
-                    ontyped: |typed| send(Msg::Typed(typed)),
+            },
+            SectionsPage {
+                id: STRIP,
+                labels: sections,
+                at: tab,
+                ontab: |to| send(Msg::Show(to)),
+                onpick: |()| send(Msg::Rows),
+                onfocus: |()| send(Msg::Strip),
+                explains,
+                for tab in [tab] {
+                    RowCards {
+                        key: "{tab}",
+                        rows: rows.clone(),
+                        at,
+                        waits: strip,
+                        anew,
+                        typing,
+                        told: told.clone(),
+                        onpick: |i| send(Msg::Choose(i)),
+                        onadjust: |(i, by)| send(Msg::Change(i, by)),
+                        onseek: |(i, to)| send(Msg::Seek(i, to)),
+                        ontertiary: |i| send(Msg::Clear(i)),
+                        onfocus: |i| send(Msg::On(i)),
+                        ontyped: |typed| send(Msg::Typed(typed)),
+                    }
                 }
             }
         }
-        Foot { words, mark, under }
-        Keyboard { rows, typing, ontyped: |typed| send(Msg::Typed(typed)) }
+        AtFoot {
+            Keyboard { rows, typing, ontyped: |typed| send(Msg::Typed(typed)) }
+        }
     }
 }
 
@@ -113,7 +142,7 @@ impl SettingsScreen {
 
 impl Drawn for SettingsScreen {
     type Props = Shows;
-    const COMPONENT: fn(Shows) -> Element = settings;
+    const COMPONENT: fn(Shows) -> Element = page;
 
     fn props(&self, ctx: &Ctx) -> Shows {
         let ids = self.row_ids(ctx);
@@ -136,12 +165,13 @@ impl Drawn for SettingsScreen {
             (name.to_owned(), text.clone())
         });
         Shows {
+            sections: (TABS.iter().map(|(section, _)| section.name().into())).collect(),
             tab: self.tab,
             strip: self.strip,
             rows,
             at,
             words: on.map_or_else(String::new, |id| detail(id, ctx).into_owned()),
-            mark: on.map(row_icon),
+            layout: (on == Some(RowId::HomeLayout)).then(|| Layout::of(ctx.settings)),
             typing: told.is_some().then(|| Typing::digits(ctx.device)),
             told,
             half: (ctx.t * 2.0) as u64,

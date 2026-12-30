@@ -34,6 +34,7 @@ use skia_safe::Rect;
 /// The `#[ignore]` screenshot harnesses and their art.
 mod shots;
 
+mod background;
 mod bar;
 mod board;
 mod consoles;
@@ -43,8 +44,10 @@ mod dump_sides_board;
 mod dump_sides_map;
 mod dump_sides_window;
 mod feel;
+mod games;
 mod guards;
 mod home;
+mod host_page;
 mod launch_hold;
 mod legend;
 mod long_sheet;
@@ -54,8 +57,10 @@ mod profile_gate;
 mod pseudo;
 mod short_sides;
 mod takeover;
+mod title;
 mod trays;
 mod unlock_gate;
+mod wait;
 
 /// The redesign's motion table against `motion_springs` in `console-vectors.json`: each
 /// spring's response and damping, and the press, tab-slide and entrance numbers.
@@ -325,6 +330,7 @@ fn back_climbs_from_settings_rows_to_the_exit_question() {
     s.sync();
     assert!(s.switch_tab(Tab::Settings));
     finish_motion(&mut s);
+    lay_out(&mut s);
     let sections = |s: &Shell| matches!(s.stack.as_slice(), [Screen::Settings(st)] if st.strip_focus_for_test());
     assert!(!s.strip_focus && !sections(&s), "focus starts on the rows");
     s.handle_menu(MenuEvent::Back);
@@ -655,10 +661,10 @@ fn a_leaving_screen_loses_no_command() {
     let cmd = crate::screens::players::PadAction::OrderDone.command("");
     for replaced in [false, true] {
         let home = Screen::Home(HomeScreen::new());
-        let (mut s, _console, _library) = shell(vec![home, searching()]);
+        let (mut s, _console, _library) = shell(vec![home, naming()]);
         frame(&mut s);
         s.apply_nav(match replaced {
-            true => Nav::Replace(Box::new(searching())),
+            true => Nav::Replace(Box::new(naming())),
             false => Nav::Pop,
         });
         frame(&mut s);
@@ -677,12 +683,10 @@ fn a_leaving_screen_loses_no_command() {
     }
 }
 
-/// The search on the first host, its field open.
-fn searching() -> Screen {
-    use crate::screens::search::Search;
-    let device = crate::screens::Device::test();
-    let search = Search::new(&hosts()[0], &Default::default(), &device);
-    Screen::Search(crate::view::Hosted::of(search))
+/// A new preset's name, its field open.
+fn naming() -> Screen {
+    let name = crate::screens::preset::PresetName::new(&crate::screens::Device::test());
+    Screen::PresetName(crate::view::Hosted::of(name))
 }
 
 /// One frame. A component knows its open field, its rows and its keys from its first one on.
@@ -847,6 +851,7 @@ fn a_pairing_result_stays_with_its_own_host() {
         matches!(s.stack.last(), Some(Screen::Pair(_))),
         "B's screen stays"
     );
+    bar::settle(&mut s);
     // Request access is B's first row. It sends nothing while it waits for an answer.
     let ask = |s: &mut Shell| {
         s.handle_menu(MenuEvent::Confirm);
@@ -911,6 +916,7 @@ fn paired_over(under: Screen, root_targets: Option<usize>) -> Shell {
     let stack = vec![under, Screen::Pair(crate::view::Hosted::of(pair))];
     let (mut s, console, _library) = shell(stack);
     s.sync();
+    bar::settle(&mut s);
     s.handle_menu(MenuEvent::Confirm);
     let mut sent = s.bus.drain().into_iter();
     let req = sent.find_map(|c| match c {
@@ -954,65 +960,6 @@ fn focus_settles_in_the_call_that_brings_the_root_back() {
     assert!(!s.strip_focus, "three targets take it back");
 }
 
-/// Y on a pinned card must carry that preset into the library. Falling back to the
-/// host default would ignore the pin, which is why the card exists.
-#[test]
-fn a_pinned_cards_library_launches_with_its_preset() {
-    let mut rows = hosts();
-    let card = HostRow {
-        key: "aa11\u{0}hdr".into(),
-        pin: Some(crate::model::PresetChip {
-            id: "hdr".into(),
-            name: "HDR".into(),
-            accent: None,
-            bitrate_kbps: None,
-            host_screen: None,
-        }),
-        ..rows[0].clone()
-    };
-    rows.insert(1, card);
-    let (mut s, console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    console.set_hosts(rows);
-    draw(&mut s);
-
-    // The preset's tile stands right after the desktop's.
-    s.handle_menu(MenuEvent::Move(MenuDir::Right));
-    s.handle_menu(MenuEvent::JumpForward);
-    finish_motion(&mut s);
-    match s.stack.last() {
-        Some(Screen::Library(l)) => assert_eq!(
-            l.title(),
-            "Living Room PC \u{b7} HDR",
-            "the shelf names the preset it will launch with"
-        ),
-        _ => panic!("Games on a pinned card opens its shelf"),
-    }
-
-    library.set_games(
-        &library.req(),
-        vec![crate::library::LibraryGame {
-            id: "steam:570".into(),
-            title: "Dota 2".into(),
-            store: "steam".into(),
-            ..Default::default()
-        }],
-    );
-    // Down past the Desktops band, which arrives focused and launches nothing.
-    s.handle_menu(MenuEvent::Move(MenuDir::Down));
-    s.handle_menu(MenuEvent::Confirm);
-    match s.take_action() {
-        Some(OverlayAction::Launch { launch, preset, .. }) => {
-            assert_eq!(launch.as_deref(), Some("steam:570"));
-            assert_eq!(
-                preset.as_deref(),
-                Some("hdr"),
-                "the launch carries the pinned card's preset"
-            );
-        }
-        _ => panic!("A on a title raises a launch"),
-    }
-}
-
 /// Primary tile: no one-off preset. The resolver sees `None` and uses the host binding.
 #[test]
 fn a_primary_tiles_library_leaves_the_preset_to_the_binding() {
@@ -1029,6 +976,7 @@ fn a_primary_tiles_library_leaves_the_preset_to_the_binding() {
             ..Default::default()
         }],
     );
+    draw(&mut s);
     s.handle_menu(MenuEvent::Confirm);
     assert!(matches!(
         s.take_action(),
@@ -1107,13 +1055,12 @@ fn a_sleeping_hosts_game_wakes_it_and_then_starts() {
     assert!(s.wake.card().is_none() && console.wake().is_none());
 }
 
-/// The library's Desktop tile wakes a sleeping host as the host's own card does.
+/// Games of a sleeping host has Wake first, which wakes it as Home does.
 #[test]
-fn the_desktop_tile_wakes_a_sleeping_host() {
+fn games_wakes_a_sleeping_host() {
     let host = hosts().remove(1);
-    let (mut s, _console, library) = shell(vec![Screen::Library(LibraryScreen::new(&host))]);
-    library.set_games(&library.req(), Vec::new());
-    s.sync();
+    let (mut s, _console, _library) = shell(vec![Screen::Library(LibraryScreen::new(&host))]);
+    draw(&mut s);
     s.handle_menu(MenuEvent::Confirm);
     assert_eq!(s.takeover(), Some(Takeover::Wake));
     assert!(s.take_action().is_none());
@@ -1225,6 +1172,7 @@ fn a_replace_carries_the_screen_it_replaced() {
     s.handle_menu(MenuEvent::Secondary);
     assert!(matches!(s.stack.last(), Some(Screen::CardMenu(_))));
     finish_motion(&mut s);
+    bar::settle(&mut s);
 
     // The first host's menu is [Connect with…, Browse games, Copy link, Host details…] —
     // three Downs. Pressed exactly so a reorder fails here, not on something destructive.
@@ -1233,7 +1181,7 @@ fn a_replace_carries_the_screen_it_replaced() {
     s.handle_menu(MenuEvent::Move(MenuDir::Down));
     s.handle_menu(MenuEvent::Confirm);
     assert!(
-        matches!(s.stack.last(), Some(Screen::CardMenu(m)) if m.title().ends_with("Details")),
+        matches!(s.stack.last(), Some(Screen::CardMenu(m)) if m.is_page()),
         "Host details… opens the details"
     );
     assert_eq!(s.stack.len(), 2, "the menu was swapped out, not stacked on");
@@ -1275,17 +1223,53 @@ fn press_until(
     assert!(reached(s), "{ev:?} never reached {target}");
 }
 
-/// The next Settings section the remote's way: up onto the section strip, right, down.
+/// Draws the page on top until it has rows: it lays itself out once it knows its room.
+fn lay_out(s: &mut Shell) {
+    for _ in 0..2 {
+        draw(s);
+    }
+}
+
+/// The next Settings section the remote's way, from the last one back to the first: Back onto the
+/// sections, along them, and into the rows. They stand beside the rows, or over them on a narrow page.
 fn next_section(s: &mut Shell) {
-    let up = MenuEvent::Move(MenuDir::Up);
-    press_until(
-        s,
-        up,
-        "the Settings section strip",
-        |s| matches!(s.stack.last(), Some(Screen::Settings(st)) if st.strip_focus_for_test()),
-    );
-    s.handle_menu(MenuEvent::Move(MenuDir::Right));
-    s.handle_menu(MenuEvent::Move(MenuDir::Down));
+    use crate::screens::settings::rows::TABS;
+    let on = |s: &Shell| match s.stack.last() {
+        Some(Screen::Settings(st)) => {
+            let section = st.section_for_test();
+            let at = TABS.iter().position(|(tab, _)| *tab == section);
+            (at.expect("a section"), st.strip_focus_for_test())
+        }
+        _ => panic!("settings is not on top"),
+    };
+    if s.focus_announcement().is_none() {
+        lay_out(s);
+    }
+    let press = |s: &mut Shell, dir| _ = s.handle_menu(MenuEvent::Move(dir));
+    let climb = |s: &mut Shell| {
+        if !on(s).1 {
+            s.handle_menu(MenuEvent::Back);
+        }
+        assert!(on(s).1, "Back never reached the sections");
+    };
+    climb(s);
+    let to = (on(s).0 + 1) % TABS.len();
+    press(s, MenuDir::Right);
+    let beside = !on(s).1;
+    climb(s);
+    let (ahead, back, rows) = match beside {
+        true => (MenuDir::Down, MenuDir::Up, MenuDir::Right),
+        false => (MenuDir::Right, MenuDir::Left, MenuDir::Down),
+    };
+    for _ in 0..TABS.len() {
+        match on(s).0.cmp(&to) {
+            std::cmp::Ordering::Less => press(s, ahead),
+            std::cmp::Ordering::Greater => press(s, back),
+            std::cmp::Ordering::Equal => break,
+        }
+    }
+    press(s, rows);
+    assert_eq!(on(s), (to, false), "the rows of the next section");
 }
 
 /// The licences take a host's full notices once they arrive, draw them, and page with
@@ -1556,36 +1540,11 @@ fn a_grouped_host_row_rasters_in_its_new_order() {
     );
 }
 
-/// The search screen draws with its keyboard up, and a search that found nothing draws its
-/// state line rather than an empty field.
-#[test]
-fn a_search_and_its_empty_result_raster() {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let (mut s, _console, library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
-    library.set_games(&library.req(), Vec::new());
-    library.set_phase(&library.req(), crate::library::LibraryPhase::Ready);
-    let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
-    for _ in 0..3 {
-        frame(&mut s);
-    }
-    s.text_input("zz");
-    s.handle_menu(MenuEvent::Back);
-    s.handle_menu(MenuEvent::Move(MenuDir::Down));
-    s.handle_menu(MenuEvent::Confirm);
-    finish_motion(&mut s);
-    frame(&mut s);
-    let Some(Screen::Library(shelf)) = s.stack.last() else {
-        panic!("the results replace the search");
-    };
-    assert!(shelf.no_match());
-}
-
 /// A hardware Space types through TextInput alone. As Confirm it also typed the
 /// keyboard's focused key.
 #[test]
 fn a_hardware_space_types_one_space() {
-    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), naming()]);
     draw(&mut s);
     s.text_input("hollow");
     s.key(crate::input::Key::Space, false, false);
@@ -1602,7 +1561,7 @@ fn text_in_progress_stays_out_of_the_value() {
     use crate::input::Key;
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), naming()]);
     let typed = |s: &Shell| s.edit_field().map(|f| f.text).unwrap_or_default();
     s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     s.text_input("ff");
@@ -1684,18 +1643,6 @@ fn rendered_settings() -> (Shell, skia_safe::Rect) {
     s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     let row = settings_row(&mut s, 0);
     (s, row)
-}
-
-/// On a wide screen the Settings rows are a centred column at their full width.
-#[test]
-fn settings_rows_sit_centred() {
-    let (_s, row) = rendered_settings();
-    assert!(
-        (row.center_x() - 640.0).abs() < 1.0,
-        "row centre {}",
-        row.center_x()
-    );
-    assert!((row.width() - crate::widgets::ROW_MAX_W as f32).abs() < 1.0);
 }
 
 /// A finger swipe across the list is a scroll and must not flip the landed-on value.
@@ -1869,7 +1816,13 @@ fn a_horizontal_drag_scrolls_a_row_of_home() {
     draw(&mut s);
     library.set_games(&library.req(), gallery::games(&[]));
     (0..60).for_each(|_| draw(&mut s));
-    let stands = |s: &Shell| s.stack[0].tile_rect(&gallery::id(3)).left;
+    let stands = |s: &Shell| {
+        let Screen::Home(home) = &s.stack[0] else {
+            panic!("Home");
+        };
+        let cover = format!("continue {}", gallery::id(3));
+        home.peek().drawn(&cover).expect("its cover").left
+    };
     let before = stands(&s);
     let (x, y) = (900.0, 240.0);
     let button = PointerButton::Primary;
@@ -2087,15 +2040,14 @@ impl Shell {
 
     /// The cards the last frame drew, the lowest first, each with its legend's boxes.
     fn drawn_cards(&self) -> takeover::Drawn {
-        use crate::view::shell::Page;
         use takeover::Shape;
         let shown = self.picture.shown();
         let shown = shown.as_ref().expect("a frame was drawn");
-        let card = shown.card.as_ref().map(|c| match c.page {
-            Page::Words { spinner, .. } => (Shape::Plain { spinner }, !c.keys.is_empty()),
-            Page::Speed(_) => (Shape::Chart, !c.keys.is_empty()),
+        let card = (shown.card.as_ref()).map(|c| {
+            let spinner = c.spinner;
+            (Shape::Plain { spinner }, !c.keys.is_empty())
         });
-        let hold = (shown.hold.as_ref()).map(|c| (Shape::Hold, !c.keys.is_empty()));
+        let hold = (shown.wait.as_ref()).map(|c| (Shape::Hold, !c.keys.is_empty()));
         let mut legends = self.picture.legends().into_iter();
         let mut own = |keyed: bool| keyed.then(|| legends.next()).flatten();
         let all = card.into_iter().chain(hold);
@@ -2111,16 +2063,17 @@ fn frame(s: &mut Shell) {
     s.render(surface.canvas(), 480, 300, &fonts, None, None, &pads);
 }
 
-/// A tab switch into Games, then Down onto the Desktops tile: the library tree's plate must
-/// sit on that tile, not a shift off it. Through the shell, with its clock, its tab slide
-/// and a TV's scale.
+/// A tab switch into Games, then one step to the right: the plate sits on that cover, not a shift off
+/// it. Through the shell, with its clock, its tab slide and a TV's scale.
 #[test]
-fn the_plate_sits_on_the_desktops_tile_after_a_tab_switch() {
+fn the_plate_sits_on_a_cover_after_a_tab_switch() {
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1920, 1080)).unwrap();
-    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let (mut s, _console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
     s.fake_clock = Some((100.0, 1.0 / 60.0));
     let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1920, 1080, &fonts, None, None, &[]);
+    frame(&mut s);
+    mixed_library(&library);
     for _ in 0..45 {
         frame(&mut s);
     }
@@ -2128,14 +2081,17 @@ fn the_plate_sits_on_the_desktops_tile_after_a_tab_switch() {
     for _ in 0..45 {
         frame(&mut s);
     }
-    s.handle_menu(MenuEvent::Move(MenuDir::Down));
+    s.handle_menu(MenuEvent::Move(MenuDir::Right));
     for _ in 0..240 {
         frame(&mut s);
     }
     let Some(Screen::Library(l)) = s.stack.last() else {
         panic!("the Games tab is on top");
     };
-    let (plate, item) = l.plate_vs_focus().expect("the plate rests on a tile");
+    let tree = l.peek();
+    let (plate, _) = tree.plate_rect().expect("the plate rests on a cover");
+    let on = tree.focused().expect("a cover has focus").0.to_owned();
+    let item = tree.drawn(&on).expect("it is drawn");
     let off = (
         plate.left - item.left,
         plate.top - item.top,
@@ -2144,7 +2100,7 @@ fn the_plate_sits_on_the_desktops_tile_after_a_tab_switch() {
     );
     assert!(
         off.0.abs() < 1.0 && off.1.abs() < 1.0 && off.2.abs() < 1.0 && off.3.abs() < 1.0,
-        "plate {plate:?} vs tile {item:?}: off by {off:?}"
+        "plate {plate:?} vs cover {item:?}: off by {off:?}"
     );
 }
 
@@ -2172,43 +2128,57 @@ fn mixed_library(library: &LibraryShared) {
     );
 }
 
-/// OK on a Collections tile opens that platform's shelf; Back returns to the tab.
+/// OK on a tile under Collections opens that platform's titles; Back returns to the tiles.
 #[test]
 fn a_collection_tile_opens_one_platform_and_backs_out() {
+    let on = |s: &Shell| match s.stack.last() {
+        Some(Screen::Library(l)) => l.peek().focused().map(|(id, _)| id.to_owned()),
+        _ => None,
+    };
     let (mut s, _console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    // The row above the field, so the tab seats on its first tile.
-    s.settings.library_sections = "collections,games".into();
     s.sync();
     mixed_library(&library);
     s.handle_menu(MenuEvent::JumpForward); // R1 → Games, this host's shelf
     finish_motion(&mut s);
     assert!(matches!(s.stack.last(), Some(Screen::Library(_))));
 
+    draw(&mut s);
+    s.handle_menu(MenuEvent::Move(MenuDir::Up));
+    press_until(
+        &mut s,
+        MenuEvent::Move(MenuDir::Right),
+        "Collections",
+        |s| on(s).as_deref() == Some("\0collections"),
+    );
+    s.handle_menu(MenuEvent::Confirm);
+    draw(&mut s);
     // Tiles sort A–Z with the launchers left out: PS3, SNES, Steam.
+    s.handle_menu(MenuEvent::Move(MenuDir::Down));
+    press_until(&mut s, MenuEvent::Move(MenuDir::Left), "PS3", |s| {
+        on(s).as_deref() == Some("\0deck PS3")
+    });
     s.handle_menu(MenuEvent::Confirm);
     finish_motion(&mut s);
-    frame(&mut s); // the new shelf adopts the shared model on its first sync
+    draw(&mut s);
     let Some(Screen::Library(shelf)) = s.stack.last() else {
-        panic!("A on a collection tile opens a shelf");
+        panic!("A on a collection tile opens its titles");
     };
-    assert_eq!(shelf.len_for_test(), 2, "PS3 has exactly its two titles");
+    assert_eq!(
+        shelf.shown(),
+        ["p1", "p2"],
+        "PS3 has exactly its two titles"
+    );
     assert!(
         shelf.title().ends_with("PS3"),
-        "the breadcrumb names the collection: {}",
+        "the title line names the collection: {}",
         shelf.title()
     );
 
     s.handle_menu(MenuEvent::Back);
     finish_motion(&mut s);
-    frame(&mut s);
-    let Some(Screen::Library(shelf)) = s.stack.last() else {
-        panic!("back to the Games tab");
-    };
-    assert_eq!(
-        shelf.len_for_test(),
-        5,
-        "the whole library again; the desktop and the launcher sit in their bands"
-    );
+    draw(&mut s);
+    assert_eq!(s.stack.len(), 1, "back to the Games tab");
+    assert_eq!(on(&s).as_deref(), Some("\0deck PS3"), "on the tile it left");
 }
 
 /// With no host paired X looks for hosts again. It raises a scan, not a Launch, and the tile past the
@@ -2706,154 +2676,6 @@ fn platforms_are_matched_only_in_their_table() {
     );
 }
 
-/// The console writes the GLOBAL bitrate and has no preset editor, so a measurement is only
-/// applicable when the tested host actually resolves bitrate from that layer. A preset that
-/// PINS one makes the answer read-only; a preset that inherits does not.
-#[test]
-fn apply_is_offered_only_when_the_default_is_the_layer_that_wins() {
-    let done = SpeedPhase::Done {
-        throughput_kbps: 100_000,
-        wall: true,
-        clean: Some(crate::model::CleanRound {
-            rate_kbps: 50000,
-            loss_pct: 0.3,
-            jitter_us: 300,
-        }),
-        recommended_kbps: 70_000,
-        findings: vec![],
-    };
-    let chip = |bitrate_kbps| {
-        Some(crate::model::PresetChip {
-            id: "work".into(),
-            name: "Work".into(),
-            accent: None,
-            bitrate_kbps,
-            host_screen: None,
-        })
-    };
-    for (bound, want) in [
-        (None, Some(70_000)),
-        // Inherits bitrate: the default is still what this host streams at.
-        (chip(None), Some(70_000)),
-        (chip(Some(20_000)), None),
-    ] {
-        let mut rows = hosts();
-        rows[0].bound_preset = bound;
-        let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-        console.set_hosts(rows);
-        console.set_speed(Some(SpeedStatus::new(
-            "aa11".into(),
-            "Living Room PC".into(),
-        )));
-        console.advance_speed("aa11", done.clone());
-        s.sync();
-        assert_eq!(s.speed_recommendation(), want);
-    }
-}
-
-/// Mid-burst reports build the graph's trace and keep the test measuring; one that lands
-/// after the answer changes nothing.
-#[test]
-fn progress_reports_trace_the_burst() {
-    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    console.set_speed(Some(SpeedStatus::new(
-        "aa11".into(),
-        "Living Room PC".into(),
-    )));
-    for kbps in [200_000, 600_000, 850_000] {
-        console.advance_speed("aa11", SpeedPhase::Progress { kbps });
-    }
-    s.sync();
-    let sp = s.speed.clone().expect("measuring");
-    assert_eq!(sp.phase, SpeedPhase::Measuring);
-    let kbps: Vec<u32> = sp.trace.iter().map(|p| p.1).collect();
-    assert_eq!(kbps, [200_000, 600_000, 850_000]);
-    assert!(
-        sp.trace.windows(2).all(|w| w[0].0 <= w[1].0),
-        "stamped in order"
-    );
-
-    let done = SpeedPhase::Done {
-        throughput_kbps: 840_000,
-        wall: true,
-        clean: Some(crate::model::CleanRound {
-            rate_kbps: 420000,
-            loss_pct: 0.1,
-            jitter_us: 300,
-        }),
-        recommended_kbps: 588_000,
-        findings: vec![],
-    };
-    console.advance_speed("aa11", done.clone());
-    console.advance_speed("aa11", SpeedPhase::Progress { kbps: 1 });
-    s.sync();
-    let sp = s.speed.clone().expect("done");
-    assert_eq!((sp.phase, sp.trace.len()), (done, 3));
-}
-
-/// The burst outlives a dismiss: the host finishes it either way. Its report must not reopen
-/// the takeover over whatever the player moved on to.
-#[test]
-fn a_dismissed_speed_test_drops_its_late_result() {
-    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    console.set_speed(Some(SpeedStatus::new(
-        "aa11".into(),
-        "Living Room PC".into(),
-    )));
-    s.sync();
-    assert!(s.speed.is_some());
-
-    s.handle_menu(MenuEvent::Back);
-    assert!(s.speed.is_none());
-
-    console.advance_speed(
-        "aa11",
-        SpeedPhase::Done {
-            throughput_kbps: 100_000,
-            wall: true,
-            clean: Some(crate::model::CleanRound {
-                rate_kbps: 50000,
-                loss_pct: 0.0,
-                jitter_us: 300,
-            }),
-            recommended_kbps: 70_000,
-            findings: vec![],
-        },
-    );
-    s.sync();
-    assert!(s.speed.is_none(), "a cleared slot must stay cleared");
-}
-
-/// Dismiss one test, start another, and the first burst still reports. Keyed, so it cannot
-/// land under the second host's name — the number would be measured against the wrong box.
-#[test]
-fn a_superseded_speed_test_cannot_report_under_the_new_host() {
-    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    console.set_speed(Some(SpeedStatus::new("bb22".into(), "Bedroom".into())));
-    s.sync();
-
-    console.advance_speed(
-        "aa11",
-        SpeedPhase::Done {
-            throughput_kbps: 100_000,
-            wall: true,
-            clean: Some(crate::model::CleanRound {
-                rate_kbps: 50000,
-                loss_pct: 0.0,
-                jitter_us: 300,
-            }),
-            recommended_kbps: 70_000,
-            findings: vec![],
-        },
-    );
-    s.sync();
-    assert_eq!(
-        s.speed.as_ref().map(|sp| sp.phase.clone()),
-        Some(SpeedPhase::Connecting),
-        "the abandoned host's report must not land here"
-    );
-}
-
 /// A screen reader gets the focused tile, and a different string once focus moves — the whole
 /// point of the seam: a constant would announce the same title forever.
 #[test]
@@ -2891,14 +2713,14 @@ fn the_announcement_carries_a_settings_value() {
     s.sync();
     s.switch_tab(Tab::Settings);
     finish_motion(&mut s);
+    lay_out(&mut s);
     let row = s.focus_announcement().expect("a settings row names itself");
     assert!(row.starts_with("Start in, "), "{row}");
     s.handle_menu(MenuEvent::Move(MenuDir::Down));
     let below = s.focus_announcement().expect("…and so does the row below");
     assert!(below.starts_with("Auto-wake on connect, "), "{below}");
     assert_ne!(row, below);
-    s.handle_menu(MenuEvent::Move(MenuDir::Up));
-    s.handle_menu(MenuEvent::Move(MenuDir::Up));
+    s.handle_menu(MenuEvent::Back);
     assert_eq!(s.focus_announcement().as_deref(), Some("General section"));
 }
 
@@ -2943,19 +2765,18 @@ fn variant(s: &Screen) -> &'static str {
         Screen::RingEditor(_) => "RingEditor",
         Screen::KeyComboEditor(_) => "KeyComboEditor",
         Screen::CardMenu(_) => "CardMenu",
+        Screen::SpeedTest(_) => "SpeedTest",
+        Screen::Title(_) => "Title",
         Screen::Customize(_) => "Customize",
-        Screen::AgeFilter(_) => "AgeFilter",
         Screen::Style(_) => "Style",
         Screen::Feel(_) => "Feel",
         Screen::Grants(_) => "Grants",
-        Screen::PadMenu(_) => "PadMenu",
         Screen::Prompt(_) => "Prompt",
         Screen::Power(_) => "Power",
         Screen::Shortcuts(_) => "Shortcuts",
         Screen::ShortcutRow(_) => "ShortcutRow",
         Screen::Licenses(_) => "Licenses",
         Screen::Update(_) => "Update",
-        Screen::Search(_) => "Search",
         Screen::PresetMenu(_) => "PresetMenu",
         Screen::PresetStarter(_) => "PresetStarter",
         Screen::PresetName(_) => "PresetName",
@@ -3013,6 +2834,12 @@ fn every_screen_speaks_its_focus() {
         choices: vec!["Remove it".into(), "Keep".into()],
     };
     let unlock = sc::ConnectIntent::to_host(&host, None);
+    let people = ["Ben", "Kid"].map(|name| pf_client_core::profiles::ListedProfile {
+        id: name.into(),
+        display_name: name.into(),
+        ..Default::default()
+    });
+    let who = sc::profiles::ProfileBook::with(&host.fp_hex, people.into());
     let screens = vec![
         Screen::Home(HomeScreen::new()),
         Screen::Library(LibraryScreen::new(&host)),
@@ -3041,20 +2868,14 @@ fn every_screen_speaks_its_focus() {
             Default::default(),
         ))),
         Screen::CardMenu(Hosted::of(sc::card_menu::CardMenu::connect_with(&host))),
+        sc::speed_test::SpeedTest::open(&host, &mut fx),
+        sc::title::TitlePage::screen(&host, &game, Default::default()),
         Screen::Customize(crate::view::Hosted::of(sc::library::Customize::default())),
-        Screen::AgeFilter(Hosted::of(sc::library::AgeFilter::new(
-            &[],
-            Default::default(),
-        ))),
         Screen::Style(Hosted::of(sc::style::StyleScreen::at(
             sc::style::Part::Background,
         ))),
         Screen::Feel(Hosted::of(sc::feel::FeelScreen)),
         Screen::Grants(crate::view::Hosted::of(sc::grants::Grants::default())),
-        Screen::PadMenu(Hosted::of(sc::pad_menu::PadMenuScreen::new(
-            &pad,
-            sc::pad_menu::Row::ALL.to_vec(),
-        ))),
         Screen::Prompt(crate::view::Hosted::of(sc::prompt::Question::new(prompt))),
         Screen::Power(Hosted::of(sc::power::PowerMenu::new(
             sc::power::actions_for_test(),
@@ -3074,11 +2895,6 @@ fn every_screen_speaks_its_focus() {
         ))),
         Screen::Licenses(Hosted::of(sc::licenses::LicensesScreen::new(&mut fx))),
         Screen::Update(Hosted::of(sc::update::UpdateScreen::new("1.2.0"))),
-        Screen::Search(crate::view::Hosted::of(sc::search::Search::new(
-            &host,
-            &Default::default(),
-            ctx.device,
-        ))),
         Screen::PresetMenu(Hosted::of(sc::preset::PresetMenu::new(
             "p1".into(),
             "Couch".into(),
@@ -3094,11 +2910,9 @@ fn every_screen_speaks_its_focus() {
             &pad.id, pad.pref,
         ))),
         Screen::ChangeOrder(Hosted::of(sc::change_order::ChangeOrderScreen)),
-        Screen::Profiles(Hosted::of(sc::profiles::ProfilesScreen::games(
-            &host,
-            &hosts(),
-            &sc::profiles::NO_PROFILES,
-        ))),
+        Screen::Profiles(Hosted::of(
+            sc::profiles::ProfilesScreen::switch(&host, &who).unwrap(),
+        )),
         Screen::Unlock(crate::view::Hosted::of(sc::unlock::Unlock::new(
             unlock,
             ("Ben".into(), host.name.clone()),
@@ -3107,7 +2921,7 @@ fn every_screen_speaks_its_focus() {
         ))),
     ];
     let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
-    assert_eq!(names.len(), 32, "one of each variant");
+    assert_eq!(names.len(), 31, "one of each variant");
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     for screen in screens {
@@ -3300,10 +3114,10 @@ fn dump_phone_home() {
     s.handle_menu(MenuEvent::Back);
     dump(&mut s, 30, "_back");
     // The speed test mid-burst, then measured.
-    console.set_speed(Some(SpeedStatus::new(
-        "aa11".into(),
-        "Living Room PC".into(),
-    )));
+    let mut fx = Outbox::default();
+    let page = crate::screens::speed_test::SpeedTest::open(&s.hosts[0], &mut fx);
+    fx.push(page);
+    s.apply(fx);
     console.advance_speed("aa11", SpeedPhase::Measuring);
     s.sync();
     for kbps in [120_000, 410_000, 690_000, 810_000, 780_000, 860_000] {
@@ -3504,6 +3318,7 @@ fn a_pinned_plate_lands_in_device_space_under_an_inset() {
     };
     assert!(s.switch_tab(Tab::Settings));
     finish_motion(&mut s);
+    run(&mut s, 24);
     s.handle_menu(MenuEvent::Move(MenuDir::Up)); // rows → sections
     let sections = run(&mut s, 24);
     s.handle_menu(MenuEvent::Move(MenuDir::Up)); // sections → tabs
@@ -3515,53 +3330,36 @@ fn a_pinned_plate_lands_in_device_space_under_an_inset() {
     );
 }
 
-/// A screen's explainer rides the shell's bottom tray: the tray reaches in by the band's
+/// A line that a screen has at its foot rides the shell's bottom tray: the tray reaches in by the band's
 /// height while there is a line to show, and not at all once there is none.
 #[test]
 fn an_explainer_reaches_the_shells_tray_in() {
     let mut settings = pf_client_core::trust::Settings::default();
     let library = LibraryShared::default();
-    let android = crate::screens::Device {
-        platform: crate::platform::Platform::Android,
-        ..crate::screens::Device::test()
-    };
-    let ctx = crate::screens::Ctx {
-        device: &android,
-        ..crate::screens::Ctx::test(&mut settings, &library)
-    };
+    let ctx = crate::screens::Ctx::test(&mut settings, &library);
     let band = (0.0, crate::widgets::FOOT_DETAIL_H as f32);
     let pinned = |s: &Screen| (0.0, s.foot(&ctx).map_or(0.0, |f| f.high as f32));
-    let grants = Screen::Grants(crate::view::Hosted::of(
-        crate::screens::grants::Grants::default(),
-    ));
-    assert!(grants.view().foot(&ctx).is_some());
-    assert_eq!(pinned(&grants), band);
+    let titles = || {
+        vec![crate::library::LibraryGame {
+            id: "steam:570".into(),
+            title: "Dota 2".into(),
+            ..Default::default()
+        }]
+    };
+    let games = Screen::Library(LibraryScreen::new(&hosts()[0]));
+    // Titles of the last visit: the page says that they are.
+    library.set_games_cached(&library.req(), titles());
+    assert!(games.view().foot(&ctx).is_some());
+    assert_eq!(pinned(&games), band);
+    library.set_games(&library.req(), titles());
+    assert_eq!(games.view().foot(&ctx), None);
+    assert_eq!(pinned(&games), (0.0, 0.0));
     // No saved host to pin to: the screen says so mid-list and explains nothing below.
     let pin = Screen::PinHosts(crate::view::Hosted::of(
         crate::screens::pin_hosts::PinHosts::new("p1".into(), "Work".into()),
     ));
     assert_eq!(pin.view().foot(&ctx), None);
     assert_eq!(pinned(&pin), (0.0, 0.0));
-}
-
-/// The Customize screen's cards run on under its hint line. The tray starts a run-up over the
-/// line, so the words stand where the blur is full.
-#[test]
-fn the_cards_blur_before_they_reach_the_hint_line() {
-    let style = crate::screens::style::StyleScreen::at(crate::screens::style::Part::Background);
-    let mut s = shell(vec![Screen::Style(crate::view::Hosted::of(style))]).0;
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let viewport = crate::console::Viewport {
-        scale: Some(1.0),
-        ..crate::console::Viewport::plain(1280, 800)
-    };
-    for t in [100.0, 101.0] {
-        s.fake_clock = Some((t, 0.5));
-        s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
-    }
-    let over = crate::widgets::FOOT_DETAIL_H + crate::widgets::TRAY_LEAD;
-    assert_eq!(s.reach.get().1, over as f32);
 }
 
 /// A toast too long for a narrow window wraps inside the screen's margin, onto two lines at
@@ -3606,61 +3404,6 @@ fn a_long_toast_wraps_inside_the_margin() {
         last.text.ends_with('\u{2026}'),
         "{last:?} ends without an ellipsis"
     );
-}
-
-/// A toast over the Games tab takes the foot band under the focused title's band, never its
-/// lines.
-#[test]
-fn a_toast_clears_the_focused_titles_band() {
-    let (mut s, _console, library) = shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::Library(LibraryScreen::new(&hosts()[0])),
-    ]);
-    s.fake_clock = Some((100.0, 0.4));
-    let game = crate::library::LibraryGame {
-        id: "steam:570".into(),
-        title: "Dota 2".into(),
-        store: "steam".into(),
-        platform: Some("PC".into()),
-        ..Default::default()
-    };
-    library.set_games(&library.req(), vec![game]);
-    s.show_toast("Dota 2 is hidden for Kid".into());
-    let fonts = crate::theme::build_fonts().unwrap();
-    let viewport = crate::console::Viewport {
-        width: 1280,
-        height: 800,
-        insets: crate::console::Insets::default(),
-        scale: Some(1.0),
-    };
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    for _ in 0..3 {
-        s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
-    }
-    crate::textprobe::begin();
-    s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
-    let runs = crate::textprobe::end();
-    let band_top = (800.0 - BOTTOM_BAND - crate::widgets::FOOT_TITLE_H) as f32;
-    let toast = runs
-        .iter()
-        .find(|r| r.text == "Dota 2 is hidden for Kid")
-        .expect("the toast is drawn");
-    assert!(
-        runs.iter()
-            .any(|r| r.text != toast.text && r.y0 >= band_top),
-        "the focused title's band shows: {runs:?}"
-    );
-    let foot = (800.0 - BOTTOM_BAND) as f32;
-    assert!(
-        toast.y0 >= foot,
-        "{toast:?} stands above the foot band at {foot}"
-    );
-    for r in runs
-        .iter()
-        .filter(|r| r.text != toast.text && r.y0 >= band_top)
-    {
-        assert!(r.y1 <= toast.y0, "{toast:?} lies on {:?}", r.text);
-    }
 }
 
 /// ☰ on a device that plays one stream opens the map with no sides from its host: the one side,

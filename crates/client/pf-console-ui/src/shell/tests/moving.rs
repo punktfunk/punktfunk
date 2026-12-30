@@ -135,11 +135,11 @@ fn walk(acts: &[fn(&mut Shell)]) {
 }
 
 fn push(s: &mut Shell) {
-    s.apply_nav(Nav::Push(Box::new(searching())));
+    s.apply_nav(Nav::Push(Box::new(naming())));
 }
 
 fn replace(s: &mut Shell) {
-    s.apply_nav(Nav::Replace(Box::new(searching())));
+    s.apply_nav(Nav::Replace(Box::new(naming())));
 }
 
 fn back(s: &mut Shell) {

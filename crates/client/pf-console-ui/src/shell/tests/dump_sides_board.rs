@@ -1,5 +1,5 @@
-//! Ignored eyeball dump of the controllers feature on the desktop's rules: the board, a
-//! controller's menu, Change order, Add a controller, "Not showing?", the notices, a split
+//! Ignored eyeball dump of the controllers feature on the desktop's rules: the columns of
+//! Controllers with what each controller can do, Change order, Add a controller, "Not showing?", the notices, a split
 //! window's board, the host card and "Who plays" beside it, and the ring's Split screen row,
 //! each in the states its code has, beside the tabs they stand next to.
 //!
@@ -350,7 +350,7 @@ pub(super) const GROUPS: [fn(&Rig); 12] = [
     board_states,
     board_focus,
     board_sides,
-    menus,
+    rows,
     change_order,
     add_controller,
     help,
@@ -493,32 +493,28 @@ fn board_focus(rig: &Rig) {
         rig.press(&mut b, &pads, right(), pads.len() - 1);
         rig.keep(&mut b, "pn-board-focus-last-pad");
     });
-    // After the last controller: Add a controller, then the folded devices.
+    // After the last controller: Add a controller, with the folded devices in its small print.
     rig.scene("pn-board-focus-add", || {
         let mut b = rig.board(&pads, |_, c| c.set_other_devices(others()));
         rig.press(&mut b, &pads, right(), pads.len());
         rig.keep(&mut b, "pn-board-focus-add");
     });
-    rig.scene("pn-board-focus-others", || {
-        let mut b = rig.board(&pads, |_, c| c.set_other_devices(others()));
-        rig.press(&mut b, &pads, right(), pads.len() + 1);
-        rig.keep(&mut b, "pn-board-focus-others");
-    });
-    // "Not showing?" is the device's own card: Android's grants.
+    // "Not showing?" is a row of the last column: Android's grants.
     let android = |s: &mut Shell, c: &ConsoleShared| {
         s.device.platform = crate::platform::Platform::Android;
         c.set_other_devices(others());
     };
     rig.scene("pn-board-focus-not-showing", || {
         let mut b = rig.board(&pads, android);
-        rig.press(&mut b, &pads, right(), pads.len() + 2);
+        rig.press(&mut b, &pads, right(), pads.len());
+        rig.press(&mut b, &pads, down(), 1);
         rig.keep(&mut b, "pn-board-focus-not-showing");
     });
     rig.scene("pn-board-android-first", || {
         let mut b = rig.board(&pads[..2], android);
         rig.keep(&mut b, "pn-board-android-first");
     });
-    // A controller the search found, its card offering to pair.
+    // A controller the search found, which has focus at once.
     rig.scene("pn-board-found", || {
         let here = |s: &mut Shell, _: &ConsoleShared| s.device.pairs = Pairs::Here;
         let one = &pads[..1];
@@ -531,32 +527,26 @@ fn board_focus(rig: &Rig) {
             pair: None,
         });
         rig.settle(&mut b.s, &mut b.surface, one);
-        rig.press(&mut b, one, MenuEvent::Move(MenuDir::Left), 1);
         rig.keep(&mut b, "pn-board-found");
     });
-    // The pointer on a card the focus is not on: hover focuses it, so the frame shows where.
+    // The pointer on a row of a column that focus is not in: hover focuses it, so the frame shows where.
     rig.scene("pn-board-hover", || {
         let mut b = rig.board(&pads, |_, _| {});
         let runs = text_of(&mut b.s, rig, &mut b.surface, &pads);
-        let name = runs
-            .iter()
-            .find(|r| r.text == pads[1].name)
-            .expect("the second card's name");
-        // The left of the name, which a window too small for the card still shows.
-        let (x, y) = (
-            f64::from(name.x0) + 10.0,
-            f64::from(name.y0 + name.y1) / 2.0,
-        );
+        let identify = pf_l10n::console::console_pad_row_identify();
+        let mut rows = runs.iter().filter(|r| r.text == identify);
+        let row = rows.nth(1).expect("the second column's first row");
+        // The left of its words, which a window too small for the column still shows.
         let hover = crate::pointer::Pointer {
-            x,
-            y: y - 100.0,
+            x: f64::from(row.x0) + 10.0,
+            y: f64::from(row.y0 + row.y1) / 2.0,
             kind: crate::pointer::PointerKind::Move,
         };
-        assert!(b.s.pointer(hover), "the pointer lands on the card");
+        assert!(b.s.pointer(hover), "the pointer lands on the row");
         rig.draw(&mut b.s, &mut b.surface, &pads, 30);
         rig.keep(&mut b, "pn-board-hover");
     });
-    // OK held on the focused card: the plate dips; a hold would open the menu, so it stays short.
+    // OK held on the row in focus: the plate dips.
     rig.scene("pn-board-pressed", || {
         let mut b = rig.board(&pads, |_, _| {});
         b.s.ok(true);
@@ -667,133 +657,106 @@ fn board_sides(rig: &Rig) {
     });
 }
 
-/// A controller's menu.
-fn menus(rig: &Rig) {
+/// What can be done with a controller: the rows of its column.
+fn rows(rig: &Rig) {
     let pads = trio();
-    // The board's second card is the Xbox pad, on Bluetooth.
-    let open = |prep: &dyn Fn(&mut Shell, &ConsoleShared)| {
-        let mut b = rig.board(&pads, prep);
-        rig.press(&mut b, &pads, right(), 1);
-        rig.open(&mut b, &pads);
+    // The second column is the Xbox pad's, on Bluetooth.
+    let second = |pads: &[PadInfo], prep: &dyn Fn(&mut Shell, &ConsoleShared), downs: usize| {
+        let mut b = rig.board(pads, prep);
+        rig.press(&mut b, pads, right(), 1);
+        rig.press(&mut b, pads, down(), downs);
         b
     };
-    rig.scene("pn-menu-open", || {
-        let mut b = open(&|_, _| {});
-        rig.keep(&mut b, "pn-menu-open");
-    });
     // Its last row is Forget; OK once arms it.
-    rig.scene("pn-menu-last-row", || {
-        let mut b = open(&|_, _| {});
-        rig.press(&mut b, &pads, down(), 8);
-        rig.keep(&mut b, "pn-menu-last-row");
-    });
-    rig.scene("pn-menu-forget-armed", || {
-        let mut b = open(&|_, _| {});
-        rig.press(&mut b, &pads, down(), 8);
+    rig.scene("pn-rows-forget-armed", || {
+        let mut b = second(&pads, &|_, _| {}, 8);
         b.s.handle_menu(MenuEvent::Confirm);
         rig.settle(&mut b.s, &mut b.surface, &pads);
-        rig.keep(&mut b, "pn-menu-forget-armed");
+        rig.keep(&mut b, "pn-rows-forget-armed");
     });
-    // Another side plays: numbers hold still, so no Player and no Change order.
-    rig.scene("pn-menu-game-runs", || {
-        let mut b = open(&|s, _| {
+    // Another side plays: numbers hold still, so no Change order.
+    rig.scene("pn-rows-game-runs", || {
+        let sides = |s: &mut Shell, _: &ConsoleShared| {
             let (sides, ids) = split(3, &[2]);
             s.set_sides(&sides, ids[1], |side| {
                 (side == ids[0]).then(|| plays("Battlestation", Some("Aurora Drift"), Some("Anna")))
             });
-        });
-        rig.keep(&mut b, "pn-menu-game-runs");
+        };
+        let mut b = second(&pads, &sides, 0);
+        rig.keep(&mut b, "pn-rows-game-runs");
     });
-    // Where the console pairs, a Bluetooth controller offers Turn off.
-    rig.scene("pn-menu-turn-off", || {
-        let mut b = open(&|s, _| s.device.pairs = Pairs::Here);
-        rig.press(&mut b, &pads, down(), 4);
-        rig.keep(&mut b, "pn-menu-turn-off");
-    });
-    // A resting controller's menu has no tag; a held one's tag is dimmed.
-    let mut resting = trio();
-    resting[1].number = None;
-    rig.scene("pn-menu-resting", || {
-        let mut b = rig.board(&resting, |_, _| {});
-        rig.press(&mut b, &resting, right(), 1);
-        rig.open(&mut b, &resting);
-        rig.keep(&mut b, "pn-menu-resting");
+    // Where the console pairs, a Bluetooth controller offers Turn off. One with a speaker has a volume.
+    rig.scene("pn-rows-all", || {
+        let mut loud = trio();
+        loud[1].audio = true;
+        let here = |s: &mut Shell, _: &ConsoleShared| s.device.pairs = Pairs::Here;
+        let mut b = second(&loud, &here, 3);
+        rig.keep(&mut b, "pn-rows-all");
     });
     let mut held = trio();
     held[1].held = Some(90);
-    rig.scene("pn-menu-held", || {
-        let mut b = rig.board(&held, |_, _| {});
-        rig.press(&mut b, &held, right(), 1);
-        rig.open(&mut b, &held);
-        rig.keep(&mut b, "pn-menu-held");
+    rig.scene("pn-rows-held", || {
+        let mut b = second(&held, &|_, _| {}, 1);
+        rig.keep(&mut b, "pn-rows-held");
+    });
+    // The first row opens the test of the controller.
+    rig.scene("pn-test", || {
+        let mut b = second(&pads, &|_, _| {}, 1);
+        rig.open(&mut b, &pads);
+        let read = crate::model::PadTestState {
+            held: vec!["A".into(), "Up".into()],
+            axes: vec![("LX".into(), 0.6), ("LT".into(), 0.8)],
+            ..Default::default()
+        };
+        b.console.set_pad_test(read);
+        rig.draw(&mut b.s, &mut b.surface, &pads, 5);
+        rig.keep(&mut b, "pn-test");
     });
 }
 
-/// Change order, and the two menu frames the dump always had.
+/// Change order.
 fn change_order(rig: &Rig) {
-    use crate::screens::pad_menu::{PadMenuScreen, Row};
-    // The menu with its rows named, as the first dump drew it.
-    rig.scene("pn-menu-player", || {
-        let pads = trio();
-        let rows = vec![Row::Player, Row::Identify, Row::ChangeOrder, Row::Forget];
-        let menu = Screen::PadMenu(crate::view::Hosted::of(PadMenuScreen::new(&pads[1], rows)));
-        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), menu]);
-        rig.shot("pn-menu-player", &mut s, &pads, 60);
-    });
-    // Six players, the focused one in the middle: the row of tags at its widest.
-    rig.scene("pn-menu-six", || {
-        let more = [
-            ("Xbox Elite Controller", GamepadPref::XboxElite),
-            ("DUALSHOCK 4 Wireless Controller", GamepadPref::DualShock4),
-            ("8BitDo Ultimate 2", GamepadPref::EightBitDoUltimate2),
-        ];
-        let mut pads = trio().to_vec();
-        for (i, (name, pref)) in more.into_iter().enumerate() {
-            pads.push(PadInfo {
-                id: (i + 4).to_string(),
-                name: name.into(),
-                pref,
-                number: Some(i as u8 + 4),
-                ..pads[0].clone()
-            });
-        }
-        let rows = vec![Row::Player, Row::Identify, Row::ChangeOrder, Row::Forget];
-        let menu = Screen::PadMenu(crate::view::Hosted::of(PadMenuScreen::new(&pads[2], rows)));
-        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), menu]);
-        rig.shot("pn-menu-six", &mut s, &pads, 60);
-    });
     let waiting = |n: u8| {
         trio().map(|p| PadInfo {
             waits_on: Some(n),
             ..p
         })
     };
-    let order = || Screen::ChangeOrder(crate::view::Hosted::of(ChangeOrderScreen));
+    let order = || {
+        use crate::view::Hosted;
+        let under = crate::screens::players::PlayersScreen::default();
+        let (mut s, c, l) = rig.shell(vec![
+            Screen::Players(Hosted::of(under)),
+            Screen::ChangeOrder(Hosted::of(ChangeOrderScreen)),
+        ]);
+        s.tab = Tab::Players;
+        (s, c, l)
+    };
     // Player 1 pressed; the worker waits on Player 2.
     rig.scene("pn-change-order", || {
         let pads = waiting(2);
-        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), order()]);
+        let (mut s, _c, _l) = order();
         rig.shot("pn-change-order", &mut s, &pads, 60);
     });
     rig.scene("pn-order-waits-1", || {
         let pads = waiting(1);
-        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), order()]);
+        let (mut s, _c, _l) = order();
         rig.shot("pn-order-waits-1", &mut s, &pads, 60);
     });
     rig.scene("pn-order-waits-3", || {
         let pads = waiting(3);
-        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), order()]);
+        let (mut s, _c, _l) = order();
         rig.shot("pn-order-waits-3", &mut s, &pads, 60);
     });
     // Everyone has pressed: the number it waits on is past the last controller.
     rig.scene("pn-order-all-in", || {
         let pads = waiting(4);
-        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), order()]);
+        let (mut s, _c, _l) = order();
         rig.shot("pn-order-all-in", &mut s, &pads, 60);
     });
     rig.scene("pn-order-keep-focused", || {
         let pads = waiting(2);
-        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), order()]);
+        let (mut s, _c, _l) = order();
         let mut surface = rig.d.surface();
         rig.draw(&mut s, &mut surface, &pads, 60);
         s.handle_menu(right());
@@ -819,14 +782,14 @@ fn change_order(rig: &Rig) {
                 ..pads[0].clone()
             });
         }
-        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), order()]);
+        let (mut s, _c, _l) = order();
         rig.shot("pn-order-eight", &mut s, &pads, 60);
     });
     // With two sides on the window.
     let two_sides = |waits: u8, name: &'static str| {
         rig.scene(name, || {
             let pads = waiting(waits);
-            let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), order()]);
+            let (mut s, _c, _l) = order();
             let (sides, ids) = split(3, &[2]);
             s.set_sides(&sides, ids[1], |side| {
                 (side == ids[0]).then(|| plays("Battlestation", Some("Aurora Drift"), Some("Anna")))
@@ -838,17 +801,17 @@ fn change_order(rig: &Rig) {
     two_sides(3, "pn-order-two-sides-waits-3");
 }
 
-/// Add a controller, in every state its card and its found cards have.
+/// Add a controller, in every state of its column and of what that finds.
 fn add_controller(rig: &Rig) {
     let pads = trio();
     let one = &pads[..1];
     let here = |s: &mut Shell, _: &ConsoleShared| s.device.pairs = Pairs::Here;
-    // The board's Add card, focused; open it when `open`, with what the adapter reports.
+    // The column that adds one, focused; open it when `open`, with what the adapter reports.
     let on_add = |name: &str,
                   prep: &dyn Fn(&mut Shell, &ConsoleShared),
                   open: bool,
                   view: Option<BluetoothView>,
-                  back: usize| {
+                  downs: usize| {
         rig.scene(name, || {
             let mut b = rig.board(one, prep);
             rig.press(&mut b, one, right(), 1);
@@ -859,8 +822,8 @@ fn add_controller(rig: &Rig) {
                 b.console.set_bluetooth(view);
             }
             rig.settle(&mut b.s, &mut b.surface, one);
-            // Back along the found cards, to the one the frame is about.
-            rig.press(&mut b, one, MenuEvent::Move(MenuDir::Left), back);
+            // The first controller found has focus: on to the one the frame is about.
+            rig.press(&mut b, one, down(), downs);
             rig.keep(&mut b, name);
         });
     };
@@ -870,7 +833,7 @@ fn add_controller(rig: &Rig) {
         pair,
     };
     on_add("pn-add-closed", &here, false, None, 0);
-    // Another side plays: a search can slow its game, and the card warns before OK.
+    // Another side plays: a search can slow its game, and the column warns before OK.
     on_add(
         "pn-add-closed-warns",
         &|s, _| {
@@ -901,35 +864,35 @@ fn add_controller(rig: &Rig) {
     );
     let searching = |n: usize, pair| Some(view(BtAdapter::Searching, found(n), pair));
     on_add("pn-add-found-one", &here, true, searching(1, None), 0);
-    on_add("pn-add-found-several", &here, true, searching(3, None), 2);
+    on_add("pn-add-found-several", &here, true, searching(3, None), 1);
     let pair = |step| Some(("bt-1".to_string(), step));
     on_add(
         "pn-add-pairing",
         &here,
         true,
         searching(3, pair(BtStep::Pairing)),
-        3,
+        0,
     );
     on_add(
         "pn-add-connecting",
         &here,
         true,
         searching(3, pair(BtStep::Connecting)),
-        3,
+        0,
     );
     on_add(
         "pn-add-paired",
         &here,
         true,
         searching(3, pair(BtStep::Done)),
-        3,
+        0,
     );
     on_add(
         "pn-add-failed",
         &here,
         true,
         searching(3, pair(BtStep::Failed)),
-        3,
+        0,
     );
     on_add(
         "pn-add-off",
@@ -979,14 +942,15 @@ fn add_controller(rig: &Rig) {
     });
 }
 
-/// "Not showing?": Android's grants, and Apple's card while Bluetooth is refused.
+/// "Not showing?": Android's grants, and Apple's column while Bluetooth is refused.
 fn help(rig: &Rig) {
     use crate::platform::Platform;
     let pads = trio();
     let opened = |prep: &dyn Fn(&mut Shell, &ConsoleShared)| {
         let mut b = rig.board(&pads, prep);
-        // The card sits after every controller and Add a controller.
-        rig.press(&mut b, &pads, right(), pads.len() + 1);
+        // The row stands under Add a controller, after every controller.
+        rig.press(&mut b, &pads, right(), pads.len());
+        rig.press(&mut b, &pads, down(), 1);
         rig.open(&mut b, &pads);
         assert!(
             matches!(b.s.stack.last(), Some(Screen::Grants(_))),
@@ -1004,7 +968,7 @@ fn help(rig: &Rig) {
         rig.press(&mut b, &pads, down(), 3);
         rig.keep(&mut b, "pn-help-android-last-row");
     });
-    // A phone whose player said no to Bluetooth: the card says what a Steam Controller needs.
+    // A phone whose player said no to Bluetooth: the column says what a Steam Controller needs.
     rig.scene("pn-help-apple-refused", || {
         let mut b = rig.board(&pads, |s: &mut Shell, c: &ConsoleShared| {
             s.device.platform = Platform::Apple;
@@ -1014,7 +978,7 @@ fn help(rig: &Rig) {
             });
             c.set_bluetooth_off(true);
         });
-        rig.press(&mut b, &pads, right(), pads.len() + 1);
+        rig.press(&mut b, &pads, right(), pads.len());
         rig.keep(&mut b, "pn-help-apple-refused");
     });
 }

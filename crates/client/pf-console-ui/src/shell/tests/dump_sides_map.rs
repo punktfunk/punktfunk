@@ -960,7 +960,8 @@ fn the_map_opens_settled() {
     crate::textprobe::set_bare(false);
 }
 
-/// The compact map's rise, each word's top per frame from the frame it is asked for.
+/// The compact map's rise at the foot of a window full of streams, each word's top per frame from the
+/// frame it is asked for.
 fn rise(rig: &Rig, reduce: bool) -> Vec<Vec<(String, i32)>> {
     let w = world(2, 4);
     let mut pads = w.pads(2);
@@ -970,7 +971,10 @@ fn rise(rig: &Rig, reduce: bool) -> Vec<Vec<(String, i32)>> {
         side: None,
         ..w.pad(3)
     });
-    let list = [(w.ids[0], plays("Battlestation", Some("Aurora Drift")))];
+    let list = [
+        (w.ids[0], plays("Battlestation", Some("Aurora Drift"))),
+        (w.ids[1], plays("Office Tower", None)),
+    ];
     let mut s = console();
     s.settings.reduce_motion = reduce;
     s.set_sides(&w.sides, w.ids[0], |side| plays_in(&list, side));

@@ -277,37 +277,6 @@ fn discovered_row(d: &DiscoveredHost) -> HostRow {
 }
 
 /// The wire catalog in the shell's terms.
-///
-/// This client's `GameEntry` is thinner than the desktop's: it has no launcher role, which is
-/// reported as unknown rather than guessed. `store` comes off the id, which is store-qualified
-/// by contract (see [`shared::store_of`]).
 pub(super) fn to_model(games: &[GameEntry]) -> Vec<LibraryGame> {
-    games
-        .iter()
-        .map(|g| LibraryGame {
-            id: g.id.clone(),
-            title: g.title.clone(),
-            store: shared::store_of(&g.id).to_string(),
-            launcher: false,
-            icon: g.icon.clone().unwrap_or_default(),
-            platform: g.platform.clone(),
-            stats: None,
-            // Catalog detail the desktop's `GameEntry` carries and this client's does not, so
-            // it is reported absent rather than guessed — the same rule as `launcher` above.
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            description: None,
-            players: None,
-            art: Default::default(),
-            age_ratings: Vec::new(),
-            // Host state, and this client never asks for it — see `ConsoleCmd::RefreshRunning`.
-            running: false,
-            endable: false,
-            resumable: false,
-            // Plugin installs ride on the desktop's catalog; this one lists installed titles.
-            install: None,
-            overrides: g.overrides.clone(),
-        })
-        .collect()
+    games.iter().map(LibraryGame::from).collect()
 }

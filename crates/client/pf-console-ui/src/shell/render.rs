@@ -13,7 +13,7 @@ use crate::view::kit::{OnHost, Pads, Person};
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
 ))]
 use crate::view::shell::seam;
-use crate::view::shell::{Passage, Scene, Shown, Shows, Title, Top, TrayBlur};
+use crate::view::shell::{Passage, Scene, Shown, Shows, Top, TrayBlur};
 use crate::widgets::Tag;
 use pf_client_core::menu_nav::PadInfo;
 #[cfg(any(
@@ -376,7 +376,7 @@ impl Shell {
         let mix = approach(self.backdrop.borrow().bg_mix, bg_target, dt, fade::FIELD);
         let near = (mix - bg_target).abs() < 0.005;
         self.backdrop.borrow_mut().bg_mix = if near { bg_target } else { mix };
-        self.step_cards(dt);
+        self.step_cards((safe.full, k), dt);
         self.ui.foot = (1.0 - self.toast_on_bar(t)) as f32;
 
         let tree = self.picture.tree().clone();
@@ -396,7 +396,7 @@ impl Shell {
         let roots = parked.chain(self.stack.first()).map(|s| s.view().scope());
         let roots: Vec<ScopeKey> = roots.collect();
         self.picture.focus(self.on_bar());
-        let (card, hold) = self.cards();
+        let (card, wait) = self.cards();
         // A takeover or the map owns the buttons while up: the screen's legend would name
         // buttons it ignores. The map's own hints stand in its sheet.
         // An open sheet does too: its keys stand at its own foot.
@@ -430,7 +430,7 @@ impl Shell {
             sheet: self.opened(),
             nobody: self.nobody_here(),
             card,
-            hold,
+            wait,
             toast: self.toast_line(t),
             still,
             scene,
@@ -479,7 +479,10 @@ impl Shell {
             for (key, screen) in &on {
                 let root = roots.contains(key);
                 shows.screens.push(legends.words(*key, screen, root, &ctx));
-                shows.top.roots.extend(root.then_some(*key));
+                shows
+                    .top
+                    .roots
+                    .extend((root || screen.keeps_bar()).then_some(*key));
             }
             if round == 1 && picture.shows(&shows) {
                 break;
@@ -648,11 +651,9 @@ impl Legends {
         Shown {
             key,
             bottom: self.band(),
-            title: (!root).then(|| Title {
-                name: view.title(),
-                tag: view.title_tag(ctx),
-                state: view.title_line(ctx),
-            }),
+            // A title's page has its name on its picture.
+            title: (!root && !screen.keeps_bar() && !matches!(screen, Screen::Title(_)))
+                .then(|| view.titled(ctx)),
             hints: self.hints(screen, root, ctx),
             on_picture: screen.on_picture(),
             foot: screen.foot(ctx),
@@ -665,6 +666,8 @@ impl Legends {
         }
         let (view, split) = (screen.view(), ctx.split.is_some());
         let back = no_back_button(ctx.device);
+        // An open field has the shoulders and Back to itself.
+        let root = root && !view.editing();
         let every = view.names_every_key();
         let mut hints = view.hints(ctx);
         if self.chip {
@@ -672,6 +675,8 @@ impl Legends {
             let open = pf_l10n::common::common_open();
             hints.insert(0, Hint::new(HintKey::Confirm, open));
         }
+        // The options of a title take the shoulders and Back, as a pushed screen does.
+        let root = root && !screen.has_menu();
         shortcuts(hints, self.style, root, back, split, every)
     }
 

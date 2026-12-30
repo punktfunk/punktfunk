@@ -1,7 +1,6 @@
 use super::*;
-use crate::library::Section as LibrarySection;
 use crate::screens::home::tests::gallery;
-use crate::screens::library::Spot;
+use crate::screens::library::{Filter, Msg};
 use crate::screens::settings::rows::{RowId, Section};
 
 /// Ignored eyeball dump of every console screen, as `scripts/console-dump.sh` runs it.
@@ -247,14 +246,9 @@ pub(super) fn dump_walk(
         MenuEvent::Move(MenuDir::Down),
         MenuEvent::Move(MenuDir::Right),
     );
-    let cover = |id: &str| Spot::Title(id.to_string());
-    let in_field = |p: &Spot| matches!(p, Spot::Title(_));
-    // 80 frames, not 40: no art means the 400 ms art-wait deadline, and 40×8 ms can
-    // finish inside it and dump the spinner as the coverflow. Focus arrives on Desktops.
     let mut s2 = shelf_shell();
     dump(&mut s2, 80, 8, "_07-settle", true);
-    on_shelf(&mut s2, down, "the coverflow", in_field);
-    on_shelf(&mut s2, right, "Hollow Knight", |p| *p == cover("steam:2"));
+    on_shelf(&mut s2, right, "Hollow Knight", |on| on == "steam:2");
     dump(&mut s2, 40, 8, "07-library", true);
 
     // The launch hold, mid-flight and settled. Confirm on a settled shelf raises it, so
@@ -263,8 +257,7 @@ pub(super) fn dump_walk(
     {
         let mut s5 = shelf_shell();
         dump(&mut s5, 80, 8, "_07d-arrive", true);
-        on_shelf(&mut s5, down, "the coverflow", in_field);
-        on_shelf(&mut s5, right, "Elden Ring", |p| *p == cover("steam:1"));
+        on_shelf(&mut s5, right, "Elden Ring", |on| on == "steam:1");
         dump(&mut s5, 80, 8, "_07d-settle", true);
         s5.handle_menu(MenuEvent::Confirm);
         assert!(
@@ -278,22 +271,19 @@ pub(super) fn dump_walk(
         dump(&mut s5, 20, 16, "07f-launch-hold-streaming", true);
     }
 
-    // Sort/view bar focused: the only state that draws the accent wash. Both palette
-    // poles — `accent(0.14)` reads differently over dark than pale.
+    // Focus on a pill over the titles, on both palette poles.
     for (name, palette) in [
         ("07c-library-bar", "violet"),
         ("07c-library-bar-sky", "sky"),
     ] {
         let mut s4 = shelf_shell();
         s4.settings.ui_palette = palette.to_string();
-        // Settle the shelf first (same 400 ms art-wait). Up before the field exists is swallowed.
         dump(&mut s4, 80, 8, "_07c-settle", true);
-        on_shelf(&mut s4, up, "the sort and view pills", |p| *p == Spot::Pill);
+        on_shelf(&mut s4, up, "the filters", |on| on.starts_with('\0'));
         dump(&mut s4, 20, 8, name, true);
     }
 
-    // The Games tab with every section full: two played titles, a favorite, a launcher.
-    // Then Customize, a row picked up.
+    // The Games tab's grid: two played titles, a favorite, a launcher. Then Home rows, a row picked up.
     {
         let games_lib = LibraryShared::default();
         let played = |ago: u64| {
@@ -342,12 +332,9 @@ pub(super) fn dump_walk(
         .unwrap();
         crate::library::toggle_favorite(&mut s6.settings, &hosts()[0].fp_hex, "steam:4");
         dump(&mut s6, 80, 8, "_07g-settle", true);
-        let recent = Spot::Band(LibrarySection::Recent);
-        on_shelf(&mut s6, down, "Recently played", |p| *p == recent);
         dump(&mut s6, 40, 8, "07g-games-tab", true);
-        on_shelf(&mut s6, up, "the host pill", |p| *p == Spot::HostPill);
-        on_shelf(&mut s6, right, "Customize", |p| *p == Spot::Customize);
-        s6.handle_menu(MenuEvent::Confirm);
+        let rows = crate::screens::library::Customize::default();
+        s6.push_screen(Screen::Customize(Hosted::of(rows)));
         finish_motion(&mut s6);
         draw(&mut s6);
         press_until(&mut s6, down, "Favorites in Home rows", |s| {
@@ -360,15 +347,21 @@ pub(super) fn dump_walk(
         dump(&mut s6, 40, 8, "07h-customize", true);
     }
 
+    let collections = |s: &mut Shell| {
+        let (mut ctx, top) = s.ctx_and_top();
+        let Screen::Library(l) = top else {
+            panic!("Games is on top");
+        };
+        let mut fx = crate::screens::Outbox::default();
+        l.tell(Msg::Narrow(Filter::Collections), &mut ctx, &mut fx);
+    };
     // Covers are shared across screens by host and title, so this scene runs before any scene
-    // pushes art. Nothing decoded: ghost slots and the monogram badge, as art-less ROM entries
-    // always look. Pale, where a badge with a hard-coded color loses its initials.
-    let collections = Spot::Band(LibrarySection::Collections);
+    // pushes art: the tiles as titles without a picture leave them.
     {
         let (mut s3, _c3, _l3) = collections_shell_no_art();
         s3.settings.ui_palette = "sky".to_string();
         dump(&mut s3, 12, 8, "_noart-settle", true);
-        on_shelf(&mut s3, down, "Collections", |p| *p == collections);
+        collections(&mut s3);
         dump(&mut s3, 40, 8, "07b-collections-noart", true);
     }
     // Art goes in before the list, as the fake-library hook does, and the settle frames
@@ -380,7 +373,7 @@ pub(super) fn dump_walk(
         let (mut s3, _c3, _l3) = collections_shell();
         s3.settings.ui_palette = palette.to_string();
         dump(&mut s3, 12, 8, &format!("_{name}-decode"), true);
-        on_shelf(&mut s3, down, "Collections", |p| *p == collections);
+        collections(&mut s3);
         dump(&mut s3, 40, 8, name, true);
     }
 
@@ -496,11 +489,13 @@ fn focus_palette(
     assert!(want(focused(s)), "{target} is on no background card");
 }
 
-/// Presses `ev` until the shelf on top stands on what `want` accepts.
-fn on_shelf(s: &mut Shell, ev: MenuEvent, target: &str, want: impl Fn(&Spot) -> bool) {
+/// Presses `ev` until what has focus on Games is called what `want` accepts.
+fn on_shelf(s: &mut Shell, ev: MenuEvent, target: &str, want: impl Fn(&str) -> bool) {
     press_until(s, ev, target, |s| {
-        let (ctx, top) = s.ctx_and_top();
-        matches!(top, Screen::Library(l) if want(&l.spot_for_test(&ctx)))
+        let Some(Screen::Library(l)) = s.stack.last() else {
+            return false;
+        };
+        l.peek().focused().is_some_and(|(id, _)| want(&id))
     });
 }
 
@@ -647,7 +642,7 @@ fn dump_profiles() {
         s8.handle_menu(MenuEvent::Confirm);
         dump(&mut s8, 40, "12d-profiles-switch");
 
-        // The Games tab's host pill, then Host and profile behind it.
+        // Who plays over the Games tab.
         let mut s9 = Shell::new(
             console8.clone(),
             library.clone(),
@@ -658,14 +653,9 @@ fn dump_profiles() {
         .unwrap();
         s9.profiles.learn("aa11", &answer);
         dump(&mut s9, 60, "_13-settle");
-        if let Some(Screen::Library(l)) = s9.stack.first_mut() {
-            l.focus_pill();
-        }
-        dump(&mut s9, 40, "13-games-host-pill");
-        s9.handle_menu(MenuEvent::Confirm);
-        dump(&mut s9, 40, "13b-host-and-profile");
-        s9.handle_menu(MenuEvent::Move(MenuDir::Down));
-        dump(&mut s9, 40, "13c-host-and-profile-faces");
+        let who = crate::screens::profiles::ProfilesScreen::switch(&rows[0], &s9.profiles);
+        s9.push_screen(Screen::Profiles(Hosted::of(who.unwrap())));
+        dump(&mut s9, 40, "13b-profiles-over-games");
 
         // A locked profile's PIN, two digits in, on its number pad; then at 800×600, where the
         // console's scale bottoms out.
@@ -788,7 +778,7 @@ fn dump_hide_for_me() {
         MenuEvent::Move(MenuDir::Right),
     );
     dump(&mut s, 90, "_h-settle");
-    press(&mut s, &[down, right, right, MenuEvent::Secondary]);
+    press(&mut s, &[right, right, MenuEvent::Secondary]);
     dump(&mut s, 40, "_h-menu-settle");
     press(&mut s, &[down, down]);
     dump(&mut s, 40, "H1-game-menu-hide");
@@ -806,7 +796,8 @@ fn dump_hide_for_me() {
     console.set_hide_answer(answer("steam:2", "Hollow Knight", true));
     dump(&mut s, 20, "H2-hidden-neighbour-focused");
 
-    press(&mut s, &[up, up, right, right]);
+    press(&mut s, &[up]);
+    on_shelf(&mut s, right, "what is hidden", |on| on == "\0hidden");
     dump(&mut s, 40, "H3-hidden-chip");
     press(&mut s, &[MenuEvent::Confirm]);
     let hidden = vec![
@@ -826,43 +817,6 @@ fn dump_hide_for_me() {
     press(&mut s, &[MenuEvent::Confirm]);
     console.set_hidden_list("aa11", "kid", HiddenAnswer::Listed(Vec::new()));
     dump(&mut s, 90, "H6-hidden-none");
-}
-
-/// A title's details over Home: its cover, its facts and its rows, at `PF_DUMP_SIZE` (1280x800
-/// when unset) and `PF_DUMP_SCALE`. The title has no play stats, which read the wall clock.
-/// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_title_details`.
-#[test]
-#[ignore]
-fn dump_title_details() {
-    use crate::screens::card_menu::{CardMenu, Cover};
-    let d = Dump::from_env((1280, 800));
-    let fonts = crate::theme::build_fonts().unwrap();
-    let game = crate::library::LibraryGame {
-        id: "steam:1".into(),
-        title: "Hades II".into(),
-        store: "steam".into(),
-        platform: Some("PC".into()),
-        developer: Some("Supergiant Games".into()),
-        year: Some(2024),
-        genres: vec!["Roguelike".into(), "Action".into()],
-        age_ratings: Vec::new(),
-        ..Default::default()
-    };
-    let cover = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&poster_png(1)));
-    let details = CardMenu::title_details_for_test(&hosts()[0], &game, cover.map(Cover));
-    let stack = vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::CardMenu(crate::view::Hosted::of(details)),
-    ];
-    let (mut s, _console, _library) = shell(stack);
-    s.fake_clock = Some((0.0, 1.0 / 60.0));
-    let mut surface = d.surface();
-    for _ in 0..40 {
-        let pad = Some("Xbox Wireless Controller");
-        let pref = Some(GamepadPref::Xbox360);
-        s.render_in(surface.canvas(), &d.viewport(), &fonts, pad, pref, &[]);
-    }
-    d.save(&mut surface, "title-details");
 }
 
 /// The device's power menu over Home, at `PF_DUMP_SIZE` (1280x800 when unset) and

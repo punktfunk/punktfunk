@@ -1,5 +1,5 @@
 //! A tile: one thing a sheet offers, large enough to press without reading a list. It has an icon
-//! in a chip, a label, and what it is set to.
+//! in a chip, a label, and what it is set to, or why it is off.
 //!
 //! A screen writes `Tile { icon, label, value, onpick }` in rows [`space::TILE_GAP`] apart. Each
 //! takes an even share of its row, and every tile on a sheet has one size: tall, or `flat` where
@@ -23,8 +23,8 @@ const ICON: f64 = 20.0;
 /// Two lines of a label, from one middle to the next, and from the label's last to the value's.
 const LINE: f64 = 17.5;
 const VALUE: f64 = 20.0;
-/// The most lines a label takes.
-const LINES: usize = 2;
+/// The lines of a tile, the label's and the value's: a tile of either size has room for no more.
+const LINES: usize = 3;
 
 #[component]
 pub(crate) fn Tile(
@@ -162,8 +162,16 @@ impl Face {
     ) {
         let ink = |tone| ui.ink(if self.off { Tone::OFF } else { tone });
         let (label, value) = (fonts.at(Type::STRONG, k), fonts.at(Type::NOTE, k));
-        let lines = lines(&self.label, room as f32, |t| label.measure(t));
-        let under = self.value.as_ref().map_or(0.0, |_| VALUE * k);
+        let most = LINES - usize::from(self.value.is_some());
+        let lines = wrapped(&self.label, most, room as f32, |t| label.measure(t));
+        let values = self.value.as_ref().map_or_else(Vec::new, |text| {
+            let most = LINES - lines.len();
+            wrapped(text, most, room as f32, |t| value.measure(t))
+        });
+        let under = match values.len() {
+            0 => 0.0,
+            n => (VALUE + (n - 1) as f64 * LINE) * k,
+        };
         // The middle of the last line of the label.
         let last = match self.flat {
             true => {
@@ -176,25 +184,18 @@ impl Face {
             let cy = last - i as f64 * LINE * k;
             fitted(canvas, &label, line, x, cy, ink(Tone::FULL), room);
         }
-        if let Some(text) = &self.value {
-            fitted(
-                canvas,
-                &value,
-                text,
-                x,
-                last + under,
-                ink(Tone::SECOND),
-                room,
-            );
+        for (i, line) in values.iter().enumerate() {
+            let cy = last + (VALUE + i as f64 * LINE) * k;
+            fitted(canvas, &value, line, x, cy, ink(Tone::SECOND), room);
         }
     }
 }
 
-/// `label` in the lines it takes, [`LINES`] at most: what is left goes on in the last, which is cut.
-fn lines(label: &str, room: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
-    let mut lines = crate::screens::licenses::wrap(label, room, measure);
-    if lines.len() > LINES {
-        let rest = lines.split_off(LINES - 1).join(" ");
+/// `text` in the lines it takes, `most` of them: what is left goes on in the last, which is cut.
+fn wrapped(text: &str, most: usize, room: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
+    let mut lines = crate::screens::licenses::wrap(text, room, measure);
+    if lines.len() > most {
+        let rest = lines.split_off(most - 1).join(" ");
         lines.push(rest);
     }
     if lines.is_empty() {
@@ -205,15 +206,15 @@ fn lines(label: &str, room: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::lines;
+    use super::wrapped;
 
     /// A long label takes two lines, and the second keeps every word that is left.
     #[test]
     fn a_label_takes_two_lines_at_most() {
-        let wide = |t: &str| t.chars().count() as f32;
-        assert_eq!(lines("Leave", 10.0, wide), ["Leave"]);
-        assert_eq!(lines("Any text here", 8.0, wide), ["Any text", "here"]);
-        let long = lines("one two three four five six", 9.0, wide);
+        let lines = |t, room| wrapped(t, 2, room, |t| t.chars().count() as f32);
+        assert_eq!(lines("Leave", 10.0), ["Leave"]);
+        assert_eq!(lines("Any text here", 8.0), ["Any text", "here"]);
+        let long = lines("one two three four five six", 9.0);
         assert_eq!(long.len(), 2);
         assert_eq!(long.join(" "), "one two three four five six");
     }

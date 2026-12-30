@@ -12,7 +12,6 @@ use crate::library::{LibraryGame, LibraryPhase, DESKTOP_ID};
 use crate::model::{AppUpdate, ConsoleCmd, PresetChip, RequestKey, UpdateHow, UpdateOffer};
 use crate::platform::Platform;
 use crate::pointer::PointerKind;
-use crate::screens::card_menu::Action;
 use crate::screens::{Ctx, Device, Nav, Outbox, Screen, ScreenView};
 use crate::testbed::Testbed;
 use crate::view::{Drawn, Hosted};
@@ -76,21 +75,6 @@ fn pushed(fx: Outbox) -> Screen {
     }
 }
 
-/// Whose menu `fx` opened, and whether that is on the details.
-fn menu_of(fx: Outbox) -> (String, bool) {
-    let Screen::CardMenu(menu) = pushed(fx) else {
-        panic!("no menu opened");
-    };
-    let rows = menu.actions(
-        &crate::store::SnapshotStore::new(Settings::default(), Vec::new()),
-        &Default::default(),
-        &Device::test(),
-    );
-    let leads_there = |a: &Action| matches!(a, Action::Details | Action::TitleDetails);
-    let whose = menu.title().split(" \u{b7} ").next().unwrap().to_owned();
-    (whose, !rows.iter().any(leads_there))
-}
-
 /// Focus starts on the desktop while the titles load and goes to the one played last once they are
 /// here. One that a person has moved stays where it is.
 #[test]
@@ -113,7 +97,8 @@ fn focus_starts_on_what_was_played_last() {
     assert_eq!(bed.focus(), on);
 }
 
-/// OK starts a title, X opens its details, Y its options. On the desktop they are the host's.
+/// OK starts a title, X opens its page, Y its options over Home. On the desktop X and Y open what the
+/// host has of the two.
 #[test]
 fn each_key_acts_on_what_has_focus() {
     let mut bed = full();
@@ -125,12 +110,12 @@ fn each_key_acts_on_what_has_focus() {
         .connect
         .expect("a launch");
     assert_eq!(start.launch, Some(id(0)));
-    let opens = |bed: &mut Bed, name: &str| {
-        let own = |details| (name.to_owned(), details);
-        assert_eq!(menu_of(press(bed, MenuEvent::Tertiary)), own(true));
-        assert_eq!(menu_of(press(bed, MenuEvent::Secondary)), own(false));
-    };
-    opens(&mut bed, "Harbour Lights");
+    let page = pushed(press(&mut bed, MenuEvent::Tertiary));
+    assert!(matches!(page, Screen::Title(_)));
+    assert_eq!(page.view().title(), "Harbour Lights");
+    assert!(press(&mut bed, MenuEvent::Secondary).nav.is_none());
+    assert_eq!(bed.hints(), [HintKey::Confirm, HintKey::Back]);
+    press(&mut bed, MenuEvent::Back);
 
     bed.go(MenuDir::Left);
     assert_eq!(bed.focus(), desktop());
@@ -141,28 +126,59 @@ fn each_key_acts_on_what_has_focus() {
         (stream.launch, stream.title.as_str()),
         (None, "Living Room PC")
     );
-    opens(&mut bed, "Living Room PC");
+    for key in [MenuEvent::Tertiary, MenuEvent::Secondary] {
+        let Screen::CardMenu(menu) = pushed(press(&mut bed, key)) else {
+            panic!("the desktop is the host");
+        };
+        assert!(menu.title().starts_with("Living Room PC"));
+    }
+}
+
+/// The last row with focus opens the list of Home's rows.
+fn ends_with_the_rows<S: Drawn>(bed: &mut Testbed<Hosted<S>>, last: &str) -> Outbox {
+    bed.frames(1);
+    while bed.go(MenuDir::Down) == Some(MenuPulse::Move) {}
+    assert_eq!(bed.focus().as_deref(), Some(last));
+    press(bed, MenuEvent::Confirm)
 }
 
 /// The options of a cover, and those of the desktop, end with the list of Home's rows.
 #[test]
 fn the_options_lead_to_the_rows_of_home() {
     let mut bed = full();
-    for on in [at("continue", 0), desktop()] {
-        assert_eq!(bed.focus(), on);
-        let Screen::CardMenu(menu) = pushed(press(&mut bed, MenuEvent::Secondary)) else {
-            panic!("no menu opened");
-        };
-        let mut menu = Testbed::new(menu, &[desk()]);
-        menu.frames(1);
-        while menu.go(MenuDir::Down) == Some(MenuPulse::Move) {}
-        assert_eq!(menu.focus().as_deref(), Some("HomeRows"));
-        let Some(Nav::Replace(opened)) = press(&mut menu, MenuEvent::Confirm).nav else {
-            panic!("nothing opened");
-        };
-        assert!(matches!(*opened, Screen::Customize(_)));
-        bed.go(MenuDir::Left);
-    }
+    press(&mut bed, MenuEvent::Secondary);
+    let rows = pushed(ends_with_the_rows(&mut bed, "menu HomeRows"));
+    assert!(matches!(rows, Screen::Customize(_)));
+    bed.frames(1);
+    bed.go(MenuDir::Left);
+    assert_eq!(bed.focus(), desktop());
+    let Screen::CardMenu(menu) = pushed(press(&mut bed, MenuEvent::Secondary)) else {
+        panic!("the desktop is the host");
+    };
+    let mut menu = Testbed::new(menu, &[desk()]);
+    let Some(Nav::Replace(rows)) = ends_with_the_rows(&mut menu, "HomeRows").nav else {
+        panic!("nothing opened");
+    };
+    assert!(matches!(*rows, Screen::Customize(_)));
+}
+
+/// The options stand beside the cover that they are of, a plate's width over its top, and stay there
+/// while a person goes through them.
+#[test]
+fn the_options_stand_beside_their_cover() {
+    let mut bed = full();
+    let cover = bed.place(&at("continue", 0).unwrap());
+    press(&mut bed, MenuEvent::Secondary);
+    bed.settle();
+    let first = bed.place("menu PlayWith");
+    assert!(
+        (20.0..40.0).contains(&(first.left - cover.right)),
+        "{first:?} {cover:?}"
+    );
+    assert!((first.top - cover.top).abs() < 12.0, "{first:?} {cover:?}");
+    bed.go(MenuDir::Down);
+    bed.settle();
+    assert_eq!(bed.place("menu PlayWith"), first);
 }
 
 /// A collection opens the titles in it.
@@ -475,8 +491,9 @@ fn a_state_comes_and_goes_with_its_cause() {
         }]
     ));
     bed.go(MenuDir::Right);
-    let details = ("Living Room PC".to_owned(), true);
-    assert_eq!(menu_of(press(&mut bed, MenuEvent::Confirm)), details);
+    let details = pushed(press(&mut bed, MenuEvent::Confirm));
+    assert!(matches!(&details, Screen::CardMenu(_)));
+    assert!(details.view().title().starts_with("Living Room PC"));
 
     bed.hosts[0].can_wake = false;
     bed.frames(2);
@@ -677,11 +694,6 @@ fn a_pinned_preset_is_a_tile_of_its_own() {
     bed.go(MenuDir::Left);
     let start = press(&mut bed, MenuEvent::Confirm).connect.unwrap();
     assert_eq!(start.preset.as_deref(), Some("p1"));
-    let hosts = bed.hosts.clone();
-    assert_eq!(
-        bed.screen.pinned(&hosts).map(|h| h.key.as_str()),
-        Some("aa\0p1")
-    );
     bed.go(MenuDir::Left);
     assert_eq!(bed.focus(), desktop());
     assert_eq!(

@@ -173,7 +173,7 @@ final class ConsoleABITests: XCTestCase {
     }
 
     /// A map over a stream hears only the controller it was opened for, by its wire pad; a
-    /// map for the keyboard, or one whose controller rests, hears none.
+    /// map for the keyboard hears any Back, and one whose controller rests hears nothing.
     func testAMapHearsOnlyTheControllerItWasOpenedFor() {
         let rows: [(ConsoleBridge.MapWho, UInt32?, UInt32?, Bool)] = [
             (.pad(7), 1, 1, true),
@@ -186,6 +186,8 @@ final class ConsoleABITests: XCTestCase {
         for (who, press, index, hears) in rows {
             XCTAssertEqual(who.hears(press: press, index: index), hears, "\(who) \(String(describing: press))")
         }
+        XCTAssertTrue(ConsoleBridge.MapWho.keyboard.hears(press: 1, index: nil, back: true))
+        XCTAssertFalse(ConsoleBridge.MapWho.pad(7).hears(press: 0, index: 1, back: true))
     }
 
     /// With nothing typed into its prompt, the console hands over nothing and writes nothing;

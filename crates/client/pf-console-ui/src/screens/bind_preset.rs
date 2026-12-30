@@ -13,7 +13,6 @@ use crate::model::ConsoleCmd;
 use crate::screens::{Ctx, Outbox, ScreenState};
 use crate::store::PresetEntry;
 use pf_client_core::menu_nav::MenuPulse;
-use std::borrow::Cow;
 
 mod view;
 
@@ -116,17 +115,6 @@ impl ScreenState for BindPreset {
         };
         vec![Hint::new(HintKey::Confirm, verb), done]
     }
-
-    /// The explainer under the list; with no presets, where to make one.
-    fn foot(&self, _ctx: &Ctx) -> Option<Cow<'static, str>> {
-        Some(if self.presets.is_empty() {
-            pf_l10n::console::console_preset_bind_empty().into()
-        } else if self.game.is_some() {
-            pf_l10n::console::console_preset_bind_game_hint().into()
-        } else {
-            pf_l10n::client::preset_bind_host_hint().into()
-        })
-    }
 }
 
 #[cfg(test)]
@@ -165,7 +153,9 @@ mod tests {
 
     /// The screen of [`screen`] for a host bound to `bound`.
     fn bed(bound: Option<&str>) -> Testbed<Hosted<BindPreset>> {
-        Testbed::new(screen(), &[host(bound)])
+        let mut bed = Testbed::new(screen(), &[host(bound)]);
+        bed.frames(2);
+        bed
     }
 
     /// Left and right are refused: a choice has nothing to step. No row moves for it.
@@ -255,7 +245,9 @@ mod tests {
             PresetEntry::named("p2", "Game"),
         ];
         let s = BindPreset::for_game("aa".into(), "Desk".into(), game, presets);
-        Testbed::new(Hosted::of(s), &[row])
+        let mut bed = Testbed::new(Hosted::of(s), &[row]);
+        bed.frames(2);
+        bed
     }
 
     /// A title bound to a preset that is gone launches with the host's default, so that row is

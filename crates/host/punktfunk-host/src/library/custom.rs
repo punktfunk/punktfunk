@@ -184,6 +184,7 @@ impl From<CustomEntry> for GameEntry {
             detect,
             on_window: c.on_window,
             stats: None,
+            first_seen_unix_ms: None,
             overrides: None,
             ids: c.ids,
             filled: BTreeMap::new(),

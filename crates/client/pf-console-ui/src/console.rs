@@ -696,13 +696,9 @@ mod tests {
             console.shell.device.system_keyboard = system_keyboard;
             let store = crate::store::SnapshotStore::new(Default::default(), Vec::new());
             let mut published = Published::new(&console, &store);
-            let search = crate::screens::search::Search::new(
-                &row(),
-                &Default::default(),
-                &console.shell.device,
-            );
-            let search = Screen::Search(crate::view::Hosted::of(search));
-            console.shell.push_screen(search);
+            let named = crate::screens::preset::PresetName::new(&console.shell.device);
+            let named = Screen::PresetName(crate::view::Hosted::of(named));
+            console.shell.push_screen(named);
             draw(&mut console);
             let mut events = Vec::new();
             published.publish(&mut console, &store, |e| events.push(e.to_json()));

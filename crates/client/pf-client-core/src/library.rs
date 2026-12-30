@@ -156,6 +156,10 @@ pub struct GameEntry {
     /// Host play stats. `None` until the host has launched the title once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<GameStats>,
+    /// Unix ms the host first listed the title, 0 for one listed before it kept the time.
+    /// `None` from a host that sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen_unix_ms: Option<u64>,
     /// Whether the title's files are on the host. `None`: installed, as every title a plugin
     /// doesn't install is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3317,6 +3321,24 @@ mod tests {
         for key in ["logo", "description", "players"] {
             assert!(!plain.contains(key), "{key} in {plain}");
         }
+    }
+
+    /// The first-seen time is read and cached as sent. A host that sends none gives none.
+    #[test]
+    fn game_entry_takes_the_first_seen_time() {
+        let wire = r#"[
+            {"id":"custom:a","store":"custom","title":"A","first_seen_unix_ms":1757160000000},
+            {"id":"custom:b","store":"custom","title":"B"}
+        ]"#;
+        let games: Vec<GameEntry> = serde_json::from_str(wire).unwrap();
+        let cached = serde_json::to_string(&games).unwrap();
+        let back: Vec<GameEntry> = serde_json::from_str(&cached).unwrap();
+        for list in [&games, &back] {
+            let seen: Vec<_> = list.iter().map(|g| g.first_seen_unix_ms).collect();
+            assert_eq!(seen, [Some(1_757_160_000_000), None]);
+        }
+        let plain = serde_json::to_string(&games[1]).unwrap();
+        assert!(!plain.contains("first_seen"), "{plain}");
     }
 
     /// A description over the limit is cut before the character that crosses it. One that just

@@ -207,8 +207,9 @@ impl ScreenState for Question {
         }
     }
 
+    /// The sheet says it.
     fn title(&self) -> String {
-        self.prompt.title.clone()
+        String::new()
     }
 
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {

@@ -3,7 +3,6 @@ use crate::pointer::PointerKind;
 use crate::screens::{Nav, ScreenView};
 use crate::testbed::Testbed;
 use crate::view::kit::tests::column;
-use crate::widgets::{FOOT_DETAIL_H, TAB_STRIP_H};
 use pf_client_core::audio_format::AUDIO_FORMAT_OPUS;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 use pf_client_core::presets::SettingsOverlay;
@@ -2091,65 +2090,64 @@ fn the_follow_system_row_exists_only_where_a_theme_is_published() {
 }
 
 #[test]
-fn shoulders_cycle_tabs_and_keep_each_cursor() {
+fn each_section_keeps_the_row_that_was_left() {
     let mut bed = drawn(
         SettingsScreen::with_presets(Vec::new()),
         Settings::default(),
     );
     let place = |bed: &mut Bed| bed.with(|s, ctx, _| s.at(&s.row_ids(ctx)));
-    assert_eq!(bed.screen.tab, 0);
+    let turn = |bed: &mut Bed, dir| {
+        bed.pad(MenuEvent::Back);
+        bed.go(dir);
+        bed.go(MenuDir::Right);
+        bed.frames(1);
+    };
     for _ in 0..3 {
         bed.go(MenuDir::Down);
     }
-    bed.pad(MenuEvent::JumpForward);
-    assert_eq!(bed.screen.tab, 1);
-    bed.frames(1);
-    assert_eq!(place(&mut bed), 0, "a fresh tab starts at its first row");
+    turn(&mut bed, MenuDir::Down);
+    let at = (bed.screen.tab, place(&mut bed));
+    assert_eq!(at, (1, 0), "a section starts at its first row");
     bed.go(MenuDir::Down);
     bed.go(MenuDir::Down);
     assert_eq!(place(&mut bed), 2);
-    bed.pad(MenuEvent::JumpBack);
-    bed.frames(1);
-    assert_eq!(
-        (bed.screen.tab, place(&mut bed)),
-        (0, 3),
-        "it kept its place"
-    );
+    turn(&mut bed, MenuDir::Up);
+    let at = (bed.screen.tab, place(&mut bed));
+    assert_eq!(at, (0, 3), "it kept its place");
     let on = row(&mut bed).map(|row| format!("{row:?}"));
     assert_eq!(bed.focus(), on);
-    bed.pad(MenuEvent::JumpBack);
-    bed.frames(1);
-    assert_eq!(bed.screen.tab, TABS.len() - 1, "About, the last");
-    assert_eq!(place(&mut bed), 0);
-    bed.pad(MenuEvent::JumpForward);
-    assert_eq!(bed.screen.tab, 0);
     assert!(bed.fx.nav.is_none() && bed.fx.cmds.is_empty());
 }
 
-/// TV remotes have no shoulders and no Tab key: Up from row 0 focuses the strip.
+/// A remote has no shoulders: B and the directions reach every section, and lead back to the rows.
 #[test]
-fn dpad_alone_reaches_every_tab() {
-    let mut bed = drawn(
-        SettingsScreen::with_presets(Vec::new()),
-        Settings::default(),
-    );
-    bed.go(MenuDir::Up);
-    assert!(bed.screen.strip, "Up from the top row lands on the strip");
-    bed.go(MenuDir::Right);
-    assert_eq!(bed.screen.tab, 1);
-    assert!(bed.screen.strip, "switching keeps the strip focused");
-    bed.go(MenuDir::Left);
-    bed.go(MenuDir::Left);
-    assert_eq!(
-        bed.screen.tab,
-        TABS.len() - 1,
-        "the strip wraps like the shoulders do"
-    );
-    bed.go(MenuDir::Down);
-    assert!(!bed.screen.strip, "Down drops back into the list");
-    bed.go(MenuDir::Down);
-    assert!(!bed.screen.strip);
-    assert!(bed.fx.nav.is_none() && bed.fx.cmds.is_empty());
+fn directions_alone_reach_every_section() {
+    for wide in [1280.0, 800.0, 390.0] {
+        let screen = SettingsScreen::with_presets(Vec::new());
+        let mut bed = drawn(screen, Settings::default());
+        bed.rect.right = wide;
+        bed.settle();
+        // The sections stand in a strip over the rows on a narrow screen, else in a column.
+        let (on, aside) = match wide < 600.0 {
+            true => (MenuDir::Right, MenuDir::Down),
+            false => (MenuDir::Down, MenuDir::Right),
+        };
+        bed.pad(MenuEvent::Back);
+        assert!(bed.screen.strip, "B leads from a row to the sections");
+        for tab in 1..TABS.len() {
+            bed.go(on);
+            assert_eq!((bed.screen.tab, bed.screen.strip), (tab, true));
+        }
+        bed.go(on);
+        assert_eq!(bed.screen.tab, TABS.len() - 1, "the last one is the end");
+        bed.settle();
+        bed.go(aside);
+        assert!(
+            !bed.screen.strip,
+            "{wide}: a step aside returns to the rows"
+        );
+        assert!(bed.fx.nav.is_none() && bed.fx.cmds.is_empty());
+    }
 }
 
 /// Assert against `audio_format` constants so a spelling change there reds this
@@ -2618,62 +2616,31 @@ fn a_presets_hdr_yes_leaves_the_device_off() {
     ));
 }
 
-/// The sections stand where every strip has them, in every room.
-#[test]
-fn the_sections_stand_on_the_margin() {
-    use crate::view::kit::tests::tabs::{the_strip_stands, ROOMS};
-    let names = TABS.map(|t| t.0.name());
-    for (k, w, h) in ROOMS {
-        for (tab, strip) in (0..names.len()).flat_map(|t| [(t, true), (t, false)]) {
-            // A section with no rows has focus on its name.
-            if !strip && TABS[tab].1.is_empty() {
-                continue;
-            }
-            let screen = SettingsScreen {
-                tab,
-                strip,
-                ..SettingsScreen::with_presets(Vec::new())
-            };
-            let mut bed = Testbed::new(Hosted::of(screen), &[]);
-            (bed.k, bed.rect) = (k, Rect::from_ltrb(0.0, (88.0 * k as f32).round(), w, h));
-            let top = bed.rect.top;
-            the_strip_stands(bed, top, &names, (tab, strip, k == 2.0));
-        }
-    }
-}
-
 mod platforms;
+mod shots;
 
-/// Rows run on under the section strip and the explainer, on the shell's trays. Each tray
-/// reaches a run-up past its band; the top one only once rows lie under the strip, so the
-/// first row rests sharp.
+/// Where the screen is not wide, the words over the legend stand on the shell's tray, which reaches up
+/// over them.
 #[test]
-fn the_trays_run_up_into_the_rows_under_the_strip_and_the_explainer() {
-    let settings = Settings {
-        show_advanced: true,
-        ..Settings::default()
+fn the_words_over_the_legend_stand_on_the_shells_tray() {
+    let lead = crate::widgets::TRAY_LEAD as f32;
+    let words = |bed: &mut Bed| {
+        let all = bed.screen.tree().stand();
+        let mut all = all.into_iter().filter(|(_, id, ..)| id == "explainer");
+        all.next().map(|(_, _, rect, _)| rect)
     };
-    let mut bed = drawn(SettingsScreen::with_presets(Vec::new()), settings);
-    bed.surface = skia_safe::surfaces::raster_n32_premul((1280, 486)).unwrap();
-    bed.rect = Rect::from_ltrb(0.0, 88.0, 1280.0, 400.0);
-    bed.settle();
-    let (strip, lead) = (TAB_STRIP_H as f32, crate::widgets::TRAY_LEAD as f32);
-    let first = bed.with(|s, ctx, _| s.row_ids(ctx)[0]);
-    let top = bed.place(&format!("{first:?}")).top;
-    assert_eq!(
-        bed.screen.trays(),
-        (strip, FOOT_DETAIL_H as f32 + lead),
-        "at rest"
-    );
-    while !matches!(bed.go(MenuDir::Down), Some(MenuPulse::Boundary)) {}
-    bed.settle();
-    let scrolled = top - bed.place(&format!("{first:?}")).top;
-    assert!(scrolled > lead, "the section scrolls here");
-    assert_eq!(
-        bed.screen.trays().0,
-        strip + lead,
-        "rows lie under the strip"
-    );
+    for wide in [1280.0, 800.0, 390.0] {
+        let mut bed = drawn(at(RowId::Bitrate, Vec::new()), Settings::default());
+        bed.rect.right = wide;
+        bed.settle();
+        let (stand, tray) = (words(&mut bed).unwrap(), bed.screen.trays().1);
+        if wide == 1280.0 {
+            assert!(tray < 2.0 * lead, "they stand beside the rows: {tray}");
+            continue;
+        }
+        let top = bed.rect.bottom - tray;
+        assert!(top < stand.top, "{wide}: {top} and {stand:?}");
+    }
 }
 
 /// A hint that wraps takes the band it needs: the rows end above it, and its last line ends
@@ -2779,27 +2746,24 @@ fn the_update_rows_need_an_updater() {
     assert_eq!(s.row_ids(&ctx), [RowId::Version, RowId::Licenses]);
 }
 
-/// Through the rows and onto the strip, to other sections, a value on, and a field open and closed.
-/// The row under the strip and the words that grow move with the rest.
+/// Through the rows and onto the sections, to another one, a value on, and a field open and closed.
 #[test]
 fn it_moves_by_the_rules() {
     let start = |row| move || drawn(at(row, Vec::new()), Settings::default());
     let down: fn(&mut Bed) = |bed| _ = bed.go(MenuDir::Down);
     let up: fn(&mut Bed) = |bed| _ = bed.go(MenuDir::Up);
     let right: fn(&mut Bed) = |bed| _ = bed.go(MenuDir::Right);
-    let next: fn(&mut Bed) = |bed| _ = bed.pad(MenuEvent::JumpForward);
-    let last: fn(&mut Bed) = |bed| _ = bed.pad(MenuEvent::JumpBack);
     let back: fn(&mut Bed) = |bed| _ = bed.pad(MenuEvent::Back);
     let open: fn(&mut Bed) = |bed| _ = bed.pad(MenuEvent::Secondary);
     Testbed::walk(
         start(RowId::Resolution),
         120,
-        &[right, down, up, up, up, right, down, down],
+        &[right, down, up, up, back, down, right, down],
     );
     Testbed::walk(
         start(RowId::Bitrate),
         200,
-        &[down, down, down, next, next, down, last],
+        &[down, down, back, down, down, up, right],
     );
     for ms in [50, 100, 200, 300] {
         let field = [open, right, back, down, open, back];

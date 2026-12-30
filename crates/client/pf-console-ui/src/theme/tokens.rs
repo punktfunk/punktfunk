@@ -34,6 +34,8 @@ pub struct Type {
 impl Type {
     /// The headline of a one-statement page, as the first start; a title's name without a logo.
     pub const DISPLAY: Type = Type::of(44.0, W::Bold);
+    /// The figure that a page is about.
+    pub const FIGURE: Type = Type::of(60.0, W::Bold);
     /// The digits of a PIN.
     pub const PIN: Type = Type::of(40.0, W::SemiBold);
     /// The one thing a takeover is about.
@@ -116,11 +118,6 @@ impl Tone {
     pub const OFF: Tone = Tone(0.30);
     /// The letters down the edge of a grid, all but the current one.
     pub const LETTERS: Tone = Tone(0.34);
-
-    /// A strength that only one surface uses, as a licence's own text.
-    pub(crate) const fn of(share: f32) -> Tone {
-        Tone(share)
-    }
 
     /// The share itself, for a picture that stands at this rank.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -349,8 +346,12 @@ pub mod size {
     pub const FACE_SHEET: f64 = 44.0;
     /// A person's circle on the page that asks who plays.
     pub const FACE_PAGE: f64 = 124.0;
-    /// A background in small.
+    /// A background in small: its height, its least width, and from one to the next.
     pub const SWATCH_H: f64 = 84.0;
+    pub const SWATCH_W: f64 = 160.0;
+    pub const SWATCH_GAP: f64 = 14.0;
+    /// The fewest and the most of them side by side.
+    pub const SWATCHES: [usize; 2] = [2, 6];
 }
 
 /// Fade times, seconds. The first three are time constants for `anim::approach`.

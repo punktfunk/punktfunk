@@ -847,12 +847,8 @@ impl ShortcutRowScreen {
             .filter(|n| button_bit(n).is_some_and(|b| buttons.contains(&b)))
             .collect()
     }
-}
 
-impl ScreenState for ShortcutRowScreen {
-    type Msg = RowMsg;
-
-    fn step(&mut self, msg: RowMsg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+    fn take(&mut self, msg: RowMsg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         let field = |row: &Self, i: usize, ctx: &Ctx| row.fields(ctx).get(i).copied();
         match msg {
             RowMsg::On(i) => {
@@ -879,6 +875,20 @@ impl ScreenState for ShortcutRowScreen {
             }
         }
         Some(MenuPulse::Confirm)
+    }
+}
+
+impl ScreenState for ShortcutRowScreen {
+    type Msg = RowMsg;
+
+    /// What closes over the rows leads back to the row that has it, also where it was up before them.
+    fn step(&mut self, msg: RowMsg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let covered = self.over.is_some();
+        let pulse = self.take(msg, ctx, fx);
+        if covered && self.over.is_none() {
+            fx.focus.get_or_insert(Focus::On(self.on.id()));
+        }
+        pulse
     }
 
     fn title(&self) -> String {

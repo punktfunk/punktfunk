@@ -98,11 +98,6 @@ fn a_launched_title_holds_the_stream_until_the_host_says_running() {
         s.connect.card().is_none(),
         "and it replaces the connect card rather than stacking on it"
     );
-    assert_eq!(
-        s.connect.launching().map(|l| l.facts.as_str()),
-        Some("PC · Steam"),
-        "platform, year, store — this mock has no year"
-    );
 
     // Before the dial lands the host may be fetching the title: the hold watches for that.
     s.sync();
@@ -138,31 +133,6 @@ fn a_launched_title_holds_the_stream_until_the_host_says_running() {
     library.set_running(&running("steam:570", "running"));
     s.sync();
     assert!(!s.holds_stream() && s.in_stream);
-}
-
-/// The hold says what the host set for the game; a title it set nothing for shows no line.
-#[test]
-fn the_hold_names_what_the_host_set_for_the_game() {
-    let (mut s, library, _bus) = on_shelf();
-    let mut dota = game("steam:570", "Dota 2", false);
-    dota.overrides = Some(pf_client_core::library::GameOverrides {
-        lines: Some(1080),
-        hz: Some(60),
-        gamepad: Some("dualsense".into()),
-        ..Default::default()
-    });
-    library.set_games(&library.req(), vec![dota]);
-    s.start_connect(intent("steam:570"));
-    assert_eq!(
-        s.connect.launching().map(|l| l.host_line.as_str()),
-        Some("Host: 1080p60, DualSense")
-    );
-    let (mut plain, _library, _bus) = on_shelf();
-    plain.start_connect(intent("steam:570"));
-    assert_eq!(
-        plain.connect.launching().map(|l| l.host_line.as_str()),
-        Some("")
-    );
 }
 
 /// B belongs to the dial while it is in flight: the hold takes the connect card's place,
@@ -401,7 +371,7 @@ fn a_download_that_stopped_is_the_holds_sentence() {
 /// `untracked` at once: the hold stands for its floor and then shows the stream.
 #[test]
 fn a_launcher_tile_holds_until_the_host_has_said_all_it_will() {
-    let word = |s: &Shell| s.cards().1.map(|c| c.hold.word);
+    let word = |s: &Shell| s.card().map(|(_, c)| c.title);
     let (mut s, library, _bus) = on_shelf();
     s.start_connect(intent("steam:ui"));
     assert!(s.holds_stream(), "a launcher has a hold");
@@ -841,74 +811,8 @@ fn a_connect_no_press_raised_never_shows_the_shelf() {
     library.set_games(&library.req(), vec![game("steam:730", "Portal", false)]);
     s.sync();
     let hold = s.connect.launching().expect("listed, it gets its hold");
-    assert_eq!(hold.ground, 1.0, "the field stays up under the hold");
-    assert!(
-        Rect::from(hold.from).is_empty(),
-        "no tile shows for the cover to leave"
-    );
+    assert_eq!(hold.appear, 1.0, "the field stays up under the hold");
     assert!(s.holds_stream());
-}
-
-/// A press on a shelf tile still fades its hold in over the shelf, from the tile.
-#[test]
-fn a_press_on_a_tile_fades_its_hold_in() {
-    let (mut s, _library, _bus) = on_shelf();
-    frame(&mut s);
-    s.start_connect(intent("steam:570"));
-    let hold = s.connect.launching().expect("a hold");
-    assert_eq!((hold.appear, hold.ground), (0.0, 0.0));
-}
-
-/// A title with no cover arrives in the hold wearing the face its tile wears: the
-/// placeholder draws the title's mark, here its initials, not a blank card.
-#[test]
-fn a_coverless_title_keeps_its_mark_in_the_hold() {
-    let (mut s, _library, _bus) = on_shelf();
-    frame(&mut s);
-    s.start_connect(intent("steam:570"));
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    crate::textprobe::begin();
-    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
-    let runs = crate::textprobe::end();
-    // The overlays draw last, in a pass of their own.
-    let hold = runs.iter().map(|r| r.layer).max().unwrap_or(0);
-    let held = |text: &str| runs.iter().any(|r| r.layer == hold && r.text == text);
-    assert!(held("Dota 2"), "the hold names the title");
-    let mark = crate::library::initials("Dota 2");
-    assert!(held(&mark), "the hold's card shows no mark: {mark}");
-}
-
-/// A coverless card's face stops at the card's rounded corners, as a poster's does.
-#[test]
-fn a_coverless_card_keeps_its_rounded_corners_in_the_hold() {
-    let (mut s, _library, _bus) = on_shelf();
-    frame(&mut s);
-    s.start_connect(intent("steam:570"));
-    let Connect::Launching(hold) = &mut s.connect else {
-        panic!("a hold");
-    };
-    (hold.flight.pos, hold.flight.vel, hold.appear) = (1.0, 0.0, 1.0);
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
-    let card = crate::view::shell::hold::hold_cover_for_test(1280.0, 800.0, 1.0);
-    let px = surface.peek_pixels().unwrap();
-    let at = |x: f32, y: f32| px.get_color((x as i32, y as i32));
-    let face = at(card.left + 24.0, card.top + 24.0);
-    assert_eq!(
-        face,
-        at(card.right - 24.0, card.bottom - 24.0),
-        "the card's face"
-    );
-    for (x, y) in [
-        (card.left + 1.5, card.top + 1.5),
-        (card.right - 1.5, card.top + 1.5),
-        (card.left + 1.5, card.bottom - 1.5),
-        (card.right - 1.5, card.bottom - 1.5),
-    ] {
-        assert_ne!(at(x, y), face, "the face fills the corner at {x}, {y}");
-    }
 }
 
 /// A stream's end re-reads `/status` at once and every two seconds for half a minute: the host
@@ -934,29 +838,4 @@ fn the_shelf_rereads_the_running_set_after_a_stream() {
     );
     assert_eq!(asks(&mut s, 129.5), 1);
     assert_eq!(asks(&mut s, 132.0), 0, "half a minute later it stops");
-}
-
-/// Under Reduce Motion the cover neither flies nor turns: it stands where it settles from the
-/// first frame and fades in with the hold.
-#[test]
-fn under_reduce_motion_the_cover_stands_and_fades_in() {
-    let (mut s, _library, _bus) = on_shelf();
-    s.settings.reduce_motion = true;
-    frame(&mut s);
-    s.start_connect(intent("steam:570"));
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let card = crate::view::shell::hold::hold_cover_for_test(1280.0, 800.0, 1.0);
-    let mut face = |s: &mut Shell| {
-        s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
-        let px = surface.peek_pixels().unwrap();
-        px.get_color(((card.left + 24.0) as i32, (card.top + 24.0) as i32))
-    };
-    let hidden = face(&mut s);
-    let Connect::Launching(hold) = &mut s.connect else {
-        panic!("a hold");
-    };
-    assert_eq!(hold.flight.pos, 1.0, "the cover stands where it settles");
-    hold.appear = 1.0;
-    assert_ne!(face(&mut s), hidden, "the cover fades in where it stands");
 }

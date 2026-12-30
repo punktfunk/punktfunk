@@ -141,18 +141,17 @@ fn a_hosts_menu_offers_what_its_row_says() {
 /// The menu's Wake closes it unsaid, and its Browse games leaves the way to the games to the shell.
 #[test]
 fn a_hosts_menu_wakes_and_browses() {
-    let mut settings = pf_client_core::trust::Settings::default();
-    let library = crate::library::LibraryShared::default();
-    let mut ctx = Ctx::test(&mut settings, &library);
+    crate::screens::settings::tests::fake_home();
     let asleep = card(&[Flag::Paired, Flag::Saved, Flag::Wakes]);
-    let mut hold = |at: usize| {
-        let mut menu = crate::view::Hosted::of(CardMenu::for_host(&asleep));
-        let mut fx = Outbox::default();
+    let hold = |at: usize| {
+        let menu = crate::view::Hosted::of(CardMenu::for_host(&asleep));
+        let mut bed = crate::testbed::Testbed::new(menu, &[]);
+        bed.settle();
         for _ in 0..at {
-            menu.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
+            bed.go(MenuDir::Down);
         }
-        menu.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        fx
+        bed.pad(MenuEvent::Confirm);
+        bed.fx
     };
     // ConnectWith, Browse, Wake, CopyLink, Details.
     let fx = hold(2);

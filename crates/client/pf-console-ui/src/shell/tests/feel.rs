@@ -174,6 +174,8 @@ fn a_wake_plays_its_result_once() {
 #[test]
 fn a_speed_test_plays_its_result_once() {
     let (mut s, console, _library) = home();
+    let page = crate::screens::speed_test::SpeedTest::open(&hosts()[0], &mut Outbox::default());
+    s.push_screen(page);
     let mut test = SpeedStatus::new("aa11".into(), "Living Room PC".into());
     console.set_speed(Some(test.clone()));
     s.sync();
@@ -193,6 +195,7 @@ fn a_refused_pairing_plays_a_failure() {
         crate::screens::pair::Pair::new(&hosts()[1], "deck", crate::screens::pair::Offer::Any);
     s.apply_nav(Nav::Push(Box::new(Screen::Pair(Hosted::of(pair)))));
     finish_motion(&mut s);
+    super::bar::settle(&mut s);
     // Request access is the screen's first row.
     s.handle_menu(MenuEvent::Confirm);
     let req = (s.bus.drain().into_iter())

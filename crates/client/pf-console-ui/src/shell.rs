@@ -1,7 +1,7 @@
 //! Console shell: the screen stack, shared chrome, and modal overlays.
 //!
 //! Screens draw content. This module owns push/pop, the pinned title, controller
-//! chip, hint bar, toasts, and the connect, wake and speed takeovers.
+//! chip, hint bar, toasts, and the connect and wake takeovers.
 //!
 //! A transition is one sprung 0→1 scalar; both layers composite through
 //! `save_layer_alpha` so a screen fades as a unit. The backdrop crossfades when
@@ -54,6 +54,7 @@ pub(crate) mod connect;
 mod overlays;
 mod render;
 mod sheets;
+mod wait;
 
 use backdrop::Backdrop;
 
@@ -363,17 +364,15 @@ pub(crate) struct Shell {
     /// Host title of the last connect. [`Self::session_reconnecting`] has no
     /// `Launch` of its own, so nothing else can name the host.
     last_connect_title: Option<String>,
+    /// The title that the takeover in front waits for.
+    wait: Option<wait::Wait>,
     /// How far a takeover's field was up in the last frame drawn, 0 with none. The next
     /// phase of a connect starts from it.
     field_up: f64,
     /// The wake under way, with its card and the connect it is for ([`Self::connect_awake`]).
     wake: Wake,
-    /// The speed-test takeover. [`Self::send_cmd`] seeds the shared slot with it, so the service
-    /// thread only ever advances the phase.
-    speed: Option<SpeedStatus>,
-    /// The speed chart as drawn, chasing `speed` every frame.
-    speed_view: crate::view::shell::speed::SpeedView,
-    /// The pad session's takeover, seeded like `speed`. Dropping it ends the session.
+    /// The pad session's takeover. [`Self::send_cmd`] seeds the shared slot with it. Dropping it ends
+    /// the session.
     pad_session: Option<PadSessionStatus>,
     toast: Option<Toast>,
     /// Notices about controllers that wait for the toast in front to go: text and number.
@@ -512,10 +511,9 @@ impl Shell {
             dialed: None,
             profiles: crate::screens::profiles::ProfileBook::new(opts.profiles),
             last_connect_title: None,
+            wait: None,
             field_up: 0.0,
             wake: Wake::default(),
-            speed: None,
-            speed_view: Default::default(),
             pad_session: None,
             toast: None,
             pad_toasts: VecDeque::new(),
@@ -679,13 +677,12 @@ impl Shell {
             && self.map.is_none()
     }
 
-    /// The takeover that owns input. A service thread can raise the wake or speed card under
-    /// a connect, so those come after it, and the pad session last.
+    /// The takeover that owns input. A service thread can raise the wake card under a connect, so that
+    /// comes after it, and the pad session last.
     pub(crate) fn takeover(&self) -> Option<Takeover> {
         self.connect
             .takeover()
             .or(self.wake.card().map(|_| Takeover::Wake))
-            .or(self.speed.as_ref().map(|_| Takeover::Speed))
             .or(self.pad_session.as_ref().map(|_| Takeover::Controller))
     }
 
@@ -888,6 +885,7 @@ impl Shell {
             games: matches!(self.stack.as_slice(), [Screen::Library(_)]),
             dialing: self.dialing(),
             unsettled: self.wants_home_games()
+                || self.wants_games().is_some()
                 || self.focus_goes().is_some()
                 || self.pad_toast_due(),
         }
@@ -947,10 +945,10 @@ impl Shell {
             Event::Avatar { url, bytes } => crate::widgets::avatar::offer_picture(url, bytes),
             Event::Pair(answer) => self.paired(answer),
             Event::Wake(card) => self.wake_step(wake::Event::Slot(card)),
+            // The page reads the slot itself.
             Event::Speed(speed) => {
-                let was = speed_cue(&self.speed);
-                self.speed = speed;
-                if let Some(cue) = speed_cue(&self.speed).filter(|cue| Some(*cue) != was) {
+                let shows = matches!(self.stack.last(), Some(Screen::SpeedTest(_)));
+                if let Some(cue) = speed_cue(&speed).filter(|_| shows) {
                     self.cue(cue);
                 }
             }
@@ -1024,7 +1022,7 @@ impl Shell {
                     let root = self.shelf_root(&host);
                     self.mount(Tab::Games, root);
                 }
-                Effect::RenewShelf(host) => self.stack[0] = self.shelf_root(&host),
+                Effect::RenewShelf(host) => self.renew_shelf(&host),
                 Effect::PutWake(card) => self.console.put_wake(card),
                 Effect::Connect(intent) => self.start_connect(*intent),
                 Effect::Join(side) => self.join_side(side),
@@ -1296,18 +1294,37 @@ impl Shell {
     }
 
     fn games_moved(&mut self) {
+        let titles = |s: &Screen| matches!(s, Screen::Library(_));
         let other = match self.stack.as_slice() {
-            [Screen::Library(l)] => match self.hosts.iter().find(|h| h.key == l.host_key()) {
-                Some(row) => Some(row).filter(|h| !l.shelf_of(h)),
-                // Its host was removed.
-                None if !self.shelf_among(&self.hosts) => self.host_in_use(),
-                None => None,
-            },
+            [Screen::Library(l), over @ ..] if over.iter().all(titles) => {
+                match self.hosts.iter().find(|h| h.key == l.host_key()) {
+                    Some(row) => Some(row).filter(|h| !l.shelf_of(h)),
+                    // Its host was removed.
+                    None if !self.shelf_among(&self.hosts) => self.host_in_use(),
+                    None => None,
+                }
+            }
             _ => None,
         };
         let other = other.cloned().map(Box::new);
         let dialing = self.dialing();
         self.games_step(games::Event::Moved { other, dialing });
+        if let Some(host) = self.wants_games().cloned() {
+            self.fetch_games(&host);
+            if let Some(Screen::Library(l)) = self.stack.first_mut() {
+                l.asked(&host);
+            }
+        }
+    }
+
+    /// The host of the Games root on top, where its titles are to be fetched: it slept when the root was
+    /// built, or nobody had asked it yet. No connect is up.
+    fn wants_games(&self) -> Option<&HostRow> {
+        let [Screen::Library(l)] = self.stack.as_slice() else {
+            return None;
+        };
+        let host = self.hosts.iter().find(|h| h.key == l.host_key())?;
+        (!self.dialing() && l.wants(host, &self.library)).then_some(host)
     }
 
     fn games_step(&mut self, event: games::Event) {
@@ -1347,9 +1364,17 @@ impl Shell {
         on.is_some_and(|on| CHIPS.contains(&on.as_str()))
     }
 
+    /// The page on top holds the bar ([`Screen::keeps_bar`]).
+    fn bar_held(&self) -> bool {
+        self.stack.last().is_some_and(Screen::keeps_bar)
+    }
+
     /// Focus goes up into the bar: to the tab over a root, else to a chip. `false` where the bar has
-    /// nothing for it.
+    /// nothing for it, or the page holds it.
     fn enter_bar(&mut self) -> bool {
+        if self.bar_held() {
+            return false;
+        }
         if self.stack.len() == 1 {
             self.picture.go_to(&format!("tab {}", self.tab.index()));
             self.strip_focus = true;
@@ -1370,14 +1395,16 @@ impl Shell {
         }
     }
 
-    /// The bar's share of a menu event: L1/R1 from anywhere but a text field, and all of them while it
-    /// has focus. `None` leaves the event to the screen. Over a root with nothing to focus, Down stays
-    /// in the bar and OK on the tab is the screen's. Back over a pushed screen is that screen's.
+    /// The bar's share of a menu event: L1/R1 from anywhere but a text field and a title's options, and
+    /// all of them while it has focus. `None` leaves the event to the screen. Over a root with nothing to
+    /// focus, Down stays in the bar and OK on the tab is the screen's. Back over a pushed screen is that
+    /// screen's. While the page holds the bar, L1/R1 do nothing.
     fn bar_menu(&mut self, ev: MenuEvent) -> Option<Option<MenuPulse>> {
-        let editing = self.stack.last().is_some_and(|s| s.view().editing());
+        let kept = (self.stack.last()).is_some_and(|s| s.view().editing() || s.has_menu());
         match ev {
-            MenuEvent::JumpBack if !editing => return Some(self.step_tab(-1)),
-            MenuEvent::JumpForward if !editing => return Some(self.step_tab(1)),
+            MenuEvent::JumpBack | MenuEvent::JumpForward if self.bar_held() => return Some(None),
+            MenuEvent::JumpBack if !kept => return Some(self.step_tab(-1)),
+            MenuEvent::JumpForward if !kept => return Some(self.step_tab(1)),
             _ if !self.on_bar() => return None,
             _ => {}
         }
@@ -1426,9 +1453,11 @@ impl Shell {
         Some(Some(MenuPulse::Move))
     }
 
-    /// OK of `who` on one of the bar's chips, or a click or a touch, which are the keyboard's.
+    /// OK of `who` on one of the bar's chips, or a click or a touch, which are the keyboard's. A held
+    /// bar answers none of them.
     fn bar_hit(&mut self, hit: Hit, who: Who) -> Option<MenuPulse> {
         match hit {
+            Hit::Pads if self.bar_held() => None,
             Hit::Pads => {
                 self.map_asked = Some(who);
                 Some(MenuPulse::Confirm)
@@ -1455,15 +1484,10 @@ impl Shell {
 
     /// Make `to` the active tab. `false` when it has nothing to show.
     fn switch_tab(&mut self, to: Tab) -> bool {
-        self.switch_on(to, None)
-    }
-
-    /// [`Self::switch_tab`], Games on `host` in place of the host in use.
-    fn switch_on(&mut self, to: Tab, host: Option<HostRow>) -> bool {
         if to == self.tab {
             return false;
         }
-        match self.tab_root(to, host) {
+        match self.tab_root(to) {
             Some(root) => {
                 self.mount(to, root);
                 true
@@ -1489,9 +1513,8 @@ impl Shell {
         });
     }
 
-    /// `tab`'s parked root, or a fresh one. Games shows the host in use, and needs one. It has the
-    /// preset of that host's pinned card while that card has focus on Home.
-    fn tab_root(&mut self, tab: Tab, host: Option<HostRow>) -> Option<Screen> {
+    /// `tab`'s parked root, or a fresh one. Games shows the host in use, and needs one.
+    fn tab_root(&mut self, tab: Tab) -> Option<Screen> {
         let parked = self.parked[tab.index()].take();
         match tab {
             Tab::Hosts => Some(parked.unwrap_or_else(|| Screen::Home(HomeScreen::new()))),
@@ -1504,10 +1527,7 @@ impl Shell {
                 Screen::Settings(crate::view::Hosted::of(settings))
             })),
             Tab::Games => {
-                let used = self.host_in_use();
-                let pinned = |h: &&HostRow| used.is_some_and(|u| u.fp_hex == h.fp_hex);
-                let used = self.card_on_home().filter(pinned).or(used).cloned();
-                let Some(host) = host.or(used) else {
+                let Some(host) = self.host_in_use().cloned() else {
                     self.parked[tab.index()] = parked;
                     return None;
                 };
@@ -1598,30 +1618,21 @@ impl Shell {
         home::in_use(&self.hosts, &self.settings, self.split.as_ref())
     }
 
-    /// The card of a pinned preset that has focus on Home, while that is the page.
-    fn card_on_home(&self) -> Option<&HostRow> {
-        match self.stack.first() {
-            Some(Screen::Home(home)) => home.pinned(&self.hosts),
-            _ => None,
-        }
-    }
-
-    /// Games, with the preset whose card has focus on Home.
-    fn open_games(&mut self) {
-        let host = self.card_on_home().filter(|h| h.answers() && h.saved);
-        self.switch_on(Tab::Games, host.cloned());
-    }
-
-    /// A fresh shelf for `host`, its fetch sent.
+    /// A fresh Games root for `host`, its fetch sent. A sleeping host is left alone: a fetch wakes it.
     fn shelf_root(&mut self, host: &HostRow) -> Screen {
-        self.send_cmd(ConsoleCmd::fetch_library(host));
-        self.ask_profiles(host);
+        if !host.away() {
+            self.fetch_games(host);
+        }
         self.games_step(games::Event::Built(host.key.clone()));
         Screen::Library(crate::screens::library::LibraryScreen::new(host))
     }
 
-    /// The Games tab shows `host`'s games, focus on its host pill. Another tab's Games
-    /// root is left to [`Self::tab_root`].
+    fn fetch_games(&mut self, host: &HostRow) {
+        self.send_cmd(ConsoleCmd::fetch_library(host));
+        self.ask_profiles(host);
+    }
+
+    /// The Games tab shows `host`'s games. Another tab's Games root is left to [`Self::tab_root`].
     fn show_shelf(&mut self, host: &HostRow) {
         if self.tab != Tab::Games {
             return;
@@ -1629,11 +1640,14 @@ impl Shell {
         if matches!(self.stack.first(), Some(Screen::Library(l)) if l.shelf_of(host)) {
             return;
         }
-        let mut root = self.shelf_root(host);
-        if let Screen::Library(l) = &mut root {
-            l.focus_pill();
-        }
-        self.stack[0] = root;
+        self.renew_shelf(host);
+    }
+
+    /// The Games root is about `host` from here on. What stood over the old one was of its titles, and
+    /// goes with them.
+    fn renew_shelf(&mut self, host: &HostRow) {
+        self.parting.extend(self.stack.drain(1..));
+        self.stack[0] = self.shelf_root(host);
     }
 
     /// OK from a remote, both edges. A press acts on release; held [`HOLD_S`] it opens the
@@ -1843,7 +1857,7 @@ impl Shell {
         let up = ev == MenuEvent::Move(MenuDir::Up)
             && matches!(pulse, Some(MenuPulse::Boundary) | None)
             && fx.nav.is_none()
-            && !self.stack.last().is_some_and(|s| s.view().editing());
+            && !(self.stack.last()).is_some_and(|s| s.view().editing() || s.has_menu());
         fx.cue = pulse;
         let pulse = self.apply_felt(fx, was_editing, ev == MenuEvent::Back);
         if up && self.enter_bar() {
@@ -1916,15 +1930,6 @@ impl Shell {
                 let w = self.wake.card().filter(|w| w.timed_out)?;
                 let again = ConsoleCmd::wake(&w.key, w.then_connect);
                 self.send_cmd(again);
-            }
-            // Dismissing mid-burst abandons the measurement, not the burst: the host
-            // finishes it either way, and `advance_speed` drops the late report.
-            (Takeover::Speed, MenuEvent::Back) => self.close_speed(),
-            (Takeover::Speed, MenuEvent::Confirm) => {
-                let kbps = self.speed_recommendation()?;
-                let text = self.apply_speed_bitrate(kbps);
-                self.close_speed();
-                self.show_toast(text);
             }
             (Takeover::Controller, MenuEvent::Back) => self.close_pad_session(),
             (Takeover::Controller, MenuEvent::Confirm) => {
@@ -2337,13 +2342,11 @@ impl Shell {
                     then_connect: *then_connect,
                 }));
             }
-            // The takeover must be up before the connect blocks, and seeding it on the side
-            // that clears it is what makes a dismissed test's late report a no-op
-            // (`ConsoleShared::advance_speed`).
+            // The page that asks also empties the slot as it goes, so a report that comes after that
+            // is dropped (`ConsoleShared::advance_speed`).
             ConsoleCmd::SpeedTest { key, host_name, .. } => {
                 let status = SpeedStatus::new(key.clone(), host_name.clone());
-                self.console.set_speed(Some(status.clone()));
-                self.speed = Some(status);
+                self.console.set_speed(Some(status));
             }
             // The service holds the pad session only while this slot names its request.
             ConsoleCmd::PadSession { req, host_name, .. } => {
@@ -2363,13 +2366,6 @@ impl Shell {
         self.bus.send(cmd);
     }
 
-    /// Drop the takeover on both sides. Clearing the shared slot is what makes a late
-    /// phase from the still-running burst a no-op rather than a reopened dialog.
-    fn close_speed(&mut self) {
-        self.console.set_speed(None);
-        self.speed = None;
-    }
-
     /// Leave the pad session, or cancel its dial: the takeover goes on both sides, and the
     /// service ends the session on the command, or when it sees the slot empty.
     pub(crate) fn close_pad_session(&mut self) {
@@ -2377,48 +2373,6 @@ impl Shell {
         if let Some(left) = self.pad_session.take() {
             self.bus.send(ConsoleCmd::LeavePadSession { req: left.req });
         }
-    }
-
-    /// The bitrate Confirm would write, or `None` when there is nothing to write: no answer
-    /// yet, or a bound preset that pins bitrate — see [`Self::speed_pinned_by`].
-    fn speed_recommendation(&self) -> Option<u32> {
-        let sp = self.speed.as_ref()?;
-        let SpeedPhase::Done {
-            recommended_kbps, ..
-        } = sp.phase
-        else {
-            return None;
-        };
-        self.speed_pinned_by(&sp.key)
-            .is_none()
-            .then_some(recommended_kbps)
-    }
-
-    /// Name of the preset this host resolves bitrate from, when that preset PINS one.
-    ///
-    /// The console writes the global default and has no preset editor, so a pinned
-    /// bitrate makes the measurement read-only here: applying the default would leave the
-    /// tested host streaming at the preset's number and quietly retune every other host.
-    /// A preset that inherits bitrate is not pinned, and the default is the right layer.
-    fn speed_pinned_by(&self, key: &str) -> Option<&str> {
-        self.hosts
-            .iter()
-            .find(|h| h.key == key)
-            .and_then(|h| h.bound_preset.as_ref())
-            .filter(|p| p.bitrate_kbps.is_some())
-            .map(|p| p.name.as_str())
-    }
-
-    /// Write a measured bitrate to the global default. Rebase-then-save like the settings
-    /// screen's typed field, and clamped to the same platform ceiling — a 2.5 Gbps LAN
-    /// measures well above what a webOS TV will keep.
-    fn apply_speed_bitrate(&mut self, kbps: u32) -> String {
-        self.settings = self.store.load();
-        let ceiling = crate::screens::settings::rows::bitrate_ceiling_kbps(self.device.platform);
-        self.settings.bitrate_kbps = kbps.min(ceiling);
-        self.store.save(&self.settings);
-        let rate = pf_l10n::common::common_mbits(self.settings.bitrate_kbps / 1_000);
-        pf_l10n::client::speedtest_applied_default(rate)
     }
 
     /// A screen's connect. A sleeping host that OK wakes ([`HostRow::wakes_on_ok`]) is woken
@@ -2461,10 +2415,8 @@ impl Shell {
                 None => self.connect_awake(intent),
             }
         }
-        match fx.tab {
-            Some(Tab::Games) => self.open_games(),
-            Some(tab) => _ = self.switch_tab(tab),
-            None => {}
+        if let Some(tab) = fx.tab {
+            self.switch_tab(tab);
         }
         match fx.nav {
             // The connect raised its password prompt over the screen that asked to leave.
@@ -2479,7 +2431,7 @@ impl Shell {
             self.actions.push_back(OverlayAction::Quit);
         }
         if fx.browse {
-            self.open_games();
+            self.switch_tab(Tab::Games);
         }
         if let Some(host) = fx.shelf {
             self.use_host(&host);
@@ -2680,7 +2632,7 @@ pub(crate) fn system_ms() -> u64 {
     since.map_or(0, |d| d.as_millis() as u64)
 }
 
-/// The result that the speed card shows. None while the test still runs.
+/// The result of a speed test. None while it still runs.
 fn speed_cue(speed: &Option<SpeedStatus>) -> Option<MenuPulse> {
     match speed.as_ref()?.phase {
         SpeedPhase::Done { .. } => Some(MenuPulse::Success),

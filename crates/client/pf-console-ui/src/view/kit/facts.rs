@@ -3,7 +3,7 @@
 
 use super::rows::fitted;
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{size, Fonts, Frame, Tone, Type, W};
+use crate::theme::{size, Fonts, Frame, Styled, Tone, Type, W};
 use crate::view::prelude::*;
 use crate::widgets::framed::{draw_facts, facts_width, LEADING};
 use skia_safe::{Canvas, Rect};
@@ -63,7 +63,8 @@ impl Painter for Line {
     }
 }
 
-/// Facts under each other: what each is called in a column of [`size::PAIR_LABEL_W`], then the fact.
+/// Facts under each other: what each is called in a column, then the fact. The column is
+/// [`size::PAIR_LABEL_W`] wide, and wider for a longer name as far as every fact still has its room.
 #[component]
 pub(crate) fn Pairs(pairs: Vec<(String, String)>) -> Element {
     rsx! {
@@ -86,11 +87,17 @@ impl Painter for Table {
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
         let (label, fact) = (fonts.at(Type::BODY, k), fonts.at(FACT, k));
         let left = f64::from(rect.left);
-        let x = left + (size::PAIR_LABEL_W + LABEL_GAP) * k;
+        let longest = |font: &Styled, of: fn(&(String, String)) -> &String| {
+            let each = self.pairs.iter().map(|pair| font.measure(of(pair)));
+            f64::from(each.fold(0.0, f32::max))
+        };
+        let (gap, least) = (LABEL_GAP * k, size::PAIR_LABEL_W * k);
+        let free = f64::from(rect.width()) - HAIR - gap - longest(&fact, |(_, value)| value);
+        let wide = longest(&label, |(name, _)| name).min(free).max(least);
+        let x = left + wide + gap;
         for (i, (name, value)) in self.pairs.iter().enumerate() {
             let at = i as f64 * (PAIR_H + PAIR_GAP) + PAIR_H / 2.0;
             let cy = f64::from(rect.top) + at * k;
-            let wide = size::PAIR_LABEL_W * k;
             fitted(canvas, &label, name, left, cy, ui.ink(Tone::THIRD), wide);
             let room = f64::from(rect.right) - x;
             fitted(canvas, &fact, value, x, cy, ui.ink(Tone::TEXT), room);

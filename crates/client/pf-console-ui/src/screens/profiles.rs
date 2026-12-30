@@ -1,18 +1,17 @@
 //! Who plays: one circle per profile on a host, its name under it (`profiles-and-seats.md`
-//! §10.2). Three ways in, one screen:
+//! §10.2). Two ways in, one screen:
 //!
 //! - A connect that needs a pick ([`pf_client_core::profiles::picker_decision`]): OK plays as
 //!   the focused profile. Remember on this device, off until turned on, saves the pick.
 //! - A host card's profile verb or its menu's Switch profile: OK remembers the focused
 //!   profile; Ask every time forgets it, so every connect asks.
-//! - The Games tab's host pill: the paired hosts over the circles, which follow the focused
-//!   host. OK on a host shows its games; OK on a circle also remembers that profile.
 //!
 //! Back changes nothing. [`mod@view`] is what it looks like.
 
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::screens::{ConnectIntent, Ctx, Outbox, ProfileAsk, Screen, ScreenState, Seated};
+use crate::view::shell::Title;
 use crate::view::Hosted;
 use crate::widgets::avatar::picture_known;
 use pf_client_core::menu_nav::MenuPulse;
@@ -22,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod view;
 
-/// The hosts a Games tab can show: the own card of each saved host that lists its games.
+/// The hosts whose games can show: the own card of each saved host that lists its games.
 pub(crate) fn paired_hosts(hosts: &[HostRow]) -> impl Iterator<Item = &HostRow> {
     hosts
         .iter()
@@ -150,15 +149,11 @@ enum Mode {
     Connect,
     /// One host's pick: OK remembers.
     Switch,
-    /// The Games tab's host and pick.
-    Games,
 }
 
 /// What has focus.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum On {
-    /// The host whose profiles show.
-    Host,
     /// Circle `i`; the one past the last profile is Ask every time. Also where the circles are to
     /// come, while there are none.
     Face(usize),
@@ -187,10 +182,6 @@ pub(crate) struct ProfilesScreen {
 
 pub(crate) enum Msg {
     On(On),
-    /// The tab of the host with this key has focus.
-    Host(String),
-    /// OK on it.
-    Shelf(String),
     /// OK on circle `i`.
     Pick(usize),
     Remember,
@@ -205,24 +196,6 @@ impl ProfilesScreen {
         let mut s = ProfilesScreen::with(Mode::Switch, ProfileAsk::of(host)?, &host.fp_hex);
         s.fill(book);
         Some(s)
-    }
-
-    /// The Games tab's host pill: the paired hosts, `host` shown and focused.
-    pub(crate) fn games(host: &HostRow, hosts: &[HostRow], book: &ProfileBook) -> ProfilesScreen {
-        let key = host.host_key();
-        let row = paired_hosts(hosts).find(|h| h.key == key).unwrap_or(host);
-        let ask = ProfileAsk::of(row).unwrap_or_else(|| ProfileAsk {
-            key: key.into(),
-            name: row.name.clone(),
-            mgmt: row.mgmt_port,
-            saved: None,
-        });
-        let mut s = ProfilesScreen::with(Mode::Games, ask, &row.fp_hex);
-        if paired_hosts(hosts).any(|h| h.key == key) {
-            s.on = On::Host;
-        }
-        s.fill(book);
-        s
     }
 
     /// The picker a connect waits on: `listed` is what the box answered, `gone` the saved
@@ -296,7 +269,7 @@ impl ProfilesScreen {
     }
 
     /// The host answered. A failure offers Retry and takes the focus the circles would have.
-    fn set_answer(&mut self, answer: ProfilesAnswer) {
+    pub(crate) fn set_answer(&mut self, answer: ProfilesAnswer) {
         match answer {
             ProfilesAnswer::Listed(l) => self.set_listed(l),
             ProfilesAnswer::NoProfiles => self.state = State::NoProfiles,
@@ -388,24 +361,6 @@ impl ProfilesScreen {
         (self.faces().get(i)).is_some_and(|p| self.elsewhere(p, ctx).is_none())
     }
 
-    /// Show `h`'s profiles under the hosts line.
-    fn show_host(&mut self, h: &HostRow, book: &ProfileBook, fx: &mut Outbox) {
-        let Some(ask) = ProfileAsk::of(h) else {
-            return;
-        };
-        if ask.key == self.ask.key {
-            return;
-        }
-        *self = ProfilesScreen {
-            on: self.on,
-            ..ProfilesScreen::with(Mode::Games, ask, &h.fp_hex)
-        };
-        self.fill(book);
-        if self.waiting() {
-            fx.cmds.push(Self::fetch(h));
-        }
-    }
-
     fn pick(&mut self, i: usize, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         if self.then.is_some() && !self.playable(i, ctx) {
             return None;
@@ -458,24 +413,18 @@ impl ProfilesScreen {
                 return None;
             }
         }
-        if self.mode == Mode::Games {
-            fx.shelf = paired_hosts(ctx.hosts)
-                .find(|h| h.key == self.ask.key)
-                .cloned();
-        }
         fx.pop();
         Some(MenuPulse::Confirm)
     }
 
-    /// The line over the circles: the gone pick, else what stands in for them. A failure has a
-    /// notice of its own.
+    /// The line under the question: the gone pick, else what stands in for the circles.
     fn line(&self) -> Option<String> {
         let name = &self.ask.name;
         match &self.state {
             State::Waiting => Some(pf_l10n::console::console_profile_loading().into()),
             State::Unasked => None,
             State::NoProfiles => Some(pf_l10n::client::profile_none().into()),
-            State::Failed(_) => None,
+            State::Failed(why) => Some(pf_l10n::console::console_profile_load_failed_reason(why)),
             State::Listed(l) if self.faces().is_empty() => l.first().map(|p| {
                 pf_l10n::console::console_profile_everyone_plays_as(name, &p.display_name)
             }),
@@ -488,23 +437,10 @@ impl ScreenState for ProfilesScreen {
     type Msg = Msg;
 
     fn step(&mut self, msg: Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        let host = |key: &str| paired_hosts(ctx.hosts).find(|h| h.key == key);
         match msg {
             Msg::On(on) => {
                 self.on = on;
                 Some(MenuPulse::Move)
-            }
-            Msg::Host(key) => {
-                self.on = On::Host;
-                if let Some(h) = host(&key) {
-                    self.show_host(h, ctx.profiles, fx);
-                }
-                Some(MenuPulse::Move)
-            }
-            Msg::Shelf(key) => {
-                fx.shelf = Some(host(&key)?.clone());
-                fx.pop();
-                Some(MenuPulse::Confirm)
             }
             Msg::Pick(i) => self.pick(i, ctx, fx).or(Some(MenuPulse::Boundary)),
             Msg::Remember => {
@@ -527,21 +463,30 @@ impl ScreenState for ProfilesScreen {
     }
 
     fn title(&self) -> String {
-        match self.mode {
-            Mode::Games => pf_l10n::console::console_profile_title_games().into(),
-            _ => pf_l10n::client::profile_title(&self.ask.name),
+        pf_l10n::client::profile_title(&self.ask.name)
+    }
+
+    /// The page asks its question itself, in the middle, and has no line in the bar for it.
+    fn titled(&self, _: &Ctx) -> Title {
+        Title {
+            mark: None,
+            name: String::new(),
+            state: Vec::new(),
+            online: None,
         }
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
-        let ok = match self.on {
-            On::Remember => Some(pf_l10n::common::common_change()),
-            On::Host => Some(pf_l10n::common::common_open()),
-            On::Retry => Some(pf_l10n::common::common_retry()),
+        let ok: Option<String> = match self.on {
+            On::Remember => Some(pf_l10n::common::common_change().into()),
+            On::Retry => Some(pf_l10n::common::common_retry().into()),
             On::Face(i) if self.then.is_some() => {
-                self.playable(i, ctx).then(pf_l10n::common::common_play)
+                let who = self.faces().get(i).filter(|_| self.playable(i, ctx));
+                who.map(|p| pf_l10n::console::console_profile_play_as(&p.display_name))
             }
-            On::Face(_) if !self.faces().is_empty() => Some(pf_l10n::common::common_select()),
+            On::Face(_) if !self.faces().is_empty() => {
+                Some(pf_l10n::common::common_select().into())
+            }
             On::Face(_) => None,
         };
         let ok = ok.map(|v| Hint::new(HintKey::Confirm, v));

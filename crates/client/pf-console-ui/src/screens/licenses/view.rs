@@ -3,7 +3,7 @@
 use super::LicensesScreen;
 use crate::model::LicenseSection;
 use crate::screens::Ctx;
-use crate::theme::{Tone, Type, W};
+use crate::theme::{Tone, Type};
 use crate::view::kit::{Passage, Prose};
 use crate::view::{prelude::*, Drawn};
 use pf_l10n::{client, console};
@@ -13,25 +13,13 @@ const MIT: &str = include_str!("../../../../../../LICENSE-MIT");
 const APACHE: &str = include_str!("../../../../../../LICENSE-APACHE");
 const GEIST_OFL: &str = include_str!("../../../assets/fonts/Geist-OFL.txt");
 
-/// A style and an ink. The reader's title and a licence's heading have sizes of this screen's own.
+/// A style and an ink.
 type Look = (Type, Tone);
-const TITLE: Look = (
-    Type {
-        size: 26.0,
-        weight: W::Bold,
-    },
-    Tone::FULL,
-);
-const HEADING: Look = (
-    Type {
-        size: 18.0,
-        weight: W::SemiBold,
-    },
-    Tone::of(0.95),
-);
-const BODY: Look = (Type::BODY, Tone::of(0.8));
+const TITLE: Look = (Type::NAME, Tone::FULL);
+const HEADING: Look = (Type::STRONG, Tone::FULL);
+const BODY: Look = (Type::BODY, Tone::SECOND);
 /// A licence file's own text: smaller and quieter than the prose around it.
-const TEXT: Look = (Type::FINE, Tone::of(0.62));
+const TEXT: Look = (Type::FINE, Tone::THIRD);
 
 #[derive(Clone)]
 pub(crate) struct Shows {

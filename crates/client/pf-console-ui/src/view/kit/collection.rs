@@ -3,6 +3,7 @@
 //!
 //! A cover that is not here yet has its place as an even card, so that none moves when it comes.
 
+use super::page::page_edge;
 use crate::art::Pic;
 use crate::render::{Look, Numbers, Painted, Painter, Speed};
 use crate::theme::{corner, fade, size, space, surface, Fonts, Frame, Tone, Type, HALF_CAP};
@@ -17,6 +18,15 @@ const AIR: f64 = 10.0;
 /// A cover from the one before it, to the right and up, as shares of its width and its height.
 const BEHIND: [f64; 2] = [0.47, 0.055];
 
+/// How many tiles as high as a shelf's stand side by side with a grid's gap between them, in a page
+/// `width` wide whose margins they keep, and how wide each is, so that they fill the row.
+pub(crate) fn tiles_across(width: f64) -> (usize, f64) {
+    let (room, gap) = (width - 2.0 * page_edge(width), space::GRID_GAP);
+    let least = size::COLLECTION_H * COLLECTION;
+    let across = ((room + gap) / (least + gap)).floor().max(1.0);
+    (across as usize, (room - gap * (across - 1.0)) / across)
+}
+
 /// It is a focus target with `id` as its name, `height` high. A first press brings focus, one on the
 /// tile that has it picks.
 #[component]
@@ -30,6 +40,8 @@ pub(crate) fn CollectionTile(
     /// One for each title that it shows, the first in front, with its cover where that is here.
     covers: Vec<Option<Pic>>,
     #[props(default = size::COLLECTION_H)] height: f64,
+    /// Where that is not by its height.
+    width: Option<f64>,
     #[props(default)] on: bool,
     onpick: Option<EventHandler<()>>,
     onfocus: Option<EventHandler<()>>,
@@ -45,7 +57,7 @@ pub(crate) fn CollectionTile(
         paint {
             id,
             label: "{name}, {line}",
-            width: height * COLLECTION,
+            width: width.unwrap_or(height * COLLECTION),
             height,
             focusable: onpick.map(|_| corner::TILE),
             flush: true,
@@ -138,5 +150,23 @@ pub(super) fn draw_deck(
             (-by * BEHIND[1] * high) as f32,
         ));
         one_of_many(canvas, ui, cover.as_ref(), come(i) as f32, at, corner, k);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_fill_the_row_between_the_margins() {
+        for (width, across) in [(390.0, 1), (800.0, 2), (1280.0, 4), (1920.0, 6)] {
+            let (n, wide) = tiles_across(width);
+            assert_eq!(n, across, "{width}");
+            let row = wide * n as f64 + space::GRID_GAP * (n - 1) as f64;
+            assert!(
+                (row + 2.0 * page_edge(width) - width).abs() < 0.01,
+                "{width}: {row}"
+            );
+        }
     }
 }

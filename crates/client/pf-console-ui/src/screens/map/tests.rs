@@ -2,6 +2,8 @@ use super::*;
 use crate::theme::space;
 use MenuDir::{Down, Right, Up};
 
+mod look;
+
 /// `inner` lies in `outer`, give or take the half pixel a fractional scale rounds an edge by.
 fn within(outer: Rect, inner: Rect) -> bool {
     inner.left >= outer.left - 0.5
@@ -797,35 +799,6 @@ fn the_plate_keeps_clear_of_the_keys_and_the_cells() {
             }
         }
     }
-}
-
-/// Console cells of one size in one map all draw the console small or none does, each the
-/// same distance under its cell's top.
-#[test]
-fn console_cells_of_one_size_draw_alike() {
-    at_every_size(|at, map, laid| {
-        let console: Vec<_> = (map.facts.cells.iter().zip(&laid))
-            .filter(|(c, _)| c.facts.plays.is_none())
-            .map(|(_, l)| l)
-            .collect();
-        for (a, la) in &console {
-            for (b, lb) in &console {
-                let alike =
-                    (a.width() - b.width()).abs() < 1.0 && (a.height() - b.height()).abs() < 1.0;
-                if !alike {
-                    continue;
-                }
-                match (la.wire, lb.wire) {
-                    (Some(x), Some(y)) => {
-                        let (dx, dy) = (x.top - a.top, y.top - b.top);
-                        assert!((dx - dy).abs() <= 1.0, "{at}: {dx} against {dy}");
-                    }
-                    (None, None) => {}
-                    _ => panic!("{at}: one cell of a size draws the console, another not"),
-                }
-            }
-        }
-    });
 }
 
 /// The compact map's title is never cut: with the fixtures' longest controller name and a long

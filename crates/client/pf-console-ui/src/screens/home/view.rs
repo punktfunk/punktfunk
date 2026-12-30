@@ -11,9 +11,10 @@ use super::state::{leads, names, Head, Home, Lead, Msg, Page, Says, Seen, ADD};
 use super::tile::{HostCard, Mark, MarkTile, HOST_CORNER, HOST_H, HOST_W, MARK_LARGE};
 use crate::art::pictures::{Behind, Wide};
 use crate::art::Shown;
-use crate::library::{LibraryGame, LibraryPhase};
+use crate::library::LibraryPhase;
 use crate::render::{Painted, Tree};
-use crate::screens::{Ctx, Titles};
+use crate::screens::title::{flies_as, Pictures};
+use crate::screens::{title_menu, Ctx, Titles};
 use crate::theme::{size, space, Tone, Type};
 use crate::view::kit::{
     cover_height, on_shelf, BrowsePage, Button, CollectionTile, Facts, Leading, PicturePage, Shelf,
@@ -21,7 +22,7 @@ use crate::view::kit::{
 };
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::framed::Words;
-use skia_safe::{Image, Rect};
+use skia_safe::Image;
 use std::rc::Rc;
 
 /// Between two hosts, from the words over them, and to the words under them.
@@ -54,7 +55,9 @@ pub(crate) fn View(
     built: Vec<bool>,
     loads: bool,
     head: Option<Head>,
+    menu: Option<title_menu::ViewProps>,
 ) -> Element {
+    use_messages(Msg::Menu);
     rsx! {
         column {
             id: PAGE,
@@ -68,6 +71,9 @@ pub(crate) fn View(
                 Shows::Says(says) => rsx! { OneSentence { says, on } },
                 Shows::Rows(cut) => rsx! { Rows { cut, on, leads, covers, wide, built, loads, head } },
             }}
+            if let Some(menu) = menu {
+                title_menu::View { ..menu }
+            }
         }
     }
 }
@@ -91,6 +97,10 @@ fn Rows(
     };
     let high = cover_height(first_h, width());
     let dark = head.as_ref().is_some_and(|h| h.behind != Behind::Nothing);
+    // The picture of the title in focus goes with a person to the title's page. It is sharp behind this
+    // page already, or else on the cover.
+    let sharp = (head.as_ref()).is_some_and(|h| matches!(h.behind, Behind::Picture(..)));
+    let in_room = on.filter(|_| sharp).map(|(row, _)| row) == Some(0);
     let picture = head.is_some();
     let mut shelves = cut.rows.iter().enumerate().map(|(r, row)| {
         let (id, first) = (row.key.id(), row.key == Key::Continue);
@@ -119,6 +129,10 @@ fn Rows(
             }),
             _ => None,
         };
+        let flies = match here {
+            Some(Item::Title(i)) if !in_room => titles.get(i).map(|t| flies_as(&t.id)),
+            _ => None,
+        };
         let loading = (first && loads).then(|| pf_l10n::client::lib_loading().to_owned());
         // The page's own words stand over this one, and say what they say of the title in focus.
         let low = r == 0 && picture;
@@ -143,6 +157,7 @@ fn Rows(
                     },
                     gap: if low { space::GRID_GAP } else { space::SHELF_GAP },
                     words: if low { Words::Never } else { Words::default() },
+                    flies_as: flies,
                     lead: tiles,
                     built: decks || built.get(r).copied().unwrap_or(true),
                     onpick: |_| send(Msg::Open),
@@ -155,6 +170,7 @@ fn Rows(
         None => rsx! { BrowsePage { leads: true, {shelves} } },
         Some(Head {
             behind,
+            flies_as,
             past,
             name,
             logo,
@@ -166,6 +182,7 @@ fn Rows(
             rsx! {
                 PicturePage {
                     behind,
+                    flies_as: flies_as.filter(|_| in_room),
                     past,
                     name,
                     logo,
@@ -332,6 +349,7 @@ impl Drawn for Home {
             built: Vec::new(),
             loads: false,
             head: None,
+            menu: self.menu.props(ctx),
             on,
         };
         props.shows = match self.page(ctx) {
@@ -378,6 +396,7 @@ impl Drawn for Home {
             cover,
             shows,
             page,
+            spot: self.menu.spot(PAGE, k, tree),
         }))
     }
 }
@@ -385,26 +404,12 @@ impl Drawn for Home {
 /// What the shell asks of the titles. They are there while [`Home::shelf`] says so.
 impl Titles for Home {
     fn host(&self) -> Option<(&str, u16, &str)> {
-        let h = self.host.as_ref()?;
+        let h = self.host.row()?;
         Some((&h.addr, h.mgmt_port, &h.fp_hex))
     }
 
-    fn listed(&self, id: &str) -> Option<LibraryGame> {
-        self.last()?.listed(id).cloned()
-    }
-
-    fn poster(&self, id: &str) -> Option<&Image> {
-        self.covers.poster(id)
-    }
-
-    /// In the row with focus, else in the first one that shows it.
-    fn tile_rect(&self, id: &str, tree: &Tree) -> Rect {
-        let on = self.on.iter().filter_map(|on| Some(on.split_once(' ')?.0));
-        let rows = on.chain(self.shown.iter().map(String::as_str));
-        let drawn = rows
-            .map(|row| on_shelf(row, id))
-            .find_map(|name| tree.drawn(&name));
-        drawn.unwrap_or_else(Rect::new_empty)
+    fn pictures(&self, id: &str) -> Pictures {
+        self.pictures(id)
     }
 
     fn keep_cover(&mut self, id: &str) {

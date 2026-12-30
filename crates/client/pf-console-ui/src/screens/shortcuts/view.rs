@@ -1,30 +1,39 @@
 //! What the shortcuts page and one shortcut look like.
 
-use super::{actions, grid_legend, keep, pad_names, pad_style, Over, PAD_GRID};
+use super::{actions, grid_legend, keep, pad_names, pad_style, Field, Over, PAD_GRID};
 use super::{PageMsg, RowMsg, ShortcutRowScreen, ShortcutsScreen};
 use crate::glyphs::{chord_width, draw_chord, GlyphStyle};
 use crate::render::{Look, Painted, Painter};
 use crate::screens::Ctx;
-use crate::theme::{Fonts, Frame};
-use crate::view::kit::{named, Blurb, KeyTray, List, Named, Picker, Sheet};
+use crate::theme::{Fonts, Frame, Tone, Type};
+use crate::view::kit::{named, AtFoot, KeyTray, ListPage, Named, Picker, RowCards, Sheet};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::sheet::Shape;
-use crate::widgets::{RowSpec, LIST_FLOOR};
+use crate::widgets::RowSpec;
 use pf_client_core::overlay_actions::{key_legend, CatalogueGroup, KEY_GRID};
 use pf_client_core::shortcuts::{Press, Trigger};
 use pf_l10n::client;
 use skia_safe::{Canvas, Rect};
+
+/// What the page says over its rows, and goes up with them.
+fn lead(words: &str) -> Element {
+    rsx! {
+        text { style: Type::BODY, tone: Tone::SECOND, "{words}" }
+    }
+}
 
 // --- the page --------------------------------------------------------------------------------
 
 /// Every binding, an Add for each device, and Reset.
 fn page(rows: Vec<RowSpec>) -> Element {
     rsx! {
-        Blurb { words: client::shortcuts_lead() }
-        List {
-            rows,
-            onpick: |i| send(PageMsg::Choose(i)),
-            onfocus: |i| send(PageMsg::On(i)),
+        ListPage {
+            {lead(client::shortcuts_lead())}
+            RowCards {
+                rows,
+                onpick: |i| send(PageMsg::Choose(i)),
+                onfocus: |i| send(PageMsg::On(i)),
+            }
         }
     }
 }
@@ -80,13 +89,18 @@ fn row(shows: RowShows) -> Element {
         over,
     } = shows;
     let asks = question.is_some();
+    let press = Field::Press.id();
+    let press = rows
+        .iter()
+        .find(|row| row.id.as_ref() == Some(&press))
+        .cloned();
     let onclose = |()| send(RowMsg::Close);
     let over = over.map(|over| match over {
         Above::Actions { groups, current } => rsx! {
             Picker { groups, current, onpick: |id| send(RowMsg::Action(id)), onclose }
         },
         Above::Tray { keys, chosen, at } => rsx! {
-            KeyTray { keys, chosen, at, onpick: |key| send(RowMsg::Key(key)), onclose }
+            KeyTray { keys, chosen, at, row: press, onpick: |key| send(RowMsg::Key(key)), onclose }
         },
         Above::Recorder(chord) => rsx! {
             // A press on the screen is no pad's button and no way out.
@@ -105,19 +119,18 @@ fn row(shows: RowShows) -> Element {
     });
     rsx! {
         column { fill: true, grow: true, least: 0.0, onback: move |_| if asks { send(RowMsg::Close) },
-            if let Some(words) = question {
-                Blurb { words }
-            }
-            // On a low screen the list keeps two rows beside a tray of keys.
-            column { fill: true, grow: true, least: LIST_FLOOR,
-                List {
+            ListPage {
+                if let Some(words) = question {
+                    {lead(&words)}
+                }
+                RowCards {
                     rows,
                     onpick: |i| send(RowMsg::Choose(i)),
                     onadjust: |(i, by)| send(RowMsg::Change(i, by)),
                     onfocus: |i| send(RowMsg::On(i)),
                 }
             }
-            {over}
+            AtFoot { {over} }
         }
     }
 }

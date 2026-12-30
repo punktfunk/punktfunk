@@ -12,13 +12,13 @@ use crate::pointer::{Pointer, PointerKind};
 use crate::render::{Fire, ScopeKey, Tree};
 use crate::screens::{Ctx, EditField, Focus, Outbox, Raw, ScreenState, ScreenView};
 use crate::theme::Fonts;
-use crate::widgets::Tag;
+use crate::view::shell::Title;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 #[cfg(test)]
 use skia_safe::Canvas;
 use skia_safe::Rect;
 use std::borrow::Cow;
-use std::cell::{Ref, RefMut};
+use std::cell::RefMut;
 use std::ops::Deref;
 
 /// How a [`ScreenState`] looks: its component, and what that shows.
@@ -161,7 +161,8 @@ impl<S: Drawn> Hosted<S> {
     }
 
     /// [`Self::tree`], for one who changes nothing.
-    pub(crate) fn peek(&self) -> Ref<'_, Tree> {
+    #[cfg(test)]
+    pub(crate) fn peek(&self) -> std::cell::Ref<'_, Tree> {
         self.host.peek()
     }
 }
@@ -274,16 +275,13 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         self.state.announcement(ctx).or_else(label)
     }
 
+    #[cfg(test)]
     fn title(&self) -> String {
         self.state.title()
     }
 
-    fn title_tag(&self, ctx: &Ctx) -> Option<Tag> {
-        self.state.title_tag(ctx)
-    }
-
-    fn title_line(&self, ctx: &Ctx) -> Option<String> {
-        self.state.title_line(ctx)
+    fn titled(&self, ctx: &Ctx) -> Title {
+        self.state.titled(ctx)
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {

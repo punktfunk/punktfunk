@@ -47,6 +47,7 @@ mod tests {
     #[test]
     fn every_row_plays_its_own_cue() {
         let mut bed = Testbed::new(Hosted::of(FeelScreen), &[]);
+        bed.frames(2);
         for cue in MenuPulse::ALL {
             for ev in [
                 MenuEvent::Confirm,

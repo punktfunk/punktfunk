@@ -2,7 +2,6 @@
 //! and budget, one screen's covers ([`Covers`]) and the covers screens share. The pictures a
 //! page draws large are in [`pictures`].
 
-use crate::grid::{GRID_H, GRID_W};
 use crate::library::{LibraryGame, LibraryShared};
 use crate::theme::art_sampling;
 use skia_safe::{Data, Image};
@@ -50,9 +49,10 @@ impl ArtBudget {
         }
     }
 }
-/// Twice the grid cell: mip levels both arrangements sample. Smaller magnifies the shelf.
-pub(crate) const ART_CACHE_W: f64 = GRID_W * 2.0;
-pub(crate) const ART_CACHE_H: f64 = GRID_H * 2.0;
+/// The size a cover is kept at, dp: the grid and the coverflow each sample a level of its mips.
+/// A smaller one shows soft in the coverflow.
+pub(crate) const ART_CACHE_W: f64 = 300.0;
+pub(crate) const ART_CACHE_H: f64 = 450.0;
 /// Fit `src` into [`ART_CACHE_W`]×[`ART_CACHE_H`] at `k`. Source aspect; never enlarge.
 ///
 /// A 460×215 header squeezed to 2:3 stretches what the draw already centre-crops.

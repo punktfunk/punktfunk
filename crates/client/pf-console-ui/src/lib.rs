@@ -49,7 +49,6 @@ mod dump;
 #[cfg(test)]
 mod gallery;
 pub mod glyphs;
-pub(crate) mod grid;
 pub mod icons;
 pub(crate) mod input;
 mod kept;

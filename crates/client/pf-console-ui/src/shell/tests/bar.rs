@@ -564,6 +564,21 @@ fn a_side_has_its_own_host_in_use() {
     assert_eq!(two.on().2, Some(aa));
 }
 
+/// Games on each side shows the titles of the host that this side is on.
+#[test]
+fn games_shows_the_host_of_its_side() {
+    let mut two = Two::new();
+    pick(&mut two.new, "host", "host bb22");
+    two.first.switch_tab(Tab::Games);
+    two.new.switch_tab(Tab::Games);
+    two.frame();
+    let of = |s: &Shell| match s.stack.first() {
+        Some(Screen::Library(l)) => l.host_key().to_owned(),
+        _ => panic!("Games is up"),
+    };
+    assert_eq!([of(&two.first), of(&two.new)], ["aa11", "bb22"]);
+}
+
 /// Each side plays as a person of its own, and "Always ask" is for one side too. The device stores
 /// only what the side picks that has been open longest.
 #[test]
@@ -806,4 +821,44 @@ fn hosts_that_nobody_has_asked_make_no_claim() {
             .iter()
             .all(|(state, tile)| !state.is_empty() && *tile == Tile::Asleep)
     );
+}
+
+/// A screen that hands over nothing else has its title line from its title, its player's tag and its
+/// line of facts, with no dot.
+#[test]
+fn a_title_line_is_made_of_the_screens_own_words() {
+    use crate::screens::ScreenState;
+    use crate::view::kit::Mark;
+    use crate::view::shell::Title;
+    use crate::{glyphs::Hint, widgets::Tag};
+    struct One(bool);
+    impl ScreenState for One {
+        type Msg = ();
+        fn step(&mut self, _: (), _: &mut Ctx, _: &mut Outbox) -> Option<MenuPulse> {
+            None
+        }
+        fn title(&self) -> String {
+            "Name".into()
+        }
+        fn title_tag(&self, _: &Ctx) -> Option<Tag> {
+            self.0.then(|| Tag::player(2))
+        }
+        fn title_line(&self, _: &Ctx) -> Option<String> {
+            self.0.then(|| "Facts".into())
+        }
+        fn hints(&self, _: &Ctx) -> Vec<Hint> {
+            Vec::new()
+        }
+    }
+    let (mut settings, library) = (Default::default(), LibraryShared::default());
+    let ctx = Ctx::test(&mut settings, &library);
+    let title = |mark, state| Title {
+        mark,
+        name: "Name".into(),
+        state,
+        online: None,
+    };
+    assert!(One(false).titled(&ctx) == title(None, Vec::new()));
+    let all = title(Some(Mark::Player(Tag::player(2))), vec!["Facts".into()]);
+    assert!(One(true).titled(&ctx) == all);
 }

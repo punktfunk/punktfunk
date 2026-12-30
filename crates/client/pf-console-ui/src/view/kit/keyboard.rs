@@ -64,6 +64,31 @@ impl Keyed {
     }
 }
 
+/// The row that keys are for, lifted out of its list to stand over them. It goes back there as they
+/// leave.
+#[component]
+pub(super) fn Lifted(row: RowSpec, #[props(default)] dots: f64) -> Element {
+    let there = Absent {
+        opacity: 1.0,
+        ..Absent::FADED
+    };
+    rsx! {
+        column { height: SLOT_GAP }
+        column { fill: true, edge: true, center: true,
+            paint {
+                id: "lifted",
+                fill: true,
+                max_width: ROW_MAX_W,
+                lifts: row.id.clone(),
+                painter: Painted::new(Row { spec: row, dots, card: false }),
+                enter: Enter::From(there),
+                exit: there,
+            }
+        }
+        column { height: SLOT_GAP }
+    }
+}
+
 /// The keyboard and the field's row over it, last in the screen's column and under its list. It
 /// draws nothing while no field is open or the device's own keyboard types. Where no row has the
 /// caret, as over a stream, it is the keys alone.
@@ -77,6 +102,9 @@ pub(crate) fn Keyboard(
     #[props(default)]
     card: bool,
     ontyped: EventHandler<Typed>,
+    /// How high the children are, design units. They stand on the tray over the keys.
+    over: Option<f64>,
+    children: Element,
 ) -> Element {
     let mut last = use_signal(|| None);
     let mut keyed = use_signal(Keyed::default);
@@ -101,35 +129,21 @@ pub(crate) fn Keyboard(
     let (width, key_h, gap) = layer.lay();
     // On a letter, and not on a digit.
     let first = (usize::from(layer != Layer::Pad), 0);
-    let place = match (card, row.is_some()) {
+    let place = match (card, row.is_some() || over.is_some()) {
         (true, _) => Where::Page,
         (false, true) => Where::Screen,
         (false, false) => Where::Stream,
     };
     // `peek`: a step from key to key runs no component.
     let on = last.peek().unwrap_or(first);
+    let head = over.map_or(0.0, |high| high + gap);
     let high = |key: f64| {
         let n = keys.len() as f64;
-        n * key + (n - 1.0) * gap + 2.0 * TRAY_PAD
-    };
-    let there = Absent {
-        opacity: 1.0,
-        ..Absent::FADED
+        n * key + (n - 1.0) * gap + 2.0 * TRAY_PAD + head
     };
     rsx! {
         if let Some(row) = row {
-            column { height: SLOT_GAP }
-            column { fill: true, edge: true, center: true,
-                paint {
-                    fill: true,
-                    max_width: ROW_MAX_W,
-                    lifts: row.id.clone(),
-                    painter: Painted::new(Row { spec: row, dots, card: false }),
-                    enter: Enter::From(there),
-                    exit: there,
-                }
-            }
-            column { height: SLOT_GAP }
+            Lifted { row, dots }
         }
         Tray {
             height: high(key_h),
@@ -140,6 +154,7 @@ pub(crate) fn Keyboard(
             ondelete: move |_| ontyped.call(Typed::Delete),
             ondone: move |_| ontyped.call(Typed::Done),
             onclose: move |_| ontyped.call(Typed::Close),
+            {children}
             for (r, row) in keys.iter().enumerate() {
                 row { key: "{r}", height: key_h, least: key_h * FIT_FLOOR, gap, line: true,
                     for (c, key) in row.iter().copied().enumerate() {

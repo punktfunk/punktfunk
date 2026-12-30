@@ -29,6 +29,9 @@ pub(crate) fn Statement(
     /// What it is about, over the sentence, `mark_size` on every side.
     mark: Option<Painted>,
     #[props(default = size::SHEET_MARK)] mark_size: f64,
+    /// The buttons stand under each other, where a narrow screen has no room for all in a row.
+    #[props(default)]
+    stacked: bool,
     /// The buttons, in a row.
     children: Element,
 ) -> Element {
@@ -41,22 +44,34 @@ pub(crate) fn Statement(
             Words { words: sentence, style, tone: Tone::FULL, pitch: pitch::HEADLINE, middle }
             if let Some(line) = line {
                 column { height: LINE_GAP }
-                row { fill: true, gap: space::CONTROL_GAP,
-                    if loading {
+                if middle && loading {
+                    // The spinner and its words are one thing in the middle.
+                    row { least: 0.0, gap: space::CONTROL_GAP, center: true,
                         paint { width: size::SPINNER, painter: Painted::new(Waits) }
+                        text { style: Type::LEAD, tone: Tone::SECOND, "{line}" }
                     }
-                    Words { words: line, style: Type::LEAD, middle: middle && !loading }
+                } else {
+                    row { fill: true, gap: space::CONTROL_GAP,
+                        if loading {
+                            paint { width: size::SPINNER, painter: Painted::new(Waits) }
+                        }
+                        Words { words: line, style: Type::LEAD, middle }
+                    }
                 }
             }
             column { height: BUTTON_GAP }
-            // As wide as the statement, so that a button in it knows where to give way.
-            row { fill: true,
-                if middle {
-                    column { grow: true }
-                }
-                row { least: 0.0, gap: BESIDE, center: true, {children} }
-                if middle {
-                    column { grow: true }
+            if stacked {
+                column { fill: true, gap: space::CONTROL_GAP, center: middle, {children} }
+            } else {
+                // As wide as the statement, so that a button in it knows where to give way.
+                row { fill: true,
+                    if middle {
+                        column { grow: true }
+                    }
+                    row { least: 0.0, gap: BESIDE, center: true, {children} }
+                    if middle {
+                        column { grow: true }
+                    }
                 }
             }
         }

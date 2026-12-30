@@ -8,8 +8,10 @@ use crate::console::{Insets, Viewport};
 use crate::platform::Platform;
 use crate::screens::card_menu::CardMenu;
 use crate::screens::key_combo_editor::KeyComboEditorScreen;
+use crate::screens::library::{Choice, Filter, Msg};
 use crate::screens::preset::{PresetEdit, PresetMenu, PresetName, PresetStarter};
 use crate::screens::shortcuts::ShortcutRowScreen;
+use crate::screens::title::TitlePage;
 use crate::textprobe::{self, Run};
 use std::collections::BTreeMap;
 
@@ -142,7 +144,9 @@ fn is_data(t: &str) -> bool {
     let cut = t.strip_suffix('…').filter(|head| head.chars().count() > 5);
     DATA.contains(&t)
         || cut.is_some_and(|head| DATA.iter().any(|d| d.starts_with(head)))
-        || DATA.iter().any(|d| crate::library::initials(d) == t)
+        || DATA
+            .iter()
+            .any(|d| pf_client_core::library::initials(d) == t)
         || t.parse::<std::net::IpAddr>().is_ok()
         || is_usb_id(t)
 }
@@ -423,14 +427,11 @@ impl Gate {
     fn look(&mut self, s: &mut Shell, scene: &str, pad: bool) {
         let t = s.fake_clock.map_or(0.0, |(t, _)| t);
         s.fake_clock = Some((t, STEP));
-        let pref = pad.then_some(GamepadPref::Xbox360);
-        let name = pad.then_some(PAD);
         for frame in 0..FRAMES {
             if frame + 1 == FRAMES {
                 textprobe::begin();
             }
-            let canvas = self.surface.canvas();
-            s.render_in(canvas, &self.viewport, &self.fonts, name, pref, &self.pads);
+            self.draw(s, pad);
         }
         for run in textprobe::end() {
             self.seen.push(Seen {
@@ -439,6 +440,14 @@ impl Gate {
                 run,
             });
         }
+    }
+
+    /// One frame of `s`, `pad` in hand or none.
+    fn draw(&mut self, s: &mut Shell, pad: bool) {
+        let pref = pad.then_some(GamepadPref::Xbox360);
+        let name = pad.then_some(PAD);
+        let canvas = self.surface.canvas();
+        s.render_in(canvas, &self.viewport, &self.fonts, name, pref, &self.pads);
     }
 }
 
@@ -527,6 +536,8 @@ fn home(g: &mut Gate) {
 
     use crate::model::{SpeedPhase, SpeedStatus};
     let mut speed = SpeedStatus::new("aa11".into(), "Living Room PC".into());
+    let page = crate::screens::speed_test::SpeedTest::open(&s.hosts[0], &mut Outbox::default());
+    s.push_screen(page);
     for (scene, phase) in [
         ("speed: connecting", SpeedPhase::Connecting),
         ("speed: measuring", SpeedPhase::Progress { kbps: 62_000 }),
@@ -546,7 +557,6 @@ fn home(g: &mut Gate) {
         console.set_speed(Some(speed.clone()));
         g.look(&mut s, scene, true);
     }
-    console.set_speed(None);
 
     // The remote's legends: keys, no pad.
     let (mut s, _console, _library) = g.shell(vec![Screen::Home(HomeScreen::new())]);
@@ -700,7 +710,7 @@ fn profiles(g: &mut Gate) {
     g.look(&mut s, "profiles: switch", true);
 }
 
-/// The Games tab: the shelf, the launch hold, the sections, Customize, collections.
+/// The Games tab: its titles, its pills, the search, a sheet, the launch hold, the collections.
 fn library(g: &mut Gate) {
     let host = hosts()[0].clone();
     let shelf = |g: &Gate| {
@@ -717,6 +727,7 @@ fn library(g: &mut Gate) {
 
     let (mut s, library) = shelf(g);
     let mut list = games();
+    list[1].age_ratings = vec![pf_client_core::library::AgeRating::MILDEST];
     list[0].running = true;
     list[1].stats = Some(pf_client_core::library::GameStats {
         last_played_unix_ms: 1_000,
@@ -728,11 +739,30 @@ fn library(g: &mut Gate) {
     list.insert(0, launcher);
     library.set_games(&library.req(), list);
     g.look(&mut s, "library", true);
-    press(&mut s, &[DOWN]);
-    g.look(&mut s, "library: sections", true);
-    press(&mut s, &[UP, UP, RIGHT, MenuEvent::Confirm]);
-    finish_motion(&mut s);
-    g.look(&mut s, "library: customize", true);
+    press(&mut s, &[UP]);
+    g.look(&mut s, "library: filters", true);
+    let tell = |s: &mut Shell, msg| {
+        let (mut ctx, top) = s.ctx_and_top();
+        let Screen::Library(l) = top else {
+            panic!("Games is on top");
+        };
+        l.tell(msg, &mut ctx, &mut crate::screens::Outbox::default());
+    };
+    tell(&mut s, Msg::Search);
+    s.text_input("zz");
+    g.look(&mut s, "library: search", true);
+
+    // The titles wait for their pictures, so no name stands under the sheet.
+    let (mut s, library) = shelf(g);
+    let mut list = games();
+    for g in &mut list {
+        g.art.portrait = Some("/p".into());
+        g.age_ratings = vec![pf_client_core::library::AgeRating::MILDEST];
+    }
+    library.set_games(&library.req(), list);
+    g.look(&mut s, "library: pictures", true);
+    tell(&mut s, Msg::Sheet(Choice::All));
+    g.look(&mut s, "library: options", true);
 
     let (mut s, library) = shelf(g);
     library.set_games(&library.req(), games());
@@ -754,8 +784,11 @@ fn library(g: &mut Gate) {
         })
         .collect();
     library.set_games(&library.req(), roms);
+    g.look(&mut s, "library: platforms", true);
+    tell(&mut s, Msg::Narrow(Filter::Collections));
     g.look(&mut s, "library: collections", true);
-    press(&mut s, &[MenuEvent::Secondary]);
+    press(&mut s, &[MenuEvent::Confirm]);
+    finish_motion(&mut s);
     g.look(&mut s, "library: collections open", true);
 }
 
@@ -773,7 +806,6 @@ fn pushed(g: &mut Gate) {
     s.switch_tab(Tab::Players);
     finish_motion(&mut s);
     g.look(&mut s, "players", true);
-    let pad = g.pads[0].clone();
 
     let host = hosts()[0].clone();
     let mut settings = pf_client_core::trust::Settings::default();
@@ -786,13 +818,6 @@ fn pushed(g: &mut Gate) {
             Screen::Grants(crate::view::Hosted::of(
                 crate::screens::grants::Grants::default(),
             )),
-        ),
-        (
-            "pad menu",
-            Screen::PadMenu(Hosted::of(crate::screens::pad_menu::PadMenuScreen::new(
-                &pad,
-                crate::screens::pad_menu::Row::ALL.to_vec(),
-            ))),
         ),
         (
             "input test",
@@ -847,25 +872,8 @@ fn pushed(g: &mut Gate) {
             )),
         ),
         (
-            "card menu: game",
-            Screen::CardMenu(Hosted::of(CardMenu::for_game(
-                &host,
-                &game(0, "Hades II"),
-                None,
-            ))),
-        ),
-        (
-            "search",
-            Screen::Search(crate::view::Hosted::of(
-                crate::screens::search::Search::new(&host, &Default::default(), ctx.device),
-            )),
-        ),
-        (
-            "age filter",
-            Screen::AgeFilter(Hosted::of(crate::screens::library::AgeFilter::new(
-                &[pf_client_core::library::AgeRating::MILDEST],
-                Default::default(),
-            ))),
+            "home rows",
+            Screen::Customize(Hosted::of(crate::screens::library::Customize::default())),
         ),
         (
             "card menu: connect with",
@@ -947,7 +955,22 @@ fn pushed(g: &mut Gate) {
         }
         g.look(&mut s, name, true);
     }
+    title(g, "a title", &game(0, "Hades II"));
     g.pads.clear();
+}
+
+/// The page of `game`, with its options and its presets up. The buttons run on past the side of the
+/// screen: from the last one, each that starts in view ends in view.
+fn title(g: &mut Gate, scene: &str, game: &crate::library::LibraryGame) {
+    let page = TitlePage::screen(&hosts()[0], game, Default::default());
+    let (mut s, _console, _library) = g.shell(vec![Screen::Home(HomeScreen::new()), page]);
+    g.draw(&mut s, true);
+    press(&mut s, &[RIGHT, RIGHT, RIGHT]);
+    g.look(&mut s, scene, true);
+    press(&mut s, &[MenuEvent::Secondary]);
+    g.look(&mut s, &format!("{scene}: options"), true);
+    press(&mut s, &[MenuEvent::Confirm]);
+    g.look(&mut s, &format!("{scene}: presets"), true);
 }
 
 /// Scenes whose text the pseudo-language gate has no rule for: a title's facts, and each tray
@@ -958,12 +981,7 @@ fn side_only(g: &mut Gate) {
     game.developer = Some("Supergiant Games".into());
     game.year = Some(2024);
     game.genres = vec!["Roguelike".into(), "Action".into()];
-    let details = CardMenu::title_details_for_test(&hosts()[0], &game, None);
-    let (mut s, _console, _library) = g.shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::CardMenu(Hosted::of(details)),
-    ]);
-    g.look(&mut s, "title details", true);
+    title(g, "a title with its facts", &game);
 
     let mut settings = pf_client_core::trust::Settings::default();
     let library = LibraryShared::default();
@@ -1086,10 +1104,7 @@ fn every_screen_reads_the_pseudo_language() {
                 "library: loading",
                 pf_l10n::client::lib_loading().to_string(),
             ),
-            (
-                "library: empty",
-                pf_l10n::client::lib_empty_title().to_string(),
-            ),
+            ("library: empty", pf_l10n::client::lib_empty().to_string()),
         ]
     });
     for size in sizes() {

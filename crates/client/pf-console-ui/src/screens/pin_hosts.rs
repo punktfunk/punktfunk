@@ -12,7 +12,6 @@ use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow};
 use crate::screens::{Ctx, Outbox, ScreenState};
 use pf_client_core::menu_nav::MenuPulse;
-use std::borrow::Cow;
 
 mod view;
 
@@ -88,11 +87,6 @@ impl ScreenState for PinHosts {
         let verb = pf_l10n::console::console_hint_pin_unpin();
         vec![Hint::new(HintKey::Confirm, verb), done]
     }
-
-    /// The explainer under the list, once there is a list.
-    fn foot(&self, ctx: &Ctx) -> Option<Cow<'static, str>> {
-        (!hosts(ctx).is_empty()).then_some(pf_l10n::client::preset_pin_hint().into())
-    }
 }
 
 #[cfg(test)]
@@ -120,7 +114,9 @@ mod tests {
     /// The hosts that preset p1 goes on.
     fn bed(hosts: &[HostRow]) -> Testbed<Hosted<PinHosts>> {
         let s = PinHosts::new("p1".into(), "Work".into());
-        Testbed::new(Hosted::of(s), hosts)
+        let mut bed = Testbed::new(Hosted::of(s), hosts);
+        bed.frames(2);
+        bed
     }
 
     fn set_pin(key: &str, pin: bool) -> Vec<ConsoleCmd> {
@@ -164,7 +160,6 @@ mod tests {
         none.frames(1);
         assert_eq!(none.hints(), [HintKey::Back]);
         assert!(!none.painted().is_empty(), "the line");
-        assert_eq!(none.with(|s, ctx, _| s.foot(ctx)), None);
         let steps: [fn(&mut Testbed<_>); 5] = [
             |bed| bed.hosts = vec![host("aa", None), host("bb", None), host("cc", None)],
             |bed| _ = bed.go(MenuDir::Down),

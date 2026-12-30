@@ -1,0 +1,364 @@
+//! Games as a person sees it: on the host in use, under the bar and over the legend.
+
+use super::bar::{console, draw, home, settle};
+use super::*;
+use crate::glyphs::HintKey;
+use crate::library::{DecodedPoster, LibraryGame};
+use crate::screens::home::tests::gallery;
+use crate::screens::library::{Choice, Filter, Msg};
+use crate::view::kit::tests::pictures::picture;
+
+fn tell(s: &mut Shell, msg: Msg) {
+    let mut fx = Outbox::default();
+    let (mut ctx, top) = s.ctx_and_top();
+    let Screen::Library(l) = top else {
+        panic!("Games is on top");
+    };
+    l.tell(msg, &mut ctx, &mut fx);
+    s.apply(fx);
+}
+
+fn fetches(s: &Shell) -> Vec<String> {
+    let asked = s.bus.drain().into_iter();
+    let host = asked.filter_map(|c| match c {
+        ConsoleCmd::FetchLibrary { fp_hex, .. } => Some(fp_hex),
+        _ => None,
+    });
+    host.collect()
+}
+
+fn shows(s: &Shell) -> (&str, bool) {
+    match s.stack.first() {
+        Some(Screen::Library(l)) => (l.host_key(), l.shelf_of(s.host_in_use().unwrap())),
+        _ => panic!("Games is up"),
+    }
+}
+
+/// Games is on the host in use, without a preset, though the tile of a preset that is pinned to it had
+/// focus on Home.
+#[test]
+fn games_shows_the_host_in_use_and_no_card() {
+    let (mut s, console) = console(home(), 1);
+    let mut rows = console.hosts_snapshot().0;
+    let pin = crate::model::PresetChip {
+        id: "p1".into(),
+        name: "Couch".into(),
+        accent: None,
+        bitrate_kbps: None,
+        host_screen: None,
+    };
+    rows.push(HostRow {
+        key: "aa11\0p1".into(),
+        pin: Some(pin),
+        ..rows[0].clone()
+    });
+    console.set_hosts(rows);
+    settle(&mut s);
+    s.library.set_games(&s.library.req(), gallery::games(&[]));
+    settle(&mut s);
+    press_until(&mut s, MenuEvent::Move(MenuDir::Left), "the preset", |s| {
+        let said = s.focus_announcement().unwrap_or_default();
+        said.contains("Couch")
+    });
+    s.handle_menu(MenuEvent::JumpForward);
+    settle(&mut s);
+    assert_eq!(shows(&s), ("aa11", true));
+}
+
+/// A host that sleeps is not asked for its titles, which would wake it: the page says that it sleeps.
+/// Once it answers it is asked, once.
+#[test]
+fn a_sleeping_host_is_asked_once_it_answers() {
+    let (mut s, console) = console(home(), 1);
+    s.settings.default_host = Some("bb22".into());
+    s.store.save(&s.settings);
+    settle(&mut s);
+    s.bus.drain();
+    s.switch_tab(Tab::Games);
+    settle(&mut s);
+    assert_eq!(shows(&s).0, "bb22");
+    assert!(fetches(&s).is_empty());
+    let said = s.focus_announcement();
+    assert_eq!(said.as_deref(), Some("Wake"));
+    let mut rows = console.hosts_snapshot().0;
+    rows[1].online = true;
+    console.set_hosts(rows);
+    settle(&mut s);
+    assert_eq!(fetches(&s), ["bb22"]);
+}
+
+/// A host that nobody has asked yet is asked for its titles. Where that fails it is asked once more when it
+/// is up.
+#[test]
+fn a_host_that_comes_up_is_asked_once_more() {
+    let (mut s, console) = console(home(), 1);
+    let mut rows = console.hosts_snapshot().0;
+    (rows[0].online, rows[0].unasked, rows[0].can_wake) = (false, true, true);
+    console.set_hosts(rows.clone());
+    settle(&mut s);
+    s.bus.drain();
+    s.switch_tab(Tab::Games);
+    settle(&mut s);
+    assert_eq!(fetches(&s), ["aa11"]);
+    s.library.set_phase(
+        &s.library.req(),
+        crate::library::LibraryPhase::Error {
+            title: "Couldn't load the library".into(),
+            body: "No answer.".into(),
+            can_retry: true,
+            pair: false,
+        },
+    );
+    settle(&mut s);
+    assert_eq!(s.focus_announcement().as_deref(), Some("Details\u{2026}"));
+    assert!(fetches(&s).is_empty(), "nobody has answered yet");
+    (rows[0].online, rows[0].unasked) = (true, false);
+    console.set_hosts(rows);
+    settle(&mut s);
+    assert_eq!(fetches(&s), ["aa11"]);
+}
+
+/// Another host is picked from the bar while a collection is open: that goes with the titles it was of,
+/// and Games is on the new host.
+#[test]
+fn a_collection_goes_with_its_host() {
+    let (mut s, console) = console(home(), 1);
+    let mut rows = console.hosts_snapshot().0;
+    rows[1].online = true;
+    console.set_hosts(rows);
+    settle(&mut s);
+    s.library.set_games(&s.library.req(), gallery::games(&[]));
+    s.switch_tab(Tab::Games);
+    settle(&mut s);
+    tell(&mut s, Msg::Narrow(Filter::Collections));
+    settle(&mut s);
+    s.handle_menu(MenuEvent::Move(MenuDir::Down));
+    s.handle_menu(MenuEvent::Confirm);
+    settle(&mut s);
+    assert_eq!(s.stack.len(), 2);
+    let other = s.hosts[1].clone();
+    s.use_host(&other);
+    settle(&mut s);
+    assert_eq!(s.stack.len(), 1);
+    assert_eq!(shows(&s), ("bb22", true));
+}
+
+/// The search and the filters stand on the blur of the titles that run on under them: the shell's tray
+/// reaches past both.
+#[test]
+fn the_finder_stands_on_the_blur_of_the_titles() {
+    let d = Dump::blind((1280, 800), None);
+    let (mut s, _console) = games(&d, 300, "grid");
+    settle(&mut s);
+    tell(&mut s, Msg::Letter(7));
+    settle(&mut s);
+    let Some(Screen::Library(page)) = s.stack.last() else {
+        unreachable!("Games is in front")
+    };
+    let foot = page.peek().stands("search").expect("it is there").bottom;
+    let tray = (super::TOP_BAND * s.last_k) as f32 + s.reach.get().0;
+    assert!(tray > foot, "{tray} is over {foot}");
+}
+
+/// Back is named where it does something of the page's own, also on a root. While the field is open it
+/// ends the typing, and the shoulders go to no other tab.
+#[test]
+fn the_legend_names_back_where_it_does_something() {
+    let d = Dump::blind((1280, 800), None);
+    let (mut s, _console) = games(&d, 30, "grid");
+    settle(&mut s);
+    let keys = |s: &Shell| -> Vec<HintKey> {
+        let shown = s.picture.shown();
+        let words = shown.as_ref().unwrap().screens.iter();
+        words.flat_map(|w| w.hints.iter().map(|h| h.key)).collect()
+    };
+    assert!(keys(&s).contains(&HintKey::Shoulders));
+    tell(&mut s, Msg::Search);
+    settle(&mut s);
+    let named = keys(&s);
+    assert!(
+        named.contains(&HintKey::Back) && !named.contains(&HintKey::Shoulders),
+        "{named:?}"
+    );
+    s.text_input("har");
+    s.handle_menu(MenuEvent::Back);
+    settle(&mut s);
+    assert!(!s.editing());
+    let both = [HintKey::Shoulders, HintKey::Back];
+    let named = |s: &Shell| both.map(|key| keys(s).contains(&key));
+    assert_eq!(named(&s), [true, true], "Back clears the search");
+    s.handle_menu(MenuEvent::Back);
+    settle(&mut s);
+    assert_eq!(named(&s), [true, false], "Back goes up to the tab");
+    tell(&mut s, Msg::Sheet(Choice::Sort));
+    settle(&mut s);
+    assert_eq!(named(&s), [true, true], "Back shuts the sheet");
+}
+
+/// A tab is a step away from every state of Games, and Games is as it was left on the way back.
+#[test]
+fn games_is_as_it_was_left() {
+    let (mut s, _console) = console(home(), 1);
+    settle(&mut s);
+    s.library.set_games(&s.library.req(), gallery::games(&[]));
+    s.switch_tab(Tab::Games);
+    settle(&mut s);
+    tell(&mut s, Msg::Narrow(Filter::Collections));
+    settle(&mut s);
+    let on = |s: &Shell| match s.stack.last() {
+        Some(Screen::Library(l)) => l.peek().focused().map(|on| on.0),
+        _ => None,
+    };
+    s.handle_menu(MenuEvent::Move(MenuDir::Right));
+    settle(&mut s);
+    let left = on(&s);
+    assert!(
+        left.as_ref().is_some_and(|on| on.starts_with("\0deck")),
+        "{left:?}"
+    );
+    s.handle_menu(MenuEvent::JumpForward);
+    settle(&mut s);
+    s.handle_menu(MenuEvent::JumpBack);
+    settle(&mut s);
+    assert_eq!(on(&s), left);
+}
+
+/// The gallery's titles and `more` after them, most with a picture.
+fn titles(more: usize) -> (Vec<LibraryGame>, Vec<(String, skia_safe::Image)>) {
+    const FIRST: [&str; 12] = [
+        "Amber", "Birch", "Cobalt", "Drift", "Ember", "Fjord", "Granite", "Hazel", "Indigo",
+        "Jade", "Willow", "Yonder",
+    ];
+    const THEN: [&str; 9] = [
+        "Harbour", "Orchard", "Meridian", "Parade", "Engine", "Ferry", "Station", "Choir", "Road",
+    ];
+    let mut list = gallery::games(&[]);
+    let mut covers = Vec::new();
+    for i in 0..more {
+        let id = format!("more:{i}");
+        let name = [
+            FIRST[i % FIRST.len()],
+            THEN[(i / FIRST.len() + i) % THEN.len()],
+        ]
+        .join(" ");
+        if i % 9 != 4 && i < 60 {
+            covers.push((id.clone(), picture(i + 20, (300, 450)).0));
+        }
+        list.push(LibraryGame {
+            id,
+            title: match i / 108 {
+                0 => name,
+                n => format!("{name} {}", n + 1),
+            },
+            store: ["steam", "steam", "gog", "heroic"][i % 4].into(),
+            ..Default::default()
+        });
+    }
+    for (g, name) in list
+        .iter_mut()
+        .skip(1)
+        .zip(["PEGI 3", "PEGI 7", "PEGI 12", "PEGI 16"])
+    {
+        g.age_ratings = pf_client_core::library::AgeRating::parse(name)
+            .into_iter()
+            .collect();
+    }
+    (list, covers)
+}
+
+/// A console on Games over [`titles`], sorted by name.
+fn games(d: &Dump, more: usize, view: &str) -> (Shell, ConsoleShared) {
+    let (mut s, console) = console(home(), 4);
+    d.ground(&mut s.settings);
+    s.settings.library_sort = "title".into();
+    s.settings.library_view = view.into();
+    for i in [2, 5, 7, 9, 11] {
+        crate::library::toggle_favorite(&mut s.settings, "aa11", &gallery::id(i));
+    }
+    s.store.save(&s.settings);
+    s.sync();
+    let (list, covers) = titles(more);
+    s.library.set_games(&s.library.req(), list);
+    gallery::covers(&s.library);
+    for (id, cover) in covers {
+        s.library
+            .push_decoded(id, DecodedPoster::new(cover).unwrap());
+    }
+    s.switch_tab(Tab::Games);
+    (s, console)
+}
+
+/// Games in each of its states, for a look. Variables as [`Dump`] reads them.
+#[test]
+#[ignore]
+fn dump_games() {
+    let d = Dump::from_env((1280, 800));
+    let rest = |s: &mut Shell| draw(s, &d, &mut d.surface(), 60);
+    let save = |s: &mut Shell, name: &str| {
+        let mut surface = d.surface();
+        draw(s, &d, &mut surface, 90);
+        d.save(&mut surface, name);
+    };
+    let go = |s: &mut Shell, dir| _ = s.handle_menu(MenuEvent::Move(dir));
+    let (mut s, _console) = games(&d, 300, "grid");
+    rest(&mut s);
+    go(&mut s, MenuDir::Right);
+    save(&mut s, "games-grid");
+    go(&mut s, MenuDir::Up);
+    save(&mut s, "games-pill");
+    tell(&mut s, Msg::Letter(7));
+    save(&mut s, "games-letter");
+    tell(&mut s, Msg::Sheet(Choice::Age));
+    save(&mut s, "games-age");
+    s.handle_menu(MenuEvent::Back);
+    tell(&mut s, Msg::Sheet(Choice::All));
+    save(&mut s, "games-options");
+    s.handle_menu(MenuEvent::Back);
+    tell(&mut s, Msg::Search);
+    rest(&mut s);
+    s.text_input("Har");
+    save(&mut s, "games-search");
+    s.text_input("zz");
+    s.handle_menu(MenuEvent::Back);
+    save(&mut s, "games-nothing");
+    s.handle_menu(MenuEvent::Back);
+    rest(&mut s);
+    tell(&mut s, Msg::Narrow(Filter::Collections));
+    rest(&mut s);
+    let on_tile = |s: &Shell| match s.stack.last() {
+        Some(Screen::Library(page)) => {
+            (page.peek().focused()).is_some_and(|(on, _)| on.starts_with("\0deck"))
+        }
+        _ => unreachable!("Games is in front"),
+    };
+    while !on_tile(&s) {
+        go(&mut s, MenuDir::Down);
+        rest(&mut s);
+    }
+    save(&mut s, "games-collections");
+    s.handle_menu(MenuEvent::Confirm);
+    save(&mut s, "games-collection");
+
+    let (mut s, _console) = games(&d, 300, "shelf");
+    rest(&mut s);
+    tell(&mut s, Msg::Letter(3));
+    go(&mut s, MenuDir::Right);
+    save(&mut s, "games-shelf");
+    let (list, _) = titles(40);
+    let host = s.hosts[0].clone();
+    let mut hidden = LibraryScreen::hidden(&host, "kid", "Kid");
+    hidden.set_hidden_list(crate::model::HiddenAnswer::Listed(list));
+    s.push_screen(Screen::Library(hidden));
+    save(&mut s, "games-hidden");
+
+    let (mut s, console) = games(&d, 0, "grid");
+    let mut rows = console.hosts_snapshot().0;
+    (rows[0].online, rows[0].can_wake) = (false, true);
+    console.set_hosts(rows);
+    save(&mut s, "games-asleep");
+    let (mut s, _console) = games(&d, 0, "grid");
+    let req = s.library.req();
+    s.library
+        .set_phase(&req, crate::library::LibraryPhase::Loading);
+    save(&mut s, "games-loading");
+}

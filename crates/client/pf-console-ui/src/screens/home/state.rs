@@ -9,17 +9,19 @@ use super::cut::{kept, Cut, From, Item};
 use super::layout::Layout;
 use super::rows::Holds;
 use super::tile::{host_says, HostCard};
-use crate::art::pictures::{Behind, TitleArt, Wide};
+use crate::art::pictures::{Behind, Wide};
 use crate::art::{ArtBudget, Covers, Pic};
 use crate::glyphs::{Hint, HintKey};
-use crate::library::{LibraryGame, LibraryPhase, LibraryShared, DESKTOP_ID};
+use crate::library::{LastHost, LibraryGame, LibraryPhase, LibraryShared, DESKTOP_ID};
 use crate::model::{ConsoleCmd, HostRow};
 use crate::screens::add_host::AddHost;
-use crate::screens::card_menu::{Action, CardMenu, Cover, Msg as MenuMsg};
+use crate::screens::card_menu::CardMenu;
 use crate::screens::library::LibraryScreen;
 use crate::screens::pair::{Offer, Pair};
+use crate::screens::title::{self, Pictures, SharedArt, TitlePage};
+use crate::screens::title_menu::{self, TitleMenu};
 use crate::screens::{
-    map, profiles, update, ConnectIntent, Ctx, Focus, Nav, Outbox, Screen, ScreenState,
+    map, profiles, update, ConnectIntent, Ctx, Focus, Outbox, Screen, ScreenState,
 };
 use crate::shell::Tab;
 use crate::view::kit::{logo_size, on_shelf, opened_size, room_size};
@@ -133,12 +135,16 @@ pub(crate) struct Seen {
     pub(super) cover: Option<f32>,
     /// The size of the page, px.
     pub(super) page: Option<(f32, f32)>,
+    /// Where the options of what has focus stand.
+    pub(super) spot: Option<title_menu::Spot>,
 }
 
 /// What the page says over the low row of [`Layout::Picture`], and what is behind it.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Head {
     pub(super) behind: Behind,
+    /// The name of that picture on every page that shows it.
+    pub(super) flies_as: Option<String>,
     /// How far the screen goes on past the page.
     pub(super) past: [f64; 4],
     pub(super) name: String,
@@ -150,8 +156,8 @@ pub(crate) struct Head {
 
 #[derive(Default)]
 pub(crate) struct Home {
-    /// The host in use as the last frame had it: the shell asks without the console's data.
-    pub(super) host: Option<Box<HostRow>>,
+    /// The host in use. The shell asks for it without the console's data.
+    pub(super) host: LastHost,
     /// What has focus, once a person moved it.
     pub(super) on: Option<String>,
     /// The cover that had focus before that one: its picture fades out.
@@ -160,10 +166,10 @@ pub(crate) struct Home {
     retried: Option<u64>,
     /// Whose list the shared one is to be: the host, and who plays there.
     asked: Option<(String, Option<String>)>,
-    /// The host has come up since that list was asked for, and it did not come from there.
-    missed: bool,
     pub(super) covers: Box<Covers>,
-    art: Box<TitleArt>,
+    art: SharedArt,
+    /// The options of a title, over the page.
+    pub(in crate::screens) menu: title_menu::Open,
     /// The covers in focus and next to it that have opened, or can.
     pub(super) wide: Vec<(String, Wide)>,
     /// What had focus last in the first row: the page is about that in [`Layout::Picture`].
@@ -188,6 +194,7 @@ pub(crate) enum Msg {
     Details,
     /// The menu of what has focus.
     Options,
+    Menu(title_menu::Msg),
     Do(Act),
     /// Home showed these rows before, and this had focus.
     Changed(Option<Rc<Cut>>, Option<String>),
@@ -213,20 +220,24 @@ impl ScreenState for Home {
             Msg::Open => self.open(ctx, fx),
             Msg::Details => self.details(ctx, fx),
             Msg::Options => self.options(ctx, fx),
+            Msg::Menu(msg) => self.menu.step(msg, ctx, fx),
             Msg::Do(act) => self.act(act, ctx, fx),
             Msg::Changed(was, on) => {
                 self.changed(was.as_deref(), ctx);
-                let at = self.at(ctx);
+                // Focus stays in the open menu, and is on the page again once that closes.
+                let at = self.at(ctx).filter(|_| !self.menu.is_up());
                 fx.focus = at.filter(|at| on.as_ref() != Some(at)).map(Focus::On);
                 None
             }
-            Msg::Frame(seen) => {
+            Msg::Frame(mut seen) => {
+                self.menu.stands(seen.spot.take());
                 self.frame(&seen, ctx);
                 None
             }
             Msg::Fetch => {
                 let host = self.wants(ctx.hosts, ctx.settings, ctx.split, ctx.library)?;
-                (self.asked, self.missed) = (Some(who(host)), false);
+                self.asked = Some(who(host));
+                self.host.asked(host);
                 fx.cmds.push(ConsoleCmd::fetch_library(host));
                 None
             }
@@ -238,6 +249,9 @@ impl ScreenState for Home {
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
+        if let Some(hints) = self.menu.hints() {
+            return hints;
+        }
         let mut hints = Vec::new();
         let mut hint = |key, words: &str| hints.push(Hint::new(key, words.to_owned()));
         match self.page(ctx) {
@@ -286,8 +300,11 @@ impl ScreenState for Home {
         hints
     }
 
-    /// What has focus, with the line under it.
+    /// What has focus, with the line under it. A row of the open menu says itself.
     fn announcement(&self, ctx: &Ctx) -> Option<String> {
+        if self.menu.is_up() {
+            return None;
+        }
         let say = |name: &str, line: &str| format!("{name}, {line}");
         match self.page(ctx) {
             Page::Asks(hosts) => {
@@ -436,8 +453,7 @@ impl Home {
         let h = in_use(hosts, settings, split)?;
         let mine = |a: &(String, Option<String>)| a.0 != h.fp_hex || *a == who(h);
         let here = list.req().host == h.fp_hex && self.asked.as_ref().is_none_or(mine);
-        let missed = self.missed || self.came_up(h, list);
-        (!h.away() && (!here || missed)).then_some(h)
+        (!h.away() && (!here || self.host.missed(h, list))).then_some(h)
     }
 
     pub(super) fn page<'c>(&self, ctx: &'c Ctx) -> Page<'c> {
@@ -613,16 +629,7 @@ impl Home {
         };
         match self.item(&cut, ctx)? {
             On::Title(host, game) => {
-                let mut menu = CardMenu::for_game(host, game, self.cover(&game.id));
-                let actions = menu.actions(ctx.store, ctx.profiles, ctx.device);
-                let at = actions.iter().position(|a| *a == Action::TitleDetails)?;
-                let mut own = Outbox::default();
-                menu.step(MenuMsg::Choose(at), ctx, &mut own);
-                // The menu gives way to the details, and here is none.
-                let Some(Nav::Replace(details)) = own.nav else {
-                    return None;
-                };
-                fx.push(*details);
+                fx.push(TitlePage::screen(host, game, self.pictures(&game.id)));
             }
             On::Desktop(host) => host_details(host, fx),
             On::Update | On::Collection(..) => return Some(MenuPulse::Boundary),
@@ -640,12 +647,16 @@ impl Home {
             Page::Says(_) => return None,
             Page::Rows(cut) => cut,
         };
-        let menu = match self.item(&cut, ctx)? {
-            On::Title(host, game) => CardMenu::for_game(host, game, self.cover(&game.id)),
-            On::Desktop(host) => CardMenu::for_host(host),
+        match self.item(&cut, ctx)? {
+            On::Title(host, game) => {
+                let page = self.pictures(&game.id);
+                self.menu
+                    .raise(TitleMenu::new(host, game, Some(page)).on_home());
+                return Some(MenuPulse::Open);
+            }
+            On::Desktop(host) => fx.host_menu(CardMenu::for_host(host).on_home()),
             On::Update | On::Collection(..) => return Some(MenuPulse::Boundary),
-        };
-        fx.options(menu.on_home());
+        }
         Some(MenuPulse::Confirm)
     }
 
@@ -673,8 +684,12 @@ impl Home {
         fx.push(Screen::Pair(Hosted::of(pair)));
     }
 
-    fn cover(&self, id: &str) -> Option<Cover> {
-        self.covers.poster(id).cloned().map(Cover)
+    /// What the page of title `id` shows at once.
+    pub(crate) fn pictures(&self, id: &str) -> Pictures {
+        Pictures {
+            art: self.art.clone(),
+            cover: self.covers.poster(id).cloned().map(Pic),
+        }
     }
 
     /// Home shows something else than `was`. A title that has focus keeps it. One that was played
@@ -704,10 +719,7 @@ impl Home {
     /// showed.
     fn frame(&mut self, seen: &Seen, ctx: &Ctx) {
         let host = in_use(ctx.hosts, ctx.settings, ctx.split);
-        if self.host.as_deref() != host {
-            self.missed |= host.is_some_and(|h| self.came_up(h, ctx.library));
-            self.host = host.cloned().map(Box::new);
-        }
+        self.host.frame(host, ctx.library);
         // A list that another page had fetched is Home's too.
         let (list, who) = (ctx.library.req().host, host.map(who));
         if who.as_ref().is_some_and(|w| w.0 == list) {
@@ -739,23 +751,13 @@ impl Home {
             }
         }
         let budget = ArtBudget::of(ctx.device);
-        self.art.sync(ctx.library, budget, ctx.t);
+        self.art.borrow_mut().sync(ctx.library, budget, ctx.t);
         self.shown = seen
             .shows
             .iter()
             .filter_map(|n| Some(n.split_once(' ')?.0.into()))
             .collect();
         self.shown.dedup();
-    }
-
-    /// The host in use, `now`, is up and was not in the last frame, and `list` has nothing from it: the
-    /// ask for it failed, or went to where the host no longer is.
-    fn came_up(&self, now: &HostRow, list: &LibraryShared) -> bool {
-        let at = |h: &HostRow| (h.addr.clone(), h.port, h.mgmt_port);
-        self.host.as_deref().is_some_and(|was| {
-            let up = was.key == now.key && now.online && !was.online;
-            up && list.req().host == now.fp_hex && (list.failed() || at(was) != at(now))
-        })
     }
 
     /// Asks for the wide pictures of the cover in focus and of those beside it, and says which can
@@ -779,10 +781,13 @@ impl Home {
         if let Some(high) = seen.cover {
             let [size, logo] = opened_size(f64::from(high) / seen.k, seen.k);
             for g in &games {
-                self.art.want_opened(&cut.games[*g], size, logo);
+                self.art
+                    .borrow_mut()
+                    .want_opened(&cut.games[*g], size, logo);
             }
         }
-        let opened = |g: &usize| Some((cut.games[*g].id.clone(), self.art.opened(&cut.games[*g])?));
+        let art = self.art.borrow();
+        let opened = |g: &usize| Some((cut.games[*g].id.clone(), art.opened(&cut.games[*g])?));
         self.wide = games.iter().filter_map(opened).collect();
     }
 
@@ -806,16 +811,17 @@ impl Home {
         let (game, k, past) = (&cut.games[g], seen.k, ctx.ui.past.get());
         let (w, h) = (f64::from(w), f64::from(h));
         let screen = room_size(w + (past[0] + past[2]) * k, h + (past[1] + past[3]) * k);
-        match self.art.behind(game, screen) {
+        let mut art = self.art.borrow_mut();
+        match art.behind(game, screen) {
             Behind::Waits => {}
             behind => self.room = behind,
         }
         // The cover's blurred copy shows no picture that the logo belongs on.
-        let blurred = !self.art.can(game, ArtKind::Wide) && w >= h;
-        let has = self.art.can(game, ArtKind::Logo) && !blurred;
+        let blurred = !art.can(game, ArtKind::Wide) && w >= h;
+        let has = art.can(game, ArtKind::Logo) && !blurred;
         self.logo = has.then(|| {
-            self.art.want(&game.id, ArtKind::Logo, logo_size(w / k, k));
-            let logo = self.art.get(&game.id, ArtKind::Logo);
+            art.want(&game.id, ArtKind::Logo, logo_size(w / k, k));
+            let logo = art.get(&game.id, ArtKind::Logo);
             logo.map(|p| Pic(p.image.clone()))
         });
     }
@@ -828,9 +834,11 @@ impl Home {
         let at = on(&self.at(ctx));
         let about = at.filter(|at| at.0 == 0).or_else(|| on(&self.big));
         let host = || in_use(ctx.hosts, ctx.settings, ctx.split).map(|h| h.name.clone());
+        let mut flies_as = None;
         let (name, facts) = match about {
             Some((row, Item::Title(i))) => {
                 let title = &cut.titles[row][i];
+                flies_as = Some(title::flies_as(&title.id));
                 (title.name.clone(), title.facts.clone())
             }
             Some((_, Item::Tile(i))) => {
@@ -845,6 +853,7 @@ impl Home {
         let waits = self.logo == Some(None);
         Head {
             behind: self.room.clone(),
+            flies_as,
             past: ctx.ui.past.get(),
             name: if waits { String::new() } else { name },
             logo: self.logo.clone().flatten(),
@@ -905,14 +914,8 @@ fn follow(on: &str, was: &Cut, now: &Cut, leads: &[String]) -> Option<String> {
 impl Home {
     /// The titles, while they show.
     pub(crate) fn shelf(&self) -> Option<&Home> {
-        let there = self.host.as_ref().is_some_and(|h| !h.away());
+        let there = self.host.row().is_some_and(|h| !h.away());
         let list = self.last().is_some_and(|cut| cut.from.list.is_some());
         (there && list).then_some(self)
-    }
-
-    /// The card of a preset that is pinned to the host in use, while its tile has focus.
-    pub(crate) fn pinned<'h>(&self, hosts: &'h [HostRow]) -> Option<&'h HostRow> {
-        let (_, key) = self.on.as_ref()?.split_once(' ')?;
-        hosts.iter().find(|h| h.pin.is_some() && h.key == key)
     }
 }

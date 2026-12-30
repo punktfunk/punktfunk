@@ -1136,3 +1136,74 @@ async fn the_steam_map_round_trips_and_hides_what_was_synced() {
         assert!(!after.iter().any(|id| id == synced), "{synced} is left out");
     }
 }
+
+/// `id` → first-seen time of the listed titles.
+fn first_seen() -> std::collections::BTreeMap<String, u64> {
+    crate::library::all_games()
+        .into_iter()
+        .filter_map(|g| Some((g.id, g.first_seen_unix_ms?)))
+        .collect()
+}
+
+/// A title's time is that of its first listing: a rescan, a restart and a leave and return
+/// keep it, and a title under a new library id keeps the time of its source's own id.
+#[test]
+fn a_title_keeps_the_time_it_was_first_listed() {
+    let _tmp = ConfigDirOverride::new();
+    let sync = |ids: &[&str]| {
+        let inputs = ids
+            .iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({"external_id": id, "title": id}))
+                    .expect("a provider entry")
+            })
+            .collect();
+        crate::library::reconcile_provider("playnite", None, inputs).expect("reconcile");
+        let games = crate::library::all_games();
+        games
+            .into_iter()
+            .filter(|g| g.provider.is_some())
+            .map(|g| (g.title, (g.id, g.first_seen_unix_ms.expect("a time"))))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let start = sync(&["alpha"]);
+    assert_eq!(start["alpha"].1, 0, "the first listing is the baseline");
+
+    let before = crate::clock::unix_ms();
+    let added = sync(&["alpha", "bravo"]);
+    let bravo = added["bravo"].1;
+    assert!(bravo >= before, "a later title is new: {bravo}");
+    assert_eq!(added["alpha"].1, 0);
+
+    let gone = sync(&["alpha"]);
+    assert!(!gone.contains_key("bravo"));
+    let back = sync(&["alpha", "bravo"]);
+    assert_ne!(back["bravo"].0, added["bravo"].0, "a new library id");
+    assert_eq!(back["bravo"].1, bravo);
+
+    // A restart holds nothing in memory: another input rebuilds the list from the files.
+    std::fs::write(pf_paths::config_dir().join("library-stats.json"), "{}").expect("write");
+    assert_eq!(sync(&["alpha", "bravo"])["bravo"].1, bravo);
+}
+
+/// A library that is there before the file is gets 0 for every title, the ones of a source
+/// that is switched off and a profile's own included.
+#[test]
+fn a_library_from_before_is_not_new() {
+    let tmp = ConfigDirOverride::new();
+    seed_title("alpha", "PS2");
+    seed_title("bravo", "PS2");
+    let layer = tmp.path().join("library-profiles/a1b2c3d4e5f6");
+    std::fs::create_dir_all(&layer).expect("layer");
+    std::fs::write(
+        layer.join("own-titles.json"),
+        r#"{"titles":[{"id":"own:0123456789ab","title":"Mara's"}]}"#,
+    )
+    .expect("own titles");
+
+    let times = first_seen();
+    assert_eq!(times.len(), 2);
+    assert!(times.values().all(|t| *t == 0), "{times:?}");
+    let file = std::fs::read_to_string(tmp.path().join("title-first-seen.json")).expect("file");
+    assert!(file.contains("\"own:0123456789ab\": 0"), "{file}");
+}

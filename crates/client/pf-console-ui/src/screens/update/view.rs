@@ -1,10 +1,11 @@
-//! What the update screen looks like: one text to read.
+//! What the update screen looks like: where the update stands in one sentence, then what installing
+//! does and the notes to read.
 
 use super::{Msg, UpdateScreen};
 use crate::model::{AppUpdate, UpdateEnd, UpdateHow, UpdatePhase};
 use crate::screens::Ctx;
-use crate::theme::{Tone, Type};
-use crate::view::kit::{Passage, Prose};
+use crate::theme::{size, space, Tone, Type};
+use crate::view::kit::{Passage, Statement, StatementPage};
 use crate::view::{prelude::*, Drawn};
 use pf_l10n::{client as m, console};
 
@@ -45,7 +46,7 @@ pub(super) fn lines(u: &AppUpdate) -> Vec<Passage> {
             push(STATUS, m::appupdate_failed().into());
             push(FINE, why.clone());
         }
-        _ => {}
+        _ => push(STATUS, m::appupdate_available(v)),
     }
     match &offer.how {
         UpdateHow::Install => {
@@ -74,8 +75,12 @@ pub(super) fn lines(u: &AppUpdate) -> Vec<Passage> {
     out
 }
 
-/// Nothing in it takes focus, so every verb is the whole screen's.
+/// Nothing in it takes focus, so every verb is the whole screen's, and a step reads on.
 fn update(u: AppUpdate) -> Element {
+    let mut lines = lines(&u).into_iter();
+    let mut words = || lines.next().map(|p| p.words);
+    let (sentence, line) = (words().unwrap_or_default(), words());
+    let line = line.filter(|line| !line.is_empty());
     rsx! {
         column {
             fill: true,
@@ -84,7 +89,14 @@ fn update(u: AppUpdate) -> Element {
             onactivate: |_| send(Msg::Install),
             onsecondary: |_| send(Msg::Copy),
             onback: |_| send(Msg::Leave),
-            Prose { passages: lines(&u) }
+            StatementPage {
+                Statement { sentence, line, style: Type::HERO }
+                column { fill: true, max_width: size::STATEMENT_W, gap: space::LINE_GAP,
+                    for (i, Passage { words, style, tone }) in lines.enumerate() {
+                        text { key: "{i}", style, tone, "{words}" }
+                    }
+                }
+            }
         }
     }
 }

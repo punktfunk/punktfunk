@@ -246,12 +246,16 @@ pub(crate) fn draw_key(
         Key::Done => {
             let label = pf_l10n::common::common_done();
             let tw = f64::from(word.measure(label));
-            let tick = TICK * k;
-            let x = cx - (tick + TICK_GAP * k + tw) / 2.0;
+            let (tick, gap) = (TICK * k, TICK_GAP * k);
+            // On a narrow screen a long word has the key to itself.
+            if tick + tw + 3.0 * gap > f64::from(r.width()) {
+                return word.mid_centered(canvas, label, cx, cy, ink);
+            }
+            let x = cx - (tick + gap + tw) / 2.0;
             let mid = ((x + tick / 2.0) as f32, cy as f32);
             let check = Icon(pf_client_core::lucide::CHECK);
             draw_icon(canvas, check, mid.0, mid.1, tick as f32, k as f32, ink);
-            word.mid(canvas, label, x + tick + TICK_GAP * k, cy, ink);
+            word.mid(canvas, label, x + tick + gap, cy, ink);
         }
     }
 }

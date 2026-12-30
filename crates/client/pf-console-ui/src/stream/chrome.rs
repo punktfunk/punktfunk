@@ -5,14 +5,18 @@
 //! On a side of a split window the chrome draws inside that side's part.
 
 use crate::glyphs::pad_icon;
+use crate::icons::{draw_icon, Icon};
 use crate::render::{self, Painted, Painter};
-use crate::theme::{fade, fill, spinner, Fonts, Frame, ERROR, W};
+use crate::theme::{
+    corner, fade, fill, pitch, size, spinner, surface, wash, Fonts, Frame, Tone, Type, ERROR, W,
+};
 use crate::view::prelude::*;
 use crate::view::Host;
-use crate::widgets::notice::{self, Notice};
+use crate::widgets::sheet::WIDTH_SHARE;
 use crate::widgets::{Lead, Look, Mark, Pill, Size, Tag, Trail};
 
 use super::stats::StatsPanel;
+use pf_client_core::lucide;
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::hud::{self, HudCorner};
 use skia_safe::{Canvas, Color4f, IRect, Rect};
@@ -593,6 +597,13 @@ impl Painter for Chip {
     }
 }
 
+/// The loss card's insets at its sides and at its top and foot, and between its mark, its title and its
+/// line, design units.
+const LOST_IN: [f64; 2] = [26.0, 22.0];
+const LOST_GAPS: [f64; 2] = [14.0, 8.0];
+/// How dark the picture is under it, and under [`Scrim`].
+const DIM: Color4f = Color4f::new(0.0, 0.0, 0.0, 0.55);
+
 /// A side's last controller left: the part dims under a card that says so, and how another
 /// player comes.
 #[derive(PartialEq)]
@@ -612,13 +623,48 @@ impl Painter for Lost {
         k: f64,
         _: &render::Look,
     ) {
-        let n = Notice {
-            lead: notice::Lead::None,
-            title: pf_l10n::console::console_side_no_controller_title(),
-            line: pf_l10n::console::console_side_no_controller_body(),
-            buttons: &[],
-        };
-        notice::draw_card(canvas, ui, fonts, &n, rect, k);
+        canvas.draw_rect(rect, &fill(DIM));
+        let light = ui.on_dark();
+        let ui = light.as_ref().unwrap_or(ui);
+        let (title, line) = (
+            pf_l10n::console::console_side_no_controller_title(),
+            pf_l10n::console::console_side_no_controller_body(),
+        );
+        let (name, body) = (fonts.at(Type::NAME, k), fonts.at(Type::BODY, k));
+        let body = body.pitch(pitch::BODY);
+        let (full, quiet) = (ui.ink(Tone::FULL), ui.ink(Tone::SECOND));
+        let ([side, end], [under_mark, under_title]) = (LOST_IN.map(|v| v * k), LOST_GAPS);
+        let most = f64::from(rect.width() * WIDTH_SHARE) - 2.0 * side;
+        let wide = f64::from(name.measure(title).max(body.measure(line)).ceil() + 1.0).min(most);
+        let mark = size::SHEET_MARK * k;
+        // Each piece's top under the card's.
+        let title_at = end + mark + under_mark * k;
+        let line_at = title_at + name.leading_height(title, full, wide) + under_title * k;
+        let high = line_at + body.leading_height(line, quiet, wide) + end;
+        let (cx, w) = (f64::from(rect.center_x()), wide + 2.0 * side);
+        let top = f64::from(rect.center_y()) - high / 2.0;
+        let card = Rect::from_xywh((cx - w / 2.0) as f32, top as f32, w as f32, high as f32);
+        surface::neutral(canvas, ui, card, corner::CARD, k);
+        let chip = Rect::from_xywh(
+            (cx - mark / 2.0) as f32,
+            (top + end) as f32,
+            mark as f32,
+            mark as f32,
+        );
+        let round = (corner::CONTROL * k) as f32;
+        canvas.draw_round_rect(chip, round, round, &fill(ui.fg(wash::CHOSEN)));
+        let (at, half) = (chip.center(), chip.width() / 2.0);
+        draw_icon(
+            canvas,
+            Icon(lucide::GAMEPAD_2),
+            at.x,
+            at.y,
+            half,
+            k as f32,
+            full,
+        );
+        name.centered(canvas, title, full, cx, top + title_at, wide);
+        body.centered(canvas, line, quiet, cx, top + line_at, wide);
     }
 }
 
@@ -648,7 +694,7 @@ impl Painter for Scrim {
         look: &render::Look,
     ) {
         let scale = k as f32;
-        canvas.draw_rect(rect, &fill(Color4f::new(0.0, 0.0, 0.0, 0.55)));
+        canvas.draw_rect(rect, &fill(DIM));
         let (cx, cy) = (f64::from(rect.center_x()), f64::from(rect.center_y()));
         let r = (f64::from(rect.width().min(rect.height())) * 0.045).clamp(16.0, 44.0);
         spinner(canvas, &Frame::default(), cx, cy - r, r, look.age);
@@ -1205,6 +1251,48 @@ pub(crate) mod tests {
         });
     }
 
+    /// Over a side that its last controller left the picture is dark, and the card says what happened
+    /// and what to do in whole words, in every language and in the smallest part of a window.
+    #[test]
+    fn the_loss_card_says_all_of_it() {
+        let fonts = test_fonts(&[TEST_FALLBACK]);
+        let hud = Hud {
+            lost: true,
+            ..Hud::EMPTY
+        };
+        for lang in ["en", "de", "es", "fr", "it", "pt-BR"] {
+            pf_l10n::with_language(lang, || {
+                for (w, h, scale) in SIDES.into_iter().chain([(422, 195, 0.9)]) {
+                    let size = (w as i32, h as i32);
+                    let mut surface = skia_safe::surfaces::raster_n32_premul(size).unwrap();
+                    surface.canvas().clear(skia_safe::Color::WHITE);
+                    crate::textprobe::begin();
+                    draw_hud(
+                        surface.canvas(),
+                        &look("paper"),
+                        &fonts,
+                        &hud,
+                        (w, h),
+                        scale,
+                    );
+                    let runs = crate::textprobe::end();
+                    let at = format!("{lang} at {w}×{h}");
+                    assert!(
+                        !runs.is_empty() && runs.iter().all(|r| !r.cut),
+                        "{at}: {runs:?}"
+                    );
+                    let within = |r: &crate::textprobe::Run| r.y0 >= 0.0 && r.y1 <= h as f32;
+                    assert!(runs.iter().all(within), "{at}: {runs:?}");
+                    let corner = surface.peek_pixels().unwrap().get_color((2, 2));
+                    assert!(
+                        corner.r() < 128,
+                        "{at}: the picture is not dark: {corner:?}"
+                    );
+                }
+            });
+        }
+    }
+
     /// The resize spinner reads light over the scrim: it takes no palette, a pale one
     /// included.
     #[test]
@@ -1322,6 +1410,14 @@ pub(crate) mod tests {
             scale,
         );
         d.save(&mut surface, "pn-stream-held");
+        let lost = Hud {
+            lost: true,
+            ..Hud::EMPTY
+        };
+        video(surface.canvas(), size);
+        let ui = Frame::default();
+        draw_hud(surface.canvas(), &ui, &fonts, &lost, size, scale);
+        d.save(&mut surface, "stream-lost");
         let exit = |now| StreamFacts {
             exit: Some(&leave),
             ..StreamFacts::new(size, scale, now)

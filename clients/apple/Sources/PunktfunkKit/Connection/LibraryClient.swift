@@ -20,6 +20,7 @@ public struct Artwork: Codable, Hashable, Sendable {
     public var portrait: String?
     public var hero: String?
     public var header: String?
+    public var logo: String?
 
     /// Preferred order for a poster grid: the 600×900 capsule, falling back to the header
     /// (which is near-universal — many older titles lack a portrait capsule).
