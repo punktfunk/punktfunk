@@ -818,4 +818,34 @@ mod tests {
         assert_eq!(nv12_layout(1920, 0), None);
         assert_eq!(nv12_layout(u32::MAX, u32::MAX), None);
     }
+
+    /// Hardware: a LINEAR dmabuf through `rgb2nv12_buf.comp` rounds to the CPU reference, chroma
+    /// averaged in light, at both ranges.
+    #[test]
+    #[ignore = "requires an NVIDIA GPU + driver"]
+    fn linear_nv12_matches_the_cpu_reference() {
+        use crate::imp::tiled_pattern::TiledPattern;
+        use crate::imp::{nv12_errors, NV12_TOLERANCE};
+        use std::os::fd::AsRawFd;
+        const W: u32 = 128;
+        const H: u32 = 64;
+        cuda::make_current().expect("shared CUDA context current");
+        let src = TiledPattern::new(W, H, true).expect("linear pattern");
+        let pool = cuda::BufferPool::new(cuda::PlaneLayout::Nv12, W, H).expect("pool");
+        for full_range in [true, false] {
+            let mut bridge = VkBridge::new(full_range).expect("Vulkan bridge");
+            let out = bridge
+                .import_linear_nv12(src.fd.as_raw_fd(), src.offset, src.stride, W, H, &pool)
+                .expect("convert");
+            let plane = |ptr, pitch, rows: u32| {
+                cuda::read_plane_to_host(ptr, pitch, W as usize, rows as usize).expect("read")
+            };
+            let (uv_ptr, uv_pitch) = out.uv().expect("a chroma plane");
+            let y = plane(out.ptr, out.pitch, H);
+            let uv = plane(uv_ptr, uv_pitch, H / 2);
+            let errors = nv12_errors((&y, &uv), (W, H), full_range, TiledPattern::rgb);
+            println!("linear NV12 full_range={full_range}: worst errors {errors:.2?}");
+            assert!(errors.iter().all(|&e| e <= NV12_TOLERANCE), "{errors:.2?}");
+        }
+    }
 }

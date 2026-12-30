@@ -1,5 +1,5 @@
-//! A tiled BGRx dmabuf for the hand-run NVIDIA convert test: the shape a compositor hands
-//! the capture path. Test-only.
+//! A tiled or LINEAR BGRx dmabuf for the hand-run NVIDIA convert tests: the shapes a compositor
+//! hands the capture path. Test-only.
 
 use super::vkdev::{format_modifiers, memory_type, MappedMemory};
 use anyhow::{Context, Result};
@@ -62,7 +62,7 @@ unsafe fn submit_wait(
     }
 }
 
-/// A tiled dmabuf standing in for a compositor buffer: `width`×`height` BGRx holding
+/// A dmabuf standing in for a compositor buffer: `width`×`height` BGRx holding
 /// [`pattern`], exported from its own Vulkan device. The fd is a dup the caller may hand to
 /// an import; the image lives until this drops.
 pub(crate) struct TiledPattern {
@@ -84,7 +84,8 @@ impl TiledPattern {
         [p[2], p[1], p[0]]
     }
 
-    pub(crate) fn new(width: u32, height: u32) -> Result<TiledPattern> {
+    /// On the first tiled modifier this device samples, or on LINEAR.
+    pub(crate) fn new(width: u32, height: u32, linear: bool) -> Result<TiledPattern> {
         // SAFETY: test fixture over raw Vulkan handles it creates and destroys itself.
         unsafe {
             let entry = ash::Entry::load().context("load libvulkan")?;
@@ -128,10 +129,10 @@ impl TiledPattern {
             let ext_fd = ash::khr::external_memory_fd::Device::new(&instance, &device);
             let ext_mod = ash::ext::image_drm_format_modifier::Device::new(&instance, &device);
             let fmt = vk::Format::B8G8R8A8_UNORM;
-            let tiled = format_modifiers(&instance, phys, fmt)
+            let modifier = format_modifiers(&instance, phys, fmt)
                 .iter()
                 .find(|m| {
-                    m.drm_format_modifier != 0
+                    (m.drm_format_modifier == 0) == linear
                         && m.drm_format_modifier_plane_count == 1
                         && m.drm_format_modifier_tiling_features.contains(
                             vk::FormatFeatureFlags::SAMPLED_IMAGE
@@ -139,8 +140,8 @@ impl TiledPattern {
                         )
                 })
                 .map(|m| m.drm_format_modifier)
-                .context("no tiled modifier")?;
-            let mods_arr = [tiled];
+                .context("no modifier of that layout")?;
+            let mods_arr = [modifier];
             let mut mod_list = vk::ImageDrmFormatModifierListCreateInfoEXT::default()
                 .drm_format_modifiers(&mods_arr);
             let mut ext_img = vk::ExternalMemoryImageCreateInfo::default()

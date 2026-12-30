@@ -14,8 +14,9 @@
 // interleaved half-res UV at row plane_rows), 2 = planar YUV444 (3 full-res planes stacked at
 // pitch_w*plane_rows), 3 = packed 10-bit x:R:G:B 2:10:10:10 LE (NVENC ARGB10), 4 = packed
 // 10-bit x:B:G:R (NVENC ABGR10). BT.709 for the YUV modes, full or studio range by FULL_RANGE —
-// the same coefficients as rgb2nv12_buf.comp and cursor_blend.comp. The 10-bit modes carry
-// PQ-encoded samples through untouched (NVENC does the BT.2020 CSC).
+// the same coefficients as rgb2nv12_buf.comp and cursor_blend.comp. NV12 chroma is averaged in
+// light, from sRGB: a PQ picture takes a 10-bit mode, which carries its samples through untouched
+// (NVENC does the BT.2020 CSC).
 //
 // One invocation owns a 4x2 block of output pixels: every store is a whole u32 word and no two
 // invocations share one (word-granular byte planes without 8-bit storage). The cursor is a
@@ -84,6 +85,28 @@ vec3 fetch(uint x, uint y) {
         }
     }
     return c;
+}
+
+// sRGB signal in 0..1 to light in 0..1, and back.
+vec3 srgbToLight(vec3 e) {
+    return mix(pow((e + 0.055) / 1.055, vec3(2.4)), e / 12.92, lessThanEqual(e, vec3(0.04045)));
+}
+vec3 lightToSrgb(vec3 l) {
+    return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, lessThanEqual(l, vec3(0.0031308)));
+}
+
+// The colour of the chroma sample at even column `cx` of rows y, y+1, left-sited (H.273 type 0):
+// [1 2 1] across columns cx-1..cx+1 over both rows, averaged in light. Averaging codes darkens
+// a coloured edge. Six equal taps keep their code, so a flat area takes no round trip.
+vec3 chromaSite(uint cx, uint y) {
+    uint xl = cx == 0u ? 0u : cx - 1u;
+    vec3 a = fetch(xl, y), b = fetch(cx, y), c = fetch(cx + 1u, y);
+    vec3 d = fetch(xl, y + 1u), e = fetch(cx, y + 1u), f = fetch(cx + 1u, y + 1u);
+    if (a == b && c == b && d == b && e == b && f == b) {
+        return b;
+    }
+    return lightToSrgb((srgbToLight(a) + 2.0 * srgbToLight(b) + srgbToLight(c)
+        + srgbToLight(d) + 2.0 * srgbToLight(e) + srgbToLight(f)) * 0.125);
 }
 
 uint q8(float v) { return uint(clamp(v * 255.0 + 0.5, 0.0, 255.0)); }
@@ -165,11 +188,7 @@ void main() {
     if (pc.mode == 1u) {
         uint uvw = 0u;
         for (uint s = 0u; s < 2u; s++) {
-            // Left-sited (H.273 type 0): [1 2 1] across columns cx-1..cx+1 over both rows.
-            uint cx = x0 + s * 2u;
-            uint xl = cx == 0u ? 0u : cx - 1u;
-            vec3 a = (fetch(xl, y0) + 2.0 * fetch(cx, y0) + fetch(cx + 1u, y0)
-                + fetch(xl, y0 + 1u) + 2.0 * fetch(cx, y0 + 1u) + fetch(cx + 1u, y0 + 1u)) * 0.125;
+            vec3 a = chromaSite(x0 + s * 2u, y0);
             uvw |= (cbB(a) | (crB(a) << 8)) << (16u * s);
         }
         dw[pc.pitch_w * pc.plane_rows + by * pc.pitch_w + bx] = uvw;

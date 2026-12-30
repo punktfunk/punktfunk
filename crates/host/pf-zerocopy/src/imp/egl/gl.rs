@@ -121,16 +121,39 @@ fn bt709_glsl(full_range: bool) -> [&'static str; 3] {
 const FRAG_HEAD: &str =
     "#version 330 core\nuniform sampler2D image;\nin vec2 v_tex;\nout vec4 o_color;\nvoid main(){";
 
+/// `chroma_site()`: the colour of the half-res fragment's chroma sample. Left-sited (H.273
+/// type 0): [1 2 1] across columns 2i-1..2i+1 over both rows, averaged in light. A linear tap
+/// would average sRGB codes. Six equal taps keep their code. Same rule as `convert_img.comp`.
+const CHROMA_FRAG_HEAD: &str = "#version 330 core
+uniform sampler2D image;
+out vec4 o_color;
+vec3 srgbToLight(vec3 e) {
+    return mix(pow((e + 0.055) / 1.055, vec3(2.4)), e / 12.92, lessThanEqual(e, vec3(0.04045)));
+}
+vec3 lightToSrgb(vec3 l) {
+    return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, lessThanEqual(l, vec3(0.0031308)));
+}
+vec3 tap(int x, int y) { return texelFetch(image, ivec2(x, y), 0).rgb; }
+vec3 chroma_site() {
+    ivec2 p = ivec2(gl_FragCoord.xy) * 2;
+    int xl = max(p.x - 1, 0);
+    vec3 a = tap(xl, p.y), b = tap(p.x, p.y), c = tap(p.x + 1, p.y);
+    vec3 d = tap(xl, p.y + 1), e = tap(p.x, p.y + 1), f = tap(p.x + 1, p.y + 1);
+    if (a == b && c == b && d == b && e == b && f == b) return b;
+    return lightToSrgb((srgbToLight(a) + 2.0 * srgbToLight(b) + srgbToLight(c)
+        + srgbToLight(d) + 2.0 * srgbToLight(e) + srgbToLight(f)) * 0.125);
+}
+void main(){";
+
 /// NV12's passes at `full_range` or studio: full-res `R8` luma, then half-res `RG8` chroma
-/// (R=U, G=V). Chroma is left-sited (H.273 type 0): two `GL_LINEAR` taps one texel apart give
-/// [1 2 1] across columns 2i-1..2i+1 over both rows. Same matrix as Windows.
+/// (R=U, G=V) of [`CHROMA_FRAG_HEAD`]'s average. Same matrix as Windows.
 pub(crate) fn nv12_frag_sources(full_range: bool) -> (Vec<u8>, Vec<u8>) {
     let [y, u, v] = bt709_glsl(full_range);
     let luma = format!(
         "{FRAG_HEAD}vec3 c=texture(image,v_tex).rgb;float Y={y};o_color=vec4(clamp(Y,0.0,1.0),0.0,0.0,1.0);}}\n"
     );
     let chroma = format!(
-        "{FRAG_HEAD}float w=float(textureSize(image,0).x);vec3 c=0.5*(texture(image,v_tex).rgb+texture(image,vec2(max(v_tex.x-1.0/w,0.5/w),v_tex.y)).rgb);float U={u};float V={v};o_color=vec4(clamp(U,0.0,1.0),clamp(V,0.0,1.0),0.0,1.0);}}\n"
+        "{CHROMA_FRAG_HEAD}vec3 c=chroma_site();float U={u};float V={v};o_color=vec4(clamp(U,0.0,1.0),clamp(V,0.0,1.0),0.0,1.0);}}\n"
     );
     (luma.into_bytes(), chroma.into_bytes())
 }
@@ -211,18 +234,19 @@ pub(crate) unsafe fn compile_program_with(frag: &[u8]) -> Result<u32> {
 mod tests {
     use super::*;
 
-    /// Full range pins the exact unscaled shader source, chroma centred on code 128; studio
-    /// scales every plane into 16..235 / 16..240.
+    /// Full range leaves every plane unscaled, chroma centred on code 128; studio scales them
+    /// into 16..235 / 16..240.
     #[test]
     fn the_sources_follow_the_range() {
         let (y, uv) = nv12_frag_sources(true);
         assert_eq!(y, b"#version 330 core\nuniform sampler2D image;\nin vec2 v_tex;\nout vec4 o_color;\nvoid main(){vec3 c=texture(image,v_tex).rgb;float Y=0.2126*c.r+0.7152*c.g+0.0722*c.b;o_color=vec4(clamp(Y,0.0,1.0),0.0,0.0,1.0);}\n");
-        assert_eq!(uv, b"#version 330 core\nuniform sampler2D image;\nin vec2 v_tex;\nout vec4 o_color;\nvoid main(){float w=float(textureSize(image,0).x);vec3 c=0.5*(texture(image,v_tex).rgb+texture(image,vec2(max(v_tex.x-1.0/w,0.5/w),v_tex.y)).rgb);float U=128.0/255.0-0.1146*c.r-0.3854*c.g+0.5000*c.b;float V=128.0/255.0+0.5000*c.r-0.4542*c.g-0.0458*c.b;o_color=vec4(clamp(U,0.0,1.0),clamp(V,0.0,1.0),0.0,1.0);}\n");
         let (y444, u444, _) = yuv444_frag_sources(true);
         assert_eq!(y444, y);
-        assert!(!String::from_utf8_lossy(&u444).contains("224.0"));
-
         let has = |src: &[u8], anchor: &str| String::from_utf8_lossy(src).contains(anchor);
+        for uv in [&uv, &u444] {
+            assert!(has(uv, "float U=128.0/255.0-0.1146*c.r") && !has(uv, "224.0"));
+        }
+        assert!(has(&uv, "float V=128.0/255.0+0.5000*c.r"));
         let (y, uv) = nv12_frag_sources(false);
         let (y444, u444, v444) = yuv444_frag_sources(false);
         assert!(has(&y, "float Y=(16.0+219.0*(") && y444 == y);

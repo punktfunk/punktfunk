@@ -501,10 +501,9 @@ pub fn probe() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// BT.709 RGB→YUV matching the [`egl`] shaders. Full range: Y in [0, 255], U/V in
-/// [0.5, 255.5] before the shader's clamp. Studio: Y in [16, 235], U/V in [16, 240].
-fn bt709(r: u8, g: u8, b: u8, full_range: bool) -> (f64, f64, f64) {
-    let (r, g, b) = (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+/// BT.709 RGB in [0, 1] → YUV codes, matching the convert shaders. Full range: Y in [0, 255],
+/// U/V in [0.5, 255.5] before a shader's clamp. Studio: Y in [16, 235], U/V in [16, 240].
+fn bt709([r, g, b]: [f64; 3], full_range: bool) -> [f64; 3] {
     let (y_off, y_scale, c_scale) = if full_range {
         (0.0, 255.0, 255.0)
     } else {
@@ -513,11 +512,70 @@ fn bt709(r: u8, g: u8, b: u8, full_range: bool) -> (f64, f64, f64) {
     let y = y_off + y_scale * (0.2126 * r + 0.7152 * g + 0.0722 * b);
     let u = 128.0 + c_scale * (-0.1146 * r - 0.3854 * g + 0.5000 * b);
     let v = 128.0 + c_scale * (0.5000 * r - 0.4542 * g - 0.0458 * b);
-    (y, u, v)
+    [y, u, v]
 }
 
-/// GPU NV12 convert vs the BT.709 reference at full and at studio range, no display.
-/// PASS if max abs error Y ≤ 2, U/V ≤ 3 at both.
+/// The colour chroma sample (`cx`, `cy`) of picture `rgb` encodes, in [0, 1]: its left-sited
+/// footprint, [1 2 1] across columns 2cx-1..2cx+1 of rows 2cy and 2cy+1, averaged in light.
+fn chroma_site(rgb: impl Fn(u32, u32) -> [u8; 3], cx: u32, cy: u32) -> [f64; 3] {
+    let mut light = [0f64; 3];
+    let x = 2 * cx;
+    for (x, w) in [(x.saturating_sub(1), 0.125), (x, 0.25), (x + 1, 0.125)] {
+        for y in [2 * cy, 2 * cy + 1] {
+            for (l, code) in light.iter_mut().zip(rgb(x, y)) {
+                let e = f64::from(code) / 255.0;
+                *l += w * if e <= 0.04045 {
+                    e / 12.92
+                } else {
+                    ((e + 0.055) / 1.055).powf(2.4)
+                };
+            }
+        }
+    }
+    light.map(|l| {
+        if l <= 0.0031308 {
+            l * 12.92
+        } else {
+            1.055 * l.powf(1.0 / 2.4) - 0.055
+        }
+    })
+}
+
+/// The largest Y, U and V error, in codes, of tight NV12 planes against the BT.709 reference
+/// for picture `rgb`. A correct shader stays under [`NV12_TOLERANCE`].
+fn nv12_errors(
+    (y, uv): (&[u8], &[u8]),
+    (w, h): (u32, u32),
+    full_range: bool,
+    rgb: impl Fn(u32, u32) -> [u8; 3],
+) -> [f64; 3] {
+    let mut worst = [0f64; 3];
+    let mut note = |plane: usize, got: u8, want: f64| {
+        worst[plane] = worst[plane].max((f64::from(got) - want).abs());
+    };
+    for py in 0..h {
+        for px in 0..w {
+            let want = bt709(rgb(px, py).map(|v| f64::from(v) / 255.0), full_range);
+            note(0, y[(py * w + px) as usize], want[0]);
+        }
+    }
+    for cy in 0..h / 2 {
+        for cx in 0..w / 2 {
+            let want = bt709(chroma_site(&rgb, cx, cy), full_range);
+            let at = (cy * w + cx * 2) as usize;
+            note(1, uv[at], want[1]);
+            note(2, uv[at + 1], want[2]);
+        }
+    }
+    worst
+}
+
+/// Rounding to the nearest code is within 0.5, a render target may round within 0.6, and the
+/// rest is `f32`. A grey one code off 128 is outside it.
+const NV12_TOLERANCE: f64 = 0.75;
+
+/// GPU NV12 convert vs the BT.709 reference at full and at studio range, no display. PASS if
+/// no plane is more than [`NV12_TOLERANCE`] off at either.
 pub fn nv12_selftest() -> anyhow::Result<()> {
     let full = nv12_selftest_at(true);
     nv12_selftest_at(false).and(full)
@@ -527,50 +585,35 @@ fn nv12_selftest_at(full_range: bool) -> anyhow::Result<()> {
     use anyhow::bail;
     let range = if full_range { "full" } else { "studio" };
 
-    // Even dims. 16×16 flat blocks so each 2×2 chroma footprint is uniform
-    // (exact U/V compare). Remainder is a per-pixel gradient (Y only).
+    // 16×16 flat blocks on top, so a chroma footprint across two of them mixes saturated
+    // colours. A per-pixel gradient below.
     const W: u32 = 64;
     const H: u32 = 64;
     const BLK: u32 = 16;
-    let named: [(&str, u8, u8, u8); 8] = [
-        ("red", 255, 0, 0),
-        ("green", 0, 255, 0),
-        ("blue", 0, 0, 255),
-        ("white", 255, 255, 255),
-        ("black", 0, 0, 0),
-        ("gray128", 128, 128, 128),
-        ("yellow", 255, 255, 0),
-        ("cyan", 0, 255, 255),
+    let named: [(&str, [u8; 3]); 8] = [
+        ("red", [255, 0, 0]),
+        ("green", [0, 255, 0]),
+        ("blue", [0, 0, 255]),
+        ("white", [255, 255, 255]),
+        ("black", [0, 0, 0]),
+        ("gray128", [128, 128, 128]),
+        ("yellow", [255, 255, 0]),
+        ("cyan", [0, 255, 255]),
     ];
-
-    let mut rgba = vec![0u8; (W * H * 4) as usize];
-    let mut flat = vec![false; (W * H) as usize];
     let grid_cols = W / BLK;
-    let pixel_rgb = |x: u32, y: u32| -> (u8, u8, u8, bool) {
-        let bx = x / BLK;
-        let by = y / BLK;
-        let idx = (by * grid_cols + bx) as usize;
-        if idx < named.len() {
-            let (_, r, g, b) = named[idx];
-            (r, g, b, true)
-        } else {
-            let r = ((x * 4) & 0xff) as u8;
-            let g = ((y * 4) & 0xff) as u8;
-            let b = (((x + y) * 2) & 0xff) as u8;
-            (r, g, b, false)
+    let pixel_rgb = |x: u32, y: u32| -> [u8; 3] {
+        let idx = (y / BLK * grid_cols + x / BLK) as usize;
+        match named.get(idx) {
+            Some(&(_, rgb)) => rgb,
+            None => [(x * 4) as u8, (y * 4) as u8, ((x + y) * 2) as u8],
         }
     };
-    for y in 0..H {
-        for x in 0..W {
-            let (r, g, b, is_flat) = pixel_rgb(x, y);
-            let i = ((y * W + x) * 4) as usize;
-            rgba[i] = r;
-            rgba[i + 1] = g;
-            rgba[i + 2] = b;
-            rgba[i + 3] = 255;
-            flat[(y * W + x) as usize] = is_flat;
-        }
-    }
+    let rgba: Vec<u8> = (0..W * H)
+        .flat_map(|i| {
+            let [r, g, b] = pixel_rgb(i % W, i / W);
+            [r, g, b, 255]
+        })
+        .collect();
 
     let mut importer = EglImporter::new(full_range)?;
     let nv12 = importer.convert_rgba_for_test(&rgba, W, H)?;
@@ -578,73 +621,32 @@ fn nv12_selftest_at(full_range: bool) -> anyhow::Result<()> {
         .uv()
         .ok_or_else(|| anyhow::anyhow!("self-test buffer is not NV12"))?;
     let y_host = cuda::read_plane_to_host(nv12.ptr, nv12.pitch, W as usize, H as usize)?;
-    let uv_host = cuda::read_plane_to_host(uv_ptr, uv_pitch, (W as usize / 2) * 2, H as usize / 2)?;
-
-    let mut max_y_err = 0.0f64;
-    for y in 0..H {
-        for x in 0..W {
-            let (r, g, b, _) = pixel_rgb(x, y);
-            let (ref_y, _, _) = bt709(r, g, b, full_range);
-            let got = y_host[(y * W + x) as usize] as f64;
-            max_y_err = max_y_err.max((got - ref_y).abs());
-        }
-    }
-
-    // Chroma is W/2 × H/2, interleaved [U, V]. Compare only uniform 2×2 flats.
-    let cw = W / 2;
-    let ch = H / 2;
-    let mut max_u_err = 0.0f64;
-    let mut max_v_err = 0.0f64;
-    for cy in 0..ch {
-        for cx in 0..cw {
-            let (sx, sy) = (cx * 2, cy * 2);
-            let all_flat =
-                (0..2).all(|dy| (0..2).all(|dx| flat[((sy + dy) * W + (sx + dx)) as usize]));
-            if !all_flat {
-                continue;
-            }
-            let (r, g, b, _) = pixel_rgb(sx, sy);
-            let (_, ref_u, ref_v) = bt709(r, g, b, full_range);
-            let base = ((cy * cw + cx) * 2) as usize;
-            let got_u = uv_host[base] as f64;
-            let got_v = uv_host[base + 1] as f64;
-            max_u_err = max_u_err.max((got_u - ref_u).abs());
-            max_v_err = max_v_err.max((got_v - ref_v).abs());
-        }
-    }
+    let uv_host = cuda::read_plane_to_host(uv_ptr, uv_pitch, W as usize, H as usize / 2)?;
+    let errors = nv12_errors((&y_host, &uv_host), (W, H), full_range, pixel_rgb);
 
     println!("NV12 self-test ({W}x{H}, BT.709 {range} range)");
     println!(
         "  {:<8} {:>14} {:>14} {:>14}",
         "color", "Y exp/got", "U exp/got", "V exp/got"
     );
-    for (idx, (name, r, g, b)) in named.iter().enumerate() {
+    for (idx, &(name, rgb)) in named.iter().enumerate() {
         let bx = (idx as u32 % grid_cols) * BLK + BLK / 2;
         let by = (idx as u32 / grid_cols) * BLK + BLK / 2;
-        let (ey, eu, ev) = bt709(*r, *g, *b, full_range);
-        let gy = y_host[(by * W + bx) as usize] as f64;
-        let (ccx, ccy) = (bx / 2, by / 2);
-        let cbase = ((ccy * cw + ccx) * 2) as usize;
-        let gu = uv_host[cbase] as f64;
-        let gv = uv_host[cbase + 1] as f64;
-        println!(
-            "  {:<8} {:>6.1}/{:<6.0} {:>6.1}/{:<6.0} {:>6.1}/{:<6.0}",
-            name, ey, gy, eu, gu, ev, gv
-        );
+        let [ey, eu, ev] = bt709(rgb.map(|v| f64::from(v) / 255.0), full_range);
+        let gy = y_host[(by * W + bx) as usize];
+        let at = (by / 2 * W + bx) as usize;
+        let (gu, gv) = (uv_host[at], uv_host[at + 1]);
+        println!("  {name:<8} {ey:>6.1}/{gy:<6} {eu:>6.1}/{gu:<6} {ev:>6.1}/{gv:<6}");
     }
-    println!(
-        "  max abs error:  Y={max_y_err:.2} (≤2)   U={max_u_err:.2} (≤3)   V={max_v_err:.2} (≤3)"
-    );
+    let [y, u, v] = errors;
+    println!("  max abs error:  Y={y:.2}   U={u:.2}   V={v:.2}   (≤{NV12_TOLERANCE})");
 
-    if max_y_err <= 2.0 && max_u_err <= 3.0 && max_v_err <= 3.0 {
+    if errors.iter().all(|&e| e <= NV12_TOLERANCE) {
         println!("PASS");
         Ok(())
     } else {
         println!("FAIL");
-        bail!(
-            "NV12 {range}-range self-test out of bounds: Y={max_y_err:.2} U={max_u_err:.2} \
-             V={max_v_err:.2}"
-        );
+        bail!("NV12 {range}-range self-test out of bounds: Y={y:.2} U={u:.2} V={v:.2}");
     }
 }
 
@@ -663,13 +665,13 @@ mod tests {
             (true, 0.0, 255.0, 255.5, 255.0),
             (false, 16.0, 235.0, 240.0, 219.0),
         ] {
-            let (y, u, v) = bt709(0, 0, 0, full);
+            let [y, u, v] = bt709([0.0; 3], full);
             assert!(
                 close(y, black) && close(u, 128.0) && close(v, 128.0),
                 "{full}: black → ({y}, {u}, {v})"
             );
 
-            let (y, u, v) = bt709(255, 255, 255, full);
+            let [y, u, v] = bt709([1.0; 3], full);
             assert!(
                 close(y, white) && close(u, 128.0) && close(v, 128.0),
                 "{full}: white → ({y}, {u}, {v})"
@@ -677,16 +679,37 @@ mod tests {
 
             // Red saturates V (its V coefficient is +0.5); blue saturates U (likewise). Full:
             // 255.5 before the clamp.
-            let (_, _, v) = bt709(255, 0, 0, full);
+            let [_, _, v] = bt709([1.0, 0.0, 0.0], full);
             assert!(close(v, sat), "{full}: red V → {v}");
-            let (_, u, _) = bt709(0, 0, 255, full);
+            let [_, u, _] = bt709([0.0, 0.0, 1.0], full);
             assert!(close(u, sat), "{full}: blue U → {u}");
 
             // Mid-scale so a swapped Kr/Kb pair cannot cancel: BT.709 Y of
             // pure green is black + span·0.7152.
-            let (y, _, _) = bt709(0, 255, 0, full);
+            let [y, _, _] = bt709([0.0, 1.0, 0.0], full);
             assert!(close(y, black + span * 0.7152), "{full}: green Y → {y}");
         }
+    }
+
+    /// Half the light of white is sRGB code 188, not 128: the anchor that tells a light average
+    /// from a code average. The centre column holds half the weight, and column 0 has no left
+    /// neighbour, so its own colour takes that quarter too.
+    #[test]
+    fn chroma_reference_averages_light_over_the_left_sited_footprint() {
+        let white_at = |on: u32| move |x: u32, _: u32| [if x == on { 255u8 } else { 0 }; 3];
+        let code = |on, cx| chroma_site(white_at(on), cx, 0).map(|v| (v * 255.0).round() as u8);
+        assert_eq!(code(2, 1), [188; 3], "the sample's own column");
+        assert_eq!(code(1, 1), [137; 3], "its left neighbour");
+        assert_eq!(code(3, 1), [137; 3], "its right neighbour");
+        assert_eq!(code(4, 1), [0; 3], "outside the footprint");
+        assert_eq!(code(0, 0), [225; 3], "column 0, clamped");
+    }
+
+    /// Hardware: the GL NV12 programs against the reference, colour edges included.
+    #[test]
+    #[ignore = "requires an NVIDIA GPU + driver"]
+    fn gl_nv12_matches_the_cpu_reference() {
+        nv12_selftest().expect("both ranges");
     }
 
     #[test]

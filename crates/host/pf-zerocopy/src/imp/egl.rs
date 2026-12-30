@@ -181,8 +181,8 @@ fn pass_specs(
 /// `layout` ([`pass_specs`]) into CUDA-registered targets, then copied into a pooled buffer.
 struct GlConvert {
     vao: u32,
-    /// Retargeted per frame. `GL_LINEAR` so the NV12 chroma pass's two taps each average two
-    /// texels; exact at 1:1 (texel centres) for the full-res passes.
+    /// Retargeted per frame. `GL_LINEAR` is exact for the full-res passes, which sample texel
+    /// centres at 1:1; the NV12 chroma pass fetches its texels unfiltered.
     src_tex: u32,
     passes: Vec<Pass>,
     width: u32,
