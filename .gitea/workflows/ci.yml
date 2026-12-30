@@ -156,8 +156,8 @@ jobs:
       # and constant must match.
       #
       # Only shaders whose rebuild command is plain `glslangValidator -V` belong here. The
-      # pf-client-video blobs are compiled by their build.sh with `glslc -O`, so gating them would
-      # pin this diff to CI's spirv-opt version and go red on a toolchain bump, not on drift.
+      # pf-client-video blobs are compiled by their build.sh with `glslc -O`, whose output moves
+      # with the spirv-opt version. The step after this one compares hashes of their sources.
       #
       # Disassemble to FILES rather than `diff <(…) <(…)`: Gitea's runner executes a step's `run:`
       # under `sh -e`, and dash has no process substitution — it rejects the script at PARSE time,
@@ -193,6 +193,14 @@ jobs:
             diff "/tmp/$s.committed" "/tmp/$s.rebuilt" \
               || { echo "::error::$src.spv is stale — rebuild it from $s"; exit 1; }
           done
+
+      # build.sh writes shaders.sha256 as it compiles, so a source that differs from its line was
+      # edited without a rebuild. It says nothing about the blobs' bytes.
+      - name: Shader source hash gate (pf-client-video)
+        working-directory: crates/client/pf-client-video/shaders
+        run: |
+          sha256sum -c shaders.sha256 \
+            || { echo "::error::a pf-client-video shader changed without a rebuild — run shaders/build.sh and commit the .spv files with shaders.sha256"; exit 1; }
 
       # Best-effort caches (act_runner's built-in cache server). Keyed on Cargo.lock:
       # registry/git are download caches, target/ the incremental build. The target key
