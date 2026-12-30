@@ -186,7 +186,7 @@ files:
 | `library-overrides.json` | Its overrides per game and per source | Yes |
 | `library-picks.json` | Its choices of cover art | Yes |
 | `session-settings.json` | Its session settings. Only a profile with a seat of its own has them. | Yes |
-| `library-accounts.json` | The [launcher accounts](/docs/developers/writing-plugins/recipes#tell-accounts-apart) the profile plays as. It doesn't add to the box's file, which is the owner's choice. A profile with a seat has none: of the box's titles, its seat lists what the owner's choice shows. | Yes |
+| `library-accounts.json` | The [launcher accounts](/docs/developers/writing-plugins/recipes#tell-accounts-apart) the profile plays as. It doesn't add to the box's file, which is the owner's choice. A profile with a seat has none: its seat lists every game installed on the box, and of the owner's Steam shortcuts those the owner's choice shows. | Yes |
 | `library-age-limit.json` | The strictest age rating the profile sees, and the titles allowed past it. When the file can't be read, the mildest rating is the limit. | No |
 | `own-titles.json` | The names and details of [its own titles](#a-profiles-own-titles) | No |
 | `own-metadata.json` | What the box's Art & Metadata sources found for its own titles | No |

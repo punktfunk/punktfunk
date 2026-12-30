@@ -37,8 +37,8 @@ that profile's games. To keep people out of a profile, [lock it](/docs/lock-a-pr
 
 ## Pick the Steam accounts of a profile
 
-When several people sign in to Steam on the same computer, the library lists the games that each of
-them added to Steam. Choose which accounts a profile plays as:
+When several people sign in to Steam on the same computer, the library lists the games of all of
+them. Choose which accounts a profile plays as:
 
 1. On **Profiles**, open the profile's menu and choose **Edit**.
 2. Under **Launcher accounts**, tick one or more accounts. **All accounts** shows everyone's games
@@ -49,8 +49,8 @@ game that the picked accounts have hidden in Steam stays out. Your own profile h
 one profile's choice changes nothing for the others.
 
 - **Launcher accounts** is there once two accounts have signed in to Steam on the host.
-- **Games bought on Steam show for every account.** Steam doesn't store on the computer which account
-  owns them, so this choice sorts only the games you added to Steam yourself.
+- **An installed Steam game shows for every account that can play it**, as in Steam itself: the
+  accounts that own it, and those that get it through Steam Families.
 - In the console, a game that only some accounts have carries their names. A game that the choice
   leaves out is dimmed.
 - **A profile with its own desktop has no such choice.** It signs in to Steam there. From your Steam it

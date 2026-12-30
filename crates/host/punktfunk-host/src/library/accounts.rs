@@ -6,7 +6,8 @@
 //!
 //! The choice doesn't layer: the owner's is in the library folder and any other profile's in its
 //! layer, and one profile's never narrows another's. A seat's own sign-in is its account, so it
-//! has no choice: of the box's titles it lists what the owner's choice shows.
+//! has no choice: of the shortcuts in the owner's Steam it lists what the owner's choice shows,
+//! and a game installed on the box whichever accounts it belongs to.
 
 use super::*;
 use pf_seats::account_choice::{Choice, LeftOut, FILE};
@@ -99,6 +100,8 @@ fn file_of(view: &View) -> PathBuf {
 pub(crate) struct Accounts {
     choice: Choice,
     catalog: Arc<Catalog>,
+    /// The view is of a host that plays the box's library with a sign-in of its own.
+    own_host: bool,
 }
 
 impl Accounts {
@@ -109,29 +112,41 @@ impl Accounts {
             let reported = catalog.accounts.get(plugin);
             reported.is_some_and(|all| all.iter().any(|a| a.id == id))
         });
-        Self { choice, catalog }
+        Self {
+            choice,
+            catalog,
+            own_host: view.reach.own_host,
+        }
     }
 
     /// Why a title `provider` published with `tags` is left out; `None` when it shows, as every
-    /// title no plugin published does.
-    pub(crate) fn standing(
+    /// title no plugin published does. On a seat only a Steam shortcut can belong to others: it
+    /// comes from the owner's Steam, while an installed game is played with the seat's own sign-in.
+    fn standing(
         &self,
         provider: Option<&str>,
+        launch: Option<&LaunchSpec>,
         tags: &TitleAccounts,
     ) -> Option<AccountStanding> {
         let out = self
             .choice
             .leaves_out(provider?, &tags.accounts, &tags.hidden_by)?;
-        Some(match out {
-            LeftOut::Other => AccountStanding::Other,
-            LeftOut::Hidden => AccountStanding::Hidden,
-        })
+        match out {
+            LeftOut::Other if self.own_host && scanners::shortcut(launch).is_none() => None,
+            LeftOut::Other => Some(AccountStanding::Other),
+            LeftOut::Hidden => Some(AccountStanding::Hidden),
+        }
     }
 
     /// [`Self::standing`] of a listed title. A profile's own title is its own sign-in's.
     pub(crate) fn of(&self, g: &GameEntry) -> Option<AccountStanding> {
         let provider = g.provider.as_deref().filter(|_| !g.own);
-        self.standing(provider, &g.accounts)
+        self.standing(provider, g.launch.as_ref(), &g.accounts)
+    }
+
+    /// [`Self::standing`] of a title in the box's catalog.
+    pub(crate) fn of_entry(&self, e: &CustomEntry) -> Option<AccountStanding> {
+        self.standing(e.provider.as_deref(), e.launch.as_ref(), &e.accounts)
     }
 
     /// The names of the accounts `g` belongs to, unless every reported account has it. None for a
@@ -151,7 +166,9 @@ impl Accounts {
 
 /// Every source with accounts, and what `view` chose, sorted by source.
 pub fn source_accounts(view: &View) -> Vec<SourceAccounts> {
-    let Accounts { choice, catalog } = Accounts::load(view);
+    let Accounts {
+        choice, catalog, ..
+    } = Accounts::load(view);
     let sources = catalog.accounts.iter().filter(|(_, all)| !all.is_empty());
     sources
         .map(|(source, all)| SourceAccounts {

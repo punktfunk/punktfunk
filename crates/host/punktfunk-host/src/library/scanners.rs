@@ -123,8 +123,9 @@ impl Gate {
         let shared = self.shared.as_ref();
         let accounts = self.accounts.as_ref();
         shared.is_some_and(|shared| {
-            shortcut(e).is_some_and(|id| !shared.contains(&id)) && !self.found_there(e)
-        }) || accounts.is_some_and(|a| a.standing(e.provider.as_deref(), &e.accounts).is_some())
+            shortcut(e.launch.as_ref()).is_some_and(|id| !shared.contains(&id))
+                && !self.found_there(e)
+        }) || accounts.is_some_and(|a| a.of_entry(e).is_some())
     }
 
     /// Whether a plugin on the seat found `e` too. For a shortcut that proves the seat's Steam has
@@ -149,9 +150,9 @@ pub(crate) fn source_off(e: &CustomEntry, gate: &Gate) -> bool {
         || (starts_a_box_command(e) && gate.view.reach.own_account)
 }
 
-/// The appid of the Steam shortcut `e` starts, `None` for any other title.
-fn shortcut(e: &CustomEntry) -> Option<u32> {
-    let launch = e.launch.as_ref().filter(|l| l.kind == "steam_appid")?;
+/// The appid of the Steam shortcut `launch` starts, `None` for any other title.
+pub(super) fn shortcut(launch: Option<&LaunchSpec>) -> Option<u32> {
+    let launch = launch.filter(|l| l.kind == "steam_appid")?;
     shortcuts::appid_of_game_id(launch.value.parse().ok()?)
 }
 
@@ -176,7 +177,7 @@ pub(crate) fn linux_seat() -> bool {
 /// `exec` title needs its plugin's manifest, which the owner's host holds.
 fn plays_on_a_seat(e: &CustomEntry) -> bool {
     e.launch.as_ref().is_some_and(|l| match l.kind.as_str() {
-        "steam_appid" => l.value.parse::<u32>().is_ok() || shortcut(e).is_some(),
+        "steam_appid" => l.value.parse::<u32>().is_ok() || shortcut(Some(l)).is_some(),
         "steam_ui" | "emulator" => true,
         _ => false,
     })
