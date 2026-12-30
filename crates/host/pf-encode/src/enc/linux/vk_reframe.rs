@@ -20,7 +20,7 @@ const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 
 #[derive(Default)]
 struct Slot {
-    /// `out_w × crop_h`: the x pass.
+    /// `out_w × crop_h`: the x pass. Nits when a PQ picture is scaled, else the source's codes.
     tmp: VkImageAlloc,
     /// `out_w × out_h`: the y pass, the CSC's source.
     dst: VkImageAlloc,
@@ -41,7 +41,7 @@ pub(crate) struct Reframe {
 
 impl Reframe {
     /// Build the stage for `slots` ring slots. `pq` says the source and the cursor hold PQ codes:
-    /// they are blended as light. On error everything built so far is released.
+    /// they are scaled and blended as light. On error everything built so far is released.
     pub(crate) unsafe fn new(
         device: &ash::Device,
         mem_props: &vk::PhysicalDeviceMemoryProperties,
@@ -83,6 +83,7 @@ impl Reframe {
             binding(1, vk::DescriptorType::STORAGE_IMAGE),
             binding(2, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
             binding(3, vk::DescriptorType::STORAGE_BUFFER),
+            binding(4, vk::DescriptorType::STORAGE_BUFFER),
         ];
         self.dsl = device.create_descriptor_set_layout(
             &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
@@ -101,12 +102,20 @@ impl Reframe {
         let spv = ash::util::read_spv(&mut std::io::Cursor::new(REFRAME_SPV))?;
         let shader =
             device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spv), None)?;
-        // `PQ` is constant 0: an SDR session's pipeline holds none of the PQ code.
-        let pq = vk::Bool32::from(pq).to_ne_bytes();
-        let entry = [vk::SpecializationMapEntry::default().size(pq.len())];
+        // A crop alone keeps its codes: a round trip through nits would move some by one.
+        let nits = pq && (self.crop[2], self.crop[3]) != self.out;
+        // Constants 0 and 1, `PQ` and `NITS`: an SDR session's pipeline holds none of the PQ code.
+        let flags = [pq, nits].map(vk::Bool32::from);
+        let flags = [flags[0].to_ne_bytes(), flags[1].to_ne_bytes()].concat();
+        let entries = [0, 1].map(|id| {
+            vk::SpecializationMapEntry::default()
+                .constant_id(id)
+                .offset(4 * id)
+                .size(4)
+        });
         let spec = vk::SpecializationInfo::default()
-            .map_entries(&entry)
-            .data(&pq);
+            .map_entries(&entries)
+            .data(&flags);
         let pipe = device.create_compute_pipelines(
             vk::PipelineCache::null(),
             &[vk::ComputePipelineCreateInfo::default()
@@ -133,7 +142,7 @@ impl Reframe {
                 .descriptor_count(2 * n),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(2 * n),
+                .descriptor_count(4 * n),
         ];
         self.pool = device.create_descriptor_pool(
             &vk::DescriptorPoolCreateInfo::default()
@@ -168,8 +177,8 @@ impl Reframe {
     /// Record both passes for `slot` into `cmd`, reading `src` and `cursor` (both
     /// `SHADER_READ_ONLY_OPTIMAL`, sampled through `sampler`) with the cursor at
     /// `[x, y, w, h]` in source pixels. A LINEAR source is read as `lin`'s words instead of
-    /// `src`; `idle` fills that binding where no pass reads it. Returns the slot's picture,
-    /// left `SHADER_READ_ONLY_OPTIMAL` for the CSC.
+    /// `src`; `light` (`WordsCache::light`) fills that binding where no pass reads it. Returns the slot's picture in the
+    /// source's coding, left `SHADER_READ_ONLY_OPTIMAL` for the CSC.
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn record(
         &self,
@@ -181,7 +190,7 @@ impl Reframe {
         cursor: vk::ImageView,
         cursor_rect: [i32; 4],
         lin: Option<LinearSrc>,
-        idle: vk::Buffer,
+        light: vk::Buffer,
     ) -> vk::ImageView {
         let s = &self.slots[slot];
         let [cx, cy, cw, ch] = self.crop.map(|v| v as i32);
@@ -218,11 +227,11 @@ impl Reframe {
                 .buffer(buffer)
                 .range(vk::WHOLE_SIZE)]
         };
-        let (words_x, words_y) = (words(lin.map_or(idle, |l| l.buffer)), words(idle));
-        let write_words = |set, info| {
+        let (words_x, tables) = (words(lin.map_or(light, |l| l.buffer)), words(light));
+        let write_words = |set, binding, info| {
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
-                .dst_binding(3)
+                .dst_binding(binding)
                 .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                 .buffer_info(info)
         };
@@ -231,11 +240,13 @@ impl Reframe {
                 write(s.set_x, 0, sampler_ty, &src_x),
                 write(s.set_x, 1, storage_ty, &out_x),
                 write(s.set_x, 2, sampler_ty, &cur),
-                write_words(s.set_x, &words_x),
+                write_words(s.set_x, 3, &words_x),
+                write_words(s.set_x, 4, &tables),
                 write(s.set_y, 0, sampler_ty, &src_y),
                 write(s.set_y, 1, storage_ty, &out_y),
                 write(s.set_y, 2, sampler_ty, &cur),
-                write_words(s.set_y, &words_y),
+                write_words(s.set_y, 3, &tables),
+                write_words(s.set_y, 4, &tables),
             ],
             &[],
         );

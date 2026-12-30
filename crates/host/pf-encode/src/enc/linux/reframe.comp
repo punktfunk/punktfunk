@@ -2,8 +2,12 @@
 // One axis of the host's reframe (`punktfunk_core::video_fit::Reframe`): x from the crop of
 // the captured picture into an intermediate, then y into the encoder's picture. Lanczos-3
 // widened by the downscale ratio, the kernel the clients use; a 1:1 axis copies. Taps clamp
-// inside the crop, so nothing that was cut off bleeds in, and the result clamps to [0, 1] so
-// ringing cannot leave the CSC's input range.
+// inside the crop, so nothing that was cut off bleeds in.
+//
+// An SDR picture is filtered on its codes, and [0, 1] stops the ringing. A PQ picture is
+// filtered as light: the x pass decodes its taps, the intermediate holds nits and the y pass
+// encodes, copied axis or not. The smallest and largest tap stop the ringing, which would
+// otherwise light a pixel above every one around it.
 //
 // The x pass blends the cursor into every source tap, so the pointer is filtered with the
 // picture at source size. The y pass disables it.
@@ -14,6 +18,8 @@ layout(binding = 0) uniform sampler2D src;
 layout(binding = 1, rgba16f) uniform writeonly image2D dst;
 layout(binding = 2) uniform sampler2D cursorTex;
 layout(std430, binding = 3) readonly buffer Lin { uint linWords[]; }; // a LINEAR source's bytes
+// Light by code, for every code of a depth (`vk_csc.rs::light_tables`).
+layout(std430, binding = 4) readonly buffer Light { float pqNits[1024]; };
 
 layout(push_constant) uniform Push {
     ivec2 origin;    // source texel at the crop's top-left
@@ -27,6 +33,8 @@ layout(push_constant) uniform Push {
 
 // The source and the cursor hold PQ codes, and the blend mixes their light.
 layout(constant_id = 0) const bool PQ = false;
+// The picture between the passes holds nits: a PQ source that is scaled on either axis.
+layout(constant_id = 1) const bool NITS = false;
 
 // A LINEAR dmabuf read as words at the producer's own stride (`lin.x` != 0), in place of the
 // sampled image: a driver may read a LINEAR image at a row pitch it rounds. `lin` is the
@@ -75,6 +83,16 @@ vec3 tap(ivec2 p) {
     return nitsToPq(mix(pqToNits(c), pqToNits(k.rgb), k.a));
 }
 
+// A tap as the kernel weighs it: the x pass turns PQ into nits when the intermediate holds nits,
+// from the host's table, which costs less than `pow`. A pixel the pointer partly covers takes the
+// nearest code.
+vec3 source(ivec2 p) {
+    vec3 c = tap(p);
+    if (!NITS || pc.axis != 0) return c;
+    ivec3 code = min(ivec3(c * 1023.0 + 0.5), ivec3(1023));
+    return vec3(pqNits[code.r], pqNits[code.g], pqNits[code.b]);
+}
+
 void main() {
     ivec2 o = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = imageSize(dst);
@@ -90,7 +108,7 @@ void main() {
     vec3 acc;
     if (pc.step == 1.0) {
         p[a] = clamp(int(floor(s)), lo, hi);
-        acc = tap(p);
+        acc = source(p);
     } else {
         float stretch = clamp(pc.step, 1.0, MAX_STRETCH);
         float support = 3.0 * stretch;
@@ -98,13 +116,23 @@ void main() {
         int last = min(int(ceil(s + support - 0.5)) - 1, first + MAX_TAPS - 1);
         acc = vec3(0.0);
         float total = 0.0;
+        vec3 least = vec3(10000.0);
+        vec3 most = vec3(0.0);
         for (int i = first; i <= last; i++) {
             float w = lanczos3((float(i) + 0.5 - s) / stretch);
             p[a] = clamp(i, lo, hi);
-            acc += w * tap(p);
+            vec3 c = source(p);
+            acc += w * c;
             total += w;
+            if (NITS) {
+                least = min(least, c);
+                most = max(most, c);
+            }
         }
         acc /= total;
+        if (NITS) acc = clamp(acc, least, most);
     }
-    imageStore(dst, o, vec4(clamp(acc, 0.0, 1.0), 1.0));
+    if (!NITS) acc = clamp(acc, 0.0, 1.0);
+    else if (pc.axis == 1) acc = nitsToPq(acc);
+    imageStore(dst, o, vec4(acc, 1.0));
 }

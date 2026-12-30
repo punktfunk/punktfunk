@@ -568,3 +568,83 @@ fn the_pointer_mixes_light_over_a_pq_picture() {
         }
     }
 }
+
+/// White lines one pixel wide on black, scaled across them, along them and both, with the other
+/// axis copied. A PQ picture keeps its light and gains no pixel brighter than its white. An SDR
+/// one is filtered on its codes, which keeps less. A crop with no scale keeps every code.
+#[test]
+#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+fn an_hdr_downscale_keeps_the_light_of_thin_lines() {
+    const SIDE: u32 = 96;
+    // SAFETY: a device of this test's own, driven from this thread alone.
+    let gpu = unsafe { Gpu::open() }.expect("a Vulkan compute device");
+    let sdr_444 = Shader {
+        name: "rgb2yuv444_10_709",
+        spv: include_bytes!("rgb2yuv444_10_709.spv"),
+        ..SDR_10
+    };
+    let sdr_444 = Shader {
+        halved: false,
+        ..sdr_444
+    };
+    for shader in [&HDR_444, &sdr_444] {
+        let white = f64::from(shader.white());
+        let light = |code: f64| shader.light(code / shader.top());
+        for vertical in [true, false] {
+            let line = |i: u32| if vertical { i % SIDE } else { i / SIDE };
+            let picture: Vec<_> = (0..SIDE * SIDE)
+                .map(|i| [if line(i) % 4 == 1 { shader.white() } else { 0 }; 3])
+                .collect();
+            for small in [96, 64, 48] {
+                let across = if vertical {
+                    (small, SIDE)
+                } else {
+                    (SIDE, small)
+                };
+                for out in [across, (small, small)] {
+                    // SAFETY: as above; `picture` holds `SIDE * SIDE` pixels.
+                    let got = unsafe {
+                        gpu.convert(shader, true, (SIDE, SIDE), &picture, None, Some(out))
+                    }
+                    .expect("convert");
+                    let what = format!("{} vertical {vertical} to {out:?}", shader.name);
+                    if small == SIDE {
+                        for (got, want) in got.y.iter().zip(&picture) {
+                            let want = f64::from(want[0]);
+                            assert!((got - want).abs() < 0.3, "{what}: {got} for code {want}");
+                        }
+                        continue;
+                    }
+                    let brightest = got.y.iter().copied().fold(0.0, f64::max);
+                    assert!(
+                        brightest < white + 0.5,
+                        "{what}: brightest code {brightest}"
+                    );
+                    let mean = got.y.iter().map(|&c| light(c)).sum::<f64>() / got.y.len() as f64;
+                    let kept = mean / (light(white) / 4.0);
+                    let range = if shader.pq { 0.8..=1.2 } else { 0.2..=0.7 };
+                    assert!(range.contains(&kept), "{what}: {kept:.3} of the light");
+                }
+            }
+        }
+    }
+}
+
+/// Every 10-bit PQ code, one column each, with the rows halved: the way into nits and back
+/// returns the code it started from.
+#[test]
+#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+fn an_hdr_downscale_keeps_every_flat_code() {
+    let picture: Vec<_> = (0..1024 * 8).map(|i| [i % 1024; 3]).collect();
+    // SAFETY: a device of this test's own, driven from this thread alone; `picture` holds
+    // 1024 by 8 pixels.
+    let got = unsafe {
+        let gpu = Gpu::open().expect("a Vulkan compute device");
+        gpu.convert(&HDR_444, true, (1024, 8), &picture, None, Some((1024, 4)))
+    }
+    .expect("convert");
+    for (i, got) in got.y.iter().enumerate() {
+        let code = (i % 1024) as f64;
+        assert!((got - code).abs() < 0.7, "code {code} comes back as {got}");
+    }
+}
