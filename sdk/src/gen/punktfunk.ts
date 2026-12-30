@@ -1086,6 +1086,8 @@ export type SetGpuPreference400 = ApiError
 export const SetGpuPreference400 = ApiError
 export type SetGpuPreference401 = ApiError
 export const SetGpuPreference401 = ApiError
+export type SetGpuPreference409 = ApiError
+export const SetGpuPreference409 = ApiError
 export type SetGpuPreference500 = ApiError
 export const SetGpuPreference500 = ApiError
 export type GetHealth200 = Health
@@ -3117,6 +3119,7 @@ export const make = (
       "2xx": decodeSuccess(SetGpuPreference200),
       "400": decodeError("SetGpuPreference400", SetGpuPreference400),
       "401": decodeError("SetGpuPreference401", SetGpuPreference401),
+      "409": decodeError("SetGpuPreference409", SetGpuPreference409),
       "500": decodeError("SetGpuPreference500", SetGpuPreference500),
       orElse: unexpectedStatus
     }))
@@ -5276,11 +5279,12 @@ readonly "listGpus": {
   /**
 * `auto` = env pin else max VRAM on Windows, NVIDIA else the encode render node on Linux;
 * `manual` pins capture+encode. Applies to the next session.
-* An absent preferred GPU falls back to auto rather than failing the session.
+* An absent preferred GPU falls back to auto rather than failing the session. A seat's host
+* follows the box's preference and refuses one of its own.
 */
 readonly "setGpuPreference": {
-    <Config extends OperationConfig | undefined = undefined>(options: { readonly payload: typeof SetGpuPreferenceRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<typeof SetGpuPreference200.Type, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"SetGpuPreference400", typeof SetGpuPreference400.Type> | PunktfunkError<"SetGpuPreference401", typeof SetGpuPreference401.Type> | PunktfunkError<"SetGpuPreference500", typeof SetGpuPreference500.Type>>;
-    <Config extends OperationConfig | undefined = undefined>(options: { readonly payload: typeof SetGpuPreferenceRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<typeof SetGpuPreference200.Type, Config | undefined>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"SetGpuPreference400", typeof SetGpuPreference400.Type> | PunktfunkError<"SetGpuPreference401", typeof SetGpuPreference401.Type> | PunktfunkError<"SetGpuPreference500", typeof SetGpuPreference500.Type>>;
+    <Config extends OperationConfig | undefined = undefined>(options: { readonly payload: typeof SetGpuPreferenceRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<typeof SetGpuPreference200.Type, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"SetGpuPreference400", typeof SetGpuPreference400.Type> | PunktfunkError<"SetGpuPreference401", typeof SetGpuPreference401.Type> | PunktfunkError<"SetGpuPreference409", typeof SetGpuPreference409.Type> | PunktfunkError<"SetGpuPreference500", typeof SetGpuPreference500.Type>>;
+    <Config extends OperationConfig | undefined = undefined>(options: { readonly payload: typeof SetGpuPreferenceRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<typeof SetGpuPreference200.Type, Config | undefined>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"SetGpuPreference400", typeof SetGpuPreference400.Type> | PunktfunkError<"SetGpuPreference401", typeof SetGpuPreference401.Type> | PunktfunkError<"SetGpuPreference409", typeof SetGpuPreference409.Type> | PunktfunkError<"SetGpuPreference500", typeof SetGpuPreference500.Type>>;
   }
   /**
 * Unauthenticated: `require_auth` exempts it.
