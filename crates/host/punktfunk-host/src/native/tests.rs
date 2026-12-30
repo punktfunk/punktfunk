@@ -1640,6 +1640,13 @@ fn software_stream_answers_keyframe_and_rfi_asks() {
     let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (client, host) = synthetic_session(19824, Punktfunk1Source::Software, |p| {
         punktfunk_core::client::ConnectParams {
+            // Small, so a busy machine still encodes more than 15 frames between two of the
+            // client's own asks.
+            mode: punktfunk_core::Mode {
+                width: 320,
+                height: 180,
+                ..p.mode
+            },
             video_codecs: punktfunk_core::quic::CODEC_H264,
             bitrate_kbps: 4_000,
             ..p
