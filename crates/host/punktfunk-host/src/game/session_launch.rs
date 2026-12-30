@@ -499,7 +499,7 @@ fn waiting_row(t: &LaunchTarget, owner: &LaunchOwner) -> WaitingRow {
     })
 }
 
-/// A title that isn't installed downloads now, through the plugin that lists it. `Ok` once
+/// A title that isn't installed downloads now ([`crate::library::downloads::start`]). `Ok` once
 /// its files are there, with the `launching` row clients saw meanwhile; `Ok(None)` when
 /// nothing needed fetching. `Err` is the player's refusal, without words when the session
 /// left.
@@ -508,7 +508,7 @@ fn await_files(
     owner: &LaunchOwner,
     gone: &dyn Fn() -> bool,
 ) -> Result<Option<WaitingRow>, LaunchOutcome> {
-    use crate::library::downloads::{self, Action, Refusal, Waited};
+    use crate::library::downloads::{self, Refusal, Waited};
     use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind};
     let Some(id) = t.game.id.as_deref() else {
         return Ok(None);
@@ -526,7 +526,8 @@ fn await_files(
         return Ok(None);
     }
     let title = &t.game.title;
-    if let Err(r) = downloads::call(provider, id, external, Action::Start) {
+    let by = Some(owner.client.clone());
+    if let Err(r) = downloads::start(provider, id, external, title, by) {
         tracing::warn!(title = %title, refusal = ?r, "the title's download did not start");
         let refused = |text: String| LaunchOutcome::new(LaunchOutcomeKind::Refused, &text);
         return Err(match r {
@@ -540,7 +541,6 @@ fn await_files(
             .worded("launch_download_no_answer", &[("title", title)]),
         });
     }
-    downloads::begin(id, title, Some(owner.client.clone()));
     let row = waiting_row(t, owner);
     tracing::info!(title = %title, "the launch waits for the title to download");
     match downloads::wait(id, gone) {

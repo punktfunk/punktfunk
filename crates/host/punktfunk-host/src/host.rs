@@ -249,11 +249,12 @@ pub fn serve(
             if pf_paths::seat::role().is_person_desk() {
                 crate::hostsys::desk_lock::stop_when_left();
             }
-            // The Windows box host runs its seats' plugins, so their games join its bus, and
-            // writes the library, so it hears what each seat lists of its own.
+            // The Windows box host runs its seats' plugins, so their games join its bus and it
+            // downloads what a launch there waits for. It writes the library, so it hears what
+            // each seat lists of its own.
             #[cfg(windows)]
             if !pf_paths::seat::role().is_seat_host() {
-                crate::seats::events::fan_in("&kinds=game.*,library.changed");
+                crate::seats::events::fan_in("&kinds=game.*,library.changed,downloads.changed");
             }
             tokio::spawn(crate::hooks::runner());
             // The box sleeps once, so the host of the box announces it, never a seat's.

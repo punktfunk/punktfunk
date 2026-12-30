@@ -8,6 +8,7 @@
 
 pub(crate) mod events;
 pub(crate) mod hosts;
+mod install;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod lifecycle;
 pub(crate) mod placement;

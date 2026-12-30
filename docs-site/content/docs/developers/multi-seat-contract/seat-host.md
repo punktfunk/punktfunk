@@ -105,6 +105,9 @@ user, and answers every change to the box's library with 409.
 - When a plugin holds a launch until it has finished its own work, a seat's launch waits for the
   box's plugins. The box's host runs them, then releases the launch on the seat. The door does the
   same on Linux ([Events](/docs/developers/multi-seat-contract/door#events)).
+- When a launch on a seat needs a title that isn't installed, the box's host asks the plugin that lists
+  it, and repeats that plugin's progress to the seat's host. The seat's host takes those reports and no
+  other write under `library/provider/`. The door does the same on Linux.
 - The box host's routes for saves and firmware take `?profile=<id>` for a profile with a seat. They
   read and write that seat account's copies, in its Windows profile folder. A seat host answers those
   routes with 409.

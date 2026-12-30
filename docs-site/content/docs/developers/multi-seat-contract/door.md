@@ -140,6 +140,29 @@ The seat waits up to 130 seconds for `POST /game/holds/{token}/release`, and the
 anyway. The door sends that call once the owner's host has run the plugins, whatever they answered.
 When the owner's host isn't running, the door sends it at once.
 
+A launch can also need a title that isn't installed. The seat's host then says `downloads.changed`
+with the state `wanted` and the library id, and shows the launch as waiting:
+
+```mermaid A seat's launch waits for a download
+sequenceDiagram
+  participant S as Seat host
+  participant D as Door
+  participant O as Owner's host
+  S->>D: downloads.changed, wanted
+  D->>O: POST library/install/{id}
+  loop until the download ends
+    D->>O: GET downloads
+    D->>S: PUT library/provider/{provider}/downloads
+  end
+```
+
+- The door looks the id up in its own copy of the library, so a seat can only ask for a title that
+  the box lists.
+- The door repeats only what the plugin reported anew. A plugin that stops reporting ends the seat's
+  wait after 30 seconds, as on the box.
+- When the plugin refuses, the seat hears `failed` with the plugin's reason, and the player reads it.
+- The download goes on when the player leaves.
+
 ## The console handoff, idling and updates
 
 `ctl console-url` opens the web console without its password. It signs a ticket with the host's admin
