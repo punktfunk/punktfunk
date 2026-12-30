@@ -2,6 +2,7 @@ use super::*;
 use crate::screens::home::tests::gallery;
 use crate::screens::library::{Filter, Msg};
 use crate::screens::settings::rows::{RowId, Section};
+use pf_client_core::library::{ArtKind, Artwork, GameStats};
 
 /// Ignored eyeball dump of every console screen, as `scripts/console-dump.sh` runs it.
 /// `PF_CONSOLE_DUMP=<dir>` is the output folder, `PF_DUMP_SIZE=<W>x<H>` the surface in pixels
@@ -992,8 +993,23 @@ impl Rig {
                 Some(self.pref),
                 &self.pads,
             );
+            for (id, kind) in s.library.take_picture_asks() {
+                let i = id.strip_prefix("steam:").and_then(|i| i.parse().ok());
+                let wide = i.filter(|_| kind == ArtKind::Wide);
+                let bytes = wide.map(|i| store_art(i, 1600, None));
+                s.library.push_picture(&id, kind, bytes);
+            }
         }
         surface
+    }
+
+    /// Frames until every picture that a page waits for is decoded, which a worker does in its
+    /// own time.
+    fn settled(&self, s: &mut Shell) {
+        for _ in 0..6 {
+            self.frames(s, 12);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
     }
 
     fn save(&self, mut surface: skia_safe::Surface, name: &str) {
@@ -1019,6 +1035,7 @@ impl Rig {
         .unwrap();
         s.device.platform = self.platform;
         s.settings.ui_palette = "violet".into();
+        s.settings.default_host = store_hosts()[2].id.clone();
         s.fake_clock = Some((0.0, 1.0 / 60.0));
         s
     }
@@ -1032,35 +1049,29 @@ impl Rig {
         library.set_games(&library.req(), store_games());
     }
 
-    fn library(&self) -> LibraryShared {
-        let library = LibraryShared::default();
-        self.answer(&library);
-        library
-    }
-
-    /// Battlestation focused. The home draws its games under the row, so it needs the catalog.
+    /// Home on Battlestation, the title that runs in focus and its cover open.
     fn home(&self) -> Shell {
-        let mut s = self.shell(vec![Screen::Home(HomeScreen::new())], self.library());
-        self.frames(&mut s, 30);
-        s.handle_menu(MenuEvent::Move(MenuDir::Right));
-        s.handle_menu(MenuEvent::Move(MenuDir::Right));
+        let stack = vec![Screen::Home(HomeScreen::new())];
+        let mut s = self.shell(stack, LibraryShared::default());
+        self.frames(&mut s, 2);
+        assert_eq!(s.library.req().host, store_hosts()[2].fp_hex);
+        self.answer(&s.library);
+        self.settled(&mut s);
         s
     }
 
-    /// Down past the Desktops, Launchers and Collections bands onto the first title.
+    /// The Games tab on Battlestation, past the launcher onto the first title.
     fn shelf(&self) -> Shell {
-        let host = store_hosts()[2].clone();
-        let mut s = self.shell(
-            vec![
-                Screen::Home(HomeScreen::new()),
-                Screen::Library(LibraryScreen::new(&host)),
-            ],
-            self.library(),
+        let mut s = self.home();
+        s.switch_tab(Tab::Games);
+        self.settled(&mut s);
+        on_shelf(
+            &mut s,
+            MenuEvent::Move(MenuDir::Right),
+            "Aurora Drift",
+            |on| on == "steam:0",
         );
-        self.frames(&mut s, 60);
-        for _ in 0..3 {
-            s.handle_menu(MenuEvent::Move(MenuDir::Down));
-        }
+        self.settled(&mut s);
         s
     }
 }
@@ -1226,15 +1237,14 @@ fn ps5_shots() {
     });
 }
 
-/// Website captures, each device at its panel size and the scale its client passes, bar the
-/// Android phone and tablet.
+/// Website captures, each device at its panel size and the scale its client passes.
 /// `PF_CONSOLE_STORE=<dir> cargo test -p pf-console-ui -- --ignored website_shots`.
 /// Apple scales are `ConsoleView.designScale`: iOS is screen scale × 0.75 on a phone and × 1
 /// on an iPad; macOS is max(short side px / 800, backing × 0.75). webOS passes none, so a
 /// panel takes the couch k = height / 800: 1.35 at 1080p, 2.7 at 4K. The Deck is twice its
-/// 1280×800 panel: k = 2 draws its 1× layout sharp enough for a close render. The phone and
-/// tablet rows pass none and take the couch k; the Android client passes its own scale
-/// there (`SkiaConsoleShell.kt`). No safe-area insets: the backdrop runs edge to edge.
+/// 1280×800 panel: k = 2 draws its 1× layout sharp enough for a close render. The phone is a
+/// Pixel 9 Pro XL at the density floor its client passes (`SkiaConsoleShell.kt`); a tablet's
+/// floor is under the couch k. `mac-1610` is a full screen below a MacBook's notch.
 #[test]
 #[ignore]
 fn website_shots() {
@@ -1250,10 +1260,11 @@ fn website_shots_in_language() {
         ("iphone", 2868, 1320, Some(3.0 * 0.75), Apple),
         ("ipad", 2752, 2064, Some(2.0 * 1.0), Apple),
         ("mac", 3024, 1964, Some(1964.0 / 800.0), Apple),
+        ("mac-1610", 3024, 1890, Some(1890.0 / 800.0), Apple),
         ("tv", 1920, 1080, None, WebOS),
         ("tv-4k", 3840, 2160, None, WebOS),
         ("deck", 2560, 1600, None, Desktop),
-        ("phone", 2400, 1080, None, Android),
+        ("phone", 2992, 1344, Some(3.0 * 0.75), Android),
         ("tablet", 2560, 1600, None, Android),
     ] {
         if only.as_deref().is_some_and(|o| o != device) {
@@ -1270,12 +1281,12 @@ fn website_shots_in_language() {
             rig.pads[0].name = "Steam Deck".into();
             rig.pads[0].pref = GamepadPref::SteamDeck;
         }
-        // The settled row fetches Battlestation's games, and nothing answers in a test.
         let mut s = rig.home();
-        rig.frames(&mut s, 60);
-        assert_eq!(s.library.req().host, store_hosts()[2].fp_hex);
-        rig.answer(&s.library);
         rig.save(rig.frames(&mut s, 90), &format!("{device}-console-home"));
+        // The grid keeps clear of the Dynamic Island, 62 pt on each side.
+        if device == "iphone" {
+            (rig.viewport.insets.left, rig.viewport.insets.right) = (186.0, 186.0);
+        }
         let mut s = rig.shelf();
         rig.save(rig.frames(&mut s, 90), &format!("{device}-console-library"));
     }
@@ -1292,10 +1303,7 @@ fn quest_shots() {
             crate::console::Viewport::plain(2560, 1440),
             crate::platform::Platform::Android,
         );
-        // The settled row fetches Battlestation's games, and nothing answers in a test.
         let mut s = rig.home();
-        rig.frames(&mut s, 60);
-        rig.answer(&s.library);
         rig.save(rig.frames(&mut s, 90), "quest-console-home");
 
         let mut s = rig.shelf();
@@ -1374,7 +1382,7 @@ fn store_pads() -> Vec<PadInfo> {
 }
 
 /// Fictional titles and studios only: these ship in store listings.
-const STORE_TITLES: [(&str, &str, u16, [&str; 2]); 7] = [
+const STORE_TITLES: [(&str, &str, u16, [&str; 2]); 15] = [
     ("Aurora Drift", "Lumen Forge", 2025, ["Racing", "Arcade"]),
     (
         "Starfall Vale",
@@ -1392,6 +1400,41 @@ const STORE_TITLES: [(&str, &str, u16, [&str; 2]); 7] = [
     ),
     ("Glacier Run", "Northwind", 2022, ["Platformer", "Speedrun"]),
     ("Echo Station", "Signal Hill", 2025, ["Puzzle", "Sci-fi"]),
+    ("Velvet Engine", "Relay Nine", 2024, ["Racing", "Sci-fi"]),
+    (
+        "The Lamplighter",
+        "Hollowpine",
+        2023,
+        ["Adventure", "Mystery"],
+    ),
+    (
+        "Night Ferry",
+        "Tidewater Games",
+        2025,
+        ["Adventure", "Story"],
+    ),
+    ("Salt Road", "Emberlight", 2022, ["Strategy", "Trading"]),
+    (
+        "Tin Astronaut",
+        "Signal Hill",
+        2024,
+        ["Platformer", "Sci-fi"],
+    ),
+    ("Glass Orchard", "Northwind", 2023, ["Puzzle", "Cozy"]),
+    ("Moss & Iron", "Hollowpine", 2025, ["Action", "Fantasy"]),
+    ("Quiet Rivers", "Lumen Forge", 2024, ["Exploration", "Cozy"]),
+];
+
+/// Hours since each of the first of [`STORE_TITLES`] was played, and hours played. Nobody has
+/// started the rest.
+const STORE_PLAYED: [(u64, u64); 7] = [
+    (1, 41),
+    (22, 18),
+    (50, 27),
+    (75, 63),
+    (120, 9),
+    (170, 14),
+    (290, 6),
 ];
 
 fn store_games() -> Vec<crate::library::LibraryGame> {
@@ -1418,6 +1461,17 @@ fn store_games() -> Vec<crate::library::LibraryGame> {
                     year: Some(*year),
                     genres: genres.iter().map(|g| (*g).into()).collect(),
                     age_ratings: Vec::new(),
+                    art: Artwork {
+                        portrait: Some(format!("/{i}")),
+                        hero: Some(format!("/{i}")),
+                        ..Default::default()
+                    },
+                    stats: STORE_PLAYED.get(i).map(|(ago, hours)| GameStats {
+                        last_played_unix_ms: *crate::screens::NOW_MS - ago * 3_600_000,
+                        play_time_ms: hours * 3_600_000,
+                        launch_count: 3,
+                        ..Default::default()
+                    }),
                     ..game(format!("steam:{i}"), title, false)
                 },
             ),
@@ -1446,9 +1500,18 @@ pub(super) fn answered(s: &mut Shell, library: &LibraryShared) {
 /// 600×900 poster in the Apple harness's style (`ShotPosterArt.swift`): dark sky, glowing
 /// strokes, the title over a soft floor. Deterministic per `i`.
 fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
+    store_art(i, 600, Some((title, fonts)))
+}
+
+/// Title `i`'s picture, `w` wide and 900 high: its poster at 600, its wide picture at 1600, which
+/// carries no name because the page writes it.
+fn store_art(i: usize, w: i32, name: Option<(&str, &crate::theme::Fonts)>) -> Vec<u8> {
     use crate::theme::W;
     use skia_safe::{gradient, BlendMode, Canvas, Color4f, MaskFilter, Path, PathBuilder, Point};
     use std::f32::consts::PI;
+    let wf = w as f32;
+    let wider = wf / 600.0;
+    let many = |n: usize| (n as f32 * wider) as usize;
 
     fn rgb(hex: u32, a: f32) -> Color4f {
         let ch = |s: u32| ((hex >> s) & 0xff) as f32 / 255.0;
@@ -1464,7 +1527,10 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
             ),
             None,
         ));
-        c.draw_rect(skia_safe::Rect::from_ltrb(0.0, y0, 600.0, y1), &p);
+        c.draw_rect(
+            skia_safe::Rect::from_ltrb(0.0, y0, c.base_layer_size().width as f32, y1),
+            &p,
+        );
     }
     /// Wide-faint to thin-bright, screen-blended: the neon trick every poster leans on.
     fn glow(c: &Canvas, path: &Path, width: f32, color: Color4f) {
@@ -1500,12 +1566,13 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         c.draw_circle((x, y), r, &p);
     }
     fn ridge(c: &Canvas, rnd: &mut dyn FnMut(f32, f32) -> f32, base: f32, color: Color4f) {
+        let steps = c.base_layer_size().width / 60 + 1;
         let mut p = PathBuilder::new();
         p.move_to((0.0, 900.0));
-        for s in 0..=10 {
+        for s in 0..=steps {
             p.line_to((s as f32 * 60.0, base + rnd(-36.0, 36.0)));
         }
-        p.line_to((600.0, 900.0));
+        p.line_to((steps as f32 * 60.0, 900.0));
         p.close();
         c.draw_path(&p.detach(), &crate::theme::fill(color));
     }
@@ -1530,16 +1597,11 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         lo + (seed >> 40) as f32 / (1u64 << 24) as f32 * (hi - lo)
     };
 
-    let mut surface = skia_safe::surfaces::raster_n32_premul((600, 900)).unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((w, 900)).unwrap();
     let c = surface.canvas();
     vertical(c, 0.0, 900.0, &[sky, rgb(horizon, 1.0)]);
-    for _ in 0..40 {
-        let (x, y, r, a) = (
-            rnd(0.0, 600.0),
-            rnd(0.0, 520.0),
-            rnd(1.5, 3.5),
-            rnd(0.3, 0.9),
-        );
+    for _ in 0..many(40) {
+        let (x, y, r, a) = (rnd(0.0, wf), rnd(0.0, 520.0), rnd(1.5, 3.5), rnd(0.3, 0.9));
         dot(c, x, y, r, rgb(0xFFFFFF, a));
     }
     match i % 5 {
@@ -1554,8 +1616,8 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
                 for s in 0..=60 {
                     let t = s as f32 / 60.0;
                     let pt = (
-                        t * 600.0,
-                        base + amp * (t * PI * freq + phase).sin() - 40.0 * t,
+                        t * wf,
+                        base + amp * (t * PI * freq * wider.sqrt() + phase).sin() - 40.0 * t,
                     );
                     if s == 0 {
                         p.move_to(pt);
@@ -1570,8 +1632,8 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         }
         // Falling stars.
         1 => {
-            for _ in 0..6 {
-                let (x, y, len) = (rnd(80.0, 560.0), rnd(140.0, 540.0), rnd(90.0, 170.0));
+            for _ in 0..many(6) {
+                let (x, y, len) = (rnd(80.0, wf - 40.0), rnd(140.0, 540.0), rnd(90.0, 170.0));
                 let mut p = PathBuilder::new();
                 p.move_to((x, y));
                 p.line_to((x - 0.55 * len, y - 0.83 * len));
@@ -1583,15 +1645,23 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         }
         // Circuit: a ring and right-angle traces on a 40 px grid.
         2 => {
-            glow(c, &Path::circle((300.0, 380.0), 105.0, None), 10.0, glow_c);
-            for t in 0..9 {
+            glow(
+                c,
+                &Path::circle((wf / 2.0, 380.0), 105.0, None),
+                10.0,
+                glow_c,
+            );
+            for t in 0..many(9) {
                 let (mut x, mut y) = if t < 4 {
                     (
-                        300.0 + [-105.0, 105.0, 0.0, 0.0][t],
+                        wf / 2.0 + [-105.0, 105.0, 0.0, 0.0][t],
                         380.0 + [0.0, 0.0, -105.0, 105.0][t],
                     )
                 } else {
-                    (40.0 * rnd(1.0, 14.0).round(), 40.0 * rnd(1.0, 21.0).round())
+                    (
+                        40.0 * rnd(1.0, wf / 40.0 - 1.0).round(),
+                        40.0 * rnd(1.0, 21.0).round(),
+                    )
                 };
                 let mut p = PathBuilder::new();
                 p.move_to((x, y));
@@ -1600,7 +1670,7 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
                     let step =
                         40.0 * rnd(1.0, 4.0).round() * if rnd(0.0, 1.0) > 0.5 { 1.0 } else { -1.0 };
                     if horizontal {
-                        x = (x + step).clamp(20.0, 580.0);
+                        x = (x + step).clamp(20.0, wf - 20.0);
                     } else {
                         y = (y + step).clamp(20.0, 880.0);
                     }
@@ -1613,13 +1683,13 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         }
         // Sun behind a keep.
         3 => {
-            dot(c, 300.0, 470.0, 190.0, Color4f { a: 0.85, ..glow_c });
+            dot(c, wf / 2.0, 470.0, 190.0, Color4f { a: 0.85, ..glow_c });
             ridge(c, &mut rnd, 600.0, shade(3.0));
             let keep = crate::theme::fill(shade(1.8));
             for (x, y, w) in [
-                (250.0, 520.0, 100.0),
-                (205.0, 590.0, 45.0),
-                (350.0, 590.0, 45.0),
+                (wf / 2.0 - 50.0, 520.0, 100.0),
+                (wf / 2.0 - 95.0, 590.0, 45.0),
+                (wf / 2.0 + 50.0, 590.0, 45.0),
             ] {
                 c.draw_rect(skia_safe::Rect::from_xywh(x, y, w, 900.0 - y), &keep);
                 for m in 0..(w / 20.0) as usize {
@@ -1628,9 +1698,9 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
                 }
             }
             ridge(c, &mut rnd, 720.0, shade(1.2));
-            for _ in 0..20 {
+            for _ in 0..many(20) {
                 let (x, y, r, a) = (
-                    rnd(30.0, 570.0),
+                    rnd(30.0, wf - 30.0),
                     rnd(300.0, 700.0),
                     rnd(2.5, 6.0),
                     rnd(0.35, 0.9),
@@ -1640,14 +1710,14 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         }
         // Moon over rolling waves.
         _ => {
-            dot(c, 420.0, 230.0, 170.0, Color4f { a: 0.35, ..glow_c });
-            dot(c, 420.0, 230.0, 58.0, rgb(0xFFFFFF, 0.95));
+            dot(c, wf * 0.7, 230.0, 170.0, Color4f { a: 0.35, ..glow_c });
+            dot(c, wf * 0.7, 230.0, 58.0, rgb(0xFFFFFF, 0.95));
             for w in 0..6 {
                 let (base, amp) = (480.0 + w as f32 * 56.0, 22.0 - w as f32 * 2.0);
                 let mut p = PathBuilder::new();
                 for s in 0..=60 {
                     let t = s as f32 / 60.0;
-                    let pt = (t * 600.0, base + amp * (t * PI * 3.0 + w as f32).sin());
+                    let pt = (t * wf, base + amp * (t * PI * 3.0 * wider + w as f32).sin());
                     if s == 0 {
                         p.move_to(pt);
                     } else {
@@ -1658,6 +1728,14 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
             }
         }
     }
+    let png = |mut surface: skia_safe::Surface| {
+        let image = surface.image_snapshot();
+        let data = image.encode(None, skia_safe::EncodedImageFormat::PNG, 100);
+        data.unwrap().as_bytes().to_vec()
+    };
+    let Some((title, fonts)) = name else {
+        return png(surface);
+    };
     // Soft floor under the caption keeps it legible over any art.
     vertical(c, 620.0, 900.0, &[rgb(0x000000, 0.0), rgb(0x000000, 0.75)]);
     let caption = title.to_uppercase();
@@ -1672,10 +1750,5 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         size,
         rgb(0xFFFFFF, 0.94),
     );
-    surface
-        .image_snapshot()
-        .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-        .unwrap()
-        .as_bytes()
-        .to_vec()
+    png(surface)
 }
