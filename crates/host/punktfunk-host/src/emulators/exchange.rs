@@ -150,7 +150,8 @@ pub(crate) fn before_hold(app: Option<&str>) {
     let _ = app;
 }
 
-/// Once a seat's launch hold is released: each unit the owner's host left in `in/`, put back.
+/// Once a seat's launch hold is released: each unit the owner's host left in `in/` for the title,
+/// put back.
 pub(crate) fn after_hold(app: Option<&str>) {
     #[cfg(target_os = "linux")]
     if let Some((dir, emulator, platform)) = linux::here(app) {
@@ -236,7 +237,9 @@ mod linux {
     }
 
     /// Exports every unit of `emulator` and `platform` into `out` and writes `units.json`. A
-    /// unit `before` lists with the same stamp keeps its file.
+    /// unit `before` lists with the same stamp keeps its file. One still waiting in `in/` is left
+    /// out: the owner's plugin counts the waiting save as restored, and would send the seat's own
+    /// over it.
     pub(super) fn export(out: &Path, emulator: &str, platform: &str, before: Option<Exported>) {
         let exported = (|| {
             let h = super::super::open()?;
@@ -250,6 +253,9 @@ mod linux {
                 .unwrap_or_default();
             let mut units = Vec::new();
             for unit in handle.units(&install, platform, None)? {
+                if waits(&out.with_file_name("in"), &unit.name) {
+                    continue;
+                }
                 let stamp =
                     |u: &hermir::SaveUnit| (u.kind, u.name.clone(), u.size, u.files, u.modified);
                 let kept = before.iter().find(|k| stamp(&k.unit) == stamp(&unit));
@@ -283,8 +289,14 @@ mod linux {
         }
     }
 
-    /// Puts back each unit in `input` the owner's host left for `emulator` and `platform`, then
-    /// empties it. One for another title goes unused.
+    /// Whether `input` holds a unit called `name` that isn't put back yet.
+    fn waits(input: &Path, name: &str) -> bool {
+        input.join(format!("{name}{IMPORT}")).is_file()
+    }
+
+    /// Puts back each unit in `input` the owner's host left for `emulator` and `platform`. One
+    /// that isn't put back waits for the next launch: a game that never ran on this seat may have
+    /// no place for its save yet.
     pub(super) fn take_in(input: &Path, emulator: &str, platform: &str) {
         let Ok(entries) = std::fs::read_dir(input) else {
             return;
@@ -313,12 +325,15 @@ mod linux {
                 &import.others,
             ) {
                 Ok(step) => {
-                    tracing::info!(unit = name, outcome = ?step.outcome, note = step.note.as_deref().unwrap_or(""), "seat save put back")
+                    tracing::info!(unit = name, outcome = ?step.outcome, note = step.note.as_deref().unwrap_or(""), "seat save handed over");
+                    if step.outcome == hermir::StepOutcome::Applied {
+                        let _ = std::fs::remove_file(entry.path());
+                        let _ = std::fs::remove_file(&from);
+                    }
                 }
                 Err(error) => tracing::warn!(%error, unit = name, "seat save not put back"),
             }
         }
-        empty(input);
     }
 
     /// Removes everything in `dir`, never following a link.
@@ -604,6 +619,11 @@ mod linux {
                 ("pcsx2", platform_id("ps2"))
             );
             assert!(hand_in(temp.path(), "pcsx2", "ps2", &kinds, "../x", &from, &[]).is_err());
+            // No copy here takes it, so it waits: for its own title and through another one's.
+            take_in(&input, "dolphin", "gc");
+            take_in(&input, "pcsx2", "ps2");
+            assert!(waits(&input, "Mcd001.ps2") && input.join("Mcd001.ps2").is_file());
+            assert!(!waits(&input, "Mcd002.ps2"));
             empty(&input);
             assert_eq!(std::fs::read_dir(&input).unwrap().count(), 0);
         }

@@ -369,8 +369,9 @@ keeps their contents until the seat is deleted.
 2. The launch then waits for the plugins that
    [hold it](/docs/developers/writing-plugins/recipes#hold-a-launch), such as one that restores a
    save. After that, the seat host puts back each `in/<name>` that has an `in/<name>.import.json`
-   for that emulator and platform beside it, and empties `in/`.
-3. When the game exits, the seat host exports what changed.
+   for that emulator and platform beside it, and removes the pair. A save with no place yet, such
+   as one for a game that never ran on this seat, stays in `in/` for the next launch.
+3. When the game exits, the seat host exports what changed, except a save that still waits in `in/`.
 
 The owner's host uses these folders when a save route names a profile (`?profile=`): it lists
 `units.json`, copies a save from `out/` into the plugin's folder, and leaves an import in `in/`. It
