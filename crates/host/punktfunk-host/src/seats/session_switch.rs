@@ -295,6 +295,7 @@ pub(crate) mod tests {
             (Some("mango"), false),
             (Some("mangowm"), false),
             (Some("mangowc"), false),
+            (Some("aqueous"), false),
             (Some("gamescope"), false),
             (Some("auto"), false),
             (Some("detect"), false),

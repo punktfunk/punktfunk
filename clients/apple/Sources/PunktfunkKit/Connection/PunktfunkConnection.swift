@@ -604,6 +604,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         case niri = 7
         case umbriel = 8
         case mango = 9
+        case aqueous = 10
 
         /// The stream runs in Game Mode: the game's own output, whose size the host may refuse to
         /// change, and the mouse stays in the capture model (`MouseModel`).
@@ -623,6 +624,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
             case "niri", "biri": self = .niri
             case "umbriel": self = .umbriel
             case "mango", "mangowm", "mangowc": self = .mango
+            case "aqueous": self = .aqueous
             default: return nil
             }
         }
@@ -640,6 +642,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
             case .niri: return "niri"
             case .umbriel: return "umbriel"
             case .mango: return "mango"
+            case .aqueous: return "aqueous"
             }
         }
     }

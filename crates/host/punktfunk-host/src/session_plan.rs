@@ -2048,6 +2048,7 @@ pub(crate) mod tests {
             Compositor::Niri,
             Compositor::Umbriel,
             Compositor::Mango,
+            Compositor::Aqueous,
         ] {
             assert!(compositor_embeds_pointer(c));
             assert!(!cursor_blend_for(

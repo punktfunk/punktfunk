@@ -70,6 +70,9 @@ pub fn list_toplevels(compositor: Compositor, output: &str) -> Vec<Toplevel> {
         Compositor::Mango if output_name::is_managed_output(output) => {
             mango::desktop::toplevels(Some(output))
         }
+        Compositor::Aqueous if output_name::is_managed_output(output) => {
+            aqueous::desktop::toplevels(Some(output))
+        }
         // No `_` arm: a new backend must decide here. KWin and GNOME list
         // windows but name no head; gamescope nests one app; Windows has no
         // compositor to ask.
@@ -81,6 +84,7 @@ pub fn list_toplevels(compositor: Compositor, output: &str) -> Vec<Toplevel> {
         | Compositor::Niri
         | Compositor::Umbriel
         | Compositor::Mango
+        | Compositor::Aqueous
         | Compositor::Windows => {
             tracing::info!(
                 compositor = compositor.id(), output = %output,
@@ -114,6 +118,7 @@ pub fn list_all_toplevels(
         Compositor::Niri => Some(niri::desktop::toplevels(None)),
         Compositor::Umbriel => Some(umbriel::desktop::toplevels(None)),
         Compositor::Mango => Some(mango::desktop::toplevels(None)),
+        Compositor::Aqueous => Some(aqueous::desktop::toplevels(None)),
         Compositor::Gamescope | Compositor::Windows => None,
     }
 }
@@ -126,7 +131,8 @@ pub fn places_windows(compositor: Compositor) -> bool {
         | Compositor::Wlroots
         | Compositor::Niri
         | Compositor::Umbriel
-        | Compositor::Mango => true,
+        | Compositor::Mango
+        | Compositor::Aqueous => true,
         // No `_` arm; same backends as [`window_action`].
         Compositor::Kwin | Compositor::Mutter | Compositor::Gamescope | Compositor::Windows => {
             false
@@ -149,6 +155,7 @@ pub fn move_toplevel_to_output(
         Compositor::Niri => niri::desktop::move_to_output(id, output),
         Compositor::Umbriel => umbriel::desktop::move_to_output(id, output),
         Compositor::Mango => mango::desktop::move_to_output(id, output),
+        Compositor::Aqueous => aqueous::desktop::move_to_output(id, output),
         // No `_` arm. KWin and Mutter name no window's head, gamescope and Windows
         // list nothing, and `places_windows` is false for all four.
         Compositor::Kwin | Compositor::Mutter | Compositor::Gamescope | Compositor::Windows => {
@@ -182,6 +189,7 @@ pub fn window_action(
         Compositor::Niri => niri::desktop::window_action(verb, id),
         Compositor::Umbriel => umbriel::desktop::window_action(verb, id),
         Compositor::Mango => mango::desktop::window_action(verb, id),
+        Compositor::Aqueous => aqueous::desktop::window_action(verb, id),
         // No `_` arm. Unreachable while the backends above are the only ones
         // that list, and a compile error the day another one does.
         Compositor::Kwin | Compositor::Mutter | Compositor::Gamescope | Compositor::Windows => {
@@ -196,11 +204,12 @@ pub fn toplevels_token(compositor: Compositor) -> Option<u64> {
     match compositor {
         Compositor::Hyprland => hyprland::window_gen(),
         Compositor::Niri => niri::desktop::window_gen(),
-        // No `_` arm. sway, Umbriel and mango have an IPC subscribe, but the host runs
-        // no reader on any; KWin and GNOME are read whole, the rest list nothing.
+        // No `_` arm. sway, Umbriel, mango and Aqueous have an IPC subscribe, but the host
+        // runs no reader on any; KWin and GNOME are read whole, the rest list nothing.
         Compositor::Wlroots
         | Compositor::Umbriel
         | Compositor::Mango
+        | Compositor::Aqueous
         | Compositor::Kwin
         | Compositor::Mutter
         | Compositor::Gamescope

@@ -87,7 +87,8 @@ already streaming it.
 
 - **Another device is already streaming.** The first device decides what the monitors do
   ([Two devices at once](/docs/virtual-displays#two-devices-at-once)).
-- **Main screen is missing.** Sway, scroll, Hyprland, niri, Umbriel and mango have no main screen.
+- **Main screen is missing.** Sway, scroll, Hyprland, niri, Umbriel, mango and Aqueous have no main
+  screen.
 - **You see Own screen instead of the first three.** The host is in Steam's Game Mode, has no
   monitors or is an older version, or you stream from a [seat](/docs/profiles#what-a-seat-can-do).
 - **There is nothing to choose.** The host's settings file sets the screen for every device, and the

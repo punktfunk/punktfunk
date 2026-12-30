@@ -43,6 +43,7 @@ See [Monitors and virtual displays](/docs/virtual-displays).
 | niri (biri) | ✅ ⁷ | ✅ | ✅ ⁸ |
 | Umbriel | ✅ ⁹ | ✅ | ⚠️ ¹⁰ |
 | mango | ✅ ¹¹ | ✅ | ⚠️ ¹² |
+| Aqueous | ✅ ¹⁷ | ✅ | ⚠️ ¹² |
 | Cinnamon (Mint · LMDE) | ❌ ¹³ | ❌ | ❌ |
 | COSMIC (Pop!_OS) | ❌ ¹⁶ | ❌ | ❌ |
 | River, dwl, others | ❌ ¹⁴ | ❌ | ❌ |
@@ -75,6 +76,7 @@ See [Monitors and virtual displays](/docs/virtual-displays).
     nobody sits at. See [macOS host](/docs/macos-host).
 16. COSMIC can't create a virtual display. Its games can still stream, each in a gamescope of its
     own: see [COSMIC and Pop!_OS](/docs/cosmic).
+17. Needs a graphics card that can encode video. See [Aqueous](/docs/aqueous).
 
 ### Input, cursor and HDR
 
@@ -90,6 +92,7 @@ See [Monitors and virtual displays](/docs/virtual-displays).
 | niri (biri) | wlroots virtual pointer + keyboard | none | ❌ ¹² | ❌ ⁵ |
 | Umbriel | wlroots virtual pointer + keyboard | none | ❌ ¹² | ❌ ⁵ |
 | mango | wlroots virtual pointer + keyboard | none | ❌ ¹² | ❌ ⁵ |
+| Aqueous | wlroots virtual pointer + keyboard | none | ❌ ¹² | ❌ ⁵ |
 
 1. The host has to run in the Windows session of the person who is signed in. The installed service
    does that. A host you start over SSH can't: see [Windows host](/docs/windows-host).
@@ -140,6 +143,7 @@ See [Monitors and virtual displays](/docs/virtual-displays).
 | **biri** from 2026-09-04 | Older builds can crash niri when a virtual display is removed. See [niri](/docs/niri#get-biri). |
 | **Umbriel** from 2026-09-28 | Older builds can't create virtual displays. See [Umbriel](/docs/umbriel#install). |
 | **mango 0.17.1** | The host refuses older versions, because they don't name the displays they create. |
+| **Aqueous 1.8.0** | Older versions can't create virtual displays. See [Aqueous](/docs/aqueous). |
 | **gamescope 3.16.22** | With an older version and PipeWire 1.6 or newer, the stream shows no picture when gamescope runs without a screen. |
 | **gamescope 3.16.23** | With an older version, you don't see the Steam overlay in the stream. The host warns, and streams. |
 
@@ -431,7 +435,7 @@ These need something from the host and from the app. If one doesn't work, check 
 
   | Host | What it can type |
   |---|---|
-  | Windows, macOS, gamescope, sway, scroll, Hyprland, niri, Umbriel, mango, GNOME 50.1 and newer | Any text |
+  | Windows, macOS, gamescope, sway, scroll, Hyprland, niri, Umbriel, mango, Aqueous, GNOME 50.1 and newer | Any text |
   | KDE Plasma 6.5 and newer | Every character of the host's keyboard layout. On Plasma 6.8 with an input method running, any text |
   | Older GNOME, older KDE Plasma | Characters where a US keyboard has them. With another layout on the host, some come out wrong |
 

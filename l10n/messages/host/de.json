@@ -446,6 +446,7 @@
 	}],
 	"close_lock_pin_wrong": "Das ist nicht die PIN dieses Profils.",
 	"close_lock_signed_out": "Dieses Gerät wurde von diesem Profil abgemeldet.",
+	"close_aqueous_no_capture": "Ohne GPU-Encoder kann der Host diese Aqueous-Sitzung nicht streamen.",
 	"close_mango_no_capture": "Ohne GPU-Encoder kann der Host diese mango-Sitzung nicht streamen.",
 	"close_monitor_missing": "Der Host soll den Monitor „{monitor}“ streamen, aber der ist nicht angeschlossen. Wähle auf der Seite „Anzeigen“ der Web-Konsole des Hosts einen anderen.",
 	"close_monitor_none": "Der Host soll den Monitor „{monitor}“ streamen, findet aber überhaupt keine Monitore. Schalte das auf der Seite „Anzeigen“ der Web-Konsole des Hosts aus, um stattdessen einen virtuellen Bildschirm zu streamen.",

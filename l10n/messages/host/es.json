@@ -413,6 +413,7 @@
 	}],
 	"close_lock_pin_wrong": "Ese no es el PIN de este perfil.",
 	"close_lock_signed_out": "Se cerró la sesión de este dispositivo en este perfil.",
+	"close_aqueous_no_capture": "El host no puede transmitir esta sesión de Aqueous sin un codificador por GPU.",
 	"close_mango_no_capture": "El host no puede transmitir esta sesión de mango sin un codificador por GPU.",
 	"close_monitor_missing": "El host está configurado para transmitir el monitor «{monitor}», que no está conectado. Elige otro en la página Pantallas de la consola web del host.",
 	"close_monitor_none": "El host está configurado para transmitir el monitor «{monitor}», pero no encuentra ningún monitor. Desactiva ese ajuste en la página Pantallas de la consola web del host para transmitir una pantalla virtual en su lugar.",

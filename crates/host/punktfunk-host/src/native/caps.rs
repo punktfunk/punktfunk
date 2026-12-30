@@ -358,6 +358,7 @@ pub(crate) mod tests {
             Some(Niri),
             Some(Umbriel),
             Some(Mango),
+            Some(Aqueous),
             Some(Windows),
         ];
         for c in desktops {

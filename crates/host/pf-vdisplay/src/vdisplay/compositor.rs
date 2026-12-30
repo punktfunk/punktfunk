@@ -30,6 +30,9 @@ pub enum Compositor {
     /// mango, a dwl-based wlroots compositor: a named headless output over its JSON IPC socket,
     /// moded over output management and captured directly (no portal).
     Mango,
+    /// Aqueous, a River fork on wlroots: a named virtual output made and moded over its output
+    /// socket and captured directly (no portal).
+    Aqueous,
     /// The pf-vdisplay IddCx driver — a Windows host's only backend. Never in [`Compositor::all`].
     Windows,
     /// A macOS host: a session's own screen is a virtual display where macOS offers one, else
@@ -252,10 +255,11 @@ impl Pointer {
 /// The order the desktop sniff reads names in: a desktop that names two compositors takes the
 /// one read first, wherever it stands in the name. niri is read before GNOME, as a niri session
 /// may say both.
-const SNIFF_ORDER: [Compositor; 7] = [
+const SNIFF_ORDER: [Compositor; 8] = [
     Compositor::Niri,
     Compositor::Umbriel,
     Compositor::Mango,
+    Compositor::Aqueous,
     Compositor::Kwin,
     Compositor::Mutter,
     Compositor::Hyprland,
@@ -570,6 +574,42 @@ impl Compositor {
                 shares: false,
                 reload: Reload::Relights,
             },
+            Compositor::Aqueous => &Facts {
+                pref: CompositorPref::Aqueous,
+                id: "aqueous",
+                display_name: "aqueous",
+                label: "Aqueous",
+                os: Os::Linux,
+                session: Session::Desktop(ActiveKind::DesktopAqueous),
+                comm: &["aqueous"],
+                // A session with the Pearl shell says `Pearl:Aqueous`.
+                xdg: &["AQUEOUS"],
+                restarts_portal: &[],
+                output: Output::Many,
+                pointer: Pointer::Painted,
+                pen: true,
+                own_clipboard: false,
+                windows: WindowList::Toplevels { names_head: true },
+                // It captures directly but answers as the capturer does.
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
+                keep_monitors: true,
+                rates: Rates::Exact,
+                primary: false,
+                launch_workspace: true,
+                scale: Order::TakesNone,
+                placing: Placing {
+                    places: true,
+                    holds_others: true,
+                    brings_back: false,
+                    in_pixels: false,
+                    origin_is_primary: false,
+                },
+                // Captured directly: there is no node to give a second session.
+                shares: false,
+                // A reload lights a head `outputs.toml` enables, and the host does not watch.
+                reload: Reload::Relights,
+            },
             Compositor::Windows => &Facts {
                 pref: CompositorPref::Windows,
                 id: "windows",
@@ -792,6 +832,7 @@ impl Compositor {
             P::Niri => Compositor::Niri,
             P::Umbriel => Compositor::Umbriel,
             P::Mango => Compositor::Mango,
+            P::Aqueous => Compositor::Aqueous,
             P::Windows => Compositor::Windows,
         })
     }
@@ -940,6 +981,7 @@ pub fn available() -> Vec<Compositor> {
                         Compositor::Niri => niri::is_available(),
                         Compositor::Umbriel => umbriel::is_available(),
                         Compositor::Mango => mango::is_available(),
+                        Compositor::Aqueous => aqueous::is_available(),
                         Compositor::Windows => false,
                     }
             })
@@ -1157,6 +1199,11 @@ mod tests {
         assert_eq!(compositor_from_xdg("NIRI:GNOME").unwrap(), Compositor::Niri);
         assert_eq!(compositor_from_xdg("UMBRIEL").unwrap(), Compositor::Umbriel);
         assert_eq!(compositor_from_xdg("MANGO").unwrap(), Compositor::Mango);
+        assert_eq!(compositor_from_xdg("AQUEOUS").unwrap(), Compositor::Aqueous);
+        assert_eq!(
+            compositor_from_xdg("PEARL:AQUEOUS").unwrap(),
+            Compositor::Aqueous
+        );
     }
 
     /// The operator pin and the wire byte both name Umbriel.
@@ -1183,6 +1230,19 @@ mod tests {
         assert!(Compositor::Mango.honours_keep_monitors());
         assert!(Compositor::Mango.places_launch_workspace());
         assert!(DisplayKind::Own(Compositor::Mango).runs_fractional_rates());
+    }
+
+    /// Aqueous: its pin, the wire byte, and the desk integration it implements.
+    #[test]
+    fn aqueous_is_named_by_its_pin_and_its_byte() {
+        assert_eq!(Compositor::from_pin(" Aqueous "), Some(Compositor::Aqueous));
+        let byte = punktfunk_core::CompositorPref::from_u8(10);
+        assert_eq!(Compositor::from_pref(byte), Some(Compositor::Aqueous));
+        assert_eq!(Compositor::Aqueous.id(), "aqueous");
+        assert!(Compositor::all().contains(&Compositor::Aqueous));
+        assert!(Compositor::Aqueous.honours_keep_monitors());
+        assert!(Compositor::Aqueous.places_launch_workspace());
+        assert!(DisplayKind::Own(Compositor::Aqueous).runs_fractional_rates());
     }
 
     /// No `PUNKTFUNK_COMPOSITOR` makes these desktops host a virtual display. The error must
@@ -1481,6 +1541,24 @@ mod tests {
                 nested_on_spawn: false,
             },
             Row {
+                compositor: Aqueous,
+                needs_live_session: true,
+                honours_keep_monitors: true,
+                fractional_rates: Rates::Fixed(true),
+                has_primary: false,
+                places_launch_workspace: true,
+                applies_device_scale: false,
+                label: "Aqueous",
+                id: "aqueous",
+                position: Some(8),
+                input_backend: "wlr",
+                names_ours_conclusively: true,
+                session: Some((ActiveKind::DesktopAqueous, true)),
+                restarts_portal: false,
+                shares_capture: false,
+                nested_on_spawn: false,
+            },
+            Row {
                 compositor: Windows,
                 needs_live_session: true,
                 // wanted: the display driver never reads the list
@@ -1713,6 +1791,18 @@ mod tests {
                 settles_env: false,
             },
             Row {
+                compositor: Aqueous,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                // accident: it captures directly and gets the capturer's answer
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
+            },
+            Row {
                 compositor: Windows,
                 session: Sess::System,
                 output: Out::Many,
@@ -1823,7 +1913,7 @@ mod tests {
         use Compositor::*;
         assert_eq!(
             Compositor::all(),
-            [Kwin, Gamescope, Mutter, Wlroots, Hyprland, Niri, Umbriel, Mango]
+            [Kwin, Gamescope, Mutter, Wlroots, Hyprland, Niri, Umbriel, Mango, Aqueous]
         );
     }
 
@@ -1831,7 +1921,9 @@ mod tests {
     #[test]
     fn the_fractional_rate_check_by_kind_answers_as_it_does_today() {
         use Compositor::*;
-        for c in [Kwin, Mutter, Wlroots, Hyprland, Niri, Umbriel, Mango] {
+        for c in [
+            Kwin, Mutter, Wlroots, Hyprland, Niri, Umbriel, Mango, Aqueous,
+        ] {
             assert!(DisplayKind::Own(c).runs_fractional_rates(), "{c:?}");
         }
         // wanted: a mirror and macOS take whole hertz, a mirror of any compositor
@@ -1865,6 +1957,7 @@ mod tests {
             (Niri, p(true, true, false, false, false)),
             (Umbriel, p(true, true, false, false, false)),
             (Mango, by_compositor),
+            (Aqueous, p(true, true, false, false, false)),
         ];
         assert_eq!(table.map(|(c, _)| c).to_vec(), Compositor::all());
         let windows = p(true, false, false, true, true);
@@ -1906,6 +1999,7 @@ mod tests {
             (Niri, true),
             (Umbriel, false),
             (Mango, false),
+            (Aqueous, false),
         ];
         assert_eq!(table.map(|(c, _)| c).to_vec(), Compositor::all());
         for (c, want) in table.into_iter().chain([(Windows, true)]) {
@@ -1927,7 +2021,7 @@ mod tests {
     }
 
     /// What a config reload does to the heads each compositor's `exclusive` session switched
-    /// off. Only Hyprland, niri and wlroots watch for one; Umbriel and mango do not.
+    /// off. Only Hyprland, niri and wlroots watch for one.
     #[test]
     fn each_compositor_says_what_a_reload_does_to_its_darkened_heads() {
         use Compositor::*;
@@ -1941,6 +2035,7 @@ mod tests {
             (Niri, Reapplied),
             (Umbriel, Relights),
             (Mango, Relights),
+            (Aqueous, Relights),
         ];
         assert_eq!(table.map(|(c, _)| c).to_vec(), Compositor::all());
         for (c, want) in table.into_iter().chain([(Windows, Nothing)]) {
@@ -1950,7 +2045,7 @@ mod tests {
         }
         assert_eq!(
             table.iter().filter(|(_, r)| r.relights_unwatched()).count(),
-            2
+            3
         );
     }
 
@@ -1974,12 +2069,14 @@ mod tests {
             ("niri", Some(Niri)),
             ("umbriel", Some(Umbriel)),
             ("mango", Some(Mango)),
+            ("Aqueous", Some(Aqueous)),
+            ("Pearl:Aqueous", Some(Aqueous)),
             // accident: detection stores `gamescope` for a Game Mode session and no arm reads it
             ("gamescope", None),
             ("XFCE", None),
             ("kde", Some(Kwin)),
-            // The sniff reads names in a fixed order: Cinnamon, niri, Umbriel, mango, KDE, GNOME,
-            // Hyprland, then the wlroots set. A desktop that names two takes the one it reads
+            // The sniff reads names in a fixed order: Cinnamon, niri, Umbriel, mango, Aqueous, KDE,
+            // GNOME, Hyprland, then the wlroots set. A desktop that names two takes the one it reads
             // first, wherever that one stands in the name.
             ("X-Cinnamon:niri", None),
             ("niri:X-Cinnamon", None),
@@ -1989,6 +2086,8 @@ mod tests {
             ("mango:umbriel", Some(Umbriel)),
             ("mango:KDE", Some(Mango)),
             ("KDE:mango", Some(Mango)),
+            ("mango:Aqueous", Some(Mango)),
+            ("KDE:Aqueous", Some(Aqueous)),
             ("KDE:GNOME", Some(Kwin)),
             ("GNOME:KDE", Some(Kwin)),
             ("GNOME:Hyprland", Some(Mutter)),
@@ -2059,6 +2158,7 @@ mod tests {
             "niri",
             "umbriel",
             "mango",
+            "aqueous",
         ];
         assert_eq!(list.split('|').collect::<Vec<_>>(), want);
         for name in want {

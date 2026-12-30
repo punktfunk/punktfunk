@@ -842,7 +842,9 @@ mod tests {
         let session = punktfunk_core::Mode::exact(2560, 1440, 59_940);
         let mult = |c| pf_host_config::config().vdisplay_hz_mult_for(60, cfg!(windows)) * c;
         use Compositor::*;
-        for c in [Wlroots, Hyprland, Mutter, Kwin, Niri, Umbriel, Mango] {
+        for c in [
+            Wlroots, Hyprland, Mutter, Kwin, Niri, Umbriel, Mango, Aqueous,
+        ] {
             assert_eq!(
                 display_mode_for(session, DisplayKind::Own(c)).millihz(),
                 mult(59_940),

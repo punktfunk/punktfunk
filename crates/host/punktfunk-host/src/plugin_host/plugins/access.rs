@@ -862,6 +862,7 @@ const STARTUP_PATHS: &[&str] = &[
     ".config/niri",
     ".config/river",
     ".config/mango",
+    ".config/aqueous",
     ".config/cosmic",
     ".config/xfce4",
     ".config/omarchy",
