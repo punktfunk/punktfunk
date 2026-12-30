@@ -277,6 +277,11 @@ pub(crate) async fn apply_update(
     // Axum has no optional-body extractor; send `{}` for defaults.
     ApiJson(req): ApiJson<ApplyRequest>,
 ) -> Response {
+    // The Windows installer stops the service, which signs every seat out. A Linux seat is a
+    // unit of its own and plays on through an update, so a door warns of none.
+    if !req.force && st.box_seats.is_some() && st.seats_snapshot().await.may_play() {
+        return api_error_coded(StatusCode::CONFLICT, "update_session_active");
+    }
     let forwarded = serde_json::json!({ "force": req.force }).to_string();
     if let Some(owner) = owner_answer(&st, "POST", "update/apply", Some(forwarded.into())).await {
         return owner;

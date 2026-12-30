@@ -11,7 +11,7 @@
 use super::owner::call_seat;
 use super::scope::{scope_of, Scope};
 use super::shared::*;
-use crate::seats::hosts::{Answer, Forwarded, Seats, Target};
+use crate::seats::hosts::{Answer, Forwarded, Target};
 use axum::http::{HeaderMap, Method};
 use axum::Extension;
 use sha2::{Digest, Sha256};
@@ -506,13 +506,13 @@ pub(crate) fn presented(headers: &HeaderMap) -> Option<(&str, &str)> {
 }
 
 /// `profile`, once its seat host answered that `token` is a live session there for it, asked
-/// through the door's seats or, on a Windows box, the supervisor's. Never the owner, and never a
+/// through the box's seats. Never the owner, and never a
 /// profile with no seat of its own. Wakes no seat. A check waits for one of the profile's own
 /// check turns on its seat host ([`crate::seats::Caller::SessionCheck`]), so a burst of checks
 /// holds a few blocking threads and never delays another caller's. Refusals are not counted: a
 /// count any local caller can run up would close the profile to its own person.
 pub(crate) async fn vouched_by_seat(st: &MgmtState, profile: &str, token: &str) -> Option<String> {
-    let seats = st.door.clone().or_else(box_seats)?;
+    let seats = st.seats()?;
     let profiles = st.app.profiles.get()?;
     let owner = profiles.owner_id();
     if !crate::library::is_profile_id(profile) || owner.as_deref() == Some(profile) {
@@ -543,13 +543,6 @@ pub(crate) async fn vouched_by_seat(st: &MgmtState, profile: &str, token: &str) 
         .flatten()
         .filter(|of| of.profile == profile)
         .map(|of| of.profile)
-}
-
-/// The seats a box with no door reaches itself: on Windows, through the supervisor's pipe. A
-/// seat host is no box, and vouches for no one.
-fn box_seats() -> Option<Arc<dyn Seats>> {
-    let here = cfg!(windows) && !pf_paths::seat::role().is_seat_host();
-    here.then(|| Arc::new(crate::seats::hosts::LiveSeats) as Arc<dyn Seats>)
 }
 
 #[cfg(test)]

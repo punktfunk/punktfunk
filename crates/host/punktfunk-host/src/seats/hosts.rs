@@ -1,5 +1,5 @@
-//! One call to a seat host as the door passes it on, and the host's answer. [`Seats`] is the
-//! seats as the door reaches them: [`LiveSeats`] on a box, a fake in a test.
+//! One call to a seat host as the box passes it on, and the host's answer. [`Seats`] is the
+//! seats as a door or a Windows box reaches them: [`LiveSeats`] there, a fake in a test.
 
 use super::{Snapshot, Turn};
 use std::sync::Arc;
@@ -71,7 +71,7 @@ impl Answer {
     }
 }
 
-/// The seats as the door reaches them. Live on a door; a test hands in what it wants answered.
+/// The seats as a box reaches them. A test hands in what it wants answered.
 pub(crate) trait Seats: Send + Sync {
     /// Blocking.
     fn snapshot(&self) -> Arc<Snapshot>;
@@ -95,9 +95,18 @@ pub(crate) trait Seats: Send + Sync {
 /// The live seats, through the supervisor and each seat host's loopback API.
 pub(crate) struct LiveSeats;
 
+/// `read`, or no seats while they are off: every Windows host has a [`LiveSeats`], and most never
+/// turn seats on, so its calls must not wait on the supervisor.
+fn while_on(read: fn() -> Arc<Snapshot>) -> Arc<Snapshot> {
+    match super::in_play() {
+        true => read(),
+        false => Arc::default(),
+    }
+}
+
 impl Seats for LiveSeats {
     fn snapshot(&self) -> Arc<Snapshot> {
-        super::snapshot()
+        while_on(super::snapshot)
     }
 
     fn ledger(&self) -> Snapshot {
@@ -105,7 +114,7 @@ impl Seats for LiveSeats {
     }
 
     fn recent_ledger(&self) -> Arc<Snapshot> {
-        super::recent_ledger()
+        while_on(super::recent_ledger)
     }
 
     fn ask(

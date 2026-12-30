@@ -990,7 +990,16 @@ pub(crate) fn map_provider_rows<T>(
     provider: &str,
     f: impl FnMut(&CustomEntry) -> Option<T>,
 ) -> Vec<T> {
-    let catalog = catalog_of(provider_shelf());
+    map_rows(provider_shelf(), provider, f)
+}
+
+/// [`map_provider_rows`] over the box's rows, also where this host's plugins write their own.
+pub(crate) fn map_box_rows<T>(provider: &str, f: impl FnMut(&CustomEntry) -> Option<T>) -> Vec<T> {
+    map_rows(Shelf::Box, provider, f)
+}
+
+fn map_rows<T>(shelf: Shelf, provider: &str, f: impl FnMut(&CustomEntry) -> Option<T>) -> Vec<T> {
+    let catalog = catalog_of(shelf);
     let rows = catalog.entries.iter();
     rows.filter(|e| e.provider.as_deref() == Some(provider))
         .filter_map(f)

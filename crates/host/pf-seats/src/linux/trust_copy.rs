@@ -16,7 +16,7 @@
 
 use super::acl::{reader_acl, set_acl, ACL_ACCESS, ACL_START, ACL_USER};
 use super::layout::{box_library_dir, io_err, make_dir, seat_dir, trust_dir};
-use super::library_copy::{lock_holder, open_source, sync_flat_dir, OWNER_POLICY};
+use super::library_copy::{lock_holder, open_source, sync_flat_dir, OWNER_SETTINGS};
 use super::safe_open;
 use crate::backend::{BackendError, HOST_CERT_FILE, HOST_MLDSA_CERT_FILE};
 use crate::model::SeatId;
@@ -34,10 +34,11 @@ const PAIRED: &str = "punktfunk1-paired.json";
 
 /// Box files a seat host reads; any may not exist yet. Never the box's identity: a seat host
 /// mints its own, and clients reach it through the pin the box's `Redirect` carries.
-pub(super) const TRUST_FILES: [&str; 4] = [
+pub(super) const TRUST_FILES: [&str; 5] = [
     PAIRED,
     "profiles.json",
     "display-settings.json",
+    "gpu-settings.json",
     // `pf_host_config::seat_defaults::FILE`: the Seat defaults a seat applies itself.
     "seat-defaults.json",
 ];
@@ -379,14 +380,14 @@ fn sync_trust(
     }
     let src = open_source(box_dir).map_err(|e| io("open the box directory", e))?;
     if let Some(src) = src {
-        // The display policy is the owner's, by way of the library copy, not the door's.
+        // These settings are the owner's, by way of the library copy, not the door's.
         let owner =
             open_source(&box_library_dir(state)).map_err(|e| io("open the box library", e))?;
         for name in TRUST_FILES
             .into_iter()
             .filter(|&n| admitted.is_none() || n != PAIRED)
         {
-            let from = if name == OWNER_POLICY {
+            let from = if OWNER_SETTINGS.contains(&name) {
                 owner.as_ref()
             } else {
                 Some(&src)

@@ -1,6 +1,7 @@
 import {
 	QueryClientProvider,
 	useMutation,
+	useQueries,
 	useQueryClient,
 } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -29,6 +30,8 @@ import {
 } from "@/api/gen/profiles/profiles";
 import {
 	endGame as endGameRequest,
+	getGetRecentSessionsQueryKey,
+	getRecentSessions,
 	stopOneSession,
 	stopSession,
 	useEndGame,
@@ -39,9 +42,13 @@ import {
 	useStopOneSession,
 	useStopSession,
 } from "@/api/gen/session/session";
-import { useStatsRecordingsList } from "@/api/gen/stats/stats";
+import {
+	getStatsRecordingsListQueryKey,
+	statsRecordingsList,
+	useStatsRecordingsList,
+} from "@/api/gen/stats/stats";
 import { useLibraryEntries } from "@/api/library";
-import { isFullSeat, seatClient } from "@/api/seat";
+import { isFullSeat, type LiveSeat, otherSeats, seatClient } from "@/api/seat";
 import { useDialogs } from "@/components/dialogs";
 import type { AvatarProfile } from "@/components/profile-avatar";
 import { ROW, ROW_GAP, staggerProps } from "@/components/stagger";
@@ -76,11 +83,31 @@ const failed = (fallback: string) => (e: unknown) =>
 /** How many past sessions Home shows; the host keeps only a handful anyway. */
 const RECENT_MAX = 5;
 
-/** The last few sessions, newest first, each linked to the performance recording it left. */
-export const RecentSessionsCard: FC<{
+/** The past sessions and recordings one host keeps: this one, or `seat`'s. */
+export interface Past {
+	seat?: LiveSeat;
 	sessions: SessionSummary[];
 	recordings?: CaptureMeta[];
-}> = ({ sessions, recordings = [] }) => (
+}
+
+const endedAt = (s: SessionSummary) => s.started_unix + s.duration_s;
+
+/** The last few sessions of every host in `past`, the one that ended last first, each with the
+ * recording it left on its own host. */
+export const recentOf = (past: Past[]) =>
+	past
+		.flatMap(({ seat, sessions, recordings = [] }) =>
+			sessions.map((session) => ({
+				session,
+				seat,
+				recording: recordingOf(session, recordings)?.id,
+			})),
+		)
+		.sort((a, b) => endedAt(b.session) - endedAt(a.session))
+		.slice(0, RECENT_MAX);
+
+/** The last few sessions, newest first, each linked to the performance recording it left. */
+export const RecentSessionsCard: FC<{ past: Past[] }> = ({ past }) => (
 	<Card>
 		<CardHeader>
 			<CardTitle className="flex items-center gap-2">
@@ -90,11 +117,10 @@ export const RecentSessionsCard: FC<{
 		</CardHeader>
 		<CardContent>
 			<motion.ul {...staggerProps(ROW_GAP)} className="flex flex-col divide-y">
-				{sessions.slice(0, RECENT_MAX).map((s) => (
+				{recentOf(past).map((row) => (
 					<RecentSessionRow
-						key={`${s.id}:${s.started_unix}`}
-						session={s}
-						recording={recordingOf(s, recordings)?.id}
+						key={`${row.seat?.id ?? ""}:${row.session.id}:${row.session.started_unix}`}
+						{...row}
 					/>
 				))}
 			</motion.ul>
@@ -176,9 +202,16 @@ function useSessionActions(active: number): SessionActions {
 const representative = (s: RuntimeStatus, row: SessionRow) =>
 	s.session_id != null ? row.id === s.session_id : row.plane === "gamestream";
 
-/** Whether two rows are on one host. A door's status holds every seat's, each counting from 1. */
+/** Whether two rows are on one host. A box's status holds every seat's, each counting from 1. */
 const sameSeat = (a: { seat?: string | null }, b: { seat?: string | null }) =>
 	(a.seat ?? null) === (b.seat ?? null);
+
+/** `s` with only the rows of the host that answered. A seat's show under its profile. */
+export const ownRows = (s: RuntimeStatus): RuntimeStatus => ({
+	...s,
+	sessions: s.sessions.filter((r) => !r.seat),
+	controllers: s.controllers?.filter((r) => !r.seat),
+});
 
 /**
  * A game no session streams, and no session ever will: waiting out its client's absence, left
@@ -301,6 +334,32 @@ export const SectionHome: FC = () => {
 	return me ? <PersonHome me={me} /> : <OperatorHome />;
 };
 
+/**
+ * What each of `seats` keeps of its past. The keys extend the ones of this host's own lists, so an
+ * event that refetches those refetches these.
+ */
+function useSeatsPast(seats: LiveSeat[]): Past[] {
+	const sessions = useQueries({
+		queries: seats.map(({ id }) => ({
+			queryKey: [...getGetRecentSessionsQueryKey(), id],
+			queryFn: () => inSeat(id, () => getRecentSessions()),
+			retry: false,
+		})),
+	});
+	const recordings = useQueries({
+		queries: seats.map(({ id }) => ({
+			queryKey: [...getStatsRecordingsListQueryKey(), id],
+			queryFn: () => inSeat(id, () => statsRecordingsList()),
+			retry: false,
+		})),
+	});
+	return seats.map((seat, i) => ({
+		seat,
+		sessions: sessions[i]?.data?.sessions ?? [],
+		recordings: recordings[i]?.data,
+	}));
+}
+
 /** The operator's home: what needs attention, every session on every desktop, and what happened lately. */
 const OperatorHome: FC = () => {
 	useLocale();
@@ -329,9 +388,10 @@ const OperatorHome: FC = () => {
 	});
 	const recent = useGetRecentSessions({ query: { retry: false } });
 	const recordings = useStatsRecordingsList({ query: { retry: false } });
-	const actions = useSessionActions(status.data?.active_sessions ?? 0);
+	const own = status.data && ownRows(status.data);
+	const actions = useSessionActions(own?.sessions.length ?? 0);
 	const endGame = useEndGame();
-	// A door's leftover game is a seat's, so its host ends it, or stops the session it runs in.
+	// A seat's leftover game: its own host ends it, or stops the session it runs in.
 	const endSeatGame = useMutation({
 		mutationFn: ({ seat, app_id }: { seat: string; app_id: string | null }) =>
 			inSeat(seat, () => endGameRequest({ app_id })),
@@ -368,16 +428,17 @@ const OperatorHome: FC = () => {
 			? (list.find((p) => p.id === row.profile?.id) ?? row.profile)
 			: undefined;
 	const door = host.data?.door === true;
+	const past: Past[] = [
+		{ sessions: recent.data?.sessions ?? [], recordings: recordings.data },
+		...useSeatsPast(otherSeats(profiles.data, host.data?.os, door)),
+	];
 	const seats = list.filter(
 		(p) =>
 			isFullSeat(p, host.data?.os, door) &&
 			(p.seat?.state === "occupied" ||
 				p.seat?.state === "starting" ||
-				(door &&
-					!!(
-						status.data?.sessions.some((r) => r.seat === p.id) ||
-						status.data?.controllers?.some((r) => r.seat === p.id)
-					))),
+				status.data?.sessions.some((r) => r.seat === p.id) ||
+				status.data?.controllers?.some((r) => r.seat === p.id)),
 	);
 
 	/**
@@ -450,17 +511,14 @@ const OperatorHome: FC = () => {
 			live={live}
 			idle={host.data && <IdleConnect host={host.data} />}
 			now={
-				s && (
+				own && (
 					<>
-						{/* A door streams nothing: its rows are its seats', each under its seat. */}
-						{!door && (
-							<SessionRows
-								status={s}
-								actions={actions}
-								profileOf={profileOf}
-								coverOf={coverOf}
-							/>
-						)}
+						<SessionRows
+							status={own}
+							actions={actions}
+							profileOf={profileOf}
+							coverOf={coverOf}
+						/>
 						{seats.map((p) =>
 							p.seat?.state === "starting" ? (
 								<SeatRowView
@@ -506,11 +564,8 @@ const OperatorHome: FC = () => {
 				)
 			}
 			sessions={
-				recent.data && recent.data.sessions.length > 0 ? (
-					<RecentSessionsCard
-						sessions={recent.data.sessions}
-						recordings={recordings.data}
-					/>
+				past.some((p) => p.sessions.length > 0) ? (
+					<RecentSessionsCard past={past} />
 				) : null
 			}
 			recent={<ActivityCard />}

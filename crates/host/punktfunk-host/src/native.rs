@@ -463,9 +463,12 @@ pub(crate) async fn serve(
     let _restore_worker = (!door).then(crate::vdisplay::start_restore_worker);
     if !door {
         // Take back the desk changes a crashed previous instance journaled; its gamescope
-        // takeover is adopted, then swept and handed back by the startup restore.
-        crate::vdisplay::reclaim_topology_journal();
-        crate::vdisplay::restore_takeover_on_startup();
+        // takeover is adopted, then swept and handed back by the startup restore. A test source
+        // takes no display, and runs beside the host whose takeover it would find here.
+        if matches!(opts.source, Punktfunk1Source::Virtual) {
+            crate::vdisplay::reclaim_topology_journal();
+            crate::vdisplay::restore_takeover_on_startup();
+        }
         // Takeover needs the host user in `punktfunk`. Missing membership degrades to mirroring.
         // No-op off Linux.
         crate::vdisplay::preflight_takeover_privilege();
