@@ -539,6 +539,7 @@ struct Ruled {
     told: Told,
     count: Count,
     ask: decided::Ask,
+    tails: decided::HeldTails,
     /// A train left, or video did.
     began: bool,
     decided: Arc<Decided>,
@@ -599,10 +600,18 @@ impl Ruled {
             Entry::Train(_) => self.decided.train_told(),
             Entry::Sent(sent) => {
                 self.count.sent(sent);
+                self.tails.sent(sent.index, at_us);
                 self.ask.sent(at_us, sent, config.refresh_mhz);
             }
             Entry::Arrival(arrival) => {
                 self.count.arrived(arrival);
+                if !self.decided.tails_held() && self.tails.note(arrival) {
+                    self.decided.mark_tails_held();
+                    tracing::info!(
+                        "a packet now follows every frame: the receiver holds a frame's last \
+                         packets until the next one"
+                    );
+                }
                 #[cfg(test)]
                 self.decided
                     .pauses_us
@@ -663,6 +672,7 @@ impl Session {
                 told: Told::default(),
                 count: Count::default(),
                 ask: decided::Ask::default(),
+                tails: decided::HeldTails::default(),
                 began: false,
                 decided,
             }),

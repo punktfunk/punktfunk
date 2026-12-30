@@ -349,6 +349,10 @@ pub(crate) fn reconfig_allowed(mode_fixed: bool, per_client_mode: bool, shared: 
 /// the 2 s stats window. The encode loop's hand-off re-reads its flags on the same tick.
 const IDLE_TICK: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// How long after a frame the packet that follows it leaves. By then the frame's last packets
+/// are on the air: a packet queued with them rides in their radio frame and is held with them.
+const FOLLOW_AFTER: std::time::Duration = std::time::Duration::from_micros(400);
+
 /// 40 idle ticks. A paced AU is a few ms and the final probe report one more; past this the
 /// socket write is stuck, and the thread is left to it rather than holding the session's end.
 pub(super) const SEND_JOIN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -482,6 +486,7 @@ pub(super) fn send_loop(
         streamed: None,
         deferred: std::collections::VecDeque::new(),
         burst: None,
+        follow_due: None,
         waited: false,
         queued: false,
         perf_line: PerfLine::new(&stats),
@@ -501,6 +506,9 @@ pub(super) fn send_loop(
             Some(b) if lp.streamed.is_none() => b.next_due().min(IDLE_TICK),
             _ => IDLE_TICK,
         };
+        let wait = lp.follow_due.map_or(wait, |due| {
+            wait.min(due.saturating_duration_since(std::time::Instant::now()))
+        });
         // A message already here after a pass that sent one came meanwhile. The host is not late
         // with it where a frame since the queue was last empty waited for another session's.
         let ready = frame_rx.try_recv();
@@ -516,6 +524,7 @@ pub(super) fn send_loop(
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
+        lp.follow();
         lp.housekeeping();
     }
     // Stop, teardown, or a dead channel mid-burst: report what went out, leave nothing armed.
@@ -550,6 +559,8 @@ struct SendLoop {
     /// frame from its first chunk to its last.
     deferred: std::collections::VecDeque<FrameMsg>,
     burst: Option<ProbeBurst>,
+    /// When the packet that follows the last frame is due, for a client that holds frame ends.
+    follow_due: Option<std::time::Instant>,
     /// The message in hand waited in the channel behind the one before it.
     waited: bool,
     /// The frame in hand did, its first message.
@@ -693,6 +704,18 @@ impl SendLoop {
         );
     }
 
+    /// Sends the packet that follows the last frame, once it is due. A frame that left since
+    /// set a new time: its own packets followed.
+    fn follow(&mut self) {
+        if self
+            .follow_due
+            .is_some_and(|due| due <= std::time::Instant::now())
+        {
+            self.follow_due = None;
+            self.session.follow_frame();
+        }
+    }
+
     /// One message off the encode loop, after the NACKs waiting: pace it out, account for it and
     /// hand its AU buffer back to `au_pool`. `false` when a send failed and the stream ends.
     /// Taking it up is where Sunshine stamps its host latency: before seal, FEC and pacing.
@@ -769,7 +792,11 @@ impl SendLoop {
         };
         match outcome {
             Ok(None) => {}
-            Ok(Some((m, stat))) => self.sent(&m, &stat, taken_ns),
+            Ok(Some((m, stat))) => {
+                let held = self.stats.decided.as_ref().is_some_and(|d| d.tails_held());
+                self.follow_due = held.then(|| std::time::Instant::now() + FOLLOW_AFTER);
+                self.sent(&m, &stat, taken_ns)
+            }
             Err(e) => {
                 tracing::error!(error = %format!("{e:#}"), "send failed — stopping stream");
                 return false;
