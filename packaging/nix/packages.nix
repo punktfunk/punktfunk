@@ -101,7 +101,7 @@ let
       outputHashes = {
         "git+https://github.com/microsoft/windows-rs?rev=58217a690#58217a690d6256ee229044a174de67d72d28bc35" =
           "sha256-zarqTTlHYV0NYyBbVhe8UNHYpn8RFcfl8uBQF1T5Nqc=";
-        "git+https://github.com/unom-io/hermir?rev=1ae110b615a39cc2a438d5b15d6746f879764ec9#1ae110b615a39cc2a438d5b15d6746f879764ec9" =
+        "git+https://github.com/unom-io/hermir?rev=3d2253af6928f4d921d08915a21bb91c011cf64a#3d2253af6928f4d921d08915a21bb91c011cf64a" =
           "sha256-Pvt141YvyknvltzVU8qmksRuCNWkg2t/BPCAuxZivUo=";
         "git+https://github.com/unom-io/omur?rev=18981af0cd66380b06cbf520ce340f51a195cc8c#18981af0cd66380b06cbf520ce340f51a195cc8c" =
           "sha256-RKpiC4Wod7drx9m+8Fsju8yUdcMqSpcjs4Yg6whN9kM=";
