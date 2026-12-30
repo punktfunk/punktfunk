@@ -1681,3 +1681,38 @@ async fn a_title_played_on_a_seat_is_not_uninstalled() {
         "both are the owner's host's to answer"
     );
 }
+
+/// **Update now** on a box that streams itself, as on Windows, asks first while somebody plays on
+/// a seat and while a running seat can't say. With `force`, and with every seat idle, the update
+/// goes its usual way. On a door it always does: the seats play on through it.
+#[tokio::test]
+async fn an_update_asks_first_while_a_seat_plays() {
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    let idle = |mut snapshot: Snapshot| {
+        for seat in [OWNER_SEAT, KID_SEAT] {
+            snapshot.occupants.entry(seat.into()).or_default();
+        }
+        snapshot
+    };
+    let playing = idle(box_snapshot(Some(&"d8".repeat(32))));
+    let (silent, idle) = (box_snapshot(None), idle(box_snapshot(None)));
+    let apply = |force: bool| {
+        let body = serde_json::json!({ "force": force });
+        json_req(Method::POST, "/api/v1/update/apply", body)
+    };
+    for (snapshot, force, asks) in [
+        (&playing, false, true),
+        (&playing, true, false),
+        (&silent, false, true),
+        (&idle, false, false),
+    ] {
+        let seats = || FakeSeats::new(snapshot.clone());
+        let door = test_app_door(test_state(), None, seats());
+        let own = test_app_box(test_state(), None, seats());
+        for (app, asks) in [(door, false), (own, asks)] {
+            let (_, body) = send(&app, apply(force)).await;
+            let asked = body["code"] == "update_session_active";
+            assert_eq!(asked, asks, "force {force}: {body}");
+        }
+    }
+}
