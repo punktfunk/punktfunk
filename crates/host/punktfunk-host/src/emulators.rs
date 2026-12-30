@@ -853,32 +853,26 @@ pub fn install_core(
 
 /// Whether RetroArch's cores folder `dir` already holds `core`, under the name hermir gives it.
 pub fn has_core(dir: &Path, core: &str) -> bool {
-    core_file(dir, core).is_file()
-}
-
-fn core_file(dir: &Path, core: &str) -> PathBuf {
-    dir.join(format!(
-        "{core}_libretro.{}",
-        std::env::consts::DLL_EXTENSION
-    ))
+    let ext = std::env::consts::DLL_EXTENSION;
+    dir.join(format!("{core}_libretro.{ext}")).is_file()
 }
 
 /// A core moved in from an admin-only folder keeps that folder's ACL, and the player's RetroArch
 /// can't load it. The cores folder is the player's, so the core gets the player's read and
 /// execute ACE through one handle that refuses a link on the way, never a copy by path.
 #[cfg(windows)]
-fn open_core(dir: &Path, core: &str) {
+fn open_core(path: &Path) {
     use pf_paths_win::player::{grant_on_file, READ_EXECUTE};
-    let path = core_file(dir, core);
-    if !path.is_file() || !pf_paths_win::admin_only_acl(&path) {
+    if !path.is_file() || !pf_paths_win::admin_only_acl(path) {
         return;
     }
     let Some(sid) = crate::windows::theme::session_sid() else {
         return;
     };
-    match grant_on_file(&path, &sid, READ_EXECUTE) {
-        Ok(()) => tracing::debug!(core, path = %path.display(), "core opened to the player"),
-        Err(error) => tracing::warn!(core, %error, "core left unreadable to the player"),
+    let core = path.display();
+    match grant_on_file(path, &sid, READ_EXECUTE) {
+        Ok(()) => tracing::debug!(%core, "core opened to the player"),
+        Err(error) => tracing::warn!(%core, %error, "core left unreadable to the player"),
     }
 }
 
@@ -2313,28 +2307,45 @@ fn launch_arg<'a>(spec: &'a crate::library::LaunchSpec, name: &str) -> Option<&'
     args.find(|a| a.name == name).map(|a| a.value.as_str())
 }
 
-/// Before a RetroArch entry starts: the core it names, downloaded when this host's RetroArch
-/// lacks it, and on Windows readable by the player. `false` when it isn't there after that, so
-/// the game can't start. Blocks for the download, about 10 MB.
-pub(crate) fn ensure_core(library_id: &str) -> bool {
+/// Whether `library_id` starts in a catalog emulator.
+pub(crate) fn runs(library_id: &str) -> bool {
     let launch = crate::library::entry_for_library_id(library_id).and_then(|e| e.launch);
-    let launch = launch.filter(|s| s.kind == "emulator" && s.value == "retroarch");
-    let named = launch.as_ref().and_then(|s| launch_arg(s, "core"));
-    let (Some(core), Some(dir)) = (named.filter(|c| valid_core(c)), cores_dir().ok().flatten())
-    else {
-        return true;
-    };
-    if !has_core(&dir, core) {
-        match install_core(core, &hermir::progress::Quiet) {
+    launch.is_some_and(|s| s.kind == "emulator")
+}
+
+/// The RetroArch core `library_id`'s launch runs in, named by the entry or the platform's own
+/// from the catalog, when this host's RetroArch lacks it. A core that is there is readable by
+/// the player after this, on Windows.
+pub(crate) fn missing_core(library_id: &str) -> Option<String> {
+    let entry = crate::library::entry_for_library_id(library_id)?;
+    let spec = entry.launch.filter(|s| s.kind == "emulator")?;
+    let (platform, file) = (launch_arg(&spec, "platform")?, launch_arg(&spec, "file")?);
+    let core = launch_arg(&spec, "core").filter(|c| valid_core(c));
+    let launch = launch_spec(&spec.value, platform, Path::new(file), core).ok()?;
+    #[cfg(windows)]
+    if let Some(core) = launch.args.iter().find(|a| a.ends_with("_libretro.dll")) {
+        open_core(Path::new(core));
+    }
+    launch.missing_core
+}
+
+/// Downloads the core `library_id`'s launch lacks ([`missing_core`]), about 10 MB, and answers
+/// whether it is there now. Another download of the same core is waited out. Blocks.
+pub(crate) fn fetch_core(library_id: &str) -> bool {
+    while let Some(core) = missing_core(library_id) {
+        match install_core(&core, &hermir::progress::Quiet) {
             Ok(path) => {
-                tracing::info!(core, path = %path.display(), "core installed for the launch")
+                tracing::info!(core, path = %path.display(), "core installed for the launch");
+                return missing_core(library_id).is_none();
             }
-            Err(error) => tracing::warn!(core, %error, "core not installed for the launch"),
+            Err(hermir::Error::Locked(_)) => std::thread::sleep(Duration::from_millis(500)),
+            Err(error) => {
+                tracing::warn!(core, %error, "core not installed for the launch");
+                return false;
+            }
         }
     }
-    #[cfg(windows)]
-    open_core(&dir, core);
-    has_core(&dir, core)
+    true
 }
 
 /// Before an `emulator` entry starts: every copy past its first-run questions, the platform's

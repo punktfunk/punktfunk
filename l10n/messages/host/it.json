@@ -623,6 +623,7 @@
 	"launch_closed_at_once": "Impossibile avviare {title} — il gioco si è chiuso di nuovo dopo {seconds} s",
 	"launch_command_missing": "Impossibile avviare {title} — l’host non trova il suo comando di avvio",
 	"launch_command_not_runnable": "Impossibile avviare {title} — l’host non può eseguire il suo comando di avvio",
+	"launch_core_not_downloaded": "Impossibile avviare {title} — il core {core} di RetroArch non è stato scaricato. Avvialo di nuovo per riprovare.",
 	"launch_download_cancelled": "Il download di {title} è stato annullato.",
 	"launch_download_failed": "Il download di {title} non è riuscito.",
 	"launch_download_failed_reason": "Il download di {title} non è riuscito — {reason}",

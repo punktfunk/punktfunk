@@ -6,6 +6,7 @@
 
 use crate::events::{Plane, PresetRef};
 use crate::library::LaunchTarget;
+use crate::session_status::WaitingRow;
 #[cfg(not(all(test, any(target_os = "linux", target_os = "macos"))))]
 use crate::vdisplay::session_left;
 use punktfunk_core::quic::LaunchOutcome;
@@ -372,7 +373,7 @@ fn reclaim(owner: &LaunchOwner, id: Option<&str>) {
 /// name the launch record, wait for a missing title or RetroArch core to download, run the
 /// prep steps (HDR toggle, sink switch), then hold `game.launching` when this session will
 /// spawn, a seat's saves crossing to the owner's plugins and back around it, and prepare an
-/// emulator for `owner`'s pads. `gone` reports the session ending during the title's download.
+/// emulator for `owner`'s pads. `gone` reports the session ending during either download.
 /// Blocking: prep and holds run operator code, and a download takes as long as it takes.
 pub(in crate::game) fn prepare(
     target: Option<&LaunchTarget>,
@@ -398,7 +399,7 @@ pub(in crate::game) fn prepare(
     // Before prep: an HDR toggle must not stay applied through a download.
     let mut waiting = None;
     if let Some(t) = target.filter(|_| claim.as_ref().is_some_and(|c| c.must_spawn())) {
-        match await_files(t, owner, gone).and_then(|row| need_core(t).map(|()| row)) {
+        match await_files(t, owner, gone).and_then(|row| need_core(t, owner, gone, row)) {
             Ok(row) => waiting = row,
             Err(refusal) => {
                 // A retry must start the title, not adopt a launch that never happened.
@@ -446,16 +447,56 @@ pub(in crate::game) fn prepare(
     }
 }
 
-/// The RetroArch core `t` runs in, downloaded when this host lacks it. `Err` is the player's
-/// refusal.
-fn need_core(t: &LaunchTarget) -> Result<(), LaunchOutcome> {
-    let id = t.game.id.as_deref();
-    if id.is_none_or(crate::emulators::ensure_core) {
-        return Ok(());
-    }
-    let (message, sentence) = crate::library::NOT_ON_DESKTOP;
+/// The RetroArch core `t` runs in, downloaded when this host lacks it, under `row` or a
+/// `launching` row of its own. `Err` is the player's refusal, without words when the session
+/// left; the download goes on then.
+fn need_core(
+    t: &LaunchTarget,
+    owner: &LaunchOwner,
+    gone: &dyn Fn() -> bool,
+    row: Option<WaitingRow>,
+) -> Result<Option<WaitingRow>, LaunchOutcome> {
+    let id = t.game.id.clone().unwrap_or_default();
+    let Some(core) = crate::emulators::missing_core(&id) else {
+        return Ok(row);
+    };
+    let row = row.unwrap_or_else(|| waiting_row(t, owner));
     let refused = punktfunk_core::quic::LaunchOutcomeKind::Refused;
-    Err(LaunchOutcome::new(refused, sentence).worded(message, &[]))
+    let (done, fetched) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(crate::emulators::fetch_core(&id)));
+    loop {
+        match fetched.recv_timeout(std::time::Duration::from_secs(1)) {
+            Ok(true) => return Ok(Some(row)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            _ => break,
+        }
+        if gone() {
+            return Err(LaunchOutcome::new(refused, ""));
+        }
+    }
+    let title = &t.game.title;
+    let sentence =
+        format!("Couldn't start {title} — the RetroArch core {core} didn't download. Start it again to try once more.");
+    let args = [("title", title.as_str()), ("core", core.as_str())];
+    Err(LaunchOutcome::new(refused, &sentence).worded("launch_core_not_downloaded", &args))
+}
+
+/// The `launching` row clients see while `t` waits for a download.
+fn waiting_row(t: &LaunchTarget, owner: &LaunchOwner) -> WaitingRow {
+    crate::session_status::waiting_launch(crate::session_status::GameSnapshot {
+        session_id: None,
+        client: owner.client.clone(),
+        app_id: t.game.id.clone(),
+        title: t.game.title.clone(),
+        store: t.game.store.clone(),
+        plane: owner.plane,
+        state: "launching",
+        awaiting_window: false,
+        trackable: true,
+        grace_remaining_s: None,
+        launched_by: owner.fingerprint.clone(),
+        outcome: None,
+    })
 }
 
 /// A title that isn't installed downloads now, through the plugin that lists it. `Ok` once
@@ -466,7 +507,7 @@ fn await_files(
     t: &LaunchTarget,
     owner: &LaunchOwner,
     gone: &dyn Fn() -> bool,
-) -> Result<Option<crate::session_status::WaitingRow>, punktfunk_core::quic::LaunchOutcome> {
+) -> Result<Option<WaitingRow>, LaunchOutcome> {
     use crate::library::downloads::{self, Action, Refusal, Waited};
     use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind};
     let Some(id) = t.game.id.as_deref() else {
@@ -500,20 +541,7 @@ fn await_files(
         });
     }
     downloads::begin(id, title, Some(owner.client.clone()));
-    let row = crate::session_status::waiting_launch(crate::session_status::GameSnapshot {
-        session_id: None,
-        client: owner.client.clone(),
-        app_id: Some(id.to_string()),
-        title: title.clone(),
-        store: t.game.store.clone(),
-        plane: owner.plane,
-        state: "launching",
-        awaiting_window: false,
-        trackable: true,
-        grace_remaining_s: None,
-        launched_by: owner.fingerprint.clone(),
-        outcome: None,
-    });
+    let row = waiting_row(t, owner);
     tracing::info!(title = %title, "the launch waits for the title to download");
     match downloads::wait(id, gone) {
         Waited::Done => Ok(Some(row)),

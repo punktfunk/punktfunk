@@ -662,6 +662,7 @@
 	"launch_closed_at_once": "{title} ließ sich nicht starten – es hat sich nach {seconds} s wieder geschlossen",
 	"launch_command_missing": "{title} ließ sich nicht starten – der Host findet den Startbefehl nicht",
 	"launch_command_not_runnable": "{title} ließ sich nicht starten – der Host kann den Startbefehl nicht ausführen",
+	"launch_core_not_downloaded": "{title} ließ sich nicht starten – der RetroArch-Core {core} wurde nicht heruntergeladen. Starte das Spiel erneut, um es noch einmal zu versuchen.",
 	"launch_download_cancelled": "Der Download von {title} wurde abgebrochen.",
 	"launch_download_failed": "{title} wurde nicht heruntergeladen.",
 	"launch_download_failed_reason": "{title} wurde nicht heruntergeladen – {reason}",

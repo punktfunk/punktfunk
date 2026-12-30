@@ -51,9 +51,11 @@ pub fn spec_is_valid(manifest: &PluginManifest, spec: &LaunchSpec) -> Result<(),
     args(Some(manifest), spec).map(|_| ())
 }
 
-/// The command for `entry` from the emulator's best copy. `None`, with one warning naming the
-/// reason, when an argument is wrong or this host has no copy. A Linux seat has no manifest: the
-/// owner's host held the entry to its plugin's roots at publish, and the copy it reads is root's.
+/// The command for `entry` from the emulator's best copy. It may name a RetroArch core that isn't
+/// there: a launch downloads that before it starts (`emulators::fetch_core`). `None`, with one
+/// warning naming the reason, when an argument is wrong or this host has no copy. A Linux seat has
+/// no manifest: the owner's host held the entry to its plugin's roots at publish, and the copy it
+/// reads is root's.
 pub fn recipe(entry: &GameEntry) -> Option<ExecRecipe> {
     let spec = entry.launch.as_ref().filter(|s| s.kind == "emulator")?;
     let provider = entry.provider.as_deref()?;
@@ -83,10 +85,6 @@ fn build(manifest: Option<&PluginManifest>, spec: &LaunchSpec) -> Result<ExecRec
     }
     let launch = crate::emulators::launch_spec(a.emulator, a.platform, a.file, a.core)
         .map_err(|e| e.to_string())?;
-    // The launch downloads the core the entry names before it starts (`emulators::ensure_core`).
-    if let (Some(core), None) = (&launch.missing_core, a.core) {
-        return Err(format!("core {core} is not installed"));
-    }
     // hermir's SDL hints for a copy that is no Flatpak; `env` sets them and execs the copy.
     let mut argv = Vec::new();
     if !launch.env.is_empty() {
@@ -198,7 +196,7 @@ mod tests {
         assert!(args(None, &no_file).is_err());
     }
 
-    /// The launch downloads the core its entry names, so the command may name an absent file.
+    /// The launch downloads its core, so the command may name an absent file.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_launch_may_name_a_core_that_is_not_there_yet() {
@@ -217,12 +215,10 @@ mod tests {
         std::fs::write(&game, "").unwrap();
         let game = game.to_str().unwrap();
         let named = spec(&[("platform", "psp"), ("file", game), ("core", "ppsspp")]);
-        let args = build(None, &named).unwrap().args;
-        assert!(args.iter().any(|a| a.ends_with("ppsspp_libretro.so")));
         let unnamed = spec(&[("platform", "psp"), ("file", game)]);
-        assert_eq!(
-            build(None, &unnamed).unwrap_err(),
-            "core ppsspp is not installed"
-        );
+        for entry in [named, unnamed] {
+            let args = build(None, &entry).unwrap().args;
+            assert!(args.iter().any(|a| a.ends_with("ppsspp_libretro.so")));
+        }
     }
 }

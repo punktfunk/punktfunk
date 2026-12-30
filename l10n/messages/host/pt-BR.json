@@ -623,6 +623,7 @@
 	"launch_closed_at_once": "Não foi possível iniciar {title} — o jogo foi fechado novamente após {seconds} s",
 	"launch_command_missing": "Não foi possível iniciar {title} — o host não encontra o comando que inicia o jogo",
 	"launch_command_not_runnable": "Não foi possível iniciar {title} — o host não consegue executar o comando que inicia o jogo",
+	"launch_core_not_downloaded": "Não foi possível iniciar {title} — o core {core} do RetroArch não foi baixado. Inicie o jogo novamente para tentar outra vez.",
 	"launch_download_cancelled": "O download de {title} foi cancelado.",
 	"launch_download_failed": "O jogo {title} não foi baixado.",
 	"launch_download_failed_reason": "O jogo {title} não foi baixado — {reason}",
