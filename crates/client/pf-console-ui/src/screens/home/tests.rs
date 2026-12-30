@@ -328,6 +328,34 @@ fn served(bed: &mut Bed) {
     }
 }
 
+/// A minute later Home is the same to the last pixel, in both layouts, and is not made again. When an
+/// hour has passed it says so.
+#[test]
+fn a_minute_later_home_is_the_same_picture() {
+    for layout in ["rows", "picture"] {
+        let mut bed = picture((1280, 800), &[]);
+        let layout = serde_json::Value::from(layout);
+        bed.settings.extra.insert(HOME_LAYOUT_KEY.into(), layout);
+        served(&mut bed);
+        bed.settle();
+        let frame = |bed: &mut Bed, ms: u64| {
+            bed.now_ms += ms;
+            bed.surface.canvas().clear(skia_safe::Color::BLACK);
+            bed.frames(1);
+            let cut = bed.with(|s, _, _| s.last().unwrap());
+            let pixels = bed.surface.peek_pixels().unwrap();
+            (cut, pixels.bytes().unwrap().to_vec())
+        };
+        let (had, first) = frame(&mut bed, 0);
+        let (same, later) = frame(&mut bed, 60_000);
+        assert!(std::rc::Rc::ptr_eq(&had, &same) && first == later);
+        let (next, later) = frame(&mut bed, 60 * 60_000);
+        assert!(!std::rc::Rc::ptr_eq(&had, &next) && first != later);
+        let facts = [&had, &next].map(|cut| cut.titles[0][0].facts[0].clone());
+        assert_eq!(facts, ["Last played 2 h ago", "Last played 3 h ago"]);
+    }
+}
+
 /// The page is about the title in focus: its picture lies behind, with its logo on it. One that has a
 /// cover alone has that, blurred, and its name in type. Under the desktop the console's own background
 /// shows.

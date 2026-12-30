@@ -48,12 +48,14 @@ pub(crate) fn name(row: HomeRow) -> &'static str {
     }
 }
 
+#[derive(PartialEq)]
 pub(crate) enum Holds {
     /// By their place in the host's list.
     Titles(Vec<usize>),
     Collections(Vec<Collection>),
 }
 
+#[derive(PartialEq)]
 pub(crate) struct Row {
     pub(crate) key: Key,
     pub(crate) name: String,

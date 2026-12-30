@@ -241,6 +241,8 @@ pub struct Ctx<'a> {
     pub device: &'a Device,
     /// Shell clock in seconds (spinners, pulses).
     pub t: f64,
+    /// The time of day of this frame, ms since 1970: what says how long ago something was.
+    pub(crate) now_ms: u64,
     /// What each paired host listed of its profiles this run.
     pub(crate) profiles: &'a profiles::ProfileBook,
     /// The sides of a split screen; `None` with no sides.
@@ -273,6 +275,12 @@ impl Device {
     }
 }
 
+/// The time of day at which every test and every dump starts, ms since 1970: a full minute, one for the
+/// whole run. A title says how long before it somebody played, so its words are the same in each run.
+#[cfg(test)]
+pub(crate) static NOW_MS: std::sync::LazyLock<u64> =
+    std::sync::LazyLock::new(|| crate::shell::system_ms() / 60_000 * 60_000);
+
 #[cfg(test)]
 impl<'a> Ctx<'a> {
     /// [`Device::test`] over the file store, with no hosts or pads. Tests override the rest
@@ -291,6 +299,7 @@ impl<'a> Ctx<'a> {
             keyboard: false,
             device: &DESKTOP,
             t: 0.0,
+            now_ms: *NOW_MS,
             profiles: &profiles::NO_PROFILES,
             split: None,
             ui: Box::leak(Box::default()),

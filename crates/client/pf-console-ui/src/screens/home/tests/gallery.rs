@@ -2,10 +2,10 @@
 //! row of Home is there for.
 
 use crate::library::{DecodedPoster, LibraryGame, LibraryShared, DESKTOP_ID};
+use crate::screens::NOW_MS;
 use crate::view::kit::tests::pictures::{logo, picture};
 use pf_client_core::library::{ArtKind, Artwork, GameStats};
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const HOUR: u64 = 3_600_000;
 
@@ -44,8 +44,6 @@ pub(crate) const LAUNCHER: &str = "launcher:steam";
 /// The desktop's tile, then [`TITLES`] and [`LAUNCHER`]. Each title has a cover, a wide picture and a
 /// logo, but what `bare` names has a cover alone.
 pub(crate) fn games(bare: &[usize]) -> Vec<LibraryGame> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let now = now.as_millis() as u64;
     let desktop = LibraryGame {
         id: DESKTOP_ID.into(),
         title: "Desktop".into(),
@@ -64,7 +62,7 @@ pub(crate) fn games(bare: &[usize]) -> Vec<LibraryGame> {
                 .find(|(from, _)| i >= *from)
                 .map(|(_, name)| (*name).to_owned()),
             stats: (ago > 0).then(|| GameStats {
-                last_played_unix_ms: now - ago * HOUR,
+                last_played_unix_ms: *NOW_MS - ago * HOUR,
                 play_time_ms: hours * HOUR,
                 launch_count: 3,
                 ..Default::default()

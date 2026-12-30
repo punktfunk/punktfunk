@@ -659,6 +659,15 @@ impl Shell {
         self.t0.elapsed().as_secs_f64()
     }
 
+    /// The time of day, ms since 1970, from the system each time: [`Self::t`] can stand still while the
+    /// device sleeps. Under test it is as far past [`crate::screens::NOW_MS`] as `t` is.
+    fn now_ms(&self) -> u64 {
+        #[cfg(test)]
+        return *crate::screens::NOW_MS + (self.t() * 1000.0) as u64;
+        #[cfg(not(test))]
+        system_ms()
+    }
+
     /// Nothing to back out of: one screen, focus on its tab, no modal, no takeover, no map. A
     /// host whose Back belongs to the system when the console does not want it (tvOS's Menu)
     /// asks before it binds.
@@ -716,7 +725,7 @@ impl Shell {
 
     /// The top screen and a [`Ctx`] over the rest of the shell, borrowed apart.
     fn ctx_and_top(&mut self) -> (Ctx<'_>, &mut Screen) {
-        let t = self.t();
+        let (t, now_ms) = (self.t(), self.now_ms());
         // Joined to the console's tree before its first input.
         let top = self.stack.last_mut().expect("non-empty stack");
         top.view_mut().join(self.picture.tree());
@@ -732,6 +741,7 @@ impl Shell {
             keyboard: self.console.keyboard(),
             device: &self.device,
             t,
+            now_ms,
             profiles: &self.profiles,
             split: self.split.as_ref(),
             ui: &self.ui,
@@ -2662,6 +2672,12 @@ impl Shell {
             backdrop::Detail::Full
         }
     }
+}
+
+/// The system's time of day, ms since 1970.
+pub(crate) fn system_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |d| d.as_millis() as u64)
 }
 
 /// The result that the speed card shows. None while the test still runs.

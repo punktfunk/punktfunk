@@ -367,7 +367,7 @@ impl Shell {
         dt: f64,
         pad_pref: Option<punktfunk_core::config::GamepadPref>,
     ) {
-        let (t, w) = (self.t(), safe.size.0);
+        let (t, now_ms, w) = (self.t(), self.now_ms(), safe.size.0);
         let Safe { insets, k, .. } = *safe;
         let bg_target = match self.stack.last().expect("non-empty").background() {
             Bg::Aurora => 0.0,
@@ -455,6 +455,7 @@ impl Shell {
             keyboard: self.console.keyboard(),
             device: &self.device,
             t,
+            now_ms,
             profiles: &self.profiles,
             split: self.split.as_ref(),
             ui: &self.ui,

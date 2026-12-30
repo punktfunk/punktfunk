@@ -52,6 +52,8 @@ pub(crate) struct Testbed<S> {
     /// The console's clock, and how much of it a frame takes, seconds.
     pub(crate) t: f64,
     pub(crate) dt: f64,
+    /// The time of day, which a frame leaves as it is.
+    pub(crate) now_ms: u64,
     /// Where the screen is drawn, px, and at what scale.
     pub(crate) rect: Rect,
     pub(crate) k: f64,
@@ -86,6 +88,7 @@ impl<S: Drawn> Testbed<Hosted<S>> {
             ui: Frame::default(),
             fx: Outbox::default(),
             t: 0.0,
+            now_ms: *crate::screens::NOW_MS,
             dt: 1.0 / 60.0,
             rect: Rect::from_wh(1280.0, 800.0),
             k: 1.0,
@@ -111,6 +114,7 @@ impl<S: Drawn> Testbed<Hosted<S>> {
             bluetooth_off: self.bluetooth_off,
             keyboard: self.keyboard,
             t: self.t,
+            now_ms: self.now_ms,
             ui: &self.ui,
             store: &self.store,
             ..Ctx::test(&mut self.settings, &self.library)

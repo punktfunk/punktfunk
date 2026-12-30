@@ -296,13 +296,9 @@ pub(super) fn dump_walk(
     // Then Customize, a row picked up.
     {
         let games_lib = LibraryShared::default();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
         let played = |ago: u64| {
             Some(pf_client_core::library::GameStats {
-                last_played_unix_ms: now - ago,
+                last_played_unix_ms: *crate::screens::NOW_MS - ago,
                 ..Default::default()
             })
         };

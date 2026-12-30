@@ -354,7 +354,7 @@ impl tracing::Subscriber for Ran {
 
 /// The shell's own component runs where something that the shell shows changed, and of what it holds
 /// only what reads that, once a frame. What stood is not built again. The first frame of a takeover
-/// takes the screen's hints away and has hints of its own.
+/// takes the screen's hints away and has hints of its own. A new minute begins while nothing happens.
 #[test]
 fn a_change_runs_only_what_reads_it() {
     let ran = Ran::default();
@@ -366,6 +366,9 @@ fn a_change_runs_only_what_reads_it() {
         w.s.fake_clock = Some((200.0, 1.0 / 60.0));
         (0..90).for_each(|_| _ = w.frame(1.0));
     }
+    let minute = |s: &Shell| s.now_ms() / 60_000;
+    w.s.fake_clock = Some((239.5, 1.0 / 60.0));
+    let before = minute(&w.s);
     type Act = fn(&mut Shell);
     let acts: [(&str, Act, &[&str]); 4] = [
         ("nothing", |_| {}, &[]),
@@ -391,6 +394,7 @@ fn a_change_runs_only_what_reads_it() {
             all.map(|(node, ..)| node).collect()
         };
         let stood = painters(&w.s);
+        assert_eq!(minute(&w.s) > before, name != "nothing");
         act(&mut w.s);
         for i in 0..60 {
             ran.0.lock().unwrap().clear();

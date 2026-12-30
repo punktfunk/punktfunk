@@ -11,6 +11,7 @@ use pf_client_core::library::ArtKind;
 use std::collections::HashSet;
 
 /// One tile: the filter its drill-in applies and the titles its deck fans.
+#[derive(PartialEq)]
 pub(crate) struct Collection {
     pub key: GroupKey,
     pub label: String,

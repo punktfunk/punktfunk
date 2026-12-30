@@ -14,11 +14,10 @@ use crate::widgets::cover::has_mark;
 use crate::widgets::framed::Badge;
 use pf_client_core::library::TileBadge;
 use pf_client_core::library_layout::{home_rows, played};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Titles of each row whose covers come before any other of the list: as many as a screen shows.
 const FIRST: usize = 12;
@@ -41,13 +40,11 @@ pub(super) struct From {
     favorites: Vec<String>,
     /// The controllers that are on.
     pads: usize,
-    minute: u64,
 }
 
 impl From {
     pub(super) fn of(host: &HostRow, failed: u64, ctx: &Ctx) -> From {
         let own = ctx.library.req().host == host.fp_hex;
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
         From {
             host: host.fp_hex.clone(),
             local: host.local,
@@ -57,7 +54,6 @@ impl From {
             order: ctx.settings.library_sections.clone(),
             favorites: favorites(ctx.settings, &host.fp_hex),
             pads: ctx.pads.iter().filter(|p| p.held.is_none()).count(),
-            minute: now.map_or(0, |t| t.as_secs() / 60),
         }
     }
 }
@@ -72,6 +68,8 @@ pub(crate) enum Item {
 
 pub(crate) struct Cut {
     pub(super) from: From,
+    /// The minute since 1970 that these rows and words are right for.
+    minute: Cell<u64>,
     pub(super) phase: LibraryPhase,
     /// In the host's order. What follows names a title by its place in here.
     pub(super) games: Arc<Vec<LibraryGame>>,
@@ -86,17 +84,24 @@ pub(crate) struct Cut {
 }
 
 /// The cut in `slot`, made anew where it was made from something else than `from`: a page asks several
-/// times a frame, of thousands of titles.
+/// times a frame, of thousands of titles. In a new minute it is held against one for that minute, and
+/// stays where that one shows the same.
 pub(super) fn kept(
     slot: &RefCell<Option<Rc<Cut>>>,
     from: From,
     ctx: &Ctx,
     covers: &Covers,
 ) -> Rc<Cut> {
-    if let Some(had) = slot.borrow().as_ref().filter(|c| c.from == from) {
+    let minute = ctx.now_ms / 60_000;
+    let had = slot.borrow().clone().filter(|c| c.from == from);
+    if let Some(had) = had.as_ref().filter(|c| c.minute.get() == minute) {
         return had.clone();
     }
-    let made = Rc::new(Cut::new(from, ctx, covers));
+    let made = Rc::new(Cut::new(from, minute, ctx, covers));
+    if let Some(had) = had.filter(|had| had.shows_as(&made)) {
+        had.minute.set(minute);
+        return had;
+    }
     *slot.borrow_mut() = Some(made.clone());
     made
 }
@@ -109,7 +114,7 @@ impl PartialEq for Cut {
 }
 
 impl Cut {
-    pub(super) fn new(from: From, ctx: &Ctx, covers: &Covers) -> Cut {
+    fn new(from: From, minute: u64, ctx: &Ctx, covers: &Covers) -> Cut {
         let snap = ctx.library.snapshot();
         let (phase, games) = match from.list {
             // The list may have failed before the host had a chance to answer.
@@ -119,7 +124,7 @@ impl Cut {
             Some(_) => (snap.phase, snap.games),
             None => (LibraryPhase::Loading, Arc::default()),
         };
-        let now_ms = from.minute * 60_000;
+        let now_ms = minute * 60_000;
         let rows = rows(&Of {
             games: &games,
             favorites: &from.favorites,
@@ -168,8 +173,14 @@ impl Cut {
             games,
             rows,
             titles,
+            minute: Cell::new(minute),
             from,
         }
+    }
+
+    /// Whether one that was made from the same things for another minute shows the same.
+    fn shows_as(&self, other: &Cut) -> bool {
+        self.rows == other.rows && self.titles == other.titles && self.pictured == other.pictured
     }
 
     /// Whether the titles of both are those of one host.
