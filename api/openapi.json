@@ -13418,7 +13418,7 @@
               "string",
               "null"
             ],
-            "description": "On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it."
+            "description": "To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy\nreaches it. Absent for a row of the host that answers."
           },
           "session_id": {
             "type": "integer",
@@ -14897,7 +14897,7 @@
               "string",
               "null"
             ],
-            "description": "On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it."
+            "description": "To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy\nreaches it. Absent for a row of the host that answers."
           },
           "shared_pad_slot": {
             "type": "integer",
@@ -19406,14 +19406,14 @@
         "properties": {
           "audio_streaming": {
             "type": "boolean",
-            "description": "True while audio is streaming on either plane (same rule as `video_streaming`)."
+            "description": "True while audio is streaming (same rule as `video_streaming`)."
           },
           "client_name": {
             "type": [
               "string",
               "null"
             ],
-            "description": "First live session's display name (trust-store, else connect-time). `null` when idle or\nnameless."
+            "description": "First live session's display name (trust-store, else connect-time), else a seat's. `null`\nwhen idle or nameless."
           },
           "conflicts": {
             "type": "array",
@@ -19427,7 +19427,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Compact labels (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes."
+            "description": "Compact labels, the seats' games included (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes."
           },
           "invite_knocks": {
             "type": "integer",
@@ -19467,7 +19467,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SessionInfo",
-                "description": "GameStream launch if present, else the first live native session. `null` when idle."
+                "description": "GameStream launch if present, else the first live native session, else a seat's. `null`\nwhen idle."
               },
               {
                 "type": "null"
@@ -19487,7 +19487,7 @@
           },
           "video_streaming": {
             "type": "boolean",
-            "description": "Video streaming on either plane. The GameStream flag alone misses native sessions."
+            "description": "Video streaming on either plane or on a seat. The GameStream flag alone misses native\nsessions."
           }
         }
       },
@@ -23036,7 +23036,7 @@
               "string",
               "null"
             ],
-            "description": "On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it."
+            "description": "To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy\nreaches it. Absent for a row of the host that answers."
           },
           "shared_pad_slot": {
             "type": "integer",

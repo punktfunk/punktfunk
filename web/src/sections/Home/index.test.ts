@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { ActiveGame } from "@/api/gen/model/activeGame";
 import type { RuntimeStatus } from "@/api/gen/model/runtimeStatus";
 import type { SessionRow } from "@/api/gen/model/sessionRow";
-import { gameOf, unstreamed } from "./index";
+import { gameOf, ownRows, unstreamed } from "./index";
 
 const row = (seat: string, id: number) =>
 	({ id, seat, plane: "native", client: "" }) as SessionRow;
@@ -24,6 +24,16 @@ test("a door's game belongs to its own seat's session, though both seats count f
 	} as RuntimeStatus;
 	expect(gameOf(s, owner)?.title).toBe("Hades");
 	expect(gameOf(s, kid)?.title).toBe("Celeste");
+});
+
+test("the host's own list leaves out a seat's rows, which show under its profile", () => {
+	const desk = { id: 1, plane: "native", client: "" } as SessionRow;
+	const own = ownRows({
+		sessions: [desk, row("kid", 1)],
+		controllers: [{ seat: "kid" }],
+	} as RuntimeStatus);
+	expect(own.sessions).toEqual([desk]);
+	expect(own.controllers).toEqual([]);
 });
 
 const gamestream = { client: "Moonlight", plane: "gamestream" } as SessionRow;

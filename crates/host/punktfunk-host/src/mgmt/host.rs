@@ -465,7 +465,8 @@ pub(crate) struct ActiveGame {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[schema(required = false)]
     endable: bool,
-    /// On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it.
+    /// To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy
+    /// reaches it. Absent for a row of the host that answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     seat: Option<String>,
 }
@@ -520,7 +521,8 @@ pub(crate) struct SessionRow {
     /// session on the cert lane.
     #[serde(skip_serializing_if = "Option::is_none")]
     profile: Option<crate::events::ProfileRef>,
-    /// On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it.
+    /// To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy
+    /// reaches it. Absent for a row of the host that answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     seat: Option<String>,
     /// `WxH@Hz`.
@@ -584,7 +586,8 @@ pub(crate) struct ControllerRow {
     /// device's row on the cert lane.
     #[serde(skip_serializing_if = "Option::is_none")]
     profile: Option<crate::events::ProfileRef>,
-    /// On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it.
+    /// To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy
+    /// reaches it. Absent for a row of the host that answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     seat: Option<String>,
     /// `full` | `controller` | `view` | `custom`, live. A pad session starts as `controller`.
@@ -639,14 +642,16 @@ pub(crate) struct StreamInfo {
 pub(crate) struct LocalSummary {
     /// Host version (mirrors `/health`).
     version: String,
-    /// Video streaming on either plane. The GameStream flag alone misses native sessions.
+    /// Video streaming on either plane or on a seat. The GameStream flag alone misses native
+    /// sessions.
     video_streaming: bool,
-    /// True while audio is streaming on either plane (same rule as `video_streaming`).
+    /// True while audio is streaming (same rule as `video_streaming`).
     audio_streaming: bool,
-    /// GameStream launch if present, else the first live native session. `null` when idle.
+    /// GameStream launch if present, else the first live native session, else a seat's. `null`
+    /// when idle.
     session: Option<SessionInfo>,
-    /// First live session's display name (trust-store, else connect-time). `null` when idle or
-    /// nameless.
+    /// First live session's display name (trust-store, else connect-time), else a seat's. `null`
+    /// when idle or nameless.
     #[serde(skip_serializing_if = "Option::is_none")]
     client_name: Option<String>,
     /// GameStream paired-cert count.
@@ -668,7 +673,7 @@ pub(crate) struct LocalSummary {
     /// Other GameStream hosts on this machine, detected at startup. Running one alongside is unsupported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     conflicts: Vec<String>,
-    /// Compact labels (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes.
+    /// Compact labels, the seats' games included (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     games: Vec<String>,
 }
@@ -844,15 +849,15 @@ pub(crate) async fn get_host_info(
     })
 }
 
-/// `own` as this host answers, or on a door with every seat's sessions, pad sessions, games
-/// and downloads in it: the door streams nothing, so without them a client sees no game to
-/// resume and the console no session. `caller` is the device asking on the cert lane, which sees the others'
+/// `own` as this host answers, with every seat's sessions, pad sessions, games and downloads in
+/// it on a box with seats: a seat's host plays them and the client asks here, so without them it
+/// sees no game to resume and the console no session. `caller` is the device asking on the cert lane, which sees the others'
 /// rows without their identity, as on one host.
 async fn with_seats(st: &MgmtState, own: RuntimeStatus, caller: Option<String>) -> Response {
-    if st.door.is_none() {
+    let snapshot = st.seats_snapshot().await;
+    if snapshot.statuses.is_empty() {
         return Json(own).into_response();
     }
-    let snapshot = st.seats_snapshot().await;
     let profiles = st.app.profiles.get().map(|p| p.list()).unwrap_or_default();
     let seats: Vec<(Option<String>, &serde_json::Value)> = snapshot
         .seats
@@ -897,7 +902,7 @@ fn merged_status(
             if rows.is_empty() {
                 continue;
             }
-            // A list the door left out as empty is empty, not absent.
+            // A list this host left out as empty is empty, not absent.
             if !own[key].is_array() {
                 own[key] = Value::Array(Vec::new());
             }
@@ -933,7 +938,7 @@ fn merged_status(
                 own[flag] = Value::Bool(true);
             }
         }
-        // One representative, as on one host: the door's own first, else the first seat's.
+        // One representative, as on one host: this host's own first, else the first seat's.
         if own["session"].is_null() && !seat["session"].is_null() {
             for key in ["session", "stream", "session_id"] {
                 if let Some(v) = seat.get(key) {
@@ -1255,14 +1260,25 @@ pub(crate) async fn get_local_summary(State(st): State<Arc<MgmtState>>) -> Json<
         .as_ref()
         .map(|n| (n.status().paired_clients, n.pending().len() as u32))
         .unwrap_or((0, 0));
+    let seats = st.seats_snapshot().await;
+    let on_seats = || seats.statuses.values();
+    let seat_streams = |flag: &str| on_seats().any(|s| s[flag] == true);
+    let seat_client = || seats.occupants.values().flatten().next()?.name.clone();
     Json(LocalSummary {
         version: crate::version::get().into(),
         // Either plane, like `/status`; GameStream flags alone miss a native session.
-        video_streaming: st.app.gs.streaming.load(Ordering::SeqCst) || !native.is_empty(),
-        audio_streaming: st.app.gs.audio_streaming.load(Ordering::SeqCst) || !native.is_empty(),
-        session,
+        video_streaming: st.app.gs.streaming.load(Ordering::SeqCst)
+            || !native.is_empty()
+            || seat_streams("video_streaming"),
+        audio_streaming: st.app.gs.audio_streaming.load(Ordering::SeqCst)
+            || !native.is_empty()
+            || seat_streams("audio_streaming"),
+        session: session.or_else(|| on_seats().find_map(seat_session)),
         // First live session's name, on either plane: a compat session registers its label.
-        client_name: native.first().and_then(|s| s.client_name.clone()),
+        client_name: match native.first() {
+            Some(first) => first.client_name.clone(),
+            None => seat_client(),
+        },
         paired_clients: st
             .app
             .gs
@@ -1284,16 +1300,45 @@ pub(crate) async fn get_local_summary(State(st): State<Arc<MgmtState>>) -> Json<
         conflicts: crate::detect::summary_labels(crate::detect::snapshot()),
         games: crate::session_status::games()
             .into_iter()
-            .map(|g| match (g.grace_remaining_s, g.state) {
-                (Some(left), _) => {
-                    format!("{} (closing in {}:{:02})", g.title, left / 60, left % 60)
-                }
-                // Untracked: the host cannot follow this process, so say so rather than a bare title.
-                (None, "untracked") => format!("{} (not tracked)", g.title),
-                (None, _) => g.title,
-            })
+            .map(|g| game_label(&g.title, g.state, g.grace_remaining_s))
+            .chain(on_seats().flat_map(seat_games))
             .collect(),
     })
+}
+
+/// A game as the tray names it.
+fn game_label(title: &str, state: &str, grace_remaining_s: Option<u64>) -> String {
+    match (grace_remaining_s, state) {
+        (Some(left), _) => format!("{title} (closing in {}:{:02})", left / 60, left % 60),
+        // Untracked: the host cannot follow this process, so say so rather than a bare title.
+        (None, "untracked") => format!("{title} (not tracked)"),
+        (None, _) => title.to_string(),
+    }
+}
+
+/// The picture a seat streams, from its host's `/status`.
+fn seat_session(status: &serde_json::Value) -> Option<SessionInfo> {
+    let of = |key: &str| u32::try_from(status["session"][key].as_u64()?).ok();
+    Some(SessionInfo {
+        width: of("width")?,
+        height: of("height")?,
+        fps: of("fps")?,
+        capture: None,
+    })
+}
+
+/// A seat's games as the tray names them, from its host's `/status`.
+fn seat_games(status: &serde_json::Value) -> Vec<String> {
+    let rows = status["games"].as_array().into_iter().flatten();
+    rows.filter_map(|g| {
+        let state = g["state"].as_str().unwrap_or_default();
+        Some(game_label(
+            g["title"].as_str()?,
+            state,
+            g["grace_remaining_s"].as_u64(),
+        ))
+    })
+    .collect()
 }
 
 /// GameStream PIN wait. `false` in a native-only build (pairing does not exist); the field stays so the schema matches across flavors.

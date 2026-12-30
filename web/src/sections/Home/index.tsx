@@ -176,9 +176,16 @@ function useSessionActions(active: number): SessionActions {
 const representative = (s: RuntimeStatus, row: SessionRow) =>
 	s.session_id != null ? row.id === s.session_id : row.plane === "gamestream";
 
-/** Whether two rows are on one host. A door's status holds every seat's, each counting from 1. */
+/** Whether two rows are on one host. A box's status holds every seat's, each counting from 1. */
 const sameSeat = (a: { seat?: string | null }, b: { seat?: string | null }) =>
 	(a.seat ?? null) === (b.seat ?? null);
+
+/** `s` with only the rows of the host that answered. A seat's show under its profile. */
+export const ownRows = (s: RuntimeStatus): RuntimeStatus => ({
+	...s,
+	sessions: s.sessions.filter((r) => !r.seat),
+	controllers: s.controllers?.filter((r) => !r.seat),
+});
 
 /**
  * A game no session streams, and no session ever will: waiting out its client's absence, left
@@ -329,9 +336,10 @@ const OperatorHome: FC = () => {
 	});
 	const recent = useGetRecentSessions({ query: { retry: false } });
 	const recordings = useStatsRecordingsList({ query: { retry: false } });
-	const actions = useSessionActions(status.data?.active_sessions ?? 0);
+	const own = status.data && ownRows(status.data);
+	const actions = useSessionActions(own?.sessions.length ?? 0);
 	const endGame = useEndGame();
-	// A door's leftover game is a seat's, so its host ends it, or stops the session it runs in.
+	// A seat's leftover game: its own host ends it, or stops the session it runs in.
 	const endSeatGame = useMutation({
 		mutationFn: ({ seat, app_id }: { seat: string; app_id: string | null }) =>
 			inSeat(seat, () => endGameRequest({ app_id })),
@@ -373,11 +381,8 @@ const OperatorHome: FC = () => {
 			isFullSeat(p, host.data?.os, door) &&
 			(p.seat?.state === "occupied" ||
 				p.seat?.state === "starting" ||
-				(door &&
-					!!(
-						status.data?.sessions.some((r) => r.seat === p.id) ||
-						status.data?.controllers?.some((r) => r.seat === p.id)
-					))),
+				status.data?.sessions.some((r) => r.seat === p.id) ||
+				status.data?.controllers?.some((r) => r.seat === p.id)),
 	);
 
 	/**
@@ -450,17 +455,14 @@ const OperatorHome: FC = () => {
 			live={live}
 			idle={host.data && <IdleConnect host={host.data} />}
 			now={
-				s && (
+				own && (
 					<>
-						{/* A door streams nothing: its rows are its seats', each under its seat. */}
-						{!door && (
-							<SessionRows
-								status={s}
-								actions={actions}
-								profileOf={profileOf}
-								coverOf={coverOf}
-							/>
-						)}
+						<SessionRows
+							status={own}
+							actions={actions}
+							profileOf={profileOf}
+							coverOf={coverOf}
+						/>
 						{seats.map((p) =>
 							p.seat?.state === "starting" ? (
 								<SeatRowView

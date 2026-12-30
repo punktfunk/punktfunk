@@ -1531,3 +1531,99 @@ async fn a_split_client_ends_the_game_on_the_seat_it_names() {
         ]
     );
 }
+
+/// A box that streams itself, as on Windows, answers for its seats: the device that plays on one
+/// finds its game in the box's `/status`, to resume or end, and the tray says the seat streams.
+#[tokio::test]
+async fn a_box_without_a_door_shows_what_its_seats_play() {
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    let fp = "f6".repeat(32);
+    let seats = FakeSeats::new(box_snapshot(Some(&fp)));
+    let app = test_app_box(test_state(), Some(paired(&[fp.as_str()])), seats);
+    let mut req = get_req("/api/v1/status");
+    req.extensions_mut()
+        .insert(PeerCertFingerprint(Some(fp.clone())));
+    let (_, body) = send(&app, req).await;
+    let hades = |body: &serde_json::Value| {
+        let mut games = body["games"].as_array().unwrap().iter();
+        games.find(|g| g["title"] == "Hades").cloned()
+    };
+    assert!(hades(&body).is_some(), "{body}");
+    assert_eq!(body["active_sessions"], 1);
+
+    let (_, summary) = send(&app, summary_req()).await;
+    assert_eq!(summary["video_streaming"], true, "{summary}");
+    assert_eq!(summary["audio_streaming"], true, "{summary}");
+    assert_eq!(summary["session"]["width"], 1280, "{summary}");
+    assert_eq!(summary["client_name"], "Kid's Deck", "{summary}");
+    assert_eq!(summary["games"], serde_json::json!(["Hades"]));
+}
+
+/// On that box a device's call about its play on a seat goes there. The box keeps the calls about
+/// itself: one from this machine's own screen, installs, a profile with no seat or one the
+/// supervisor doesn't list, a game the device launched on the box, and every call of the operator.
+#[tokio::test]
+async fn a_box_without_a_door_passes_on_a_device_s_play_on_a_seat_alone() {
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    const LAN: &str = "192.168.1.50:40000";
+    const OWNER_P: &str = "0f0f0f0f0f0f";
+    const BEN: &str = "b1b2c3d4e5f6";
+    let fp = "a7".repeat(32);
+    let tmp = tempfile::tempdir().unwrap();
+    let unlisted = serde_json::json!({"kind": "seat", "seat": "00112233445566778899aabbccddeeff"});
+    let profiles = serde_json::json!({"profiles": [
+        {"id": OWNER_P, "display_name": "Enrico", "os_account": {"kind": "operator"}},
+        {"id": BEN, "display_name": "Ben", "os_account": unlisted}]});
+    let state = super::profile_view::profiles_state(tmp.path(), profiles);
+    let seats = FakeSeats::new(box_snapshot(None))
+        .sent(&fp, KID_SEAT)
+        .answering("game/end", 200, serde_json::json!({"ended": 1}))
+        .answering("display/targets", 200, serde_json::json!({"targets": []}));
+    let app = test_app_box(state, Some(paired(&[fp.as_str()])), seats.clone());
+    let end = |peer: &'static str, query: &str| {
+        let path = format!("/api/v1/game/end{query}");
+        let (app, fp) = (app.clone(), fp.clone());
+        async move { as_device(&app, &path, serde_json::json!({}), peer, &fp, &[]).await }
+    };
+
+    assert_eq!(end(LAN, "").await.0, StatusCode::OK);
+    let mut targets = get_req("/api/v1/display/targets");
+    targets
+        .extensions_mut()
+        .insert(PeerCertFingerprint(Some(fp.clone())));
+    send(&app, targets).await;
+    let passed: Vec<_> = (seats.calls().into_iter())
+        .map(|(to, call)| (to, call.target, call.device))
+        .collect();
+    let kid = |target: &str| {
+        let seat = Target::Seat(KID_SEAT.into());
+        (seat, target.to_string(), Some(fp.clone()))
+    };
+    assert_eq!(passed, [kid("game/end"), kid("display/targets")]);
+
+    let on_the_box = crate::session_status::waiting_launch(crate::session_status::GameSnapshot {
+        session_id: None,
+        client: fp[..12].into(),
+        app_id: Some("steam:570".into()),
+        title: "Dota 2".into(),
+        store: None,
+        plane: crate::events::Plane::Native,
+        state: "launching",
+        awaiting_window: false,
+        trackable: true,
+        grace_remaining_s: None,
+        launched_by: Some(fp.clone()),
+        outcome: None,
+    });
+    end(LAN, "").await;
+    drop(on_the_box);
+    end("127.0.0.1:40000", "").await;
+    for profile in [OWNER_P, BEN] {
+        let (status, body) = end(LAN, &format!("?as={profile}")).await;
+        assert_ne!(status, StatusCode::FORBIDDEN, "{profile}: {body}");
+    }
+    let install = "/api/v1/library/install/steam:570";
+    as_device(&app, install, serde_json::json!({}), LAN, &fp, &[]).await;
+    send(&app, get_req("/api/v1/display/targets")).await;
+    assert_eq!(seats.calls().len(), 2, "answered on the box");
+}
