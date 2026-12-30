@@ -9,7 +9,8 @@
 //! A screen holds one and asks it per item; there is no per-item state.
 //! Evidence: `spring_spec_matches_the_tray_constants`, `entrance_envelope`.
 
-/// The step that every `k` and `c` here is picked for, seconds ([`spring_advance`]).
+/// The time step that every spring's `k` and `c` in this console is tuned for, seconds. No spring takes
+/// such steps: [`spring_advance`] computes where they lead.
 const STEP: f64 = 1.0 / 180.0;
 /// Cursor chase: ζ ≈ 0.85 — settles in ~0.3 s with a whisker of overshoot.
 pub const SPRING_K: f64 = 200.0;
@@ -19,42 +20,57 @@ pub const SPRING_C: f64 = 24.0;
 pub const BUMP_K: f64 = 260.0;
 pub const BUMP_C: f64 = 13.0;
 
-/// `dt` seconds of a damped spring, solved, so that frames of any length lie on one path.
+/// Where a damped spring is after `dt` seconds, and how fast it moves then. It is at `pos` now, moves at
+/// `vel` a second and is pulled to `target`. `k` is its stiffness and `c` its damping.
 ///
-/// `k` and `c` are picked for steps of [`STEP`], each `vel += (k * (target - pos) - c * vel) * STEP`
-/// and then `pos += vel * STEP`. They draw the path of a spring a little quicker than `k` and `c` name.
-/// The step is linear, and the logarithms of its two eigenvalues are that spring's swing and damping:
-/// this solves it. The steps run half of one ahead of it.
+/// The answer is where steps of [`STEP`] seconds would have the spring after `dt`, where one step is
+/// `vel += (k * (target - pos) - c * vel) * STEP` and then `pos += vel * STEP`. It is computed in one
+/// go, so a long frame ends where several short ones do. It runs half a step behind such steps, because
+/// each of them moves at the speed that it ends with.
+///
+/// One step multiplies the distance to the target and the speed by the same 2×2 matrix each time. The
+/// logarithm of an eigenvalue of that matrix, over `STEP`, is a rate a second: how fast the spring
+/// settles and how fast it swings. These rates go into the formula of a damped spring.
 pub fn spring_advance(pos: f64, vel: f64, target: f64, k: f64, c: f64, dt: f64) -> (f64, f64) {
-    let drag = c * STEP;
-    debug_assert!(drag < 1.0, "a spring too stiff for its step");
-    // The eigenvalues are `mean` plus and minus the root of `bend`.
-    let mean = 1.0 - (drag + k * STEP * STEP) / 2.0;
-    let bend = mean * mean - (1.0 - drag);
-    let turn = bend.abs().sqrt() / mean;
-    let slows = -(1.0 - drag).ln() / 2.0 / STEP;
-    let (same, rest, pull) = if turn < 1e-6 {
-        let left = (-slows * dt).exp();
-        (left, left * dt, slows * slows)
-    } else if bend < 0.0 {
-        let (left, swing) = ((-slows * dt).exp(), turn.atan() / STEP);
-        let (sin, cos) = (swing * dt).sin_cos();
+    // The share of its speed that a step takes from the spring.
+    let braked = c * STEP;
+    debug_assert!(braked < 1.0, "a spring too stiff for its step");
+    // The matrix's eigenvalues are `middle` plus and minus the square root of `under_root`. Where that is
+    // negative the spring swings past its target and back.
+    let middle = 1.0 - (braked + k * STEP * STEP) / 2.0;
+    let under_root = middle * middle - (1.0 - braked);
+    let ratio = under_root.abs().sqrt() / middle;
+    let settle_rate = -(1.0 - braked).ln() / 2.0 / STEP;
+    // The formula's cosine at `dt` and its sine over the swing's rate, both shrunk by how far the spring
+    // has settled, and the stiffness that belongs to these rates.
+    let (cosine, sine, stiffness) = if ratio < 1e-6 {
+        // It settles just without a swing.
+        let settled = (-settle_rate * dt).exp();
+        (settled, settled * dt, settle_rate * settle_rate)
+    } else if under_root < 0.0 {
+        let swing_rate = ratio.atan() / STEP;
+        let settled = (-settle_rate * dt).exp();
+        let (sin, cos) = (swing_rate * dt).sin_cos();
         (
-            left * cos,
-            left * sin / swing,
-            slows * slows + swing * swing,
+            settled * cos,
+            settled * sin / swing_rate,
+            settle_rate * settle_rate + swing_rate * swing_rate,
         )
     } else {
-        // Over-damped: no swing, a slow part and a fast one.
-        let gap = turn.atanh() / STEP;
-        let [slow, fast] = [gap - slows, -gap - slows].map(|by| (by * dt).exp());
-        let (same, rest) = ((slow + fast) / 2.0, (slow - fast) / 2.0 / gap);
-        (same, rest, slows * slows - gap * gap)
+        // It does not swing: it settles as the sum of a slow part and a fast one.
+        let apart = ratio.atanh() / STEP;
+        let slow = ((apart - settle_rate) * dt).exp();
+        let fast = ((-apart - settle_rate) * dt).exp();
+        (
+            (slow + fast) / 2.0,
+            (slow - fast) / 2.0 / apart,
+            settle_rate * settle_rate - apart * apart,
+        )
     };
     let away = pos - target;
     (
-        target + same * away + rest * (vel + slows * away),
-        same * vel - rest * (pull * away + slows * vel),
+        target + cosine * away + sine * (vel + settle_rate * away),
+        cosine * vel - sine * (stiffness * away + settle_rate * vel),
     )
 }
 
