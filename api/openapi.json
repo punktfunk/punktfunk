@@ -2172,7 +2172,7 @@
           "emulators"
         ],
         "summary": "Install an emulator",
-        "description": "Fetches the emulator through its own release channel (Flatpak on Linux, the official\nportable build on Windows), verifies it, and places it under the host's emulator prefix.\nReinstalls an existing copy. Admin lane only.",
+        "description": "Fetches the emulator through its own release channel (Flatpak on Linux, the official\nportable build on Windows), verifies it, and places it under the host's emulator prefix.\nReinstalls an existing copy. An install that takes longer than a few seconds answers 202 and\nruns on: the emulator's row in the list shows it, then its failure if it has one. Admin lane\nonly.",
         "operationId": "installEmulator",
         "parameters": [
           {
@@ -2195,6 +2195,9 @@
                 }
               }
             }
+          },
+          "202": {
+            "description": "Still installing; the emulator's row in the list shows it"
           },
           "400": {
             "description": "Not offered on this OS, or never installed by policy",
@@ -16058,6 +16061,24 @@
           },
           "id": {
             "type": "string"
+          },
+          "install": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccessWalk",
+                "description": "The install under way, whether the operator or a plugin's request started it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "install_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the operator's last install did not land, until the next try."
           },
           "managed": {
             "oneOf": [

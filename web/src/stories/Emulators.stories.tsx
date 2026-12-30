@@ -131,10 +131,16 @@ const Restores = ({ children }: { children: ReactNode }) => {
 	return <>{children}</>;
 };
 
-const Host = ({ children }: { children: ReactNode }) => (
+const Host = ({
+	rows = EMULATORS,
+	children,
+}: {
+	rows?: EmulatorStatus[];
+	children: ReactNode;
+}) => (
 	<Seeded
 		data={[
-			[getGetEmulatorsQueryKey(), EMULATORS],
+			[getGetEmulatorsQueryKey(), rows],
 			[getGetEmulatorRegistryQueryKey(), REGISTRY],
 			firmware("pcsx2", {
 				platform: "ps2",
@@ -191,6 +197,42 @@ const Host = ({ children }: { children: ReactNode }) => (
 export const Card: Story = {
 	render: () => (
 		<Host>
+			<EmulatorsCard />
+		</Host>
+	),
+};
+
+const absent = (id: string, name: string, platform: string) => ({
+	id,
+	name,
+	platforms: [platform],
+	offered: true,
+	detected: [],
+	home: `${HOME}/${id}`,
+});
+
+/** One emulator installing, and one whose last install did not land. */
+export const Installing: Story = {
+	render: () => (
+		<Host
+			rows={[
+				...EMULATORS,
+				{
+					...absent("ppsspp", "PPSSPP", "psp"),
+					install: {
+						path: `${HOME}/ppsspp`,
+						removing: false,
+						installing: true,
+						seconds: 48,
+						percent: 62,
+					},
+				},
+				{
+					...absent("melonds", "melonDS", "nds"),
+					install_error: "flathub.org didn't answer",
+				},
+			]}
+		>
 			<EmulatorsCard />
 		</Host>
 	),

@@ -9,6 +9,7 @@ use super::auth::{AuthLane, PluginIdentity};
 use super::shared::*;
 use crate::emulators::handover;
 use crate::events::{emit, EventKind};
+use crate::plugins::walks::{self, AccessWalk};
 use axum::Extension;
 
 /// One copy of an emulator on this host.
@@ -54,6 +55,12 @@ pub(crate) struct EmulatorStatus {
     pub detected: Vec<EmulatorCopy>,
     /// The folder a plugin is granted to reach the managed copy.
     pub home: String,
+    /// The install under way, whether the operator or a plugin's request started it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install: Option<AccessWalk>,
+    /// Why the operator's last install did not land, until the next try.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_error: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -117,18 +124,24 @@ fn hermir_status(e: &hermir::Error) -> StatusCode {
 fn statuses() -> hermir::Result<Vec<EmulatorStatus>> {
     let h = crate::emulators::open()?;
     let rows = h.status(None, false)?;
+    let failures = walks::failures_of(walks::OPERATOR);
     Ok(rows
         .into_iter()
         .map(|s| {
+            let home = crate::emulators::home_of(&s.emulator);
+            let home = home.to_string_lossy().into_owned();
             let platforms = h
                 .catalog()
                 .get(&s.emulator)
                 .map(|e| e.platforms.clone())
                 .unwrap_or_default();
             EmulatorStatus {
-                home: crate::emulators::home_of(&s.emulator)
-                    .to_string_lossy()
-                    .into_owned(),
+                install: walks::installing_at(&home),
+                install_error: failures
+                    .iter()
+                    .find(|f| f.path == home)
+                    .map(|f| f.error.clone()),
+                home,
                 id: s.emulator,
                 name: s.name,
                 platforms,
@@ -183,7 +196,9 @@ pub(crate) async fn get_emulators() -> Response {
 ///
 /// Fetches the emulator through its own release channel (Flatpak on Linux, the official
 /// portable build on Windows), verifies it, and places it under the host's emulator prefix.
-/// Reinstalls an existing copy. Admin lane only.
+/// Reinstalls an existing copy. An install that takes longer than a few seconds answers 202 and
+/// runs on: the emulator's row in the list shows it, then its failure if it has one. Admin lane
+/// only.
 #[utoipa::path(
     post,
     path = "/emulators/{id}/install",
@@ -192,6 +207,7 @@ pub(crate) async fn get_emulators() -> Response {
     params(("id" = String, Path, description = "The catalog id, like `pcsx2`")),
     responses(
         (status = OK, description = "Installed", body = ManagedEmulator),
+        (status = ACCEPTED, description = "Still installing; the emulator's row in the list shows it"),
         (status = BAD_REQUEST, description = "Not offered on this OS, or never installed by policy", body = ApiError),
         (status = NOT_FOUND, description = "Not in the catalog", body = ApiError),
         (status = BAD_GATEWAY, description = "The release could not be fetched or verified", body = ApiError),
@@ -201,25 +217,40 @@ pub(crate) async fn get_emulators() -> Response {
     )
 )]
 pub(crate) async fn install_emulator(Path(id): Path<String>) -> Response {
-    let target = id.clone();
-    match blocking("emulator_manager", move || {
-        crate::emulators::install(&target, &hermir::progress::Quiet)
-    })
-    .await
-    {
-        Ok(Ok(row)) => {
-            emit(EventKind::EmulatorsChanged { id });
-            Json(ManagedEmulator {
-                channel: row.channel,
-                exe: row.exe.to_string(),
-                version: row.version,
-                release: row.release,
-                installed_at: row.installed_at,
-            })
-            .into_response()
+    // Runs to its end whether or not the answer waits for it.
+    let install = tokio::spawn(async move {
+        let home = crate::emulators::home_of(&id);
+        let home = home.to_string_lossy().into_owned();
+        let walk = walks::install(walks::OPERATOR, &home);
+        let (target, meter) = (id.clone(), walk.meter());
+        let done = blocking("emulator_manager", move || {
+            crate::emulators::install(&target, &meter)
+        })
+        .await;
+        if let Ok(Err(e)) = &done {
+            walks::failed(walks::OPERATOR, &home, e.to_string());
         }
-        Ok(Err(e)) => hermir_err(&e, Code("emulator_not_installed")),
-        Err(r) => r,
+        drop(walk);
+        match done {
+            Ok(Ok(row)) => {
+                emit(EventKind::EmulatorsChanged { id });
+                Json(ManagedEmulator {
+                    channel: row.channel,
+                    exe: row.exe.to_string(),
+                    version: row.version,
+                    release: row.release,
+                    installed_at: row.installed_at,
+                })
+                .into_response()
+            }
+            Ok(Err(e)) => hermir_err(&e, Code("emulator_not_installed")),
+            Err(r) => r,
+        }
+    });
+    match tokio::time::timeout(ANSWER_WAIT, install).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(_)) => worker_stopped("emulator_manager"),
+        Err(_) => StatusCode::ACCEPTED.into_response(),
     }
 }
 
@@ -1643,6 +1674,25 @@ pub(crate) async fn adopt_emulator(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The console's answer may be a 202, so the row is what tells it how the install ends.
+    #[test]
+    fn a_row_shows_its_install_under_way_then_why_it_failed() {
+        let row = || {
+            let mut rows = statuses().unwrap().into_iter();
+            let row = rows.find(|r| r.id == "melonds").unwrap();
+            (row.install.map(|w| w.installing), row.install_error)
+        };
+        let home = crate::emulators::home_of("melonds");
+        let home = home.to_str().unwrap();
+        let walk = walks::install(walks::OPERATOR, home);
+        assert_eq!(row(), (Some(true), None));
+        walks::failed(walks::OPERATOR, home, "no answer".into());
+        drop(walk);
+        assert_eq!(row(), (None, Some("no answer".into())));
+        drop(walks::install(walks::OPERATOR, home));
+        assert_eq!(row(), (None, None));
+    }
 
     /// A Windows seat host's plugin hands it no emulator file, and the refusal says why; the
     /// operator and every other host stay as they were.

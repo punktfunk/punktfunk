@@ -21,6 +21,7 @@ import { apiErrorMessage } from "@/lib/errors";
 import { usePerson } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages";
+import { WalkLine } from "../PluginAccess";
 import { SourceGroup, SourceItem } from "./AddSource";
 import {
 	firmwarePlatforms,
@@ -127,16 +128,22 @@ export const EmulatorsCard: FC = () => {
 	const qc = useQueryClient();
 	const me = usePerson();
 	const installs = me?.own !== true;
-	const rows = useGetEmulators();
+	// A long install outlasts the answer to its click: its row follows it from here.
+	const rows = useGetEmulators({
+		query: {
+			refetchInterval: (query) =>
+				query.state.data?.some((e) => e.install) ? 2000 : false,
+		},
+	});
 	const refresh = () =>
 		qc.invalidateQueries({ queryKey: getGetEmulatorsQueryKey() });
 	const install = useInstallEmulator({
 		mutation: {
-			onSuccess: refresh,
+			onSettled: refresh,
 			onError: () => toast.error(m.apierr_emulator_not_installed()),
 		},
 	});
-	const busy = install.isPending;
+	const busy = install.isPending || !!rows.data?.some((e) => e.install);
 	const [adopting, setAdopting] = useState<string>();
 	const [saves, setSaves] = useState<{
 		of: EmulatorStatus;
@@ -153,8 +160,8 @@ export const EmulatorsCard: FC = () => {
 	if (list.length === 0) return null;
 	const factsOf = (e: EmulatorStatus) =>
 		registry?.emulators?.find((row) => row.id === e.id);
-	const present = list.filter(here);
-	const absent = list.filter((e) => !here(e));
+	const present = list.filter((e) => here(e) || e.install || e.install_error);
+	const absent = list.filter((e) => !present.includes(e));
 	// With nothing on the box, the list is the offer itself.
 	const shown =
 		showAbsent || present.length === 0 ? [...present, ...absent] : present;
@@ -231,6 +238,19 @@ export const EmulatorsCard: FC = () => {
 							</>
 						}
 					>
+						{e.install && (
+							<div className="mt-2">
+								<WalkLine walk={e.install} />
+							</div>
+						)}
+						{e.install_error && !e.install && (
+							<p className="mt-2 break-words text-xs text-destructive">
+								{m.plugin_access_install_failed({
+									name: e.name,
+									cause: e.install_error,
+								})}
+							</p>
+						)}
 						{here(e) && (
 							<EmulatorFirmware
 								id={e.id}

@@ -297,7 +297,7 @@ const Mode: FC<{ write: boolean; files?: boolean }> = ({ write, files }) => (
 
 /** A folder whose access is still changing, which takes minutes on a large Windows folder, or
  * the install a row asked for, with its download once its size is known. */
-const WalkLine: FC<{ walk: AccessWalk; named?: boolean }> = ({
+export const WalkLine: FC<{ walk: AccessWalk; named?: boolean }> = ({
 	walk,
 	named,
 }) => (

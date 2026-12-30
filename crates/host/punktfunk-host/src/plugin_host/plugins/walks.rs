@@ -2,7 +2,8 @@
 //! reports nothing until it ends, minutes on a large tree, and an emulator a row asks for
 //! downloads first, so whoever asked can see it is still running: the console through [`of`],
 //! the CLI and a store job through [`current`]. An install that failed stays listed in
-//! [`failures_of`] until its next try.
+//! [`failures_of`] until its next try. The console's own emulator installs are listed too
+//! ([`OPERATOR`]).
 
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -75,6 +76,10 @@ fn rows() -> std::sync::MutexGuard<'static, Vec<Row>> {
 fn failed_rows() -> std::sync::MutexGuard<'static, Vec<(String, AccessFailure)>> {
     FAILED.lock().unwrap_or_else(|poison| poison.into_inner())
 }
+
+/// The `plugin` of an install the operator started from the emulator list. No plugin has an
+/// empty id.
+pub(crate) const OPERATOR: &str = "";
 
 /// Listed until it drops.
 pub(crate) struct Walk {
@@ -165,6 +170,13 @@ pub(crate) fn failures_of(plugin: &str) -> Vec<AccessFailure> {
         .collect()
 }
 
+/// The install under way into `path`, whoever asked for it.
+pub(crate) fn installing_at(path: &str) -> Option<AccessWalk> {
+    let rows = rows();
+    let row = rows.iter().find(|r| r.installing && r.path == path);
+    row.map(Row::walk)
+}
+
 /// The oldest walk under way, whoever it is for.
 pub(crate) fn current() -> Option<AccessWalk> {
     rows().first().map(Row::walk)
@@ -205,6 +217,8 @@ mod tests {
             done: 90,
             total: Some(100),
         });
+        assert_eq!(installing_at("/emu").unwrap().percent, Some(90));
+        assert_eq!(installing_at("/other"), None);
         let listed = of("walks-install").remove(0);
         assert!(listed.installing && listed.percent == Some(90));
         drop(walk);
