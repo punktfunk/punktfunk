@@ -697,12 +697,13 @@ impl Tree {
             None => self.next(from, dir),
         };
         let to = to.or_else(|| self.past_row(from, dir));
+        let to = to.map(|to| self.row_between(from, to, dir).unwrap_or(to));
         let to = match self.list_around(from) {
             Some(own) if along(dir).0 == Axis::Vertical && self.strays(from, own) => to
                 .filter(|to| self.list_around(*to) == Some(own))
                 .or_else(|| {
                     let to = self.beyond(from, own, dir)?;
-                    Some(NodeId::from(self.places.lands(id(from), id(to)).0))
+                    Some(NodeId::from(self.places.lands(id(from), id(to), dir).0))
                 }),
             _ => to,
         };
@@ -842,7 +843,31 @@ impl Tree {
         let all = self.reach().iter().filter_map(beside);
         let near = |a: &(f32, f32), b: &(f32, f32)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1));
         let (_, to) = all.min_by(|a, b| near(&a.0, &b.0))?;
-        Some(NodeId::from(self.places.lands(id(from), id(to)).0))
+        Some(NodeId::from(self.places.lands(id(from), id(to), dir).0))
+    }
+
+    /// Where a step up or down from `from` to `to` stops on its way: in the first sideways scroll that it
+    /// would pass over, at the nearest target. A scroll is as wide as its room, so one that holds little
+    /// is also met where it is empty.
+    fn row_between(&self, from: NodeId, to: NodeId, dir: MenuDir) -> Option<NodeId> {
+        let (at, end) = (self.on_screen(from), self.on_screen(to));
+        let (over, under) = match dir {
+            MenuDir::Up => (end, at),
+            MenuDir::Down => (at, end),
+            MenuDir::Left | MenuDir::Right => return None,
+        };
+        let on_way = |n: &NodeId| {
+            let view = self.on_screen(self.row(*n)?);
+            let meets = view.left < at.right && at.left < view.right;
+            let between = over.bottom <= view.top && view.bottom <= under.top;
+            let (_, gap, _) = score(at, view, dir).filter(|_| meets && between)?;
+            let off = (self.on_screen(*n).center_x() - at.center_x()).abs();
+            Some(((gap, off), *n))
+        };
+        let all = self.reach().iter().filter_map(on_way);
+        let near = |a: &(f32, f32), b: &(f32, f32)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1));
+        let (_, to) = all.min_by(|a, b| near(&a.0, &b.0))?;
+        Some(NodeId::from(self.places.lands(id(from), id(to), dir).0))
     }
 
     /// Whether a step `dir` may go from `from` to `to`: left and right stay in a sideways scroll, but

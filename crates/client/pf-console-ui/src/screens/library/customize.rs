@@ -112,7 +112,7 @@ impl ScreenState for Customize {
     }
 
     fn title_line(&self, _: &Ctx) -> Option<String> {
-        Some(m::console_lib_sections_foot().into())
+        Some(m::console_home_rows_foot().into())
     }
 
     fn hints(&self, _: &Ctx) -> Vec<Hint> {

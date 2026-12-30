@@ -431,6 +431,97 @@ fn games(d: &Dump, more: usize, view: &str) -> (Shell, ConsoleShared) {
     (s, console)
 }
 
+/// Up from any cover of the first row goes to the line of the filters, and along that line is what is
+/// hidden for a person: past one filter and past many, in every window. Down from there is back at the
+/// covers.
+#[test]
+fn what_is_hidden_is_along_the_line_over_the_covers() {
+    use crate::model::ProfilesAnswer;
+    use pf_client_core::profiles::{ListedProfile, ProfilePick};
+    use MenuDir::{Down, Left, Right, Up};
+    const HIDDEN: &str = "\0hidden";
+    let person = |id: &str, name: &str| ListedProfile {
+        id: id.into(),
+        display_name: name.into(),
+        owner: id == "own",
+        person: id != "own",
+        ..Default::default()
+    };
+    let on = |s: &Shell| match s.stack.last() {
+        Some(Screen::Library(l)) if !s.on_bar() => l.peek().focused().expect("a stop"),
+        _ => panic!("focus has left the page"),
+    };
+    let mut lost = Vec::new();
+    for (size, k) in [
+        ((1280, 800), None),
+        ((710, 800), None),
+        ((960, 540), Some(0.9)),
+        ((780, 1688), Some(2.0)),
+        ((2130, 2400), Some(3.0)),
+    ] {
+        for stores in [1, 4] {
+            let d = Dump::blind(size, k);
+            let mut surface = d.surface();
+            let (mut s, console) = games(&d, 0, "grid");
+            let list = (0..9).map(|i| LibraryGame {
+                id: format!("t{i}"),
+                title: format!("Title {i}"),
+                store: ["steam", "gog", "heroic", "epic"][i % stores].into(),
+                ..Default::default()
+            });
+            s.library.set_games(&s.library.req(), list.collect());
+            let mut rows = console.hosts_snapshot().0;
+            rows[0].profile = Some(ProfilePick {
+                id: "kid".into(),
+                display_name: "Kid".into(),
+                remember: true,
+                ..Default::default()
+            });
+            console.set_hosts(rows);
+            let listed = vec![person("own", "Mara"), person("kid", "Kid")];
+            s.profiles.learn("aa11", &ProfilesAnswer::Listed(listed));
+            draw(&mut s, &d, &mut surface, 60);
+            let top = on(&s).1.top;
+            let mut go = |s: &mut Shell, dir| {
+                s.handle_menu(MenuEvent::Move(dir));
+                draw(s, &d, &mut surface, 30);
+                on(s)
+            };
+            for i in 0..9 {
+                // The line remembers no more than its first filter.
+                for to in ["\0all".to_owned(), format!("t{i}")] {
+                    tell(&mut s, Msg::Go(to));
+                    draw(&mut s, &d, &mut d.surface(), 30);
+                }
+                let (from, at) = on(&s);
+                if at.top > top + 1.0 {
+                    break;
+                }
+                let mut now = go(&mut s, Up);
+                let mut path = vec![now.0.clone()];
+                for dir in [Right, Left] {
+                    while now.0 != HIDDEN {
+                        let next = go(&mut s, dir);
+                        let along = (next.1.center_y() - now.1.center_y()).abs() < 1.0;
+                        if next.0 == now.0 || !along {
+                            break;
+                        }
+                        now = next;
+                        path.push(now.0.clone());
+                    }
+                }
+                if now.0 != HIDDEN {
+                    lost.push(format!("{size:?}, {stores} stores, {from}: {path:?}"));
+                } else {
+                    let down = go(&mut s, Down).0;
+                    assert!(down.starts_with('t'), "{size:?}: down to {down}");
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{}", lost.join("\n"));
+}
+
 /// Games in each of its states, for a look. Variables as [`Dump`] reads them.
 #[test]
 #[ignore]

@@ -1640,6 +1640,48 @@ fn a_step_past_the_end_of_a_row_goes_to_what_stands_beside_it() {
     assert!(go("pill0", Down, 90).starts_with("card"));
 }
 
+/// A row of two pills that scrolls, as wide as its screen, between a button at the right and a card under
+/// that. A step up from the card and one down from the button both stop at the row, though no pill stands
+/// over the card, and the next one goes on.
+#[test]
+fn a_step_up_or_down_does_not_pass_over_a_row() {
+    use MenuDir::{Down, Up};
+    let mut tree = Tree::default();
+    let target = |tree: &mut Tree, name: &str, into: NodeId| {
+        let node = block(tree, 30.0);
+        tree.set(node, Attr::Width(Some(60.0)));
+        tree.set(node, Attr::Id(Some(name.into())));
+        tree.append(into, node);
+    };
+    let line = |tree: &mut Tree, kind| {
+        let row = tree.create(kind);
+        tree.set(row, Attr::Fill(true));
+        tree.append(tree.root(), row);
+        row
+    };
+    let at_right = |tree: &mut Tree, name: &str| {
+        let row = line(tree, Kind::Row);
+        let space = tree.create(Kind::Column);
+        tree.set(space, Attr::Grow(true));
+        tree.append(row, space);
+        target(tree, name, row);
+    };
+    at_right(&mut tree, "button");
+    let pills = line(&mut tree, Kind::Scroll(Default::default()));
+    tree.set(pills, Attr::Sideways(true));
+    target(&mut tree, "first", pills);
+    target(&mut tree, "last", pills);
+    at_right(&mut tree, "card");
+    frame(&mut tree);
+    assert!(tree.focus_on("card", &mut |_, _| false));
+    for (dir, to) in [(Up, "last"), (Up, "button"), (Down, "last"), (Down, "card")] {
+        frame(&mut tree);
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        let on = tree.focus.unwrap();
+        assert_eq!(tree.node(on).id.as_deref(), Some(to), "{dir:?}");
+    }
+}
+
 fn rest_after(tree: &mut Tree, dirs: &[MenuDir]) {
     for dir in dirs {
         tree.menu(MenuEvent::Move(*dir), &mut |_, _| false);

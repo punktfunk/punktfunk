@@ -3,7 +3,8 @@
 //! Search, modelled on the tvOS focus engine: of the targets ahead in the direction, one
 //! that overlaps the current target across the axis wins, then the nearest, then the most
 //! centred. A [`Group`] is searched before the rest of the tree along its axis;
-//! a group with an id hands focus back to the child it last had.
+//! a group with an id hands focus back to the child it last had, but for a row that a step goes along.
+//! Up and down stop at each row on their way, also where that is empty.
 //!
 //! [`Plate`] is one sprung rounded rect that morphs from target to target behind the
 //! focused node. Its leading edge runs ahead and its trailing edge overshoots into it, so

@@ -51,16 +51,19 @@ fn another_painter_takes_over_by_a_crossfade() {
         let (mut tree, node) = halves(true);
         assert_eq!(frame_of(&mut tree, reduced)[1], 0);
         tree.set(node, Attr::Painter(Some(Painted::new(Halves(200, 90.0)))));
-        let mut was = 0;
-        let mut frames = 0;
-        while was < 200 {
+        let (mut shown, mut frames) = (vec![0], 0);
+        while shown[frames] < 200 {
             let [same, now, past] = frame_of(&mut tree, reduced);
-            assert!(now > was, "{now} after {was}");
+            // The last steps of the fade are so small that two frames can round to one value.
+            let up = now >= shown[frames] && (frames == 0 || now > shown[frames - 1]);
+            assert!(up, "{now} after {shown:?}");
             assert!(same.abs_diff(100) <= 1, "{same}");
             assert_eq!(past, 0);
-            (was, frames) = (now, frames + 1);
+            shown.push(now);
+            frames += 1;
+            assert!(frames < 30, "{shown:?}");
         }
-        assert!((5..30).contains(&frames), "{frames}");
+        assert!(frames >= 5, "{shown:?}");
         frame_of(&mut tree, reduced);
         assert!(!tree.animating());
     }

@@ -111,24 +111,26 @@ impl Places {
             g = self.groups[gi].parent;
         }
         let to = best.or_else(|| nearest(&mut targets()))?;
-        Some(self.recall(from.group, to))
+        Some(self.recall(from.group, to, dir))
     }
 
-    /// Where focus lands that goes from `from` to `to`, as [`Self::step`] has it.
-    pub(crate) fn lands(&self, from: Id, to: Id) -> Id {
+    /// Where focus lands that goes `dir` from `from` to `to`, as [`Self::step`] has it.
+    pub(crate) fn lands(&self, from: Id, to: Id, dir: MenuDir) -> Id {
         let from = self.placed.iter().find(|p| p.id == from);
-        self.recall(from.and_then(|p| p.group), to)
+        self.recall(from.and_then(|p| p.group), to, dir)
     }
 
-    /// Entering groups from outside lands on the child the outermost of them last had.
-    fn recall(&self, from: Option<usize>, to: Id) -> Id {
+    /// Entering groups from outside lands on the child the outermost of them last had. A row that is
+    /// entered along itself gives the child at that end: any other would pass over what stands next.
+    fn recall(&self, from: Option<usize>, to: Id, dir: MenuDir) -> Id {
         let Some(target) = self.placed.iter().find(|p| p.id == to) else {
             return to;
         };
         let mut out = to;
         let mut g = target.group;
         while let Some(gi) = g {
-            if !self.inside(from, gi) {
+            let along = self.groups[gi].kind == Group::Row && Group::Row.holds(dir);
+            if !along && !self.inside(from, gi) {
                 let back = self.groups[gi].id.and_then(|gid| self.memory.get(&gid));
                 let back = back.and_then(|m| self.targets().find(|p| p.name == *m));
                 if let Some(back) = back {
@@ -323,6 +325,16 @@ mod tests {
         // Straight up is card 2; the row remembers card 0.
         assert_eq!(places.step(below, Up), Some(Id::new("card", 0)));
         assert_eq!(places.step(Id::new("card", 2), Down), Some(below));
+    }
+
+    /// From what stands beside a row a step goes to the end of the row, whatever that had last.
+    #[test]
+    fn a_step_along_a_row_enters_it_at_its_end() {
+        let (mut places, card) = (shelf(), |i| Id::new("card", i));
+        let beside = target("beside", 0, dp(1.0, 400.0, 0.0, 100.0, 60.0));
+        places.placed.push(beside);
+        places.remember(Some(card(0)));
+        assert_eq!(places.step(Id::new("beside", 0), Left), Some(card(2)));
     }
 
     /// A focus target grows to 44 dp each way where nothing else is near; a node that takes no

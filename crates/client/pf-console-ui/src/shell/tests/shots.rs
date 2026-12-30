@@ -796,8 +796,10 @@ fn dump_hide_for_me() {
     console.set_hide_answer(answer("steam:2", "Hollow Knight", true));
     dump(&mut s, 20, "H2-hidden-neighbour-focused");
 
+    // Up lands on it or, where the page is not wide, on the options at the end of its line.
     press(&mut s, &[up]);
-    on_shelf(&mut s, right, "what is hidden", |on| on == "\0hidden");
+    let left = MenuEvent::Move(MenuDir::Left);
+    on_shelf(&mut s, left, "what is hidden", |on| on == "\0hidden");
     dump(&mut s, 40, "H3-hidden-chip");
     press(&mut s, &[MenuEvent::Confirm]);
     let hidden = vec![
