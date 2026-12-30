@@ -803,7 +803,8 @@ impl VkSlotBlend {
 
     /// Push constants + dispatch groups for one blend (must match `cursor_blend.comp`). Packed
     /// 32-bit: one invocation per cursor pixel. NV12/YUV444: word-aligned 4-px spans × (2-row
-    /// blocks | rows). `None` if the clamped rect is empty.
+    /// blocks | rows); NV12's reach one column past the cursor, whose chroma sample has the
+    /// cursor's last column as its left tap. `None` if the clamped rect is empty.
     fn blend_geometry(
         slot: &VkSlotRef,
         fmt: SlotFormat,
@@ -835,7 +836,8 @@ impl VkSlotBlend {
             (cw.div_ceil(8), ch.div_ceil(8))
         } else {
             let x0 = (ox >> 2) << 2;
-            let spans = ((ox + cw as i32) - x0 + 3).div_euclid(4).max(1) as u32;
+            let end = ox + cw as i32 + i32::from(fmt == SlotFormat::Nv12);
+            let spans = (end - x0 + 3).div_euclid(4).max(1) as u32;
             let rows = match fmt {
                 SlotFormat::Nv12 => {
                     // 2-row blocks on the SURFACE chroma grid (shader uses the
@@ -1771,17 +1773,27 @@ mod tests {
         vk.free_slots();
     }
 
-    /// Hardware: a red pointer on a grey NV12 slot, over one pixel and then two of a chroma
-    /// sample's four. The chroma moves a quarter and a half of the way to the pointer's.
+    /// Hardware: a one-row red pointer on a grey NV12 slot colours a chroma sample by the
+    /// picture's weights: [1 2 1] of eight, the left column clamped at the surface's edge.
     #[test]
     #[ignore = "requires an NVIDIA GPU + driver — run on the RTX box (.21)"]
-    fn an_nv12_pointer_colours_chroma_by_the_pixels_it_covers() {
+    fn an_nv12_pointer_colours_chroma_by_the_picture_weights() {
         cuda::make_current().expect("shared CUDA context current");
         let mut vk = VkSlotBlend::new(true).expect("Vulkan slot device");
-        let (w, h) = (32u32, 16u32);
+        let (w, h) = (64u32, 16u32);
         let slot = vk.alloc_slot(SlotFormat::Nv12, w, h).expect("slot");
         let rows = SlotFormat::Nv12.rows(h) as usize;
-        for (cw, want) in [(1u32, 159u8), (2, 191)] {
+        // The pointer's column and width, then samples as (their column, eighths covered).
+        for (ox, cw, samples) in [
+            (8i32, 1u32, [(6usize, 0u8), (8, 2), (10, 0)]),
+            (8, 2, [(6, 0), (8, 3), (10, 1)]),
+            (9, 1, [(8, 1), (10, 1), (12, 0)]),
+            (0, 1, [(0, 3), (2, 0), (4, 0)]),
+            (-3, 4, [(0, 3), (2, 0), (4, 0)]),
+            // The sample past the pointer is in the ninth span: a second group of the dispatch.
+            (0, 32, [(0, 4), (32, 1), (34, 0)]),
+            (63, 1, [(60, 0), (62, 1), (0, 0)]),
+        ] {
             // SAFETY: `slot` is the live slot above, `rows` rows of `pitch`; the test made the
             // shared context current.
             unsafe {
@@ -1790,12 +1802,19 @@ mod tests {
             }
             .expect("paint the slot");
             vk.upload_cursor(&[255, 0, 0, 255].repeat(cw as usize), cw, 1, false);
-            vk.blend_ref(&slot, SlotFormat::Nv12, w, cw, 1, 8, 4)
+            vk.blend_ref(&slot, SlotFormat::Nv12, w, cw, 1, ox, 4)
                 .expect("blend");
             let got = cuda::read_plane_to_host(slot.ptr, slot.pitch, slot.pitch, rows)
                 .expect("read the slot");
-            let v = got[slot.pitch * (h as usize + 2) + 9];
-            assert!(v.abs_diff(want) <= 1, "{cw} pixels: V {v}, want {want}");
+            for (column, eighths) in samples {
+                let v = got[slot.pitch * (h as usize + 2) + column + 1];
+                // Red's V is 255 at full range.
+                let want = 128.0 + 127.0 * f64::from(eighths) / 8.0;
+                assert!(
+                    (f64::from(v) - want).abs() <= 1.0,
+                    "{cw} wide at {ox}, sample {column}: V {v}, want {want}"
+                );
+            }
         }
     }
 
@@ -1820,6 +1839,10 @@ mod tests {
 
         let (_, gx, gy) = geo(SlotFormat::Yuv444, 32, 32, 13, 0).unwrap();
         assert_eq!((gx, gy), (2, 4)); // 9 spans → 2 groups; 32 rows → 4 groups
+
+        // 32 px from 0 fill 8 spans. NV12's chroma sample at column 32 needs a ninth.
+        assert_eq!(geo(SlotFormat::Nv12, 32, 32, 0, 0).unwrap().1, 2);
+        assert_eq!(geo(SlotFormat::Yuv444, 32, 32, 0, 0).unwrap().1, 1);
     }
 
     /// Negative `ox` anchors spans with floor alignment (`>>` on signed),

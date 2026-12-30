@@ -8,9 +8,10 @@
 // MODE (spec constant): 0 = packed 4-byte ARGB (NVENC byte order B,G,R,A), 1 = NV12 (Y plane +
 // interleaved half-res UV at row surfH), 2 = planar YUV444 (3 full-res planes stacked at
 // pitch*surfH), 3 = packed 10-bit x:R:G:B 2:10:10:10 LE (NVENC ARGB10), 4 = packed 10-bit
-// x:B:G:R (NVENC ABGR10). BT.709 coefficients for the YUV modes, full or studio range by
-// FULL_RANGE — identical to rgb2nv12_buf.comp, so the cursor colour matches the frame regardless
-// of backend.
+// x:B:G:R (NVENC ABGR10). BT.709 for the YUV modes, full or studio range by FULL_RANGE. The
+// matrix, and the place and weights of an NV12 chroma sample, are rgb2nv12_buf.comp's, so the
+// cursor's colour sits where the frame's does. The frame's chroma is already averaged when the
+// cursor joins it, so the cursor's own is a mean of codes, not of light.
 //
 // The 10-bit modes carry PQ BT.2020 or 10-bit SDR samples, told apart by the push constant `pq`,
 // and NVENC does the CSC. Over PQ the host uploads the cursor PQ-encoded
@@ -24,8 +25,8 @@
 // cursor pixel = one word. NV12/YUV444: one invocation per WORD-ALIGNED 4-px luma span (per two
 // rows for NV12, whose 2 chroma bytes-pairs land in one exclusive word). Spans are aligned to the
 // SURFACE, not the cursor, so neighbouring invocations never share a word even at odd `ox`; NV12
-// block rows are likewise anchored to the surface chroma grid (even rows), so each UV sample's
-// 2x2 footprint is exactly the luma rows it averages, at any `oy`.
+// block rows are likewise anchored to the surface chroma grid (even rows), so each UV sample
+// averages exactly the two luma rows it covers, at any `oy`.
 //
 // Rebuild (vendored beside this file; CI diffs the disassembly against this source), either
 // compiler — target SPIR-V 1.0 to keep the driver reach the module was chosen for:
@@ -207,42 +208,34 @@ void main() {
             rmw_byte(off / 4u, off % 4u, y_of(s), s.a);
         }
     }
-    // Chroma: two UV samples covering the span's 2x2 blocks. The pointer's colour is the mean of
-    // its texels weighted by alpha, and it covers the sample by the mean alpha of every surface
-    // pixel in the block: a texel the pointer leaves clear counts as background.
-    // Because py_top sits on the chroma grid, sample uvy covers exactly luma rows py_top and
-    // py_top+1 — the rows averaged below. The UV plane starts at row surfH; sample (uvx, uvy)
-    // lives at uv_base + uvy*pitch + uvx*2.
-    // Guard: only spans whose px0 is 4-aligned own their chroma word (px0 is by construction).
+    // Chroma: the span's two UV samples, one exclusive word. Each takes the pointer's colour as
+    // the mean of its texels by weight and alpha, and is covered by their mean alpha: a texel
+    // the pointer leaves clear counts as background.
     int uvy = py_top >> 1;
     if (py_top < 0 || uvy * 2 >= int(pc.surfH)) return;
     uint uv_base = pc.pitch * pc.surfH;
+    ivec2 cy = min(ivec2(py_top, py_top + 1), int(pc.surfH) - 1) - pc.oy;
     for (int hf = 0; hf < 2; hf++) {
-        // Each hf = one 2x2 luma block = one UV sample (2 bytes).
         int bx = px0 + hf * 2;
         if (bx < 0 || bx >= int(pc.surfW)) continue;
         int uvx = bx >> 1;
+        // [1 2 1], left-sited as the frame's. A pointer's last column is the left tap of the
+        // sample after it, maybe in the next span: blend_geometry dispatches that one too.
+        ivec3 cx = clamp(ivec3(bx - 1, bx, bx + 1), 0, int(pc.surfW) - 1) - pc.ox;
         float ua = 0.0, va = 0.0, wa = 0.0;
-        int cnt = 0;
         for (int j = 0; j < 2; j++) {
-            for (int i = 0; i < 2; i++) {
-                int px = bx + i;
-                int py = py_top + j;
-                int cx = px - pc.ox;
-                int cy = py - pc.oy;
-                if (px < 0 || py < 0 || px >= int(pc.surfW) || py >= int(pc.surfH)) continue;
-                cnt++;
-                uvec4 s = cursor_px(cx, cy);
-                if (s.a == 0u) continue;
-                ua += u_of(s) * float(s.a);
-                va += v_of(s) * float(s.a);
-                wa += float(s.a);
+            for (int i = 0; i < 3; i++) {
+                uvec4 s = cursor_px(cx[i], cy[j]);
+                float w = (i == 1 ? 2.0 : 1.0) * float(s.a);
+                ua += u_of(s) * w;
+                va += v_of(s) * w;
+                wa += w;
             }
         }
         if (wa <= 0.0) continue;
         uint U = uint(clamp(ua / wa + 0.5, 0.0, 255.0));
         uint V = uint(clamp(va / wa + 0.5, 0.0, 255.0));
-        uint amean = uint(clamp(wa / float(cnt) + 0.5, 0.0, 255.0));
+        uint amean = uint(wa / 8.0 + 0.5);
         uint off = uv_base + uint(uvy) * pc.pitch + uint(uvx) * 2u;
         rmw_byte(off / 4u, off % 4u, U, amean);
         rmw_byte((off + 1u) / 4u, (off + 1u) % 4u, V, amean);
