@@ -231,7 +231,7 @@ impl<S: Drawn> Testbed<Hosted<S>> {
             let mut bed = make();
             (bed.k, bed.dt) = (k, DT);
             bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
-            let jolt = if reduced && bed.jumps { f32::MAX } else { 0.5 };
+            let jolt = if reduced && bed.jumps { f32::MAX } else { 0.55 };
             let mut rules = Rules::new(k, reduced, jolt);
             // The soft edges blur on the CPU here, and move nothing.
             crate::textprobe::set_bare(true);

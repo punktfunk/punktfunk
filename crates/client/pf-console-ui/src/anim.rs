@@ -9,7 +9,8 @@
 //! A screen holds one and asks it per item; there is no per-item state.
 //! Evidence: `spring_spec_matches_the_tray_constants`, `entrance_envelope`.
 
-// Semi-implicit Euler, not eased: velocity carries across retargets.
+/// The step that every `k` and `c` here is picked for, seconds ([`spring_advance`]).
+const STEP: f64 = 1.0 / 180.0;
 /// Cursor chase: ζ ≈ 0.85 — settles in ~0.3 s with a whisker of overshoot.
 pub const SPRING_K: f64 = 200.0;
 pub const SPRING_C: f64 = 24.0;
@@ -18,26 +19,43 @@ pub const SPRING_C: f64 = 24.0;
 pub const BUMP_K: f64 = 260.0;
 pub const BUMP_C: f64 = 13.0;
 
-fn spring_step(pos: f64, vel: f64, target: f64, k: f64, c: f64, dt: f64) -> (f64, f64) {
-    let vel = vel + (k * (target - pos) - c * vel) * dt;
-    (pos + vel * dt, vel)
-}
-
-/// One frame of a damped spring, in ≤ 8 ms substeps so a stalled frame stays inside the integrator's stability bound.
-pub fn spring_advance(
-    mut pos: f64,
-    mut vel: f64,
-    target: f64,
-    k: f64,
-    c: f64,
-    dt: f64,
-) -> (f64, f64) {
-    let n = (dt / 0.008).ceil().max(1.0) as usize;
-    let h = dt / n as f64;
-    for _ in 0..n {
-        (pos, vel) = spring_step(pos, vel, target, k, c, h);
-    }
-    (pos, vel)
+/// `dt` seconds of a damped spring, solved, so that frames of any length lie on one path.
+///
+/// `k` and `c` are picked for steps of [`STEP`], each `vel += (k * (target - pos) - c * vel) * STEP`
+/// and then `pos += vel * STEP`. They draw the path of a spring a little quicker than `k` and `c` name.
+/// The step is linear, and the logarithms of its two eigenvalues are that spring's swing and damping:
+/// this solves it. The steps run half of one ahead of it.
+pub fn spring_advance(pos: f64, vel: f64, target: f64, k: f64, c: f64, dt: f64) -> (f64, f64) {
+    let drag = c * STEP;
+    debug_assert!(drag < 1.0, "a spring too stiff for its step");
+    // The eigenvalues are `mean` plus and minus the root of `bend`.
+    let mean = 1.0 - (drag + k * STEP * STEP) / 2.0;
+    let bend = mean * mean - (1.0 - drag);
+    let turn = bend.abs().sqrt() / mean;
+    let slows = -(1.0 - drag).ln() / 2.0 / STEP;
+    let (same, rest, pull) = if turn < 1e-6 {
+        let left = (-slows * dt).exp();
+        (left, left * dt, slows * slows)
+    } else if bend < 0.0 {
+        let (left, swing) = ((-slows * dt).exp(), turn.atan() / STEP);
+        let (sin, cos) = (swing * dt).sin_cos();
+        (
+            left * cos,
+            left * sin / swing,
+            slows * slows + swing * swing,
+        )
+    } else {
+        // Over-damped: no swing, a slow part and a fast one.
+        let gap = turn.atanh() / STEP;
+        let [slow, fast] = [gap - slows, -gap - slows].map(|by| (by * dt).exp());
+        let (same, rest) = ((slow + fast) / 2.0, (slow - fast) / 2.0 / gap);
+        (same, rest, slows * slows - gap * gap)
+    };
+    let away = pos - target;
+    (
+        target + same * away + rest * (vel + slows * away),
+        same * vel - rest * (pull * away + slows * vel),
+    )
 }
 
 /// Refused-move recoil: the kick against the push, design units/s. A velocity, not a
@@ -294,6 +312,77 @@ mod tests {
             p.is_finite() && v.is_finite() && p > 0.0 && p < 2.0,
             "{p}/{v}"
         );
+    }
+
+    /// Where a spring from 0 to 1 is `later` than 50, 100, 220 and 400 ms, in `frames`, which repeat.
+    fn walk((k, c): (f64, f64), frames: &[f64], later: f64) -> [f64; 4] {
+        [0.05, 0.1, 0.22, 0.4].map(|end| {
+            let (mut s, mut t) = (Spring::rest(0.0), 0.0);
+            for dt in frames.iter().cycle() {
+                let dt = dt.min(end + later - t);
+                if dt < 1e-9 {
+                    break;
+                }
+                s.step(1.0, k, c, dt);
+                t += dt;
+            }
+            s.pos
+        })
+    }
+
+    /// A spring is in one place at one time whatever the frames are, and the path is the one that its
+    /// numbers were picked for: `at` is where steps of [`STEP`] have it, half a step ahead.
+    #[test]
+    fn a_spring_takes_one_path_at_every_frame_rate() {
+        let spec = |response, damping| SpringSpec { response, damping }.kc();
+        let (focus, press) = (springs::FOCUS.kc(), springs::PRESS.kc());
+        let (ahead, behind) = (spec(0.18, 0.85), spec(0.36, 0.62));
+        let springs = [
+            ("the plate", focus, [0.323635, 0.702416, 1.005090, 1.001545]),
+            ("its front", ahead, [0.626766, 0.931819, 1.000258, 1.000001]),
+            ("its back", behind, [0.291863, 0.703309, 1.073207, 0.997836]),
+            ("a press", press, [0.803132, 1.045008, 0.998310, 0.999997]),
+            (
+                "the tray",
+                (TRAY_K, TRAY_C),
+                [0.311335, 0.665325, 0.975952, 1.000975],
+            ),
+        ];
+        let even = [60.0, 30.0, 40.0, 90.0, 120.0, 144.0, 240.0].map(|hz: f64| vec![1.0 / hz]);
+        let uneven = vec![0.011, 0.023, 0.016, 0.009];
+        let apart =
+            |a: [f64; 4], b: [f64; 4]| (0..4).map(|i| (a[i] - b[i]).abs()).fold(0.0, f64::max);
+        for (name, kc, at) in springs {
+            let by = apart(walk(kc, &even[0], STEP / 2.0), at);
+            assert!(by < 0.005, "{name} is {by} off its path");
+            let first = walk(kc, &even[0], 0.0);
+            for frames in even.iter().chain([&uneven]) {
+                let by = apart(walk(kc, frames, 0.0), first);
+                assert!(by < 0.002, "{name} is {by} off in frames of {frames:?}");
+            }
+        }
+    }
+
+    /// A long frame does what short ones do, from any place at any speed, whether the spring swings,
+    /// creeps or neither, and its speed is what its place changes by. A frame of no time is none.
+    #[test]
+    fn a_long_frame_is_as_good_as_short_ones() {
+        let critical = 20.0 * (2.0 - 20.0 * STEP);
+        for (k, c) in [
+            (200.0, 24.0),
+            (260.0, 13.0),
+            (400.0, critical),
+            (200.0, 90.0),
+        ] {
+            let go = |(pos, vel), dt| spring_advance(pos, vel, 7.0, k, c, dt);
+            let from = (3.0, -40.0);
+            let (pos, vel) = go(from, 0.05);
+            let (p, v) = [0.02, 0.001, 0.029].into_iter().fold(from, go);
+            assert!((p - pos).abs() < 1e-6 && (v - vel).abs() < 1e-6, "{k}/{c}");
+            let on = go((pos, vel), 1e-6).0;
+            assert!(((on - pos) / 1e-6 - vel).abs() < 1e-2, "{k}/{c}: {vel}");
+            assert_eq!(go(from, 0.0), from);
+        }
     }
 
     #[test]

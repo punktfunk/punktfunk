@@ -993,8 +993,8 @@ fn a_row_closes_up_by_the_rules() {
             tree.set(*card, Attr::Enter(Some(Enter::Card(i))));
             tree.set(*card, Attr::Id(Some(format!("card {i}"))));
         }
-        // The row and each card in it take a last quarter of a unit.
-        let mut w = Walk::new(tree, 1.0, false, 0.5);
+        // The row and each card in it take a last quarter of a unit while they still move.
+        let mut w = Walk::new(tree, 1.0, false, 0.55);
         w.settle();
         for _ in 0..2 {
             w.go(MenuDir::Right);
