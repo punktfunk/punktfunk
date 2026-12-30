@@ -65,6 +65,8 @@ const NAV_SLIDE_DP: f64 = 36.0;
 const NAV_ENTER_SCALE: f64 = 0.985;
 /// Outgoing/revealed scale. Deeper than enter: the screen being left reads further away.
 const NAV_EXIT_SCALE: f64 = 0.96;
+/// Start scale of a title's page, which its picture fills. Over 1, so the picture never shows an edge.
+const TITLE_ENTER_SCALE: f64 = 1.03;
 /// Revealed-screen alpha at the start of a pop. Not 0: it was already behind the leaving screen.
 const NAV_REVEAL_ALPHA: f64 = 0.4;
 /// Spring position at which non-Back input is accepted. Position, not elapsed time:
@@ -1816,10 +1818,16 @@ impl Shell {
         if ev == MenuEvent::Confirm {
             self.dip();
         }
-        self.menu_event(ev)
+        let depth = self.stack.len();
+        let pulse = self.menu_event(ev);
+        // X on a cover opens its title's page, and dips that cover as OK does.
+        if ev == MenuEvent::Tertiary && self.stack.len() > depth {
+            self.stack[depth - 1].view_mut().press();
+        }
+        pulse
     }
 
-    /// [`Self::handle_menu`] without the Confirm dip.
+    /// [`Self::handle_menu`] without the dip.
     fn menu_event(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
         self.last_input = Instant::now();
         self.trying = None;

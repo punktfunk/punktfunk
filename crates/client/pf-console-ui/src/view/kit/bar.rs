@@ -387,9 +387,12 @@ pub(crate) fn Bar(
     pads: Option<Pads>,
     host: Option<OnHost>,
     person: Option<Person>,
-    /// The page's room is a title's picture: the tabs stand in a pill.
+    /// The page's room is a title's picture.
     #[props(default)]
     on_picture: bool,
+    /// The tabs stand in a pill, as they do on a picture. While a page takes the place of theirs they go
+    /// by the page that they belong to, or the pill would move them on their way out.
+    in_pill: Option<bool>,
     /// The roots as whose strength the tabs show, while a page that was pushed comes or goes.
     tabs_as: Option<FadesAs>,
     /// Another tab, or a press on the current one. Without it the tabs take no focus.
@@ -451,9 +454,10 @@ pub(crate) fn Bar(
     );
     let inset = area().edge();
     let step = usize::from(narrow);
+    let in_pill = in_pill.unwrap_or(on_picture);
     let strip = rsx! {
         Strip {
-            tabs, at, narrow, on_picture, ontab, onpick,
+            tabs, at, narrow, in_pill, ontab, onpick,
             onwide: move |(i, w): (usize, f64)| {
                 if runs.peek().get(i) != Some(&w) {
                     let mut runs = runs.write();
@@ -464,7 +468,7 @@ pub(crate) fn Bar(
             },
         }
     };
-    let (lead, tail) = match on_picture {
+    let (lead, tail) = match in_pill {
         true => (PILL_LEFT[step], 2.0 * (PILL_PAD[step] - TAB_PAD[step])),
         false => (inset - TAB_PAD[step], 0.0),
     };
@@ -580,7 +584,7 @@ fn Strip(
     tabs: Vec<String>,
     at: usize,
     narrow: bool,
-    on_picture: bool,
+    in_pill: bool,
     ontab: Option<EventHandler<usize>>,
     onpick: Option<EventHandler<()>>,
     /// How wide a tab is.
@@ -589,7 +593,7 @@ fn Strip(
     let step = usize::from(narrow);
     let last = tabs.len().saturating_sub(1);
     let to = move |i: usize| ontab.iter().for_each(|f| f.call(i));
-    let end = on_picture.then(|| {
+    let end = in_pill.then(|| {
         rsx! { column { width: PILL_PAD[step] - TAB_PAD[step] - TAB_GAP } }
     });
     let go = move |e: Event<MenuDir>| {
@@ -605,7 +609,7 @@ fn Strip(
     };
     rsx! {
         column { least: 0.0,
-            if on_picture {
+            if in_pill {
                 paint {
                     pin: Pin { x: Align::Fill, y: Align::Middle, air: 0.0 },
                     height: PILL_H[step],

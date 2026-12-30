@@ -7,6 +7,7 @@
 //! What it does and says of a title is [`TitleMenu`]'s, whose rows open over the page with Y.
 //! [`view`] is what it looks like.
 
+use crate::anim::FOCUS_RESTS;
 use crate::art::pictures::{Behind, TitleArt};
 use crate::art::{ArtBudget, Covers, Pic};
 use crate::glyphs::{Hint, HintKey};
@@ -27,7 +28,7 @@ pub(crate) mod view;
 /// what the last one showed.
 pub(crate) type SharedArt = Rc<RefCell<TitleArt>>;
 
-/// What the title's picture is called on each page that shows it ([`flies_as`]).
+/// What the title's cover is called on each page that shows it ([`flies_as`]).
 ///
 /// [`flies_as`]: crate::render::Attr::FliesAs
 pub(crate) fn flies_as(id: &str) -> String {
@@ -45,7 +46,8 @@ pub(crate) struct Pictures {
 /// The pictures of one title that its page draws large, and the wait for that title.
 pub(crate) struct Large {
     art: SharedArt,
-    /// What is behind the page. It stays while a sharper one is on its way.
+    /// What is behind the page: nothing until its picture is there, which stays while a sharper one is on
+    /// its way.
     room: Behind,
     /// The title's logo. `Some(None)`: it is on its way.
     logo: Option<Option<Pic>>,
@@ -81,7 +83,7 @@ pub(crate) struct TitlePage {
 /// What the last frame drew.
 pub(crate) struct Seen {
     k: f64,
-    /// From the corner of the page to the far corner of the screen, px.
+    /// The size of the page at rest, px.
     page: Option<(f32, f32)>,
 }
 
@@ -122,8 +124,7 @@ impl TitlePage {
 
     /// A picture lies behind the page, so what lies over it is dark glass.
     pub(crate) fn on_picture(&self) -> bool {
-        let game = &self.about.game;
-        self.large.behind(game, self.cover().as_ref()) != Behind::Nothing
+        self.large.room != Behind::Nothing
     }
 
     fn cover(&self) -> Option<Pic> {
@@ -143,13 +144,9 @@ impl TitlePage {
         covers.saw(one, vec![0]);
         covers.sync(ctx.library, &self.about.host.fp_hex, one, &[0]);
         covers.frame = covers.frame.wrapping_add(1);
-        if let Some((w, h)) = seen.page {
-            let past = ctx.ui.past.get();
-            let screen = (
-                f64::from(w) + past[0] * seen.k,
-                f64::from(h) + past[1] * seen.k,
-            );
-            (self.large).ask(&game, (screen, seen.k), ctx.library, budget, ctx.t);
+        if let Some(page) = seen.page {
+            let screen = (whole(page, seen.k, ctx), seen.k);
+            (self.large).ask(&game, screen, ctx.library, budget, ctx.t);
         }
     }
 }
@@ -157,7 +154,11 @@ impl TitlePage {
 impl Large {
     /// What `art` has of `game` already.
     pub(crate) fn new(art: SharedArt, game: &LibraryGame) -> Large {
-        let (room, logo) = pictures_of(&mut art.borrow_mut(), game, None);
+        let (behind, logo) = pictures_of(&mut art.borrow_mut(), game, None);
+        let room = match behind {
+            Behind::Waits => Behind::Nothing,
+            there => there,
+        };
         Large { art, room, logo }
     }
 
@@ -184,23 +185,19 @@ impl Large {
     fn has_wide(&self, game: &LibraryGame) -> bool {
         self.art.borrow().can(game, ArtKind::Wide)
     }
+}
 
-    /// What is behind a page about `game`. Until a wide picture has come that is the title's `cover`, so
-    /// that the picked cover flies here from the first frame on.
-    fn behind(&self, game: &LibraryGame, cover: Option<&Pic>) -> Behind {
-        match (&self.room, cover) {
-            (Behind::Waits, Some(cover)) if self.has_wide(game) => {
-                Behind::Picture(cover.clone(), None)
-            }
-            (room, _) => room.clone(),
-        }
-    }
+/// The size of the whole screen around a page of `room`, px: under the bars and the insets too.
+pub(crate) fn whole(room: (f32, f32), k: f64, ctx: &Ctx) -> (f64, f64) {
+    let [left, top, right, foot] = ctx.ui.past.get().map(|side| side * k);
+    let (w, h) = (f64::from(room.0), f64::from(room.1));
+    (w + left + right, h + top + foot)
 }
 
 /// What a page about `game` has behind it, and the logo on that: `Some(None)` while it is on its way.
 /// With the size of the `screen`, px, and its scale it asks `art` for both. A blurred cover shows no
 /// picture that a logo belongs on.
-fn pictures_of(
+pub(crate) fn pictures_of(
     art: &mut TitleArt,
     game: &LibraryGame,
     screen: Option<((f64, f64), f64)>,
@@ -217,6 +214,37 @@ fn pictures_of(
         logo.map(|p| Pic(p.image.clone()))
     });
     (behind, logo)
+}
+
+/// Asks for the pictures of the page that a press on the title in focus would open, so that they are
+/// there before the press.
+#[derive(Default)]
+pub(crate) struct Ahead {
+    /// The title in focus, by its id, and since when.
+    on: Option<(String, f64)>,
+}
+
+impl Ahead {
+    /// Once a frame, with the `game` in focus on a page of `room`, px, at scale `k`. Comes before what
+    /// else the page wants of `art`: the title in focus is the last to go without.
+    pub(crate) fn frame(
+        &mut self,
+        art: &SharedArt,
+        game: Option<&LibraryGame>,
+        (room, k): (Option<(f32, f32)>, f64),
+        ctx: &Ctx,
+    ) {
+        let on = self.on.take();
+        let (Some(game), Some(room)) = (game, room) else {
+            return;
+        };
+        let on = on.filter(|on| on.0 == game.id);
+        let (id, since) = on.unwrap_or_else(|| (game.id.clone(), ctx.t));
+        if ctx.t - since >= FOCUS_RESTS {
+            pictures_of(&mut art.borrow_mut(), game, Some((whole(room, k, ctx), k)));
+        }
+        self.on = Some((id, since));
+    }
 }
 
 impl ScreenState for TitlePage {

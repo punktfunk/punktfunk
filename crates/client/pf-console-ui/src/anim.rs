@@ -164,17 +164,23 @@ pub mod springs {
         response: 0.38,
         damping: 0.72,
     };
-    /// A picture on its way from the page that leaves to the one that comes, as a cover to its title's
-    /// page and to the wait for a launch. Long and loose next to the rest: it crosses much of the
-    /// screen and changes its size on the way, and the eye has to follow both.
-    pub const LAUNCH: SpringSpec = SpringSpec {
-        response: 0.75,
-        damping: 0.72,
+    /// A title's page arriving, and a cover on its way there or to the wait for a launch: the two land
+    /// together. It sets off as [`FOCUS`] does: 69 % of the way in 0.1 s, 97 % in 0.2 s, at rest in
+    /// 0.4 s. It runs 0.2 % past its goal, a pixel on 600: a large picture settles and does not swing.
+    pub const ARRIVE: SpringSpec = SpringSpec {
+        response: 0.30,
+        damping: 0.85,
     };
 }
 
 /// How far a press dips the pressed element.
 pub const PRESS_SCALE: f64 = 0.97;
+
+/// How long focus stays on one thing before what a press on it would show is fetched, seconds. A held
+/// direction steps every 0.16 s ([`MENU_REPEAT_INTERVAL`]), and stops at nothing for this long.
+///
+/// [`MENU_REPEAT_INTERVAL`]: pf_client_core::menu_nav::MENU_REPEAT_INTERVAL
+pub const FOCUS_RESTS: f64 = 0.2;
 
 /// A scroll that a finger let go of.
 pub mod coast {
@@ -285,6 +291,13 @@ pub mod entrances {
         window: 0.42,
         stagger: 0.055,
         cap: 0.33,
+    };
+    /// The words of a page about one title: its name, the facts, the buttons, the blocks. As [`ROWS`],
+    /// but short enough that the fourth stands within 0.45 s of the press.
+    pub const PARTS: EntranceSpec = EntranceSpec {
+        window: 0.29,
+        stagger: 0.045,
+        cap: 0.135,
     };
 }
 

@@ -392,6 +392,13 @@ impl Picture {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How large each picture is that was drawn since a test last took these, and the place that it filled.
+    pub(crate) static DREW: std::cell::RefCell<Vec<(skia_safe::ISize, Rect)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl Painter for Picture {
     fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
         (0.0, 0.0)
@@ -407,6 +414,12 @@ impl Painter for Picture {
         let wide = self.wide.as_ref().filter(|_| at.open > 0.0);
         if front.is_none() && wide.is_none() {
             return;
+        }
+        #[cfg(test)]
+        for (pic, there) in [(front, 1.0 - at.open), (wide, at.open)] {
+            if let Some(pic) = pic.filter(|_| there > 0.5) {
+                DREW.with_borrow_mut(|all| all.push((pic.0.dimensions(), rect)));
+            }
         }
         let draw = |canvas: &Canvas| {
             let rr = rounded(rect, self.corners, at.open, k);

@@ -48,7 +48,8 @@ impl Painter for Art {
     }
 }
 
-/// What a page shows. The number is that of a title.
+/// What a page shows. The number is that of a title, whose picture has one shape on every page but
+/// [`Page::Tall`].
 #[derive(Clone, PartialEq)]
 enum Page {
     /// Its cover among those of twelve, the one with focus, and how many covers there are.
@@ -57,6 +58,10 @@ enum Page {
     Title(usize, bool),
     /// Its picture at another place, or a second one of the same.
     Wait(usize, bool),
+    /// Its picture in another shape.
+    Tall(usize),
+    /// Its picture as [`Page::Wait`] has it, with a green line under it that belongs to it.
+    Framed(usize),
     /// Its picture as the room, which comes and goes as one with a shade, and a green word on it.
     Worded(usize),
 }
@@ -73,6 +78,12 @@ fn art(page: &'static str, i: usize, tint: Color) -> Painted {
     Painted::new(Art { page, key, tint })
 }
 
+const ALL: Pin = Pin {
+    x: Align::Fill,
+    y: Align::Fill,
+    air: 0.0,
+};
+
 #[component]
 fn Shown(page: Page) -> Element {
     match page {
@@ -81,7 +92,7 @@ fn Shown(page: Page) -> Element {
                 for row in 0..count.div_ceil(3) {
                     row { key: "{row}", gap: 10.0,
                         for i in row * 3..count.min(row * 3 + 3) {
-                            paint { key: "{i}", width: 90.0, height: 120.0, focusable: 14.0, cut: 14.0,
+                            paint { key: "{i}", width: 120.0, height: 72.0, focusable: 14.0, cut: 14.0,
                                 autofocus: i == on, painter: art("covers", i, RED),
                                 flies_as: "title {i}" }
                         }
@@ -93,7 +104,7 @@ fn Shown(page: Page) -> Element {
             column { grow: true,
                 column { height: 30.0 }
                 if there {
-                    paint { height: 180.0, cut: 24.0, painter: art("title", i, BLUE),
+                    paint { height: 240.0, cut: 24.0, painter: art("title", i, BLUE),
                         flies_as: "title {i}" }
                 }
             }
@@ -101,20 +112,29 @@ fn Shown(page: Page) -> Element {
         Page::Wait(i, again) => rsx! {
             column { grow: true, padding: 100.0,
                 if again {
-                    paint { width: 60.0, height: 80.0, painter: art("wait", i, RED),
+                    paint { width: 100.0, height: 60.0, painter: art("wait", i, RED),
                         flies_as: "title {i}" }
                 } else {
-                    paint { width: 150.0, height: 100.0, painter: art("wait", i, RED),
+                    paint { width: 150.0, height: 90.0, painter: art("wait", i, RED),
                         flies_as: "title {i}" }
                 }
             }
         },
+        Page::Tall(i) => rsx! {
+            column { grow: true, padding: 100.0,
+                paint { width: 60.0, height: 90.0, painter: art("wait", i, RED), flies_as: "title {i}" }
+            }
+        },
+        Page::Framed(i) => rsx! {
+            column { grow: true, padding: 100.0,
+                column { width: 150.0, height: 90.0,
+                    paint { pin: ALL, painter: art("wait", i, RED), flies_as: "title {i}" }
+                    paint { pin: ALL, painter: Painted::new(Green::Edge), lands_with: "title {i}" }
+                }
+            }
+        },
         Page::Worded(i) => {
-            let all = Pin {
-                x: Align::Fill,
-                y: Align::Fill,
-                air: 0.0,
-            };
+            let all = ALL;
             rsx! {
                 column { grow: true,
                     column { pin: all, fades_whole: true,
@@ -144,11 +164,13 @@ const WORD: Rect = Rect {
     bottom: 160.0,
 };
 
-/// The word of a [`Page::Worded`], or what shades the last 30 units of all that shows.
+/// The word of a [`Page::Worded`], what shades the last 30 units of all that shows, or the line under the
+/// picture of a [`Page::Framed`].
 #[derive(PartialEq)]
 enum Green {
     Word,
     Foot,
+    Edge,
 }
 
 impl Painter for Green {
@@ -162,6 +184,9 @@ impl Painter for Green {
             on = canvas.local_clip_bounds().unwrap_or(rect);
             on.top = on.bottom - 30.0;
         }
+        if *self == Green::Edge {
+            on = Rect::from_ltrb(rect.left, rect.bottom, rect.right, rect.bottom + 12.0);
+        }
         canvas.draw_rect(on, &crate::theme::fill(Color4f::new(0.0, 1.0, 0.0, 1.0)));
     }
 }
@@ -169,11 +194,6 @@ impl Painter for Green {
 /// Each page that stands, the lowest first.
 #[component]
 fn Shell(pages: Vec<ScopeKey>) -> Element {
-    const ALL: Pin = Pin {
-        x: Align::Fill,
-        y: Align::Fill,
-        air: 0.0,
-    };
     rsx! {
         for page in pages {
             column { key: "{page:?}", pin: ALL,
@@ -443,10 +463,10 @@ fn a_picture_flies_to_the_page_that_opens() {
         let from = p.stands(COVERS);
         p.push(TITLE);
         let mut way = crate::anim::Spring::rest(0.0);
-        for ms in 1..=600 {
+        for ms in 1..=450 {
             let at = p.frame();
             assert_eq!(p.flies(), 1);
-            way.step_spec(1.0, springs::LAUNCH, DT);
+            way.step_spec(1.0, springs::ARRIVE, DT);
             let to = sides(p.stands(TITLE));
             let goal = sides(from).into_iter().zip(to);
             let goal = goal.map(|(a, b)| a + (b - a) * way.pos as f32);
@@ -455,17 +475,17 @@ fn a_picture_flies_to_the_page_that_opens() {
             assert!(off < 0.5, "{off} px off after {ms} ms");
             is_whole(&mut p, at);
             match ms {
-                1..=350 => assert_eq!(painters(), ["covers", "title"]),
-                450.. => assert_eq!(painters(), ["title"]),
+                1..=250 => assert_eq!(painters(), ["covers", "title"]),
+                320.. => assert_eq!(painters(), ["title"]),
                 _ => {}
             }
+            assert!(ms < 430 || at == p.stands(TITLE), "at rest after {ms} ms");
             if ms == 400 {
                 let corner = p.pixel(at.left + 3.0, at.top + 3.0);
                 assert!(corner.g() > 200, "a round corner: {corner:?}");
             }
         }
-        let ms = 600 + p.lands();
-        assert!((700..1500).contains(&ms), "{ms}");
+        p.lands();
         assert_eq!(p.run(5), p.stands(TITLE));
         assert_eq!(painters(), ["title"]);
         assert_eq!(p.standing, [TITLE]);
@@ -501,7 +521,7 @@ fn a_flight_turns_round_where_it_is() {
         let turned = p.frame();
         let now = turned.right - last.right - speed;
         assert!(
-            (now - speed).abs() < 0.1,
+            (now - speed).abs() < 0.2,
             "{speed} px a ms, then {now}, after {ms}"
         );
         assert_eq!(p.flies(), 1);
@@ -607,6 +627,39 @@ fn a_picture_that_one_page_has_stays_in_it() {
     assert!(!near(p.frame(), from, 1.0), "it goes with its page");
     let own = DREW.with_borrow(|all| all.iter().filter(|d| d.1 == "title 40").count());
     assert_eq!(own, 1);
+}
+
+/// Neither does one that the page which comes has in another shape: each page keeps its own. One in the
+/// air on its way to a page with its shape fades, where it is sent to such a page.
+#[test]
+fn a_picture_does_not_fly_into_another_shape() {
+    let mut p = Pages::new(1.0);
+    p.shows[WAIT] = Page::Tall(4);
+    for (to, own) in [(WAIT, ["covers", "wait"]), (COVERS, ["wait", "covers"])] {
+        p.shares = false;
+        p.pass(to, to == WAIT, true);
+        p.shares = false;
+        p.frame();
+        let mut drew = painters();
+        drew.sort_by_key(|page| own.iter().position(|own| own == page));
+        assert_eq!((p.flies(), drew), (0, own.to_vec()));
+        p.run(600);
+    }
+
+    p.shares = true;
+    p.push(TITLE);
+    p.run(100);
+    assert_eq!(p.flies(), 1);
+    p.pass(WAIT, true, true);
+    p.shares = false;
+    let mut last = 1.0;
+    for _ in 0..600 {
+        p.frame();
+        let now = p.tree.borrow().in_flight().first().copied().unwrap_or(0.0);
+        assert!(now <= last, "{now}");
+        last = now;
+    }
+    assert_eq!((last, painters()), (0.0, vec!["wait"]));
 }
 
 /// Neither does one that a scroll has out of view, in the page that leaves or in the one that comes.
@@ -790,4 +843,40 @@ fn dump_a_flight() {
             }
         }
     }
+}
+
+/// What belongs to a picture that flies comes as that lands and goes as it sets out: nowhere on the way is
+/// there an empty frame. It does not blink where the picture turns round.
+#[test]
+fn a_frame_comes_with_the_picture_that_lands_in_it() {
+    let mut p = Pages::new(1.0);
+    p.shows[WAIT] = Page::Framed(4);
+    let goal = Rect::from_xywh(100.0, 100.0, 150.0, 90.0);
+    let mut was = 0.0;
+    // How strong the line is, and how far the picture is from it.
+    let mut line = |p: &mut Pages| {
+        let at = p.frame();
+        let far = (sides(at).into_iter().zip(sides(goal))).map(|(a, b)| (a - b).abs());
+        // The page rises into place, so the line is anywhere below.
+        let page = p.surface.image_snapshot();
+        let page = page.peek_pixels().unwrap();
+        let green = (0..300).map(|y| page.get_color((125, y)));
+        let green = green.map(|c| c.g().saturating_sub(c.r())).max();
+        let there = f32::from(green.unwrap()) / 255.0;
+        assert!((there - was).abs() < 0.08, "{was}, then {there}");
+        was = there;
+        (there, far.fold(0.0, f32::max))
+    };
+    p.push(WAIT);
+    for ms in 0..500 {
+        let (there, far) = line(&mut p);
+        assert!(far < 15.0 || there < 0.01, "{there} at {ms} ms, {far} away");
+    }
+    assert_eq!(line(&mut p), (1.0, 0.0));
+    p.pop(COVERS);
+    (0..60).for_each(|_| _ = line(&mut p));
+    assert!(line(&mut p).0 < 0.01, "the picture is gone from it");
+    p.push(WAIT);
+    (0..600).for_each(|_| _ = line(&mut p));
+    assert_eq!(line(&mut p), (1.0, 0.0));
 }

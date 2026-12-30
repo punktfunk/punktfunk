@@ -8,6 +8,9 @@
 //! laid out, [`Tree::fly`] looks for the same keys in it and has a [`Flight`] for each that it finds.
 //! A flight keeps where it is and how fast it goes, and only its goal changes: so it goes on from
 //! there when it is sent back, or to a third page.
+//!
+//! A picture flies only between two places of one shape ([`one_shape`]): drawn in another one it would be
+//! cut anew in each frame. Two pages that have it in two shapes each draw their own.
 
 use super::motion::{stands, Moved};
 use super::tree::{Kind, Scope, Tree};
@@ -20,6 +23,13 @@ use taffy::{NodeId, TraversePartialTree};
 
 /// The left, top, right and bottom side of a picture on screen, and its corner, px.
 type Place = [f64; 5];
+
+/// Whether both places have one shape. The sides of a place are whole pixels, which is less than 2 % of any
+/// cover.
+fn one_shape(a: Place, b: Place) -> bool {
+    let [a, b] = [a, b].map(|p| (p[2] - p[0]) / (p[3] - p[1]));
+    (a / b - 1.0).abs() < 0.02
+}
 
 #[derive(Default)]
 pub(super) struct Flights {
@@ -96,6 +106,21 @@ impl Flight {
         Rect::from_ltrb(left, top, right.max(left), bottom.max(top))
     }
 
+    /// How far it is there where it would stand at `place`, 0–1: not at all from a tenth of its width away.
+    fn there(&self, place: Rect) -> f32 {
+        let at = self.rect();
+        let sides = [
+            at.left - place.left,
+            at.top - place.top,
+            at.right - place.right,
+            at.bottom - place.bottom,
+        ];
+        let far = sides
+            .iter()
+            .fold(0.0, |most: f32, side| most.max(side.abs()));
+        (1.0 - far / (place.width() * 0.1).max(1.0)).max(0.0)
+    }
+
     /// Whether the node that it is drawn for is `node`, or in it.
     pub(super) fn is_in(&self, node: NodeId) -> bool {
         self.around.contains(&node)
@@ -123,12 +148,17 @@ impl Flight {
     fn step(&mut self, dt: f64) {
         self.drawn.take();
         for (now, goal) in self.now.iter_mut().zip(self.goal) {
-            now.step_spec(goal, springs::LAUNCH, dt);
-            now.settle(goal, 0.25, 4.0);
+            now.step_spec(goal, springs::ARRIVE, dt);
+        }
+        // All of it lands at once: a side that did so by itself would change the picture's shape.
+        let near =
+            |(now, goal): (&Spring, f64)| (now.pos - goal).abs() < 0.25 && now.vel.abs() < 4.0;
+        if self.now.iter().zip(self.goal).all(near) {
+            self.now = self.goal.map(Spring::rest);
         }
         fade(&mut self.strength, !self.lost, (TRAY_K, TRAY_C), dt);
         for d in &mut self.drawings {
-            fade(&mut d.there, d.stays, springs::LAUNCH.kc(), dt);
+            fade(&mut d.there, d.stays, springs::ARRIVE.kc(), dt);
         }
         // Nothing shows of what is under a whole one.
         let whole = |d: &Drawing| d.stays && d.there.pos == 1.0;
@@ -208,6 +238,13 @@ impl Flight {
         }
         canvas.restore();
     }
+}
+
+/// How far the picture `key` is there where it would stand at `place` on screen: all of it where it is not
+/// in the `air` ([`super::Attr::LandsWith`]).
+pub(super) fn landed(air: &[Flight], key: Option<&String>, place: Rect) -> f32 {
+    let flight = key.and_then(|key| air.iter().find(|f| f.key == *key));
+    flight.map_or(1.0, |f| f.there(place))
 }
 
 /// Steps `strength` to 1 or to 0, where it rests once it first gets there: one that swings about its
@@ -292,7 +329,7 @@ impl Tree {
     }
 
     /// Sends each picture in the air, and each that was `noted`, to where `page` has it: of several with
-    /// one key the first. One in the air that `page` does not show is lost.
+    /// one key the first. One in the air that `page` does not show in its shape is lost.
     fn send_pictures(
         &self,
         flights: &mut Flights,
@@ -305,7 +342,8 @@ impl Tree {
         let has = |key: &str| shown.iter().copied().find(|n| self.has(*n, key));
         for (key, at, drawing) in noted {
             let flies = flights.air.iter().any(|f| f.key == key);
-            let to = has(&key).filter(|to| !self.stays(*to, page, at, k));
+            let place = |to| self.goal(to, page, k).filter(|to| one_shape(at, *to));
+            let to = has(&key).filter(|to| place(*to).is_some() && !self.stays(*to, page, at, k));
             if !flies && to.is_some() {
                 flights.air.push(Flight::new(key, at, drawing));
             }
@@ -333,14 +371,21 @@ impl Tree {
         })
     }
 
+    /// Where `page` has its picture `to` once it stands.
+    fn goal(&self, to: NodeId, page: ScopeKey, k: f64) -> Option<Place> {
+        let on = self.scope(page)?;
+        Some(self.place_of(to, on, Some(on.root), k))
+    }
+
     /// Sends `f` to the node `to` of `page`, or has it lost.
     fn send(&self, f: &mut Flight, to: Option<NodeId>, page: ScopeKey, k: f64) {
         f.lost = true;
         let Some((to, on)) = to.zip(self.scope(page)) else {
             return;
         };
-        if let Some((_, painted)) = self.picture(to) {
-            let goal = self.place_of(to, on, Some(on.root), k);
+        let goal = self.goal(to, page, k);
+        let goal = goal.filter(|goal| one_shape(f.goal, *goal));
+        if let Some((goal, (_, painted))) = goal.zip(self.picture(to)) {
             f.send(goal, self.drawing(to, painted, page, on));
         }
     }

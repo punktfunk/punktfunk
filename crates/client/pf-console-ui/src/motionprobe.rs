@@ -3,7 +3,7 @@
 //!
 //! - Nothing jumps: no side of a thing changes its speed by more than a spring or a finger does. So
 //!   a spring that gets a new goal keeps its speed.
-//! - Nothing blinks, and no focus plate comes from nowhere.
+//! - Nothing blinks, and no focus plate comes from nowhere, but with the thing that it lies on.
 //! - Nothing but the end of the screen cuts a plate on its way from one scroll to another.
 //! - A plate that has come to rest on a thing stays on it, wherever that thing goes.
 //! - What rests stands on whole pixels.
@@ -71,7 +71,13 @@ impl Rules {
                     n.starts_with("plate").then(|| apart(*r, *rect))
                 };
                 let from = self.was[1].iter().filter_map(near).fold(f32::MAX, f32::min);
-                if plate && !self.reduced && from < f32::MAX && from > 40.0 * self.k {
+                // What it lies on was not to be seen before either: the two come together.
+                let came = |(n, (r, _)): (&String, &(Rect, f32))| {
+                    let there = self.was[1].get(n).is_some_and(|was| was.1 > 0.02);
+                    !n.starts_with("plate") && !there && apart(*rect, *r) < 1.0
+                };
+                let alone = plate && !self.reduced && !now.iter().any(came);
+                if alone && from < f32::MAX && from > 40.0 * self.k {
                     broken.push(("a plate comes from nowhere".into(), from));
                 }
                 continue;

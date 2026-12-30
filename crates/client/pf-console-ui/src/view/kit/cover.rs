@@ -129,16 +129,21 @@ pub(crate) fn Cover(
                 }
             },
             onactivate: call(onpick),
-            paint { pin: all, numbers: numbers.clone(), painter: Painted::new(Under(framed.clone())) }
+            paint {
+                pin: all,
+                numbers: numbers.clone(),
+                painter: Painted::new(Under(framed.clone())),
+                lands_with: flies_as.clone(),
+            }
             // This node draws the picture and nothing else, so it can fly by itself.
             paint {
                 pin: all,
                 cut: round,
-                flies_as,
+                flies_as: flies_as.clone(),
                 numbers: numbers.clone(),
                 painter: Painted::new(picture),
             }
-            paint { pin: all, numbers, painter: Painted::new(Over(framed)) }
+            paint { pin: all, numbers, painter: Painted::new(Over(framed)), lands_with: flies_as }
         }
     }
 }

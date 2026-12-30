@@ -97,10 +97,6 @@ fn Rows(
     };
     let high = cover_height(first_h, width());
     let dark = head.as_ref().is_some_and(|h| h.behind != Behind::Nothing);
-    // The picture of the title in focus goes with a person to the title's page. It is sharp behind this
-    // page already, or else on the cover.
-    let sharp = (head.as_ref()).is_some_and(|h| matches!(h.behind, Behind::Picture(..)));
-    let in_room = on.filter(|_| sharp).map(|(row, _)| row) == Some(0);
     let picture = head.is_some();
     let mut shelves = cut.rows.iter().enumerate().map(|(r, row)| {
         let (id, first) = (row.key.id(), row.key == Key::Continue);
@@ -130,7 +126,7 @@ fn Rows(
             _ => None,
         };
         let flies = match here {
-            Some(Item::Title(i)) if !in_room => titles.get(i).map(|t| flies_as(&t.id)),
+            Some(Item::Title(i)) => titles.get(i).map(|t| flies_as(&t.id)),
             _ => None,
         };
         let loading = (first && loads).then(|| pf_l10n::client::lib_loading().to_owned());
@@ -182,7 +178,7 @@ fn Rows(
             rsx! {
                 PicturePage {
                     behind,
-                    flies_as: flies_as.filter(|_| in_room),
+                    flies_as,
                     past,
                     name,
                     logo,
@@ -381,7 +377,7 @@ impl Drawn for Home {
             .iter()
             .filter(|n| n.split_once(' ').is_some_and(|n| n.0 == first));
         let cover = covers.find_map(|n| tree.drawn(n)).map(|rect| rect.height());
-        let page = tree.room_from(PAGE).map(|r| (r.width(), r.height()));
+        let page = tree.room_size();
         Some(Msg::Frame(Seen {
             k,
             cover,

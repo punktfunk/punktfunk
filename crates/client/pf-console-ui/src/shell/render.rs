@@ -1,6 +1,6 @@
 //! Per-frame screen compose and transition.
 
-use crate::anim::approach;
+use crate::anim::{approach, springs, SpringSpec};
 use crate::glyphs::{GlyphStyle, Hint, HintKey};
 use crate::model::HostRow;
 use crate::render::{Absent, ScopeKey, Speed};
@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use super::{
     Motion, NavKind, Shell, Tab, BOTTOM_BAND, NAV_ENTER_SCALE, NAV_EXIT_SCALE, NAV_REVEAL_ALPHA,
-    NAV_SLIDE_DP, TAB_SLIDE, TOP_BAND,
+    NAV_SLIDE_DP, TAB_SLIDE, TITLE_ENTER_SCALE, TOP_BAND,
 };
 
 impl Shell {
@@ -324,10 +324,16 @@ impl Shell {
     /// How the screen in front takes the place of the one before it, on a screen `w` design units wide.
     /// A push: it rises into place over the other, which steps back. A pop: it steps forward, and the
     /// other sinks away over it. A tab: both slide a quarter of the width, towards the side it is on.
+    ///
+    /// A title's page is a picture as large as the screen. It stays where it is, and settles to its size
+    /// as fast as a cover flies onto it.
     fn passage(&self, w: f64) -> Option<Passage> {
-        let (k, c) = self.nav_spec().kc();
+        let on = |spring: SpringSpec| {
+            let (k, c) = spring.kc();
+            Speed::Spring(k, c)
+        };
         let away = Absent {
-            speed: Speed::Spring(k, c),
+            speed: on(self.nav_spec()),
             ..Absent::FADED
         };
         let low = Absent {
@@ -342,6 +348,19 @@ impl Shell {
             scale: NAV_EXIT_SCALE,
             ..away
         };
+        let large = Absent {
+            scale: TITLE_ENTER_SCALE,
+            speed: match self.reduce_motion() {
+                true => away.speed,
+                false => on(springs::ARRIVE),
+            },
+            ..away
+        };
+        // `other`, or how a title's page is while it is not there.
+        let of = |screen: Option<&Screen>, other| match screen {
+            Some(Screen::Title(_)) => large,
+            _ => other,
+        };
         let to = |comes, goes, over| Some(Passage { comes, goes, over });
         match &self.motion {
             Motion::None => None,
@@ -349,13 +368,17 @@ impl Shell {
                 kind: NavKind::Push,
                 target,
                 ..
-            } => match *target == 0.0 {
-                true => to(back, small, false),
-                false => to(small, back, true),
-            },
-            Motion::Nav { .. } => {
+            } => {
+                let pushed = of(self.stack.last(), small);
+                match *target == 0.0 {
+                    true => to(back, pushed, false),
+                    false => to(pushed, back, true),
+                }
+            }
+            Motion::Nav { leaving, .. } => {
                 let opacity = NAV_REVEAL_ALPHA;
-                to(Absent { opacity, ..back }, low, false)
+                let popped = of(leaving.as_deref(), low);
+                to(Absent { opacity, ..back }, popped, false)
             }
             Motion::Tab { from, .. } => {
                 let right = from.index() < self.tab.index();
@@ -550,6 +573,7 @@ impl Shell {
         canvas.save();
         canvas.translate((insets[0], insets[1]));
         ctx.ui.dimmed.set(0.0);
+        crate::kept::upload(canvas);
         picture.paint(canvas, ctx.ui, fonts, k, dt);
         canvas.restore();
         #[cfg(test)]
@@ -582,7 +606,8 @@ impl Shell {
             roots: Vec::new(),
             tab: self.tab,
             at_root: true,
-            on_picture: self.stack.last().is_some_and(Screen::on_picture),
+            on_picture: self.front().on_picture(),
+            in_pill: self.stack.first().is_some_and(Screen::on_picture),
             pads,
             maps: self.split.is_some(),
             person: host.filter(|_| !asks).and_then(|h| self.person(h)),

@@ -18,15 +18,14 @@ use crate::screens::add_host::AddHost;
 use crate::screens::card_menu::CardMenu;
 use crate::screens::library::LibraryScreen;
 use crate::screens::pair::{Offer, Pair};
-use crate::screens::title::{self, Pictures, SharedArt, TitlePage};
+use crate::screens::title::{self, Ahead, Pictures, SharedArt, TitlePage};
 use crate::screens::title_menu::{self, TitleMenu};
 use crate::screens::{
     map, profiles, update, ConnectIntent, Ctx, Focus, Outbox, Screen, ScreenState,
 };
 use crate::shell::Tab;
-use crate::view::kit::{logo_size, on_shelf, opened_size, room_size};
+use crate::view::kit::{on_shelf, opened_size};
 use crate::view::Hosted;
-use pf_client_core::library::ArtKind;
 use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::trust::Settings;
 use pf_l10n::{client as c, common, console as m};
@@ -176,6 +175,7 @@ pub(crate) struct Home {
     asked: Option<(String, Option<String>)>,
     pub(super) covers: Box<Covers>,
     art: SharedArt,
+    ahead: Ahead,
     /// The options of a title, over the page.
     pub(in crate::screens) menu: title_menu::Open,
     /// The covers in focus and next to it that have opened, or can.
@@ -748,6 +748,15 @@ impl Home {
         {
             self.failed += 1;
         }
+        let on = self
+            .at(ctx)
+            .and_then(|on| cut.find(&on, &names(&leads(ctx))));
+        let on = on.and_then(|(row, item)| match item {
+            Item::Title(i) => cut.game(row, i),
+            Item::Tile(_) => None,
+        });
+        let on = on.map(|g| &cut.games[g]);
+        (self.ahead).frame(&self.art, on, (seen.page, seen.k), ctx);
         match Layout::of(ctx.settings) {
             Layout::Rows => {
                 self.room = Behind::Nothing;
@@ -771,14 +780,14 @@ impl Home {
     /// Asks for the wide pictures of the cover in focus and of those beside it, and says which can
     /// open. Only the covers of Continue do.
     fn open_covers(&mut self, cut: &Cut, seen: &Seen, ctx: &Ctx) {
-        let on = self.at(ctx).and_then(|on| cut.find(&on, &[]));
-        let mut near = Vec::new();
-        if let Some((0, Item::Title(i))) = on.filter(|_| cut.leads()) {
-            near = [Some(i), i.checked_add(1), i.checked_sub(1)].into();
-        }
-        let near = near.into_iter().flatten().filter_map(|i| cut.game(0, i));
-        let left = self.left.as_ref().and_then(|on| cut.drawn(on));
-        let mut games: Vec<usize> = near.chain(left).collect();
+        let opens = |on: Option<&String>| match cut.find(on?, &[])? {
+            (0, Item::Title(i)) if cut.leads() => Some(i),
+            _ => None,
+        };
+        let near = opens(self.at(ctx).as_ref())
+            .map_or([None; 3], |i| [Some(i), i.checked_add(1), i.checked_sub(1)]);
+        let near = near.into_iter().chain([opens(self.left.as_ref())]);
+        let mut games: Vec<usize> = near.flatten().filter_map(|i| cut.game(0, i)).collect();
         let mut had = Vec::new();
         games.retain(|g| {
             !had.contains(g) && {
@@ -812,26 +821,17 @@ impl Home {
             Some((row, Item::Title(i))) => cut.game(row, i),
             _ => None,
         };
-        let (Some(g), Some((w, h))) = (title, seen.page) else {
+        let (Some(g), Some(page)) = (title, seen.page) else {
             (self.room, self.logo) = (Behind::Nothing, None);
             return;
         };
-        let (game, k, past) = (&cut.games[g], seen.k, ctx.ui.past.get());
-        let (w, h) = (f64::from(w), f64::from(h));
-        let screen = room_size(w + (past[0] + past[2]) * k, h + (past[1] + past[3]) * k);
+        let screen = (title::whole(page, seen.k, ctx), seen.k);
         let mut art = self.art.borrow_mut();
-        match art.behind(game, screen) {
-            Behind::Waits => {}
-            behind => self.room = behind,
+        let (behind, logo) = title::pictures_of(&mut art, &cut.games[g], Some(screen));
+        if behind != Behind::Waits {
+            self.room = behind;
         }
-        // The cover's blurred copy shows no picture that the logo belongs on.
-        let blurred = !art.can(game, ArtKind::Wide) && w >= h;
-        let has = art.can(game, ArtKind::Logo) && !blurred;
-        self.logo = has.then(|| {
-            art.want(&game.id, ArtKind::Logo, logo_size(w / k, k));
-            let logo = art.get(&game.id, ArtKind::Logo);
-            logo.map(|p| Pic(p.image.clone()))
-        });
+        self.logo = logo;
     }
 
     /// What the page says of the title or the tile that it is about.

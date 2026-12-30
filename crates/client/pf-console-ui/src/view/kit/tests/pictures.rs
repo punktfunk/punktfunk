@@ -813,61 +813,40 @@ fn lay<P: Clone + PartialEq + 'static>(host: &mut Host<P>, props: P, fonts: &Fon
     Host::lay(host, |h| h, props, &ui, fonts, all, 1.0, DT, step);
 }
 
-/// A cover and the room of the page that it opens are one picture where both have its key: it is drawn
-/// once, whole, on its way from the one place to the other. Under two keys nothing flies.
+/// A cover and the room of the page that it opens are two pictures of two shapes. Neither turns into the
+/// other, though both are said to be of one title.
 #[test]
-fn a_cover_flies_into_the_room_it_opens() {
+fn a_cover_never_flies_into_a_room() {
     let fonts = crate::theme::test_fonts(&[]);
     let all = Rect::from_wh(400.0, 300.0);
-    let mut surface = surfaces::raster_n32_premul((400, 300)).unwrap();
-    for (key, flies) in [("title 0", 1), ("another", 0)] {
-        let tree = SharedTree::default();
-        let (mut shell, mut pages) = (Host::new(Shell), [(); 2].map(|()| Host::new(Shares)));
-        shell.join(&tree);
-        pages.iter_mut().for_each(|page| page.join(&tree));
-        let scopes = [pages[0].scope(), pages[1].scope()];
-        let mut frame = |standing: usize| {
-            crate::render::frame_begins();
-            let pages_up = scopes[..standing].to_vec();
-            lay(&mut shell, ShellProps { pages: pages_up }, &fonts, all);
-            for (i, page) in pages[..standing].iter_mut().enumerate() {
-                let props = SharesProps {
-                    opened: i == 1,
-                    flies_as: ["title 0", key][i].into(),
-                };
-                lay(page, props, &fonts, all);
-            }
-            let canvas = surface.canvas();
-            canvas.clear(Color::BLACK);
-            (shell.tree()).paint(canvas, &Frame::default(), &fonts, 1.0, DT);
-        };
-        (0..3).for_each(|_| frame(1));
-        let (k, c) = springs::NAV.kc();
-        let away = Absent {
-            speed: Speed::Spring(k, c),
-            ..Absent::FADED
-        };
-        tree.borrow_mut().share_pictures(true);
-        tree.borrow_mut().enter(scopes[0]).leave(away);
-        tree.borrow_mut().enter(scopes[1]).come(away);
-        (0..150).for_each(|_| frame(2));
-        assert_eq!(tree.borrow().in_flight().len(), flies, "{key}");
-        if flies == 0 {
-            continue;
+    let tree = SharedTree::default();
+    let (mut shell, mut pages) = (Host::new(Shell), [(); 2].map(|()| Host::new(Shares)));
+    shell.join(&tree);
+    pages.iter_mut().for_each(|page| page.join(&tree));
+    let scopes = [pages[0].scope(), pages[1].scope()];
+    let mut frame = |standing: usize| {
+        crate::render::frame_begins();
+        let pages_up = scopes[..standing].to_vec();
+        lay(&mut shell, ShellProps { pages: pages_up }, &fonts, all);
+        for (i, page) in pages[..standing].iter_mut().enumerate() {
+            let props = SharesProps {
+                opened: i == 1,
+                flies_as: "title 0".into(),
+            };
+            lay(page, props, &fonts, all);
         }
-        let shot = surface.peek_pixels().unwrap();
-        // The room's veil lies on it on the way too.
-        let light = |x: i32| shot.get_color((x, 150)).r() > 127;
-        let across: Vec<i32> = (0..400).filter(|x| light(*x)).collect();
-        let (left, right) = (across[0], across[across.len() - 1]);
-        assert_eq!(
-            across.len() as i32,
-            right - left + 1,
-            "it is one, and whole"
-        );
-        assert!(
-            (1..100).contains(&left) && (161..399).contains(&right),
-            "{left} {right}"
-        );
-    }
+        let canvas = skia_safe::utils::new_null_canvas();
+        (shell.tree()).paint(&canvas, &Frame::default(), &fonts, 1.0, DT);
+        tree.borrow().in_flight().len()
+    };
+    (0..3).for_each(|_| _ = frame(1));
+    let (k, c) = springs::NAV.kc();
+    let away = Absent {
+        speed: Speed::Spring(k, c),
+        ..Absent::FADED
+    };
+    tree.borrow_mut().share_pictures(true);
+    tree.borrow_mut().enter(scopes[0]).leave(away);
+    tree.borrow_mut().enter(scopes[1]).come(away);
+    (0..150).for_each(|_| assert_eq!(frame(2), 0));
 }

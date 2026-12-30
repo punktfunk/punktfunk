@@ -465,6 +465,7 @@ impl Drawn for Library {
             shows,
             spot,
             screenful,
+            page: tree.room_size(),
         }))
     }
 }

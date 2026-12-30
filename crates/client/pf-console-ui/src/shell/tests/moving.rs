@@ -27,7 +27,11 @@ struct Walk {
 
 impl Walk {
     fn new(k: f64, still: bool) -> Walk {
-        let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+        let (s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+        Walk::over(s, k, still)
+    }
+
+    fn over(mut s: Shell, k: f64, still: bool) -> Walk {
         s.settings.reduce_motion = still;
         s.fake_clock = Some((100.0, 1.0 / 60.0));
         let mut walk = Walk {
@@ -99,12 +103,16 @@ impl Walk {
 /// Each script with 50, 100, 200 and 300 ms between its inputs, and with some of them at a broken
 /// scale and under Reduce Motion.
 fn walk(acts: &[fn(&mut Shell)]) {
+    walk_from(Walk::new, acts);
+}
+
+fn walk_from(from: impl Fn(f64, bool) -> Walk, acts: &[fn(&mut Shell)]) {
     crate::textprobe::set_bare(true);
     let some = [50, 200].as_slice();
     let all = [50, 100, 200, 300].as_slice();
     for (k, still, waits) in [(1.0, false, all), (1.35, false, some), (1.0, true, some)] {
         for &ms in waits {
-            let mut w = Walk::new(k, still);
+            let mut w = from(k, still);
             let step = |w: &mut Walk, n: usize, act: usize| {
                 for i in 0..n {
                     let broken = w.frame(k);
@@ -152,6 +160,24 @@ fn toast(s: &mut Shell) {
 
 fn go(s: &mut Shell, dir: MenuDir) {
     s.handle_menu(MenuEvent::Move(dir));
+}
+
+/// To a title's page and back, with its wide picture behind it and with its cover on it.
+#[test]
+fn a_page_of_a_title_comes_and_goes() {
+    let details: fn(&mut Shell) = |s| _ = s.handle_menu(MenuEvent::Tertiary);
+    for bare in [&[][..], &[0]] {
+        let from = |k, still| {
+            let d = Dump::blind((SIZE.0 as i32, SIZE.1 as i32), Some(k));
+            let (mut s, _console) = super::title::on_home(&d, bare, false);
+            for act in [details, back] {
+                act(&mut s);
+                super::home::settle(&mut s, &d, &mut Default::default());
+            }
+            Walk::over(s, k, still)
+        };
+        walk_from(from, &[details, back, details, back]);
+    }
 }
 
 #[test]
@@ -202,7 +228,7 @@ fn the_plate_goes_between_the_tabs_and_the_screen() {
 #[test]
 fn a_picture_flies_between_screens_and_not_between_tabs() {
     let mut w = Walk::new(1.0, false);
-    // Of what has the same key in the screen in front the first painter is the picture.
+    // Of all that has one shape in the screen in front the first painter is a picture.
     let mark = |w: &mut Walk| {
         w.s.fake_clock = Some((300.0, 1.0 / 60.0));
         (0..90).for_each(|_| _ = w.frame(1.0));
@@ -211,8 +237,9 @@ fn a_picture_flies_between_screens_and_not_between_tabs() {
         let mut tree = w.s.picture.tree().borrow_mut();
         let around = tree.entered();
         let page = tree.enter(front);
-        for (node, ..) in page.stand() {
-            page.set(node.into(), Attr::FliesAs(Some("picture".into())));
+        for (node, _, at, _) in page.stand() {
+            let shape = format!("{:.2}", at.width() / at.height());
+            page.set(node.into(), Attr::FliesAs(Some(shape)));
         }
         tree.enter(around);
     };
@@ -221,13 +248,16 @@ fn a_picture_flies_between_screens_and_not_between_tabs() {
         assert!(broken.is_empty(), "{broken:?}");
         w.s.picture.tree().borrow().in_flight().len()
     };
+    push(&mut w.s);
     mark(&mut w);
     push(&mut w.s);
     mark(&mut w);
     w.s.apply_nav(Nav::Pop);
-    assert_eq!(flies(&mut w), 1);
-    let ms = (1..3000).find(|_| flies(&mut w) == 0).expect("it lands");
-    assert!(ms > 400, "{ms}");
+    assert!(flies(&mut w) > 0);
+    let ms = (1..3000).find(|_| flies(&mut w) == 0).expect("they land");
+    assert!(ms > 200, "{ms}");
+    w.s.apply_nav(Nav::Pop);
+    mark(&mut w);
     w.s.switch_tab(Tab::Players);
     mark(&mut w);
     w.s.switch_tab(Tab::Hosts);

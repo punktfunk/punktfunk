@@ -116,23 +116,30 @@ fn png(image: &skia_safe::Image) -> Vec<u8> {
     data.unwrap().as_bytes().to_vec()
 }
 
+/// Title `id`'s picture of `kind`, encoded.
+pub(crate) fn answer(id: &str, kind: ArtKind) -> Vec<u8> {
+    let i: usize = id["steam:".len()..].parse().unwrap();
+    let drawn = match kind {
+        ArtKind::Logo => logo(TITLES[i].0),
+        ArtKind::Cover => picture(i, (600, 900)),
+        ArtKind::Wide | ArtKind::Header => picture(i, (1920, 1080)),
+    };
+    png(&drawn.0)
+}
+
 /// Answers what pages ask of the titles' other pictures.
 #[derive(Default)]
 pub(crate) struct Pictures(HashMap<(String, ArtKind), Vec<u8>>);
 
 impl Pictures {
-    pub(crate) fn serve(&mut self, library: &LibraryShared) {
-        for (id, kind) in library.take_picture_asks() {
-            let i: usize = id["steam:".len()..].parse().unwrap();
-            let bytes = self.0.entry((id.clone(), kind)).or_insert_with(|| {
-                let drawn = match kind {
-                    ArtKind::Logo => logo(TITLES[i].0),
-                    ArtKind::Cover => picture(i, (600, 900)),
-                    ArtKind::Wide | ArtKind::Header => picture(i, (1920, 1080)),
-                };
-                png(&drawn.0)
-            });
-            library.push_picture(&id, kind, Some(bytes.clone()));
+    /// Says which kinds it was asked for.
+    pub(crate) fn serve(&mut self, library: &LibraryShared) -> Vec<ArtKind> {
+        let asks = library.take_picture_asks();
+        for (id, kind) in &asks {
+            let kind = *kind;
+            let bytes = (self.0.entry((id.clone(), kind))).or_insert_with(|| answer(id, kind));
+            library.push_picture(id, kind, Some(bytes.clone()));
         }
+        asks.into_iter().map(|(_, kind)| kind).collect()
     }
 }

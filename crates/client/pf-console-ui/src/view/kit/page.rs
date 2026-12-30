@@ -689,9 +689,11 @@ pub(crate) fn logo_size(width: f64, k: f64) -> (i32, i32) {
 /// [`TitleArt::behind`]: crate::art::pictures::TitleArt::behind
 #[component]
 pub(crate) fn PicturePage(
-    /// [`Room`]'s, with `past` and `flies_as`.
+    /// [`Room`]'s, with `past`.
     behind: Behind,
     past: [f64; 4],
+    /// What the title's cover is called on every page that shows it. The room has a name of its own by it:
+    /// it is another picture.
     flies_as: Option<String>,
     name: String,
     logo: Option<Pic>,
@@ -707,7 +709,11 @@ pub(crate) fn PicturePage(
     /// brings them up over the picture, which dims while it is `below`, in one of them.
     rows: Option<Element>,
     #[props(default)] below: bool,
+    /// The words come one after another as the page opens: the name, the facts, the actions, the children.
+    #[props(default)]
+    in_turn: bool,
 ) -> Element {
+    let turn = |i| in_turn.then_some(Enter::Part(i));
     let mut area = use_signal(Area::default);
     let mut gone = use_signal(|| 0.0);
     let (edge, narrow) = (area().edge(), area().width() == Width::Narrow);
@@ -716,10 +722,7 @@ pub(crate) fn PicturePage(
     // How far under the page the rows start.
     let under = if narrow { -PEEK } else { past[3] };
     let cover = cover.filter(|_| !narrow);
-    let (on_cover, in_room) = match &cover {
-        Some(_) => (flies_as, None),
-        None => (None, flies_as),
-    };
+    let in_room = flies_as.as_ref().map(|key| format!("{key}, wide"));
     let low = actions.is_none() && children.is_some();
     let (head_foot, foot) = match low {
         true => (HEAD_FOOT_LOW, SHELF_FOOT[step]),
@@ -733,6 +736,7 @@ pub(crate) fn PicturePage(
         rsx! {
             column { height: FACTS_FOOT }
             scroll {
+                enter: turn(2),
                 sideways: true,
                 height: size::BUTTON_LARGE_H,
                 gap: ACTION_GAP,
@@ -752,7 +756,7 @@ pub(crate) fn PicturePage(
                     // On a low screen it ends over the legend, as the words do.
                     height: (COVER_W / TALL).min(area().h - foot),
                     large: true,
-                    flies_as: on_cover,
+                    flies_as,
                 }
                 column { width: COVER_GAP }
             }
@@ -761,11 +765,11 @@ pub(crate) fn PicturePage(
                 column { grow: true }
                 if let Some(logo) = logo {
                     // In a row it has its own width.
-                    row { id: "name",
+                    row { id: "name", enter: turn(0),
                         paint { label: name, painter: Painted::new(Logo(logo, LOGO[step])) }
                     }
                 } else {
-                    row { id: "name", fill: true,
+                    row { id: "name", enter: turn(0), fill: true,
                         Words {
                             words: name,
                             style: if narrow { Type::HERO } else { Type::DISPLAY },
@@ -776,14 +780,14 @@ pub(crate) fn PicturePage(
                 }
                 if let Some(facts) = facts {
                     column { height: name_foot }
-                    {facts}
+                    column { enter: turn(1), fill: true, {facts} }
                 }
                 {actions}
             }
         }
         if let Some(children) = children {
             column { height: head_foot }
-            {children}
+            column { enter: turn(3), fill: true, {children} }
         }
         column { height: foot }
     };

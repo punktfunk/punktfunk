@@ -43,6 +43,10 @@ pub(crate) enum Enter {
     /// As a card ([`entrances::CARDS`]). The tree raises it to its size and place, and fades it in.
     /// One that comes later than the first arrives on its own. It leaves as [`Absent::CARD`].
     Card(usize),
+    /// As a part of a page ([`entrances::PARTS`]), from the first one on. The tree raises it to its
+    /// place and fades it in. It keeps its size: a line as wide as the page would shift its first word.
+    /// Under Reduce Motion it is there with its page.
+    Part(usize),
     /// As a cell of a grid ([`entrances::GRID`]), so many steps after the first. Its painter draws
     /// it coming and going, as that of a row does.
     Cell(usize),
@@ -379,7 +383,9 @@ impl Motion {
         match self.enter? {
             Enter::From(absent) => Some(absent),
             Enter::Card(_) => Some(Absent::CARD),
-            Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_) | Enter::Drawn(..) => None,
+            Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_) | Enter::Part(_) | Enter::Drawn(..) => {
+                None
+            }
         }
     }
 
@@ -688,7 +694,7 @@ impl Tree {
     pub(super) fn arrive(&mut self) {
         let reduced = self.reduced;
         let place = |n: &Node| match n.motion.as_ref()?.enter? {
-            Enter::Row(i) | Enter::Card(i) | Enter::Cell(i) => Some(i),
+            Enter::Row(i) | Enter::Card(i) | Enter::Cell(i) | Enter::Part(i) => Some(i),
             Enter::Anew(_) | Enter::From(_) | Enter::Drawn(..) => None,
         };
         let first = !self.came && self.moving().iter().any(|n| place(self.node(*n)).is_some());
@@ -701,6 +707,7 @@ impl Tree {
                 new(entrances::ROWS, from),
                 new(entrances::CARDS, from),
                 new(entrances::GRID, 0),
+                new(entrances::PARTS, 0),
             ]);
         }
         let age = self.age;
@@ -721,6 +728,7 @@ impl Tree {
                         None => (Entrance::new(entrances::CARDS, i, age, reduced), i),
                     }),
                     Enter::Cell(i) => all.map(|e| (e[2], i)),
+                    Enter::Part(i) => all.filter(|_| !reduced).map(|e| (e[3], i)),
                     Enter::From(_) | Enter::Drawn(..) => {
                         motion.absent = motion.comes_from();
                         if !whole {
@@ -916,7 +924,7 @@ impl Tree {
             let (mut row, mut card) = (None, EntranceAt::SETTLED);
             if let Some((entrance, i)) = motion.coming {
                 match motion.enter {
-                    Some(Enter::Card(_)) => card = entrance.at(i, age),
+                    Some(Enter::Card(_) | Enter::Part(_)) => card = entrance.at(i, age),
                     _ => row = Some(entrance.at(i, age)),
                 }
             }
@@ -958,7 +966,10 @@ impl Tree {
             };
             let px = |moves, more| (adds(moves, k) + more * k) as f32;
             let rise = (1.0 - card.travel) * ENTER_RISE + absent.y * off + bent.y;
-            let grown = ENTER_SCALE + (1.0 - ENTER_SCALE) * card.travel;
+            let grown = match motion.enter {
+                Some(Enter::Part(_)) => 1.0,
+                _ => ENTER_SCALE + (1.0 - ENTER_SCALE) * card.travel,
+            };
             let grown = grown * (1.0 + (absent.scale - 1.0) * off + bent.scale);
             let strength = 1.0 + (absent.opacity - 1.0) * off + bent.opacity;
             let strength = card.fade * strength;

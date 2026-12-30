@@ -10,7 +10,7 @@
 //! What stands over the shell's trays ([`super::Attr::Over`]) is walked apart, once the shell has
 //! drawn those over the rest.
 
-use super::flight::Flight;
+use super::flight::{landed, Flight};
 use super::motion::{stands, Former, Recoil};
 use super::places::{GroupBox, Placed};
 use super::scope::{FadesAs, Mounted, ScopeKey};
@@ -823,6 +823,8 @@ impl<'a> Walk<'a> {
             None => View { ..*view },
         };
         inner.strength *= moved.opacity * self.fades(node);
+        let with = self.get(node).lands_with.as_ref();
+        inner.strength *= landed(self.pass.air, with, inner.on_screen(rect));
         let faded = inner.strength < 0.999;
         let whole = faded && self.get(node).fades_whole;
         let faded = faded && self.leaf(node);

@@ -664,6 +664,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "fades_whole" => Attr::FadesWhole(on()),
         "crossfades" => Attr::Crossfades(on()),
         "flies_as" => Attr::FliesAs(words()),
+        "lands_with" => Attr::LandsWith(words()),
         "number" => Attr::Send(Moves::Number, own(name, value)),
         "numbers" => Attr::Numbers(own(name, value)),
         _ => unreachable!("an attribute without a meaning: {name}"),
@@ -725,11 +726,11 @@ pub(crate) mod dioxus_elements {
         window { count extent gap moves_children }
         scroll {
             width height grow least gap center edge sideways follow page beyond tight hangs still lines led bleed under
-            soft hides_focus id shift_x shift_y scale opacity exit shown recoil carousel moves_children
+            soft hides_focus id shift_x shift_y scale opacity enter exit shown recoil carousel moves_children
         }
         paint {
             painter value width max_width most height fill grow least focusable bare outset flush outlined autofocus
-            current aims input label id at pin cut flies_as
+            current aims input label id at pin cut flies_as lands_with
             shift_x shift_y scale opacity number numbers enter exit shown lifts glides crossfades
         }
         mount { scope grow }

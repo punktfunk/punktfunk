@@ -46,7 +46,6 @@ impl Large {
     /// What there is of `game`, whose `cover` is here or not yet. The name does not show for the moment
     /// that the logo is on its way.
     pub(crate) fn face(&self, game: &LibraryGame, cover: Option<Pic>) -> Face {
-        let behind = self.behind(game, cover.as_ref());
         let front = (!self.has_wide(game)).then(|| match cover {
             Some(cover) => Front::Picture(cover),
             None if self.art.borrow().can(game, ArtKind::Cover) => Front::Waits,
@@ -54,7 +53,7 @@ impl Large {
         });
         let waits = self.logo == Some(None);
         Face {
-            behind,
+            behind: self.room.clone(),
             name: if waits {
                 String::new()
             } else {
@@ -86,7 +85,7 @@ pub(crate) struct Known {
 
 #[component]
 pub(crate) fn View(
-    /// The title's picture on every page that shows it.
+    /// The title's cover on every page that shows it.
     picture: String,
     face: Face,
     past: [f64; 4],
@@ -177,6 +176,7 @@ pub(crate) fn View(
                 children: blocks,
                 rows,
                 below,
+                in_turn: true,
             }
             if let Some(menu) = menu {
                 title_menu::View { ..menu }
@@ -341,7 +341,7 @@ impl Drawn for TitlePage {
     }
 
     fn on_frame(&self, k: f64, tree: &Tree) -> Option<Msg> {
-        let page = tree.room_from(PAGE).map(|r| (r.width(), r.height()));
+        let page = tree.room_size();
         Some(Msg::Frame(Seen { k, page }))
     }
 }

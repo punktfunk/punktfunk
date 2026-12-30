@@ -46,7 +46,7 @@ pub(crate) struct Held {
     pub(crate) scene: Scene,
     /// From each side of the surface to the safe area, design units: left, top, right and bottom.
     pub(crate) insets: [f64; 4],
-    /// The title's picture on every page that shows it.
+    /// The title's cover on every page that shows it.
     pub(crate) picture: String,
     pub(crate) face: Face,
     pub(crate) state: State,

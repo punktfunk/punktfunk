@@ -32,10 +32,9 @@ const DECODES: usize = 2;
 const MOST_PIXELS: i64 = 7680 * 4320;
 
 /// A place for one picture of a title.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Place {
     /// Behind a page.
-    #[cfg_attr(not(test), allow(dead_code))] // Only the tests ask for it.
     Wide,
     /// A cover that has opened to the shape of a wide picture.
     Opened,
@@ -123,16 +122,18 @@ pub(crate) enum Behind {
 }
 
 type Px = (i32, i32);
-/// A title's id and which of its pictures.
-type Key = (String, ArtKind);
+/// A title's id, which of its pictures, and the place that it is cut to. A logo is cut to none, and has
+/// [`Place::Wide`].
+type Key = (String, ArtKind, Place);
 type Job = (Key, Arc<[u8]>, Px);
 /// A picture and its blurred copy, on their way from the worker.
 type Made = (DecodedPoster, Option<DecodedPoster>);
 type Done = (Key, Px, Option<Made>);
 
-/// One picture of a title that is held.
+/// One picture of a title that is held, in the shape of one place.
 struct Slot {
     kind: ArtKind,
+    place: Place,
     /// The largest place it was wanted for, px.
     size: Px,
     /// The size [`Self::picture`] was decoded for. With no picture: the title has none.
@@ -155,11 +156,12 @@ impl Slot {
     fn answer(&mut self, size: Px, made: Option<Made>, t: f64) {
         (self.answered, self.again) = (Some(size), false);
         if let Some((image, blurred)) = made {
-            self.picture = Some(Picture {
-                image: image.into_image(),
-                blurred: blurred.map(DecodedPoster::into_image),
-                at: self.picture.as_ref().map_or(t, |p| p.at),
-            });
+            let image = image.into_image();
+            let blurred = blurred.map(DecodedPoster::into_image);
+            let all = [Some(image.clone()), blurred.clone()];
+            crate::kept::upload_soon(all.into_iter().flatten());
+            let at = self.picture.as_ref().map_or(t, |p| p.at);
+            self.picture = Some(Picture { image, blurred, at });
         }
     }
 }
@@ -201,47 +203,58 @@ impl TitleArt {
     /// title in focus first: past the budget the later titles go without. `size` is that of the
     /// place at rest: each time it grows, the picture is fetched and decoded again.
     pub(crate) fn want(&mut self, id: &str, kind: ArtKind, size: (i32, i32)) {
+        self.want_in(Place::Wide, id, kind, size);
+    }
+
+    fn want_in(&mut self, place: Place, id: &str, kind: ArtKind, size: Px) {
         if size.0 > 0 && size.1 > 0 {
-            self.wanted.push(((id.to_string(), kind), size));
+            self.wanted.push(((id.to_string(), kind, place), size));
         }
     }
 
     /// The picture, once it has arrived.
     pub(crate) fn get(&self, id: &str, kind: ArtKind) -> Option<&Picture> {
-        self.slot(id, kind)?.picture.as_ref()
+        self.get_in(Place::Wide, id, kind)
+    }
+
+    fn get_in(&self, place: Place, id: &str, kind: ArtKind) -> Option<&Picture> {
+        let mut own = self.slots(id, kind).filter(|s| s.place == place);
+        own.find_map(|s| s.picture.as_ref())
     }
 
     /// Whether `game` has a picture of `kind`, for [`stands`]: its host names one, and it has not
     /// turned out not to load.
     pub(crate) fn can(&self, game: &LibraryGame, kind: ArtKind) -> bool {
         let none = |s: &Slot| s.picture.is_none() && s.answered.is_some();
-        game.art.has(kind) && !self.slot(&game.id, kind).is_some_and(none)
+        game.art.has(kind) && !self.slots(&game.id, kind).any(none)
     }
 
     /// Wants what `game`'s cover needs to open `size` px large, with `logo` px for the logo. Said every
     /// frame for the title in focus and then for its neighbours, as [`Self::want`] is.
     pub(crate) fn want_opened(&mut self, game: &LibraryGame, size: Px, logo: Px) {
-        match stands(Place::Opened, |kind| self.can(game, kind)) {
+        let opened = Place::Opened;
+        match stands(opened, |kind| self.can(game, kind)) {
             Stands::WideLogo => {
-                self.want(&game.id, ArtKind::Wide, size);
+                self.want_in(opened, &game.id, ArtKind::Wide, size);
                 self.want(&game.id, ArtKind::Logo, logo);
             }
-            Stands::WideName => self.want(&game.id, ArtKind::Wide, size),
-            Stands::Header => self.want(&game.id, ArtKind::Header, size),
+            Stands::WideName => self.want_in(opened, &game.id, ArtKind::Wide, size),
+            Stands::Header => self.want_in(opened, &game.id, ArtKind::Header, size),
             Stands::Cover | Stands::Name => {}
         }
     }
 
     /// What `game`'s cover opens into, once its picture is here. `None`: it stays closed.
     pub(crate) fn opened(&self, game: &LibraryGame) -> Option<Wide> {
-        let here = |kind| self.get(&game.id, kind).map(|p| Pic(p.image.clone()));
+        let pic = |p: &Picture| Pic(p.image.clone());
+        let logo = || self.get(&game.id, ArtKind::Logo).map(pic);
         let (kind, name) = match stands(Place::Opened, |kind| self.can(game, kind)) {
-            Stands::WideLogo => (ArtKind::Wide, Named::Logo(here(ArtKind::Logo))),
+            Stands::WideLogo => (ArtKind::Wide, Named::Logo(logo())),
             Stands::WideName => (ArtKind::Wide, Named::Set),
             Stands::Header => (ArtKind::Header, Named::Drawn),
             Stands::Cover | Stands::Name => return None,
         };
-        let picture = here(kind)?;
+        let picture = self.get_in(Place::Opened, &game.id, kind).map(pic)?;
         Some(Wide { picture, name })
     }
 
@@ -268,9 +281,12 @@ impl TitleArt {
         }
     }
 
-    fn slot(&self, id: &str, kind: ArtKind) -> Option<&Slot> {
-        let (_, slots) = self.titles.iter().find(|(title, _)| title == id)?;
-        slots.iter().find(|s| s.kind == kind)
+    /// What is held of title `id`'s picture of `kind`, for each place that wanted it.
+    fn slots(&self, id: &str, kind: ArtKind) -> impl Iterator<Item = &Slot> {
+        let title = self.titles.iter().filter(move |(title, _)| title == id);
+        title
+            .flat_map(|(_, slots)| slots)
+            .filter(move |s| s.kind == kind)
     }
 
     /// Take in what was decoded, let go of the titles past `budget`, and ask for what the rest
@@ -278,21 +294,23 @@ impl TitleArt {
     pub(crate) fn sync(&mut self, shared: &LibraryShared, budget: ArtBudget, t: f64) {
         self.follow(shared.req());
         self.turn(shared);
-        for ((id, kind), size, made) in self.worker.done() {
-            let title = self.titles.iter_mut().find(|(title, _)| *title == id);
-            if let Some(slot) = title.and_then(|(_, s)| s.iter_mut().find(|s| s.kind == kind)) {
+        let of = |kind, place| move |s: &&mut Slot| (s.kind, s.place) == (kind, place);
+        for (key, size, made) in self.worker.done() {
+            let title = self.titles.iter_mut().find(|(title, _)| *title == key.0);
+            if let Some(slot) = title.and_then(|(_, s)| s.iter_mut().find(of(key.1, key.2))) {
                 slot.answer(size, made, t);
             }
-            self.decoding.remove(&(id, kind));
+            self.decoding.remove(&key);
         }
         // Backwards, so that the title wanted first ends up in front.
-        for ((id, kind), size) in std::mem::take(&mut self.wanted).into_iter().rev() {
+        for ((id, kind, place), size) in std::mem::take(&mut self.wanted).into_iter().rev() {
             let at = self.titles.iter().position(|(title, _)| *title == id);
             let mut title = at.map_or_else(|| (id, Vec::new()), |at| self.titles.remove(at));
-            match title.1.iter_mut().find(|s| s.kind == kind) {
+            match title.1.iter_mut().find(of(kind, place)) {
                 Some(s) => s.size = (s.size.0.max(size.0), s.size.1.max(size.1)),
                 None => title.1.push(Slot {
                     kind,
+                    place,
                     size,
                     answered: None,
                     picture: None,
@@ -305,7 +323,7 @@ impl TitleArt {
         let mut lacks = Vec::new();
         for (id, slots) in &mut self.titles {
             for slot in slots.iter_mut().filter(|s| s.lacks()) {
-                let key = (id.clone(), slot.kind);
+                let key = (id.clone(), slot.kind, slot.place);
                 if self.decoding.contains(&key) {
                     continue;
                 }
@@ -318,10 +336,10 @@ impl TitleArt {
                     // The ask went out before the shelf turned live, so the answer may be old.
                     Some(None) if slot.again && slot.answered.is_none() => {
                         slot.again = false;
-                        lacks.push(key);
+                        lacks.push((key.0, key.1));
                     }
                     Some(None) => slot.answer(slot.size, None, t),
-                    None => lacks.push(key),
+                    None => lacks.push((key.0, key.1)),
                 }
             }
         }
@@ -570,6 +588,60 @@ mod tests {
         let mut art = TitleArt::default();
         art.want_opened(&bare, wide, (190, 100));
         assert!(art.wanted.is_empty() && art.opened(&bare).is_none());
+    }
+
+    /// A page and an opened cover are of two shapes, and each has the picture in its own. The one that the
+    /// page asks for later changes nothing on the cover.
+    #[test]
+    fn each_place_has_the_picture_in_its_own_shape() {
+        let (mut art, shared) = (TitleArt::default(), LibraryShared::default());
+        let game = title("a", &[Cover, Wide]);
+        let bytes = png((1920, 1080), &[Color::RED, Color::BLUE]);
+        let mut run = |page: bool| {
+            for _ in 0..4 {
+                art.want_opened(&game, (426, 240), (190, 100));
+                if page {
+                    art.behind(&game, (1280, 600));
+                }
+                art.sync(&shared, TV, 0.0);
+                serve(&shared, Some(&bytes));
+            }
+            let size = |p: &Pic| (p.0.width(), p.0.height());
+            let page = match art.behind(&game, (1280, 600)) {
+                Behind::Picture(p, _) => Some(size(&p)),
+                _ => None,
+            };
+            (art.opened(&game).map(|w| w.picture), page)
+        };
+        let (cover, none) = run(false);
+        assert_eq!(none, None, "the page has no other place's picture");
+        let there = |p: &Pic| (p.0.width(), p.0.height());
+        assert_eq!(cover.as_ref().map(there), Some((426, 240)));
+        assert_eq!(run(true), (cover, Some((1280, 600))));
+    }
+
+    /// A picture is drawn once in the frame after it came, in one pixel of what shows, and its blurred
+    /// copy after it.
+    #[test]
+    fn a_picture_that_came_is_drawn_once_before_its_page() {
+        let (mut art, shared) = (TitleArt::default(), LibraryShared::default());
+        let bytes = png((1920, 1080), &[Color::RED]);
+        for _ in 0..4 {
+            art.behind(&title("a", &[Wide]), (1280, 600));
+            art.sync(&shared, TV, 0.0);
+            serve(&shared, Some(&bytes));
+        }
+        let drawn = || {
+            let mut surface = surfaces::raster_n32_premul((40, 40)).unwrap();
+            // As a side of a split window has it.
+            let part = Rect::from_xywh(20.0, 0.0, 20.0, 40.0);
+            surface.canvas().clip_rect(part, None, None);
+            crate::kept::upload(surface.canvas());
+            let shot = surface.image_snapshot();
+            let all = (0..40).flat_map(|x| (0..40).map(move |y| (x, y)));
+            all.filter(|at| pixel(&shot, *at).a() > 0).count()
+        };
+        assert_eq!([drawn(), drawn()], [1, 0]);
     }
 
     /// A title has a cover while its host names one, until that turns out not to decode.

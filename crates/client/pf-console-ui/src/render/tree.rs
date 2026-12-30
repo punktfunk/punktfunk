@@ -485,6 +485,9 @@ pub(crate) enum Attr {
     /// page that leaves to its place in the one that comes, and neither page draws it meanwhile. Its
     /// corner is that of its [`Attr::Cut`], else that of its focus plate ([`super::flight`]).
     FliesAs(Option<String>),
+    /// The key of the picture that stands in this node's place, for what belongs to that picture: its
+    /// shadow, its edge, the words on it. While the picture flies, this shows as far as it is there.
+    LandsWith(Option<String>),
 }
 
 pub(super) struct Node {
@@ -534,6 +537,8 @@ pub(super) struct Node {
     crossfades: bool,
     /// [`Attr::FliesAs`]
     pub(super) flies_as: Option<String>,
+    /// [`Attr::LandsWith`]
+    pub(super) lands_with: Option<String>,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
     /// [`Attr::Whole`]
@@ -917,8 +922,8 @@ pub(crate) struct Scope {
     pub(super) lifted: Vec<(NodeId, NodeId)>,
     /// The last frame drew a painter that reads the clock where a person sees it.
     pub(super) clock_shows: bool,
-    /// The rows, the cards and the cells arriving ([`Enter`]), until the last of them has.
-    pub(super) entrance: Option<[Entrance; 3]>,
+    /// The rows, the cards, the cells and the parts arriving ([`Enter`]), until the last of them has.
+    pub(super) entrance: Option<[Entrance; 4]>,
     /// The nodes have started to arrive.
     pub(super) came: bool,
     /// How bright a press still has the focused node ([`super::Look::pressed`]).
@@ -1070,6 +1075,7 @@ pub(super) fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         fades_whole: false,
         crossfades: false,
         flies_as: None,
+        lands_with: None,
         aims: false,
         whole: None,
         modal: false,
@@ -1497,6 +1503,7 @@ impl Tree {
             Attr::FadesWhole(on) => self.node_mut(node).fades_whole = on,
             Attr::Crossfades(on) => self.node_mut(node).crossfades = on,
             Attr::FliesAs(key) => self.node_mut(node).flies_as = key,
+            Attr::LandsWith(key) => self.node_mut(node).lands_with = key,
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
         }
@@ -1595,8 +1602,8 @@ impl Tree {
         self.room.map_or(1.0, |r| r.k)
     }
 
-    /// The size of the last layout, px.
-    pub(super) fn room_size(&self) -> Option<(f32, f32)> {
+    /// The size of the last layout, px, wherever the tree is on its way to.
+    pub(crate) fn room_size(&self) -> Option<(f32, f32)> {
         self.room.map(|r| r.size)
     }
 

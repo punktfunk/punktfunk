@@ -96,8 +96,9 @@ pub(crate) struct Top {
     pub(crate) tab: Tab,
     /// One of them is in front, and no screen that was pushed.
     pub(crate) at_root: bool,
-    /// The one in front has a title's picture behind it.
+    /// The one in front has a title's picture behind it, and so has the one that the tabs belong to.
     pub(crate) on_picture: bool,
+    pub(crate) in_pill: bool,
     pub(crate) pads: Option<Pads>,
     /// The controllers' chip opens the map.
     pub(crate) maps: bool,
@@ -324,6 +325,7 @@ fn Over(top: Top, titles: Vec<(ScopeKey, Title)>) -> Element {
             at: top.tab.index(),
             tabs_as: FadesAs(top.roots),
             on_picture: top.on_picture,
+            in_pill: top.in_pill,
             pads: top.pads,
             host: top.host,
             person: top.person,

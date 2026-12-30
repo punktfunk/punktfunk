@@ -16,7 +16,7 @@ use crate::library::{LastHost, LibraryGame, LibraryPhase, LibraryShared, Library
 use crate::model::{ConsoleCmd, HiddenAnswer, HostRow};
 use crate::screens::card_menu::CardMenu;
 use crate::screens::pair::{Offer, Pair};
-use crate::screens::title::{Pictures, SharedArt, TitlePage};
+use crate::screens::title::{Ahead, Pictures, SharedArt, TitlePage};
 use crate::screens::title_menu::{self, TitleMenu};
 use crate::screens::{ConnectIntent, Ctx, Focus, Outbox, Screen, ScreenState};
 use crate::view::kit::{Typed, Typing};
@@ -80,6 +80,7 @@ pub(crate) struct Library {
     covers: Box<Covers>,
     /// The large pictures of the title whose page this one leads to.
     art: SharedArt,
+    ahead: Ahead,
     /// The options of a title, over the page.
     pub(super) menu: title_menu::Open,
     cut: RefCell<Option<Rc<Cut>>>,
@@ -179,6 +180,8 @@ pub(crate) struct Seen {
     /// Where the options of what has focus stand.
     spot: Option<title_menu::Spot>,
     screenful: usize,
+    /// The size of the page, px.
+    page: Option<(f32, f32)>,
 }
 
 pub(crate) enum Msg {
@@ -271,6 +274,7 @@ impl Library {
             failed: 0,
             covers: Box::default(),
             art: SharedArt::default(),
+            ahead: Ahead::default(),
             menu: title_menu::Open::default(),
             cut: RefCell::default(),
         }
@@ -467,13 +471,17 @@ impl Library {
         Some(MenuPulse::Open)
     }
 
-    /// The page of the title in focus. A title hidden for a profile has none.
+    /// The title in focus, where it has a page. One hidden for a profile has none.
+    fn opens<'a>(&self, cut: &'a Cut, ctx: &Ctx) -> Option<&'a LibraryGame> {
+        self.game(cut, ctx).filter(|_| self.hidden_of().is_none())
+    }
+
+    /// The page of the title in focus.
     fn details(&mut self, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         let Page::Titles(cut) = self.page(ctx) else {
             return None;
         };
-        let game = self.game(&cut, ctx).filter(|_| self.hidden_of().is_none());
-        let Some(game) = game else {
+        let Some(game) = self.opens(&cut, ctx) else {
             return Some(MenuPulse::Boundary);
         };
         let host = self.host_now(ctx.hosts);
@@ -660,6 +668,10 @@ impl Library {
         let failed = shown.iter().any(waits);
         cut.decode(covers, shown, &self.host.fp_hex, ctx);
         self.failed += u64::from(failed);
+        let budget = ArtBudget::of(ctx.device);
+        let on = self.opens(&cut, ctx);
+        (self.ahead).frame(&self.art, on, (seen.page, seen.k), ctx);
+        self.art.borrow_mut().sync(ctx.library, budget, ctx.t);
     }
 
     /// The command that fills a page of hidden titles, or asks again.

@@ -7,6 +7,7 @@ use crate::glyphs::HintKey;
 use crate::screens::home::tests::gallery::{self, Pictures};
 use crate::screens::title::tests::told;
 use crate::store::{PresetEntry, SnapshotStore};
+use crate::widgets::framed::DREW;
 
 fn go(s: &mut Shell, dir: MenuDir) -> Option<MenuPulse> {
     s.handle_menu(MenuEvent::Move(dir))
@@ -54,17 +55,18 @@ fn on(s: &Shell) -> Option<String> {
     on.map(|on| on.0)
 }
 
-/// X on a cover opens the title's page, from Home and from Games. The picture flies there and back
-/// again, and Back leaves a person on the cover. Under Reduce Motion nothing flies.
+/// X on a cover opens the title's page, and Back leaves a person on the cover. What both pages show flies
+/// there and back again: the cover of a title without a wide picture, and the wide picture where Home has
+/// that behind it. Under Reduce Motion nothing flies.
 #[test]
-fn a_cover_flies_into_the_page_and_back() {
+fn a_cover_opens_the_page_and_back() {
     let d = Dump::blind((1280, 800), None);
-    for (bare, picture, reduced) in [
-        (&[][..], false, false),
-        (&[0], false, false),
-        (&[], true, false),
-        (&[0], true, false),
-        (&[], false, true),
+    for (bare, picture, reduced, flying) in [
+        (&[][..], false, false, 0),
+        (&[0], false, false, 1),
+        (&[], true, false, 1),
+        (&[0], true, false, 1),
+        (&[0], false, true, 0),
     ] {
         let (mut s, _console) = on_home(&d, bare, picture);
         s.settings.reduce_motion = reduced;
@@ -76,11 +78,159 @@ fn a_cover_flies_into_the_page_and_back() {
             assert_eq!(page(&s), there);
             let flies = s.picture.tree().borrow().in_flight().len();
             let case = format!("bare {bare:?}, picture {picture}, reduced {reduced}, {key:?}");
-            assert_eq!(flies, usize::from(!reduced), "{case}");
+            assert_eq!(flies, flying, "{case}");
             settle(&mut s, &d, &mut Pictures::default());
         }
         assert_eq!(on(&s), was);
     }
+}
+
+/// How strong the page `of` is as a whole, and where its left edge is on screen.
+fn stands(s: &Shell, of: ScopeKey) -> (f32, f32) {
+    let mut tree = s.picture.tree().borrow_mut();
+    if !tree.holds(of) {
+        return (0.0, 0.0);
+    }
+    let around = tree.entered();
+    let page = tree.enter(of);
+    let at = page.room_from("title").map_or(0.0, |r| r.left);
+    let stands = (page.strength(), at);
+    tree.enter(around);
+    stands
+}
+
+/// A page whose wide picture is there comes with it: it fades in within a tenth of a second, a little
+/// larger than it is, and settles. It never shows an edge. Back takes it away the same way, also from
+/// half-way in, and focus is on the cover again. Under Reduce Motion it only fades.
+#[test]
+fn a_page_settles_and_goes_back_the_same_way() {
+    let d = Dump::blind((1280, 800), None);
+    for reduced in [false, true] {
+        let (mut s, _console) = on_home(&d, &[], false);
+        s.settings.reduce_motion = reduced;
+        let was = on(&s);
+        // Its picture is there from the first visit on.
+        for key in [MenuEvent::Tertiary, MenuEvent::Back] {
+            s.handle_menu(key);
+            settle(&mut s, &d, &mut Pictures::default());
+        }
+        s.fake_clock = Some((1000.0, 1.0 / 60.0));
+        for frames_in in [40, 4] {
+            s.handle_menu(MenuEvent::Tertiary);
+            assert!(page(&s));
+            let mut of = None;
+            let mut way = |s: &mut Shell, key: Option<MenuEvent>, count: usize| {
+                key.into_iter().for_each(|key| _ = s.handle_menu(key));
+                let mut way = Vec::new();
+                for _ in 0..count {
+                    DREW.take();
+                    frames(s, &d, 1);
+                    let wide = |p: &(skia_safe::ISize, Rect)| p.1.width() > 1200.0;
+                    // The page has joined the console's tree by its first frame.
+                    let of = *of.get_or_insert_with(|| s.stack.last().unwrap().view().scope());
+                    way.push((stands(s, of), DREW.take().iter().any(wide)));
+                }
+                way
+            };
+            let there = way(&mut s, None, frames_in);
+            assert!(
+                there.iter().all(|f| f.1),
+                "the picture is there from the first frame on"
+            );
+            assert!(there[0].0 .0 < 0.3 && there[3].0 .0 > 0.4, "{there:?}");
+            if frames_in == 40 {
+                assert!(
+                    there[6].0 .0 > 0.7 && there[39].0 == (1.0, 0.0),
+                    "{there:?}"
+                );
+            }
+            let back = way(&mut s, Some(MenuEvent::Back), 40);
+            assert_eq!(back[39].0 .0, 0.0);
+            for (f, next) in there
+                .iter()
+                .zip(&there[1..])
+                .chain(back.iter().zip(&back[1..]))
+            {
+                let ((_, at), (shows, then)) = (f.0, next.0);
+                if shows == 0.0 {
+                    continue;
+                }
+                assert!(at < 0.5 && at > -20.0, "no edge shows: {at}");
+                assert!((then - at).abs() < 6.0, "{at}, then {then}");
+                assert!(!reduced || at == 0.0, "{at}");
+            }
+            assert!(
+                reduced || there[0].0 .1 < -10.0 && back[20].0 .1 < -10.0,
+                "{back:?}"
+            );
+            let turns = back[0].0 .0 - there[frames_in - 1].0 .0;
+            assert!(turns.abs() < 0.3, "it turns where it is: {turns}");
+            assert_eq!((page(&s), on(&s)), (false, was.clone()));
+        }
+    }
+}
+
+/// The words of the page come one after another: the name, the buttons, the facts. Each rises a little to
+/// its place, and all stand within 0.45 s of the press. Under Reduce Motion they are there with the page.
+#[test]
+fn the_words_of_a_page_come_in_turn() {
+    let d = Dump::blind((1280, 1080), Some(1.0));
+    for reduced in [false, true] {
+        let (mut s, _console) = on_home(&d, &[0], false);
+        s.settings.reduce_motion = reduced;
+        s.fake_clock = Some((1000.0, 1.0 / 60.0));
+        s.handle_menu(MenuEvent::Tertiary);
+        frames(&mut s, &d, 1);
+        let mut way = Vec::new();
+        for _ in 0..30 {
+            let of = s.stack.last().unwrap().view().scope();
+            let mut tree = s.picture.tree().borrow_mut();
+            let around = tree.entered();
+            let words = ["name", "Play", "facts"].map(|id| {
+                let page = tree.enter(of);
+                let all = page.stand();
+                let (.., at, there) = all.iter().find(|w| w.1 == id).expect(id);
+                (at.top, there / page.strength())
+            });
+            tree.enter(around);
+            drop(tree);
+            way.push(words);
+            frames(&mut s, &d, 1);
+        }
+        let last = way[29];
+        for (i, now) in way.iter().enumerate() {
+            let there = now.map(|w| w.1);
+            assert!(
+                there[0] >= there[1] && there[1] >= there[2],
+                "{i}: {there:?}"
+            );
+            assert!(!reduced || there == [1.0; 3], "{i}: {there:?}");
+            assert!(i < 26 || *now == last, "{i}: {now:?}");
+        }
+        assert_eq!(last.map(|w| w.1), [1.0; 3]);
+        let early = way[4];
+        assert!(reduced || early[0].1 > early[2].1 + 0.3, "{early:?}");
+        assert!(reduced || way[1][0].0 > last[0].0 + 3.0, "{:?}", way[1]);
+    }
+}
+
+/// X dips the cover that it opens in the frame after the press, as OK does what it opens.
+#[test]
+fn x_dips_the_cover_that_it_opens() {
+    let d = Dump::blind((1280, 800), None);
+    let (mut s, _console) = on_home(&d, &[], false);
+    s.fake_clock = Some((1000.0, 1.0 / 60.0));
+    let plate = |s: &mut Shell| {
+        crate::render::frame_begins();
+        frames(s, &d, 1);
+        let plates = crate::render::drawn();
+        plates.iter().map(|p| p.rect.height()).fold(0.0, f32::max)
+    };
+    let rests = plate(&mut s);
+    s.handle_menu(MenuEvent::Tertiary);
+    // The page steps back as well, by a tenth of that.
+    let dipped = plate(&mut s) / rests;
+    assert!(dipped < 0.98, "{dipped}");
 }
 
 /// From Games X opens the page and Y the options, for a title and never for the desktop, whose
