@@ -393,7 +393,7 @@ jobs:
           TOKEN: ${{ secrets.REGISTRY_TOKEN }}
         run: |
           # Publish only the main package (skip -debuginfo/-debugsource subpackages).
-          for rpm in dist/*.rpm; do
+          for rpm in $(sh scripts/ci/publish-order.sh dist/*.rpm); do
             case "$rpm" in *debuginfo*|*debugsource*) echo "skip $rpm"; continue;; esac
             NAME=$(rpm -qp --qf '%{NAME}' "$rpm" 2>/dev/null)
             VR=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$rpm" 2>/dev/null)
