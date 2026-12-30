@@ -56,13 +56,14 @@ pub enum SlotFormat {
     /// Packed 10-bit `x:B:G:R` 2:10:10:10 LE (NVENC `ABGR10`). [`X2Rgb10`](Self::X2Rgb10) with R/B swapped.
     X2Bgr10,
     /// P010: 16-bit Y `[0, H)` then interleaved 16-bit UV `[H, 3H/2)` under one pitch, NV12's
-    /// geometry at twice the row bytes. A producer's own P010 is copied in; no blend, no reframe.
+    /// geometry at twice the row bytes. The fused convert writes it, or a producer's own P010 is
+    /// copied in; no blend, no reframe.
     P010,
 }
 
 impl SlotFormat {
-    /// The layout's number in `cursor_blend.comp` and `convert_img.comp`. P010 is 5, in neither
-    /// shader: a producer's P010 is copied in (no blend, no reframe).
+    /// The layout's number in `cursor_blend.comp` and `convert_img.comp`. P010 is 5, in
+    /// `convert_img.comp` alone: a P010 slot has no blend.
     pub fn mode(self) -> u32 {
         match self {
             SlotFormat::Argb => 0,

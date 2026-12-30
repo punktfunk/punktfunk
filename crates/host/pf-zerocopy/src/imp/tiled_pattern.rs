@@ -84,8 +84,18 @@ impl TiledPattern {
         [p[2], p[1], p[0]]
     }
 
-    /// On the first tiled modifier this device samples, or on LINEAR.
+    /// [`pattern`] on the first tiled modifier this device samples, or on LINEAR.
     pub(crate) fn new(width: u32, height: u32, linear: bool) -> Result<TiledPattern> {
+        Self::of(width, height, linear, pattern)
+    }
+
+    /// Any picture of 4-byte pixels, `pixel(x, y)` as the bytes in memory.
+    pub(crate) fn of(
+        width: u32,
+        height: u32,
+        linear: bool,
+        pixel: impl Fn(u32, u32) -> [u8; 4],
+    ) -> Result<TiledPattern> {
         // SAFETY: test fixture over raw Vulkan handles it creates and destroys itself.
         unsafe {
             let entry = ash::Entry::load().context("load libvulkan")?;
@@ -190,8 +200,8 @@ impl TiledPattern {
                 vk::ImageSubresource::default()
                     .aspect_mask(vk::ImageAspectFlags::MEMORY_PLANE_0_EXT),
             );
-            let bytes: Vec<u8> = (0..height)
-                .flat_map(|y| (0..width).flat_map(move |x| pattern(x, y)))
+            let bytes: Vec<u8> = (0..width * height)
+                .flat_map(|i| pixel(i % width, i / width))
                 .collect();
             let (stage, stage_mem) = host_buffer(&device, &mem_props, bytes.len() as u64)?;
             // The fresh host buffer above: `bytes.len()` long, not yet mapped or submitted.
