@@ -744,10 +744,9 @@ fn listener_pid(path: &str, pids: &[u32]) -> Option<u32> {
     })
 }
 
-/// `HYPRLAND_INSTANCE_SIGNATURE` for a `hyprctl` child, resolved at spawn.
-///
-/// Handed via `Command::env`, not process `setenv`: nothing outside this crate reads it, and a
-/// Hyprland↔sway switch must not leave a stale export.
+/// The running Hyprland's instance signature, looked up for each request. Never exported with
+/// `setenv`: nothing outside this crate reads it, and a Hyprland↔sway switch must not leave a
+/// stale one.
 #[cfg(target_os = "linux")]
 pub(crate) fn hypr_signature() -> Option<String> {
     let probe = EnvProbe::sample();
@@ -980,7 +979,9 @@ const CONNECT_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 /// connect's wait for backlog room by `SO_SNDTIMEO`; a nonblocking one answers `EAGAIN`, with
 /// no pending connect to poll. The timeout is cleared before the stream is handed on.
 #[cfg(target_os = "linux")]
-fn connect_within(path: &std::path::Path) -> std::io::Result<std::os::unix::net::UnixStream> {
+pub(crate) fn connect_within(
+    path: &std::path::Path,
+) -> std::io::Result<std::os::unix::net::UnixStream> {
     use socket2::{Domain, SockAddr, Socket, Type};
     let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
     socket.set_write_timeout(Some(CONNECT_BUDGET))?;
