@@ -509,12 +509,6 @@ impl VirtualDisplay for HyprlandDisplay {
             name: name.clone(),
             seq,
         };
-        hyprctl_dispatch(&["output", "create", "headless", &name]).with_context(|| {
-            format!("hyprctl output create headless {name} (is hyprctl reachable?)")
-        })?;
-        wait_monitor_ready(&name, Duration::from_secs(5))
-            .with_context(|| format!("waiting for headless output {name} to appear"))?;
-
         // Client mode is also the frame clock: a headless output is timer-paced from it.
         // Hyprland's order always answers: 1 with nothing to fit.
         let made = (mode.width, mode.height);
@@ -522,8 +516,20 @@ impl VirtualDisplay for HyprlandDisplay {
             .scale(&crate::screen::Live::new(made, None))
             .unwrap_or(1.0);
         let hdr = self.hdr.then(|| HdrRule::new(self.client_hdr));
-        let colour = apply_monitor_rule(&name, mode, scale, hdr)
-            .with_context(|| format!("set monitor rule for {name}"))?;
+        // The rule goes first: Hyprland lights a new head by the rule its name has, and applies
+        // one that comes later only on its next frame.
+        let stated = state_monitor_rule(&name, mode, scale, hdr);
+        hyprctl_dispatch(&["output", "create", "headless", &name]).with_context(|| {
+            format!("hyprctl output create headless {name} (is hyprctl reachable?)")
+        })?;
+        wait_monitor_ready(&name, Duration::from_secs(5))
+            .with_context(|| format!("waiting for headless output {name} to appear"))?;
+        let colour = if stated && head_follows(&name, mode, hdr.is_some()) {
+            hdr
+        } else {
+            apply_monitor_rule(&name, mode, scale, hdr)
+                .with_context(|| format!("set monitor rule for {name}"))?
+        };
 
         focus_output(&name);
         tracing::info!(
@@ -1743,6 +1749,18 @@ fn monitor_format(name: &str) -> Option<String> {
         .and_then(|m| m.get("currentFormat")?.as_str().map(str::to_owned))
 }
 
+/// Whether `name` has `mode`'s size, and ten bits per channel exactly when `hdr`.
+fn head_follows(name: &str, mode: Mode, hdr: bool) -> bool {
+    let Ok(Some(head)) = monitor(name, true) else {
+        return false;
+    };
+    let is = |key: &str, px: u32| head.get(key).and_then(|v| v.as_u64()) == Some(px.into());
+    let format = head.get("currentFormat").and_then(|v| v.as_str());
+    is("width", mode.width)
+        && is("height", mode.height)
+        && format.is_some_and(ten_bit_format) == hdr
+}
+
 /// [`set_monitor_rule`], HDR first. A compositor that rejects the colour keys, or backs
 /// them with an 8-bit framebuffer, gets the SDR rule instead; the latch tells the next
 /// handshake, and this session ends at its first HDR capture with the reconnect advice.
@@ -1814,6 +1832,51 @@ fn tonemap_rule_lua(name: &str, hdr: bool) -> String {
     format!("hl.window_rule({{ name = \"punktfunk-tonemap-{name}\", enabled = {hdr}{rule} }})")
 }
 
+/// The `hyprctl` calls that each state the monitor rule for `name`, in the order to try them:
+/// hyprlang, then Lua. `colour` appends the HDR keys, and without it the rule states SDR
+/// ([`SDR_KEYS`]).
+fn rule_calls(
+    name: &str,
+    mode: Mode,
+    scale: f64,
+    colour: Option<HdrRule>,
+    at: Option<(i32, i32)>,
+) -> Vec<Vec<String>> {
+    let calls = |(spec, lua): (String, String)| {
+        [
+            vec!["keyword".into(), "monitor".into(), spec],
+            vec!["eval".into(), lua],
+        ]
+    };
+    let Some(c) = colour else {
+        // A Hyprland without `cm` rejects the SDR keys. Its heads have no HDR to inherit.
+        let keyed = calls(rule_forms(name, mode, scale, SDR_KEYS, at));
+        let bare = calls(rule_forms(name, mode, scale, ("", ""), at));
+        return keyed.into_iter().chain(bare).collect();
+    };
+    calls(rule_forms(name, mode, scale, (&c.hyprlang(), &c.lua()), at)).into()
+}
+
+/// Tell Hyprland the rule of the head `name` before that head exists. `false` when Hyprland
+/// took none of the forms; one it took can still be one it ignores ([`head_follows`]).
+fn state_monitor_rule(name: &str, mode: Mode, scale: f64, colour: Option<HdrRule>) -> bool {
+    set_tonemap_rule(name, colour.is_some());
+    rule_calls(name, mode, scale, colour, None)
+        .iter()
+        .any(|call| dispatch_call(call).is_ok())
+}
+
+/// [`tonemap_rule_lua`], sent. A Hyprland with a hyprlang config rejects it.
+fn set_tonemap_rule(name: &str, hdr: bool) {
+    if let Err(e) = hyprctl_dispatch(&["eval", &tonemap_rule_lua(name, hdr)]) {
+        tracing::debug!(output = %name, error = %format!("{e:#}"), "hyprctl rejected the tone-map window rule");
+    }
+}
+
+fn dispatch_call(call: &[String]) -> Result<()> {
+    hyprctl_dispatch(&call.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
 /// Set the client's exact mode on `name`, both config eras.
 ///
 /// `hyprctl keyword monitor NAME,WxH@Hz,auto,1` is hyprlang (the default,
@@ -1822,10 +1885,9 @@ fn tonemap_rule_lua(name: &str, hdr: bool) -> String {
 /// Either way, confirm the output adopted the mode — some forms print `ok` for a command
 /// they ignored. A headless output starts at 0×0; if neither form yields a
 /// usable size, the compositor could not back the mode. `scale` is one the screen's
-/// order answered ([`crate::Screen`]). `colour` appends the HDR keys to both forms, and
-/// without it the rule states SDR ([`SDR_KEYS`]); `at` places the head, `None` lets
-/// Hyprland (`auto`). The tone-map rule ([`tonemap_rule_lua`]) follows `colour`; only a
-/// Hyprland with a Lua config takes it, and only such a Hyprland lights an HDR head.
+/// order answered ([`crate::Screen`]). `at` places the head, `None` lets Hyprland (`auto`).
+/// The tone-map rule ([`tonemap_rule_lua`]) follows `colour`; only a Hyprland with a Lua config
+/// takes it, and only such a Hyprland lights an HDR head.
 fn set_monitor_rule(
     name: &str,
     mode: Mode,
@@ -1833,39 +1895,25 @@ fn set_monitor_rule(
     colour: Option<HdrRule>,
     at: Option<(i32, i32)>,
 ) -> Result<()> {
-    if let Err(e) = hyprctl_dispatch(&["eval", &tonemap_rule_lua(name, colour.is_some())]) {
-        tracing::debug!(output = %name, error = %format!("{e:#}"), "hyprctl rejected the tone-map window rule");
-    }
-    let hdr = colour.map(|c| (c.hyprlang(), c.lua()));
-    let keys = hdr
-        .as_ref()
-        .map_or(SDR_KEYS, |(spec, lua)| (spec.as_str(), lua.as_str()));
-    let (spec, lua) = rule_forms(name, mode, scale, keys, at);
-    // A Hyprland without `cm` rejects the SDR keys. Its heads have no HDR to inherit.
-    let (bare_spec, bare_lua) = rule_forms(name, mode, scale, ("", ""), at);
-    let mut forms: Vec<Vec<&str>> = vec![vec!["keyword", "monitor", &spec], vec!["eval", &lua]];
-    if colour.is_none() {
-        forms.push(vec!["keyword", "monitor", &bare_spec]);
-        forms.push(vec!["eval", &bare_lua]);
-    }
+    set_tonemap_rule(name, colour.is_some());
     // hyprctl reports rejection in the output text. Keep it, so the failure below
     // names the compositor's cause instead of guessing at GBM.
     let mut attempts: Vec<String> = Vec::new();
-    for a in &forms {
+    for call in &rule_calls(name, mode, scale, colour, at) {
         // Wrong-era command (`keyword` gone under Lua, or `eval` under
         // hyprlang) — skip to the other form.
-        if let Err(e) = hyprctl_dispatch(a) {
+        if let Err(e) = dispatch_call(call) {
             let said = format!("{e:#}");
-            tracing::debug!(output = %name, cmd = ?a, error = %said, "hyprctl rejected this monitor-rule form — trying the other config era");
+            tracing::debug!(output = %name, cmd = ?call, error = %said, "hyprctl rejected this monitor-rule form — trying the other config era");
             attempts.push(said);
             continue;
         }
         if wait_exact_mode(name, mode, Duration::from_millis(1500)) {
-            tracing::debug!(output = %name, cmd = ?a, w = mode.width, h = mode.height, "monitor adopted the requested mode");
+            tracing::debug!(output = %name, cmd = ?call, w = mode.width, h = mode.height, "monitor adopted the requested mode");
             return Ok(());
         }
         attempts.push(format!(
-            "hyprctl {a:?} was accepted but the mode never took effect"
+            "hyprctl {call:?} was accepted but the mode never took effect"
         ));
     }
     let said = if attempts.is_empty() {
@@ -3016,5 +3064,37 @@ mod hdr_rule_tests {
         assert!(ten_bit_format("RGBA1010102"));
         assert!(!ten_bit_format("XRGB8888"));
         assert!(!ten_bit_format("Invalid"));
+    }
+
+    /// A head follows its own session's colour, whatever the name's last session had.
+    #[test]
+    #[ignore = "needs a running Hyprland with a Lua config: HYPRLAND_INSTANCE_SIGNATURE"]
+    fn against_a_running_hyprland() {
+        use super::{monitor_format, HyprlandDisplay, Mode, VirtualDisplay};
+        use pf_frame::hdr::{hdr_capture_failed, HdrSource};
+        let mode = Mode {
+            width: 2940,
+            height: 1912,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
+        let mut took = Vec::new();
+        for i in 0..60 {
+            let hdr = i % 2 == 1;
+            let mut display = HyprlandDisplay::new().unwrap();
+            display.set_hdr(hdr);
+            let screen = crate::Screen::without_client(display.kind(), mode);
+            let start = std::time::Instant::now();
+            let out = display.create(&screen).unwrap();
+            took.push(start.elapsed().as_millis());
+            let name = out.output_name.clone().unwrap();
+            let lit = monitor_format(&name).is_some_and(|f| ten_bit_format(&f));
+            assert_eq!(lit, hdr, "session {i} on {name}");
+            assert!(!hdr_capture_failed(HdrSource::VirtualOutput), "session {i}");
+            // Each session starts at another point of Hyprland's frame.
+            std::thread::sleep(std::time::Duration::from_millis(i * 7 % 17));
+        }
+        took.sort_unstable();
+        eprintln!("create: median {} ms, slowest {} ms", took[30], took[59]);
     }
 }
