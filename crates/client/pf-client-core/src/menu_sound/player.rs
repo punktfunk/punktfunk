@@ -416,7 +416,7 @@ fn play(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Walk, STEPS};
+    use super::super::{Takes, CONFIRM};
     use super::*;
     use crate::menu_nav::MenuPulse;
     use std::sync::mpsc::RecvTimeoutError;
@@ -426,7 +426,7 @@ mod tests {
     }
 
     /// Every clip of every font decodes, is heard from its first 60 ms on, ends when its span
-    /// does, and never clips.
+    /// does, and never clips. A step is at its loudest in those 60 ms.
     #[test]
     fn every_clip_plays() {
         let mut mixer = Mixer::new(Box::new(embedded));
@@ -445,6 +445,10 @@ mod tests {
                 let mut rest = vec![0.0; frames as usize * 2];
                 mixer.fill(&mut rest);
                 assert!(peak(&head).max(peak(&rest)) < 1.0, "{font:?} {i}");
+                assert!(
+                    i >= CONFIRM || peak(&head) > peak(&rest),
+                    "{font:?} {i} is late"
+                );
                 assert!(!mixer.fill(&mut head), "{font:?} {i} still plays");
             }
         }
@@ -454,9 +458,9 @@ mod tests {
     #[test]
     fn sounds_overlap_until_hushed() {
         let mut mixer = Mixer::new(Box::new(embedded));
-        let mut walk = Walk::default();
+        let mut takes = Takes::default();
         let mut play = |mixer: &mut Mixer, cue| {
-            let clip = walk.clip(cue, None, 0);
+            let clip = takes.clip(cue, 0);
             mixer.take(Sound::Play {
                 font: Font::Bowls,
                 clip,
@@ -522,7 +526,7 @@ mod tests {
         });
         let next = || rx.recv_timeout(Duration::from_secs(10)).expect("a step");
         sink(Sound::Hush);
-        let clip = super::super::Clip(STEPS[0][0]);
+        let clip = super::super::Clip(0);
         sink(Sound::Play {
             font: Font::Tape,
             clip,
@@ -542,6 +546,65 @@ mod tests {
         assert_eq!((next(), next()), ("open", "heard"));
         drop(sink);
         thread.expect("a thread").join().expect("no panic");
+    }
+
+    /// A direction held for ten seconds, a repeat every 160 ms: the last six steps are no
+    /// louder than the first six, the limiter stays idle, and no more than two steps sound at
+    /// one moment. A step sounds while it is within 20 dB of a step's loudest 10 ms.
+    #[test]
+    fn a_held_direction_stays_level() {
+        const EVERY: usize = RATE as usize * 160 / 1000 * 2;
+        const GRAIN: usize = RATE as usize / 100 * 2;
+        // What the console plays a repeat at.
+        const REPEAT: f32 = 0.6;
+        // `from` steps into a hold, `count` steps: each at `gain(i)`, the mix a step long.
+        let held = |font, screen, from: usize, count: usize, gain: &dyn Fn(usize) -> f32| {
+            let mut mixer = Mixer::new(Box::new(embedded));
+            let mut takes = Takes::default();
+            for _ in 0..from {
+                takes.clip(MenuPulse::Move, screen);
+            }
+            let mut mix = vec![0.0; count * EVERY];
+            for (i, step) in mix.chunks_exact_mut(EVERY).enumerate() {
+                let clip = takes.clip(MenuPulse::Move, screen);
+                let gain = gain(i);
+                mixer.take(Sound::Play { font, clip, gain });
+                mixer.fill(step);
+            }
+            mix
+        };
+        let power = |pcm: &[f32]| pcm.iter().map(|s| s * s).sum::<f32>() / pcm.len() as f32;
+        for font in Font::ALL.into_iter().skip(2) {
+            for screen in 0..3 {
+                let mix = held(font, screen, 0, 62, &|_| REPEAT);
+                let grew = 10.0 * (power(&mix[56 * EVERY..]) / power(&mix[..6 * EVERY])).log10();
+                assert!(grew < 0.1, "{font:?} {screen}: {grew} dB louder");
+                assert!(peak(&mix) < 0.8, "{font:?} {screen}: {}", peak(&mix));
+                // Each take by itself, under the nine steps after it: a tenth voice is dropped.
+                let alone: Vec<Vec<f32>> = (0..4)
+                    .map(|take| {
+                        let only = |i: usize| if i == 0 { REPEAT } else { 0.0 };
+                        let mix = held(font, screen, take, 10, &only);
+                        mix.chunks_exact(GRAIN).map(power).collect()
+                    })
+                    .collect();
+                let top = alone.iter().flatten().cloned().fold(0.0, f32::max);
+                let grains = EVERY / GRAIN;
+                for (now, at) in (0..4).flat_map(|now| (0..grains).map(move |at| (now, at))) {
+                    let sounds = |ago: &usize| alone[(now + 4 - ago % 4) % 4][ago * grains + at];
+                    let together = (0..10).filter(|ago| sounds(ago) > top / 100.0).count();
+                    assert!(together <= 2, "{font:?} {screen}: {together} steps at once");
+                }
+            }
+        }
+    }
+
+    /// The fonts together stay under the room the apps give them: 6 MB.
+    #[test]
+    fn the_fonts_stay_small() {
+        let fonts = Font::ALL.into_iter().filter_map(embedded);
+        let bytes: usize = fonts.map(|file| file.len()).sum();
+        assert!(bytes < 6 << 20, "{bytes} bytes");
     }
 
     #[test]
