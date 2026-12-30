@@ -276,6 +276,12 @@ pub(crate) fn has_desk(role: HostRole) -> bool {
     matches!(role, HostRole::Plain | HostRole::Seat(SeatRole::Owner))
 }
 
+/// Whether a launch on the box's own screen may be sent to this host: one that has a desk, or the
+/// door, which passes it to the owner's host. A client reads `false` as a host too old for it.
+pub(crate) fn takes_launches(role: HostRole) -> bool {
+    has_desk(role) || role.is_door()
+}
+
 /// How a desk launch starts on this box. Windows and macOS start every title themselves
 /// (`host_starts`): the macOS host runs in the logged-in user's session. Linux needs a live
 /// session (`session`); in the Game Mode Steam owns, a Steam title (`steam_cmd`) or a title with
@@ -826,6 +832,16 @@ mod tests {
             let want = matches!(role, HostRole::Plain | HostRole::Seat(SeatRole::Owner));
             assert_eq!(has_desk(role), want, "{role:?}");
         }
+    }
+
+    /// The door has no screen and still takes a desk launch, for the owner's host.
+    #[test]
+    fn a_door_takes_a_desk_launch() {
+        for role in HostRole::ALL {
+            let want = has_desk(role) || role == HostRole::Door;
+            assert_eq!(takes_launches(role), want, "{role:?}");
+        }
+        assert!(!has_desk(HostRole::Door));
     }
 
     fn game(id: &str) -> GameRef {

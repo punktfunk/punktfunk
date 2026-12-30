@@ -18236,7 +18236,7 @@
           },
           "local_play": {
             "type": "boolean",
-            "description": "This host has a screen of its own and starts games there for a client on the same\ndevice (`POST /game/launch`). `false` on a seat and on the door."
+            "description": "This host starts games on a screen of its own for a client on the same device\n(`POST /game/launch`). A door says so too: the owner's host takes that launch, and names\nits own reason when it has no screen. `false` on a seat."
           },
           "os": {
             "type": "string",
