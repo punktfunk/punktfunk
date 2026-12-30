@@ -1628,6 +1628,59 @@ async fn a_box_without_a_door_passes_on_a_device_s_play_on_a_seat_alone() {
     assert_eq!(seats.calls().len(), 2, "answered on the box");
 }
 
+/// On a door, a device's screen actions are those of the seat it plays on: that host's rows stand
+/// in the list beside the door's own power rows, and it runs the action as the device. A seat
+/// host adds no other row, and one that doesn't answer has none.
+#[tokio::test]
+async fn a_device_s_screen_actions_are_its_seat_s() {
+    let fp = "b8".repeat(32);
+    let row = |id: &str| {
+        serde_json::json!({"id": id, "title": id, "group": "display", "danger": false,
+            "available": true, "permitted": true})
+    };
+    let rows =
+        serde_json::json!({"actions": [row("display.release"), row("power.sleep"), row("x")]});
+    for (status, screens) in [(200, vec!["display.release"]), (503, vec![])] {
+        let seats = FakeSeats::new(box_snapshot(None))
+            .sent(&fp, KID_SEAT)
+            .answering("actions", status, rows.clone())
+            .answering("actions/display.release", 200, serde_json::json!({}));
+        let app = test_app_door(test_state(), Some(paired(&[fp.as_str()])), seats.clone());
+        let mut list = get_req("/api/v1/actions");
+        (list.extensions_mut()).insert(PeerCertFingerprint(Some(fp.clone())));
+        let (_, body) = send(&app, list).await;
+        let ids = body["actions"].as_array().unwrap().iter();
+        let ids: Vec<_> = ids.map(|a| a["id"].as_str().unwrap()).collect();
+        let shown: Vec<_> = (ids.iter().copied())
+            .filter(|id| id.starts_with("display.") || *id == "x")
+            .collect();
+        assert_eq!(shown, screens, "{status}");
+        assert_eq!(ids.iter().filter(|id| **id == "power.sleep").count(), 1);
+
+        let lan = "192.168.1.50:40000";
+        let release = "/api/v1/actions/display.release";
+        let answer = as_device(&app, release, serde_json::json!({}), lan, &fp, &[]).await;
+        assert_eq!(answer.0, StatusCode::OK);
+        let calls: Vec<_> = (seats.calls().into_iter())
+            .map(|(to, c)| (to, c.method, c.target, c.device))
+            .collect();
+        let kid = |method: &str, target: &str| {
+            let seat = Target::Seat(KID_SEAT.into());
+            (
+                seat,
+                method.to_string(),
+                target.to_string(),
+                Some(fp.clone()),
+            )
+        };
+        let asked = [
+            kid("GET", "actions"),
+            kid("POST", "actions/display.release"),
+        ];
+        assert_eq!(calls, asked);
+    }
+}
+
 /// The box keeps a player number picked on a seat, for the device the seat's row names and only
 /// while its own records place that device there. A shared number, another call and a row the seat
 /// doesn't list keep nothing.
