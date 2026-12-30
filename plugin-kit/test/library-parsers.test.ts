@@ -113,6 +113,7 @@ describe("text VDF / ACF", () => {
 			true,
 		);
 		expect(isSteamTool(1628350, "Steam Linux Runtime 3.0 (sniper)")).toBe(true);
+		expect(isSteamTool(4690330, "Legacy Steam Runtime")).toBe(true);
 		expect(isSteamTool(999, "Proton 9.0")).toBe(true);
 		expect(isSteamTool(999, "SteamVR")).toBe(true);
 		expect(isSteamTool(570, "Dota 2")).toBe(false);
