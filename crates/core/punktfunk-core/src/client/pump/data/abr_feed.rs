@@ -10,10 +10,19 @@ use crate::abr::{Action, ProbeReport, Tick};
 /// never loses one, small enough that one which never polls costs nothing.
 pub(crate) const ABR_TRAJECTORY_WINDOWS: usize = 64;
 
+/// What this client's own controller hears of this device's port: nothing. It takes two known
+/// ports for a measured link, and then never looks for a slower hop between them. The host
+/// has the real port from the hello.
+const PORT_NOT_STATED: crate::quic::LinkFacts = crate::quic::LinkFacts {
+    kind: crate::transport::IFACE_KIND_UNKNOWN,
+    mbps: 0,
+};
+
 impl DataPump {
-    /// The session's ABR feed, from what the Welcome negotiated and both ends' ports.
+    /// The session's ABR feed, from what the Welcome negotiated and the host's port. This
+    /// device's own wired port only bounds the ceiling.
     pub(super) fn feed(&self, session_start: Instant) -> Feed {
-        Feed::new(
+        let mut feed = Feed::new(
             Facts {
                 bitrate_kbps: self.bitrate_kbps,
                 resolved_bitrate_kbps: self.resolved_bitrate_kbps,
@@ -31,9 +40,14 @@ impl DataPump {
                 probe_only: self.shared.probe_only(),
             },
             *self.shared.host_link.lock().unwrap(),
-            *self.shared.client_link.lock().unwrap(),
+            PORT_NOT_STATED,
             session_start,
-        )
+        );
+        let port = *self.shared.client_link.lock().unwrap();
+        if port.kind == crate::transport::IFACE_KIND_ETHERNET && port.mbps > 0 {
+            feed.driver.cap_at_port(port.mbps.saturating_mul(1_000));
+        }
+        feed
     }
 
     /// Read what the feed hears this iteration and tick it. The control task's events are
@@ -59,7 +73,6 @@ impl DataPump {
         let st = self.session.stats();
         let loss_positions = self.session.take_loss_positions();
         let host_link = *self.shared.host_link.lock().unwrap();
-        let client_link = *self.shared.client_link.lock().unwrap();
         // One syscall per sample: often enough for a window, rare enough for the hot loop. The
         // receiver's drops are the kernel socket's, where the OS keeps a figure, and the demux
         // queue's.
@@ -113,7 +126,7 @@ impl DataPump {
             stats: st,
             loss_positions,
             host_link,
-            client_link,
+            client_link: PORT_NOT_STATED,
             sock_drops,
             shard_delays,
             probe_active,

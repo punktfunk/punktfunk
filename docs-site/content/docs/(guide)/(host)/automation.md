@@ -236,8 +236,8 @@ a command from them.
 
 ## A game on its own workspace [#a-launch-on-its-own-workspace]
 
-On Hyprland, sway, niri, Umbriel and mango, a game you start from the library opens on an empty
-workspace of the streamed screen, not on top of your desktop. When the game ends, the host switches
+On Hyprland, sway, niri, Umbriel, mango and Aqueous, a game you start from the library opens on an
+empty workspace of the streamed screen, not on top of your desktop. When the game ends, the host switches
 back. If you reconnect while it runs, you return to the game. On every other desktop, the game opens on
 what the screen already shows.
 

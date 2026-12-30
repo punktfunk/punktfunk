@@ -417,11 +417,19 @@ impl SessionLink {
         }
     }
 
-    /// The quinn connection, for clipboard transfers. `None` on WebTransport.
+    /// The quinn connection, for QUIC-only features (file transfers, pause). `None` on WebTransport.
     pub(crate) fn as_quic(&self) -> Option<&quinn::Connection> {
         match self {
             SessionLink::QuicV2(c, _) => Some(c),
             SessionLink::Web(..) => None,
+        }
+    }
+
+    /// The connection carrying clipboard fetch bi-streams on either carrier.
+    pub(crate) fn clip_conn(&self) -> pf_clipboard::ClipConn {
+        match self {
+            SessionLink::QuicV2(c, _) => pf_clipboard::ClipConn::Quic(c.clone()),
+            SessionLink::Web(c, ..) => pf_clipboard::ClipConn::Web(c.clone()),
         }
     }
 
@@ -483,6 +491,16 @@ impl SessionLink {
     /// on offer.
     pub(crate) fn is_web(&self) -> bool {
         matches!(self, SessionLink::Web(..))
+    }
+
+    /// The picture size this client states, in millimetres. A page can't measure one and states
+    /// its scale that way ([`size_from_page`](crate::vdisplay::size_from_page)).
+    pub(crate) fn picture_mm(&self, stated: Option<(u16, u16)>) -> Option<(u16, u16)> {
+        if self.is_web() {
+            crate::vdisplay::size_from_page(stated)
+        } else {
+            stated
+        }
     }
 }
 

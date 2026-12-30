@@ -9,13 +9,15 @@
 
 use super::gamepad_raii::SwDeviceProfile;
 use super::pad_shm::ShmPad;
-use crate::steam_proto::{feature_reports, sc_merge_frame, sc_serial, ScState, SteamFeedback};
+use crate::steam_proto::{
+    feature_reports, sc_merge_frame, sc_serial, ScState, SteamFeedback, DECK_REPORT_PERIOD,
+};
 use crate::triton_proto::Sc2Identity;
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::Result;
 use pf_driver_proto::gamepad::DEVTYPE_STEAMCONTROLLER;
 use punktfunk_core::quic::{HidOutput, RichInput};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// INF hardware id. A package rename must not touch it.
 pub(super) const SC_HWID: &str = "pf_steamcontroller";
@@ -133,6 +135,11 @@ impl PadProto for ScWinProto {
 
     fn write_state(&self, pad: &mut ScWinPad, st: &ScState) {
         pad.write_state(st);
+    }
+
+    /// The typed mapping reports at the period the pad's attributes declare.
+    fn report_period(&self, _pad: &ScWinPad, st: &ScState) -> Option<Duration> {
+        (!st.mirrors()).then_some(DECK_REPORT_PERIOD)
     }
 
     /// Feature writes on `[0xCD][0x05]`. The pad has no motors: its haptics are among them.

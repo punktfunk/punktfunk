@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 const POLL: Duration = Duration::from_millis(20);
 
 /// The wait after the n-th empty `try_wait`: 1 ms, doubling to [`POLL`]. A fixed 20 ms slice
-/// would cost every short `hyprctl` or `swaymsg` call that much, and a connect makes dozens.
+/// would cost every short `swaymsg` call that much, and a connect makes dozens.
 fn nap_after(polls: u32) -> Duration {
     Duration::from_millis(1u64 << polls.min(5)).min(POLL)
 }
@@ -599,7 +599,7 @@ mod tree {
 
 /// The Unix half — a **process group**, which is what Unix offers in place of a Job object.
 ///
-/// Most Linux helpers here are a single exec (`kscreen-doctor`, `pw-dump`, `hyprctl`), but
+/// Most Linux helpers here are a single exec (`kscreen-doctor`, `pw-dump`, `swaymsg`), but
 /// `systemd-run --user` / `systemctl --user` work through the user manager, which forks
 /// the actual process. `Child::kill` cannot reach it. With [`output_within`]'s readers
 /// waiting until every write end closes, one surviving relative keeps a "bounded" call

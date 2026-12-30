@@ -1,13 +1,13 @@
 //! The console's menu sounds: the sound fonts a player picks from, and which of a font's clips a
 //! cue plays.
 //!
-//! A sound font is one voice for every cue, 44 clips long. [`Font::Original`] has no clips: it
-//! is the ticks [`crate::haptics::speaker`] makes on a DualSense's own speaker. Every other font
-//! plays on the device's main output. The console hands each [`Sound`] to its host's [`Sink`],
-//! and a host without one offers no fonts. The `menu-sounds` feature adds [`player`], which
-//! mixes the clips for a host.
+//! A sound font is one voice for every cue. Two fonts are the ticks that
+//! [`crate::haptics::speaker`] makes: [`Font::Original`] on a DualSense's own speaker,
+//! [`Font::Click`] on the device's main output. Every other font is 43 clips on the main
+//! output. The console hands each [`Sound`] to its host's [`Sink`], and a host without one
+//! offers no fonts. The `menu-sounds` feature adds [`player`], which mixes the sounds for a host.
 
-use crate::menu_nav::{MenuDir, MenuPulse};
+use crate::menu_nav::MenuPulse;
 use std::sync::Arc;
 
 mod clips;
@@ -22,6 +22,7 @@ pub const RATE: u32 = 48_000;
 pub enum Font {
     #[default]
     Original,
+    Click,
     Tape,
     Chimes,
     Bells,
@@ -33,8 +34,9 @@ pub enum Font {
 
 impl Font {
     /// Every font, in the order a picker lists them.
-    pub const ALL: [Font; 8] = [
+    pub const ALL: [Font; 9] = [
         Font::Original,
+        Font::Click,
         Font::Tape,
         Font::Chimes,
         Font::Bells,
@@ -47,6 +49,7 @@ impl Font {
     pub fn id(self) -> &'static str {
         match self {
             Font::Original => "original",
+            Font::Click => "click",
             Font::Tape => "tape",
             Font::Chimes => "chimes",
             Font::Bells => "bells",
@@ -64,28 +67,39 @@ impl Font {
     }
 
     /// How loud the font's launch cue is over its length, in percent: the font's picture.
+    /// Click plays what Original plays.
     pub fn shape(self) -> &'static [u8] {
-        &clips::SHAPES[self as usize]
+        match (self as usize).checked_sub(2) {
+            Some(made) => &clips::SHAPES[made],
+            None => &TICK_SHAPE,
+        }
     }
 }
 
-/// The steps' clips, low to high, for each of the three chords.
-const STEPS: [&[u8]; 3] = [&[0, 1, 2, 3, 4, 5], &[6, 7, 8, 9], &[10, 11, 12]];
-const CONFIRM: u8 = 13;
-const BACK: u8 = 16;
-const TAB: u8 = 19;
-const OPEN: u8 = 21;
-const BOUNDARY: u8 = 22;
-const TOGGLE_ON: u8 = 23;
-const TOGGLE_OFF: u8 = 24;
+/// The launch cue as a controller's speaker ticks it: the picture of the two fonts of ticks.
+const TICK_SHAPE: [u8; 24] = [
+    90, 91, 91, 91, 91, 91, 91, 91, 81, 0, 34, 100, 100, 100, 100, 100, 100, 96, 89, 79, 66, 51,
+    35, 19,
+];
+
+/// The takes of one step. A font's first clips are the steps: one note a chord, each in this
+/// many takes.
+const TAKES: u8 = 4;
+const CONFIRM: u8 = 12;
+const BACK: u8 = 15;
+const TAB: u8 = 18;
+const OPEN: u8 = 20;
+const BOUNDARY: u8 = 21;
+const TOGGLE_ON: u8 = 22;
+const TOGGLE_OFF: u8 = 23;
 /// Eleven clips, one per ten percent.
-const ADJUST: u8 = 25;
+const ADJUST: u8 = 24;
 /// Four clips, played in turn.
-const KEY: u8 = 36;
-const HOLD: u8 = 40;
-const LAUNCH: u8 = 41;
-const SUCCESS: u8 = 42;
-const FAIL: u8 = 43;
+const KEY: u8 = 35;
+const HOLD: u8 = 39;
+const LAUNCH: u8 = 40;
+const SUCCESS: u8 = 41;
+const FAIL: u8 = 42;
 
 /// One recording of a font, by its place in the font's file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,33 +117,31 @@ impl Clip {
     }
 
     /// Where the clip starts in `font`'s file, in 20 ms packets, and its length in frames.
-    /// `None` for [`Font::Original`].
+    /// `None` for a font of ticks.
     pub fn span(self, font: Font) -> Option<(u32, u32)> {
-        let fonts = (font as usize).checked_sub(1)?;
+        let fonts = (font as usize).checked_sub(2)?;
         Some(clips::SPANS[fonts][usize::from(self.0)])
     }
 }
 
-/// Picks each cue's clip. A screen's steps walk up and down one of three chords, so a run of
-/// steps is a melody, and the way back plays it backwards.
+/// Picks each cue's clip. A screen's step is one note of its chord in four takes that differ a
+/// little in pitch and brightness. They play in turn, so a run of steps never repeats one
+/// sound.
 #[derive(Default)]
-pub struct Walk {
-    screen: usize,
-    /// The place in the walk, up the chord and down again. `None` before a screen's first step.
-    at: Option<i32>,
+pub struct Takes {
+    stepped: u8,
     typed: u8,
 }
 
-impl Walk {
+impl Takes {
     /// The clip for `cue` on the console's screen number `screen`, which picks the chord.
-    /// `dir` is the direction of a step.
-    pub fn clip(&mut self, cue: MenuPulse, dir: Option<MenuDir>, screen: usize) -> Clip {
-        if self.screen != screen {
-            (self.screen, self.at) = (screen, None);
-        }
-        let chord = (screen % STEPS.len()) as u8;
+    pub fn clip(&mut self, cue: MenuPulse, screen: usize) -> Clip {
+        let chord = (screen % 3) as u8;
         Clip(match cue {
-            MenuPulse::Move => self.step(STEPS[usize::from(chord)], dir),
+            MenuPulse::Move => {
+                self.stepped = (self.stepped + 1) % TAKES;
+                chord * TAKES + self.stepped
+            }
             MenuPulse::Confirm => CONFIRM + chord,
             MenuPulse::Back => BACK + chord,
             MenuPulse::Tab => TAB + (screen % 2) as u8,
@@ -148,18 +160,6 @@ impl Walk {
             MenuPulse::Fail => FAIL,
         })
     }
-
-    /// Down and left go down the chord, from its top on a new screen; up and right go up it.
-    fn step(&mut self, notes: &[u8], dir: Option<MenuDir>) -> u8 {
-        let top = notes.len() as i32 - 1;
-        let (from, by) = match dir {
-            Some(MenuDir::Down | MenuDir::Left) => (top, -1),
-            _ => (0, 1),
-        };
-        let at = (self.at.unwrap_or(from) + by).rem_euclid(2 * top);
-        self.at = Some(at);
-        notes[at.min(2 * top - at) as usize]
-    }
 }
 
 /// What the console asks of its host's player.
@@ -167,6 +167,8 @@ impl Walk {
 pub enum Sound {
     /// Plays `clip` over what still rings. `gain` is 0..=1.
     Play { font: Font, clip: Clip, gain: f32 },
+    /// Plays `cue` as a controller's speaker ticks it. `gain` is 0..=1.
+    Tick { cue: MenuPulse, gain: f32 },
     /// Fades everything out: a stream owns the output from here.
     Hush,
 }
@@ -186,38 +188,73 @@ mod tests {
         assert_eq!(Font::of("a font from next year"), Font::Original);
     }
 
-    /// A step takes the next note, the way back repeats them, and a long list never sticks on one.
+    /// A screen's steps play its four takes in turn, and each chord has its own.
     #[test]
-    fn steps_walk_the_chord() {
-        for screen in 0..3 {
-            let mut walk = Walk::default();
-            let mut go = |dir, n| -> Vec<Clip> {
-                (0..n)
-                    .map(|_| walk.clip(MenuPulse::Move, Some(dir), screen))
-                    .collect()
-            };
-            let mut there = go(MenuDir::Right, 20);
-            assert!(there.windows(2).all(|w| w[0] != w[1]), "{there:?}");
-            let back = go(MenuDir::Left, 19);
-            there.pop();
-            there.reverse();
-            assert_eq!(back, there);
+    fn steps_take_turns() {
+        for screen in 0..4 {
+            let mut takes = Takes::default();
+            let run: Vec<Clip> = (0..8)
+                .map(|_| takes.clip(MenuPulse::Move, screen))
+                .collect();
+            assert!(run.windows(2).all(|w| w[0] != w[1]), "{run:?}");
+            assert_eq!(run[..4], run[4..]);
+            let mut four: Vec<u8> = run[..4].iter().map(|c| c.0).collect();
+            four.sort();
+            let first = (screen % 3) as u8 * TAKES;
+            assert_eq!(four, (first..first + TAKES).collect::<Vec<u8>>());
         }
-        let first = |dir| Walk::default().clip(MenuPulse::Move, Some(dir), 0);
-        assert_eq!(first(MenuDir::Down), Clip(4), "down starts at the top");
-        assert_eq!(first(MenuDir::Up), Clip(1));
+    }
+
+    /// The font's file has each clip where its cue looks for it.
+    #[test]
+    fn the_clips_stand_where_the_cues_look() {
+        let named = |at: u8| clips::NAMES[usize::from(at)];
+        for step in 0..CONFIRM {
+            let (chord, take) = (step / TAKES, step % TAKES);
+            let name = named(step);
+            assert!(name.starts_with(&format!("move_{chord}")), "{name}");
+            assert!(name.ends_with(&format!("take{take}")), "{name}");
+        }
+        let firsts = [
+            (CONFIRM, "confirm_0"),
+            (BACK, "back_0"),
+            (TAB, "tab_0"),
+            (OPEN, "open"),
+            (BOUNDARY, "boundary"),
+            (TOGGLE_ON, "toggle_on"),
+            (TOGGLE_OFF, "toggle_off"),
+            (ADJUST, "adjust_0"),
+            (KEY, "key_0"),
+            (HOLD, "hold"),
+            (LAUNCH, "launch"),
+            (SUCCESS, "success"),
+            (FAIL, "fail"),
+        ];
+        for (at, name) in firsts {
+            assert_eq!(named(at), name);
+        }
+        assert_eq!(clips::NAMES.len(), usize::from(FAIL) + 1);
+    }
+
+    /// The fonts with clips stand behind the two of ticks, and a font's picture is its own.
+    #[test]
+    fn a_font_of_ticks_has_no_clips() {
+        assert_eq!(Font::Click.shape(), Font::Original.shape());
+        assert_ne!(Font::Tape.shape(), Font::Original.shape());
+        assert_ne!(Font::Signal.shape(), Font::Eternal.shape());
     }
 
     /// Every cue on every screen names a clip of its own kind, inside the font's file.
     #[test]
     fn every_cue_has_a_clip() {
         for screen in 0..5 {
-            let mut walk = Walk::default();
-            let clips = MenuPulse::ALL.map(|cue| walk.clip(cue, None, screen));
+            let mut takes = Takes::default();
+            let clips = MenuPulse::ALL.map(|cue| takes.clip(cue, screen));
             for (i, clip) in clips.iter().enumerate() {
                 assert!(!clips[..i].contains(clip), "{clip:?} twice on {screen}");
                 assert_eq!(clip.span(Font::Original), None);
-                for font in &Font::ALL[1..] {
+                assert_eq!(clip.span(Font::Click), None);
+                for font in &Font::ALL[2..] {
                     let (_, frames) = clip.span(*font).expect("a clip");
                     assert!((480..RATE * 8).contains(&frames), "{font:?} {clip:?}");
                 }

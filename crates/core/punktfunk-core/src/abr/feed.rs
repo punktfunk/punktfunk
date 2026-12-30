@@ -62,7 +62,8 @@ pub struct Inputs {
     pub stats: crate::stats::Stats,
     /// [`crate::session::Session::take_loss_positions`].
     pub loss_positions: crate::packet::LossPositions,
-    /// The host's port from its newest `StreamConfig`, this device's from the dial.
+    /// The host's port from its newest `StreamConfig`, and this device's port as the embedder
+    /// states it.
     pub host_link: HostLink,
     pub client_link: LinkFacts,
     /// The receiver's own drops since the session opened, when sampled this iteration.

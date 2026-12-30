@@ -1197,6 +1197,18 @@ pub(super) fn held_after(
     (d.intent.delivered_at(d.delivered), None)
 }
 
+/// Effective clipboard policy for a session. Copied files stay on QUIC, so a browser gets the
+/// policy without them.
+fn session_clip_policy(policy: Option<u8>, is_web: bool) -> Option<u8> {
+    policy.map(|p| {
+        if is_web {
+            p & punktfunk_core::quic::CLIP_POLICY_TEXT
+        } else {
+            p
+        }
+    })
+}
+
 /// Operator policy (`None` = off), then CLIPBOARD grant (AND, never override),
 /// then backend availability. Returns `(enabled, resolved_policy, reason)`.
 ///
@@ -2044,6 +2056,25 @@ pub(crate) mod tests {
         assert_eq!(
             resolve_clip_control(Some(both), true, true, ON),
             (true, both, CLIP_REASON_OK)
+        );
+        // Browser sessions mask out CLIP_POLICY_FILES: text works, files report NO_FILES.
+        assert_eq!(session_clip_policy(None, true), None);
+        assert_eq!(
+            session_clip_policy(Some(both), true),
+            Some(CLIP_POLICY_TEXT)
+        );
+        assert_eq!(session_clip_policy(Some(both), false), Some(both));
+        assert_eq!(
+            resolve_clip_control(
+                session_clip_policy(Some(both), true),
+                true,
+                true,
+                ClipControl {
+                    enabled: true,
+                    flags: CLIP_FLAG_FILES,
+                }
+            ),
+            (true, CLIP_POLICY_TEXT, CLIP_REASON_NO_FILES)
         );
     }
 

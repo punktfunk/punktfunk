@@ -537,7 +537,10 @@ extension SlotId {
     /// to one stays out of the engine, so its buttons reach the game.
     public var runsHere: Bool {
         switch self {
-        case .sendText, .streamMute, .swapScreens: return false
+        case .streamMute, .swapScreens: return false
+        #if !os(iOS)
+        case .sendText: return false
+        #endif
         #if os(macOS)
         case .touchMode, .pad, .keyboard: return false
         #else

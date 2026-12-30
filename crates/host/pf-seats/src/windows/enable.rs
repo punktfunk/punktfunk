@@ -124,7 +124,7 @@ pub(super) fn checks_until(deadline: Instant) -> Vec<Diagnostic> {
         Some(false) => {
             checks.push(Diagnostic::error(
                 "windows_server",
-                "This is a desktop edition of Windows. Playing at the same time needs Windows Server. To take turns instead, add an Own account profile.",
+                "Microsoft limits this edition of Windows to one desktop at a time. Playing at the same time is supported only on Windows Server. To take turns instead, add an Own account profile.",
             ).worded("seatcheck_windows_server_desktop"));
             return checks;
         }

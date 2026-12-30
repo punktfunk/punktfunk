@@ -1120,6 +1120,12 @@ impl Watcher {
     fn launcher_left(&mut self, success: bool, code: Option<i32>) -> bool {
         let quick = self.spawned_at.elapsed() < SHIM_WINDOW;
         self.kind = self.fallback_kind();
+        // An emulator's command is the game itself, not a wrapper around it: once that has
+        // failed, its detect signals have nothing left to find.
+        let id = self.shared.game.id.as_deref();
+        if quick && !success && id.is_some_and(crate::emulators::runs) {
+            self.kind = LeaseKind::Untracked;
+        }
         let title = &self.shared.game.title;
         match handoff(quick, success, &self.kind) {
             Handoff::Recognize => {

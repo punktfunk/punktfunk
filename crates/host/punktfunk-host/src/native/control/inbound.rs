@@ -191,7 +191,7 @@ impl ControlTask {
         self.send(&ack).await?;
         if let Some(asked) = accepted {
             let sizes = crate::native::wiring::SizesOnGlass {
-                picture: req.display_mm.held(),
+                picture: (req.display_mm.held()).map(|mm| self.task.conn.picture_mm(mm)),
                 monitor: req.monitor_mm.held(),
             };
             if sizes != Default::default() {
@@ -402,7 +402,7 @@ impl ControlTask {
             & punktfunk_core::quic::GRANT_CLIPBOARD
             != 0;
         let (enabled, resolved_policy, reason) = resolve_clip_control(
-            pf_clipboard::policy(),
+            session_clip_policy(pf_clipboard::policy(), self.task.conn.is_web()),
             granted,
             *self.task.clip.available.borrow(),
             ctl,
@@ -412,7 +412,8 @@ impl ControlTask {
         // nothing to drop, and the next one still gets that copy. Inert handle: a dropped send
         // is fine.
         if reason != punktfunk_core::quic::CLIP_REASON_BACKEND_UNAVAILABLE {
-            let files = ctl.flags & punktfunk_core::quic::CLIP_FLAG_FILES != 0;
+            let files = resolved_policy & punktfunk_core::quic::CLIP_POLICY_FILES != 0
+                && ctl.flags & punktfunk_core::quic::CLIP_FLAG_FILES != 0;
             let clip = &self.task.clip.cmd_tx;
             let _ = clip.send(ClipCoordCmd::WantsFiles(files));
             let _ = clip.send(ClipCoordCmd::SetEnabled(enabled));

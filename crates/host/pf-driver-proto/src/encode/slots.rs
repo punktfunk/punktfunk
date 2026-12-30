@@ -210,10 +210,10 @@ impl Slots {
         self.unsent = false;
     }
 
-    /// Whether a composed frame is queued.
+    /// How many frames are queued for the encoder.
     #[must_use]
-    pub fn has_full(&self) -> bool {
-        !self.full.is_empty()
+    pub fn queued(&self) -> usize {
+        self.full.len()
     }
 
     /// The newest queued frame's source sequence: what a new session opens on.
@@ -643,7 +643,7 @@ mod tests {
         s.release(slot);
         // The same picture again is only the stash.
         s.retained(slot, 2);
-        assert!(!s.has_full());
+        assert_eq!(s.queued(), 0);
 
         // In motion the next frame carries it.
         compose(&mut s, true, 3);

@@ -30,6 +30,7 @@ const managed = (exe: string, version: string) => ({
 		version,
 		installed_at: "2026-11-01T10:00:00Z",
 	},
+	purgeable: true,
 	detected: [],
 });
 const found = (exe: string, cores?: string[]) => ({
@@ -131,10 +132,16 @@ const Restores = ({ children }: { children: ReactNode }) => {
 	return <>{children}</>;
 };
 
-const Host = ({ children }: { children: ReactNode }) => (
+const Host = ({
+	rows = EMULATORS,
+	children,
+}: {
+	rows?: EmulatorStatus[];
+	children: ReactNode;
+}) => (
 	<Seeded
 		data={[
-			[getGetEmulatorsQueryKey(), EMULATORS],
+			[getGetEmulatorsQueryKey(), rows],
 			[getGetEmulatorRegistryQueryKey(), REGISTRY],
 			firmware("pcsx2", {
 				platform: "ps2",
@@ -191,6 +198,52 @@ const Host = ({ children }: { children: ReactNode }) => (
 export const Card: Story = {
 	render: () => (
 		<Host>
+			<EmulatorsCard />
+		</Host>
+	),
+};
+
+const absent = (id: string, name: string, platform: string) => ({
+	id,
+	name,
+	platforms: [platform],
+	offered: true,
+	detected: [],
+	home: `${HOME}/${id}`,
+});
+
+/** One emulator installing, one being removed, and one each whose last try did not land. */
+export const Installing: Story = {
+	render: () => (
+		<Host
+			rows={[
+				...EMULATORS,
+				{
+					...absent("ppsspp", "PPSSPP", "psp"),
+					change: {
+						path: `${HOME}/ppsspp`,
+						removing: false,
+						installing: true,
+						seconds: 48,
+						percent: 62,
+					},
+				},
+				{
+					...absent("cemu", "Cemu", "wiiu"),
+					...managed("Cemu.AppImage", "2.6"),
+					change: { path: `${HOME}/cemu`, removing: true, seconds: 12 },
+				},
+				{
+					...absent("xemu", "xemu", "xbox"),
+					...managed("xemu.AppImage", "0.8.110"),
+					remove_error: "remove xemu.AppImage: permission denied",
+				},
+				{
+					...absent("melonds", "melonDS", "nds"),
+					install_error: "flathub.org didn't answer",
+				},
+			]}
+		>
 			<EmulatorsCard />
 		</Host>
 	),

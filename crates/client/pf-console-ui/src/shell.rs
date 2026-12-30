@@ -38,7 +38,7 @@ use anyhow::Result;
 use pf_client_core::console::OverlayAction;
 use pf_client_core::haptics::{Feel, Hands};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
-use pf_client_core::menu_sound::{Font, Sink, Sound, Walk};
+use pf_client_core::menu_sound::{Font, Sink, Sound, Takes};
 use pf_client_core::sides::Who;
 use pf_client_core::start;
 use pf_client_core::trust;
@@ -397,7 +397,7 @@ pub(crate) struct Shell {
     feels: VecDeque<Feel>,
     /// Takes the menu's sounds. `None` on a host that plays none.
     sounds: Option<Sink>,
-    walk: Walk,
+    takes: Takes,
     /// The sound font of the input at hand, where a screen lets it be heard before it is picked.
     trying: Option<Font>,
     chip: Option<String>,
@@ -526,7 +526,7 @@ impl Shell {
             stepped: f64::NEG_INFINITY,
             feels: VecDeque::new(),
             sounds: None,
-            walk: Walk::default(),
+            takes: Takes::default(),
             trying: None,
             chip: None,
             split: None,
@@ -1682,16 +1682,20 @@ impl Shell {
 
     /// Plays `cue` in the font in force, or in the one being tried, and says which. A stream
     /// has the output to itself.
-    fn sound(&mut self, cue: MenuPulse, dir: Option<MenuDir>, gain: f32) -> Font {
+    fn sound(&mut self, cue: MenuPulse, gain: f32) -> Font {
         let Some(sink) = &self.sounds else {
             return Font::Original;
         };
         let stored = || Font::of(&self.settings.menu_sounds);
         let font = self.trying.unwrap_or_else(stored);
         let screen = self.tab.index() + self.stack.len() - 1;
-        let clip = self.walk.clip(cue, dir, screen);
-        if font != Font::Original && !self.in_stream {
-            sink(Sound::Play { font, clip, gain });
+        let clip = self.takes.clip(cue, screen);
+        match font {
+            _ if self.in_stream => {}
+            // The controller's own speaker plays it, from the cue's feel.
+            Font::Original => {}
+            Font::Click => sink(Sound::Tick { cue, gain }),
+            _ => sink(Sound::Play { font, clip, gain }),
         }
         font
     }
@@ -1729,7 +1733,7 @@ impl Shell {
             }
             self.stepped = t;
         }
-        let font = self.sound(pulse, dir, gain);
+        let font = self.sound(pulse, gain);
         Some(Feel {
             cue: self.felt(Some(pulse))?,
             hands: self.hands?,

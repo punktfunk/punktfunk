@@ -87,7 +87,8 @@ already streaming it.
 
 - **Another device is already streaming.** The first device decides what the monitors do
   ([Two devices at once](/docs/virtual-displays#two-devices-at-once)).
-- **Main screen is missing.** Sway, scroll, Hyprland, niri, Umbriel and mango have no main screen.
+- **Main screen is missing.** Sway, scroll, Hyprland, niri, Umbriel, mango and Aqueous have no main
+  screen.
 - **You see Own screen instead of the first three.** The host is in Steam's Game Mode, has no
   monitors or is an older version, or you stream from a [seat](/docs/profiles#what-a-seat-can-do).
 - **There is nothing to choose.** The host's settings file sets the screen for every device, and the
@@ -284,7 +285,7 @@ These settings change the app itself, not the stream.
 | **Controller interface** | On | The app switches to the controller interface when you use a controller. When off, you keep the ordinary windows or touch screens. | Linux, Windows, Apple, Android phones and tablets. An Android TV always uses it. |
 | **Show it** | With a controller | **Always** opens the controller interface without a controller too, for example on a tablet in a dock. | The same devices, while **Controller interface** is on |
 | **Background** | Violet | The colors behind the controller interface: 20 dark ones, then 16 light ones. **Eclipse** is true black, for OLED screens. | Controller interface. Apple TV also has it under **Controllers**. |
-| **Menu sounds** | Original | The sounds as you move and select. **Original** ticks quietly on the speaker of a DualSense, and is silent without one. **Tape**, **Chimes**, **Bells**, **Bowls**, **Nebula**, **Eternal** and **Signal** play where your stream plays. | Controller interface, except on Samsung TVs and in the browser |
+| **Menu sounds** | Original | The sounds as you move and select. **Original** ticks quietly on the speaker of a DualSense, and is silent without one. **Click** is the same tick where your stream plays. **Tape**, **Chimes**, **Bells**, **Bowls**, **Nebula**, **Eternal** and **Signal** play there too. | Controller interface, except on Samsung TVs and in the browser |
 | **Reduce motion** | Off | Stops the moving background and replaces animations with simple fades. Apple devices, Windows, GNOME and KDE Plasma have this choice in their own settings; the app follows it and hides the row. | Controller interface |
 | **Reduce interface resolution** | On for a TV, off for a phone or tablet | Draws the menus at 1080p. They move much more smoothly on a 4K TV and look a little softer. The stream isn't affected. | Controller interface on Android and LG TV |
 | **Library view** | Grid (Apple: Shelf) | How your games are shown. **Shelf** is one row of large covers. **Grid** shows more at once. | Controller interface, Apple |

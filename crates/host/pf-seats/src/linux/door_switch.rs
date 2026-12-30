@@ -1049,7 +1049,8 @@ impl Door {
                 .map_err(|e| die(&format!("write {}: {e}", self.hold().display())))?;
         }
         self.write_record(user)?;
-        if !self.mark().exists() {
+        let copied = !self.mark().exists();
+        if copied {
             // The box holds this member's files alone; only a gone owner's stay where this
             // member has none. `host-settings.json` is never handed back: the door sends its
             // rows to the owner's host before it switches off.
@@ -1070,6 +1071,12 @@ impl Door {
         remove(&[&self.hold()])?;
         wire(&[DOOR_UNIT, WEB_DOOR_UNIT])?;
         undo.disarm();
+        if copied {
+            // Without this file the door asks the owner's host for its clipboard setting, a
+            // `host.env` line included. A failed switch keeps the file, because the seat limit
+            // is read from it.
+            door_rm("seat-defaults.json");
+        }
         // The box's ports are the door's from here, so the user's console and host leave them
         // first. The host restarts on the owner row's contract: its own ports, the box's identity.
         status(owner.ctl(&["stop", "punktfunk-web.service"]));
@@ -2289,7 +2296,11 @@ mod tests {
         let over_gone = switch(on_takeover());
         let removes = |c: &String| c.contains(" -- rm -f ") || c == &avatars;
         let kept: Vec<&String> = over_gone.calls.iter().filter(|c| removes(c)).collect();
-        assert_eq!(kept, [&rm("door-on")], "a gone owner's files stay");
+        assert_eq!(
+            kept,
+            [&rm("door-on"), &rm("seat-defaults.json")],
+            "a gone owner's files stay"
+        );
     }
 
     /// With no fake installed the hands run real programs, as the shell runs a pipeline without
@@ -2387,6 +2398,7 @@ mod tests {
         "punktfunk-seats adopt-owner alice",
         "systemctl enable punktfunk-door.service",
         "systemctl enable punktfunk-web-door.service",
+        "runuser -u punktfunk -- rm -f /var/lib/punktfunk/seat-defaults.json",
         "runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user stop punktfunk-web.service",
         "runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user try-restart punktfunk-host.service",
         "systemctl restart punktfunk-door.service punktfunk-web-door.service",
@@ -2461,6 +2473,7 @@ mod tests {
         "punktfunk-seats adopt-owner bob",
         "systemctl enable punktfunk-door.service",
         "systemctl enable punktfunk-web-door.service",
+        "runuser -u punktfunk -- rm -f /var/lib/punktfunk/seat-defaults.json",
         "runuser -u bob -- env XDG_RUNTIME_DIR=/run/user/1001 systemctl --user stop punktfunk-web.service",
         "runuser -u bob -- env XDG_RUNTIME_DIR=/run/user/1001 systemctl --user try-restart punktfunk-host.service",
         "systemctl restart punktfunk-door.service punktfunk-web-door.service",
@@ -2522,6 +2535,7 @@ mod tests {
         "punktfunk-seats adopt-owner alice",
         "systemctl enable punktfunk-door.service",
         "systemctl enable punktfunk-web-door.service",
+        "runuser -u punktfunk -- rm -f /var/lib/punktfunk/seat-defaults.json",
         "runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user stop punktfunk-web.service",
         "runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user try-restart punktfunk-host.service",
         "systemctl restart punktfunk-door.service punktfunk-web-door.service",
@@ -2758,7 +2772,8 @@ mod tests {
         (67, 0, Some("alice"), true, true),
         (68, 0, Some("alice"), true, true),
         (69, 0, Some("alice"), true, true),
-        (70, 7, Some("alice"), true, true),
+        (70, 0, Some("alice"), true, true),
+        (71, 7, Some("alice"), true, true),
     ];
 
     const ON_STEAMOS_FAILS: &[Fail] = &[
@@ -2819,7 +2834,8 @@ mod tests {
         (55, 0, Some("alice"), true, true),
         (56, 0, Some("alice"), true, true),
         (57, 0, Some("alice"), true, true),
-        (58, 7, Some("alice"), true, true),
+        (58, 0, Some("alice"), true, true),
+        (59, 7, Some("alice"), true, true),
     ];
 
     const OFF_OWNER_FAILS: &[Fail] = &[

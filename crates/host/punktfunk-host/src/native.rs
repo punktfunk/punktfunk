@@ -1262,14 +1262,20 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
     if let Some(m) = e.downcast_ref::<pf_vdisplay::UmbrielIpcMismatch>() {
         return Some(Said::new("close_umbriel_mismatch", m.user_message()));
     }
-    // Umbriel and mango are the Linux backends whose outputs have no PipeWire node. The backend
-    // in use says which one refused.
+    // Umbriel, mango and Aqueous are the Linux backends whose outputs have no PipeWire node. The
+    // backend in use says which one refused.
     #[cfg(target_os = "linux")]
     if e.downcast_ref::<pf_capture::NoPipeWireNode>().is_some() {
         if crate::vdisplay::in_use() == Some(crate::vdisplay::Compositor::Mango) {
             return Some(Said::new(
                 "close_mango_no_capture",
                 "The host can't stream this mango session without a GPU encoder.",
+            ));
+        }
+        if crate::vdisplay::in_use() == Some(crate::vdisplay::Compositor::Aqueous) {
+            return Some(Said::new(
+                "close_aqueous_no_capture",
+                "The host can't stream this Aqueous session without a GPU encoder.",
             ));
         }
         return Some(Said::new(
@@ -3560,13 +3566,11 @@ impl WireRate {
 /// The clipboard coordinator. Without CLIPBOARD at the start it never starts (a watcher that
 /// doesn't exist can't leak): an inert handle keeps the control task's arms uniform, and the
 /// decline loop answers stray fetches instead of leaving them open. A running coordinator reads
-/// the live `grants` at each use and owns every fetch. The files the device sends arrive on
-/// connections of their own, on the live grant, for as long as this session's connection
-/// lives. Transfers are quinn streams, so a browser takes the inert arm until the control
-/// plane is carrier-agnostic. `room` holds what the host sends of its own files under what
-/// the video leaves spare. The handle carries where dragged files are kept
-/// ([`shows_drags`]).
-async fn start_clipboard(
+/// the live `grants` at each use and owns every fetch, on both QUIC and WebTransport sessions.
+/// Copied files and drag-out stay on QUIC, so browsers take no files. `room` holds what the host
+/// sends of its own files under what the video leaves spare. The handle carries where dragged
+/// files are kept ([`shows_drags`]).
+pub(crate) async fn start_clipboard(
     conn: &link::SessionLink,
     grants: Arc<AtomicU32>,
     enabled: Arc<AtomicBool>,
@@ -3577,7 +3581,7 @@ async fn start_clipboard(
     if let Some(clip) = tests::scripted_clipboard() {
         return clip;
     }
-    if let Some(quic) = conn.as_quic() {
+    let (copied, drags) = if let Some(quic) = conn.as_quic() {
         let takes_files = pf_clipboard::takes_files();
         let files = pf_clipboard::receive::Receiver::new(
             sent_files::desk(),
@@ -3592,17 +3596,24 @@ async fn start_clipboard(
             plane: copied.clone(),
             map: pf_clipboard::dragout::Covers::map,
         });
-        let mut clip = None;
-        if grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 {
-            clip = pf_clipboard::start(quic.clone(), enabled, grants, target, copied).await;
-        }
-        if clip.is_none() && pf_clipboard::enabled() {
-            pf_clipboard::spawn_decline_loop(quic.clone());
-        }
-        let clip = clip.unwrap_or_else(pf_clipboard::ClipCoord::inert);
-        return pf_clipboard::ClipCoord { drags, ..clip };
+        (copied, drags)
+    } else {
+        // Copied files stay on QUIC, so browsers take none.
+        (
+            pf_clipboard::copies::Plane::new(grants.clone(), enabled.clone(), false),
+            None,
+        )
+    };
+    let clip_conn = conn.clip_conn();
+    let mut clip = None;
+    if grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 {
+        clip = pf_clipboard::start(clip_conn.clone(), enabled, grants, target, copied).await;
     }
-    pf_clipboard::ClipCoord::inert()
+    if clip.is_none() && pf_clipboard::enabled() {
+        pf_clipboard::spawn_decline_loop(clip_conn);
+    }
+    let clip = clip.unwrap_or_else(pf_clipboard::ClipCoord::inert);
+    pf_clipboard::ClipCoord { drags, ..clip }
 }
 
 /// Whether a session whose clipboard is `target` can show its device a drag: a Linux
@@ -3924,4 +3935,4 @@ fn session_isolation(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

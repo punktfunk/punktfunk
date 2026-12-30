@@ -104,7 +104,7 @@ impl PadProto for DeckWinProto {
     }
 
     fn apply_rich(&self, st: &mut SteamState, rich: RichInput) {
-        st.apply_rich(rich);
+        st.apply_rich(rich, std::time::Instant::now());
     }
 
     fn write_state(&self, pad: &mut DeckWinPad, st: &SteamState) {

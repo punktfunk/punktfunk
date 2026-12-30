@@ -943,6 +943,7 @@
 	"player_menu_sounds": "Menu sounds",
 	"player_menu_sounds_hint": "The sounds the controller interface makes as you move and select.",
 	"player_menu_sounds_original": "Original",
+	"player_menu_sounds_click": "Click",
 	"player_menu_sounds_tape": "Tape",
 	"player_menu_sounds_chimes": "Chimes",
 	"player_menu_sounds_bells": "Bells",

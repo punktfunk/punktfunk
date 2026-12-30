@@ -13,10 +13,11 @@
 //! - `UHID_SET_REPORT` must be answered.
 #![allow(dead_code)]
 
+use super::steam_remap::Orientation;
 use pf_driver_proto::gamepad::REPORT_PERIOD_US;
 use punktfunk_core::input::{gamepad as gs, GamepadFrame};
 use punktfunk_core::quic::RichInput;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// `hid-steam` matches VID/PID on `BUS_USB`; no usage-page probe.
 pub const STEAM_VENDOR: u32 = 0x28DE;
@@ -71,26 +72,6 @@ impl SteamModel {
     }
 }
 
-/// Unnumbered 64-byte input + feature. Field layout is cosmetic (`hid-steam`
-/// is a raw-event driver) but `steam_probe` needs `hid_parse` plus a non-empty
-/// FEATURE list (`steam_is_valve_interface`).
-#[rustfmt::skip]
-pub const STEAMDECK_RDESC: &[u8] = &[
-    0x06, 0x00, 0xFF, // Usage Page (Vendor-Defined 0xFF00)
-    0x09, 0x01,       // Usage (0x01)
-    0xA1, 0x01,       // Collection (Application)
-    0x15, 0x00,       //   Logical Minimum (0)
-    0x26, 0xFF, 0x00, //   Logical Maximum (255)
-    0x75, 0x08,       //   Report Size (8 bits)
-    0x95, 0x40,       //   Report Count (64)
-    0x09, 0x01,       //   Usage (0x01)
-    0x81, 0x02,       //   Input (Data,Var,Abs)    — the 64-byte state report
-    0x09, 0x01,       //   Usage (0x01)
-    0x95, 0x40,       //   Report Count (64)
-    0xB1, 0x02,       //   Feature (Data,Var,Abs)  — makes steam_is_valve_interface() true
-    0xC0,             // End Collection
-];
-
 /// Packed across report bytes 8..16 as bit `(byte-8)*8 + bit`. Bytes 12 and 15
 /// carry no buttons (`steam_do_deck_input_event`).
 pub mod btn {
@@ -119,7 +100,10 @@ pub mod btn {
     pub const LPAD_TOUCH: u64 = 1 << 19; // gates ABS_HAT0
     pub const RPAD_TOUCH: u64 = 1 << 20; // gates ABS_HAT1
     pub const L3: u64 = 1 << 22; // BTN_THUMBL
-                                 // byte 11
+    /// 2015 pad only: the left pad and the joystick are both in use, so their shared words
+    /// alternate between reports ([`super::serialize_sc_state`]).
+    pub const LPAD_AND_JOY: u64 = 1 << 23;
+    // byte 11
     pub const R3: u64 = 1 << 26; // BTN_THUMBR
                                  // byte 13
     pub const L4: u64 = 1 << 41; // BTN_GRIPL (top left)
@@ -133,9 +117,9 @@ pub mod btn {
     pub const STEAM_MENU_RIGHT: u64 = MENU;
 }
 
-/// Analog fields are the raw LE values the kernel reads; it then negates Y
-/// (`ABS_Y = -raw`). [`serialize_deck_state`] is a memcpy of these.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Controls of any Steam pad, in a Deck's terms. Analog fields are the raw LE values the kernel
+/// reads; it then negates Y (`ABS_Y = -raw`). [`serialize_deck_state`] is a memcpy of these.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SteamState {
     /// Report bytes 8..16.
     pub buttons: u64,
@@ -158,9 +142,11 @@ pub struct SteamState {
     /// on the sensors evdev.
     pub accel: [i16; 3],
     pub gyro: [i16; 3],
+    /// What the pad's firmware makes of the two above. Steam reads it for its gyro modes.
+    pub orientation: Orientation,
     /// Trackpad clicks from [`apply_rich`]. Kept out of `buttons` because
     /// the manager rebuilds `buttons` from the gamepad frame every tick.
-    /// [`serialize_deck_state`] ORs them with `from_gamepad`'s `RPAD_CLICK`
+    /// [`Self::pressed`] ORs them with `from_gamepad`'s `RPAD_CLICK`
     /// so each source releases independently.
     pub lpad_click: bool,
     pub rpad_click: bool,
@@ -178,6 +164,14 @@ impl SteamState {
         }
     }
 
+    /// Every bit a report carries: `buttons` and the rich plane's trackpad clicks.
+    pub fn pressed(&self) -> u64 {
+        let click = |down: bool, m: u64| if down { m } else { 0 };
+        self.buttons
+            | click(self.lpad_click, btn::LPAD_CLICK)
+            | click(self.rpad_click, btn::RPAD_CLICK)
+    }
+
     /// Zero gyro only (gravity stays). `true` if anything changed —
     /// `PadState::neutralize_gyro`.
     pub fn neutralize_gyro(&mut self) -> bool {
@@ -189,17 +183,16 @@ impl SteamState {
     /// Drop trackpad + motion. A pad that took this slot inside the replug
     /// grace must not inherit the last finger or rotation (`PadState::clear_rich`).
     pub fn clear_rich(&mut self) {
-        let fresh = SteamState::neutral();
-        self.lpad_x = fresh.lpad_x;
-        self.lpad_y = fresh.lpad_y;
-        self.rpad_x = fresh.rpad_x;
-        self.rpad_y = fresh.rpad_y;
-        self.lpad_pressure = fresh.lpad_pressure;
-        self.rpad_pressure = fresh.rpad_pressure;
-        self.lpad_click = fresh.lpad_click;
-        self.rpad_click = fresh.rpad_click;
-        self.gyro = fresh.gyro;
-        self.accel = fresh.accel;
+        *self = SteamState {
+            buttons: self.buttons & !(btn::LPAD_TOUCH | btn::RPAD_TOUCH),
+            lx: self.lx,
+            ly: self.ly,
+            rx: self.rx,
+            ry: self.ry,
+            lt: self.lt,
+            rt: self.rt,
+            ..SteamState::neutral()
+        };
     }
 
     pub fn press(&mut self, mask: u64, down: bool) {
@@ -211,8 +204,8 @@ impl SteamState {
     }
 
     /// XInput frame → Deck. Sticks pass through (kernel negates Y). Triggers
-    /// scale u8 → u16 via [`trigger_u16`] and set the full-pull bit. Trackpad
-    /// and motion arrive via [`apply_rich`].
+    /// scale u8 → u16 via [`trigger_u16`] and set the full-pull bit past [`FULL_PULL`].
+    /// Trackpad and motion arrive via [`apply_rich`].
     pub fn from_gamepad(
         buttons: u32,
         lx: i16,
@@ -276,6 +269,7 @@ impl SteamState {
         s.rpad_pressure = prev.rpad_pressure;
         s.gyro = prev.gyro;
         s.accel = prev.accel;
+        s.orientation = prev.orientation;
         s.buttons |= prev.buttons & (btn::RPAD_TOUCH | btn::LPAD_TOUCH);
         s.lpad_click = prev.lpad_click;
         s.rpad_click = prev.rpad_click;
@@ -287,7 +281,8 @@ impl SteamState {
     /// convention (+down); Deck raw is stick convention (+up, centre origin)
     /// so Y is negated here. Leaving it through inverts both trackpads.
     /// Pressure is the pad's raw force reading: Steam makes a Deck pad click from it.
-    pub fn apply_rich(&mut self, rich: RichInput) {
+    /// `now` is when a motion sample arrived: the orientation turns by the time between two.
+    pub fn apply_rich(&mut self, rich: RichInput, now: Instant) {
         /// Screen +down → Deck +up. Saturating: `-32768` has no i16 negation.
         fn flip_y(y: i16) -> i16 {
             (y as i32).saturating_neg().clamp(-32768, 32767) as i16
@@ -301,9 +296,8 @@ impl SteamState {
             }
             RichInput::Motion { gyro, accel, .. } => {
                 // Wire is DualSense units and axes; the pad's raw IMU has its own.
-                let (g, a) = super::steam_remap::motion_wire_to_deck(gyro, accel);
-                self.gyro = g;
-                self.accel = a;
+                (self.gyro, self.accel) = super::steam_remap::motion_wire_to_deck(gyro, accel);
+                self.orientation.turn(self.gyro, self.accel, now);
             }
             RichInput::TouchpadEx {
                 surface,
@@ -348,16 +342,7 @@ pub fn serialize_deck_state(r: &mut [u8; STEAM_REPORT_LEN], st: &SteamState, seq
     // SDL drops a Deck frame whose length byte is not 64; the kernel ignores it.
     r[3] = DECK_STATE_LEN;
     r[4..8].copy_from_slice(&seq.to_le_bytes());
-    // Rich clicks live outside `buttons` so a button-only frame cannot wipe
-    // them. OR with `from_gamepad`'s `RPAD_CLICK` so each source releases
-    // independently.
-    let mut buttons = st.buttons;
-    if st.lpad_click {
-        buttons |= btn::LPAD_CLICK;
-    }
-    if st.rpad_click {
-        buttons |= btn::RPAD_CLICK;
-    }
+    let buttons = st.pressed();
     r[8..16].copy_from_slice(&buttons.to_le_bytes()); // bytes 12 and 15 stay 0
     r[16..18].copy_from_slice(&st.lpad_x.to_le_bytes());
     r[18..20].copy_from_slice(&st.lpad_y.to_le_bytes());
@@ -369,7 +354,7 @@ pub fn serialize_deck_state(r: &mut [u8; STEAM_REPORT_LEN], st: &SteamState, seq
     r[30..32].copy_from_slice(&st.gyro[0].to_le_bytes()); //  gyro X  → IMU ABS_RX
     r[32..34].copy_from_slice(&st.gyro[1].to_le_bytes()); //  gyro Y  → IMU ABS_RZ (kernel negates)
     r[34..36].copy_from_slice(&st.gyro[2].to_le_bytes()); //  gyro Z  → IMU ABS_RY
-                                                          // 36..44 quaternion: left 0; kernel does not surface it.
+    r[36..44].copy_from_slice(&st.orientation.to_le_bytes()); // hidraw only: Steam reads it
     r[44..46].copy_from_slice(&st.lt.to_le_bytes()); // left trigger  → ABS_HAT2Y
     r[46..48].copy_from_slice(&st.rt.to_le_bytes()); // right trigger → ABS_HAT2X
     r[48..50].copy_from_slice(&st.lx.to_le_bytes()); // left joystick X  → ABS_X
@@ -378,7 +363,17 @@ pub fn serialize_deck_state(r: &mut [u8; STEAM_REPORT_LEN], st: &SteamState, seq
     r[54..56].copy_from_slice(&st.ry.to_le_bytes()); // right joystick Y → ABS_RY (kernel negates)
     r[56..58].copy_from_slice(&st.lpad_pressure.to_le_bytes());
     r[58..60].copy_from_slice(&st.rpad_pressure.to_le_bytes());
+    // 60/62: how firmly each stick is touched. The wire has only the bit.
+    for (o, m) in [(60, btn::LJOY_TOUCH), (62, btn::RJOY_TOUCH)] {
+        if buttons & m != 0 {
+            r[o..o + 2].copy_from_slice(&STICK_TOUCH.to_le_bytes());
+        }
+    }
 }
+
+/// Touch strength of a stick under a thumb: a physical Deck's reads 1900 to 3100, and about 0
+/// with none.
+const STICK_TOUCH: i16 = 3000;
 
 /// How often a physical Deck sends a report, changed or not.
 pub const DECK_REPORT_PERIOD: Duration = Duration::from_micros(REPORT_PERIOD_US);
@@ -391,8 +386,13 @@ pub fn deck_report(st: &SteamState) -> [u8; STEAM_REPORT_LEN] {
     r
 }
 
+/// Trigger travel that sets the full-pull bit: 90 %, a physical Deck's
+/// `SETTING_TRIGGER_THRESHOLD_PERCENT`.
+const FULL_PULL: u8 = 230;
+
 /// Wire buttons → the Deck bits the classic Steam Controller shares with it: face, shoulders,
 /// full-pull triggers, View / Menu / Steam and the d-pad. Each model ORs its own tail on top.
+/// [`FULL_PULL`] is where a trigger counts as pulled.
 fn deck_low_buttons(buttons: u32, lt: u8, rt: u8) -> u64 {
     let on = |bit: u32| buttons & bit != 0;
     [
@@ -402,8 +402,8 @@ fn deck_low_buttons(buttons: u32, lt: u8, rt: u8) -> u64 {
         (on(gs::BTN_Y), btn::Y),
         (on(gs::BTN_LB), btn::LB),
         (on(gs::BTN_RB), btn::RB),
-        (lt > 0, btn::LT_FULL),
-        (rt > 0, btn::RT_FULL),
+        (lt >= FULL_PULL, btn::LT_FULL),
+        (rt >= FULL_PULL, btn::RT_FULL),
         (on(gs::BTN_BACK), btn::VIEW),
         (on(gs::BTN_START), btn::MENU),
         (on(gs::BTN_GUIDE), btn::STEAM),
@@ -425,8 +425,7 @@ fn deck_low_buttons(buttons: u32, lt: u8, rt: u8) -> u64 {
 ///   `BTN_TOUCHPAD`.
 /// - `10.6` = joystick click = `BTN_LS_CLICK` (Deck L3). No QAM slot.
 ///
-/// Right stick drives `rpad_x/y` + `10.4` while deflected. Left-pad
-/// `TouchpadEx` shadows the joystick at bytes 16..20 while touched.
+/// Right stick drives `rpad_x/y` + `10.4` while deflected.
 pub fn sc_from_gamepad(
     buttons: u32,
     lx: i16,
@@ -495,6 +494,7 @@ pub fn sc_merge_frame(
     s.lpad_y = prev.lpad_y;
     s.gyro = prev.gyro;
     s.accel = prev.accel;
+    s.orientation = prev.orientation;
     s.buttons |= prev.buttons & btn::LPAD_TOUCH;
     s.lpad_click = prev.lpad_click;
     if f.rs_x == 0 && f.rs_y == 0 {
@@ -509,8 +509,11 @@ pub fn sc_merge_frame(
 /// `ID_CONTROLLER_STATE` into the unnumbered 64-byte frame
 /// `steam_do_input_event` parses (SDL `ValveControllerStatePacket_t`). 24-bit buttons at
 /// 8..11, **u8** triggers at 11/12 and again in 15 bits at 24/26 as a wired pad sends them,
-/// joystick/left-pad multiplex at 16..20 (`10.3` touched → left-pad coords), right pad at
-/// 20..24, accel/gyro at 28..39. Kernel negates both Y axes.
+/// right pad at 20..24, accel, gyro and orientation at 28..48. Kernel negates both Y axes.
+///
+/// The joystick and the left pad share 16..20: `10.3` says the words are the pad's. With both in
+/// use `10.7` is set and the reports alternate, so a reader keeps each one's last place. The
+/// left pad's place is also at 58..62, never shared.
 pub fn serialize_sc_state(r: &mut [u8; STEAM_REPORT_LEN], st: &SteamState, seq: u32) {
     r.fill(0);
     r[0] = 0x01;
@@ -518,13 +521,12 @@ pub fn serialize_sc_state(r: &mut [u8; STEAM_REPORT_LEN], st: &SteamState, seq: 
     r[2] = ID_CONTROLLER_STATE;
     r[3] = 0x3C;
     r[4..8].copy_from_slice(&seq.to_le_bytes());
-    // Merge rich clicks: 10.1 left (hidraw-only; no kernel key), 10.2 right.
-    let mut buttons = st.buttons;
-    if st.lpad_click {
-        buttons |= btn::LPAD_CLICK;
-    }
-    if st.rpad_click {
-        buttons |= btn::RPAD_CLICK;
+    let mut buttons = st.pressed();
+    if buttons & btn::LPAD_TOUCH != 0 && (st.lx, st.ly) != (0, 0) {
+        buttons |= btn::LPAD_AND_JOY;
+        if seq % 2 == 1 {
+            buttons &= !btn::LPAD_TOUCH;
+        }
     }
     r[8] = (buttons & 0xFF) as u8;
     r[9] = ((buttons >> 8) & 0xFF) as u8;
@@ -544,17 +546,21 @@ pub fn serialize_sc_state(r: &mut [u8; STEAM_REPORT_LEN], st: &SteamState, seq: 
     r[24..26].copy_from_slice(&st.lt.to_le_bytes());
     r[26..28].copy_from_slice(&st.rt.to_le_bytes());
     // IMU: Steam reads it raw; `hid-steam` maps it only where it gives the pad a sensors evdev.
+    // SDL and `hid-steam` both read this pad's gyro Y with the opposite sign to a Deck's.
     r[28..30].copy_from_slice(&st.accel[0].to_le_bytes());
     r[30..32].copy_from_slice(&st.accel[1].to_le_bytes());
     r[32..34].copy_from_slice(&st.accel[2].to_le_bytes());
     r[34..36].copy_from_slice(&st.gyro[0].to_le_bytes());
-    r[36..38].copy_from_slice(&st.gyro[1].to_le_bytes());
+    r[36..38].copy_from_slice(&st.gyro[1].saturating_neg().to_le_bytes());
     r[38..40].copy_from_slice(&st.gyro[2].to_le_bytes());
+    r[40..48].copy_from_slice(&st.orientation.to_le_bytes());
+    r[58..60].copy_from_slice(&st.lpad_x.to_le_bytes());
+    r[60..62].copy_from_slice(&st.lpad_y.to_le_bytes());
 }
 
 /// How long a mirrored pad's client may say nothing before the pad reads neutral. A live
 /// client refreshes the typed state every 100 ms, whatever the pad itself is doing.
-pub const RAW_STALE: std::time::Duration = std::time::Duration::from_millis(500);
+pub const RAW_STALE: Duration = Duration::from_millis(500);
 
 /// A classic Steam Controller's state. A client that captured the physical pad sends its
 /// reports ([`RichInput::HidReport`]) and the host mirrors them as-is; a client that sends none
@@ -566,7 +572,7 @@ pub struct ScState {
     raw: Option<[u8; STEAM_REPORT_LEN]>,
     /// When the client last sent anything for this pad: a report, a typed frame or an
     /// unchanged refresh ([`Self::hear`]).
-    heard: Option<std::time::Instant>,
+    heard: Option<Instant>,
 }
 
 impl ScState {
@@ -584,19 +590,19 @@ impl ScState {
     }
 
     /// A typed frame arrived: the fallback state, and proof the client is alive.
-    pub fn typed_frame(&mut self, typed: SteamState, now: std::time::Instant) {
+    pub fn typed_frame(&mut self, typed: SteamState, now: Instant) {
         self.typed = typed;
         self.heard = Some(now);
     }
 
     /// The client refreshed this pad and the state did not change: proof of life, nothing else.
-    pub fn hear(&mut self, now: std::time::Instant) {
+    pub fn hear(&mut self, now: Instant) {
         self.heard = Some(now);
     }
 
     /// A raw state report becomes the state; every other rich event feeds the typed fields.
     /// A dongle pad's status frames are dropped: this pad is a wired one, with no battery.
-    pub fn apply_rich(&mut self, rich: RichInput, now: std::time::Instant) {
+    pub fn apply_rich(&mut self, rich: RichInput, now: Instant) {
         match rich {
             RichInput::HidReport { len, data, .. } => {
                 let len = (len as usize).min(STEAM_REPORT_LEN);
@@ -607,14 +613,14 @@ impl ScState {
                     self.heard = Some(now);
                 }
             }
-            typed => self.typed.apply_rich(typed),
+            typed => self.typed.apply_rich(typed, now),
         }
     }
 
     /// The frame to present. A mirrored pad's own report, as long as its client was heard
     /// within [`RAW_STALE`]: a pad at rest may send nothing, a stalled client must not hold a
     /// stick. Otherwise the typed state, neutral for a mirrored pad, under the next `seq`.
-    pub fn report(&self, seq: &mut u32, now: std::time::Instant) -> [u8; STEAM_REPORT_LEN] {
+    pub fn report(&self, seq: &mut u32, now: Instant) -> [u8; STEAM_REPORT_LEN] {
         let alive = self
             .heard
             .is_some_and(|at| now.duration_since(at) < RAW_STALE);
@@ -672,28 +678,8 @@ pub fn sc_hold_trackpads(set: &mut [u8]) {
 
 /// Wire u8 `0..=255` → Deck u16 `0..=32767`. Full pull reaches the declared max; `v * 128`
 /// would stop at 32640. Inverse `>> 7` round-trips: `32767 >> 7 == 255`.
-fn trigger_u16(v: u8) -> u16 {
+pub(crate) const fn trigger_u16(v: u8) -> u16 {
     ((v as u32 * 32767) / 255) as u16
-}
-
-/// `steam_get_serial` GET_REPORT. Feature reports are report-id 0 with a
-/// leading byte the kernel strips (`steam_recv_report` copies `buf+1`), so
-/// the wire is `[0x00, 0xAE, len, 0x01, ascii…]`. Kernel 6.12–7.2 checks
-/// `reply[0]==0xAE`, `1<=reply[1]<=22`, `reply[2]==0x01` (else `"XXXXXXXXXX"`)
-/// and keeps `len-1` characters.
-pub fn serial_reply(serial: &str) -> [u8; STEAM_REPORT_LEN] {
-    let mut buf = [0u8; STEAM_REPORT_LEN];
-    let bytes = serial.as_bytes();
-    // `min`, not `clamp(1, 21)`: clamp then `bytes[..len]` panics on empty
-    // (service thread). A zero length lets the kernel reject and fall back
-    // to `"XXXXXXXXXX"`.
-    let len = bytes.len().min(21);
-    buf[0] = 0x00; // report id 0 — stripped by steam_recv_report
-    buf[1] = ID_GET_STRING_ATTRIBUTE;
-    buf[2] = len as u8;
-    buf[3] = ATTRIB_STR_UNIT_SERIAL;
-    buf[4..4 + len].copy_from_slice(&bytes[..len]);
-    buf
 }
 
 /// What the host's stack wrote to a virtual pad since the last service pass.
@@ -782,10 +768,9 @@ pub fn parse_steam_output(data: &[u8]) -> SteamFeedback {
     fb
 }
 
-// Real-USB Deck (gadget + usbip): captured 3-interface descriptors so Steam
-// Input promotes the device. UHID uses [`STEAMDECK_RDESC`] (`Interface: -1`
-// is never promoted). Controller is interface 2 — Steam's driver filters on
-// that number. Shared by steam_gadget and steam_usbip.
+// Captured 3-interface Deck descriptors, so Steam Input promotes a real-USB one (gadget, usbip).
+// Controller is interface 2 — Steam's driver filters on that number. A UHID pad is that
+// interface alone (`Interface: -1`) and is never promoted.
 
 /// Interface 0, EP 0x81 (captured mouse).
 #[rustfmt::skip]
@@ -815,9 +800,9 @@ pub fn neutral_deck_report() -> [u8; STEAM_REPORT_LEN] {
     pf_driver_proto::deck::NEUTRAL_REPORT
 }
 
-/// HID feature GET_REPORT for the real-USB Deck (gadget + usbip). Serving the real `0x83` blob
-/// stops Steam re-probing (gamepad-evdev churn). Raw 64-byte EP0 payload (command id first, no
-/// report-id prefix), unlike [`serial_reply`], which carries the UHID report-id the kernel strips.
+/// The Deck's GET_FEATURE answers, shared with the Windows driver. Serving the real `0x83` blob
+/// stops Steam re-probing (gamepad-evdev churn). Raw 64-byte EP0 payload: command id first, no
+/// report-id prefix. A UHID reply puts the id the kernel strips before it.
 pub use pf_driver_proto::deck::feature_reply;
 
 /// Controller interface of a wired Steam Controller (interface 2 of `28DE:1102`, mouse and
@@ -842,20 +827,6 @@ pub use pf_driver_proto::deck::{sc_feature_reply, sc_mirror_reply};
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn descriptor_declares_input_and_feature_reports() {
-        assert!(
-            STEAMDECK_RDESC.contains(&0xB1),
-            "missing Feature main item — steam_is_valve_interface() would fail"
-        );
-        assert!(STEAMDECK_RDESC.contains(&0x81), "missing Input main item");
-        assert_eq!(
-            *STEAMDECK_RDESC.last().unwrap(),
-            0xC0,
-            "unterminated collection"
-        );
-    }
 
     /// Offsets match `steam_do_deck_input_event`; buttons pack into 8..16
     /// (12+15 zero). A one-byte slip is noise.
@@ -926,57 +897,90 @@ mod tests {
         assert_eq!(s.ly, -2000);
 
         let mut s = SteamState::neutral();
-        s.apply_rich(RichInput::Touchpad {
-            pad: 0,
-            finger: 0,
-            active: true,
-            x: 65535,
-            y: 0,
-        });
+        s.apply_rich(
+            RichInput::Touchpad {
+                pad: 0,
+                finger: 0,
+                active: true,
+                x: 65535,
+                y: 0,
+            },
+            Instant::now(),
+        );
         assert_ne!(s.buttons & btn::RPAD_TOUCH, 0);
         assert_eq!(s.rpad_x, 32767); // 65535-32768
         assert_eq!(s.rpad_y, 32767); // wire y=0 top (screen) → Deck +up
                                      // DualSense → Deck: gyro ×16/20, accel ×16384/10000, wire y on raw z.
-        s.apply_rich(RichInput::Motion {
-            pad: 0,
-            gyro: [1000, -2000, 0],
-            accel: [10000, -5000, 0],
-        });
+        s.apply_rich(
+            RichInput::Motion {
+                pad: 0,
+                gyro: [1000, -2000, 0],
+                accel: [10000, -5000, 0],
+            },
+            Instant::now(),
+        );
         assert_eq!(s.gyro, [800, 0, -1600]);
         assert_eq!(s.accel, [16384, 0, -8192]);
     }
 
-    /// Empty serial must not panic. `clamp(1, 21)` then `bytes[..len]`
-    /// indexes a zero-length slice on the service thread. Kernel rejects
-    /// `len==0` and falls back.
+    /// Stick touch lands where Steam reads it: report byte 13, bit 6 left, bit 7 right, and its
+    /// strength at 60 and 62.
     #[test]
-    fn empty_serial_reply_does_not_panic() {
-        let r = serial_reply("");
-        assert_eq!(r[1], ID_GET_STRING_ATTRIBUTE);
-        assert_eq!(
-            r[2], 0,
-            "length the kernel will reject, rather than a panic"
-        );
-
-        let r = serial_reply("ABC123");
-        assert_eq!(r[2], 6);
-        assert_eq!(&r[4..10], b"ABC123");
-        let long = "X".repeat(40);
-        assert_eq!(
-            serial_reply(&long)[2],
-            21,
-            "clamped to the protocol maximum"
-        );
+    fn stick_touch_sets_its_bit_and_its_strength() {
+        for (wire, bit, strength) in [
+            (gs::BTN_LS_TOUCH, 0x40, [0xB8, 0x0B, 0, 0]),
+            (gs::BTN_RS_TOUCH, 0x80, [0, 0, 0xB8, 0x0B]),
+        ] {
+            let r = deck_report(&SteamState::from_gamepad(wire, 0, 0, 0, 0, 0, 0));
+            assert_eq!((r[13], &r[60..64]), (bit, &strength[..]), "wire {wire:#x}");
+        }
     }
 
-    /// Stick touch lands where Steam reads it: report byte 13, bit 6 left, bit 7 right.
+    /// The pad's orientation is in both pads' reports, survives a button frame and goes with the
+    /// pad that made it. The 2015 pad's gyro Y has the other sign.
     #[test]
-    fn stick_touch_sets_report_byte_13() {
-        let mut r = [0u8; STEAM_REPORT_LEN];
-        for (wire, bit) in [(gs::BTN_LS_TOUCH, 0x40), (gs::BTN_RS_TOUCH, 0x80)] {
-            serialize_deck_state(&mut r, &SteamState::from_gamepad(wire, 0, 0, 0, 0, 0, 0), 1);
-            assert_eq!(r[13], bit, "wire {wire:#x}");
-        }
+    fn a_turned_pad_reports_its_orientation() {
+        let t0 = Instant::now();
+        let turn = |s: &mut SteamState| {
+            for i in 0..=100 {
+                // Wire: 90 °/s about Y, up, for 0.4 s, with a roll about Z.
+                let motion = RichInput::Motion {
+                    pad: 0,
+                    gyro: [0, 1800, 25],
+                    accel: [0, 10000, 0],
+                };
+                s.apply_rich(motion, t0 + Duration::from_millis(4) * i);
+            }
+        };
+        let mut s = SteamState::neutral();
+        assert_eq!(deck_report(&s)[36..44], [0xFF, 0x7F, 0, 0, 0, 0, 0, 0]);
+        turn(&mut s);
+        let words = |r: &[u8]| -> Vec<i16> {
+            let w = r.chunks_exact(2);
+            w.map(|w| i16::from_le_bytes([w[0], w[1]])).collect()
+        };
+        // 36 degrees about Z: cos 18 and sin 18 of 32767.
+        let deck = words(&deck_report(&SteamState::merge_frame(
+            &s,
+            &GamepadFrame::default(),
+        )));
+        assert!((deck[18] - 31163).abs() < 40, "{deck:?}");
+        assert!((deck[21] - 10126).abs() < 40, "{deck:?}");
+        assert_eq!(deck[15..18], [0, -20, 1440]);
+
+        let paddles = crate::steam_remap::PaddleFallback::Drop;
+        let mut r = [0; STEAM_REPORT_LEN];
+        serialize_sc_state(
+            &mut r,
+            &sc_merge_frame(&s, &GamepadFrame::default(), paddles),
+            0,
+        );
+        let sc = words(&r);
+        assert_eq!(sc[20..24], deck[18..22]);
+        assert_eq!(sc[17..20], [0, 20, 1440]);
+
+        s.clear_rich();
+        assert_eq!(s, SteamState::neutral());
     }
 
     /// Paddle bits → four grips + QAM. `TouchpadEx` x passes through; y
@@ -999,46 +1003,55 @@ mod tests {
         assert_ne!(s.buttons & btn::QAM, 0); // MISC1 = QAM
 
         let mut s = SteamState::neutral();
-        s.apply_rich(RichInput::TouchpadEx {
-            pad: 0,
-            surface: 1,
-            finger: 0,
-            touch: true,
-            click: true,
-            x: -5000,
-            y: 6000,
-            pressure: 100,
-        });
+        s.apply_rich(
+            RichInput::TouchpadEx {
+                pad: 0,
+                surface: 1,
+                finger: 0,
+                touch: true,
+                click: true,
+                x: -5000,
+                y: 6000,
+                pressure: 100,
+            },
+            Instant::now(),
+        );
         assert_ne!(s.buttons & btn::LPAD_TOUCH, 0);
         // Click is its own field; `handle()` rebuilds `buttons` each frame.
         assert!(s.lpad_click);
         assert_eq!(s.buttons & btn::LPAD_CLICK, 0);
         assert_eq!((s.lpad_x, s.lpad_y), (-5000, -6000));
-        s.apply_rich(RichInput::TouchpadEx {
-            pad: 0,
-            surface: 2,
-            finger: 0,
-            touch: true,
-            click: false,
-            x: 7000,
-            y: -8000,
-            pressure: 0,
-        });
+        s.apply_rich(
+            RichInput::TouchpadEx {
+                pad: 0,
+                surface: 2,
+                finger: 0,
+                touch: true,
+                click: false,
+                x: 7000,
+                y: -8000,
+                pressure: 0,
+            },
+            Instant::now(),
+        );
         assert_ne!(s.buttons & btn::RPAD_TOUCH, 0);
         assert!(!s.rpad_click);
         assert_eq!((s.rpad_x, s.rpad_y), (7000, 8000));
 
         // Wire y = -32768 must clamp, not overflow.
-        s.apply_rich(RichInput::TouchpadEx {
-            pad: 0,
-            surface: 2,
-            finger: 0,
-            touch: true,
-            click: false,
-            x: 0,
-            y: -32768,
-            pressure: 0,
-        });
+        s.apply_rich(
+            RichInput::TouchpadEx {
+                pad: 0,
+                surface: 2,
+                finger: 0,
+                touch: true,
+                click: false,
+                x: 0,
+                y: -32768,
+                pressure: 0,
+            },
+            Instant::now(),
+        );
         assert_eq!(s.rpad_y, 32767);
     }
 
@@ -1047,16 +1060,19 @@ mod tests {
     #[test]
     fn rich_click_survives_a_buttons_rebuild() {
         let mut held = SteamState::neutral();
-        held.apply_rich(RichInput::TouchpadEx {
-            pad: 0,
-            surface: 1,
-            finger: 0,
-            touch: true,
-            click: true,
-            x: 0,
-            y: 0,
-            pressure: 0,
-        });
+        held.apply_rich(
+            RichInput::TouchpadEx {
+                pad: 0,
+                surface: 1,
+                finger: 0,
+                touch: true,
+                click: true,
+                x: 0,
+                y: 0,
+                pressure: 0,
+            },
+            Instant::now(),
+        );
         assert!(held.lpad_click);
         // Button-only frame rebuilds `buttons`; handle() must still carry the click.
         let mut merged = SteamState::from_gamepad(0, 0, 0, 0, 0, 0, 0);
@@ -1074,16 +1090,19 @@ mod tests {
     fn pad_pressure_survives_a_button_frame() {
         let mut held = SteamState::neutral();
         for (surface, pressure) in [(1, 3000), (2, 12000)] {
-            held.apply_rich(RichInput::TouchpadEx {
-                pad: 0,
-                surface,
-                finger: 0,
-                touch: true,
-                click: false,
-                x: 0,
-                y: 0,
-                pressure,
-            });
+            held.apply_rich(
+                RichInput::TouchpadEx {
+                    pad: 0,
+                    surface,
+                    finger: 0,
+                    touch: true,
+                    click: false,
+                    x: 0,
+                    y: 0,
+                    pressure,
+                },
+                Instant::now(),
+            );
         }
         let st = SteamState::merge_frame(&held, &GamepadFrame::default());
         let r = deck_report(&st);
@@ -1092,7 +1111,8 @@ mod tests {
     }
 
     /// The SC's low button bits are the Deck's: each shared wire button lands on the same bit
-    /// under both mappers.
+    /// under both mappers. A trigger counts as fully pulled at 90 % of its travel, not at first
+    /// touch.
     #[test]
     fn deck_and_sc_share_the_low_buttons() {
         for wire in [
@@ -1115,11 +1135,17 @@ mod tests {
             assert_eq!(deck, sc, "wire {wire:#x}");
             assert_eq!(deck.count_ones(), 1, "wire {wire:#x}");
         }
-        let pulled = |b: u64| b & (btn::LT_FULL | btn::RT_FULL);
-        assert_eq!(
-            pulled(SteamState::from_gamepad(0, 0, 0, 0, 0, 1, 255).buttons),
-            pulled(sc_from_gamepad(0, 0, 0, 0, 0, 1, 255).buttons)
-        );
+        for (lt, rt, full) in [
+            (1, 229, 0),
+            (230, 0, btn::LT_FULL),
+            (229, 255, btn::RT_FULL),
+        ] {
+            let deck = SteamState::from_gamepad(0, 0, 0, 0, 0, lt, rt).buttons;
+            assert_eq!(
+                (deck, sc_from_gamepad(0, 0, 0, 0, 0, lt, rt).buttons),
+                (full, full)
+            );
+        }
     }
 
     /// `clients/shared/sc1-vectors.json` `buttons`: the Swift and Kotlin parsers read the same
@@ -1174,36 +1200,32 @@ mod tests {
         assert_eq!(&r[20..22], &3000i16.to_le_bytes()); // right pad X
         assert_eq!(&r[22..24], &(-4000i16).to_le_bytes());
 
-        // Surface-1 contact shadows joystick at 16..20 and sets 10.3 (+ 10.1 click).
+        // Left-pad contact beside a held joystick: 10.7 is set and the two take turns at
+        // 16..20, 10.3 saying whose words they are.
         let mut s = sc_from_gamepad(0, 1234, 0, 0, 0, 0, 0);
-        s.apply_rich(RichInput::TouchpadEx {
-            pad: 0,
-            surface: 1,
-            finger: 0,
-            touch: true,
-            click: true,
-            x: -5000,
-            y: 6000,
-            pressure: 0,
-        });
-        let mut r = [0u8; STEAM_REPORT_LEN];
-        serialize_sc_state(&mut r, &s, 0);
-        assert_eq!(r[10] & 0x08, 0x08); // left-pad touched = 10.3
-        assert_eq!(r[10] & 0x02, 0x02); // left-pad clicked = 10.1 (rich click merged)
-        assert_eq!(&r[16..18], &(-5000i16).to_le_bytes()); // lpad coords shadow the joystick
-        assert_eq!(&r[18..20], &(-6000i16).to_le_bytes()); // screen +down → raw +up (flip)
-    }
-
-    /// Leading report-id byte the kernel strips; `reply[1..]` is what
-    /// `steam_get_serial` validates: `[0xAE, len, 0x01, ascii…]`.
-    #[test]
-    fn serial_reply_has_stripped_prefix() {
-        let r = serial_reply("PUNKTFUNK01");
-        assert_eq!(r[0], 0x00); // report id, stripped by steam_recv_report
-        assert_eq!(r[1], ID_GET_STRING_ATTRIBUTE); // becomes reply[0] after strip
-        assert!((1..=21).contains(&r[2]));
-        assert_eq!(r[3], ATTRIB_STR_UNIT_SERIAL);
-        assert_eq!(&r[4..4 + r[2] as usize], b"PUNKTFUNK01");
+        s.apply_rich(
+            RichInput::TouchpadEx {
+                pad: 0,
+                surface: 1,
+                finger: 0,
+                touch: true,
+                click: true,
+                x: -5000,
+                y: 6000,
+                pressure: 0,
+            },
+            Instant::now(),
+        );
+        let pad = [(-5000i16).to_le_bytes(), (-6000i16).to_le_bytes()].concat(); // y flips to +up
+        let stick = [1234i16.to_le_bytes(), [0; 2]].concat();
+        for (seq, bits, words) in [(2, 0x8A, &pad), (3, 0x82, &stick), (4, 0x8A, &pad)] {
+            serialize_sc_state(&mut r, &s, seq);
+            assert_eq!((r[10], &r[16..20]), (bits, &words[..]), "report {seq}");
+            assert_eq!(r[58..62], pad[..]);
+        }
+        s.lx = 0;
+        serialize_sc_state(&mut r, &s, 5);
+        assert_eq!((r[10], &r[16..20]), (0x0A, &pad[..]), "the pad alone");
     }
 
     #[test]
@@ -1259,7 +1281,7 @@ mod tests {
     /// client that says nothing reads neutral.
     #[test]
     fn sc_state_mirrors_raw_reports_while_its_client_is_heard() {
-        let t0 = std::time::Instant::now();
+        let t0 = Instant::now();
         let mut st = ScState::neutral();
         let mut seq = 7;
         assert_eq!(st.report(&mut seq, t0)[..4], [0x01, 0x00, 0x01, 0x3C]);
@@ -1291,7 +1313,7 @@ mod tests {
     /// button past [`RAW_STALE`] while they keep coming, and reads neutral once they stop.
     #[test]
     fn a_heard_client_holds_a_mirrored_sc_past_the_stale_window() {
-        let t0 = std::time::Instant::now();
+        let t0 = Instant::now();
         let mut st = ScState::neutral();
         let mut seq = 0;
         let frame = [0x01, 0x00, 0x01, 0x3C, 0x2A, 0, 0, 0, 0x80];
@@ -1299,9 +1321,9 @@ mod tests {
 
         let mut at = t0;
         for _ in 0..30 {
-            at += std::time::Duration::from_millis(100);
+            at += Duration::from_millis(100);
             st.hear(at);
-            let r = st.report(&mut seq, at + std::time::Duration::from_millis(8));
+            let r = st.report(&mut seq, at + Duration::from_millis(8));
             assert_eq!((&r[..9], seq), (&frame[..], 0), "released at {at:?}");
         }
         let stalled = st.report(&mut seq, at + RAW_STALE);
@@ -1340,10 +1362,10 @@ mod tests {
         let serial = sc_serial(3);
         assert_eq!(serial, "FVPF11020003");
         let r = sc_feature_reply(&[0x83], &serial);
-        assert_eq!(r[..2], [0x83, 30]);
+        assert_eq!(r[..2], [0x83, 35]);
         assert_eq!(r[7..12], [0x01, 0x02, 0x11, 0, 0], "product id 0x1102");
         let r = sc_feature_reply(&[0xAE, 0x15, 0x01], &serial);
-        assert_eq!(r[..3], [0xAE, 12, 0x01]);
+        assert_eq!(r[..3], [0xAE, 20, 0x01]);
         assert_eq!(&r[3..15], serial.as_bytes());
         assert_eq!(neutral_sc_report()[..4], [0x01, 0x00, 0x01, 0x3C]);
     }

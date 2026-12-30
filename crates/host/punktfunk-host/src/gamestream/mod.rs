@@ -48,6 +48,8 @@ mod uso;
 pub(crate) use crate::https as tls;
 #[cfg(feature = "gamestream")]
 mod video;
+#[cfg(feature = "gamestream")]
+mod wide_count;
 
 #[cfg(feature = "gamestream")]
 use crate::inject::pad_kind::{resolve_gamepad, steam_forced};

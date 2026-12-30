@@ -169,6 +169,9 @@ export const servePluginUi = async (
 	const server = Bun.serve({
 		hostname: "127.0.0.1", // loopback only — nothing off-box can reach it
 		port: 0, // ephemeral: no port to configure or collide
+		// Bun's 10 s would cut a handler that waits on another server: the host holds a launch up
+		// to 120 s for one.
+		idleTimeout: 0,
 		async fetch(req) {
 			if (!authorized(req)) {
 				return new Response("unauthorized", { status: 401 });

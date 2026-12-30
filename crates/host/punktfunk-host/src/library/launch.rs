@@ -126,11 +126,18 @@ pub fn held_back(view: &View, id: &str) -> bool {
         || source_id_for(e).is_some_and(|src| disabled_scanners(view).contains(src))
 }
 
+/// The refusal, as [`launch_refusal`] gives one, of a title this desktop can't start.
+const NOT_ON_DESKTOP: (&str, &str) = (
+    "launch_title_not_on_desktop",
+    "Couldn't start that game — this desktop doesn't have its emulator, launcher or game files",
+);
+
 /// The message id and sentence a launch of `id` that [`resolve_launch`] found nothing for in
 /// `view` is refused with. A host that reads the box's library tells a title held back in `view`
 /// from one this desktop can't start, and names one that belongs to the owner's own launcher. Any
-/// host does so for a profile's own title, which starts on its seat alone; the box says its
-/// library lacks any other. A title the profile's age limit holds back says that first.
+/// host does so for a profile's own title, which starts on its seat alone, and for a title its
+/// own library lists in `view`; it says its library lacks any other. A title the profile's age
+/// limit holds back says that first.
 pub fn launch_refusal(view: &View, id: &str) -> (&'static str, &'static str) {
     let age = AgeLimit::load(view);
     if sorted_games_for(view)
@@ -143,23 +150,19 @@ pub fn launch_refusal(view: &View, id: &str) -> (&'static str, &'static str) {
         );
     }
     let elsewhere = pf_paths::seat::box_library_dir().is_some() || is_own_id(id);
-    if elsewhere && !held_back(view, id) {
-        let theirs = |e: &CustomEntry| {
-            let provider = e.provider.as_deref();
-            has_library_id(e, id) && provider.is_some_and(|p| left_out(p, view.reach))
-        };
-        if catalog().entries.iter().any(theirs) {
+    let all = catalog();
+    let mut rows = all.entries.iter().filter(|e| has_library_id(e, id));
+    let listed = rows.clone().next().is_some();
+    let theirs = rows.any(|e| (e.provider.as_deref()).is_some_and(|p| left_out(p, view.reach)));
+    if (elsewhere || listed && !theirs) && !held_back(view, id) {
+        if theirs {
             return (
                 "launch_title_other_account",
                 "Couldn't start that game — it comes from a launcher on another account of this \
                  PC. Add the game to this profile's library to play it here.",
             );
         }
-        (
-            "launch_title_not_on_desktop",
-            "Couldn't start that game — this desktop doesn't have its emulator, launcher or game \
-             files",
-        )
+        NOT_ON_DESKTOP
     } else {
         (
             "launch_title_not_in_library",

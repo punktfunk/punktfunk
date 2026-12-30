@@ -222,10 +222,10 @@ fn run(
         tracing::info!(%dpy, "gamescope clipboard: following the session's Xwayland");
         {
             let mut slot = shared.live.lock().unwrap();
-            if shared.owed.swap(false, Ordering::SeqCst) {
-                if let Err(e) = live.take_clipboard() {
-                    tracing::debug!(%dpy, error = format!("{e:#}"), "gamescope clipboard: offer not taken");
-                }
+            if shared.owed.swap(false, Ordering::SeqCst)
+                && let Err(e) = live.take_clipboard()
+            {
+                tracing::debug!(%dpy, error = format!("{e:#}"), "gamescope clipboard: offer not taken");
             }
             *slot = Some(Arc::clone(&live));
         }

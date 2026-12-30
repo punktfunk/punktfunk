@@ -14,4 +14,14 @@ public enum DialEvent: Equatable, Sendable {
     /// opener a passthrough session has (`EdgeDial`). It cannot preview the way a twist does:
     /// the fingers belong to the host until the pull completes.
     case open(at: CGPoint)
+
+    /// The event over a view that stands `height` above its place, as the place sees it.
+    func raised(by height: CGFloat) -> DialEvent {
+        switch self {
+        case .turn(let progress, let clockwise, let at):
+            .turn(progress: progress, clockwise: clockwise, at: CGPoint(x: at.x, y: at.y - height))
+        case .open(let at): .open(at: CGPoint(x: at.x, y: at.y - height))
+        case .commit, .cancel: self
+        }
+    }
 }

@@ -663,8 +663,13 @@ message to the step.
 **Cue**: something that happened in a console menu that hands can feel and ears can hear: a step, a
 press, a refused move, a launch. The console raises it. It carries no motor numbers.
 
-**Sound font**: one set of sounds for the cues, which plays on the device's main output. The font
-Original has none: its ticks are the speaker of a controller, made from the cue's beats.
+**Sound font**: one set of sounds for the cues, which plays on the device's main output. Two fonts
+are ticks made from the cue's beats: Original on the speaker of a controller, Click on the main
+output. The others are clips, made by the `punktfunk-menu-sounds` repository and taken from it by
+`scripts/menu-sounds.sh`.
+
+**Take**: one of the four clips a sound font has of a step on one chord. The takes differ a little
+in pitch and brightness and play in turn, so a run of steps never repeats one sound.
 
 **Beat**: one event of a cue's pattern: a click or a held buzz, with a strength and a sharpness.
 

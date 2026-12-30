@@ -365,10 +365,10 @@ impl WinClip {
     fn formats_for_offer(&self, wire: &[String]) -> Vec<u32> {
         let mut out = Vec::new();
         for w in wire {
-            if let Some(f) = self.format_for_wire(w) {
-                if !out.contains(&f) {
-                    out.push(f);
-                }
+            if let Some(f) = self.format_for_wire(w)
+                && !out.contains(&f)
+            {
+                out.push(f);
             }
             // Most pasting apps ask for CF_DIB, not PNG/JFIF/GIF. Windows synthesizes
             // CF_BITMAP/CF_DIBV5 from it; `on_render_format` converts the richest offered image.

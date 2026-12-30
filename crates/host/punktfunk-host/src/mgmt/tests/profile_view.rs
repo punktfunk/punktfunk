@@ -859,6 +859,10 @@ async fn the_box_refuses_a_title_it_does_not_list_by_its_library() {
         let why = crate::library::launch_refusal(&view, id).0;
         assert_eq!(why, "launch_title_not_in_library", "{id}");
     }
+    // The owner's own title, which this host lists and can't start.
+    let owner = crate::library::View::here();
+    let why = crate::library::launch_refusal(&owner, "custom:p1").0;
+    assert_eq!(why, "launch_title_not_on_desktop");
 }
 
 /// A seat lists the owner's Steam shortcut only once the seat service put it into that seat's

@@ -894,6 +894,7 @@
 	"player_menu_sounds": "Sonidos del menú",
 	"player_menu_sounds_hint": "Lo que suena en la interfaz para mando al moverte y seleccionar.",
 	"player_menu_sounds_original": "Original",
+	"player_menu_sounds_click": "Clic",
 	"player_menu_sounds_tape": "Cinta",
 	"player_menu_sounds_chimes": "Carillón",
 	"player_menu_sounds_bells": "Campanas",

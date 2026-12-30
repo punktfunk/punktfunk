@@ -1,15 +1,18 @@
-//! `install-emulator` and `remove-emulator`: one box-wide emulator change, which the supervisor
-//! runs as the account that owns the copies ([`pf_seats::linux::emulators`]). hermir installs
-//! only a channel's archive build, only a download it checks against a published sha256, and
-//! prints the row it records. A Flatpak goes box-wide through `flatpak` itself.
+//! `install-emulator`, `reinstall-emulator` and `remove-emulator`: one box-wide emulator change,
+//! which the supervisor runs as the account that owns the copies
+//! ([`pf_seats::linux::emulators`]). hermir installs only a channel's archive build, only a
+//! download it checks against a published sha256, and prints the row it records. A Flatpak goes
+//! box-wide through `flatpak` itself.
 
-use pf_seats::linux::emulators::{dir, for_every_account, INSTALL_VERB, REMOVE_VERB, USER};
+use pf_seats::linux::emulators::{
+    dir, for_every_account, INSTALL_VERB, REINSTALL_VERB, REMOVE_VERB, USER,
+};
 use rustix::fs::Mode;
 use std::process::ExitCode;
 
 /// The exit of `verb` for `id`, or `None` when `verb` is not one of these.
 pub fn run(verb: &str, id: &str) -> Option<ExitCode> {
-    if verb != INSTALL_VERB && verb != REMOVE_VERB {
+    if ![INSTALL_VERB, REINSTALL_VERB, REMOVE_VERB].contains(&verb) {
         return None;
     }
     // An AppImage unpacks by running itself: never as root.
@@ -19,7 +22,7 @@ pub fn run(verb: &str, id: &str) -> Option<ExitCode> {
     }
     // Every account reads and runs the copies; the account that installs them alone writes.
     rustix::process::umask(Mode::from_raw_mode(0o022));
-    Some(match change(verb == INSTALL_VERB, id) {
+    Some(match change(verb, id) {
         Ok(row) => {
             println!("{row}");
             ExitCode::SUCCESS
@@ -31,9 +34,10 @@ pub fn run(verb: &str, id: &str) -> Option<ExitCode> {
     })
 }
 
-/// Installs or updates `id` and answers its row as JSON, or removes it and answers nothing. A
-/// copy that is gone already counts as removed, so the host can drop its row.
-fn change(install: bool, id: &str) -> Result<String, String> {
+/// Installs, updates or reinstalls `id` and answers its row as JSON, or removes it and answers
+/// nothing. A copy that is gone already counts as removed, so the host can drop its row, and an
+/// install brings it back whole: an update would find nothing newer.
+fn change(verb: &str, id: &str) -> Result<String, String> {
     let h = hermir::Hermir::open(hermir::Options {
         prefix: Some(dir()),
         require_verified: true,
@@ -41,9 +45,8 @@ fn change(install: bool, id: &str) -> Result<String, String> {
     })
     .map_err(|e| format!("open {}: {e}", dir().display()))?;
     let emulator = h.emulator(id).map_err(|e| e.to_string())?;
-    let managed = emulator.managed().map_err(|e| e.to_string())?;
-    if !install {
-        if managed.is_some() {
+    if verb == REMOVE_VERB {
+        if emulator.managed().map_err(|e| e.to_string())?.is_some() {
             let removed = emulator.remove(false);
             removed.map_err(|e| format!("remove {id}: {e}"))?;
         }
@@ -54,7 +57,8 @@ fn change(install: bool, id: &str) -> Result<String, String> {
         _ => return Err(format!("{id} has no archive build for Linux")),
     }
     let quiet = hermir::progress::Quiet;
-    let row = match managed {
+    let here = emulator.managed_here().map_err(|e| e.to_string())?;
+    let row = match here.filter(|_| verb == INSTALL_VERB) {
         Some(row) => emulator.update(&quiet).map(|fresh| fresh.unwrap_or(row)),
         None => emulator.install(&quiet),
     };

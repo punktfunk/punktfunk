@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Wed, 30 Dec 2026 02:26:21 +0100
+Subject: [PATCH] shaders: average P010 capture chroma as light
+
+cs_rgb_to_p010 and cs_rgb_to_p010_buf average the six taps of a chroma
+sample as the codes the composite holds. PQ codes are far from linear, so
+the mean of a bright and a dark tap comes out much too dark: a one-pixel
+red line on black loses most of its red, and coloured text gets fringes.
+The NV12 passes average light, because they read through sRGB.
+
+Decode the taps, average, encode once, then apply the matrix. The curve is
+the composite's own, PQ for an HDR stream and sRGB for a 10-bit SDR one:
+the pipeline now gets it as its output EOTF, which the shared helpers
+already read. Six equal taps keep their code, so flat areas do not change,
+and luma stays per pixel on the codes.
+---
+ src/rendervulkan.cpp                | 11 ++++++-----
+ src/shaders/composite.h             | 16 ++++++++++++++++
+ src/shaders/cs_rgb_to_p010.comp     | 14 +++++++-------
+ src/shaders/cs_rgb_to_p010_buf.comp |  9 ++++-----
+ 4 files changed, 33 insertions(+), 17 deletions(-)
+
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+index 9f38e894..699447ce 100644
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -123,9 +123,9 @@ static const mat3x4& colorspace_to_conversion_from_srgb_matrix(EStreamColorspace
+ 	}
+ }
+ 
+-// The matrix of a 4:2:0 capture pass. P010 takes the composite's codes as stored, never
+-// linearised: PQ into BT.2020 for an HDR stream (limited unless the consumer named full), sRGB
+-// into BT.709 for SDR. NV12 linearises through the sRGB view and re-encodes gamma in the shader.
++// The matrix of a 4:2:0 capture pass. P010 applies it to the composite's codes: PQ into BT.2020
++// for an HDR stream (limited unless the consumer named full), sRGB into BT.709 for SDR. NV12
++// linearises through the sRGB view and re-encodes gamma in the shader.
+ static const mat3x4& capture_conversion_matrix( const gamescope::Rc<CVulkanTexture>& pYUV ) {
+ 	if ( !pYUV->isYcbcr10() )
+ 		return colorspace_to_conversion_from_srgb_matrix( pYUV->streamColorspace() );
+@@ -4766,7 +4766,8 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
+ 		const ShaderType eShader = bBuffer
+ 			? ( bTenBit ? SHADER_TYPE_RGB_TO_P010_BUF : SHADER_TYPE_RGB_TO_NV12_BUF )
+ 			: ( bTenBit ? SHADER_TYPE_RGB_TO_P010 : SHADER_TYPE_RGB_TO_NV12 );
+-		cmdBuffer->bindPipeline(g_device.pipeline( eShader, 1, 0, 0, GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB, EOTF_Count ));
++		// The P010 pass averages chroma as light, so it needs the curve the composite was encoded with.
++		cmdBuffer->bindPipeline(g_device.pipeline( eShader, 1, 0, 0, GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB, bTenBit ? outputTF : EOTF_Count ));
+ 		cmdBuffer->bindTexture(0, pScreenshotTexture);
+ 		cmdBuffer->setTextureSrgb(0, !bTenBit);
+ 		cmdBuffer->setSamplerNearest(0, false);
+@@ -5215,7 +5216,7 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 			for (uint32_t i = 0; i < EOTF_Count; i++)
+ 				cmdBuffer->bindColorMgmtLuts(i, nullptr, nullptr);
+ 
+-			cmdBuffer->bindPipeline(g_device.pipeline( bTenBit ? SHADER_TYPE_RGB_TO_P010 : ycbcr ? SHADER_TYPE_RGB_TO_NV12 : SHADER_TYPE_BLIT, 1, 0, 0, GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB, EOTF_Count ));
++			cmdBuffer->bindPipeline(g_device.pipeline( bTenBit ? SHADER_TYPE_RGB_TO_P010 : ycbcr ? SHADER_TYPE_RGB_TO_NV12 : SHADER_TYPE_BLIT, 1, 0, 0, GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB, bTenBit ? outputTF : EOTF_Count ));
+ 			cmdBuffer->bindTexture(0, compositeImage);
+ 			cmdBuffer->setTextureSrgb(0, !bTenBit);
+ 			cmdBuffer->setSamplerNearest(0, false);
+diff --git a/src/shaders/composite.h b/src/shaders/composite.h
+index 7f3645e4..a8a11945 100644
+--- a/src/shaders/composite.h
++++ b/src/shaders/composite.h
+@@ -223,3 +223,19 @@ vec4 sampleLayer(sampler2D layerSampler, uint layerIdx, vec2 uv, bool unnormaliz
+ vec3 encodeOutputColor(vec3 value) {
+     return colorspace_output_tf(value, c_output_eotf);
+ }
++
++// [1 2 1] over the two rows of a left-sited chroma sample (H.273 type 0, what decoders assume).
++// The taps are codes on the output's curve: they are averaged as light and the mean is encoded
++// once. Equal taps keep their code, so a flat area never goes through the curve.
++vec3 averageChroma(vec3 left[2], vec3 centre[2], vec3 right[2]) {
++    if (left[0] == centre[0] && right[0] == centre[0] &&
++        left[1] == centre[0] && centre[1] == centre[0] && right[1] == centre[0])
++        return centre[0];
++
++    vec3 light = vec3(0.0f);
++    for (int row = 0; row < 2; row++)
++        light += colorspace_blend_tf(left[row], c_output_eotf) +
++                 2.0f * colorspace_blend_tf(centre[row], c_output_eotf) +
++                 colorspace_blend_tf(right[row], c_output_eotf);
++    return encodeOutputColor(light / 8.0f);
++}
+diff --git a/src/shaders/cs_rgb_to_p010.comp b/src/shaders/cs_rgb_to_p010.comp
+index 0142686b..5f1aabbc 100644
+--- a/src/shaders/cs_rgb_to_p010.comp
++++ b/src/shaders/cs_rgb_to_p010.comp
+@@ -15,8 +15,9 @@ layout(
+ // YYYYYYYYYYYYYYY...
+ // UVUVUVUVUVUVUVU...
+ //
+-// The source is the PQ-encoded BT.2020 composite, fetched as the codes it holds (no sRGB
+-// view, no re-encode); u_outputCTM is the limited-range BT.2020 matrix on those codes.
++// The source is the composite, fetched as the codes it holds (no sRGB view) and on the curve
++// c_output_eotf names: PQ for an HDR stream, sRGB for SDR. u_outputCTM, the stream's matrix and
++// range, applies to those codes: luma per pixel, chroma on averageChroma's.
+ 
+ const uint u_frameId = 0;
+ const uint u_shaderFilter = filter_linear_emulated;
+@@ -68,11 +69,10 @@ void main() {
+       fetchLayer(luma_uv + offset_table[3]),
+     };
+ 
+-    // Left-sited chroma (H.273 type 0, what decoders assume): [1 2 1] across columns x-1..x+1.
+-    vec3 left_top = fetchLayer(luma_uv + vec2(-1, 0));
+-    vec3 left_bottom = fetchLayer(luma_uv + vec2(-1, 1));
+-    vec3 avg_color = (left_top + 2.0f * color[0] + color[1] +
+-                      left_bottom + 2.0f * color[2] + color[3]) / 8.0f;
++    vec3 avg_color = averageChroma(
++      vec3[2](fetchLayer(luma_uv + vec2(-1, 0)), fetchLayer(luma_uv + vec2(-1, 1))),
++      vec3[2](color[0], color[2]),
++      vec3[2](color[1], color[3]));
+     vec3 uv = toCodes(vec4(avg_color, 1.0f) * u_outputCTM);
+     imageStore(dst_chroma, chroma_uv, vec4(uv.yz, 0.0f, 1.0f));
+ 
+diff --git a/src/shaders/cs_rgb_to_p010_buf.comp b/src/shaders/cs_rgb_to_p010_buf.comp
+index e127ac90..bf9bb350 100644
+--- a/src/shaders/cs_rgb_to_p010_buf.comp
++++ b/src/shaders/cs_rgb_to_p010_buf.comp
+@@ -69,11 +69,10 @@ void main() {
+   vec3 bottom_left = fetchLayer(luma_uv + vec2(0, 1));
+   vec3 bottom_right = fetchLayer(luma_uv + vec2(1, 1));
+ 
+-  // Left-sited chroma (H.273 type 0, what decoders assume): [1 2 1] across columns x-1..x+1.
+-  vec3 left_top = fetchLayer(luma_uv + vec2(-1, 0));
+-  vec3 left_bottom = fetchLayer(luma_uv + vec2(-1, 1));
+-  vec3 avg_color = (left_top + 2.0f * top_left + top_right +
+-                    left_bottom + 2.0f * bottom_left + bottom_right) / 8.0f;
++  vec3 avg_color = averageChroma(
++    vec3[2](fetchLayer(luma_uv + vec2(-1, 0)), fetchLayer(luma_uv + vec2(-1, 1))),
++    vec3[2](top_left, bottom_left),
++    vec3[2](top_right, bottom_right));
+   uvec3 uv = toCodes(vec4(avg_color, 1.0f) * u_outputCTM);
+ 
+   uint row = thread_id.y * 2 * u_pitchWords + thread_id.x;
+-- 
+2.54.0 (Apple Git-157)
+

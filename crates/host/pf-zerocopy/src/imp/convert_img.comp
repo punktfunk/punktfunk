@@ -13,14 +13,17 @@
 // MODE (push): 0 = packed ARGB 8-bit (NVENC byte order B,G,R,A), 1 = NV12 (Y plane +
 // interleaved half-res UV at row plane_rows), 2 = planar YUV444 (3 full-res planes stacked at
 // pitch_w*plane_rows), 3 = packed 10-bit x:R:G:B 2:10:10:10 LE (NVENC ARGB10), 4 = packed
-// 10-bit x:B:G:R (NVENC ABGR10). BT.709 for the YUV modes, full or studio range by FULL_RANGE —
-// the same coefficients as rgb2nv12_buf.comp and cursor_blend.comp. The 10-bit modes carry
-// PQ-encoded samples through untouched (NVENC does the BT.2020 CSC).
+// 10-bit x:B:G:R (NVENC ABGR10), 5 = P010 (NV12's planes, 16 bits a sample, the code in the high
+// 10). Modes 3 and 4 carry the samples through for NVENC to convert. Modes 1 and 2 are BT.709,
+// the coefficients of rgb2nv12_buf.comp and cursor_blend.comp. Mode 5 is BT.2020 for a PQ picture
+// and BT.709 for an SDR one, the coefficients of rgb2yuv10.comp and rgb2yuv10_709.comp. Full or
+// studio range by FULL_RANGE. 4:2:0 chroma is averaged in light.
 //
 // One invocation owns a 4x2 block of output pixels: every store is a whole u32 word and no two
 // invocations share one (word-granular byte planes without 8-bit storage). The cursor is a
-// straight-alpha RGBA8 bitmap blended at the source pixel in the source's own encoding, as
-// cursor_blend.comp does. Output is 1:1 with the source; even dimensions.
+// straight-alpha RGBA8 bitmap in the source's own encoding, mixed at the source pixel as
+// cursor_blend.comp mixes it: light over a PQ picture (pq), codes over an SDR one. Output is
+// 1:1 with the source; even dimensions.
 //
 // Rebuild: glslangValidator -V convert_img.comp -o convert_img.spv (CI diffs the disassembly
 // against this source, tolerating only the generator header).
@@ -47,6 +50,7 @@ layout(push_constant) uniform Push {
     uint lin_fmt;    // 0 = sample `src`; else the word layout of `lin`
     uint lin_off_w;  // first pixel of `lin`, in words
     uint lin_pitch_w; // row stride of `lin`, in words
+    uint pq;         // the picture and the cursor are PQ-encoded, not sRGB
 } pc;
 
 // One source pixel, normalized: the sampled image, or a LINEAR word unpacked.
@@ -68,7 +72,18 @@ vec3 texel(uint x, uint y) {
     return vec3(float(w & 0x3FFu), float((w >> 10) & 0x3FFu), float((w >> 20) & 0x3FFu)) / 1023.0;
 }
 
-// Edge-clamped source texel with the cursor blended over it.
+// PQ (ST 2084) signal in 0..1 to light in nits, and back.
+vec3 pqToNits(vec3 e) {
+    vec3 p = pow(max(e, vec3(0.0)), vec3(1.0 / 78.84375));
+    return 10000.0 * pow(max(p - 0.8359375, vec3(0.0)) / (18.8515625 - 18.6875 * p), vec3(1.0 / 0.1593017578125));
+}
+vec3 nitsToPq(vec3 n) {
+    vec3 p = pow(clamp(n / 10000.0, 0.0, 1.0), vec3(0.1593017578125));
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));
+}
+
+// Edge-clamped source texel with the cursor mixed over it. An opaque or clear cursor texel keeps
+// its or the picture's own code.
 vec3 fetch(uint x, uint y) {
     x = min(x, pc.width - 1u);
     y = min(y, pc.height - 1u);
@@ -80,10 +95,37 @@ vec3 fetch(uint x, uint y) {
             uint w = cur[uint(cy) * pc.cur_w + uint(cx)];
             vec4 k = vec4(float(w & 0xFFu), float((w >> 8) & 0xFFu), float((w >> 16) & 0xFFu),
                           float((w >> 24) & 0xFFu)) / 255.0;
-            c = mix(c, k.rgb, k.a);
+            if (pc.pq != 0u && k.a > 0.0 && k.a < 1.0) {
+                c = nitsToPq(mix(pqToNits(c), pqToNits(k.rgb), k.a));
+            } else {
+                c = mix(c, k.rgb, k.a);
+            }
         }
     }
     return c;
+}
+
+// sRGB signal in 0..1 to light in 0..1, and back.
+vec3 srgbToLight(vec3 e) {
+    return mix(pow((e + 0.055) / 1.055, vec3(2.4)), e / 12.92, lessThanEqual(e, vec3(0.04045)));
+}
+vec3 lightToSrgb(vec3 l) {
+    return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, lessThanEqual(l, vec3(0.0031308)));
+}
+
+// The colour of the chroma sample at an even column, left-sited (H.273 type 0): [1 2 1] across
+// the columns left of it, at it (`b`, `e`) and right of it, over both rows, averaged in light.
+// Averaging codes darkens a coloured edge. Six equal taps keep their code.
+vec3 chromaSite(vec3 a, vec3 b, vec3 c, vec3 d, vec3 e, vec3 f) {
+    if (a == b && c == b && d == b && e == b && f == b) {
+        return b;
+    }
+    if (pc.pq != 0u) {
+        return nitsToPq((pqToNits(a) + 2.0 * pqToNits(b) + pqToNits(c)
+            + pqToNits(d) + 2.0 * pqToNits(e) + pqToNits(f)) * 0.125);
+    }
+    return lightToSrgb((srgbToLight(a) + 2.0 * srgbToLight(b) + srgbToLight(c)
+        + srgbToLight(d) + 2.0 * srgbToLight(e) + srgbToLight(f)) * 0.125);
 }
 
 uint q8(float v) { return uint(clamp(v * 255.0 + 0.5, 0.0, 255.0)); }
@@ -105,6 +147,33 @@ uint crB(vec3 c) {
         return uint(clamp(128.0 + 255.0 * (0.5000 * c.r - 0.4542 * c.g - 0.0458 * c.b) + 0.5, 0.0, 255.0));
     }
     return uint(clamp(128.0 + 224.0 * (0.5000 * c.r - 0.4542 * c.g - 0.0458 * c.b) + 0.5, 0.0, 255.0));
+}
+
+// A 10-bit code as the 16-bit P010 sample that holds it.
+uint p010(float code) { return uint(clamp(floor(code + 0.5), 0.0, 1023.0)) << 6; }
+uint luma10(vec3 c) {
+    if (pc.pq != 0u) {
+        return p010(FULL_RANGE ? 268.7421 * c.r + 693.5940 * c.g + 60.6639 * c.b
+                               : 64.0 + 230.1252 * c.r + 593.9280 * c.g + 51.9468 * c.b);
+    }
+    return p010(FULL_RANGE ? 217.4898 * c.r + 731.6496 * c.g + 73.8606 * c.b
+                           : 64.0 + 186.2376 * c.r + 626.5152 * c.g + 63.2472 * c.b);
+}
+uint cb10(vec3 c) {
+    if (pc.pq != 0u) {
+        return p010(FULL_RANGE ? 512.0 - 142.8415 * c.r - 368.6584 * c.g + 511.5000 * c.b
+                               : 512.0 - 125.1085 * c.r - 322.8915 * c.g + 448.0000 * c.b);
+    }
+    return p010(FULL_RANGE ? 512.0 - 117.2073 * c.r - 394.2928 * c.g + 511.5000 * c.b
+                           : 512.0 - 102.6564 * c.r - 345.3436 * c.g + 448.0000 * c.b);
+}
+uint cr10(vec3 c) {
+    if (pc.pq != 0u) {
+        return p010(FULL_RANGE ? 512.0 + 511.5000 * c.r - 470.3603 * c.g - 41.1392 * c.b
+                               : 512.0 + 448.0000 * c.r - 411.9680 * c.g - 36.0320 * c.b);
+    }
+    return p010(FULL_RANGE ? 512.0 + 511.5000 * c.r - 464.5984 * c.g - 46.9016 * c.b
+                           : 512.0 + 448.0000 * c.r - 406.9210 * c.g - 41.0790 * c.b);
 }
 
 void main() {
@@ -141,6 +210,30 @@ void main() {
         }
         return;
     }
+    if (pc.mode == 5u) {
+        // The block and the column left of it: every chroma tap is a luma pixel of these.
+        vec3 t[2][5];
+        for (uint row = 0u; row < 2u; row++) {
+            for (uint i = 0u; i < 5u; i++) {
+                t[row][i] = fetch(max(x0 + i, 1u) - 1u, y0 + row);
+            }
+        }
+        // Two pixels a word in both planes, so a pair is one luma word a row and one CbCr word.
+        for (uint s = 0u; s < 4u; s += 2u) {
+            uint x = x0 + s;
+            if (x >= pc.width) {
+                break;
+            }
+            for (uint row = 0u; row < 2u && y0 + row < pc.height; row++) {
+                dw[(y0 + row) * pc.pitch_w + x / 2u] =
+                    luma10(t[row][s + 1u]) | (luma10(t[row][s + 2u]) << 16);
+            }
+            vec3 c = chromaSite(t[0][s], t[0][s + 1u], t[0][s + 2u],
+                                t[1][s], t[1][s + 1u], t[1][s + 2u]);
+            dw[(pc.plane_rows + by) * pc.pitch_w + x / 2u] = cb10(c) | (cr10(c) << 16);
+        }
+        return;
+    }
     // Byte planes: four luma (or 444 chroma) bytes per word; NV12 chroma one word per two 2x2 pairs.
     for (uint row = 0u; row < 2u; row++) {
         uint y = y0 + row;
@@ -165,11 +258,10 @@ void main() {
     if (pc.mode == 1u) {
         uint uvw = 0u;
         for (uint s = 0u; s < 2u; s++) {
-            // Left-sited (H.273 type 0): [1 2 1] across columns cx-1..cx+1 over both rows.
             uint cx = x0 + s * 2u;
-            uint xl = cx == 0u ? 0u : cx - 1u;
-            vec3 a = (fetch(xl, y0) + 2.0 * fetch(cx, y0) + fetch(cx + 1u, y0)
-                + fetch(xl, y0 + 1u) + 2.0 * fetch(cx, y0 + 1u) + fetch(cx + 1u, y0 + 1u)) * 0.125;
+            uint xl = max(cx, 1u) - 1u;
+            vec3 a = chromaSite(fetch(xl, y0), fetch(cx, y0), fetch(cx + 1u, y0),
+                                fetch(xl, y0 + 1u), fetch(cx, y0 + 1u), fetch(cx + 1u, y0 + 1u));
             uvw |= (cbB(a) | (crB(a) << 8)) << (16u * s);
         }
         dw[pc.pitch_w * pc.plane_rows + by * pc.pitch_w + bx] = uvw;

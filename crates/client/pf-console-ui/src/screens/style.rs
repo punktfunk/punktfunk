@@ -62,6 +62,7 @@ impl StyleScreen {
 pub(crate) fn font_name(font: Font) -> &'static str {
     match font {
         Font::Original => client::player_menu_sounds_original(),
+        Font::Click => client::player_menu_sounds_click(),
         Font::Tape => client::player_menu_sounds_tape(),
         Font::Chimes => client::player_menu_sounds_chimes(),
         Font::Bells => client::player_menu_sounds_bells(),
@@ -318,16 +319,16 @@ mod tests {
         assert_eq!(bed.focus().as_deref(), Some("sound-original"));
         assert_eq!(bed.spoken().as_deref(), Some("Original, selected"));
         assert_eq!(bed.go(MenuDir::Down), Some(MenuPulse::Move));
-        assert_eq!(bed.fx.font.take(), Some(Font::Tape));
+        assert_eq!(bed.fx.font.take(), Some(Font::Click));
         assert_eq!(
             bed.store.load().menu_sounds,
             "original",
             "heard, not picked"
         );
         assert_eq!(bed.pad(MenuEvent::Confirm), Some(MenuPulse::Confirm));
-        assert_eq!(bed.store.load().menu_sounds, "tape");
+        assert_eq!(bed.store.load().menu_sounds, "click");
         bed.frames(1);
-        assert_eq!(bed.spoken().as_deref(), Some("Tape, selected"));
+        assert_eq!(bed.spoken().as_deref(), Some("Click, selected"));
         assert_eq!(bed.pad(MenuEvent::Confirm), Some(MenuPulse::Boundary));
         for _ in 0..Font::ALL.len() {
             bed.go(MenuDir::Down);

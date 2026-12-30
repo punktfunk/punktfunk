@@ -1,7 +1,7 @@
 //! Host clipboard coordinator (`design/clipboard-and-file-transfer.md`).
 //!
 //! One task per streaming session: the platform [`super::HostClipboard`] on one
-//! side, the QUIC clipboard plane on the other. Host copy becomes a [`ClipOffer`]
+//! side, the QUIC or WebTransport clipboard plane on the other. Host copy becomes a [`ClipOffer`]
 //! on `offer_tx`; inbound `accept_bi` fetches read the host selection while
 //! [`crate::sync_permitted`];
 //! [`ClipCoordCmd::RemoteOffer`] installs a lazy host source; [`ClipEvent::Paste`]
@@ -34,7 +34,7 @@ use punktfunk_core::copied::Copied;
 
 use super::{ClipEvent, HostClipboard, PasteResponder, WIRE_FILES};
 use crate::copies::{self, Plane};
-use crate::{ClipCoord, ClipCoordCmd};
+use crate::{ClipConn, ClipCoord, ClipCoordCmd, ClipRecv, ClipSend};
 
 /// 60 s: a silent client must not hang the host app's paste pipe; the paste then goes empty.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -60,7 +60,7 @@ enum Late {
 
 /// Open `target` and spawn the session's coordinator, with or without a backend.
 pub async fn start(
-    conn: quinn::Connection,
+    conn: ClipConn,
     clip_enabled: Arc<AtomicBool>,
     grants: Arc<AtomicU32>,
     target: crate::ClipTarget,
@@ -145,7 +145,7 @@ async fn next_event(bound: &mut Option<Bound>) -> ClipEvent {
 }
 
 struct Session {
-    conn: quinn::Connection,
+    conn: ClipConn,
     bound: Option<Bound>,
     /// Whether [`Self::bound`] holds a backend, for the control task.
     available: tokio::sync::watch::Sender<bool>,
@@ -285,12 +285,15 @@ impl Session {
     #[cfg(target_os = "linux")]
     fn show(&self) {
         let pastes = |b: &Bound| b.backend.pastes_files();
+        let Some(quic) = self.conn.as_quic() else {
+            return;
+        };
         if !self.bound.as_ref().is_some_and(pastes) || !self.files.open() {
             return;
         }
         let copy = copies::DeviceCopy {
             plane: self.files.clone(),
-            session: self.conn.clone(),
+            session: quic.clone(),
             seq: self.client_seq,
         };
         let late = self.late_tx.clone();
@@ -322,14 +325,14 @@ impl Session {
                 tokio::spawn(responder.respond(self.shown_list()));
             }
             ClipEvent::Paste { mime, responder } => {
-                // Off-task: the loop must keep serving. A paste fetches from the client
-                // only if sync is permitted when the host app asks.
+                // Off-task: the loop must keep serving.
                 tokio::spawn(fetch_into_pipe(
                     self.conn.clone(),
                     self.client_seq,
                     mime,
                     responder,
-                    self.permitted(),
+                    Arc::clone(&self.grants),
+                    Arc::clone(&self.clip_enabled),
                 ));
             }
             ClipEvent::Closed => {
@@ -478,16 +481,16 @@ async fn copied_paths(
 /// One device fetch of the host selection. Sync is read at use: a stream opened before a revoke
 /// is refused after it, and a read in flight when the revoke lands is not sent.
 async fn serve_fetch(
-    mut send: quinn::SendStream,
-    mut recv: quinn::RecvStream,
+    mut send: ClipSend,
+    mut recv: ClipRecv,
     backend: Arc<HostClipboard>,
     host_seq: Arc<AtomicU32>,
     grants: Arc<AtomicU32>,
     enabled: Arc<AtomicBool>,
 ) {
-    let _ = send.set_priority(-1);
+    send.set_priority(-1);
     if clipstream::read_stream_header(&mut recv).await.is_err() {
-        let _ = send.reset(clipstream::cancelled_code());
+        send.reset(clipstream::CLIP_CANCELLED_CODE);
         return;
     }
     let req = match clipstream::read_fetch(&mut recv).await {
@@ -495,22 +498,22 @@ async fn serve_fetch(
         Err(_) => return,
     };
 
-    let decline = |status: u8| ClipFetchHdr {
-        status,
-        total_size: 0,
-    };
     if !crate::sync_permitted(&grants, &enabled) {
-        let _ = clipstream::write_fetch_hdr(&mut send, &decline(CLIP_FETCH_UNAVAILABLE)).await;
+        crate::write_decline(&mut send, CLIP_FETCH_UNAVAILABLE).await;
         return;
     }
-    if req.seq != host_seq.load(Ordering::SeqCst) {
-        let _ = clipstream::write_fetch_hdr(&mut send, &decline(CLIP_FETCH_STALE)).await;
+    if req.mime == WIRE_FILES || req.file_index != CLIP_FILE_INDEX_NONE {
+        crate::write_decline(&mut send, CLIP_FETCH_UNAVAILABLE).await;
+        return;
+    }
+    if req.seq == 0 || req.seq != host_seq.load(Ordering::SeqCst) {
+        crate::write_decline(&mut send, CLIP_FETCH_STALE).await;
         return;
     }
 
     match backend.read_current(&req.mime).await {
         Ok(_) if !crate::sync_permitted(&grants, &enabled) => {
-            let _ = clipstream::write_fetch_hdr(&mut send, &decline(CLIP_FETCH_UNAVAILABLE)).await;
+            crate::write_decline(&mut send, CLIP_FETCH_UNAVAILABLE).await;
         }
         Ok(data) => {
             let hdr = ClipFetchHdr {
@@ -523,20 +526,24 @@ async fn serve_fetch(
         }
         // Clipboard moved or the read failed: decline UNAVAILABLE, not STALE (seq still matched).
         Err(_) => {
-            let _ = clipstream::write_fetch_hdr(&mut send, &decline(CLIP_FETCH_UNAVAILABLE)).await;
+            crate::write_decline(&mut send, CLIP_FETCH_UNAVAILABLE).await;
         }
     }
 }
 
-/// Any failure or `enabled == false` responds empty so the host paste pipe does not hang.
+/// One host app's paste of the client's copy. Sync is read at use: after a revoke the client is
+/// not asked, and an answer in flight when the revoke lands is dropped. Any failure responds
+/// empty so the host paste pipe does not hang.
 async fn fetch_into_pipe(
-    conn: quinn::Connection,
+    conn: ClipConn,
     seq: u32,
     mime: String,
     responder: PasteResponder,
-    enabled: bool,
+    grants: Arc<AtomicU32>,
+    enabled: Arc<AtomicBool>,
 ) {
-    if !enabled {
+    let permitted = || crate::sync_permitted(&grants, &enabled);
+    if !permitted() {
         responder.respond(Vec::new()).await;
         return;
     }
@@ -546,7 +553,7 @@ async fn fetch_into_pipe(
         mime,
     };
     let fetched = tokio::time::timeout(FETCH_TIMEOUT, async {
-        let (send, mut recv) = clipstream::open_fetch(&conn, &req).await.ok()?;
+        let (send, mut recv) = conn.open_fetch(&req).await.ok()?;
         let hdr = clipstream::read_fetch_hdr(&mut recv).await.ok()?;
         if hdr.status != CLIP_FETCH_OK {
             return None;
@@ -559,7 +566,8 @@ async fn fetch_into_pipe(
     })
     .await
     .ok()
-    .flatten();
+    .flatten()
+    .filter(|_| permitted());
 
     responder.respond(fetched.unwrap_or_default()).await;
 }
@@ -595,7 +603,14 @@ mod tests {
         let enabled = Arc::new(AtomicBool::new(false));
         let grants = Arc::new(AtomicU32::new(GRANT_ALL));
         let files = Plane::new(grants.clone(), enabled.clone(), true);
-        let clip = start(host, enabled.clone(), grants, target, files.clone()).await;
+        let clip = start(
+            ClipConn::Quic(host),
+            enabled.clone(),
+            grants,
+            target,
+            files.clone(),
+        )
+        .await;
         Rig {
             clip,
             files,
@@ -829,6 +844,35 @@ mod tests {
         assert_eq!(desk.offers(), [WIRE_TEXT]);
     }
 
+    /// A host app pastes the client's copy, and the client answers. If sync ended in between,
+    /// the paste is empty.
+    #[tokio::test]
+    async fn a_paste_the_client_answers_after_a_revoke_is_empty() {
+        for revoked in [false, true] {
+            let desk = Board::holding(b"");
+            let r = rig(ClipTarget::Fake(Some(desk.clone()))).await;
+            r.enable(true);
+            r.copy_on_client(7, WIRE_TEXT);
+            desk.wait_offer(Some(WIRE_TEXT)).await;
+            let answer = async {
+                let (mut send, mut recv) = r.client.accept_bi().await.unwrap();
+                clipstream::read_stream_header(&mut recv).await.unwrap();
+                clipstream::read_fetch(&mut recv).await.unwrap();
+                r.enabled.store(!revoked, Ordering::SeqCst);
+                let hdr = ClipFetchHdr {
+                    status: CLIP_FETCH_OK,
+                    total_size: 4,
+                };
+                clipstream::write_fetch_hdr(&mut send, &hdr).await.unwrap();
+                clipstream::write_data(&mut send, b"copy").await.unwrap();
+            };
+            let both = async { tokio::join!(desk.paste(WIRE_TEXT), answer).0 };
+            let pasted = tokio::time::timeout(HANG, both).await.expect("a paste");
+            let want: &[u8] = if revoked { b"" } else { b"copy" };
+            assert_eq!(pasted, want, "revoked: {revoked}");
+        }
+    }
+
     /// Sync is off while the old backend is gone, as the control task sets it: the client's copy
     /// waits and lands once sync is on again.
     #[tokio::test]
@@ -846,5 +890,207 @@ mod tests {
         assert_eq!(game.offers(), [""; 0], "sync is off");
         r.enable(true);
         game.wait_offer(Some(WIRE_TEXT)).await;
+    }
+
+    async fn wt_pair() -> (
+        wtransport::Connection,
+        wtransport::Connection,
+        wtransport::Endpoint<wtransport::endpoint::endpoint_side::Server>,
+        wtransport::Endpoint<wtransport::endpoint::endpoint_side::Client>,
+    ) {
+        let identity = wtransport::Identity::self_signed(["localhost"]).unwrap();
+        let cert_hash = identity.certificate_chain().as_slice()[0].hash();
+        let loopback: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let server = wtransport::Endpoint::server(
+            wtransport::ServerConfig::builder()
+                .with_bind_address(loopback)
+                .with_identity(identity)
+                .build(),
+        )
+        .unwrap();
+        let port = server.local_addr().unwrap().port();
+        let client_ep = wtransport::Endpoint::client(
+            wtransport::ClientConfig::builder()
+                .with_bind_address(loopback)
+                .with_server_certificate_hashes([cert_hash])
+                .build(),
+        )
+        .unwrap();
+        let (host, browser) = tokio::join!(
+            async { server.accept().await.await.unwrap().accept().await.unwrap() },
+            async {
+                client_ep
+                    .connect(format!("https://127.0.0.1:{port}"))
+                    .await
+                    .unwrap()
+            }
+        );
+        (host, browser, server, client_ep)
+    }
+
+    async fn wt_fetch(browser: &wtransport::Connection, seq: u32, mime: &str) -> (u8, Vec<u8>) {
+        let req = ClipFetch {
+            seq,
+            file_index: CLIP_FILE_INDEX_NONE,
+            mime: mime.into(),
+        };
+        let answer = async {
+            let (mut send, mut recv) = browser.open_bi().await.unwrap().await.unwrap();
+            clipstream::write_fetch_request(&mut send, &req)
+                .await
+                .unwrap();
+            let hdr = clipstream::read_fetch_hdr(&mut recv).await.unwrap();
+            let data = match hdr.status {
+                CLIP_FETCH_OK => clipstream::read_data(&mut recv, 1024).await.unwrap(),
+                _ => Vec::new(),
+            };
+            (hdr.status, data)
+        };
+        tokio::time::timeout(HANG, answer).await.expect("an answer")
+    }
+
+    /// A browser session rides the same clipboard coordinator over WebTransport bi-streams in
+    /// both directions: host copy -> browser fetch, and browser offer -> host paste.
+    #[tokio::test]
+    async fn webtransport_clipboard_round_trips_both_directions() {
+        let (host, browser, _s, _c) = wt_pair().await;
+        let desk = Board::holding(b"from host \xf0\x9f\x93\x8b");
+        let enabled = Arc::new(AtomicBool::new(false));
+        let grants = Arc::new(AtomicU32::new(GRANT_ALL));
+        let files = Plane::new(grants.clone(), enabled.clone(), false);
+        let mut clip = start(
+            ClipConn::Web(host),
+            enabled.clone(),
+            grants,
+            ClipTarget::Fake(Some(desk.clone())),
+            files,
+        )
+        .await;
+
+        enabled.store(true, Ordering::SeqCst);
+        clip.cmd_tx.send(ClipCoordCmd::SetEnabled(true)).unwrap();
+        let offer = tokio::time::timeout(HANG, clip.offer_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            wt_fetch(&browser, offer.seq, WIRE_TEXT).await,
+            (CLIP_FETCH_OK, b"from host \xf0\x9f\x93\x8b".to_vec())
+        );
+        assert_eq!(
+            wt_fetch(&browser, offer.seq + 1, WIRE_TEXT).await.0,
+            CLIP_FETCH_STALE
+        );
+
+        // Browser offers text -> host app pastes -> coordinator opens a bi-stream to browser.
+        clip.cmd_tx
+            .send(ClipCoordCmd::RemoteOffer {
+                seq: 11,
+                mimes: vec![WIRE_TEXT.into()],
+            })
+            .unwrap();
+        desk.wait_offer(Some(WIRE_TEXT)).await;
+
+        let browser_serve = browser.clone();
+        let responder = tokio::spawn(async move {
+            let (mut send, mut recv) = browser_serve.accept_bi().await.unwrap();
+            clipstream::read_stream_header(&mut recv).await.unwrap();
+            let req = clipstream::read_fetch(&mut recv).await.unwrap();
+            assert_eq!((req.seq, req.mime.as_str()), (11, WIRE_TEXT));
+            let body = b"from browser";
+            clipstream::write_fetch_hdr(
+                &mut send,
+                &ClipFetchHdr {
+                    status: CLIP_FETCH_OK,
+                    total_size: body.len() as u64,
+                },
+            )
+            .await
+            .unwrap();
+            clipstream::write_data(&mut send, body).await.unwrap();
+        });
+
+        let pasted = tokio::time::timeout(HANG, desk.paste(WIRE_TEXT))
+            .await
+            .expect("host paste completes");
+        responder.await.unwrap();
+        assert_eq!(pasted, b"from browser");
+    }
+
+    /// A browser session never shares copied files, revoking GRANT_CLIPBOARD stops fetches and
+    /// clears the browser's selection, and `spawn_decline_loop` declines on WebTransport.
+    #[tokio::test]
+    async fn webtransport_clipboard_strips_files_revokes_and_declines() {
+        let dir = std::env::temp_dir().join(format!("pf-clip-wt-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note.txt");
+        std::fs::write(&file, b"hi").unwrap();
+
+        let (host, browser, _s, _c) = wt_pair().await;
+        let desk = Board::holding_files(std::slice::from_ref(&file));
+        let enabled = Arc::new(AtomicBool::new(false));
+        let grants = Arc::new(AtomicU32::new(GRANT_ALL));
+        // Browsers always open with takes_files = false.
+        let files = Plane::new(grants.clone(), enabled.clone(), false);
+        let mut clip = start(
+            ClipConn::Web(host),
+            enabled.clone(),
+            grants.clone(),
+            ClipTarget::Fake(Some(desk.clone())),
+            files,
+        )
+        .await;
+
+        clip.cmd_tx.send(ClipCoordCmd::WantsFiles(true)).unwrap();
+        enabled.store(true, Ordering::SeqCst);
+        clip.cmd_tx.send(ClipCoordCmd::SetEnabled(true)).unwrap();
+        let offer = tokio::time::timeout(HANG, clip.offer_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            offer.kinds.is_empty(),
+            "files must be stripped on WebTransport: {offer:?}"
+        );
+        // Direct fetches for WIRE_FILES or sentinel seq 0 are declined even while enabled.
+        assert_eq!(
+            wt_fetch(&browser, offer.seq, WIRE_FILES).await.0,
+            CLIP_FETCH_UNAVAILABLE
+        );
+        assert_eq!(wt_fetch(&browser, 0, WIRE_TEXT).await.0, CLIP_FETCH_STALE);
+
+        // Browser offer installed, then GRANT_CLIPBOARD revoked.
+        desk.copy_text(b"secret");
+        let text_offer = tokio::time::timeout(HANG, clip.offer_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            wt_fetch(&browser, text_offer.seq, WIRE_TEXT).await,
+            (CLIP_FETCH_OK, b"secret".to_vec())
+        );
+        clip.cmd_tx
+            .send(ClipCoordCmd::RemoteOffer {
+                seq: 3,
+                mimes: vec![WIRE_TEXT.into()],
+            })
+            .unwrap();
+        desk.wait_offer(Some(WIRE_TEXT)).await;
+        grants.store(GRANT_ALL & !crate::GRANT_CLIPBOARD, Ordering::Relaxed);
+        clip.cmd_tx.send(ClipCoordCmd::SetEnabled(false)).unwrap();
+        desk.wait_offer(None).await;
+        assert_eq!(
+            wt_fetch(&browser, text_offer.seq, WIRE_TEXT).await.0,
+            CLIP_FETCH_UNAVAILABLE
+        );
+
+        // Decline loop over WebTransport declines cleanly without hanging.
+        let (host2, browser2, _s2, _c2) = wt_pair().await;
+        crate::spawn_decline_loop(ClipConn::Web(host2));
+        assert_eq!(
+            wt_fetch(&browser2, 1, WIRE_TEXT).await.0,
+            CLIP_FETCH_UNAVAILABLE
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

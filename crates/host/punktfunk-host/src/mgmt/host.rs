@@ -980,8 +980,8 @@ fn merged_status(
 /// A compositor backend and whether it is usable now.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct AvailableCompositor {
-    /// Stable id (`kwin` | `gamescope` | `mutter` | `wlroots` | `hyprland` | `niri` | `umbriel` | `mango`);
-    /// pass to `--compositor`.
+    /// Stable id (`kwin` | `gamescope` | `mutter` | `wlroots` | `hyprland` | `niri` | `umbriel` | `mango` |
+    /// `aqueous`); pass to `--compositor`.
     id: String,
     label: String,
     /// Usable now: the live session's compositor, the `PUNKTFUNK_COMPOSITOR` pin, or a backend

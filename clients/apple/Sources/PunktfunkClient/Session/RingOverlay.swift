@@ -253,6 +253,9 @@ struct RingActions {
     /// Clipboard sharing: whether this host and grant allow it, and the switch.
     var clipboardAvailable: () -> Bool = { false }
     var toggleClipboard: () -> Void = {}
+    /// Typed text (`SendText`): nil while it can be sent, else why not. And the bar to type it in.
+    var sendTextRefusal: () -> String? = { nil }
+    var sendText: () -> Void = {}
     /// A file send or a copy from the host runs, whether only copies do, and the way to
     /// stop them. The sheet offers it only meanwhile.
     var sending: () -> Bool = { false }
@@ -382,7 +385,9 @@ func spec(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions) -> SlotSpec {
         #endif
     case .sendText:
         return SlotSpec(id: "send_text", label: String(localized: L10n.ringSendText), icon: "textformat",
-                        enabled: false, reason: String(localized: L10n.ringSendTextUnavailable))
+                        enabled: slot.runsHere && a.sendTextRefusal() == nil,
+                        reason: slot.runsHere ? a.sendTextRefusal() ?? ""
+                            : String(localized: L10n.ringSendTextUnavailable))
     case .guide:
         return SlotSpec(id: "guide", label: String(localized: L10n.ringGuide), icon: "house",
                         enabled: a.padAvailable(), reason: padOffReason)
@@ -466,7 +471,8 @@ func perform(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions, _ ring: Rin
     case .stats: a.cycleStats()
     case .mic: a.toggleMic()
     case .pad: a.togglePad()
-    case .sendText, .streamMute, .swapScreens: break
+    case .sendText: ring.close(); a.sendText()
+    case .streamMute, .swapScreens: break
     // The host's own overlay is taking the screen: close first, like End stream.
     case .guide, .qam:
         let target = pad ?? ring.opener
@@ -989,13 +995,16 @@ extension RingOverlay {
             if tm.enabled { a.cycleTouchMode() }
         })
         rows.append(.scrollInversion(a))
-        let kb = spec(.keyboard, cfg, a)
-        rows.append(SheetRowSpec(label: kb.label, value: kb.enabled ? "" : kb.reason,
-                                 enabled: kb.enabled) { [state] in
-            guard kb.enabled else { return }
-            state.close()
-            a.keyboard()
-        })
+        for (slot, open) in [(SlotId.keyboard, a.keyboard), (.sendText, a.sendText)]
+        where slot == .keyboard || slot.runsHere {
+            let row = spec(slot, cfg, a)
+            rows.append(SheetRowSpec(label: row.label, value: row.enabled ? "" : row.reason,
+                                     enabled: row.enabled) { [state] in
+                guard row.enabled else { return }
+                state.close()
+                open()
+            })
+        }
         let pad = spec(.pad, cfg, a)
         rows.append(SheetRowSpec(label: pad.label, value: pad.enabled ? pad.state : pad.reason, enabled: pad.enabled) {
             if pad.enabled { a.togglePad() }

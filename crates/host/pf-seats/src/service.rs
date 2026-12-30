@@ -136,11 +136,11 @@ impl<B: PlatformBackend> SeatService<B> {
             Command::AdoptUser { seat, password } => self.adopt_user(seat, &password),
             Command::Credential { id, password } => self.credential(&id, &password),
             Command::InstallFlatpak { id } => self.flatpak(&id, |b| b.install_flatpak(&id)),
-            Command::RemoveFlatpak { id, purge } => {
-                self.flatpak(&id, |b| b.remove_flatpak(&id, purge).map(|()| None))
+            Command::RemoveFlatpak { id } => {
+                self.flatpak(&id, |b| b.remove_flatpak(&id).map(|()| None))
             }
-            Command::InstallEmulator { id } => {
-                self.emulator(&id, |b| b.install_emulator(&id).map(Some))
+            Command::InstallEmulator { id, reinstall } => {
+                self.emulator(&id, |b| b.install_emulator(&id, reinstall).map(Some))
             }
             Command::RemoveEmulator { id } => {
                 self.emulator(&id, |b| b.remove_emulator(&id).map(|()| None))

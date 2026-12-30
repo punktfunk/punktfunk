@@ -700,6 +700,7 @@
 	"player_ui_palette": "Setting label: the color family of the console's animated background.",
 	"player_menu_sounds": "Setting label: which sound font the console plays. Its value is the font's name.",
 	"player_menu_sounds_original": "The name of a sound font: a voice for all menu sounds. The soft ticks the console always had.",
+	"player_menu_sounds_click": "The name of a sound font: a voice for all menu sounds. One short, soft tick per action, from the TV or the headphones.",
 	"player_menu_sounds_tape": "The name of a sound font: a voice for all menu sounds. A warm keyboard on a worn magnetic tape.",
 	"player_menu_sounds_chimes": "The name of a sound font: a voice for all menu sounds. A wind chime.",
 	"player_menu_sounds_bells": "The name of a sound font: a voice for all menu sounds. Small struck bells.",

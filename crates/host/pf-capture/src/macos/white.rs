@@ -39,7 +39,9 @@ use super::plan;
 
 /// One thread per chroma sample. A 4:2:0 sample sits on the left column of its block, where the
 /// Apple and desktop clients draw it whatever the stream names: weights 1 2 1 across the
-/// columns around it, over both rows. The 4:4:4 kernel writes each pixel's own chroma.
+/// columns around it, over both rows. The weights apply to light in nits, and the mean is encoded
+/// to PQ once; six equal pixels keep their signal as it is. The 4:4:4 kernel writes each pixel's
+/// own chroma.
 const SHADER: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
@@ -51,6 +53,17 @@ static float3 lifted(texture2d<float, access::read> src,
     uint3 code = uint3(src.read(at).rgb * 1023.0 + 0.5);
     return float3(lut.read(uint2(code.r, 0)).r, lut.read(uint2(code.g, 0)).r,
                   lut.read(uint2(code.b, 0)).r);
+}
+
+// PQ (ST 2084) signal in 0..1 to light in nits, and back.
+static float3 pq_to_nits(float3 e) {
+    float3 p = pow(max(e, float3(0.0)), float3(1.0 / 78.84375));
+    return 10000.0 * pow(max(p - 0.8359375, float3(0.0)) / (18.8515625 - 18.6875 * p),
+                         float3(1.0 / 0.1593017578125));
+}
+static float3 nits_to_pq(float3 n) {
+    float3 p = pow(clamp(n / 10000.0, 0.0, 1.0), float3(0.1593017578125));
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), float3(78.84375));
 }
 
 static float2 chroma_codes(float3 rgb, constant Quant &q) {
@@ -69,16 +82,24 @@ kernel void lift(texture2d<float, access::read> src [[texture(0)]],
     if (gid.x >= chroma.get_width() || gid.y >= chroma.get_height()) { return; }
     const float3 k = float3(0.2627, 0.6780, 0.0593);
     const int2 last = int2(src.get_width() - 1, src.get_height() - 1);
-    float3 mean = float3(0.0);
+    float3 taps[6], low = float3(1.0), high = float3(0.0);
     for (int j = 0; j < 2; j++) {
         for (int i = -1; i < 2; i++) {
             uint2 at = uint2(clamp(int2(gid) * 2 + int2(i, j), int2(0), last));
             float3 rgb = lifted(src, lut, at);
-            mean += rgb * (i == 0 ? 0.25 : 0.125);
+            taps[j * 3 + i + 1] = rgb;
+            low = min(low, rgb);
+            high = max(high, rgb);
             if (i < 0) { continue; }
             float code = round(q.luma_offset + q.luma_scale * dot(rgb, k));
             luma.write(float4(code * 64.0 / 65535.0), at);
         }
+    }
+    float3 mean = high;
+    if (any(low != high)) {
+        float3 nits = float3(0.0);
+        for (int n = 0; n < 6; n++) { nits += pq_to_nits(taps[n]) * (n % 3 == 1 ? 0.25 : 0.125); }
+        mean = nits_to_pq(nits);
     }
     float2 code = chroma_codes(mean, q);
     chroma.write(float4(code * 64.0 / 65535.0, 0.0, 0.0), gid);
@@ -443,8 +464,12 @@ mod tests {
         lift.ok()
     }
 
-    /// A packed 10-bit RGB buffer of `w` by `h`, each pixel `rgb(x)`.
-    fn source(w: usize, h: usize, rgb: impl Fn(usize) -> [u32; 3]) -> CFRetained<CVPixelBuffer> {
+    /// A packed 10-bit RGB buffer of `w` by `h`, each pixel `rgb(x, y)`.
+    fn source(
+        w: usize,
+        h: usize,
+        rgb: impl Fn(usize, usize) -> [u32; 3],
+    ) -> CFRetained<CVPixelBuffer> {
         let surface = CFDictionary::<CFString, CFType>::empty();
         // SAFETY: an immutable key CoreVideo exports.
         let key = unsafe { kCVPixelBufferIOSurfacePropertiesKey };
@@ -468,7 +493,7 @@ mod tests {
             let pitch = CVPixelBufferGetBytesPerRow(&buffer);
             for y in 0..h {
                 for x in 0..w {
-                    let [r, g, b] = rgb(x);
+                    let [r, g, b] = rgb(x, y);
                     let px = (3 << 30) | (r << 20) | (g << 10) | b;
                     base.add(y * pitch + x * 4)
                         .cast::<u32>()
@@ -508,8 +533,21 @@ mod tests {
 
     /// What the kernel must write for a pixel of 10-bit PQ `rgb`, by the same arithmetic.
     fn expected(rgb: [u32; 3]) -> [f64; 3] {
+        expected_mean(&[(rgb, 1.0)])
+    }
+
+    /// What the kernel must write for the mean light of `taps`, each a 10-bit PQ pixel and its
+    /// weight, before rounding.
+    fn expected_mean(taps: &[([u32; 3], f64)]) -> [f64; 3] {
         let lut = plan::lift_white();
-        let [r, g, b] = rgb.map(|c| f64::from(lut[c as usize]) / 65535.0);
+        let nits = |code: u32| {
+            let p = (f64::from(lut[code as usize]) / 65535.0).powf(1.0 / 78.84375);
+            let light = (p - 0.8359375).max(0.0) / (18.8515625 - 18.6875 * p);
+            10_000.0 * light.powf(1.0 / 0.1593017578125)
+        };
+        let [r, g, b] = std::array::from_fn(|c| {
+            plan::pq_signal(taps.iter().map(|(rgb, weight)| nits(rgb[c]) * weight).sum())
+        });
         let y = 0.2627 * r + 0.6780 * g + 0.0593 * b;
         [
             64.0 + 876.0 * y,
@@ -525,7 +563,9 @@ mod tests {
         let white = (plan::pq_signal(100.0) * 1023.0).round() as u32;
         // Sixteen-pixel columns, so each 2x2 chroma block holds one colour.
         let colours = [[0, 0, 0], [white; 3], [white, 0, 0], [300, 520, 700]];
-        let out = lift.convert(&source(64, 16, |x| colours[x / 16])).unwrap();
+        let out = lift
+            .convert(&source(64, 16, |x, _| colours[x / 16]))
+            .unwrap();
         for (i, rgb) in colours.into_iter().enumerate() {
             let got = read(&out, i * 16 + 8, 8);
             for (plane, (got, want)) in got.into_iter().zip(expected(rgb)).enumerate() {
@@ -540,33 +580,94 @@ mod tests {
         assert_eq!((cb, cr), (512, 512), "white has no colour");
     }
 
-    /// A coloured column one pixel wide reaches the chroma samples beside it by its distance
-    /// from them: samples sit on the even columns.
+    /// The light of a coloured column one pixel wide reaches the chroma samples beside it by its
+    /// distance from them: samples sit on the even columns.
     #[test]
     fn a_420_chroma_sample_sits_on_its_left_column() {
         let Some(lift) = lift() else { return };
         let colour = [640, 0, 0];
-        let full = expected(colour);
         // The first sample's left neighbour is its own column again.
         for (column, weights) in [
             (0, [0.75, 0.0, 0.0]),
             (2, [0.0, 0.5, 0.0]),
             (3, [0.0, 0.25, 0.25]),
         ] {
-            let paint = |x| if x == column { colour } else { [0; 3] };
+            let paint = |x, _| if x == column { colour } else { [0; 3] };
             let out = lift.convert(&source(16, 4, paint)).unwrap();
             for (sample, weight) in weights.into_iter().enumerate() {
                 let got = read(&out, sample * 2, 1);
+                let want = expected_mean(&[(colour, weight), ([0; 3], 1.0 - weight)]);
                 for plane in 1..3 {
-                    let want = 512.0 + weight * (full[plane] - 512.0);
-                    let off = (f64::from(got[plane]) - want).abs();
+                    let off = (f64::from(got[plane]) - want[plane]).abs();
                     assert!(
                         off <= 1.0,
-                        "column {column}, sample {sample}, plane {plane}: {} vs {want}",
-                        got[plane]
+                        "column {column}, sample {sample}, plane {plane}: {} vs {}",
+                        got[plane],
+                        want[plane]
                     );
                 }
             }
+        }
+    }
+
+    /// Thin detail keeps its colour at 4:2:0: every chroma sample is the PQ code of its six
+    /// pixels' mean light, within the rounding to 10 bits.
+    #[test]
+    fn a_mixed_420_footprint_averages_light() {
+        let Some(lift) = lift() else { return };
+        let white = (plan::pq_signal(100.0) * 1023.0).round() as u32;
+        const W: usize = 24;
+        const H: usize = 12;
+        // Red lines one pixel wide on black, on odd and even columns, then on odd and even rows.
+        let lines = |x: usize, y: usize| {
+            let on = if y < 6 { x % 5 == 0 } else { y % 3 == 0 };
+            [if on { white } else { 0 }, 0, 0]
+        };
+        // Black strokes on white, upright and level. An upright stroke's edges fall inside a
+        // pixel, which keeps red on its left side and blue on its right.
+        let text = |x: usize, y: usize| match (x % 7, y % 5) {
+            (_, 4) | (3, _) => [0; 3],
+            (2, _) => [white, 0, 0],
+            (4, _) => [0, 0, white],
+            _ => [white; 3],
+        };
+        let check = |name: &str, paint: &dyn Fn(usize, usize) -> [u32; 3]| {
+            let out = lift.convert(&source(W, H, paint)).unwrap();
+            for (x, y) in (0..H / 2).flat_map(|y| (0..W / 2).map(move |x| (x * 2, y * 2))) {
+                let columns = [(x.saturating_sub(1), 0.125), (x, 0.25), (x + 1, 0.125)];
+                let taps: Vec<_> = [y, y + 1]
+                    .into_iter()
+                    .flat_map(|y| columns.map(|(x, weight)| (paint(x, y), weight)))
+                    .collect();
+                let (got, want) = (read(&out, x, y), expected_mean(&taps));
+                for plane in 1..3 {
+                    let off = (f64::from(got[plane]) - want[plane]).abs();
+                    assert!(
+                        off <= 0.55,
+                        "{name} at {x},{y} plane {plane}: {} vs {}",
+                        got[plane],
+                        want[plane]
+                    );
+                }
+            }
+        };
+        check("red lines", &lines);
+        check("black text", &text);
+    }
+
+    /// A flat area is not decoded and encoded again: its 4:2:0 codes are the 4:4:4 kernel's,
+    /// which averages nothing, bit for bit.
+    #[test]
+    fn a_flat_420_footprint_keeps_its_codes() {
+        let Some(lift) = lift() else { return };
+        let full = Lift::new(X444).expect("4:4:4 lift pipeline");
+        // Four-pixel columns: the footprint of each column's second chroma sample is inside it.
+        let colour = |i: usize| [i * 7, i * 401, i * 613].map(|c| (c % 1024) as u32);
+        let src = source(4096 * 4, 2, |x, _| colour(x / 4));
+        let (out, want) = (lift.convert(&src).unwrap(), full.convert(&src).unwrap());
+        for i in 0..4096 {
+            let x = i * 4 + 2;
+            assert_eq!(read(&out, x, 0), read(&want, x, 0), "{:?}", colour(i));
         }
     }
 
@@ -578,7 +679,7 @@ mod tests {
         }
         let lift = Lift::new(X444).expect("4:4:4 lift pipeline");
         let colours = [[640, 0, 0], [0, 0, 640], [520; 3]];
-        let out = lift.convert(&source(12, 4, |x| colours[x % 3])).unwrap();
+        let out = lift.convert(&source(12, 4, |x, _| colours[x % 3])).unwrap();
         assert_eq!(CVPixelBufferGetWidthOfPlane(&out, 1), 12);
         assert_eq!(CVPixelBufferGetHeightOfPlane(&out, 1), 4);
         for (x, rgb) in colours.into_iter().enumerate() {
@@ -596,7 +697,7 @@ mod tests {
     fn an_odd_size_is_written_to_its_edge() {
         let Some(lift) = lift() else { return };
         let white = (plan::pq_signal(100.0) * 1023.0).round() as u32;
-        let out = lift.convert(&source(33, 17, |_| [white; 3])).unwrap();
+        let out = lift.convert(&source(33, 17, |_, _| [white; 3])).unwrap();
         let want = expected([white; 3]).map(|v| v.round() as u16);
         assert_eq!(read(&out, 32, 16), want);
         assert_eq!(read(&out, 0, 0), want);
@@ -611,7 +712,7 @@ mod tests {
             return;
         }
         for (w, h) in [(1920, 1080), (3840, 2160), (5120, 1440)] {
-            let src = source(w, h, |x| [(x % 1024) as u32; 3]);
+            let src = source(w, h, |x, _| [(x % 1024) as u32; 3]);
             for (name, code) in [("4:2:0", X420), ("4:4:4", X444)] {
                 let lift = Lift::new(code).unwrap();
                 for _ in 0..20 {

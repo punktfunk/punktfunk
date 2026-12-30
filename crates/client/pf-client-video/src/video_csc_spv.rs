@@ -19,7 +19,8 @@ pub const PLANAR_CSC_FRAG: &[u8] = include_bytes!("../shaders/planar_csc.frag.sp
 pub const YCBCR_CSC_FRAG: &[u8] = include_bytes!("../shaders/ycbcr_csc.frag.spv");
 /// The console overlay's premultiplied-alpha blit.
 pub const OVERLAY_FRAG: &[u8] = include_bytes!("../shaders/overlay.frag.spv");
-/// The same blit onto an HDR10 swapchain: sRGB UI re-encoded as PQ at 203-nit white.
+/// The console overlay onto an HDR10 swapchain: mixed with a copy of the video in sRGB codes,
+/// UI white at 203 nits, and written as PQ without a blend.
 pub const OVERLAY_PQ_FRAG: &[u8] = include_bytes!("../shaders/overlay_pq.frag.spv");
 /// One axis of the video scale: nearest, Catmull-Rom or widened Lanczos-3.
 pub const SCALE_FRAG: &[u8] = include_bytes!("../shaders/scale.frag.spv");

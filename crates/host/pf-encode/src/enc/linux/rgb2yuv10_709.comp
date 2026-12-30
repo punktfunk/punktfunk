@@ -2,8 +2,8 @@
 // The 10-bit SDR twin of `rgb2yuv10.comp`: packed RGB -> 10-bit 4:2:0, BT.709 NCL, full or studio
 // range by `FULL_RANGE`, for an HEVC Main10 / AV1 10-bit session that stays SDR (10-bit depth, no
 // HDR volume). Same store layout and cursor blend as the HDR shader; only the 3x3 matrix differs
-// (709 luma weights, not 2020). The source R'G'B' is sRGB, not PQ, so — as in both siblings —
-// there is no transfer here.
+// (709 luma weights, not 2020). The source R'G'B' is sRGB, not PQ: the matrix runs on those
+// codes, and the chroma average is of the light they stand for.
 //
 // STORE LAYOUT. Identical to `rgb2yuv10.comp`: scratch `r16`/`rg16` planes get `vkCmdCopyImage`d
 // into a `G10X6_...` picture whose texels put the 10-bit value in the HIGH bits of a 16-bit word,
@@ -17,6 +17,8 @@ layout(binding = 1, r16)  uniform writeonly image2D yImg;   // full-res Y  (10-b
 layout(binding = 2, rg16) uniform writeonly image2D uvImg;  // half-res UV (interleaved)
 layout(binding = 3) uniform sampler2D cursorTex;            // straight-alpha RGBA cursor (top-left)
 layout(std430, binding = 4) readonly buffer Lin { uint linWords[]; }; // a LINEAR source's bytes
+// Light by code, for every code of a depth (`vk_csc.rs::light_tables`).
+layout(std430, binding = 5) readonly buffer Light { float pqNits[1024]; float srgbLight[1024]; };
 
 layout(push_constant) uniform Push {
     ivec2 curOrigin;   // top-left of the cursor in frame pixels (position - hotspot)
@@ -68,6 +70,18 @@ vec3 withCursor(ivec2 p, vec3 col) {
     return mix(col, c.rgb, c.a);
 }
 
+// Light in 0..1 to the sRGB signal in 0..1.
+vec3 lightToSrgb(vec3 l) {
+    return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, lessThanEqual(l, vec3(0.0031308)));
+}
+
+// A chroma tap's light from the host's table, which costs less than `pow`. A tap of a scaled
+// picture takes the nearest code.
+vec3 tapLight(vec3 c) {
+    ivec3 code = min(ivec3(c * 1023.0 + 0.5), ivec3(1023));
+    return vec3(srgbLight[code.r], srgbLight[code.g], srgbLight[code.b]);
+}
+
 // Source may be SMALLER than the coded (16-aligned) Y plane — clamp every fetch to the source edge
 // so alignment-padding rows duplicate the last real row (see the SDR/HDR siblings).
 void main() {
@@ -88,7 +102,12 @@ void main() {
     ivec2 pl = max(p + ivec2(-1, 0), ivec2(0));
     vec3 cl0 = withCursor(pl,               srcTexel(min(pl,               rmax)));
     vec3 cl1 = withCursor(pl + ivec2(0, 1), srcTexel(min(pl + ivec2(0, 1), rmax)));
-    vec3 a = (cl0 + 2.0 * c00 + c10 + cl1 + 2.0 * c01 + c11) * 0.125;
+    // Averaged as light. Six equal taps are their own average and keep their code.
+    vec3 a = c00;
+    if (cl0 != a || c10 != a || cl1 != a || c01 != a || c11 != a) {
+        a = lightToSrgb((tapLight(cl0) + 2.0 * tapLight(c00) + tapLight(c10) +
+                         tapLight(cl1) + 2.0 * tapLight(c01) + tapLight(c11)) * 0.125);
+    }
     float U, V;
     if (!FULL_RANGE) {
         U = 512.0 - 102.6564*a.r - 345.3436*a.g + 448.0000*a.b;

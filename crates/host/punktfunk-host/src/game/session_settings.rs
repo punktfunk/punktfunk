@@ -363,6 +363,7 @@ mod tests {
                 background_input: false,
                 ipv6: false,
                 ipv6_public: false,
+                clipboard: None,
                 seat_limit: 6,
             })
         };
@@ -390,6 +391,7 @@ mod tests {
             background_input: false,
             ipv6: false,
             ipv6_public: false,
+            clipboard: None,
             seat_limit: 6,
         });
         let own = SessionSettings {

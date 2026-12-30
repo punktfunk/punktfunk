@@ -123,17 +123,23 @@ pub(crate) async fn seats_on() -> SeatsOn {
     SeatsOn { full }
 }
 
-fn shown(group: Group, seats: SeatsOn) -> bool {
-    group != Group::Seats || seats.full
+fn shown_for(
+    setting: &pf_host_config::registry::Setting,
+    seats: SeatsOn,
+    follows_contract: bool,
+) -> bool {
+    (setting.group != Group::Seats || seats.full)
+        && !(follows_contract && pf_host_config::seat_defaults::ROWS.contains(&setting.id))
 }
 
 pub(crate) fn state(seats: SeatsOn) -> HostSettingsState {
     let snap = pf_host_config::snapshot();
     let pending = pf_host_config::restart_pending();
+    let follows_contract = pf_paths::seat::role().follows_contract();
     let settings = snap
         .settings
         .iter()
-        .filter(|r| r.setting.available() && shown(r.setting.group, seats))
+        .filter(|r| r.setting.available() && shown_for(r.setting, seats, follows_contract))
         .map(|r| {
             let s = r.setting;
             let (kind, min, max, unit, options, max_len) = match s.kind {
@@ -279,28 +285,182 @@ fn door_row(id: &str) -> bool {
         )
 }
 
+/// Serializes one-time door clipboard adoption against concurrent `PATCH /host/settings`.
+static CLIPBOARD_ADOPT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn clipboard_adopted(st: &MgmtState) -> bool {
+    use std::sync::atomic::Ordering;
+    if st.clipboard_adopted.load(Ordering::Acquire) {
+        return true;
+    }
+    if pf_host_config::seat_defaults::has_clipboard(&pf_paths::config_dir()) {
+        st.clipboard_adopted.store(true, Ordering::Release);
+        return true;
+    }
+    false
+}
+
+/// Takes over the owner's effective `clipboard` value once on a door's first start with
+/// `clipboard` in `seat_defaults::ROWS`, so upgrading an existing door never reverts to a stale
+/// initial copy of `host-settings.json` or drops `PUNKTFUNK_CLIPBOARD` from the owner's `host.env`.
+/// `owner_body` is `None` on an unowned door (`Answer::NoSeat`). Returns whether adoption is done.
+fn apply_adopted_clipboard(config_dir: &std::path::Path, owner_body: Option<&[u8]>) -> bool {
+    let _guard = CLIPBOARD_ADOPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pf_host_config::seat_defaults::has_clipboard(config_dir) {
+        return true;
+    }
+    if let Some(bytes) = owner_body {
+        let Ok(root) = serde_json::from_slice::<Value>(bytes) else {
+            return false;
+        };
+        let Some(rows) = root.get("settings").and_then(Value::as_array) else {
+            return false;
+        };
+        if let Some(val) = rows
+            .iter()
+            .find(|r| r.get("id").and_then(Value::as_str) == Some("clipboard"))
+            .and_then(|r| r.get("value"))
+            .and_then(Value::as_str)
+            .filter(|s| pf_host_config::ClipboardPolicy::parse(s).is_some())
+        {
+            let mut patch = serde_json::Map::new();
+            patch.insert("clipboard".into(), Value::String(val.to_string()));
+            if let Err(error) = pf_host_config::save(&patch) {
+                tracing::warn!(%error, "adopted clipboard setting not saved");
+                return false;
+            }
+        }
+    }
+    write_seat_defaults_with(config_dir, true)
+}
+
+/// Runs once at door boot when `seat-defaults.json` does not yet carry `clipboard`: asks the
+/// owner's host for its effective `clipboard` value without waking its desktop (`start: false`),
+/// stores it on the door, and writes `seat-defaults.json`. Keeps retrying with backoff after
+/// every answer that does not finish adoption until it succeeds or another path adopts first.
+pub(crate) async fn adopt_clipboard_on_boot(
+    door: Arc<dyn crate::seats::hosts::Seats>,
+    config_dir: std::path::PathBuf,
+) {
+    adopt_clipboard_on_boot_with(
+        door,
+        config_dir,
+        std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(30),
+    )
+    .await;
+}
+
+pub(crate) async fn adopt_clipboard_on_boot_with(
+    door: Arc<dyn crate::seats::hosts::Seats>,
+    config_dir: std::path::PathBuf,
+    fast_delay: std::time::Duration,
+    slow_delay: std::time::Duration,
+) {
+    use crate::seats::hosts::{Answer, Forwarded, Target};
+    use crate::seats::Caller;
+    let mut attempt: u32 = 0;
+    loop {
+        if pf_host_config::seat_defaults::has_clipboard(&config_dir) {
+            return;
+        }
+        let answer = super::owner::call_seat(
+            door.clone(),
+            Target::Owner,
+            Caller::Admin,
+            Forwarded {
+                method: "GET".into(),
+                target: "host/settings".into(),
+                content_type: None,
+                body: Vec::new(),
+                device: None,
+                person: None,
+                local: false,
+                stream: false,
+                start: false,
+            },
+        )
+        .await;
+        match answer {
+            Answer::NoSeat => {
+                if apply_adopted_clipboard(&config_dir, None) {
+                    return;
+                }
+            }
+            Answer::Reply(200, _, body) => {
+                if apply_adopted_clipboard(&config_dir, Some(&body)) {
+                    return;
+                }
+            }
+            Answer::Starting | Answer::Down => {}
+            _ => {
+                tracing::warn!("door could not adopt owner clipboard setting at boot; will retry");
+            }
+        }
+        let delay = if attempt < 10 { fast_delay } else { slow_delay };
+        attempt = attempt.saturating_add(1);
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+    }
+}
+
 /// Before the door switches off, the rows it kept go to the owner's host, which serves the box
 /// again: what the console set on the door stays set. A row the door never stored stays the
 /// owner's. `Err` while the owner's host can't take them yet.
 pub(crate) async fn hand_door_rows_home(st: &MgmtState) -> Result<(), Response> {
+    let Some(door) = st.door.clone() else {
+        return Ok(());
+    };
+    hand_door_rows_home_with(door, &pf_paths::config_dir(), &st.clipboard_adopted).await
+}
+
+pub(crate) async fn hand_door_rows_home_with(
+    door: Arc<dyn crate::seats::hosts::Seats>,
+    config_dir: &std::path::Path,
+    adopted_flag: &std::sync::atomic::AtomicBool,
+) -> Result<(), Response> {
+    use crate::seats::hosts::{Answer, Forwarded, Target};
+    use crate::seats::Caller;
+    use std::sync::atomic::Ordering;
+    let adopted = adopted_flag.load(Ordering::Acquire)
+        || pf_host_config::seat_defaults::has_clipboard(config_dir);
     let rows: serde_json::Map<String, Value> = pf_host_config::snapshot()
         .settings
         .iter()
-        .filter(|r| r.setting.available() && door_row(r.setting.id))
+        .filter(|r| {
+            r.setting.available()
+                && door_row(r.setting.id)
+                && (adopted || r.setting.id != "clipboard")
+        })
         .filter_map(|r| Some((r.setting.id.to_string(), r.stored.clone()?)))
         .collect();
     if rows.is_empty() {
         return Ok(());
     }
     let body = Value::Object(rows).to_string().into_bytes();
-    match st
-        .owner_call("PATCH", "host/settings", Some(body), true)
-        .await
+    match super::owner::call_seat(
+        door,
+        Target::Owner,
+        Caller::Admin,
+        Forwarded {
+            method: "PATCH".into(),
+            target: "host/settings".into(),
+            content_type: Some("application/json".into()),
+            body,
+            device: None,
+            person: None,
+            local: false,
+            stream: false,
+            start: true,
+        },
+    )
+    .await
     {
-        answer @ (crate::seats::hosts::Answer::Starting | crate::seats::hosts::Answer::Down) => {
-            Err(answer.into_response())
-        }
-        crate::seats::hosts::Answer::Reply(200, ..) | crate::seats::hosts::Answer::NoSeat => Ok(()),
+        answer @ (Answer::Starting | Answer::Down) => Err(answer.into_response()),
+        Answer::Reply(200, ..) | Answer::NoSeat => Ok(()),
         // An owner's host that won't take a row never keeps the box behind the door.
         _ => {
             tracing::warn!("door settings not handed to the owner's host");
@@ -311,16 +471,30 @@ pub(crate) async fn hand_door_rows_home(st: &MgmtState) -> Result<(), Response> 
 
 /// This host's state; on a door, its own rows and the owner's host's others.
 async fn answer(st: &MgmtState) -> Response {
-    let own = state(seats_on().await);
+    use std::sync::atomic::Ordering;
+    let mut own = state(seats_on().await);
     if st.door.is_none() {
         return Json(own).into_response();
     }
     match st.owner_call("GET", "host/settings", None, true).await {
-        crate::seats::hosts::Answer::NoSeat => Json(own).into_response(),
-        crate::seats::hosts::Answer::Reply(200, _, body) => match with_owner_rows(own, &body) {
-            Some(merged) => Json(merged).into_response(),
-            None => api_error_coded(StatusCode::BAD_GATEWAY, "owner_settings_unreadable"),
-        },
+        crate::seats::hosts::Answer::NoSeat => {
+            if !clipboard_adopted(st) && apply_adopted_clipboard(&pf_paths::config_dir(), None) {
+                st.clipboard_adopted.store(true, Ordering::Release);
+            }
+            Json(own).into_response()
+        }
+        crate::seats::hosts::Answer::Reply(200, _, body) => {
+            if !clipboard_adopted(st)
+                && apply_adopted_clipboard(&pf_paths::config_dir(), Some(&body))
+            {
+                st.clipboard_adopted.store(true, Ordering::Release);
+                own = state(seats_on().await);
+            }
+            match with_owner_rows(own, &body) {
+                Some(merged) => Json(merged).into_response(),
+                None => api_error_coded(StatusCode::BAD_GATEWAY, "owner_settings_unreadable"),
+            }
+        }
         other => other.into_response(),
     }
 }
@@ -390,7 +564,7 @@ pub(crate) async fn patch_host_settings(
     ApiJson(patch): ApiJson<HostSettingsPatch>,
 ) -> Response {
     let door = st.door.is_some();
-    let (patch, owner): (
+    let (patch, mut owner): (
         serde_json::Map<String, Value>,
         serde_json::Map<String, Value>,
     ) = patch
@@ -400,8 +574,16 @@ pub(crate) async fn patch_host_settings(
     if let Some(refused) = refused(&patch) {
         return refused;
     }
+    let clipboard_mirror = if door {
+        patch.get("clipboard").cloned()
+    } else {
+        None
+    };
     if !owner.is_empty() {
-        let body = Value::Object(owner.clone()).to_string().into_bytes();
+        if let Some(clip) = clipboard_mirror {
+            owner.insert("clipboard".into(), clip);
+        }
+        let body = Value::Object(owner).to_string().into_bytes();
         match st
             .owner_call("PATCH", "host/settings", Some(body), true)
             .await
@@ -412,18 +594,38 @@ pub(crate) async fn patch_host_settings(
             }
             other => return other.into_response(),
         }
+    } else if let Some(clip) = clipboard_mirror {
+        // Mirror clipboard writes (including `null` resets) to the owner's own host so switching
+        // profiles off or removing the package never restores a stale value from before.
+        let mut mirror = serde_json::Map::new();
+        mirror.insert("clipboard".into(), clip);
+        let body = Value::Object(mirror).to_string().into_bytes();
+        match st
+            .owner_call("PATCH", "host/settings", Some(body), true)
+            .await
+        {
+            crate::seats::hosts::Answer::Reply(200, ..) | crate::seats::hosts::Answer::NoSeat => {}
+            other => return other.into_response(),
+        }
     }
     save(&st, patch).await
 }
 
-/// Why this host won't store `patch`: a row that doesn't apply here, or a value its row doesn't
-/// take. On a door it runs before the owner's host stores any row of the same patch.
+/// Why this host won't store `patch`: a row that doesn't apply here (including box-owned Seat
+/// default rows on a contract seat host), or a value its row doesn't take. On a door it runs
+/// before the owner's host stores any row of the same patch.
 fn refused(patch: &serde_json::Map<String, Value>) -> Option<Response> {
+    refused_for(patch, pf_paths::seat::role().follows_contract())
+}
+
+fn refused_for(patch: &serde_json::Map<String, Value>, follows_contract: bool) -> Option<Response> {
     let find = pf_host_config::registry::find;
-    if let Some(id) = patch
-        .keys()
-        .find(|id| find(id).is_some_and(|s| !s.available()))
-    {
+    if let Some(id) = patch.keys().find(|id| {
+        find(id).is_some_and(|s| {
+            !s.available()
+                || (follows_contract && pf_host_config::seat_defaults::ROWS.contains(&s.id))
+        })
+    }) {
         return Some(api_error(
             StatusCode::BAD_REQUEST,
             &format!("{id} does not apply on this host"),
@@ -446,16 +648,31 @@ fn refused(patch: &serde_json::Map<String, Value>) -> Option<Response> {
 
 /// Store `patch`, which [`refused`] passed, in this host's own file, then answer with the state.
 async fn save(st: &MgmtState, patch: serde_json::Map<String, Value>) -> Response {
+    use std::sync::atomic::Ordering;
     if patch.is_empty() {
         return answer(st).await;
     }
-    match pf_host_config::save(&patch) {
-        Ok(()) => {}
-        Err(e @ pf_host_config::SaveError::Io(_)) => {
-            tracing::warn!(error = %e, "host settings not saved");
-            return api_error_coded(StatusCode::INTERNAL_SERVER_ERROR, "host_settings_not_saved");
+    let sets_clipboard = patch.contains_key("clipboard");
+    {
+        let _guard = CLIPBOARD_ADOPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match pf_host_config::save(&patch) {
+            Ok(()) => {}
+            Err(e @ pf_host_config::SaveError::Io(_)) => {
+                tracing::warn!(error = %e, "host settings not saved");
+                return api_error_coded(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "host_settings_not_saved",
+                );
+            }
+            Err(e) => return api_error(StatusCode::BAD_REQUEST, &e.to_string()),
         }
-        Err(e) => return api_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        if sets_clipboard {
+            st.clipboard_adopted.store(true, Ordering::Release);
+        }
+        let include_clipboard = sets_clipboard || clipboard_adopted(st);
+        write_seat_defaults_with(&pf_paths::config_dir(), include_clipboard);
     }
     if patch.contains_key("tray_autostart") {
         crate::tray_autostart::apply();
@@ -469,7 +686,6 @@ async fn save(st: &MgmtState, patch: serde_json::Map<String, Value>) -> Response
     tracing::info!(settings = ?ids, "management API: host settings updated");
     crate::diagnostics::registry().set(crate::diagnostics::catalog::restart_pending());
     crate::events::emit(crate::events::EventKind::SettingsChanged { ids });
-    write_seat_defaults();
     // Seats read their copy within a tick; a grant made in that tick stays until the box restarts.
     #[cfg(target_os = "windows")]
     if patch.contains_key("seat_background_input") {
@@ -478,10 +694,16 @@ async fn save(st: &MgmtState, patch: serde_json::Map<String, Value>) -> Response
     answer(st).await
 }
 
-/// Hands every seat the box's Seat defaults: at start, and after each settings write.
-pub(crate) fn write_seat_defaults() {
-    if let Err(error) = pf_host_config::seat_defaults::write(&pf_paths::config_dir()) {
-        tracing::warn!(%error, "seat defaults not written");
+/// Hands every seat the box's Seat defaults into `dir`, optionally omitting `clipboard` until
+/// an upgraded door finishes adopting the owner's effective value. Returns whether the write
+/// succeeded.
+pub(crate) fn write_seat_defaults_with(dir: &std::path::Path, include_clipboard: bool) -> bool {
+    match pf_host_config::seat_defaults::write_with_clipboard(dir, include_clipboard) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, "seat defaults not written");
+            false
+        }
     }
 }
 
@@ -527,5 +749,24 @@ mod tests {
             serde_json::json!(["idle_timeout_ms"])
         );
         assert_eq!(merged["env_file"], "/home/me/.config/punktfunk/host.env");
+    }
+
+    /// A contract seat host hides box-owned Seat default rows and refuses PATCHes to them so a
+    /// write on a seat host never answers 200 while changing nothing; the owner's host keeps
+    /// accepting them so `hand_door_rows_home` works when switching the door off.
+    #[test]
+    fn contract_seat_refuses_and_hides_box_owned_clipboard_row() {
+        let clip = pf_host_config::registry::find("clipboard").unwrap();
+        assert!(!shown_for(clip, SeatsOn::default(), true));
+        assert!(shown_for(clip, SeatsOn::default(), false));
+
+        let mut patch = serde_json::Map::new();
+        patch.insert("clipboard".into(), Value::String("files".into()));
+        let resp = refused_for(&patch, true).expect("contract seat refuses clipboard PATCH");
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            refused_for(&patch, false).is_none(),
+            "non-contract host accepts clipboard PATCH"
+        );
     }
 }

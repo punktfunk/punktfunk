@@ -301,7 +301,10 @@ opens a file in either folder as root: a command that runs as the owner or as th
 - The web console's password, and its `web-session-key` and `web-session-epoch` (on SteamOS, its
   `PUNKTFUNK_UI_SECRET` line). So a console that is signed in stays signed in.
 - Switching on also gives the door the owner's `host-settings.json`, so the door's own rows start as
-  the owner set them.
+  the owner set them, and removes any leftover `seat-defaults.json` after adopting the owner's row so
+  the door writes fresh defaults.
+- Changes to `clipboard` on the door are also sent to the owner's host, `null` resets included, so a
+  cleared or lowered policy stays that way if profiles are switched off or the package is removed.
 - Before it switches off, the door sends the rows it stored to the owner's host. It answers 503
   while that host starts.
 

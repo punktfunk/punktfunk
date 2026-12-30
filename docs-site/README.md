@@ -15,6 +15,9 @@ adds no URL segment, so `(guide)/(install)/ubuntu.mdx` serves `/docs/ubuntu`. Mo
 groups freely; move it out of a group and its URL changes, so add the old slug to `moved` in
 `src/routes/docs/$.tsx`.
 
+A page's `title` and `description` are also its search result and its line in `/llms.txt`, the index
+for AI assistants. Both `/llms.txt` and `/sitemap.xml` are built from the pages.
+
 ## API reference
 
 `/api` renders the host's **management REST API** as an interactive
@@ -126,6 +129,8 @@ src/
     docs/$.tsx           catch-all docs renderer (Fumadocs DocsLayout)
     api/index.tsx        Scalar API reference (reads public/openapi.json)
     api/search.ts        Orama search endpoint
+    llms[.txt].ts        every page with its description, for AI assistants
+    sitemap[.xml].ts     every page's address, for search engines
   lib/source.ts          Fumadocs loader over the generated collection
   lib/layout.shared.tsx  shared nav chrome
   components/mdx.tsx      MDX component map

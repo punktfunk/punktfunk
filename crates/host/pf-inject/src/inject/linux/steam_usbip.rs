@@ -46,6 +46,9 @@ struct ControllerHandler {
     report: Arc<Mutex<[u8; 64]>>,
     /// Reports sent, a Deck's frame number.
     frame: u32,
+    /// A Steam Controller's last report sent. Its readers add a fixed step to their motion clock
+    /// per report, so each goes out once.
+    sent: Option<[u8; 64]>,
     out: Outputs,
     /// Last SET_REPORT, command byte first; the next GET_REPORT answers it.
     last_set: Vec<u8>,
@@ -95,11 +98,17 @@ impl UsbInterfaceHandler for ControllerHandler {
             })
         } else if let Direction::In = ep.direction() {
             let mut r = *self.report.lock().unwrap_or_else(|e| e.into_inner());
-            // A Deck numbers every report it sends, repeats of a held state included. A mirrored
-            // Steam Controller report keeps the physical pad's number.
-            if self.model == SteamModel::Deck {
-                self.frame = self.frame.wrapping_add(1);
-                r[4..8].copy_from_slice(&self.frame.to_le_bytes());
+            match self.model {
+                // Numbers every report it sends, repeats of a held state included.
+                SteamModel::Deck => {
+                    self.frame = self.frame.wrapping_add(1);
+                    r[4..8].copy_from_slice(&self.frame.to_le_bytes());
+                }
+                // Each report carries its number already: the host's, or the physical pad's.
+                SteamModel::Controller if self.sent.replace(r) == Some(r) => {
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                SteamModel::Controller => {}
             }
             Ok(r.to_vec())
         } else {
@@ -111,7 +120,7 @@ impl UsbInterfaceHandler for ControllerHandler {
     }
 }
 
-/// Mouse/keyboard: report descriptor only; no state, no rumble.
+/// Mouse/keyboard: report descriptor only. A poll waits, as on a pad that emulates neither.
 #[derive(Debug)]
 struct IdleHidHandler {
     report_desc: Vec<u8>,
@@ -130,6 +139,8 @@ impl UsbInterfaceHandler for IdleHidHandler {
     ) -> std::io::Result<Vec<u8>> {
         if ep.is_ep0() && setup.request == 0x06 && (setup.value >> 8) == 0x22 {
             Ok(self.report_desc.clone())
+        } else if !ep.is_ep0() {
+            Err(std::io::ErrorKind::WouldBlock.into())
         } else {
             Ok(vec![])
         }
@@ -142,9 +153,11 @@ impl UsbInterfaceHandler for IdleHidHandler {
 /// Three-interface Deck or Steam Controller streaming `report`; Steam's writes go to `out`.
 /// A captured Steam Controller's `identity` gives the pad its own serial.
 ///
-/// The Deck is what a physical one is: a full-speed device polled every 1 ms that has a report
-/// every [`DECK_REPORT_PERIOD`]. SDL and `hid-steam` add that period to their motion clock per
-/// report they read, so another rate turns their gyro at the wrong speed.
+/// The Deck is what a physical one is, less its firmware's serial port: a full-speed device
+/// polled every 1 ms that has a report every [`DECK_REPORT_PERIOD`]. SDL and `hid-steam` add that
+/// period to their motion clock per report they read, so another rate turns their gyro at the
+/// wrong speed. The Steam Controller's reports come at that period from the host, or as its
+/// physical pad sent them.
 fn build_device(
     index: u8,
     model: SteamModel,
@@ -153,11 +166,7 @@ fn build_device(
     identity: Option<&Arc<Sc2Identity>>,
 ) -> UsbDevice {
     let (product, name, canned) = match model {
-        SteamModel::Deck => (
-            STEAMDECK_PRODUCT,
-            "Steam Deck Controller",
-            deck_serial(index),
-        ),
+        SteamModel::Deck => (STEAMDECK_PRODUCT, "Steam Controller", deck_serial(index)),
         SteamModel::Controller => (STEAMCTRL_PRODUCT, "Wired Controller", sc_serial(index)),
     };
     let serial = identity.and_then(|i| i.serial.clone()).unwrap_or(canned);
@@ -169,21 +178,18 @@ fn build_device(
     dev.set_manufacturer_name("Valve Software");
     dev.set_product_name(name);
     dev.set_serial_number(&serial);
-    // High speed counts `bInterval` 4 as 1 ms, full speed counts it in milliseconds.
-    let interval = match model {
-        SteamModel::Deck => {
-            dev.speed = UsbSpeed::Full as u32;
-            dev.interrupt_report_period = Some(DECK_REPORT_PERIOD);
-            1
-        }
-        SteamModel::Controller => 4,
-    };
+    dev.speed = UsbSpeed::Full as u32;
+    dev.configuration_max_power = 250; // 500 mA in 2 mA units
+    if model == SteamModel::Deck {
+        dev.set_configuration_name("Full-Speed");
+        dev.interrupt_report_period = Some(DECK_REPORT_PERIOD);
+    }
     dev.with_interface(
         0x03,
         0x00,
         0x02,
-        Some("mouse"),
-        vec![ep(0x81, 0x03, 8, interval)],
+        None,
+        vec![ep(0x81, 0x03, 8, 1)],
         boxed(IdleHidHandler {
             report_desc: RDESC_DECK_MOUSE.to_vec(),
         }),
@@ -192,8 +198,8 @@ fn build_device(
         0x03,
         0x01,
         0x01,
-        Some("keyboard"),
-        vec![ep(0x82, 0x03, 8, interval)],
+        None,
+        vec![ep(0x82, 0x03, 8, 1)],
         boxed(IdleHidHandler {
             report_desc: RDESC_DECK_KBD.to_vec(),
         }),
@@ -202,12 +208,13 @@ fn build_device(
         0x03,
         0x00,
         0x00,
-        Some("controller"),
-        vec![ep(0x83, 0x03, 64, interval)],
+        None,
+        vec![ep(0x83, 0x03, 64, 1)],
         boxed(ControllerHandler {
             model,
             report: report.clone(),
             frame: 0,
+            sent: None,
             out,
             last_set: vec![],
             serial,
@@ -373,7 +380,7 @@ mod tests {
         assert_eq!((dev.vendor_id, dev.product_id), (0x28DE, 0x1102));
         assert_eq!(dev.interfaces.len(), 3);
 
-        assert_eq!(exchange(&dev, &[0x83])[..2], [0x83, 30]);
+        assert_eq!(exchange(&dev, &[0x83])[..2], [0x83, 35]);
         let serial = exchange(&dev, &[0xAE, 0x15, 0x01]);
         assert_eq!(&serial[3..15], sc_serial(1).as_bytes());
         exchange(&dev, &[0x8E, 0x00]);
@@ -382,7 +389,7 @@ mod tests {
         assert_eq!(fb.raw, [vec![0, 0x8F, 7, 1, 0x10, 0x27, 0, 0, 1, 0]]);
         assert_eq!(fb.rumble, None);
 
-        assert_eq!(poll(&dev)[..4], [0x01, 0x00, 0x01, 0x3C]);
+        assert_eq!(poll(&dev).unwrap()[..4], [0x01, 0x00, 0x01, 0x3C]);
     }
 
     /// A captured pad answers as itself: its serial on the bus, its own reply before the
@@ -403,19 +410,66 @@ mod tests {
         );
         assert_eq!(
             exchange(&dev, &[0x83])[..2],
-            [0x83, 30],
+            [0x83, 35],
             "an unrecorded query"
         );
     }
 
-    /// One interrupt-IN poll of the controller interface.
-    fn poll(dev: &UsbDevice) -> Vec<u8> {
-        let iface = &dev.interfaces[2];
+    /// The interfaces of a physical Deck's configuration descriptor (`28DE:1205`, bcdDevice 3.00),
+    /// up to its serial port: each one's interface, HID and endpoint descriptor.
+    #[rustfmt::skip]
+    const DECK_INTERFACES: [[u8; 25]; 3] = [
+        [9, 4, 0, 0, 1, 3, 0, 2, 0,  9, 0x21, 0x10, 1, 0, 1, 0x22, 65, 0,  7, 5, 0x81, 3, 8, 0, 1],
+        [9, 4, 1, 0, 1, 3, 1, 1, 0,  9, 0x21, 0x10, 1, 0, 1, 0x22, 39, 0,  7, 5, 0x82, 3, 8, 0, 1],
+        [9, 4, 2, 0, 1, 3, 0, 0, 0,  9, 0x21, 0x10, 1, 33, 1, 0x22, 38, 0,  7, 5, 0x83, 3, 64, 0, 1],
+    ];
+
+    #[test]
+    fn a_deck_has_the_interfaces_of_a_physical_one() {
+        let dev = served(0, SteamModel::Deck, None, test_relay().0).device;
+        assert_eq!(dev.configuration_max_power, 0xFA);
+        assert_eq!(dev.configuration_attributes, 0x80);
+        assert_eq!(dev.interfaces.len(), DECK_INTERFACES.len());
+        for (n, (i, real)) in dev.interfaces.iter().zip(DECK_INTERFACES).enumerate() {
+            let class = [
+                i.interface_class,
+                i.interface_subclass,
+                i.interface_protocol,
+            ];
+            let e = &i.endpoints[0];
+            let [lo, hi] = e.max_packet_size.to_le_bytes();
+            let ours = [
+                &[9, 4, n as u8, 0, i.endpoints.len() as u8][..],
+                &class,
+                &[0],
+                &i.class_specific_descriptor,
+                &[7, 5, e.address, e.attributes, lo, hi, e.interval],
+            ];
+            assert_eq!(ours.concat(), real, "interface {n}");
+        }
+    }
+
+    /// One interrupt-IN poll of interface `n`; an error is a NAK.
+    fn poll_interface(dev: &UsbDevice, n: usize) -> std::io::Result<Vec<u8>> {
+        let iface = &dev.interfaces[n];
         let mut handler = iface.handler.lock().unwrap();
-        let ep = iface.endpoints[0];
-        handler
-            .handle_urb(iface, ep, 64, SetupPacket::default(), &[])
-            .unwrap()
+        handler.handle_urb(iface, iface.endpoints[0], 64, SetupPacket::default(), &[])
+    }
+
+    fn poll(dev: &UsbDevice) -> std::io::Result<Vec<u8>> {
+        poll_interface(dev, 2)
+    }
+
+    /// The mouse and keyboard hold a poll instead of completing it empty.
+    #[test]
+    fn the_idle_interfaces_answer_no_poll() {
+        for model in [SteamModel::Deck, SteamModel::Controller] {
+            let dev = served(0, model, None, test_relay().0).device;
+            for n in [0, 1] {
+                let kind = poll_interface(&dev, n).unwrap_err().kind();
+                assert_eq!(kind, std::io::ErrorKind::WouldBlock);
+            }
+        }
     }
 
     /// The Deck has the bus timing of a physical one, and numbers each report it sends even
@@ -438,24 +492,26 @@ mod tests {
             report: &deck_report(&st),
         });
         for frame in 1u32..4 {
-            let r = poll(&served.device);
+            let r = poll(&served.device).unwrap();
             assert_eq!(r[4..8], frame.to_le_bytes());
             assert_eq!(r[8..], deck_report(&st)[8..], "the held state repeats");
         }
     }
 
-    /// A mirrored Steam Controller report reaches Steam with the physical pad's own number.
+    /// A mirrored Steam Controller report reaches Steam once, with the physical pad's own number.
+    /// The host's heartbeat writes the same report again, and that is not a new one.
     #[test]
     fn a_mirrored_steam_controller_keeps_its_own_numbers() {
         let mut served = served(0, SteamModel::Controller, None, test_relay().0);
         let mut report = neutral_sc_report();
         report[4..8].copy_from_slice(&77u32.to_le_bytes());
-        (served.input)(Incoming::Input {
-            iface: CONTROLLER,
-            report: &report,
-        });
-        assert_eq!(poll(&served.device), report);
-        assert_eq!(poll(&served.device), report);
+        for fresh in [true, false] {
+            (served.input)(Incoming::Input {
+                iface: CONTROLLER,
+                report: &report,
+            });
+            assert_eq!(poll(&served.device).ok(), fresh.then(|| report.to_vec()));
+        }
     }
 
     /// hid-steam hidraw on iface 2; `bInterfaceNumber` is the HID parent's attribute.

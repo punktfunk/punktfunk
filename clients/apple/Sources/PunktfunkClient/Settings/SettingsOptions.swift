@@ -19,6 +19,7 @@ enum SettingsOptions {
         ("niri", 7),
         ("Umbriel", 8),
         ("mango", 9),
+        ("Aqueous", 10),
         ("wlroots (Sway)", 2),
         ("gamescope", 4),
     ]

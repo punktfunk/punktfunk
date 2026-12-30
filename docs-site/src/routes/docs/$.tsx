@@ -1,6 +1,7 @@
 import { createFileRoute, notFound, redirect } from '@tanstack/react-router'
 import { DocsLayout } from 'fumadocs-ui/layouts/docs'
 import { createServerFn } from '@tanstack/react-start'
+import { SITE_URL } from '@/lib/site'
 import { source } from '@/lib/source'
 import browserCollections from 'collections/browser'
 import { DocsBody, DocsDescription, DocsPage, DocsTitle } from 'fumadocs-ui/layouts/docs/page'
@@ -27,6 +28,19 @@ export const Route = createFileRoute('/docs/$')({
     await clientLoader.preload(data.path)
     return data
   },
+  head: ({ loaderData: page }) =>
+    page
+      ? {
+          meta: [
+            { title: `${page.title} – Punktfunk Docs` },
+            { name: 'description', content: page.description },
+            { property: 'og:title', content: page.title },
+            { property: 'og:description', content: page.description },
+            { property: 'og:url', content: SITE_URL + page.url },
+          ],
+          links: [{ rel: 'canonical', href: SITE_URL + page.url }],
+        }
+      : {},
 })
 
 const serverLoader = createServerFn({
@@ -39,6 +53,9 @@ const serverLoader = createServerFn({
 
     return {
       path: page.path,
+      url: page.url,
+      title: page.data.title,
+      description: page.data.description,
       pageTree: await source.serializePageTree(source.getPageTree()),
     }
   })

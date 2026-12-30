@@ -1,7 +1,8 @@
-//! Recode an HEVC stream for Amlogic's decoder: a 16-bit picture order count, and one
-//! current reference per picture. Both leave the decode bit-exact.
+//! Recode an HEVC stream with a 16-bit picture order count and one current reference per
+//! picture. Both leave the decode bit-exact. Amlogic's decoder needs both. A GameStream host
+//! sends the wide count so a repair frame behind a long loss still finds its reference.
 //!
-//! The decoder resolves a long-term reference whose picture lies behind a POC lsb wrap one
+//! Amlogic's decoder resolves a long-term reference whose picture lies behind a POC lsb wrap one
 //! cycle off, misses it, and shows nothing until the next IDR. AMF codes a 4-bit lsb, so that
 //! is every 16 frames. With 16 bits a long-term entry sits in the current cycle, the form
 //! the decoder resolves. Every picture keeps its `PicOrderCntVal`.
@@ -266,11 +267,11 @@ fn long_term_pocs(hdr: &SliceHeader, cur: i32, bits: u32, held: &[i32]) -> Vec<i
         .collect()
 }
 
-/// The SPS NAL with `log2_max_pic_order_cnt_lsb_minus4` = 12. Unchanged when it already is.
-fn widen_sps(nal: &[u8]) -> Option<Vec<u8>> {
-    let rbsp = unescape(nal);
+/// Where an SPS RBSP codes `log2_max_pic_order_cnt_lsb_minus4`: the bit the field starts at,
+/// the count's width in bits, and the bit behind the field.
+fn poc_width(rbsp: &[u8]) -> Option<(usize, u32, usize)> {
     let mut b = Bits {
-        data: &rbsp,
+        data: rbsp,
         pos: 16,
     };
     b.u(4)?; // sps_video_parameter_set_id
@@ -300,14 +301,38 @@ fn widen_sps(nal: &[u8]) -> Option<Vec<u8>> {
     b.ue()?; // bit_depth_luma_minus8
     b.ue()?; // bit_depth_chroma_minus8
     let field = b.pos;
-    if b.ue()? + 4 == WIDE_BITS {
+    let bits = b.ue()? + 4;
+    Some((field, bits, b.pos))
+}
+
+/// The width in bits of the picture order count the first SPS of `au` codes. `None` when the
+/// access unit carries no SPS, or one that does not read that far.
+pub fn poc_lsb_bits(au: &[u8]) -> Option<u32> {
+    let mut cursor = Cursor::new(au);
+    while let Some(nalu) = next_nal(&mut cursor).ok()? {
+        let at = cursor.position() as usize;
+        let stop = at + nalu.size;
+        cursor.set_position(stop as u64);
+        let nal = au.get(at..stop)?;
+        if (nal.first()? >> 1) & 0x3f == 33 {
+            return poc_width(&unescape(nal)).map(|(_, bits, _)| bits);
+        }
+    }
+    None
+}
+
+/// The SPS NAL with `log2_max_pic_order_cnt_lsb_minus4` = 12. Unchanged when it already is.
+fn widen_sps(nal: &[u8]) -> Option<Vec<u8>> {
+    let rbsp = unescape(nal);
+    let (field, bits, after) = poc_width(&rbsp)?;
+    if bits == WIDE_BITS {
         return Some(nal.to_vec());
     }
     let stop = last_set_bit(&rbsp)?;
     let mut w = BitWriter::default();
     w.copy(&rbsp, 0..field);
     w.ue(WIDE_BITS - 4);
-    w.copy(&rbsp, b.pos..stop);
+    w.copy(&rbsp, after..stop);
     Some(escape(&w.finish()))
 }
 
@@ -720,10 +745,17 @@ mod tests {
     }
 
     fn headers_from(mut widener: PocWidener, aus: &[Vec<u8>]) -> Vec<SliceHeader> {
+        let wide: Vec<Vec<u8>> = (aus.iter())
+            .map(|au| widener.widen(au).expect("recodes"))
+            .collect();
+        parsed(&wide)
+    }
+
+    /// The last slice header of each AU, as a decoder that is fed `aus` reads them.
+    fn parsed(aus: &[Vec<u8>]) -> Vec<SliceHeader> {
         let mut parser = Parser::default();
         aus.iter()
-            .map(|au| {
-                let wide = widener.widen(au).expect("recodes");
+            .map(|wide| {
                 let mut cursor = Cursor::new(wide.as_slice());
                 let mut last = None;
                 while let Ok(nalu) = Nalu::next(&mut cursor) {
@@ -763,6 +795,148 @@ mod tests {
         let hdr = headers(&aus).pop().unwrap();
         assert_eq!(hdr.pic_order_cnt_lsb, 25);
         assert_eq!(hdr.poc_lsb_lt[0], 0);
+    }
+
+    /// AMF's shape, `n` pictures: a 4-bit count, every 32nd picture kept as a long-term one,
+    /// the newest two of them in every set, each picture predicting from the one before it.
+    /// Picture `anchor` predicts from the long-term picture `from` instead.
+    fn amf_shape(n: u32, anchor: u32, from: u32) -> Vec<Vec<u8>> {
+        let mut aus = vec![opening()];
+        aus.extend((1..n).map(|i| {
+            let newest = (i - 1) / 32 * 32;
+            // Whole 4-bit cycles back to each kept picture; all of them code lsb 0.
+            let cycle = |mark: u32| (i - mark) / 16;
+            let mut lt = vec![(0, i == anchor && from == newest, Some(cycle(newest)))];
+            if let Some(older) = newest.checked_sub(32) {
+                let step = cycle(older) - cycle(newest);
+                lt.push((0, i == anchor && from == older, Some(step)));
+            }
+            synth_slice(&SliceOpts {
+                poc_lsb: i % 16,
+                neg: if i == anchor { vec![] } else { vec![(0, true)] },
+                lt,
+                sps_long_term: true,
+                num_ref_idx_l0: 1,
+                ..Default::default()
+            })
+        }));
+        aus
+    }
+
+    /// What a decoder derives for each picture it is fed, in a count `bits` wide (8.3.1 and
+    /// 8.3.2): its `PicOrderCntVal`, and that of the long-term picture it predicts from.
+    fn derived(aus: &[Vec<u8>], bits: u32) -> Vec<(i32, Option<i32>)> {
+        let (max, mut prev) = (1i32 << bits, 0i32);
+        parsed(aus)
+            .iter()
+            .map(|hdr| {
+                let lsb = i32::from(hdr.pic_order_cnt_lsb);
+                let prev_lsb = prev & (max - 1);
+                let msb = prev - prev_lsb;
+                prev = lsb
+                    + if lsb < prev_lsb && prev_lsb - lsb >= max / 2 {
+                        msb + max
+                    } else if lsb > prev_lsb && lsb - prev_lsb > max / 2 {
+                        msb - max
+                    } else {
+                        msb
+                    };
+                let used = long_term_pocs(hdr, prev, bits, &[])
+                    .into_iter()
+                    .zip(hdr.used_by_curr_pic_lt)
+                    .find_map(|(poc, used)| used.then_some(poc));
+                (prev, used)
+            })
+            .collect()
+    }
+
+    /// A decoder that missed the pictures before a repair frame derives the frame's count
+    /// from the last picture it got. In 4 bits that is wrong from 8 missed pictures on, and
+    /// the frame's reference with it. The host recodes every picture, so the wide stream is
+    /// cut the same way.
+    #[test]
+    fn a_repair_frame_behind_any_gap_finds_its_reference_in_the_wide_count() {
+        // The older of the two kept pictures: a loss of 40 reaches past the newer one.
+        let (anchor, from) = (95u32, 32u32);
+        let narrow = amf_shape(120, anchor, from);
+        let mut widener = PocWidener::new();
+        let wide: Vec<Vec<u8>> = (narrow.iter())
+            .map(|au| widener.widen(au).expect("recodes"))
+            .collect();
+        let repair = |aus: &[Vec<u8>], bits, gap: u32| {
+            let mut fed = aus.to_vec();
+            fed.drain((anchor - gap) as usize..anchor as usize);
+            derived(&fed, bits)[(anchor - gap) as usize]
+        };
+        let right = (anchor as i32, Some(from as i32));
+        for gap in [0, 1, 7, 8, 9, 16, 23, 40] {
+            assert_eq!(repair(&wide, WIDE_BITS, gap), right, "{gap} missed");
+            let narrow_is_right = repair(&narrow, 4, gap) == right;
+            assert_eq!(narrow_is_right, gap <= 7, "{gap} missed, 4 bits");
+        }
+    }
+
+    /// No keyframe at the 16-bit wrap: every picture keeps its count, and a repair frame
+    /// behind the wrap, with pictures missed across it, finds a reference from before it.
+    #[test]
+    fn the_wide_count_wraps_without_a_keyframe() {
+        let (anchor, from) = (65_540u32, 65_504u32);
+        let mut widener = PocWidener::new();
+        let wide: Vec<Vec<u8>> = amf_shape(65_600, anchor, from)
+            .iter()
+            .map(|au| widener.widen(au).expect("recodes"))
+            .collect();
+        let pocs = derived(&wide, WIDE_BITS);
+        assert!(pocs.iter().map(|p| p.0).eq(0..65_600));
+        assert_eq!(pocs[anchor as usize].1, Some(from as i32));
+        let mut fed = wide;
+        fed.drain(65_520..anchor as usize);
+        assert_eq!(
+            derived(&fed, WIDE_BITS)[65_520],
+            (anchor as i32, Some(from as i32))
+        );
+    }
+
+    /// An x265 stream with a 4-bit count, whole: the wide stream plans to the same counts and
+    /// the same references, and no picture misses one.
+    #[test]
+    fn a_wide_stream_plans_like_the_stream_it_came_from() {
+        use super::super::H265Planner;
+        let stream = include_bytes!("../../tests/vectors/x265-poc4.h265");
+        // One slice a picture: an access unit ends behind its slice NAL.
+        let mut cursor = Cursor::new(&stream[..]);
+        let mut ends = vec![0];
+        while let Ok(nalu) = Nalu::next(&mut cursor) {
+            let at = cursor.position() as usize;
+            if stream[at] >> 1 & 0x3f < 32 {
+                ends.push(at + nalu.size);
+            }
+            cursor.set_position((at + nalu.size) as u64);
+        }
+        assert_eq!(ends.len(), 49, "48 pictures, past two wraps of 4 bits");
+        let facts = |planner: &mut H265Planner, au: &[u8]| {
+            let plan = planner.plan_au(au).expect("plans");
+            assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+            let refs: Vec<i32> = (plan.slices[0].ref_list0.iter())
+                .map(|r| r.pic_order_cnt)
+                .collect();
+            (plan.picture.pic_order_cnt, refs)
+        };
+        let mut widener = PocWidener::new();
+        let (mut narrow, mut wide) = (H265Planner::new(), H265Planner::new());
+        for au in ends.windows(2).map(|w| &stream[w[0]..w[1]]) {
+            let recoded = widener.widen(au).expect("recodes");
+            assert_ne!(recoded, au, "every picture codes the count");
+            assert_eq!(facts(&mut narrow, au), facts(&mut wide, &recoded));
+        }
+    }
+
+    #[test]
+    fn the_count_width_is_read_from_the_sps() {
+        assert_eq!(poc_lsb_bits(&opening()), Some(4));
+        let wide = PocWidener::new().widen(&opening()).expect("recodes");
+        assert_eq!(poc_lsb_bits(&wide), Some(WIDE_BITS));
+        assert_eq!(poc_lsb_bits(&p(1, 0, 0)), None, "no SPS in a P picture");
     }
 
     /// The second picture stays in every set. One that slides out in time asks for nothing.

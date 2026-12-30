@@ -15,7 +15,7 @@ use crate::vk_import::{Action, Event, Extent, Key, Policy};
 use anyhow::Result;
 use ash::vk;
 use pf_frame::PixelFormat;
-use pf_zerocopy::vkdev::{VkBufferAlloc, VkImageAlloc};
+use pf_zerocopy::vkdev::{MappedMemory, VkBufferAlloc, VkImageAlloc};
 
 /// Set when this process, not the operator, put `video-encode` into `ANV_DEBUG`.
 static ANV_ENCODE_OURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -629,20 +629,63 @@ pub(crate) unsafe fn make_host_buffer(
     size: u64,
     usage: vk::BufferUsageFlags,
 ) -> Result<VkBufferAlloc> {
+    make_mapped_buffer(device, mp, size, usage, vk::MemoryPropertyFlags::empty())
+}
+
+/// A storage buffer holding `words`, in the GPU's own memory where the host can write that: a
+/// shader reads it several times for each pixel. On failure nothing is left to destroy.
+pub(crate) unsafe fn make_table_buffer(
+    device: &ash::Device,
+    mp: &vk::PhysicalDeviceMemoryProperties,
+    words: &[u32],
+) -> Result<VkBufferAlloc> {
+    let bytes = 4 * words.len();
+    let table = make_mapped_buffer(
+        device,
+        mp,
+        bytes as u64,
+        vk::BufferUsageFlags::STORAGE_BUFFER,
+        vk::MemoryPropertyFlags::DEVICE_LOCAL,
+    )?;
+    match MappedMemory::map(device, table.memory, bytes) {
+        Ok(mut mapped) => {
+            for (at, word) in mapped.chunks_exact_mut(4).zip(words) {
+                at.copy_from_slice(&word.to_ne_bytes());
+            }
+        }
+        Err(e) => {
+            table.destroy(device);
+            return Err(e.into());
+        }
+    }
+    Ok(table)
+}
+
+/// Host-visible, coherent memory, of a type that also has `prefer` where one has room. On failure
+/// nothing is left to destroy.
+unsafe fn make_mapped_buffer(
+    device: &ash::Device,
+    mp: &vk::PhysicalDeviceMemoryProperties,
+    size: u64,
+    usage: vk::BufferUsageFlags,
+    prefer: vk::MemoryPropertyFlags,
+) -> Result<VkBufferAlloc> {
     let buf = device.create_buffer(
         &vk::BufferCreateInfo::default().size(size).usage(usage),
         None,
     )?;
     let req = device.get_buffer_memory_requirements(buf);
     let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-    let mem = match find_mem(mp, req.memory_type_bits, host).and_then(|ti| {
+    let allocate = |flags| -> Result<vk::DeviceMemory> {
+        let ti = find_mem(mp, req.memory_type_bits, flags)?;
         Ok(device.allocate_memory(
             &vk::MemoryAllocateInfo::default()
                 .allocation_size(req.size)
                 .memory_type_index(ti),
             None,
         )?)
-    }) {
+    };
+    let mem = match allocate(host | prefer).or_else(|_| allocate(host)) {
         Ok(m) => m,
         Err(e) => {
             device.destroy_buffer(buf, None);

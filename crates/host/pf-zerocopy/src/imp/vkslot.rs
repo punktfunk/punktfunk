@@ -26,6 +26,13 @@ use std::os::fd::{FromRawFd as _, OwnedFd};
 /// Bitmap edge clamp (px); same value as [`cuda::CURSOR_MAX`] and the capture side.
 pub const CURSOR_MAX: u32 = cuda::CURSOR_MAX;
 
+/// What a slot buffer is created for, on this device and on the convert worker's. A dedicated
+/// import names a buffer created exactly as the exporter's, so the two share this.
+/// `TRANSFER_DST`: the worker copies a producer NV12/P010 in, where it does not convert.
+pub const SLOT_USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
+    vk::BufferUsageFlags::STORAGE_BUFFER.as_raw() | vk::BufferUsageFlags::TRANSFER_DST.as_raw(),
+);
+
 /// `cursor_blend.comp` MODE count: one pipeline per mode, indexed by [`SlotFormat::mode`]
 /// (P010 has none). Bump with the shader MODE list.
 const PIPELINE_MODES: u32 = 5;
@@ -49,13 +56,14 @@ pub enum SlotFormat {
     /// Packed 10-bit `x:B:G:R` 2:10:10:10 LE (NVENC `ABGR10`). [`X2Rgb10`](Self::X2Rgb10) with R/B swapped.
     X2Bgr10,
     /// P010: 16-bit Y `[0, H)` then interleaved 16-bit UV `[H, 3H/2)` under one pitch, NV12's
-    /// geometry at twice the row bytes. A producer's own P010 is copied in; no blend, no reframe.
+    /// geometry at twice the row bytes. The fused convert writes it, or a producer's own P010 is
+    /// copied in; no blend, no reframe.
     P010,
 }
 
 impl SlotFormat {
-    /// The layout's number in `cursor_blend.comp` and `convert_img.comp`. P010 is 5, in neither
-    /// shader: a producer's P010 is copied in (no blend, no reframe).
+    /// The layout's number in `cursor_blend.comp` and `convert_img.comp`. P010 is 5, in
+    /// `convert_img.comp` alone: a P010 slot has no blend.
     pub fn mode(self) -> u32 {
         match self {
             SlotFormat::Argb => 0,
@@ -152,7 +160,7 @@ struct Timeline {
     last_blend: u64,
 }
 
-/// 28-byte push-constant block; must match `cursor_blend.comp`'s `Push`.
+/// 32-byte push-constant block; must match `cursor_blend.comp`'s `Push`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Push {
@@ -163,9 +171,11 @@ struct Push {
     cur_h: u32,
     ox: i32,
     oy: i32,
+    /// [`VkSlotBlend::cur_pq`], filled in when the blend is recorded.
+    pq: u32,
 }
 
-/// 56-byte push-constant block; must match `reframe_buf.comp`'s `Push`.
+/// 60-byte push-constant block; must match `reframe_buf.comp`'s `Push`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct ReframePush {
@@ -183,16 +193,19 @@ struct ReframePush {
     out_h: u32,
     step: f32,
     words: u32,
+    pq: u32,
 }
 
 /// Every dispatch of one reframe, in order: per plane the x pass then the y pass, each with its
 /// group counts. Crop and output halve on NV12's chroma plane (both are even by construction).
+/// `pq` counts for packed 10-bit alone.
 fn reframe_passes(
     fmt: SlotFormat,
     src: &VkSlotRef,
     dst: &VkSlotRef,
     crop: [u32; 4],
     out: (u32, u32),
+    pq: bool,
 ) -> Vec<(ReframePush, u32, u32)> {
     let (sp, dp) = (src.pitch as u32, dst.pitch as u32);
     let (sh, dh) = (src.height, dst.height);
@@ -220,6 +233,7 @@ fn reframe_passes(
             out_h: oh,
             step: w as f32 / ow as f32,
             words,
+            pq: u32::from(pq && matches!(fmt, SlotFormat::X2Rgb10 | SlotFormat::X2Bgr10)),
         };
         passes.push((base, ow.div_ceil(16), h.div_ceil(16)));
         let ypass = ReframePush {
@@ -276,6 +290,8 @@ pub struct VkSlotBlend {
     /// Host-visible cursor bitmap (CURSOR_MAX²·4, tight rows), persistently mapped.
     cur: VkBufferAlloc,
     cur_map: *mut u8,
+    /// The uploaded bitmap is PQ-encoded, and so is the picture it goes over.
+    cur_pq: bool,
     slots: Vec<SlotAlloc>,
     /// Stream-ordered blend (`None` = CPU-synced only). See [`Timeline`].
     timeline: Option<Timeline>,
@@ -319,6 +335,7 @@ impl VkSlotBlend {
                 pipelines: [vk::Pipeline::null(); PIPELINE_MODES as usize],
                 cur: VkBufferAlloc::default(),
                 cur_map: std::ptr::null_mut(),
+                cur_pq: false,
                 slots: Vec::new(),
                 timeline: None,
                 reframe: None,
@@ -561,7 +578,7 @@ impl VkSlotBlend {
                 .create_buffer(
                     &vk::BufferCreateInfo::default()
                         .size(size)
-                        .usage(vk::BufferUsageFlags::STORAGE_BUFFER)
+                        .usage(SLOT_USAGE)
                         .push_next(&mut ext_info),
                     None,
                 )
@@ -739,9 +756,12 @@ impl VkSlotBlend {
         }
     }
 
-    /// Upload cursor RGBA (`cw*ch*4`, tight rows) into the mapped staging buffer. Call only when
-    /// the bitmap changes (position is a push constant). Quiesces any in-flight ordered blend first.
-    pub fn upload_cursor(&mut self, rgba: &[u8], cw: u32, ch: u32) {
+    /// Upload cursor RGBA (`cw*ch*4`, tight rows) into the mapped staging buffer. `pq`: the
+    /// bitmap and the 10-bit pictures it goes over are PQ-encoded, so the blend mixes light.
+    /// Call only when the bitmap or `pq` changes (position is a push constant). Quiesces any
+    /// in-flight ordered blend first.
+    pub fn upload_cursor(&mut self, rgba: &[u8], cw: u32, ch: u32, pq: bool) {
+        self.cur_pq = pq;
         if let Some(t) = &self.timeline {
             if t.last_blend > 0 {
                 let sems = [t.sem];
@@ -791,7 +811,8 @@ impl VkSlotBlend {
 
     /// Push constants + dispatch groups for one blend (must match `cursor_blend.comp`). Packed
     /// 32-bit: one invocation per cursor pixel. NV12/YUV444: word-aligned 4-px spans × (2-row
-    /// blocks | rows). `None` if the clamped rect is empty.
+    /// blocks | rows); NV12's reach one column past the cursor, whose chroma sample has the
+    /// cursor's last column as its left tap. `None` if the clamped rect is empty.
     fn blend_geometry(
         slot: &VkSlotRef,
         fmt: SlotFormat,
@@ -814,6 +835,7 @@ impl VkSlotBlend {
             cur_h: ch,
             ox,
             oy,
+            pq: 0,
         };
         // Packed 32-bit (ARGB and both 10-bit HDR layouts): one invocation per pixel.
         // Everything else is the word-aligned-span arm.
@@ -822,7 +844,8 @@ impl VkSlotBlend {
             (cw.div_ceil(8), ch.div_ceil(8))
         } else {
             let x0 = (ox >> 2) << 2;
-            let spans = ((ox + cw as i32) - x0 + 3).div_euclid(4).max(1) as u32;
+            let end = ox + cw as i32 + i32::from(fmt == SlotFormat::Nv12);
+            let spans = (end - x0 + 3).div_euclid(4).max(1) as u32;
             let rows = match fmt {
                 SlotFormat::Nv12 => {
                     // 2-row blocks on the SURFACE chroma grid (shader uses the
@@ -852,6 +875,10 @@ impl VkSlotBlend {
         gx: u32,
         gy: u32,
     ) -> Result<vk::CommandBuffer> {
+        let push = Push {
+            pq: u32::from(self.cur_pq),
+            ..*push
+        };
         // SAFETY: caller contract (`# Safety`): previous submit completed, so
         // the command buffer is re-recordable. Single-thread owner.
         unsafe {
@@ -898,7 +925,7 @@ impl VkSlotBlend {
                 self.pipe_layout,
                 vk::ShaderStageFlags::COMPUTE,
                 0,
-                bytemuck::bytes_of(push),
+                bytemuck::bytes_of(&push),
             );
             d.cmd_dispatch(cmd, gx.max(1), gy.max(1), 1);
             // Release shader writes for the downstream CUDA/NVENC read.
@@ -1056,8 +1083,9 @@ impl VkSlotBlend {
 
 impl VkSlotBlend {
     /// Scale the `crop` (`x, y, w, h` in source pixels) of staging slot `src` into NVENC slot
-    /// `dst` at `out`, both in layout `fmt`: record, submit, fence-wait. The caller has
-    /// CPU-synced the CUDA copy into `src`; the fence makes the writes visible to the encode.
+    /// `dst` at `out`, both in layout `fmt`: record, submit, fence-wait. `pq`: a packed 10-bit
+    /// picture is PQ-encoded and is scaled in light. The caller has CPU-synced the CUDA copy
+    /// into `src`; the fence makes the writes visible to the encode.
     pub fn reframe(
         &mut self,
         src: &VkSlotRef,
@@ -1065,9 +1093,10 @@ impl VkSlotBlend {
         fmt: SlotFormat,
         crop: [u32; 4],
         out: (u32, u32),
+        pq: bool,
     ) -> Result<()> {
         ensure!(fmt != SlotFormat::P010, "a P010 slot has no reframe");
-        let passes = reframe_passes(fmt, src, dst, crop, out);
+        let passes = reframe_passes(fmt, src, dst, crop, out, pq);
         let need = passes
             .iter()
             .map(|(p, _, _)| u64::from(p.out_w) * p.crop_h as u64 * 16)
@@ -1467,6 +1496,7 @@ mod tests {
             &dst,
             [240, 0, 1440, 1080],
             (960, 720),
+            false,
         );
         assert_eq!(passes.len(), 4, "x and y for each of two planes");
         let (y_x, gx, gy) = passes[0];
@@ -1493,8 +1523,8 @@ mod tests {
         assert_eq!(passes[3].0.words, 240, "two chroma pairs per word");
         assert_eq!(
             std::mem::size_of::<ReframePush>(),
-            56,
-            "the shader's push block is 56 bytes"
+            60,
+            "the shader's push block is 60 bytes"
         );
     }
 
@@ -1576,7 +1606,8 @@ mod tests {
             // the test made the shared context current.
             unsafe { cuda::write_plane_from_host(src.ptr, src.pitch, &bytes, src.pitch, rows) }
                 .expect("upload the staging slot");
-            vk.reframe(&src, &dst, fmt, crop, out).expect("reframe");
+            vk.reframe(&src, &dst, fmt, crop, out, false)
+                .expect("reframe");
             let got =
                 cuda::read_plane_to_host(dst.ptr, dst.pitch, dst.pitch, fmt.rows(out.1) as usize)
                     .expect("read the NVENC slot");
@@ -1629,17 +1660,148 @@ mod tests {
         }
     }
 
-    /// Hardware: a red pointer on a grey NV12 slot, over one pixel and then two of a chroma
-    /// sample's four. The chroma moves a quarter and a half of the way to the pointer's.
+    /// Reframe a packed 10-bit picture and read the result back as (R, G, B) codes.
+    fn reframe_10bit(
+        vk: &mut VkSlotBlend,
+        (w, h): (u32, u32),
+        out: (u32, u32),
+        pq: bool,
+        code: impl Fn(u32, u32) -> u32,
+    ) -> Vec<[u32; 3]> {
+        let fmt = SlotFormat::X2Rgb10;
+        let src = vk.alloc_slot(fmt, w, h).expect("staging slot");
+        let dst = vk.alloc_slot(fmt, out.0, out.1).expect("NVENC slot");
+        let picture: Vec<u8> = (0..w * h)
+            .flat_map(|i| ((code(i % w, i / w) * 0x0010_0401) | 0xC000_0000).to_le_bytes())
+            .collect();
+        let (row, rows) = (w as usize * 4, h as usize);
+        // SAFETY: `src` is the live staging slot above, `rows` rows of `pitch >= row`; the caller
+        // made the shared context current.
+        unsafe { cuda::write_plane_from_host(src.ptr, src.pitch, &picture, row, rows) }
+            .expect("upload the staging slot");
+        vk.reframe(&src, &dst, fmt, [0, 0, w, h], out, pq)
+            .expect("reframe");
+        let got = cuda::read_plane_to_host(dst.ptr, dst.pitch, out.0 as usize * 4, out.1 as usize)
+            .expect("read the NVENC slot");
+        got.chunks_exact(4)
+            .map(|px| {
+                let v = u32::from_le_bytes(px.try_into().unwrap());
+                [(v >> 20) & 0x3FF, (v >> 10) & 0x3FF, v & 0x3FF]
+            })
+            .collect()
+    }
+
+    /// Hardware: one-pixel white lines at 203 nits on black, every fourth column and row, scaled
+    /// down 1.5x and 2x. The picture keeps its mean light, no pixel passes the brightest input,
+    /// and a 1:1 reframe keeps every code.
     #[test]
-    #[ignore = "requires an NVIDIA GPU + driver — run on the RTX box (.21)"]
-    fn an_nv12_pointer_colours_chroma_by_the_pixels_it_covers() {
+    #[ignore = "requires an NVIDIA GPU + driver"]
+    fn a_pq_picture_is_scaled_in_light() {
+        /// ST 2084 code to nits.
+        fn nits(code: u32) -> f64 {
+            let p = (f64::from(code) / 1023.0).powf(32.0 / 2523.0);
+            let (c1, c2, c3) = (107.0 / 128.0, 2413.0 / 128.0, 2392.0 / 128.0);
+            10_000.0 * ((p - c1).max(0.0) / (c2 - c3 * p)).powf(16384.0 / 2610.0)
+        }
+        const WHITE: u32 = 594;
         cuda::make_current().expect("shared CUDA context current");
         let mut vk = VkSlotBlend::new(true).expect("Vulkan slot device");
-        let (w, h) = (32u32, 16u32);
+        let lines = |x: u32, y: u32| if x % 4 == 0 || y % 4 == 0 { WHITE } else { 0 };
+        let (w, h) = (192u32, 96u32);
+        let mean_in = (0..w * h).map(|i| nits(lines(i % w, i / w))).sum::<f64>() / f64::from(w * h);
+        for (out, step) in [((128u32, 64u32), 1.5), ((96, 48), 2.0)] {
+            let got = reframe_10bit(&mut vk, (w, h), out, true, lines);
+            let mean = got.iter().map(|px| nits(px[0])).sum::<f64>() / got.len() as f64;
+            let top = got.iter().flatten().max().unwrap();
+            println!("step {step}: mean {mean:.1} of {mean_in:.1} nits, brightest code {top}");
+            assert!((mean / mean_in - 1.0).abs() < 0.2, "step {step}: {mean}");
+            assert!(*top <= WHITE, "step {step}: code {top}");
+        }
+        let ramp = |x: u32, y: u32| (y * 64 + x) % 1024;
+        let same = reframe_10bit(&mut vk, (64, 16), (64, 16), true, ramp);
+        assert!((0..1024u32).all(|c| same[c as usize] == [c; 3]), "1:1");
+        vk.free_slots();
+    }
+
+    /// Hardware: one vertical edge in luma and left-sited chroma, scaled down 1.5x and 2x. In the
+    /// scaled NV12 picture the two edges still sit on one line, to 0.05 pixel.
+    #[test]
+    #[ignore = "requires an NVIDIA GPU + driver"]
+    fn scaled_nv12_chroma_stays_on_the_luma_edge() {
+        /// Where the edge in `row` sits: the mean of the steps between neighbours, by height.
+        /// Sample `k` sits `at(k)` luma pixels from the left.
+        fn edge(row: &[u8], at: impl Fn(usize) -> f64) -> f64 {
+            let rise = f64::from(row[row.len() - 1]) - f64::from(row[0]);
+            row.windows(2)
+                .enumerate()
+                .map(|(k, v)| (at(k) + at(k + 1)) / 2.0 * (f64::from(v[1]) - f64::from(v[0])))
+                .sum::<f64>()
+                / rise
+        }
+        cuda::make_current().expect("shared CUDA context current");
+        let mut vk = VkSlotBlend::new(true).expect("Vulkan slot device");
+        let (w, h, middle) = (192usize, 48usize, 97.0);
+        let ramp = |x: f64| (128.0 + ((x - middle) * 16.0).clamp(-64.0, 64.0)).round() as u8;
+        let luma = |k: usize| k as f64 + 0.5;
+        let chroma = |k: usize| 2.0 * k as f64 + 0.5;
+        for (out, step) in [((128u32, 32u32), 1.5), ((96, 24), 2.0)] {
+            let src = vk
+                .alloc_slot(SlotFormat::Nv12, w as u32, h as u32)
+                .expect("staging slot");
+            let dst = vk
+                .alloc_slot(SlotFormat::Nv12, out.0, out.1)
+                .expect("NVENC slot");
+            let y_row: Vec<u8> = (0..w).map(|k| ramp(luma(k))).collect();
+            let uv_row: Vec<u8> = (0..w).map(|k| ramp(chroma(k / 2))).collect();
+            let picture = [y_row.repeat(h), uv_row.repeat(h / 2)].concat();
+            // SAFETY: `src` is the live staging slot above, whose NV12 layout holds `h * 3 / 2`
+            // rows of `pitch >= w`; the test made the shared context current.
+            unsafe { cuda::write_plane_from_host(src.ptr, src.pitch, &picture, w, h * 3 / 2) }
+                .expect("upload the staging slot");
+            let crop = [0, 0, w as u32, h as u32];
+            vk.reframe(&src, &dst, SlotFormat::Nv12, crop, out, false)
+                .expect("reframe");
+            let (ow, oh) = (out.0 as usize, out.1 as usize);
+            let got = cuda::read_plane_to_host(dst.ptr, dst.pitch, ow, oh * 3 / 2)
+                .expect("read the NVENC slot");
+            let y = edge(&got[..ow], luma);
+            let u: Vec<u8> = got[ow * oh..ow * (oh + 1)]
+                .iter()
+                .copied()
+                .step_by(2)
+                .collect();
+            let u = edge(&u, chroma);
+            println!("step {step}: luma edge at {y:.3}, chroma edge at {u:.3}");
+            assert!(
+                (y - middle / step).abs() < 0.05,
+                "step {step}: luma at {y:.3}"
+            );
+            assert!((u - y).abs() < 0.05, "step {step}: {u:.3} against {y:.3}");
+        }
+        vk.free_slots();
+    }
+
+    /// Hardware: a one-row red pointer on a grey NV12 slot colours a chroma sample by the
+    /// picture's weights: [1 2 1] of eight, the left column clamped at the surface's edge.
+    #[test]
+    #[ignore = "requires an NVIDIA GPU + driver — run on the RTX box (.21)"]
+    fn an_nv12_pointer_colours_chroma_by_the_picture_weights() {
+        cuda::make_current().expect("shared CUDA context current");
+        let mut vk = VkSlotBlend::new(true).expect("Vulkan slot device");
+        let (w, h) = (64u32, 16u32);
         let slot = vk.alloc_slot(SlotFormat::Nv12, w, h).expect("slot");
         let rows = SlotFormat::Nv12.rows(h) as usize;
-        for (cw, want) in [(1u32, 159u8), (2, 191)] {
+        // The pointer's column and width, then samples as (their column, eighths covered).
+        for (ox, cw, samples) in [
+            (8i32, 1u32, [(6usize, 0u8), (8, 2), (10, 0)]),
+            (8, 2, [(6, 0), (8, 3), (10, 1)]),
+            (9, 1, [(8, 1), (10, 1), (12, 0)]),
+            (0, 1, [(0, 3), (2, 0), (4, 0)]),
+            (-3, 4, [(0, 3), (2, 0), (4, 0)]),
+            // The sample past the pointer is in the ninth span: a second group of the dispatch.
+            (0, 32, [(0, 4), (32, 1), (34, 0)]),
+            (63, 1, [(60, 0), (62, 1), (0, 0)]),
+        ] {
             // SAFETY: `slot` is the live slot above, `rows` rows of `pitch`; the test made the
             // shared context current.
             unsafe {
@@ -1647,13 +1809,20 @@ mod tests {
                 cuda::write_plane_from_host(slot.ptr, slot.pitch, &grey, slot.pitch, rows)
             }
             .expect("paint the slot");
-            vk.upload_cursor(&[255, 0, 0, 255].repeat(cw as usize), cw, 1);
-            vk.blend_ref(&slot, SlotFormat::Nv12, w, cw, 1, 8, 4)
+            vk.upload_cursor(&[255, 0, 0, 255].repeat(cw as usize), cw, 1, false);
+            vk.blend_ref(&slot, SlotFormat::Nv12, w, cw, 1, ox, 4)
                 .expect("blend");
             let got = cuda::read_plane_to_host(slot.ptr, slot.pitch, slot.pitch, rows)
                 .expect("read the slot");
-            let v = got[slot.pitch * (h as usize + 2) + 9];
-            assert!(v.abs_diff(want) <= 1, "{cw} pixels: V {v}, want {want}");
+            for (column, eighths) in samples {
+                let v = got[slot.pitch * (h as usize + 2) + column + 1];
+                // Red's V is 255 at full range.
+                let want = 128.0 + 127.0 * f64::from(eighths) / 8.0;
+                assert!(
+                    (f64::from(v) - want).abs() <= 1.0,
+                    "{cw} wide at {ox}, sample {column}: V {v}, want {want}"
+                );
+            }
         }
     }
 
@@ -1678,6 +1847,10 @@ mod tests {
 
         let (_, gx, gy) = geo(SlotFormat::Yuv444, 32, 32, 13, 0).unwrap();
         assert_eq!((gx, gy), (2, 4)); // 9 spans → 2 groups; 32 rows → 4 groups
+
+        // 32 px from 0 fill 8 spans. NV12's chroma sample at column 32 needs a ninth.
+        assert_eq!(geo(SlotFormat::Nv12, 32, 32, 0, 0).unwrap().1, 2);
+        assert_eq!(geo(SlotFormat::Yuv444, 32, 32, 0, 0).unwrap().1, 1);
     }
 
     /// Negative `ox` anchors spans with floor alignment (`>>` on signed),
