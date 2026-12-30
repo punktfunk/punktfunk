@@ -4,6 +4,7 @@
 //! - Nothing jumps: no side of a thing changes its speed by more than a spring or a finger does. So
 //!   a spring that gets a new goal keeps its speed.
 //! - Nothing blinks, and no focus plate comes from nowhere.
+//! - Nothing but the end of the screen cuts a plate on its way from one scroll to another.
 //! - A plate that has come to rest on a thing stays on it, wherever that thing goes.
 //! - What rests stands on whole pixels.
 //!
@@ -55,6 +56,11 @@ impl Rules {
             now.insert(format!("plate {}", p.id), (p.rect, p.shown));
         }
         let mut broken = Vec::new();
+        for p in crate::render::drawn() {
+            if p.cut_on_its_way() {
+                broken.push((format!("plate {} is cut on its way", p.id), p.shown));
+            }
+        }
         for (name, (rect, opacity)) in &now {
             let plate = name.starts_with("plate");
             let Some((last, had)) = self.was[1].get(name) else {

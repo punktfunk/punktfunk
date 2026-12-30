@@ -1172,8 +1172,14 @@ impl<'a> Walk<'a> {
             self.drew(clip);
         }
         let (canvas, ui, k) = (self.canvas, self.ui, self.k);
+        // The layer that the ends fade in is hardly larger than the viewport: it would cut a plate that
+        // is on its way in, so that one is drawn under it.
+        let mut plate = self.step_plate(&inner);
+        if self.plate.arriving() {
+            self.draw_plate(&inner, plate.take());
+        }
         let mut inside = || {
-            self.plate(&inner);
+            self.draw_plate(&inner, plate);
             canvas.save();
             canvas.clip_rect(clip, None, true);
             self.children(node, &inner, look);
@@ -1208,15 +1214,26 @@ impl<'a> Walk<'a> {
         std::iter::successors(self.nodes.parent(node), |n| self.nodes.parent(*n)).find(holds)
     }
 
-    /// Steps and draws the focus plate in the view that the focused node stands in. With no focus
-    /// it fades out in the view it was in, and goes where that one's content goes.
+    /// Steps and draws the focus plate where it lies on what is in `view`.
     fn plate(&mut self, view: &View) {
+        let plate = self.step_plate(view);
+        self.draw_plate(view, plate);
+    }
+
+    /// Steps the focus plate in the view that the focused node stands in, and says what cuts it there
+    /// and how strong it is. With no focus it fades out in the view it was in, and goes where that
+    /// one's content goes. The surface it left draws what of it still lies there.
+    fn step_plate(&mut self, view: &View) -> Option<(Option<Rect>, f32)> {
         let on = self.focus.filter(|_| !self.rests);
         let on = on.map(|(on, _)| on).filter(|on| !self.get(*on).bare);
         let (canvas, ui, k) = (self.canvas, self.pass.ui, self.k as f32);
         let space = view.ground.map(id);
         if space != on.map_or(self.lost, |on| self.ground(on).map(id)) {
-            return;
+            if let Some(card) = view.round.filter(|_| space == self.plate.from()) {
+                let ui = &self.ui.dim(self.carried.shown);
+                self.plate.draw_part(canvas, card, k, ui.reduced_ui, ui);
+            }
+            return None;
         }
         let mut strength = view.strength;
         // Where the content of what it lies on starts on screen, and how far that went.
@@ -1283,23 +1300,76 @@ impl<'a> Walk<'a> {
             }
             false => (view.clip, strength),
         };
-        let (speed, ui) = (goes, &self.ui.dim(shown));
         *self.carried = Carried {
             at,
-            speed,
+            speed: goes,
             strength,
             shown,
         };
+        Some((clip, shown))
+    }
+
+    /// Draws the focus plate in `view` as [`Self::step_plate`] said.
+    fn draw_plate(&mut self, view: &View, plate: Option<(Option<Rect>, f32)>) {
+        let Some((clip, shown)) = plate else {
+            return;
+        };
+        let (canvas, ui, k) = (self.canvas, &self.ui.dim(shown), self.k as f32);
         let round = view.round.filter(|_| !self.plate.arriving());
         if let Some(round) = round {
             canvas.save();
             canvas.clip_rrect(round, None, true);
         }
-        self.plate.draw(canvas, clip, k, ui.reduced_ui, ui);
+        let later = self.left_later(view);
+        self.plate.draw(canvas, clip, later, k, ui.reduced_ui, ui);
         if round.is_some() {
             canvas.restore();
         }
         self.drew_plate();
+    }
+
+    /// The dark plate that the focus plate comes from, in what the canvas draws in now, where that is
+    /// drawn after what is in `view` and would cover the focus plate.
+    fn left_later(&self, view: &View) -> Option<RRect> {
+        let from = NodeId::from(self.plate.from()?.0);
+        self.nodes.get_node_context(from)?;
+        let up = std::iter::successors(Some(from), |n| self.nodes.parent(*n));
+        let up: Vec<NodeId> = up.collect();
+        if up.last() != Some(&self.root) || up.iter().any(|n| self.get(*n).gone()) {
+            return None;
+        }
+        let card = *up
+            .iter()
+            .find(|n| self.get(**n).dark && self.get(**n).cut.is_some())?;
+        if self.turn(card) <= self.turn(view.ground.unwrap_or(self.root)) {
+            return None;
+        }
+        let (rect, scale) = stands(self.nodes, card, None);
+        let round = (self.get(card).cut? * self.k) as f32 * scale;
+        let rect = rect.with_offset((self.all.left, self.all.top));
+        RRect::new_rect_xy(rect, round, round).transform(&view.moved.invert()?)
+    }
+
+    /// When `node` is drawn: before each node whose turn is greater, and before what it holds.
+    fn turn(&self, node: NodeId) -> Vec<usize> {
+        let mut turn = Vec::new();
+        let mut at = node;
+        loop {
+            // What stands over the trays is drawn after all of the tree.
+            if let Some(i) = self.apart.iter().position(|a| a.0 == at) {
+                turn.push(i + 1);
+                break;
+            }
+            let Some(up) = self.nodes.parent(at) else {
+                turn.push(0);
+                break;
+            };
+            let all = 0..self.nodes.child_count(up);
+            turn.extend(all.filter(|i| self.nodes.child_at_index(up, *i) == Ok(at)));
+            at = up;
+        }
+        turn.reverse();
+        turn
     }
 
     /// The parts that the painter of `n` tells apart, drawn with `look`.

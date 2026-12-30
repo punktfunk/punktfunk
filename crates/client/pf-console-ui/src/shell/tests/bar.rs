@@ -657,6 +657,55 @@ fn a_mouse_works_the_hosts_sheet() {
     assert_eq!(s.host_in_use().unwrap().name, "Office Tower");
 }
 
+/// The focus plate is whole in every frame of its way from a host to the options and back, in a list
+/// that scrolls too: its rim is bright along all of its top edge, also over the options, which go.
+#[test]
+fn the_plate_is_whole_between_a_host_and_its_options() {
+    for n in [2, 9] {
+        let (mut s, console) = console(home(), 2);
+        let host = s.hosts[1].clone();
+        let named = |i: usize| HostRow {
+            key: format!("cc{i}"),
+            fp_hex: format!("cc{i}"),
+            id: Some(format!("cc{i}")),
+            ..host.clone()
+        };
+        console.set_hosts((0..n).map(named).collect());
+        open(&mut s, "host");
+        go(&mut s, MenuDir::Down);
+        let d = Dump::blind((1280, 800), None);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        for ev in [MenuEvent::Secondary, MenuEvent::Back] {
+            s.handle_menu(ev);
+            for frame in 0..20 {
+                crate::render::frame_begins();
+                draw(&mut s, &d, &mut surface, 1);
+                assert_eq!(
+                    crate::render::cut_plates(),
+                    [],
+                    "{n} hosts, {ev:?}, {frame}"
+                );
+                let plates = crate::render::drawn();
+                let plate = plates.iter().find(|p| p.shown == 1.0).expect("it is there");
+                let pixels = surface.peek_pixels().unwrap();
+                let bright = |x: i32| {
+                    let top = plate.plate.top as i32;
+                    let light = |y| skia_safe::Color4f::from(pixels.get_color((x, y))).r;
+                    (top - 1..top + 3).map(light).fold(0.0, f32::max)
+                };
+                let (left, right) = (
+                    plate.plate.left + plate.round,
+                    plate.plate.right - plate.round,
+                );
+                let least = (left as i32 + 1..right as i32)
+                    .map(bright)
+                    .fold(1.0, f32::min);
+                assert!(least > 0.5, "{n} hosts, {ev:?}, {frame}: {least}");
+            }
+        }
+    }
+}
+
 /// The bar shows a face where the host has two people or more.
 #[test]
 fn a_host_with_one_profile_has_no_face() {
@@ -690,12 +739,20 @@ fn dump_shell() {
     open(&mut s, "host");
     save(&mut s, "shell-hosts");
     go(&mut s, MenuDir::Down);
-    press(&mut s, MenuEvent::Secondary);
+    let flight = |s: &mut Shell, ev: MenuEvent, name: &str| {
+        let mut surface = d.surface();
+        s.handle_menu(ev);
+        for i in 1..4 {
+            draw(s, &d, &mut surface, 2);
+            d.save(&mut surface, &format!("shell-flight-{name}-{i}"));
+        }
+    };
+    flight(&mut s, MenuEvent::Secondary, "to");
     save(&mut s, "shell-options");
     (0..4).for_each(|_| _ = go(&mut s, MenuDir::Down));
     press(&mut s, MenuEvent::Confirm);
     save(&mut s, "shell-options-armed");
-    press(&mut s, MenuEvent::Back);
+    flight(&mut s, MenuEvent::Back, "back");
     press(&mut s, MenuEvent::Back);
     open(&mut s, "person");
     save(&mut s, "shell-people");
