@@ -150,6 +150,7 @@ final class SessionModel: ObservableObject {
         liveConnections.removeAll()
         // A close waits out plane polls of 100–200 ms. 3 s bounds a wedged one.
         _ = closing.wait(timeout: .now() + 3)
+        ClipboardSync.quit()
     }
     #endif
     /// The launched title whose game is not up yet: its cover flies out of the shelf tile at the
@@ -1828,14 +1829,16 @@ final class SessionModel: ObservableObject {
         flash(\.filesOff, host, for: SessionNotices.askSeconds)
     }
 
-    /// Open the page of System Settings that allows it. The files paste as soon as it is on.
+    /// Open the page of System Settings that allows it. The files paste as soon as it is on. Left
+    /// off, the next copy says so again.
     func openFilesSettings() {
         notices.filesOff.clear()
+        notices.filesOffSaid = false
         let page = "x-apple.systempreferences:com.apple.ExtensionsPreferences"
             + "?extensionPointIdentifier=com.apple.fileprovider-nonui"
         guard let url = URL(string: page) else { return }
         Task {
-            await clipboardSync?.listFiles()
+            await clipboardSync?.offerFilesSwitch()
             NSWorkspace.shared.open(url)
         }
     }

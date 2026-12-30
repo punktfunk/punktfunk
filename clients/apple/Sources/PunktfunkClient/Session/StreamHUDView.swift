@@ -153,9 +153,8 @@ struct StreamBadgeStack: View {
                     mute: { model.dismissVrrWarning(forever: true) }
                 ).transition(Self.pop)
             }
-            // The host's copied files can't be pasted until macOS allows it. Shown without the
-            // capture too: it is the free pointer that presses the button.
-            if let host = model.notices.filesOff.value {
+            // The host's copied files can't be pasted until macOS allows it.
+            if captureEnabled, let host = model.notices.filesOff.value {
                 MacAskBadge(
                     text: L10n.appleFilesOff(host: host), answer: L10n.appleFilesOffOpen,
                     act: { model.openFilesSettings() }, mute: { model.muteFilesOff() }

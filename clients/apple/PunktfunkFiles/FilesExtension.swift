@@ -14,10 +14,12 @@ import UniformTypeIdentifiers
 final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, NSFileProviderServicing {
     private let domain: NSFileProviderDomain
     private let link: AppLink
-    fileprivate let listing: CopyListing
+    private let names: ItemNames
+    private let listing: CopyListing
 
     required init(domain: NSFileProviderDomain) {
         self.domain = domain
+        names = ItemNames(domain: domain.identifier.rawValue)
         let link = AppLink(domain: domain.identifier.rawValue)
         self.link = link
         listing = CopyListing { path, answer in
@@ -44,19 +46,19 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, NSFileP
         for identifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest,
         completionHandler: @escaping (NSFileProviderItem?, Error?) -> Void
     ) -> Progress {
-        guard let path = FileItem.path(identifier) else {
+        guard let path = names.path(identifier) else {
             completionHandler(nil, NSFileProviderError(.noSuchItem))
             return Progress()
         }
         guard !path.isEmpty else {
-            completionHandler(FileItem.root, nil)
+            completionHandler(names.item(path, FileItem.root), nil)
             return Progress()
         }
-        listing.item(path) { found in
+        listing.item(path) { [names] found in
             switch found {
             case .none: completionHandler(nil, NSFileProviderError(.serverUnreachable))
             case .some(.none): completionHandler(nil, NSFileProviderError(.noSuchItem))
-            case .some(.some(let item)): completionHandler(FileItem(path, item), nil)
+            case .some(.some(let item)): completionHandler(names.item(path, item), nil)
             }
         }
         return Progress()
@@ -68,7 +70,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, NSFileP
         completionHandler: @escaping (URL?, NSFileProviderItem?, Error?) -> Void
     ) -> Progress {
         let whole = Progress(totalUnitCount: 1)
-        guard let path = FileItem.path(itemIdentifier), !path.isEmpty else {
+        guard let path = names.path(itemIdentifier), !path.isEmpty else {
             completionHandler(nil, nil, NSFileProviderError(.noSuchItem))
             return whole
         }
@@ -95,23 +97,29 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, NSFileP
         return whole
     }
 
-    /// Moves the file `name` out of the app's inbox, to where macOS takes it from.
+    /// Moves the file `name` out of the app's inbox, to where macOS takes it from. The host may
+    /// have a folder at `path` by now, which is no file's contents.
     private func take(_ name: String, of path: String) throws -> (URL, FileItem) {
         guard let from = link.inbox?.appendingPathComponent(name),
               let manager = NSFileProviderManager(for: domain)
         else { throw NSFileProviderError(.serverUnreachable) }
         let file = try manager.temporaryDirectoryURL().appendingPathComponent(name)
         try FileManager.default.moveItem(at: from, to: file)
-        let found = try file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let found = try file.resourceValues(
+            forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+        guard found.isRegularFile == true else {
+            try? FileManager.default.removeItem(at: file)
+            throw NSFileProviderError(.noSuchItem)
+        }
         let item = CopiedItem(
             name: CopyListing.split(path).name, folder: false, size: UInt64(found.fileSize ?? 0))
-        return (file, FileItem(path, item, modified: found.contentModificationDate))
+        return (file, names.item(path, item, modified: found.contentModificationDate))
     }
 
     func enumerator(
         for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest
     ) throws -> NSFileProviderEnumerator {
-        FolderEnumerator(of: containerItemIdentifier, listing)
+        FolderEnumerator(of: names.path(containerItemIdentifier), names, listing)
     }
 
     // MARK: A copy takes no changes
@@ -219,33 +227,46 @@ private final class AppLink: NSObject, NSFileProviderServiceSource, NSXPCListene
     }
 }
 
+/// What macOS calls the items of one copy.
+private struct ItemNames {
+    let domain: String
+
+    /// The path an identifier stands for, or nil for the trash and other places a copy lacks.
+    func path(_ identifier: NSFileProviderItemIdentifier) -> String? {
+        identifier == .rootContainer ? "" : CopyLink.path(identifier.rawValue, in: domain)
+    }
+
+    private func identifier(_ path: String) -> NSFileProviderItemIdentifier {
+        guard !path.isEmpty, let sealed = try? CopyLink.identifier(path, in: domain)
+        else { return .rootContainer }
+        return NSFileProviderItemIdentifier(sealed)
+    }
+
+    func item(_ path: String, _ item: CopiedItem, modified: Date? = nil) -> FileItem {
+        FileItem(
+            item, identifier(path), in: identifier(CopyListing.split(path).folder),
+            modified: modified)
+    }
+}
+
 /// A file or folder of a copy.
 private final class FileItem: NSObject, NSFileProviderItem {
-    static let root = FileItem("", CopiedItem(name: "Punktfunk", folder: true, size: 0))
+    static let root = CopiedItem(name: "Punktfunk", folder: true, size: 0)
 
-    private let path: String
     private let item: CopiedItem
+    let itemIdentifier: NSFileProviderItemIdentifier
+    let parentItemIdentifier: NSFileProviderItemIdentifier
     let contentModificationDate: Date?
 
-    init(_ path: String, _ item: CopiedItem, modified: Date? = nil) {
-        self.path = path
+    init(
+        _ item: CopiedItem, _ identifier: NSFileProviderItemIdentifier,
+        in parent: NSFileProviderItemIdentifier, modified: Date?
+    ) {
         self.item = item
+        (itemIdentifier, parentItemIdentifier) = (identifier, parent)
         contentModificationDate = modified
     }
 
-    private static func identifier(_ path: String) -> NSFileProviderItemIdentifier {
-        path.isEmpty ? .rootContainer : NSFileProviderItemIdentifier(CopyLink.identifier(path))
-    }
-
-    /// The path an identifier stands for, or nil for the trash and other places a copy lacks.
-    static func path(_ identifier: NSFileProviderItemIdentifier) -> String? {
-        identifier == .rootContainer ? "" : CopyLink.path(identifier.rawValue)
-    }
-
-    var itemIdentifier: NSFileProviderItemIdentifier { Self.identifier(path) }
-    var parentItemIdentifier: NSFileProviderItemIdentifier {
-        Self.identifier(CopyListing.split(path).folder)
-    }
     var filename: String { item.name }
     var contentType: UTType {
         item.folder
@@ -258,6 +279,12 @@ private final class FileItem: NSObject, NSFileProviderItem {
     var fileSystemFlags: NSFileProviderFileSystemFlags {
         item.folder ? [.userReadable, .userWritable, .userExecutable] : [.userReadable, .userWritable]
     }
+    /// Marks it as a download, so macOS checks a program before it first opens. macOS takes the
+    /// mark because `Info.plist` names it.
+    var extendedAttributes: [String: Data] { ["com.apple.quarantine": Self.mark] }
+    /// The flags of a download, the time in hex and who brought it.
+    private static let mark = Data(
+        "0081;\(String(Int(Date().timeIntervalSince1970), radix: 16));Punktfunk;".utf8)
     var documentSize: NSNumber? { item.folder ? nil : NSNumber(value: item.size) }
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(contentVersion: Data([1]), metadataVersion: Data([1]))
@@ -269,11 +296,11 @@ private final class FolderEnumerator: NSObject, NSFileProviderEnumerator {
     /// Items one call hands over: macOS allows about a hundred times its suggested page.
     private static let batch = 1000
     private let path: String?
+    private let names: ItemNames
     private let listing: CopyListing
 
-    init(of container: NSFileProviderItemIdentifier, _ listing: CopyListing) {
-        path = FileItem.path(container)
-        self.listing = listing
+    init(of path: String?, _ names: ItemNames, _ listing: CopyListing) {
+        (self.path, self.names, self.listing) = (path, names, listing)
     }
 
     func invalidate() {}
@@ -283,14 +310,14 @@ private final class FolderEnumerator: NSObject, NSFileProviderEnumerator {
     ) {
         // The working set and the trash of a copy are empty.
         guard let path else { return observer.finishEnumerating(upTo: nil) }
-        listing.items(path) { items in
+        listing.items(path) { [names] items in
             guard let items else {
                 return observer.finishEnumeratingWithError(NSFileProviderError(.serverUnreachable))
             }
             for start in stride(from: 0, to: items.count, by: Self.batch) {
                 observer.didEnumerate(
                     items[start..<min(start + Self.batch, items.count)].map {
-                        FileItem(CopyListing.join(path, $0.name), $0)
+                        names.item(CopyListing.join(path, $0.name), $0)
                     })
             }
             observer.finishEnumerating(upTo: nil)

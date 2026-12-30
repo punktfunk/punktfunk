@@ -76,8 +76,10 @@ final class ClipboardFilesTests: XCTestCase {
             changeCount += 1
             return changeCount
         }
-        func installFiles(_ urls: [URL]) -> Int {
-            placed.append(urls.map(\.lastPathComponent))
+        func installFiles(
+            _ urls: [URL], utis: [String], fetch: @escaping ClipboardFetch
+        ) -> Int {
+            placed.append(urls.map(\.lastPathComponent) + utis)
             changeCount += 1
             return changeCount
         }
@@ -101,7 +103,7 @@ final class ClipboardFilesTests: XCTestCase {
         func show(_ seq: UInt32, _ shown: @escaping @Sendable (ShownFiles) -> Void) {
             lock.withLock { asked[seq] = shown }
         }
-        func list() async {}
+        func offerSwitch() async {}
         func stop() { lock.withLock { ended = true } }
         /// Answers for offer `seq` once the sync has asked.
         func answer(_ seq: UInt32, _ files: ShownFiles) {
@@ -244,14 +246,24 @@ final class ClipboardFilesTests: XCTestCase {
         host.send(.remoteOffer(seq: seq, kinds: mimes.map { .init(mime: $0) }))
     }
 
-    /// The text is there at once, for a paste before the files are. The host hears of neither.
-    func testShownFilesReplaceTheTextOfTheirOffer() {
+    /// Waits until the sync has looked for shown files and placed them.
+    private func looked(_ host: FakeHost) {
+        let (seen, deadline) = (host.polled, Date(timeIntervalSinceNow: 5))
+        while host.polled < seen + 3, Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
+    }
+
+    /// The text is there at once, for a paste before the files are, and stays for a text field.
+    /// The host hears of neither.
+    func testShownFilesJoinTheTextOfTheirOffer() {
         let (host, pasteboard, show) = (FakeHost(), FakePasteboard(types: []), FakeShow())
         let sync = ClipboardSync(wire: host, pasteboard: pasteboard, copies: show)
         sync.start()
         hostCopies(1, [text, ClipboardFormats.files], on: host)
         show.answer(1, shown)
-        XCTAssertEqual(pasteboard.placed, [["public.utf8-plain-text"], ["a.pdf", "Trip"]])
+        looked(host)
+        XCTAssertEqual(
+            pasteboard.placed,
+            [["public.utf8-plain-text"], ["a.pdf", "Trip", "public.utf8-plain-text"]])
         sync.stop()
         // Nothing can read the files after the stream.
         XCTAssertEqual(pasteboard.clears, 1)
@@ -268,10 +280,12 @@ final class ClipboardFilesTests: XCTestCase {
         hostCopies(2, [ClipboardFormats.files], on: host)
         show.answer(2, .files([]))
         show.answer(1, shown)
+        looked(host)
         XCTAssertEqual(pasteboard.placed, [])
         // The person copies on this device.
         pasteboard.changeCount += 1
         show.answer(2, shown)
+        looked(host)
         XCTAssertEqual(pasteboard.placed, [])
         sync.stop()
         show.answer(2, shown)
@@ -290,6 +304,7 @@ final class ClipboardFilesTests: XCTestCase {
         wait(for: [said], timeout: 5)
         XCTAssertEqual(pasteboard.placed, [])
         show.answer(1, shown)
+        looked(host)
         XCTAssertEqual(pasteboard.placed, [["a.pdf", "Trip"]])
         sync.stop()
     }

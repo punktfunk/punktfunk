@@ -94,21 +94,76 @@ final class ClipboardPasteboardTests: XCTestCase {
         }
     }
 
+    /// The Mac's pasteboard, saying when a write has ended. `NSPasteboard` can crash when a test
+    /// looks at it while the sync's thread writes.
+    private final class WatchedPasteboard: ClipboardPasteboard, @unchecked Sendable {
+        private let inner: AppKitPasteboard
+        private let lock = NSLock()
+        private var last = (count: 0, files: 0)
+        init(_ board: NSPasteboard) { inner = AppKitPasteboard(board) }
+
+        /// The change count of the last write that ended, and how many files it placed.
+        var landed: (count: Int, files: Int) { lock.withLock { last } }
+        private func land(_ count: Int, files: Int = 0) -> Int {
+            lock.withLock { last = (count, files) }
+            return count
+        }
+
+        var changeCount: Int { inner.changeCount }
+        var typeIdentifiers: [String] { inner.typeIdentifiers }
+        var offersFiles: Bool { inner.offersFiles }
+        var fileURLs: [URL] { inner.fileURLs }
+        func read(wire: String) -> Data? { inner.read(wire: wire) }
+        func installLazy(utis: [String], fetch: @escaping ClipboardFetch) -> Int {
+            land(inner.installLazy(utis: utis, fetch: fetch))
+        }
+        func installFiles(
+            _ urls: [URL], utis: [String], fetch: @escaping ClipboardFetch
+        ) -> Int {
+            land(inner.installFiles(urls, utis: utis, fetch: fetch), files: urls.count)
+        }
+        func installResolved(_ items: [(uti: String, data: Data)]) -> Int {
+            land(inner.installResolved(items))
+        }
+        func clear() -> Int { land(inner.clear()) }
+        var resolvesPendingOfferOnTeardown: Bool { inner.resolvesPendingOfferOnTeardown }
+        func startObserving(onActivate: @escaping () -> Void) {
+            inner.startObserving(onActivate: onActivate)
+        }
+        func stopObserving() { inner.stopObserving() }
+    }
+    private var watched: WatchedPasteboard?
+
     private static let text = "text/plain;charset=utf-8"
     private static let rtf = "text/rtf"
 
-    /// Runs `body` on a pasteboard of its own, once it carries a host copy of text and RTF: the
-    /// person's clipboard is not touched.
-    private func withHostCopy(_ body: (StallingHost, NSPasteboard) -> Void) {
+    /// Shows the same files for every copy, at once.
+    private final class Showing: CopyShow {
+        private let files: [URL]
+        init(_ files: [URL]) { self.files = files }
+        func show(_ seq: UInt32, _ shown: @escaping @Sendable (ShownFiles) -> Void) {
+            shown(.files(files))
+        }
+        func offerSwitch() async {}
+        func stop() {}
+    }
+
+    /// Runs `body` on a pasteboard of its own, once it carries a host copy of text and RTF, or of
+    /// `files` with them: the person's clipboard is not touched.
+    private func withHostCopy(
+        files: [URL] = [], _ body: (StallingHost, NSPasteboard) -> Void
+    ) {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let host = StallingHost()
-        let sync = ClipboardSync(wire: host, pasteboard: AppKitPasteboard(board))
+        let watched = WatchedPasteboard(board)
+        self.watched = watched
+        let sync = ClipboardSync(wire: host, pasteboard: watched, copies: Showing(files))
         sync.start()
         defer { sync.stop() }
-        host.send(.remoteOffer(
-            seq: 1, kinds: [.init(mime: Self.text), .init(mime: Self.rtf)]))
-        poll { board.types?.contains(.string) == true }
+        let mimes = [Self.text, Self.rtf] + (files.isEmpty ? [] : [ClipboardFormats.files])
+        host.send(.remoteOffer(seq: 1, kinds: mimes.map { .init(mime: $0) }))
+        poll { watched.landed.count != 0 && watched.landed.files == files.count }
         body(host, board)
     }
 
@@ -117,10 +172,9 @@ final class ClipboardPasteboardTests: XCTestCase {
         while !done(), Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
     }
 
-    /// Waits for a copy newer than change count `count`, until it can be pasted: the pasteboard is
-    /// empty for a moment after its count went up.
-    private func pollCopy(on board: NSPasteboard, after count: Int) {
-        poll { board.changeCount != count && board.types?.contains(.string) == true }
+    /// Waits until the sync has placed a copy newer than change count `count`.
+    private func pollCopy(after count: Int) {
+        poll { (watched?.landed.count ?? 0) > count }
     }
 
     /// How long `paste` holds the thread, which is the main thread for another app's paste.
@@ -143,7 +197,7 @@ final class ClipboardPasteboardTests: XCTestCase {
             XCTAssertEqual(rest, 8.25, accuracy: 1)
             XCTAssertEqual(host.cancelled.first, 1, "the host stops sending what nobody waits for")
 
-            pollCopy(on: board, after: placed)
+            pollCopy(after: placed)
             host.answerTextAtOnce(with: "fresh")
             XCTAssertEqual(board.data(forType: .string), Data("fresh".utf8))
             XCTAssertEqual(host.offered, 0, "the host's own copy is not offered back to it")
@@ -168,7 +222,7 @@ final class ClipboardPasteboardTests: XCTestCase {
             XCTAssertNil(board.data(forType: .string))
             Thread.sleep(forTimeInterval: 1)
             host.answer(1, with: "late")
-            pollCopy(on: board, after: placed)
+            pollCopy(after: placed)
             XCTAssertEqual(seconds {
                 XCTAssertEqual(board.data(forType: .string), Data("late".utf8))
             }, 0, accuracy: 0.2)
@@ -176,6 +230,22 @@ final class ClipboardPasteboardTests: XCTestCase {
             XCTAssertEqual(host.cancelled, [])
             Thread.sleep(forTimeInterval: 1)
             XCTAssertEqual(host.offered, 0, "the host's own copy is not offered back to it")
+        }
+    }
+
+    /// A text field pastes the text of copied files. When that text comes too late, the files are
+    /// still there with it.
+    func testShownFilesAndTheirTextPasteSideBySide() {
+        let files = ["/shown/a b.pdf", "/shown/Trip"].map { URL(fileURLWithPath: $0) }
+        withHostCopy(files: files) { host, board in
+            let paths = { AppKitPasteboard(board).fileURLs.map(\.path) }
+            let placed = board.changeCount
+            XCTAssertEqual(paths(), files.map(\.path))
+            XCTAssertNil(board.data(forType: .string))
+            host.answer(1, with: "late")
+            pollCopy(after: placed)
+            XCTAssertEqual(paths(), files.map(\.path))
+            XCTAssertEqual(board.data(forType: .string), Data("late".utf8))
         }
     }
 
@@ -199,7 +269,7 @@ final class ClipboardPasteboardTests: XCTestCase {
             XCTAssertNil(board.data(forType: .string))
             var placed = board.changeCount
             host.send(.remoteOffer(seq: 2, kinds: [.init(mime: Self.text)]))
-            pollCopy(on: board, after: placed)
+            pollCopy(after: placed)
             placed = board.changeCount
             host.answer(1, with: "late")
             Thread.sleep(forTimeInterval: 1.5)
@@ -219,7 +289,7 @@ final class ClipboardPasteboardTests: XCTestCase {
             XCTAssertEqual(host.fetched, [Self.rtf, Self.text])
             Thread.sleep(forTimeInterval: 0.6)
             host.answer(2, with: "text")
-            pollCopy(on: board, after: placed)
+            pollCopy(after: placed)
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
                 host.answer(1, with: "rtf")
             }
@@ -236,7 +306,7 @@ final class ClipboardPasteboardTests: XCTestCase {
             var placed = board.changeCount
             XCTAssertNil(board.data(forType: .string))
             host.refuseAll()
-            pollCopy(on: board, after: placed)
+            pollCopy(after: placed)
             XCTAssertNotEqual(board.changeCount, placed)
             placed = board.changeCount
             XCTAssertNil(board.data(forType: .string))

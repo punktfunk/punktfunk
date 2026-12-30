@@ -17,13 +17,15 @@ public struct CopiedItem: Codable, Sendable, Equatable {
     }
 
     /// Whether `name`, which the host sent, is one name and no path: this device writes a file
-    /// under it.
+    /// under it. By scalar: a slash with a combining mark after it is no slash `Character`.
     public static func plain(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+        !name.isEmpty && name != "." && name != ".."
+            && !name.unicodeScalars.contains { $0 == "/" || $0 == "\0" }
     }
 }
 
 #if os(macOS)
+import CryptoKit
 import notify
 
 /// How a file's transfer from the host ended, as the app tells its extension.
@@ -60,13 +62,26 @@ public enum CopyLink {
 
     public static func want(_ domain: String) { notify_post(wanted(domain)) }
 
-    /// The File Provider identifier of the item at `path`. The slash keeps a file's name apart
-    /// from the identifiers macOS reserves.
-    public static func identifier(_ path: String) -> String { "/" + path }
+    /// The File Provider identifier of the item at `path` in `domain`, the same each time. macOS
+    /// writes identifiers to its logs but not the domain's, so that seals the path.
+    public static func identifier(_ path: String, in domain: String) throws -> String {
+        let (key, path) = (key(domain), Data(path.utf8))
+        let nonce = Data(HMAC<SHA256>.authenticationCode(for: path, using: key)).prefix(12)
+        let sealed = try AES.GCM.seal(path, using: key, nonce: AES.GCM.Nonce(data: nonce))
+        return (nonce + sealed.ciphertext + sealed.tag).base64EncodedString()
+    }
 
-    /// The path an identifier stands for, or nil when it is none of a copied item.
-    public static func path(_ identifier: String) -> String? {
-        identifier.hasPrefix("/") ? String(identifier.dropFirst()) : nil
+    /// The path an identifier of `domain` stands for, or nil when it is none of a copied item.
+    public static func path(_ identifier: String, in domain: String) -> String? {
+        guard let bytes = Data(base64Encoded: identifier),
+              let sealed = try? AES.GCM.SealedBox(combined: bytes),
+              let path = try? AES.GCM.open(sealed, using: key(domain))
+        else { return nil }
+        return String(data: path, encoding: .utf8)
+    }
+
+    private static func key(_ domain: String) -> SymmetricKey {
+        SymmetricKey(data: SHA256.hash(data: Data(domain.utf8)))
     }
 
     /// The folder of the app group in which the app process `pid` leaves files for the extension.
@@ -128,8 +143,9 @@ public final class CopyListing: @unchecked Sendable {
 
     /// The folder a path lies in, empty for a copied item, and the last name of the path.
     public static func split(_ path: String) -> (folder: String, name: String) {
-        guard let slash = path.lastIndex(of: "/") else { return ("", path) }
-        return (String(path[..<slash]), String(path[path.index(after: slash)...]))
+        let scalars = path.unicodeScalars
+        guard let slash = scalars.lastIndex(of: "/") else { return ("", path) }
+        return (String(scalars[..<slash]), String(scalars[scalars.index(after: slash)...]))
     }
 
     public static func join(_ folder: String, _ name: String) -> String {

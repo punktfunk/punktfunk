@@ -41,15 +41,21 @@ final class CopyListingTests: XCTestCase {
     func testANameThatIsAPathIsLeftOut() {
         var got: [CopiedItem]?
         listing.items("") { got = $0 }
-        answers[0](["..", ".", "", "a/b", "a\0b"].map { CopiedItem(name: $0, folder: true, size: 0) } + [folder])
+        answers[0](["..", ".", "", "a/b", "a\0b", "../\u{301}b"].map { CopiedItem(name: $0, folder: true, size: 0) } + [folder])
         XCTAssertEqual(got, [folder])
     }
 
-    func testAPathGoesIntoAnIdentifierAndBack() {
-        for path in ["a.pdf", "Trip/NSFileProviderRootContainerItemIdentifier", "/odd"] {
-            XCTAssertEqual(CopyLink.path(CopyLink.identifier(path)), path)
+    func testAPathGoesIntoAnIdentifierAndBack() throws {
+        for path in ["a.pdf", "Trip/sub/a.pdf", "\u{FE0F} a.mp3"] {
+            let sealed = try CopyLink.identifier(path, in: "7-copy")
+            XCTAssertEqual(CopyLink.path(sealed, in: "7-copy"), path)
+            XCTAssertEqual(try CopyLink.identifier(path, in: "7-copy"), sealed)
+            // The logs of macOS hold it, for whoever reads them.
+            XCTAssertNil(CopyLink.path(sealed, in: "7-other"))
         }
-        XCTAssertNil(CopyLink.path("NSFileProviderRootContainerItemIdentifier"))
+        // A combining mark joins the slash before it into one `Character`.
+        XCTAssertTrue(CopyListing.split("Trip/\u{301}a.pdf") == ("Trip", "\u{301}a.pdf"))
+        XCTAssertNil(CopyLink.path("NSFileProviderRootContainerItemIdentifier", in: "7-copy"))
         XCTAssertEqual(CopyListing.split("Trip/sub/a.pdf").folder, "Trip/sub")
         XCTAssertEqual(CopyListing.join("", "a.pdf"), "a.pdf")
         XCTAssertEqual(CopyListing.join("Trip", "a.pdf"), "Trip/a.pdf")

@@ -2,6 +2,7 @@
 
 #if os(macOS)
 import AppKit
+import Combine
 import FileProvider
 import notify
 import os
@@ -21,10 +22,10 @@ public final class ShownCopies: CopyShow, @unchecked Sendable {
     private var copies: [ShownCopy]? = []
     /// An empty folder in the Finder's sidebar. System Settings lists an extension only when one of
     /// its folders isn't hidden, and the copies are. Unnamed, it gets the extension's name.
-    private let listing = NSFileProviderDomain(
-        identifier: NSFileProviderDomainIdentifier("\(getpid())-listing"), displayName: "")
-    /// Runs while `listing` is there, and takes it away at its end.
-    private var listed: Task<Void, Never>?
+    private let switchFolder = NSFileProviderDomain(
+        identifier: NSFileProviderDomainIdentifier("\(getpid())-switch"), displayName: "")
+    /// Runs while `switchFolder` is there, and takes it away at its end.
+    private var offering: Task<Void, Never>?
 
     init(connection: PunktfunkConnection, host: String) {
         self.connection = connection
@@ -47,29 +48,38 @@ public final class ShownCopies: CopyShow, @unchecked Sendable {
     func stop() {
         let all = lock.withLock {
             defer { copies = nil }
-            listed?.cancel()
+            offering?.cancel()
             return copies
         }
         all?.forEach { $0.remove() }
     }
 
-    /// The folder goes when the person leaves System Settings with the switch on. Any earlier, its
-    /// row there would vanish under the pointer.
-    func list() async {
-        try? await NSFileProviderManager.add(listing)
+    /// The folder goes when the person quits System Settings, or leaves it with the switch on. Any
+    /// earlier, its row there would vanish under the pointer.
+    func offerSwitch() async {
+        try? await NSFileProviderManager.add(switchFolder)
         lock.withLock {
-            guard listed == nil else { return }
-            listed = Task { [self] in
-                for await app in NSWorkspace.shared.notificationCenter
-                    .notifications(named: NSWorkspace.didDeactivateApplicationNotification)
-                    .map({ $0.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication })
-                where app?.bundleIdentifier == "com.apple.systempreferences" {
+            guard offering == nil else { return }
+            offering = Task { [self] in
+                let ended = NSWorkspace.didTerminateApplicationNotification
+                let center = NSWorkspace.shared.notificationCenter
+                let left = center.publisher(for: NSWorkspace.didDeactivateApplicationNotification)
+                    .merge(with: center.publisher(for: ended))
+                    .filter {
+                        let app = $0.userInfo?[NSWorkspace.applicationUserInfoKey]
+                        return (app as? NSRunningApplication)?.bundleIdentifier
+                            == "com.apple.systempreferences"
+                    }
+                    .map { $0.name == ended }
+                    .buffer(size: 8, prefetch: .keepFull, whenFull: .dropOldest)
+                for await quit in left.values {
+                    if quit { break }
                     if await Self.isOn() { break }
                 }
-                try? await NSFileProviderManager.remove(listing)
-                lock.withLock { listed = nil }
+                try? await NSFileProviderManager.remove(switchFolder)
+                lock.withLock { offering = nil }
             }
-            if copies == nil { listed?.cancel() }
+            if copies == nil { offering?.cancel() }
         }
     }
 
@@ -80,33 +90,51 @@ public final class ShownCopies: CopyShow, @unchecked Sendable {
 
     /// Removes the copies of app processes that ended without a stop. Call it once, at launch.
     public static func removeLeftovers() {
+        // A build of the package alone has no id to know the app's processes by.
+        guard let id = Bundle.main.bundleIdentifier else { return }
         Task.detached(priority: .utility) {
-            for domain in (try? await NSFileProviderManager.domains()) ?? []
-            where !runs(domain.identifier.rawValue) {
-                try? await NSFileProviderManager.remove(domain)
-            }
-            guard let inboxes = CopyLink.inboxes else { return }
-            let files = FileManager.default
-            for inbox in (try? files.contentsOfDirectory(atPath: inboxes.path)) ?? []
-            where !runs(inbox) {
-                try? files.removeItem(at: inboxes.appendingPathComponent(inbox))
+            await remove { pid in
+                pid != getpid()
+                    && NSRunningApplication(processIdentifier: pid)?.bundleIdentifier != id
             }
         }
     }
 
-    /// Whether another process of this app made what `name` names. A name begins with the process
-    /// id, and at launch this process has made nothing yet.
-    private static func runs(_ name: String) -> Bool {
-        guard let pid = name.split(separator: "-").first.flatMap({ pid_t($0) }), pid != getpid(),
-              let app = NSRunningApplication(processIdentifier: pid)
-        else { return false }
-        return app.bundleIdentifier == Bundle.main.bundleIdentifier
+    /// Removes this process's copies as it quits, which runs no `stop`. Waits for macOS, but not
+    /// for long: the next launch removes what is left.
+    static func quit() {
+        let gone = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            await remove { $0 == getpid() }
+            gone.signal()
+        }
+        _ = gone.wait(timeout: .now() + 2)
+    }
+
+    /// Removes the domains and inboxes of the app processes `whose` names. Their names begin with
+    /// the process id.
+    private static func remove(_ whose: (pid_t) -> Bool) async {
+        func goes(_ name: String) -> Bool {
+            name.split(separator: "-").first.flatMap { pid_t($0) }.map(whose) ?? true
+        }
+        for domain in (try? await NSFileProviderManager.domains()) ?? []
+        where goes(domain.identifier.rawValue) {
+            try? await NSFileProviderManager.remove(domain)
+        }
+        guard let inboxes = CopyLink.inboxes else { return }
+        let files = FileManager.default
+        for inbox in (try? files.contentsOfDirectory(atPath: inboxes.path)) ?? [] where goes(inbox) {
+            try? files.removeItem(at: inboxes.appendingPathComponent(inbox))
+        }
     }
 }
 
 /// One copy of the host's, and this app's answers to the files extension that shows it.
 private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
     private static let log = Logger(subsystem: "io.unom.punktfunk", category: "files")
+    /// How long the host has for one list, as long as a Linux client gives it: the first one also
+    /// opens the connection for files. The session's close waits for it.
+    private static let listWait: UInt32 = 5000
 
     private let seq: UInt32
     private let connection: PunktfunkConnection
@@ -114,8 +142,8 @@ private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
     private let lock = NSLock()
     /// One for each time macOS started the extension.
     private var links: [NSXPCConnection] = []
-    /// The reads that run, by the name of the file each one writes.
-    private var reads: [String: Progress] = [:]
+    /// The reads that run, by the name of the file each one writes, with who asked.
+    private var reads: [String: (Progress, NSXPCConnection?)] = [:]
     /// The items this app may read, until the copy is removed.
     private var opened: [URL] = []
     private var token = NOTIFY_TOKEN_INVALID
@@ -128,7 +156,7 @@ private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
         // macOS refuses two domains of one name, and a folder name of more than 255 bytes.
         domain = NSFileProviderDomain(
             identifier: NSFileProviderDomainIdentifier("\(getpid())-\(id)"),
-            displayName: "\(host.prefix(40)) \(id.prefix(8))")
+            displayName: "\(String(host.unicodeScalars.prefix(40))) \(id.prefix(8))")
         domain.isHidden = true
         super.init()
     }
@@ -141,7 +169,11 @@ private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
         ) { [weak self] _ in self?.connect() }
         showing = Task(priority: .userInitiated) { [self] in
             do {
-                guard let items = await items(""), !items.isEmpty else { return }
+                guard let items = await items(""), !items.isEmpty else {
+                    return Self.log.error("copied files not shown: the host named none")
+                }
+                // A newer copy may have taken this one's place meanwhile.
+                guard !Task.isCancelled else { return }
                 try await NSFileProviderManager.add(domain)
                 do {
                     shown(.files(try await urls(items)))
@@ -174,7 +206,7 @@ private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
         let showing = showing
         showing?.cancel()
         notify_cancel(token)
-        lock.withLock { Array(reads.values) }.forEach { $0.cancel() }
+        cancelReads { _ in true }
         Task { [self] in
             await showing?.value
             try? await NSFileProviderManager.remove(domain)
@@ -186,13 +218,18 @@ private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
         }
     }
 
+    private func cancelReads(_ whose: (NSXPCConnection?) -> Bool) {
+        lock.withLock { reads.values.filter { whose($0.1) } }.forEach { $0.0.cancel() }
+    }
+
     /// Where the copied items are on this Mac, readable by this app and whom it hands them to.
     private func urls(_ items: [CopiedItem]) async throws -> [URL] {
         guard let manager = NSFileProviderManager(for: domain) else { return [] }
         var urls: [URL] = []
         for item in items {
             let url = try await manager.getUserVisibleURL(
-                for: NSFileProviderItemIdentifier(CopyLink.identifier(item.name)))
+                for: NSFileProviderItemIdentifier(
+                    CopyLink.identifier(item.name, in: domain.identifier.rawValue)))
             if url.startAccessingSecurityScopedResource() { lock.withLock { opened.append(url) } }
             urls.append(url)
         }
@@ -209,6 +246,13 @@ private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
                 link.exportedInterface = NSXPCInterface(with: CopyHolder.self)
                 link.exportedObject = self
                 link.remoteObjectInterface = NSXPCInterface(with: CopyReader.self)
+                // macOS ended the extension: nobody takes what it asked for.
+                let ended = { [weak self, weak link] in
+                    guard let self, let link else { return }
+                    cancelReads { $0 === link }
+                }
+                link.interruptionHandler = ended
+                link.invalidationHandler = ended
                 link.resume()
                 lock.withLock { links.append(link) }
                 (link.remoteObjectProxy as? CopyReader)?.greet {}
@@ -220,7 +264,9 @@ private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
     private func items(_ path: String) async -> [CopiedItem]? {
         await withCheckedContinuation { done in
             DispatchQueue.global(qos: .userInitiated).async { [self] in
-                done.resume(returning: connection.copiedItems(seq: seq, path: path))
+                done.resume(
+                    returning: connection.copiedItems(
+                        seq: seq, path: path, timeoutMs: Self.listWait))
             }
         }
     }
@@ -236,7 +282,8 @@ private final class ShownCopy: NSObject, CopyHolder, @unchecked Sendable {
     ) -> Progress {
         let progress = Progress(totalUnitCount: 1)
         let file = UUID().uuidString
-        lock.withLock { reads[file] = progress }
+        let link = NSXPCConnection.current()
+        lock.withLock { reads[file] = (progress, link) }
         let reply = { [self] (name: String?, end: CopyReadEnd) in
             lock.withLock { _ = reads.removeValue(forKey: file) }
             reply(name, end)

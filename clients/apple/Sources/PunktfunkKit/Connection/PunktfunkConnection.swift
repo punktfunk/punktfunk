@@ -530,7 +530,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// Same role for the file-send drain thread (`nextFileEvent`). The send calls take
     /// `abiLock` instead: this one is held across a poll.
     private let fileLock = NSLock()
-    /// Held across `draggedItems`, which waits for the host's answer: under `abiLock` the wait
+    /// Held across `copiedItems`, which waits for the host's answer: under `abiLock` the wait
     /// would stall every send.
     private let listLock = NSLock()
     /// The handlers of the asks and pulls this connection began (`FileAnswers`).
