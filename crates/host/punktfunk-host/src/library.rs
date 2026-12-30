@@ -556,14 +556,19 @@ fn box_folders(dir: &Path) -> Vec<(PathBuf, &'static str)> {
 }
 
 /// The [`Stamps`] of the library files in `dir` that every view reads. On a door that is the
-/// box's copy of the owner's library, which the supervisor rewrites with no event.
+/// box's copy of the owner's library, which the supervisor rewrites with no event. The owner's
+/// play stats are left out: they move once a minute while a game runs, and no host announces that.
 pub(crate) fn copy_stamp(dir: &Path) -> Stamps {
-    stamps(box_folders(dir))
+    let mut stamps = stamps(box_folders(dir));
+    let stats = dir.join(pf_paths::seat::PLAY_STATS);
+    stamps.retain(|(path, ..)| *path != *stats.as_os_str());
+    stamps
 }
 
 /// Every file the list is built from is named `library*` in the library dir, or sits in its
-/// `library-metadata` folder or the view's own layer; a seat that reads the box's library adds
-/// its own play stats and own titles. A file outside that rule would leave a stale list.
+/// `library-metadata` folder or the view's own layer. A seat that reads the box's library adds
+/// its own play stats and own titles, and a box its seats' play stats ([`seat_folders`]). A file
+/// outside that rule would leave a stale list.
 fn inputs(view: &View) -> Inputs {
     let dir = pf_paths::seat::library_dir();
     let own = pf_paths::config_dir();
@@ -574,6 +579,8 @@ fn inputs(view: &View) -> Inputs {
     if let Some(layer) = view.own_dir() {
         folders.push((layer, ""));
     }
+    let seats = seat_folders().into_iter();
+    folders.extend(seats.map(|(_, dir)| (dir, pf_paths::seat::PLAY_STATS)));
     let writes = WRITES.load(std::sync::atomic::Ordering::Acquire);
     (dir, writes, stamps(folders))
 }

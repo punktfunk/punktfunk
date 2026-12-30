@@ -509,11 +509,15 @@ pub(crate) fn end_all_sessions() {
     });
 }
 
-/// A seat host's own config dir, where it keeps its management token.
+/// One folder per seat, named by its id. On Windows it is the seat host's config dir, which only
+/// SYSTEM and administrators write. On Linux it holds that host's management token alone.
+pub(crate) fn hosts_dir() -> PathBuf {
+    pf_seats::persistence::default_root().join("hosts")
+}
+
+/// `seat`'s folder in [`hosts_dir`], where this host finds the seat host's management token.
 fn host_dir(seat: &pf_seats::Seat) -> PathBuf {
-    pf_seats::persistence::default_root()
-        .join("hosts")
-        .join(seat.id.as_str())
+    hosts_dir().join(seat.id.as_str())
 }
 
 /// The management token `seat`'s host was started with, as the supervisor left it for the door.
