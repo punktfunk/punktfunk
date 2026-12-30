@@ -22,7 +22,7 @@ use punktfunk_core::quic::{HidOutput, RichInput};
 use std::any::Any;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use usbip_sim::{
     Direction, SetupPacket, UsbDevice, UsbEndpoint, UsbInterface, UsbInterfaceHandler, UsbSpeed,
     Version,
@@ -160,7 +160,7 @@ fn build_device(
     dev.unset_configuration_name();
     dev.configuration_attributes = 0x80; // bus powered
     dev.configuration_max_power = 250; // 500 mA
-    dev.absolute_interrupt_pacing = true;
+    dev.interrupt_report_period = Some(Duration::from_millis(REPORT_INTERVAL_MS.into()));
     dev = dev.with_interface(
         0x03,
         0x00,

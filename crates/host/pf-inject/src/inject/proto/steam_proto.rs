@@ -13,8 +13,10 @@
 //! - `UHID_SET_REPORT` must be answered.
 #![allow(dead_code)]
 
+use pf_driver_proto::gamepad::REPORT_PERIOD_US;
 use punktfunk_core::input::{gamepad as gs, GamepadFrame};
 use punktfunk_core::quic::RichInput;
+use std::time::Duration;
 
 /// `hid-steam` matches VID/PID on `BUS_USB`; no usage-page probe.
 pub const STEAM_VENDOR: u32 = 0x28DE;
@@ -378,20 +380,15 @@ pub fn serialize_deck_state(r: &mut [u8; STEAM_REPORT_LEN], st: &SteamState, seq
     r[58..60].copy_from_slice(&st.rpad_pressure.to_le_bytes());
 }
 
-/// Deck state-frame encoder a transport keeps across writes: the frame sequence number.
-#[derive(Default)]
-pub struct DeckEncoder {
-    seq: u32,
-}
+/// How often a physical Deck sends a report, changed or not.
+pub const DECK_REPORT_PERIOD: Duration = Duration::from_micros(REPORT_PERIOD_US);
 
-impl DeckEncoder {
-    /// The next `ID_CONTROLLER_DECK_STATE` frame for `st`.
-    pub fn encode(&mut self, st: &SteamState) -> [u8; STEAM_REPORT_LEN] {
-        self.seq = self.seq.wrapping_add(1);
-        let mut r = [0u8; STEAM_REPORT_LEN];
-        serialize_deck_state(&mut r, st, self.seq);
-        r
-    }
+/// `st` as an `ID_CONTROLLER_DECK_STATE` frame, for a transport whose report stream writes the
+/// frame number.
+pub fn deck_report(st: &SteamState) -> [u8; STEAM_REPORT_LEN] {
+    let mut r = [0u8; STEAM_REPORT_LEN];
+    serialize_deck_state(&mut r, st, 0);
+    r
 }
 
 /// Wire buttons → the Deck bits the classic Steam Controller shares with it: face, shoulders,
@@ -1089,7 +1086,7 @@ mod tests {
             });
         }
         let st = SteamState::merge_frame(&held, &GamepadFrame::default());
-        let r = DeckEncoder::default().encode(&st);
+        let r = deck_report(&st);
         assert_eq!(&r[56..58], &3000u16.to_le_bytes());
         assert_eq!(&r[58..60], &12000u16.to_le_bytes());
     }

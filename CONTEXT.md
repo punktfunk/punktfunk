@@ -155,8 +155,8 @@ that the copy is files. They stay where they are until the other side pastes.
 the copied items, the list of a folder among them, or a file's bytes from an offset. The
 answer is called what the holder **tells**.
 
-**Show**: a Linux desktop shows the other side's copied files in a read-only folder, so a paste
-gets paths at once. A file there is read from the other side when something opens it.
+**Show**: a Linux desktop or a Mac shows the other side's copied files in a read-only folder,
+so a paste gets paths at once. A file there is read from the other side when something opens it.
 
 **Pull**: one copied item written to a place the pasting desktop names, for a desktop that
 pastes files it is promised. Nothing is at that place unless the pull ends well.

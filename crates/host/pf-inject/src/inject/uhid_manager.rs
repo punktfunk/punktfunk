@@ -182,7 +182,7 @@ pub trait PadProto {
     /// Fixed report rate for a pad whose consumers assume one: with no IMU clock in the report,
     /// SDL stamps each sample one period apart. `Some`: input only updates state and
     /// [`UhidManager::heartbeat`] writes on deadlines. `None`: every frame writes.
-    fn report_period(&self) -> Option<Duration> {
+    fn report_period(&self, _pad: &Self::Pad) -> Option<Duration> {
         None
     }
 
@@ -205,10 +205,6 @@ pub trait PadProto {
     /// Poll the pad's driver/kernel channel: answer any pending handshake and return the
     /// feedback it carried. `idx` is the wire pad index (DualSense GET_REPORT replies need it).
     fn service(&self, pad: &mut Self::Pad, idx: u8) -> PadFeedback;
-    /// Heartbeat write NOW regardless of the silence gap (Steam gamepad-mode-entry pulse).
-    fn force_heartbeat(&self, _pad: &Self::Pad) -> bool {
-        false
-    }
 }
 
 /// All virtual pads of one stateful backend. Method surface (`new` / `handle` / `apply_rich` /
@@ -432,17 +428,17 @@ impl<B: PadProto> UhidManager<B> {
         }
     }
 
-    /// Re-emit each live pad's current report if silent for `max_gap` (or the backend forces a
-    /// write). UHID/UMDF treat a multi-second input silence as unplug; a held stick produces no
-    /// wire events. Re-sending is idempotent: a stale-but-correct frame, never a phantom input.
-    /// A [`PadProto::report_period`] pad writes here only, on its deadlines.
+    /// Re-emit each live pad's current report if silent for `max_gap`. UHID/UMDF treat a
+    /// multi-second input silence as unplug; a held stick produces no wire events. Re-sending is
+    /// idempotent: a stale-but-correct frame, never a phantom input. A
+    /// [`PadProto::report_period`] pad writes here only, on its deadlines.
     pub fn heartbeat(&mut self, max_gap: Duration) {
         let now = Instant::now();
         for i in 0..MAX_PADS {
             let Some(pad) = self.slots.get(i) else {
                 continue;
             };
-            let forced = self.backend.force_heartbeat(pad);
+            let period = self.backend.report_period(pad);
             // A stopped motion feed must not keep re-emitting its last angular velocity: heartbeat
             // re-sends the current report forever, and a real sensor clock grows dt each time —
             // the shape of phantom rotation. Zero once and stop watching until the feed returns.
@@ -451,7 +447,7 @@ impl<B: PadProto> UhidManager<B> {
                 self.last_motion[i] = None;
                 neutralized = self.state[i].neutralize_gyro();
             }
-            if let Some(period) = self.backend.report_period() {
+            if let Some(period) = period {
                 // The driver's schedule: deadlines, restarted rather than burst when a tick is late.
                 let now_us = now.duration_since(self.epoch).as_micros() as u64;
                 let due = *self.next_due[i].get_or_insert(now_us);
@@ -460,7 +456,7 @@ impl<B: PadProto> UhidManager<B> {
                     self.write(i);
                     self.next_due[i] = Some(next);
                 }
-            } else if neutralized || forced || now.duration_since(self.last_write[i]) >= max_gap {
+            } else if neutralized || now.duration_since(self.last_write[i]) >= max_gap {
                 self.write(i);
             }
         }
@@ -554,7 +550,10 @@ impl<B: PadProto> UhidManager<B> {
 
     /// Input-driven write. A paced pad's next deadline carries the new state instead.
     fn write_unpaced(&mut self, idx: usize) {
-        if self.backend.report_period().is_none() {
+        let Some(pad) = self.slots.get(idx) else {
+            return;
+        };
+        if self.backend.report_period(pad).is_none() {
             self.write(idx);
         }
     }
@@ -632,7 +631,6 @@ mod tests {
     struct MockProto {
         fail_opens: RefCell<u32>,
         feedback: RefCell<Vec<PadFeedback>>,
-        force_hb: bool,
         /// How many times the manager passed a refresh to [`PadProto::heard`].
         heard: RefCell<u32>,
     }
@@ -719,9 +717,6 @@ mod tests {
                 fb.remove(0)
             }
         }
-        fn force_heartbeat(&self, _pad: &MockPad) -> bool {
-            self.force_hb
-        }
     }
 
     fn frame(idx: i16, mask: u16, buttons: u32) -> GamepadEvent {
@@ -781,7 +776,7 @@ mod tests {
         fn service(&self, pad: &mut MockPad, idx: u8) -> PadFeedback {
             self.0.service(pad, idx)
         }
-        fn report_period(&self) -> Option<Duration> {
+        fn report_period(&self, _pad: &MockPad) -> Option<Duration> {
             Some(Duration::from_secs(3600))
         }
     }
@@ -1207,10 +1202,6 @@ mod tests {
                 .buttons,
             0x5
         );
-        // Backend force flag overrides the gap (Steam mode-entry pulse).
-        m.backend.force_hb = true;
-        m.heartbeat(Duration::from_secs(3600));
-        assert_eq!(writes(&m), after_frame + 2);
     }
     /// Overflow WARN limiter: a storm overflowing every ~4 ms poll must emit one line per
     /// [`OverflowWarn::PERIOD`] and carry the swallowed count.

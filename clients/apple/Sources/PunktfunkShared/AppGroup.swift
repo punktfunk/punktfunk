@@ -1,4 +1,4 @@
-// The App-Group foundation shared by the app and its extensions (Widgets / Live Activity).
+// The App-Group foundation shared by the app and its extensions (Widgets / Live Activity, Files).
 //
 // PunktfunkShared is deliberately dependency-free: it never links PunktfunkKit, which would drag
 // in the Rust staticlib and the presentation layer. A widget process gets ~30 MB, so everything an
@@ -8,9 +8,10 @@
 
 import Foundation
 
-/// The one App-Group identifier, matched by `Config/*.entitlements` and
-/// `PunktfunkWidgetsExtension.entitlements` (`com.apple.security.application-groups`). Registered on the developer portal for both the app
-/// id (`io.unom.punktfunk`) and the widget extension id (`io.unom.punktfunk.widgets`).
+/// The one App-Group identifier, matched by `Config/*.entitlements` and the entitlements of the
+/// two extensions (`com.apple.security.application-groups`). Registered on the developer portal
+/// for the ids of the app (`io.unom.punktfunk`), its widgets (`io.unom.punktfunk.widgets`) and its
+/// files extension (`io.unom.punktfunk.files`).
 public enum AppGroup {
     public static let suiteName = "group.io.unom.punktfunk"
 
