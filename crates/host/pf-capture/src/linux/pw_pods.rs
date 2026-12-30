@@ -257,8 +257,9 @@ pub(super) const HDR_FORMAT_ORDER: [VideoFormat; 2] =
 /// 10-bit PQ `EnumFormat`. `modifiers` is `[0]` unless the raw lane takes this stream: the
 /// EGL de-tile blit renders into `GL_RGBA8` and would crush the depth. The modifier is a
 /// Choice enum: a scalar `Long(0)` does not intersect gamescope's `{default:0, alt:0}` choice.
-/// BT.2020 + PQ are **MANDATORY** — Mutter's HDR pods are too. P010 pins the session's range;
-/// gamescope's PQ P010 pass writes studio only.
+/// BT.2020 + PQ are **MANDATORY** — Mutter's HDR pods are too. P010 pins `full_range` or
+/// studio: gamescope writes both from `+pfhdr41`, and below it a full-range session falls
+/// through to the packed 10-bit pods.
 pub(super) fn build_hdr_dmabuf_format(
     format: VideoFormat,
     modifiers: &[u64],
