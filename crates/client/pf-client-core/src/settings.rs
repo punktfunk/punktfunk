@@ -438,9 +438,10 @@ pub struct Settings {
     /// hosts, where broadcast never reaches and the wait only adds delay.
     #[serde(default = "default_true")]
     pub auto_wake: bool,
-    /// A stream keeps this device's Wi-Fi on the access point it is on (`wifi_lock`). Only a
-    /// Linux client under NetworkManager reads it, so the key is written only when on and
-    /// every other device's file stays as it was. Device-wide.
+    /// A stream keeps this device's Wi-Fi on the access point it is on from its start; without
+    /// it, from the first scan that stalled it (`wifi_lock`). Only a Linux client under
+    /// NetworkManager reads it, so the key is written only when on and every other device's
+    /// file stays as it was. Device-wide.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wifi_lock: bool,
     /// Reverse wheel/trackpad scroll sent to the host. Default off = host matches this machine.
@@ -868,8 +869,9 @@ impl Settings {
             .insert(MIC_MUTED_KEY.into(), serde_json::Value::Bool(muted));
     }
 
-    /// Note that a Wi-Fi scan stalled a stream. `false`: it is noted already. The session
-    /// writes it, because a stream started by Steam or a command line has no interface to tell.
+    /// Note that a Wi-Fi scan stalled a stream and the session couldn't stop further ones.
+    /// `false`: it is noted already. The session writes it, because a stream started by Steam
+    /// or a command line has no interface to tell.
     pub fn note_wifi_scan_stall(&mut self) -> bool {
         let new = !self.extra_bool(WIFI_SCAN_STALLED_KEY, false);
         self.extra.insert(WIFI_SCAN_STALLED_KEY.into(), true.into());
@@ -882,6 +884,11 @@ impl Settings {
         !self.wifi_lock
             && self.extra_bool(WIFI_SCAN_STALLED_KEY, false)
             && !self.extra_bool(WIFI_LOCK_ASKED_KEY, false)
+    }
+
+    /// The player was asked and left the lock off.
+    pub fn wifi_lock_declined(&self) -> bool {
+        !self.wifi_lock && self.extra_bool(WIFI_LOCK_ASKED_KEY, false)
     }
 
     /// The player's answer. Any answer ends the asking, in every interface of this device; the
@@ -1581,16 +1588,18 @@ mod tests {
         assert!(!s.wifi_lock_asks(), "no scan stalled a stream");
         assert!(s.note_wifi_scan_stall());
         assert!(!s.note_wifi_scan_stall(), "noted already");
-        assert!(s.wifi_lock_asks());
+        assert!(s.wifi_lock_asks() && !s.wifi_lock_declined());
 
         let mut on = s.clone();
         on.wifi_lock = true;
         assert!(!on.wifi_lock_asks(), "the lock is on");
         on.answer_wifi_lock(false);
         assert!(on.wifi_lock, "a no turns nothing off");
+        assert!(!on.wifi_lock_declined(), "the lock is on");
 
         s.answer_wifi_lock(false);
         assert!(!s.wifi_lock && !s.wifi_lock_asks(), "asked before");
+        assert!(s.wifi_lock_declined());
     }
 
     /// A reset reads back as a fresh install, `extra` settings included, and keeps the default

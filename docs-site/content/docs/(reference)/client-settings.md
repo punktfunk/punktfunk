@@ -254,7 +254,7 @@ microphone and so on. It also lists what touch and a TV remote do on this device
 |---|---|---|---|
 | **Start in** | Host list | What you see when you open the app: the **Host list**, the **Library** of your default host, or its desktop as a **Stream**. With several paired hosts, choose one with **Default host** on its page (controller interface: **Host details…** → **Connection**) or with `punktfunk default-host`. | All |
 | **Auto-wake on connect** | On | Wakes a sleeping host with [Wake-on-LAN](/docs/wake-on-lan) when you connect, and waits for it. Turn it off if hosts you reach over a VPN show as offline. | All |
-| **Stay on one Wi-Fi access point** | Off | Prevents a stutter every few minutes, which comes from the Wi-Fi scanning for networks. See [below](#stay-on-one-wi-fi-access-point). | Linux and Steam Deck |
+| **Stay on one Wi-Fi access point** | Off | Prevents a stutter of a few seconds, which comes from the Wi-Fi scanning for networks. See [below](#stay-on-one-wi-fi-access-point). | Linux and Steam Deck |
 | **Start streams fullscreen** | On | Streams open fullscreen instead of in a window. **F11** or **Alt+Enter** leaves fullscreen. | Windows. Linux and Mac call it **Fullscreen** and add **Always**, which keeps the app fullscreen between streams. |
 | **Stream in background** | Off | Sound and connection stay when you switch to another app. The video pauses. | iPhone, iPad, Apple TV, Apple Vision Pro, Android phones and tablets |
 | **Disconnect after** | 10 minutes | How long a stream may stay in the background: 1, 5, 10, 30 or 60 minutes. If you come back within 30 minutes of the end, [the app connects again](/docs/when-a-game-ends#switch-apps-on-a-phone-or-tablet). | The same devices, while **Stream in background** is on |
@@ -264,15 +264,15 @@ microphone and so on. It also lists what touch and a TV remote do on this device
 
 On Linux, a device's Wi-Fi can scan for networks while you stream. Until the scan is over, the stream
 stutters and shows **This device's Wi-Fi is scanning for networks. The stream stutters until it
-finishes.** Turn on **Stay on one Wi-Fi access point** under **General** to stop these scans during a
-stream.
+finishes.** After the first such scan the app keeps the device on its access point, and no further scan
+follows. Turn on **Stay on one Wi-Fi access point** under **General** to avoid the first one too.
 
-- Starting a stream then takes about eight seconds longer, because the device reconnects to its Wi-Fi
+- Starting a stream then takes up to eight seconds longer, because the device reconnects to its Wi-Fi
   first.
 - The device stays on the access point it is using until it next connects to Wi-Fi, for example after
   sleep. Your saved network doesn't change.
-- After a stream that stuttered this way, the controller interface asks you once. Choose **Stay on
-  one access point** or **Not now**.
+- If the app couldn't stop the scans by itself, it asks you once after the stream. Choose **Stay on one
+  access point**, or **Not now** to leave the Wi-Fi alone from then on.
 - The setting shows only where NetworkManager runs the device's Wi-Fi and lets the app change it
   without a password. A cable avoids the scans too.
 

@@ -28,8 +28,9 @@ use std::collections::BTreeMap;
 /// changes none of it: every write under `/api/v1/library` answers 409, but the custom-entry
 /// writes, which land in its own titles ([`crate::library::keeps_own_titles`]), and its own
 /// plugins' provider writes ([`crate::library::keeps_provider_rows`]). The box host is
-/// the library's one writer. On a person's own account only that person's lane writes them, and
-/// every other lane is told so where `person_lane` is open.
+/// the library's one writer. A download report passes: it changes no library, and the box sends
+/// it for a launch that waits here. On a person's own account only that person's lane writes
+/// custom entries, and every other lane is told so where `person_lane` is open.
 pub(super) async fn box_library_is_read_only(
     box_library: bool,
     person_lane: bool,
@@ -51,7 +52,8 @@ pub(super) async fn box_library_is_read_only(
     }
     let provider = path.starts_with("/api/v1/library/provider/");
     let own = (custom && crate::library::keeps_own_titles())
-        || (provider && crate::library::keeps_provider_rows());
+        || (provider && crate::library::keeps_provider_rows())
+        || (provider && path.ends_with("/downloads"));
     if box_library && library && write && !own {
         return seat_library_read_only();
     }

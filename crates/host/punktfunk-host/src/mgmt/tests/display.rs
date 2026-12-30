@@ -57,6 +57,7 @@ async fn host_info_publishes_the_hosts_own_fingerprint() {
         false,
         None,
         None,
+        None,
     ));
     let (status, body) = send(&app, get_req("/api/v1/host")).await;
     assert_eq!(status, StatusCode::OK);
@@ -151,6 +152,7 @@ async fn an_export_is_one_zip_about_the_session() {
         None,
         false,
         false,
+        None,
         None,
         None,
     ));
