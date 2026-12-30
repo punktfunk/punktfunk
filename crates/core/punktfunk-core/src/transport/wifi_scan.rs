@@ -12,7 +12,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const NL_HEADER: usize = 16;
 const GENL_HEADER: usize = 4;
@@ -117,6 +117,8 @@ struct State {
     epoch: Instant,
     /// When the running scan began, in ms after `epoch` plus one; 0 while none runs.
     began_ms: AtomicU64,
+    /// When the last scan ended, on the same clock; 0 before the first end.
+    ended_ms: AtomicU64,
     started: AtomicU32,
     /// Which scan last stalled the stream, counted from 1; 0 for none.
     stalled: AtomicU32,
@@ -127,6 +129,7 @@ impl State {
         State {
             epoch,
             began_ms: AtomicU64::new(0),
+            ended_ms: AtomicU64::new(0),
             started: AtomicU32::new(0),
             stalled: AtomicU32::new(0),
         }
@@ -144,6 +147,7 @@ impl State {
             tracing::info!(iface, "wifi scan started");
         } else {
             let was = self.began_ms.swap(0, Ordering::Relaxed);
+            self.ended_ms.store(now, Ordering::Relaxed);
             if was != 0 {
                 tracing::info!(iface, ms = now - was, "wifi scan finished");
             }
@@ -188,6 +192,22 @@ impl ScanWatch {
     /// another scan did.
     pub fn stalled(&self) -> u32 {
         self.0.stalled.load(Ordering::Relaxed)
+    }
+
+    /// Whether a scan stalled the stream and the last scan ended within `fresh`. A scan whose
+    /// end went unheard never counts.
+    pub fn just_over(&self, fresh: Duration) -> bool {
+        let ended = self.0.ended_ms.load(Ordering::Relaxed);
+        self.stalled() != 0
+            && !self.running()
+            && ended != 0
+            && self.0.now_ms().saturating_sub(ended) < fresh.as_millis() as u64
+    }
+
+    /// This device scans no more: no scan counts as having stalled the stream until another
+    /// one does.
+    pub fn stopped(&self) {
+        self.0.stalled.store(0, Ordering::Relaxed);
     }
 }
 
@@ -345,17 +365,28 @@ mod tests {
         assert!(watch.note_gap());
         assert!(watch.note_gap());
         assert_eq!(watch.stalled(), 1);
+        let fresh = Duration::from_secs(60);
+        assert!(!watch.just_over(fresh), "it still runs");
         state.note(false, "wlan0");
         state.note(false, "wlan0");
         assert!(!watch.running());
         assert!(!watch.note_gap());
         assert_eq!(watch.stalled(), 1);
+        assert!(watch.just_over(fresh));
+        assert!(!watch.just_over(Duration::ZERO), "its results are old");
         // A second scan that stalls nothing leaves the count; one that does moves it.
         state.note(true, "wlan0");
         state.note(false, "wlan0");
         state.note(true, "wlan0");
         watch.note_gap();
         assert_eq!(watch.stalled(), 3);
+        // Scans that were stopped count for nothing; one that comes anyway has a higher number.
+        watch.stopped();
+        assert_eq!(watch.stalled(), 0);
+        assert!(!watch.just_over(fresh));
+        state.note(true, "wlan0");
+        watch.note_gap();
+        assert_eq!(watch.stalled(), 4);
     }
 
     #[test]
