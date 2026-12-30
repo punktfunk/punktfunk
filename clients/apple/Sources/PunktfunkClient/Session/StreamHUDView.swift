@@ -147,9 +147,17 @@ struct StreamBadgeStack: View {
             #if os(macOS)
             // macOS 26 stutters on an adaptive-sync panel; up until the player answers it.
             if captureEnabled, model.notices.vrrWarning {
-                VrrWarningBadge(
-                    dismiss: { model.dismissVrrWarning(forever: false) },
+                MacAskBadge(
+                    text: String(localized: L10n.appleVrrWarning), answer: L10n.commonDismiss,
+                    act: { model.dismissVrrWarning(forever: false) },
                     mute: { model.dismissVrrWarning(forever: true) }
+                ).transition(Self.pop)
+            }
+            // The host's copied files can't be pasted until macOS allows it.
+            if captureEnabled, let host = model.notices.filesOff.value {
+                MacAskBadge(
+                    text: L10n.appleFilesOff(host: host), answer: L10n.appleFilesOffOpen,
+                    act: { model.openFilesSettings() }, mute: { model.muteFilesOff() }
                 ).transition(Self.pop)
             }
             #endif
@@ -228,6 +236,7 @@ struct StreamBadgeStack: View {
         .animation(.easeOut(duration: 0.2), value: model.notices.touchFallback.isShown)
         .animation(.easeOut(duration: 0.6), value: model.notices.exitHint.isShown)
         .animation(.easeOut(duration: 0.2), value: model.notices.vrrWarning)
+        .animation(.easeOut(duration: 0.2), value: model.notices.filesOff.isShown)
     }
 }
 
@@ -248,10 +257,12 @@ struct HeldNotes: View {
 }
 
 #if os(macOS)
-/// The macOS 26 variable-refresh notice with its two answers. Unlike the hints it stays until
-/// answered: the fix is a system setting, not something to glance at.
-struct VrrWarningBadge: View {
-    let dismiss: () -> Void
+/// A notice whose fix is a setting of macOS, with two answers: `answer`, and one that keeps the
+/// notice down for good.
+struct MacAskBadge: View {
+    let text: String
+    let answer: LocalizedStringResource
+    let act: () -> Void
     let mute: () -> Void
 
     var body: some View {
@@ -259,10 +270,10 @@ struct VrrWarningBadge: View {
             Image(systemName: "exclamationmark.triangle")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.yellow)
-            Text(L10n.appleVrrWarning)
+            Text(text)
                 .font(.geist(12, .medium, relativeTo: .caption))
                 .foregroundStyle(.white.opacity(0.9))
-            Button(L10n.commonDismiss, action: dismiss)
+            Button(answer, action: act)
                 .font(.geist(12, relativeTo: .caption))
             Button(L10n.appleVrrDontWarn, action: mute)
                 .font(.geist(12, relativeTo: .caption))

@@ -215,6 +215,8 @@
 	"apple_sc2_refused_bluetooth": "Der Steam Controller ließ sich über Bluetooth nicht auslesen – macOS hat den Zugriff verweigert. Schalte Punktfunk unter Datenschutz & Sicherheit → Bluetooth ein.",
 	"apple_vrr_warning": "macOS 26 ruckelt mit variabler Bildwiederholrate (ProMotion). Schalte sie unter Systemeinstellungen → Displays aus oder aktualisiere macOS.",
 	"apple_vrr_dont_warn": "Nicht mehr warnen",
+	"apple_files_off": "Um Dateien von {host} einzufügen, schalte Punktfunk in den Systemeinstellungen unter Dateianbieter ein.",
+	"apple_files_off_open": "Systemeinstellungen öffnen",
 	"apple_motion_unreachable_a11y": "Die Bewegungsdaten dieses Controllers erreichen das Spiel nicht. Stelle den Controller-Typ auf DualSense, um sie zu senden.",
 	"apple_sc2_passing_through": "Steam Controller wird durchgereicht",
 	"apple_sc2_passing_through_a11y": "Steam Controller verbunden. Der Host erkennt ihn als Steam Controller.",

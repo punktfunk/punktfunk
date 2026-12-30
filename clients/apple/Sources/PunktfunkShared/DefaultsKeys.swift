@@ -285,6 +285,8 @@ public enum DefaultsKey {
     public static let exitHint = "punktfunk.exitHint"
     /// The player answered the macOS 26 variable-refresh stutter notice with "Don't warn again".
     public static let vrrWarningMuted = "punktfunk.vrrWarningMuted"
+    /// The person answered the Mac's notice about pasting the host's files with "Don't warn again".
+    public static let filesOffMuted = "punktfunk.filesOffMuted"
     /// macOS: this Mac has seen a PS VR2, so hosts offer Start in VR with the headset off too. An
     /// observation, not a setting: `VrStreamDriver` writes it and nothing resets it by hand.
     public static let vrHeadsetSeen = "punktfunk.vrHeadsetSeen"
@@ -425,6 +427,7 @@ public enum SettingDefault {
     public static let statsScalePct = 100
     public static let exitHint = true
     public static let vrrWarningMuted = false
+    public static let filesOffMuted = false
     public static let showAdvanced = false
     public static let hostSort = HostSort.added.rawValue
     public static let hostGrouping = HostGrouping.none.rawValue

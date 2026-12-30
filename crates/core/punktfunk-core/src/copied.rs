@@ -385,17 +385,22 @@ where
         let listed = tokio::time::timeout(STALL, entries(&mut recv, &tell)).await;
         listed.map_err(|_| io::ErrorKind::TimedOut)?
     };
-    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let top = list(parent).await?.into_iter().find(|e| e.name == name);
-    let top = top.ok_or(io::ErrorKind::NotFound)?;
-
     // What to write, each by its path over there and its place below `dest`.
     let (mut files, mut folders) = (Vec::new(), Vec::new());
     let mut open = Vec::new();
-    match top.kind {
-        FILE_KIND_FOLDER => open.push((path.to_owned(), PathBuf::new())),
-        _ => files.push((path.to_owned(), PathBuf::new(), top.size)),
-    }
+    // Most pulls are of one file, whose folder may hold thousands more. So its bytes are asked
+    // for first, and only a folder, which has none, is listed.
+    let mut answer = match ask(FILE_ASK_READ, path.to_owned(), 0).await {
+        Ok(answer) => {
+            files.push((path.to_owned(), PathBuf::new(), answer.0.size));
+            Some(answer)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            open.push((path.to_owned(), PathBuf::new()));
+            None
+        }
+        Err(e) => return Err(e),
+    };
     while let Some((remote, below)) = open.pop() {
         for entry in list(&remote).await? {
             if !plain_name(&entry.name) {
@@ -428,7 +433,10 @@ where
             true => part.0.clone(),
             false => part.0.join(below),
         };
-        let (tell, mut recv) = ask(FILE_ASK_READ, remote, 0).await?;
+        let (tell, mut recv) = match answer.take() {
+            Some(answer) => answer,
+            None => ask(FILE_ASK_READ, remote, 0).await?,
+        };
         let (chunk_tx, mut chunks) = mpsc::channel::<Vec<u8>>(4);
         let writing = tokio::task::spawn_blocking(move || {
             // A new file is no program: it gets no executable bit.

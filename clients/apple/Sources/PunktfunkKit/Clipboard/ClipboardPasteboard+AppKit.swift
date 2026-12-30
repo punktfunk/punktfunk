@@ -53,11 +53,16 @@ final class AppKitPasteboard: ClipboardPasteboard {
     }
 
     func installLazy(utis: [String], fetch: @escaping ClipboardFetch) -> Int {
+        installFiles([], utis: utis, fetch: fetch)
+    }
+
+    func installFiles(_ urls: [URL], utis: [String], fetch: @escaping ClipboardFetch) -> Int {
         let provider = BlockingOfferProvider(fetch: fetch)
         let item = NSPasteboardItem()
         item.setDataProvider(provider, forTypes: utis.map { NSPasteboard.PasteboardType($0) })
+        if let first = urls.first { item.setString(first.absoluteString, forType: .fileURL) }
         pb.clearContents()
-        pb.writeObjects([item])
+        pb.writeObjects([item] + urls.dropFirst().map { $0 as NSURL })
         self.provider = provider
         return pb.changeCount
     }
