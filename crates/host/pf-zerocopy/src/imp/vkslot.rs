@@ -152,7 +152,7 @@ struct Timeline {
     last_blend: u64,
 }
 
-/// 28-byte push-constant block; must match `cursor_blend.comp`'s `Push`.
+/// 32-byte push-constant block; must match `cursor_blend.comp`'s `Push`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Push {
@@ -163,6 +163,8 @@ struct Push {
     cur_h: u32,
     ox: i32,
     oy: i32,
+    /// [`VkSlotBlend::cur_pq`], filled in when the blend is recorded.
+    pq: u32,
 }
 
 /// 56-byte push-constant block; must match `reframe_buf.comp`'s `Push`.
@@ -276,6 +278,8 @@ pub struct VkSlotBlend {
     /// Host-visible cursor bitmap (CURSOR_MAX²·4, tight rows), persistently mapped.
     cur: VkBufferAlloc,
     cur_map: *mut u8,
+    /// The uploaded bitmap is PQ-encoded, and so is the picture it goes over.
+    cur_pq: bool,
     slots: Vec<SlotAlloc>,
     /// Stream-ordered blend (`None` = CPU-synced only). See [`Timeline`].
     timeline: Option<Timeline>,
@@ -319,6 +323,7 @@ impl VkSlotBlend {
                 pipelines: [vk::Pipeline::null(); PIPELINE_MODES as usize],
                 cur: VkBufferAlloc::default(),
                 cur_map: std::ptr::null_mut(),
+                cur_pq: false,
                 slots: Vec::new(),
                 timeline: None,
                 reframe: None,
@@ -739,9 +744,12 @@ impl VkSlotBlend {
         }
     }
 
-    /// Upload cursor RGBA (`cw*ch*4`, tight rows) into the mapped staging buffer. Call only when
-    /// the bitmap changes (position is a push constant). Quiesces any in-flight ordered blend first.
-    pub fn upload_cursor(&mut self, rgba: &[u8], cw: u32, ch: u32) {
+    /// Upload cursor RGBA (`cw*ch*4`, tight rows) into the mapped staging buffer. `pq`: the
+    /// bitmap and the 10-bit pictures it goes over are PQ-encoded, so the blend mixes light.
+    /// Call only when the bitmap or `pq` changes (position is a push constant). Quiesces any
+    /// in-flight ordered blend first.
+    pub fn upload_cursor(&mut self, rgba: &[u8], cw: u32, ch: u32, pq: bool) {
+        self.cur_pq = pq;
         if let Some(t) = &self.timeline {
             if t.last_blend > 0 {
                 let sems = [t.sem];
@@ -814,6 +822,7 @@ impl VkSlotBlend {
             cur_h: ch,
             ox,
             oy,
+            pq: 0,
         };
         // Packed 32-bit (ARGB and both 10-bit HDR layouts): one invocation per pixel.
         // Everything else is the word-aligned-span arm.
@@ -852,6 +861,10 @@ impl VkSlotBlend {
         gx: u32,
         gy: u32,
     ) -> Result<vk::CommandBuffer> {
+        let push = Push {
+            pq: u32::from(self.cur_pq),
+            ..*push
+        };
         // SAFETY: caller contract (`# Safety`): previous submit completed, so
         // the command buffer is re-recordable. Single-thread owner.
         unsafe {
@@ -898,7 +911,7 @@ impl VkSlotBlend {
                 self.pipe_layout,
                 vk::ShaderStageFlags::COMPUTE,
                 0,
-                bytemuck::bytes_of(push),
+                bytemuck::bytes_of(&push),
             );
             d.cmd_dispatch(cmd, gx.max(1), gy.max(1), 1);
             // Release shader writes for the downstream CUDA/NVENC read.
@@ -1647,7 +1660,7 @@ mod tests {
                 cuda::write_plane_from_host(slot.ptr, slot.pitch, &grey, slot.pitch, rows)
             }
             .expect("paint the slot");
-            vk.upload_cursor(&[255, 0, 0, 255].repeat(cw as usize), cw, 1);
+            vk.upload_cursor(&[255, 0, 0, 255].repeat(cw as usize), cw, 1, false);
             vk.blend_ref(&slot, SlotFormat::Nv12, w, cw, 1, 8, 4)
                 .expect("blend");
             let got = cuda::read_plane_to_host(slot.ptr, slot.pitch, slot.pitch, rows)

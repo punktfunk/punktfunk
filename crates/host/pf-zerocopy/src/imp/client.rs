@@ -395,8 +395,16 @@ impl RemoteImporter {
         }
     }
 
-    /// Ship a straight-alpha RGBA8 cursor bitmap through a memfd (pixels never ride the socket).
-    pub fn set_cursor(&mut self, serial: u64, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
+    /// Ship a straight-alpha RGBA8 cursor bitmap, PQ-encoded or not, through a memfd (pixels
+    /// never ride the socket).
+    pub fn set_cursor(
+        &mut self,
+        serial: u64,
+        width: u32,
+        height: u32,
+        pq: bool,
+        rgba: &[u8],
+    ) -> Result<()> {
         let len = u32::try_from(rgba.len()).context("cursor bitmap too large")?;
         let memfd = memfd_with(rgba)?;
         match self.call(
@@ -405,6 +413,7 @@ impl RemoteImporter {
                 width,
                 height,
                 len,
+                pq,
             },
             Some(memfd.as_fd()),
         )? {

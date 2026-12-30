@@ -20,8 +20,9 @@
 //
 // One invocation owns a 4x2 block of output pixels: every store is a whole u32 word and no two
 // invocations share one (word-granular byte planes without 8-bit storage). The cursor is a
-// straight-alpha RGBA8 bitmap blended at the source pixel in the source's own encoding, as
-// cursor_blend.comp does. Output is 1:1 with the source; even dimensions.
+// straight-alpha RGBA8 bitmap in the source's own encoding, mixed at the source pixel as
+// cursor_blend.comp mixes it: light over a PQ picture (cur_pq), codes over an SDR one. Output is
+// 1:1 with the source; even dimensions.
 //
 // Rebuild: glslangValidator -V convert_img.comp -o convert_img.spv (CI diffs the disassembly
 // against this source, tolerating only the generator header).
@@ -48,6 +49,7 @@ layout(push_constant) uniform Push {
     uint lin_fmt;    // 0 = sample `src`; else the word layout of `lin`
     uint lin_off_w;  // first pixel of `lin`, in words
     uint lin_pitch_w; // row stride of `lin`, in words
+    uint cur_pq;     // the picture and the cursor are PQ-encoded, not sRGB
 } pc;
 
 // One source pixel, normalized: the sampled image, or a LINEAR word unpacked.
@@ -69,7 +71,18 @@ vec3 texel(uint x, uint y) {
     return vec3(float(w & 0x3FFu), float((w >> 10) & 0x3FFu), float((w >> 20) & 0x3FFu)) / 1023.0;
 }
 
-// Edge-clamped source texel with the cursor blended over it.
+// PQ (ST 2084) signal in 0..1 to light in nits, and back.
+vec3 pqToNits(vec3 e) {
+    vec3 p = pow(max(e, vec3(0.0)), vec3(1.0 / 78.84375));
+    return 10000.0 * pow(max(p - 0.8359375, vec3(0.0)) / (18.8515625 - 18.6875 * p), vec3(1.0 / 0.1593017578125));
+}
+vec3 nitsToPq(vec3 n) {
+    vec3 p = pow(clamp(n / 10000.0, 0.0, 1.0), vec3(0.1593017578125));
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));
+}
+
+// Edge-clamped source texel with the cursor mixed over it. An opaque or clear cursor texel keeps
+// its or the picture's own code.
 vec3 fetch(uint x, uint y) {
     x = min(x, pc.width - 1u);
     y = min(y, pc.height - 1u);
@@ -81,7 +94,11 @@ vec3 fetch(uint x, uint y) {
             uint w = cur[uint(cy) * pc.cur_w + uint(cx)];
             vec4 k = vec4(float(w & 0xFFu), float((w >> 8) & 0xFFu), float((w >> 16) & 0xFFu),
                           float((w >> 24) & 0xFFu)) / 255.0;
-            c = mix(c, k.rgb, k.a);
+            if (pc.cur_pq != 0u && k.a > 0.0 && k.a < 1.0) {
+                c = nitsToPq(mix(pqToNits(c), pqToNits(k.rgb), k.a));
+            } else {
+                c = mix(c, k.rgb, k.a);
+            }
         }
     }
     return c;

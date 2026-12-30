@@ -318,16 +318,19 @@ impl Importer {
             Importer::InProc(i) => i.forget_slots(),
         }
     }
+    /// The bitmap later [`convert`](Self::convert)s mix in. `pq`: it and those pictures are
+    /// PQ-encoded, so the pass mixes light.
     pub fn set_cursor(
         &mut self,
         serial: u64,
         width: u32,
         height: u32,
+        pq: bool,
         rgba: &[u8],
     ) -> anyhow::Result<()> {
         match self {
-            Importer::Remote(r) => r.set_cursor(serial, width, height, rgba),
-            Importer::InProc(i) => i.set_cursor(serial, width, height, rgba),
+            Importer::Remote(r) => r.set_cursor(serial, width, height, pq, rgba),
+            Importer::InProc(i) => i.set_cursor(serial, width, height, pq, rgba),
         }
     }
     /// One fused pass: the dmabuf (any modifier) plus the cursor into the registered slot.

@@ -1718,7 +1718,7 @@ impl NvencCudaEncoder {
                 if self.worker_cursor.decide(key) == Verdict::Upload {
                     let rgba = if pq { ov.pq_rgba() } else { ov.rgba.clone() };
                     worker
-                        .set_cursor(ov.serial, ov.w, ov.h, &rgba)
+                        .set_cursor(ov.serial, ov.w, ov.h, pq, &rgba)
                         .inspect_err(|_| self.worker_cursor.forget())?;
                 }
                 Some(pf_zerocopy::CursorRect {
@@ -2341,7 +2341,7 @@ impl NvencCudaEncoder {
                 .is_some()
                 .then(|| shrink_rgba(&src, ov.w, ov.h, cw, ch));
             // Quiesces in-flight ordered blends before touching staging.
-            vk.upload_cursor(scaled.as_deref().unwrap_or(&src), cw, ch);
+            vk.upload_cursor(scaled.as_deref().unwrap_or(&src), cw, ch, pq);
         }
         // `surfW` = content width. Pixels past content land in cropped padding.
         let (fmt, width) = (slot_fmt_of(self.s.buffer_fmt), self.s.width);

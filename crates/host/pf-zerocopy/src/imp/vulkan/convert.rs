@@ -29,7 +29,7 @@ use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 
 const CONVERT_SPV: &[u8] = include_bytes!("../convert_img.spv");
 /// Push constants of `convert_img.comp`: twelve 32-bit words.
-const PUSH_BYTES: u32 = 48;
+const PUSH_BYTES: u32 = 52;
 /// Cursor bitmaps larger than this (in bytes) are refused; 256² RGBA8 is the capture cap.
 const CURSOR_MAX_BYTES: u64 = 256 * 256 * 4;
 /// Passes in flight before a command buffer's reuse waits. Each pass lands before the encoder
@@ -100,6 +100,8 @@ pub(super) struct ConvertState {
     cursor: Option<CursorBuf>,
     /// `(width, height)` of the bitmap in `cursor`; `None` until one is uploaded.
     cursor_dims: Option<(u32, u32)>,
+    /// The bitmap is PQ-encoded, and so is the picture it goes over.
+    cursor_pq: bool,
     cursor_serial: u64,
 }
 
@@ -178,6 +180,7 @@ impl VkBridge {
                 slots: HashMap::new(),
                 cursor: None,
                 cursor_dims: None,
+                cursor_pq: false,
                 cursor_serial: u64::MAX,
             };
             if let Err(e) = self.build_convert(&mut st) {
@@ -412,8 +415,16 @@ impl VkBridge {
         }
     }
 
-    /// Upload a straight-alpha RGBA8 cursor bitmap (tight rows). Kept until the next serial.
-    pub fn set_cursor(&mut self, serial: u64, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
+    /// Upload a straight-alpha RGBA8 cursor bitmap (tight rows). `pq`: it and the pictures it
+    /// goes over are PQ-encoded, so the pass mixes light. Kept until the next upload.
+    pub fn set_cursor(
+        &mut self,
+        serial: u64,
+        width: u32,
+        height: u32,
+        pq: bool,
+        rgba: &[u8],
+    ) -> Result<()> {
         // SAFETY: raw Vulkan on this bridge's own device. The copy reads `need` bytes of `rgba`
         // (length checked first) into a buffer of at least `need`, after `quiesce_convert` retired
         // every submitted pass.
@@ -432,6 +443,7 @@ impl VkBridge {
             let c = st.cursor.as_ref().expect("capacity ensured");
             std::ptr::copy_nonoverlapping(rgba.as_ptr(), c.map, need as usize);
             st.cursor_dims = Some((width, height));
+            st.cursor_pq = pq;
             st.cursor_serial = serial;
             Ok(())
         }
@@ -812,7 +824,7 @@ impl VkBridge {
                 None => (0, 0, 0, 0),
             };
             let (lin_fmt, lin_off_w, lin_pitch_w) = lin.unwrap_or((0, 0, 0));
-            let push: [u32; 12] = [
+            let push: [u32; 13] = [
                 out.mode,
                 out.width,
                 out.height,
@@ -825,6 +837,7 @@ impl VkBridge {
                 lin_fmt,
                 lin_off_w,
                 lin_pitch_w,
+                u32::from(st.cursor_pq),
             ];
             let bytes: Vec<u8> = push.iter().flat_map(|w| w.to_ne_bytes()).collect();
             d.cmd_push_constants(cmd, st.playout, vk::ShaderStageFlags::COMPUTE, 0, &bytes);
@@ -1272,7 +1285,7 @@ mod tests {
             .flatten()
             .collect();
         bridge
-            .set_cursor(7, cw, ch, &cursor)
+            .set_cursor(7, cw, ch, false, &cursor)
             .expect("cursor upload");
         let sem = cuda::ExternalSemaphore::import_timeline_fd(
             bridge.convert_timeline_fd().expect("timeline fd"),
@@ -1372,6 +1385,106 @@ mod tests {
                 assert_eq!(worst, 0, "{fmt:?}: worst delta");
             }
         }
+        slots.free_slots();
+    }
+
+    /// Hardware: a pointer of every alpha over a PQ picture, through the fused pass and through
+    /// `cursor_blend.comp` over the same words. Both mix light, so they agree to one code.
+    #[test]
+    #[ignore = "requires an NVIDIA GPU + driver"]
+    fn a_pq_pointer_mixes_as_the_slot_blend_does() {
+        use crate::imp::tiled_pattern::TiledPattern;
+        use crate::imp::vkslot::{SlotFormat, VkSlotBlend};
+        use crate::imp::{cuda, proto};
+        const W: u32 = 128;
+        const H: u32 = 64;
+        const FMT: SlotFormat = SlotFormat::X2Bgr10;
+        cuda::make_current().expect("shared CUDA context current");
+        let mut slots = VkSlotBlend::new(true).expect("Vulkan slot device");
+        let mut bridge = VkBridge::new(true).expect("Vulkan bridge");
+        // The pattern's bytes, read as 10-bit words.
+        let picture = TiledPattern::new(W, H, true).expect("linear pattern");
+        let words: Vec<u8> = (0..W * H)
+            .flat_map(|i| {
+                let [r, g, b] = TiledPattern::rgb(i % W, i / W);
+                [b, g, r, 0xff]
+            })
+            .collect();
+        let pointer: Vec<u8> = (0..W * H)
+            .flat_map(|i| {
+                [
+                    i as u8,
+                    (i >> 3) as u8,
+                    (i >> 5) as u8,
+                    (i % W * 2 + 1) as u8,
+                ]
+            })
+            .collect();
+        bridge
+            .set_cursor(1, W, H, true, &pointer)
+            .expect("cursor upload");
+        slots.upload_cursor(&pointer, W, H, true);
+
+        let fused = slots.alloc_slot(FMT, W, H).expect("slot");
+        let (fd, size) = slots.slot_fd(fused.id).expect("slot fd");
+        bridge
+            .register_slot(fused.id as u32, fd, size)
+            .expect("register slot");
+        let sem = cuda::ExternalSemaphore::import_timeline_fd(
+            bridge.convert_timeline_fd().expect("timeline fd"),
+        )
+        .expect("convert timeline into CUDA");
+        let src = ConvertSrc {
+            fd: picture.fd.as_raw_fd(),
+            fourcc: drm::XB30,
+            modifier: picture.modifier,
+            offset: picture.offset,
+            stride: picture.stride,
+            width: W,
+            height: H,
+            plane1: None,
+        };
+        let out = ConvertOut {
+            mode: FMT.mode(),
+            width: W,
+            height: H,
+            pitch_w: (fused.pitch / 4) as u32,
+            plane_rows: fused.height,
+        };
+        let rect = proto::CursorRect {
+            x: 0,
+            y: 0,
+            w: W,
+            h: H,
+        };
+        let value = bridge
+            .convert(&src, fused.id as u32, &out, Some(rect))
+            .expect("fused convert");
+        sem.wait(value).expect("wait the pass on the copy stream");
+
+        let blended = slots.alloc_slot(FMT, W, H).expect("slot");
+        let (row, rows) = (W as usize * 4, H as usize);
+        // SAFETY: `blended` is the live slot above, `rows` rows of `pitch >= row`; the test made
+        // the shared context current.
+        unsafe { cuda::write_plane_from_host(blended.ptr, blended.pitch, &words, row, rows) }
+            .expect("paint the slot");
+        slots
+            .blend_ref(&blended, FMT, W, W, H, 0, 0)
+            .expect("blend");
+
+        let read = |s: &crate::imp::vkslot::VkSlotRef| {
+            cuda::read_plane_to_host(s.ptr, s.pitch, row, rows).expect("read a slot")
+        };
+        let (a, b) = (read(&fused), read(&blended));
+        let mut worst = 0;
+        for (a, b) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+            let [a, b] = [a, b].map(|px| u32::from_le_bytes(px.try_into().unwrap()));
+            for shift in [0, 10, 20] {
+                worst = worst.max(((a >> shift) & 0x3ff).abs_diff((b >> shift) & 0x3ff));
+            }
+        }
+        println!("fused PQ pointer against the slot blend: worst {worst}");
+        assert!(worst <= 1, "worst {worst}");
         slots.free_slots();
     }
 }

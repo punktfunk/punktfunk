@@ -575,8 +575,15 @@ impl EglImporter {
         }
     }
 
-    pub fn set_cursor(&mut self, serial: u64, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
-        self.on_bridge(|vk| vk.set_cursor(serial, width, height, rgba))
+    pub fn set_cursor(
+        &mut self,
+        serial: u64,
+        width: u32,
+        height: u32,
+        pq: bool,
+        rgba: &[u8],
+    ) -> Result<()> {
+        self.on_bridge(|vk| vk.set_cursor(serial, width, height, pq, rgba))
     }
 
     /// One fused pass: dmabuf (any modifier) + cursor → the registered slot. Returns the

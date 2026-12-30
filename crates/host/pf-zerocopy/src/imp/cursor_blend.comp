@@ -12,9 +12,12 @@
 // FULL_RANGE — identical to rgb2nv12_buf.comp, so the cursor colour matches the frame regardless
 // of backend.
 //
-// The 10-bit modes are the HDR path: the surface holds PQ BT.2020 samples and NVENC does the CSC.
-// The host uploads the cursor already PQ-encoded (`CursorOverlay::pq_rgba`), so the blend scales
-// it to 10 bits and mixes PQ codes, byte-for-byte what `composite_cursor_rgb10` does.
+// The 10-bit modes carry PQ BT.2020 or 10-bit SDR samples, told apart by the push constant `pq`,
+// and NVENC does the CSC. Over PQ the host uploads the cursor PQ-encoded
+// (`CursorOverlay::pq_rgba`) and the blend mixes light: a mean of PQ codes is far darker than the
+// mean of what they show. Over SDR every mode mixes codes, rounded to nearest.
+// `composite_cursor_rgb10` mixes a CPU frame by the same steps and gives the same codes, except
+// where two `pow` implementations land on either side of a rounding step: one code apart there.
 //
 // The surface SSBO is uint[] (no 8-bit storage dependency — maximum driver reach): every
 // invocation exclusively owns the 32-bit words it read-modify-writes. ARGB: one invocation per
@@ -46,6 +49,7 @@ layout(push_constant) uniform Push {
     uint curH;    // cursor bitmap height, px
     int  ox;      // cursor top-left on the surface, px (may be negative)
     int  oy;
+    uint pq;      // 10-bit modes: the surface and the cursor are PQ-encoded, not sRGB
 } pc;
 
 // Cursor texel (straight-alpha RGBA, tight rows) or (0,0,0,0) outside the bitmap.
@@ -55,8 +59,19 @@ uvec4 cursor_px(int cx, int cy) {
     return uvec4(w & 0xFFu, (w >> 8) & 0xFFu, (w >> 16) & 0xFFu, (w >> 24) & 0xFFu); // R,G,B,A
 }
 
-uint blend8(uint dst, uint src, uint a) {
-    return (src * a + dst * (255u - a)) / 255u;
+// Straight-alpha mix of two codes, rounded to nearest.
+uint blend(uint dst, uint src, uint a) {
+    return (src * a + dst * (255u - a) + 127u) / 255u;
+}
+
+// PQ (ST 2084) signal in 0..1 to light in nits, and back.
+vec3 pqToNits(vec3 e) {
+    vec3 p = pow(max(e, vec3(0.0)), vec3(1.0 / 78.84375));
+    return 10000.0 * pow(max(p - 0.8359375, vec3(0.0)) / (18.8515625 - 18.6875 * p), vec3(1.0 / 0.1593017578125));
+}
+vec3 nitsToPq(vec3 n) {
+    vec3 p = pow(clamp(n / 10000.0, 0.0, 1.0), vec3(0.1593017578125));
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));
 }
 
 // BT.709 RGB→Y/U/V at the session's range (matches rgb2nv12_buf.comp).
@@ -80,19 +95,21 @@ float v_of(uvec4 s) {
 }
 
 // Read-modify-write one packed-2:10:10:10 pixel. `r_shift` is R's bit offset (20 for x:R:G:B,
-// 0 for x:B:G:R); G is always at 10 and B sits at the opposite end from R. Matches
-// pw_cursor.rs::composite_cursor_rgb10 exactly, including the 8→10-bit expansion (replicate the
-// top 2 bits into the bottom) and the preservation of the top 2 (alpha/x) bits.
+// 0 for x:B:G:R); G is always at 10 and B sits at the opposite end from R. The same steps as
+// pw_cursor.rs::composite_cursor_rgb10: the 8→10-bit expansion (replicate the top 2 bits into the
+// bottom), an opaque texel's code kept, and the top 2 (alpha/x) bits preserved.
 void rmw_rgb10(uint idx, uvec4 s, uint r_shift) {
     uint b_shift = 20u - r_shift;
     uint w = surf[idx];
-    uint sr = (s.r << 2) | (s.r >> 6);
-    uint sg = (s.g << 2) | (s.g >> 6);
-    uint sb = (s.b << 2) | (s.b >> 6);
-    uint dr = (((w >> r_shift) & 0x3FFu) * (255u - s.a) + sr * s.a) / 255u;
-    uint dg = (((w >> 10u)      & 0x3FFu) * (255u - s.a) + sg * s.a) / 255u;
-    uint db = (((w >> b_shift) & 0x3FFu) * (255u - s.a) + sb * s.a) / 255u;
-    surf[idx] = (w & 0xC0000000u) | (dr << r_shift) | (dg << 10u) | (db << b_shift);
+    uvec3 c = (s.rgb << 2) | (s.rgb >> 6);
+    uvec3 d = uvec3(w >> r_shift, w >> 10u, w >> b_shift) & 0x3FFu;
+    if (pc.pq != 0u && s.a < 255u) {
+        vec3 light = mix(pqToNits(vec3(d) / 1023.0), pqToNits(vec3(c) / 1023.0), float(s.a) / 255.0);
+        d = uvec3(nitsToPq(light) * 1023.0 + 0.5);
+    } else {
+        d = uvec3(blend(d.r, c.r, s.a), blend(d.g, c.g, s.a), blend(d.b, c.b, s.a));
+    }
+    surf[idx] = (w & 0xC0000000u) | (d.r << r_shift) | (d.g << 10u) | (d.b << b_shift);
 }
 
 // Read-modify-write one byte lane of a word index.
@@ -100,7 +117,7 @@ void rmw_byte(uint word_idx, uint lane, uint val8, uint a) {
     uint w = surf[word_idx];
     uint shift = lane * 8u;
     uint d = (w >> shift) & 0xFFu;
-    uint b = blend8(d, val8, a);
+    uint b = blend(d, val8, a);
     surf[word_idx] = (w & ~(0xFFu << shift)) | (b << shift);
 }
 
@@ -130,9 +147,9 @@ void main() {
         if (s.a == 0u) return;
         uint idx = (uint(py) * pc.pitch + uint(px) * 4u) / 4u;
         uint w = surf[idx];
-        uint b = blend8(w & 0xFFu, s.b, s.a);           // B lane
-        uint g = blend8((w >> 8) & 0xFFu, s.g, s.a);    // G lane
-        uint r = blend8((w >> 16) & 0xFFu, s.r, s.a);   // R lane
+        uint b = blend(w & 0xFFu, s.b, s.a);           // B lane
+        uint g = blend((w >> 8) & 0xFFu, s.g, s.a);    // G lane
+        uint r = blend((w >> 16) & 0xFFu, s.r, s.a);   // R lane
         surf[idx] = (w & 0xFF000000u) | (r << 16) | (g << 8) | b;
         return;
     }

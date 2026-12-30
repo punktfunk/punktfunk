@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped on any wire change. Echoed in [`Reply::Ready`]; the host refuses a mismatch. The
 /// encode-worker binary is a separate file, so a mismatch there is a stale install.
-pub const PROTO_VERSION: u32 = 7;
+pub const PROTO_VERSION: u32 = 8;
 
 /// Compared in the handshake as well: the protocol can stay still while the convert moves.
 pub const WORKSPACE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -88,12 +88,14 @@ pub enum Request {
     RegisterSlot { id: u32, size: u64 },
     /// The host rebuilt its ring: drop every slot import. No reply.
     ForgetSlots,
-    /// A straight-alpha RGBA8 cursor bitmap of `len` bytes in the memfd that rides along.
+    /// A straight-alpha RGBA8 cursor bitmap of `len` bytes in the memfd that rides along. `pq`:
+    /// it and the pictures it goes over are PQ-encoded, not sRGB.
     SetCursor {
         serial: u64,
         width: u32,
         height: u32,
         len: u32,
+        pq: bool,
     },
     /// One fused pass of the dmabuf `key` into slot `slot` (fd rides along when `has_fd`).
     Convert {
