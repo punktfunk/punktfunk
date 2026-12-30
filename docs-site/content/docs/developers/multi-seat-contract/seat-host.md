@@ -47,6 +47,9 @@ one virtual screen, at the resolution and refresh rate of the device that plays 
 - `GET /display/settings` lists nothing in `enforced`, and per device only `max_mode`, `scale`,
   `mode_conflict`, and on Linux `identity`. Every display settings or session settings write
   answers 409.
+- The graphics card picked in the box's web console is every seat's too: `gpu-settings.json` in
+  `PUNKTFUNK_TRUST_DIR`. A change reaches the seat's next session, and `PUT /gpus/preference` on a
+  seat answers 409.
 
 ## The Seat defaults
 
