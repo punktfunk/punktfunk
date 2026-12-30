@@ -39,6 +39,18 @@ describe("ui forward", () => {
 		}
 	});
 
+	// Bun closes a request its handler leaves quiet for 10 s, and a save sync takes longer.
+	test("a slow handler is never cut off", () => {
+		const seen: unknown[] = [];
+		(Bun as { serve: unknown }).serve = (options: unknown) => {
+			seen.push(options);
+			return { port: undefined };
+		};
+		redirectUiServe(1, "/nowhere.sock");
+		Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("x") });
+		expect(seen).toMatchObject([{ idleTimeout: 0, unix: "/nowhere.sock" }]);
+	});
+
 	test("a link at the page socket is never dialed", async () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ui-"));
 		const socket = path.join(dir, "ui.sock");

@@ -12,9 +12,9 @@ export interface SseRouteOptions<A> {
 	/** Serialize one item (default JSON.stringify). */
 	readonly encode?: (a: A) => string;
 	/**
-	 * Keepalive comment cadence in seconds (0 disables). Default 5 — deliberately below
-	 * Bun's 10 s default `idleTimeout`, which `servePluginUi`'s server does not raise:
-	 * a slower ping never arrives, because the idle connection is closed first.
+	 * Keepalive comment cadence in seconds (0 disables). Default 5, below Bun's 10 s
+	 * `idleTimeout`, which an older SDK leaves on `servePluginUi`'s server: it closes an
+	 * idle connection before a slower ping arrives.
 	 */
 	readonly pingSeconds?: number;
 }
