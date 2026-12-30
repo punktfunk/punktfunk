@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::space;
 use MenuDir::{Down, Right, Up};
 
 /// `inner` lies in `outer`, give or take the half pixel a fractional scale rounds an edge by.
@@ -753,6 +754,49 @@ fn every_person_on_a_side_shows_and_nothing_overlaps() {
             assert!(!meet, "{at}: tags {tags:?} meet words {:?}", laid.words);
         }
     });
+}
+
+/// The focus plate lies over no other cell and not over "New side", and the keys at the sheet's foot
+/// stand a control's gap under it, wherever focus is.
+#[test]
+fn the_plate_keeps_clear_of_the_keys_and_the_cells() {
+    let w = world();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let pads = pads(9);
+    for (sw, sh, scale) in SIDE_SIZES {
+        let k = scale.unwrap_or_else(|| crate::theme::scale_for(f64::from(sh)));
+        let area = Rect::from_wh(sw as f32, sh as f32);
+        let mut surface = skia_safe::surfaces::null((sw, sh)).unwrap();
+        for (name, mut map) in every_map(&w) {
+            let sides = map.facts.cells.iter().map(|c| Spot::Side(c.facts.side));
+            let new = map.facts.offers_new().then_some(Spot::New);
+            let spots: Vec<Spot> = sides.chain(new).collect();
+            for &on in &spots {
+                map.input(Input::On(on));
+                for _ in 0..40 {
+                    crate::render::frame_begins();
+                    crate::textprobe::begin();
+                    let (canvas, ui) = (surface.canvas(), Frame::default());
+                    map.draw(canvas, &ui, &fonts, area, 0.0, &pads, k, 1.0 / 60.0);
+                }
+                let at = format!("{name} at {sw}x{sh} k {k}, {on:?}");
+                let runs = crate::textprobe::end();
+                let plate = crate::render::drawn()[0].plate;
+                for &other in spots.iter().filter(|s| **s != on) {
+                    let r = spot(&mut map, other).expect("a spot");
+                    assert!(!Rect::intersects(&plate, r), "{at}: over {other:?}");
+                }
+                for hint in map.hint_row() {
+                    let words = runs.iter().rfind(|r| r.text == hint.label);
+                    let words = words.unwrap_or_else(|| panic!("{at}: no {}", hint.label));
+                    let key =
+                        f64::from(words.y0 + words.y1) / 2.0 - crate::glyphs::BADGE_D * k / 2.0;
+                    let gap = (key - f64::from(plate.bottom)) / k;
+                    assert!(gap > space::CONTROL_GAP - 1.5, "{at}: {gap} over the keys");
+                }
+            }
+        }
+    }
 }
 
 /// Console cells of one size in one map all draw the console small or none does, each the

@@ -238,7 +238,7 @@ impl Hint {
     }
 }
 
-const BADGE_D: f64 = 22.0; // dp
+pub(crate) const BADGE_D: f64 = 22.0; // dp
 /// Between one hint and the next, and how far a hint takes a press over and under the middle of its row,
 /// dp.
 const HINT_GAP: f64 = 20.0;

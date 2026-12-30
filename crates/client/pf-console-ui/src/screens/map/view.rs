@@ -1,5 +1,7 @@
 //! What the map looks like: the screen in small on a sheet, a cell for each side as the window lays
-//! the sides out, and under it the row that opens another side.
+//! the sides out, and under it the row that opens another side. The cells and that row have one
+//! corner, stand as far in from the sheet and lie as far apart, and the focus plate stays on their
+//! edges.
 //!
 //! The screen keeps 16:9 in the room that the sheet's card leaves it, and grows taller only where a
 //! cell could not hold the tags of its people over one line of words.
@@ -9,8 +11,8 @@ use crate::glyphs::{GlyphStyle, Hint, HintKey};
 use crate::icons;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{
-    corner, fill, panel, space, stroke, CardState, Fonts, Frame, PanelStroke, Tone, Type,
-    ACCENT_WASH, ERROR, HALF_CAP,
+    corner, fill, panel, pitch, size, space, stroke, CardState, Fonts, Frame, PanelStroke, Tone,
+    Type, ACCENT_WASH, ERROR, HALF_CAP,
 };
 use crate::view::kit::{self, Sheet};
 use crate::view::prelude::*;
@@ -22,19 +24,20 @@ use pf_l10n::console as c;
 use skia_safe::{Canvas, Color4f, RRect, Rect};
 
 /// The panel's width, and the compact one's, dp.
-const WIDTH: f64 = 468.0;
+const WIDTH: f64 = 484.0;
 const COMPACT_WIDTH: f64 = 392.0;
-/// Between the lines, the screen and the row under it, dp.
+/// Between a line of small print and the screen, dp.
 const GAP: f64 = space::CONTROL_GAP;
-/// A cell's air inside the screen and between two cells, dp: a cell's corner, `KEY`, then nests
-/// the screen's, `BLOCK`.
-const CELL_AIR: f64 = 5.0;
+/// Between two cells, between them and the row under them, and between a cell's tags, dp.
+const CELL_GAP: f64 = 6.0;
+/// A cell's tags and words from its edge, dp.
+const CELL_IN: f64 = 10.0;
+/// The small print from the content's side, dp: it starts where the title and the keys do.
+const PRINT_IN: f64 = space::CARD_INSET - space::SHEET_INSET;
 /// A cell's two lines: the first's baseline over the second's, dp.
 const LINE_STEP: f64 = 15.0;
-/// A wrapped line steps this many of its type's size.
-const LEADING: f64 = 1.45;
-/// The "New side" row's height, dp: a touch target's least.
-const NEW_H: f64 = 44.0;
+/// The "New side" row's height, dp.
+const NEW_H: f64 = size::BUTTON_LARGE_H;
 /// A cell's face: a side that plays, lit; a side armed to close, washed in the error colour.
 const LIT: f32 = 0.16;
 const ARMED_WASH: f32 = 0.14;
@@ -197,14 +200,14 @@ pub(super) fn View(
 ) -> Element {
     let width = if compact { COMPACT_WIDTH } else { WIDTH };
     // A long title widens the card, and not the screen.
-    let own = width - 2.0 * space::CARD_INSET;
+    let own = width - 2.0 * space::SHEET_INSET;
     let mut room = use_signal(|| None);
     let mut lines = use_signal(|| [0.0; 2]);
     let (wide, high) = room().unwrap_or((own, f64::INFINITY));
     let above = about.map_or(0.0, |_| lines()[0] + GAP);
     let below = match new {
         None => 0.0,
-        Some(New::Offered(_)) => GAP + NEW_H,
+        Some(New::Offered(_)) => CELL_GAP + NEW_H,
         Some(New::OneStream) => GAP + lines()[1],
     };
     let full = wide.min(own) * 9.0 / 16.0;
@@ -230,7 +233,7 @@ pub(super) fn View(
         Sheet {
             title, tag, hints, glyphs, width, clear,
             height: above + full.max(need) + below,
-            shape: Shape::Card,
+            shape: Shape::Tiles,
             video: compact,
             place: if compact { kit::Place::Foot } else { kit::Place::Middle },
             // A press opens the map, which stands at once. The compact one comes unasked, and rises.
@@ -242,7 +245,6 @@ pub(super) fn View(
                 row { fill: true, height: size.1,
                     column { grow: true }
                     column { width: size.0, height: size.1,
-                        paint { pin: OVER, painter: Painted::new(Screen) }
                         for (cell, at, spot) in spots.clone() {
                             Place { key: "{id(spot)}", at,
                                 paint { pin: OVER, painter: Painted::new(Face(cell)) }
@@ -269,7 +271,7 @@ pub(super) fn View(
                                 paint {
                                     id: id(spot),
                                     pin: OVER,
-                                    focusable: corner::KEY,
+                                    focusable: corner::TILE,
                                     outlined: true,
                                     onfocus: on(spot),
                                     onactivate: pick(spot),
@@ -280,21 +282,23 @@ pub(super) fn View(
                     }
                     column { grow: true }
                 }
-                column { height: GAP }
                 match new {
                     None => rsx! {},
                     Some(New::Offered(lands)) => rsx! {
+                        column { height: CELL_GAP }
                         paint {
                             id: id(Spot::New),
                             fill: true,
                             height: NEW_H,
-                            focusable: corner::BLOCK,
+                            focusable: corner::TILE,
+                            flush: true,
                             onfocus: on(Spot::New),
                             onactivate: pick(Spot::New),
                             painter: Painted::new(NewRow(lands)),
                         }
                     },
                     Some(New::OneStream) => rsx! {
+                        column { height: GAP }
                         paint { fill: true, painter: Painted::new(Words(c::console_map_one_stream())),
                             onroom: move |e: Event<(f64, f64)>| lines.write()[1] = e.data().1,
                         }
@@ -325,27 +329,26 @@ fn least(cells: &[Cell], (w, h): (f64, f64)) -> f64 {
     let screen = Rect::from_wh(w as f32, h as f32);
     let needs = cells.iter().map(|cell| {
         let r = cell_rect(screen, cell.part);
-        let air = space::MARK_GAP;
-        let own = air + tags_h(cell.people.len(), r, 1.0) + CELL_AIR + Type::STRONG.size + air;
-        (own + CELL_AIR) / (f64::from(cell.part.h) / f64::from(SCREEN.1)) + CELL_AIR
+        let air = CELL_IN;
+        let own = air + tags_h(cell.people.len(), r, 1.0) + CELL_GAP + Type::STRONG.size + air;
+        (own + CELL_GAP) / (f64::from(cell.part.h) / f64::from(SCREEN.1)) - CELL_GAP
     });
     needs.fold(0.0, f64::max)
 }
 
-/// The cell of the side with `part` inside the drawn `screen`, its air on every side, dp.
+/// The cell of the side with `part` inside the drawn `screen`, dp.
 fn cell_rect(screen: Rect, part: Part) -> Rect {
-    let air = CELL_AIR as f32;
-    let inner = screen.with_inset((air, air));
-    let (sx, sy) = (inner.width() + air, inner.height() + air);
+    let gap = CELL_GAP as f32;
+    let (sx, sy) = (screen.width() + gap, screen.height() + gap);
     let at = |v: u32, of: u32, s: f32| v as f32 / of as f32 * s;
     let (x, y) = (at(part.x, SCREEN.0, sx), at(part.y, SCREEN.1, sy));
     let (w, h) = (at(part.w, SCREEN.0, sx), at(part.h, SCREEN.1, sy));
-    Rect::from_xywh(inner.left + x, inner.top + y, w - air, h - air)
+    Rect::from_xywh(screen.left + x, screen.top + y, w - gap, h - gap)
 }
 
 /// `n` tags in rows from `r`'s top left: a row breaks before a tag would cross the cell's air.
 fn tag_places(n: usize, r: Rect, k: f64) -> impl Iterator<Item = Rect> {
-    let (air, one, gap) = (space::MARK_GAP * k, TAG_ON_STREAM * k, CELL_AIR * k);
+    let (air, one, gap) = (CELL_IN * k, TAG_ON_STREAM * k, CELL_GAP * k);
     let room = f64::from(r.width()) - 2.0 * air + gap;
     let per_row = ((room / (one + gap)).floor() as usize).max(1);
     (0..n).map(move |i| {
@@ -359,7 +362,7 @@ fn tag_places(n: usize, r: Rect, k: f64) -> impl Iterator<Item = Rect> {
 /// The height `n` tags' rows take in `r`.
 fn tags_h(n: usize, r: Rect, k: f64) -> f64 {
     let last = tag_places(n, r, k).last().map(|t| t.bottom);
-    last.map_or(0.0, |b| f64::from(b - r.top) - space::MARK_GAP * k)
+    last.map_or(0.0, |b| f64::from(b - r.top) - CELL_IN * k)
 }
 
 /// A line of small print over or under the screen, in as many lines as it needs.
@@ -367,9 +370,11 @@ fn tags_h(n: usize, r: Rect, k: f64) -> f64 {
 struct Words(&'static str);
 
 impl Words {
+    /// The lines in a room `wide` px wide.
     fn lines(&self, fonts: &Fonts, wide: f32, k: f64) -> Vec<String> {
         let line = fonts.at(Type::BODY, k);
-        crate::screens::licenses::wrap(self.0, wide, |t| line.measure(t))
+        let own = wide - (2.0 * PRINT_IN * k) as f32;
+        crate::screens::licenses::wrap(self.0, own, |t| line.measure(t))
     }
 }
 
@@ -378,32 +383,18 @@ impl Painter for Words {
         let wide = width.map_or(f32::INFINITY, |w| (f64::from(w) * k) as f32);
         let steps = self.lines(fonts, wide, k).len().saturating_sub(1);
         let size = Type::BODY.size;
-        (0.0, (size + steps as f64 * size * LEADING) as f32)
+        (0.0, (size + steps as f64 * size * pitch::BODY) as f32)
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
         let line = fonts.at(Type::BODY, k);
         let (x, wide) = (f64::from(look.room.left), look.room.width());
         for (i, text) in self.lines(fonts, wide, k).iter().enumerate() {
-            let step = i as f64 * line.size() * LEADING;
+            let step = i as f64 * line.size() * pitch::BODY;
             let base = f64::from(rect.top) + line.size() * (0.5 + HALF_CAP) + step;
+            let x = x + PRINT_IN * k;
             line.draw_clipped(canvas, text, x, base, ui.ink(Tone::SECOND), f64::from(wide));
         }
-    }
-}
-
-/// The outline of the drawn screen.
-#[derive(PartialEq)]
-struct Screen;
-
-impl Painter for Screen {
-    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
-        (0.0, 0.0)
-    }
-
-    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let block = corner::BLOCK as f32;
-        panel(canvas, ui, rect, block, None, PanelStroke::Edge, k as f32);
     }
 }
 
@@ -425,11 +416,11 @@ impl Cell {
     /// way before the words would meet the tags.
     pub(super) fn lay(&self, fonts: &Fonts, r: Rect, k: f64) -> Laid {
         let tags: Vec<Rect> = tag_places(self.people.len(), r, k).collect();
-        let (air, strong, step) = (space::MARK_GAP * k, Type::STRONG.size * k, LINE_STEP * k);
+        let (air, strong, step) = (CELL_IN * k, Type::STRONG.size * k, LINE_STEP * k);
         let foot = f64::from(r.bottom) - air;
         let under = match tags.last() {
             None => f64::from(r.top) + air,
-            Some(last) => f64::from(last.bottom) + CELL_AIR * k,
+            Some(last) => f64::from(last.bottom) + CELL_GAP * k,
         };
         let mut second = self.wrapped(fonts, r.width() - 2.0 * air as f32, k);
         if foot - second.len() as f64 * step - strong < under {
@@ -496,8 +487,9 @@ impl Painter for Face {
             (false, true) => ui.fg(LIT),
             (false, false) => ui.accent(ACCENT_WASH),
         };
-        let key = corner::KEY as f32;
-        panel(canvas, ui, r, key, Some(wash), PanelStroke::Edge, k as f32);
+        let round = corner::TILE as f32;
+        let edge = PanelStroke::Edge;
+        panel(canvas, ui, r, round, Some(wash), edge, k as f32);
         let Some(wire) = cell.lay(fonts, r, k).wire else {
             return;
         };
@@ -555,7 +547,7 @@ impl Painter for Cell {
         one.draw_clipped(canvas, &self.first, x, laid.first, ui.ink(Tone::FULL), w);
         if self.armed {
             let w = (ARMED_RIM * k) as f32;
-            let round = (corner::KEY * k) as f32 - w / 2.0;
+            let round = (corner::TILE * k) as f32 - w / 2.0;
             let rim = rect.with_inset((w / 2.0, w / 2.0));
             let rim = RRect::new_rect_xy(rim, round, round);
             canvas.draw_rrect(rim, &stroke(ERROR, w));
@@ -574,9 +566,9 @@ impl Painter for NewRow {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, r: Rect, k: f64, _: &Look) {
-        let (kf, block) = (k as f32, corner::BLOCK as f32);
+        let (kf, round) = (k as f32, corner::TILE as f32);
         if self.0.is_none() {
-            panel(canvas, ui, r, block, None, PanelStroke::EdgeDashed, kf);
+            panel(canvas, ui, r, round, None, PanelStroke::EdgeDashed, kf);
         }
         let label = fonts.at(Type::CONTROL, k);
         let text = c::console_map_new_side();

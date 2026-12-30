@@ -55,7 +55,6 @@ pub enum Shape {
     /// Rows, [`space::LIST_INSET`] in.
     Rows,
     /// Tiles, or a map's cells, [`space::SHEET_INSET`] in.
-    #[allow(dead_code)] // No screen has one yet.
     Tiles,
     /// Anything else, a card's inset in ([`space::CARD_INSET`]).
     Card,

@@ -155,14 +155,15 @@ fn scenes(size: ((i32, i32), Option<f64>)) -> Vec<(&'static str, Vec<Shape>, [us
     let (mut s, _c, _l) = shell(vec![Screen::Home(HomeScreen::new()), menu]);
     s.fake_clock = Some((100.0, 1.0 / 60.0));
     out.push(("a controller's menu", settled(&mut s, size, &pads), [1, 0]));
-    // The map's screen, its cells and their tags, with one side, two and four.
+    // The map's cells and their tags, with one side, two and four. Its title and its keys keep the
+    // cells out of the sheet's corners.
     let rig = map::Rig::new(Dump::probe(size.0, size.1));
     for (name, n) in [("the map of one side", 1), ("of two", 2), ("of four", 4)] {
         let mut m = Case::new(n, n as u8).open(&rig);
         m.draw(map::SETTLE);
         shapes::begin();
         m.draw(1);
-        out.push((name, drawn(), [n, n]));
+        out.push((name, drawn(), [0, n]));
     }
     out
 }
@@ -192,7 +193,7 @@ fn check(judge: Judge, which: usize) -> String {
     report
 }
 
-/// A controller's menu and its rows, the map's screen and its cells, the chip and its tags.
+/// A controller's menu and its rows, the chip and its tags.
 #[test]
 fn nested_corners_share_a_centre() {
     let nested = |o: &Shape, i: &Shape| (!tag_in_a_corner(o, i)).then(|| nesting(o, i)).flatten();

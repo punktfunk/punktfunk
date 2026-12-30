@@ -24,7 +24,7 @@ screens/library/card.rs size 15
 screens/library/shelf.rs size 3
 screens/library/view.rs size 19
 screens/licenses/view.rs size 2
-screens/map/view.rs size 16
+screens/map/view.rs size 15
 screens/pad_menu/view.rs size 8
 screens/players/view.rs size 14
 screens/profiles/view.rs size 21
