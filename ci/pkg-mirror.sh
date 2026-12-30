@@ -19,6 +19,10 @@ for f in $(grep -l 'download\.example/pub/fedora' /etc/yum.repos.d/*.repo /usr/s
     -e "s#^\#?baseurl=https?://download\.example/pub/fedora/linux#baseurl=$M/ftp.fau.de/fedora/linux#" "$f"
 done
 
+# pacman gives a server up after ten silent seconds, and the mirror is silent while it fetches a
+# package it does not hold. The second line is where pacman goes on.
 if [ -f /etc/pacman.d/mirrorlist ]; then
-  echo "Server = $M/fastly.mirror.pkgbuild.com/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
+  for s in "$M/" https://; do
+    echo "Server = ${s}fastly.mirror.pkgbuild.com/\$repo/os/\$arch"
+  done > /etc/pacman.d/mirrorlist
 fi
