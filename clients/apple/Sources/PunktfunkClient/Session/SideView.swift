@@ -142,6 +142,9 @@ struct SideView<Shell: View>: View {
             // trust prompt as an overlay.
             if model.connection != nil {
                 sessionView
+                    #if os(iOS)
+                    .modifier(SendTextBar(model: model, shown: owner.streamTakesInput))
+                    #endif
             }
             if model.phase == .controlling {
                 ControllerScreen(model: model)

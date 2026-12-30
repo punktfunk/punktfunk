@@ -94,6 +94,7 @@ struct SessionUI {
     var virtualPadShown = false
     var clipboardEnabled = false
     var pickingFiles = false
+    var typing = false
     var isBackgrounded = false
     var backgroundDeadline: Date?
 }
@@ -368,7 +369,10 @@ final class SessionModel: ObservableObject {
 
     /// The ring is up: the pad belongs to it (flushed on the host, edges become navigation).
     func setRingOpen(_ open: Bool) {
-        if open { refreshStreamedGame() }
+        if open {
+            typing = false
+            refreshStreamedGame()
+        }
         withholdPads(open || consoleNav != nil)
         #if os(tvOS)
         remotePointer?.ringOpen = open
@@ -433,6 +437,8 @@ final class SessionModel: ObservableObject {
     /// close (§8 trap 4).
     private(set) var virtualPadShown: Bool { get { ui.virtualPadShown } set { ui.virtualPadShown = newValue } }
     var virtualPad: VirtualPadWire? { resources.part() }
+    /// The Send text bar is up.
+    var typing: Bool { get { ui.typing } set { ui.typing = newValue } }
 
     /// Whether the pad's input can reach the host at all: the forwarding setting and the
     /// session's controller grant, the two gates a real pad's sends have.

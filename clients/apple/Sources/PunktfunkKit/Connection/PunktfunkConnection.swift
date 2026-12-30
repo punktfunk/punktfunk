@@ -3786,5 +3786,5 @@ extension Notification.Name {
     static let punktfunkTouchpadChanged = Notification.Name("io.unom.punktfunk.touchpad-changed")
     /// The host changed what the connection (`object`) may do, so its compositor and its live
     /// capability getters may read differently (`capsSeq`). Posted on main.
-    static let punktfunkCapsChanged = Notification.Name("io.unom.punktfunk.caps-changed")
+    public static let punktfunkCapsChanged = Notification.Name("io.unom.punktfunk.caps-changed")
 }

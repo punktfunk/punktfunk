@@ -177,7 +177,7 @@ To choose your six buttons, open **Quick actions** under **Settings → Input** 
 | Group | Actions |
 |---|---|
 | Stream | **End stream** · **End game**, for a game this device started: it closes the game, then the stream · **Disconnect, keep the game running** |
-| Input | **Touch mode** · **Keyboard** · [**Virtual controller**](/docs/input#virtual-controller) · **Send text**, on Android · **Guide button** · **Quick access menu** · [**Controller mouse**](/docs/input#controller-mouse) · **Controller type** · **Release input** · [**Mouse mode**](/docs/input#mouse-modes) · [**Clipboard sharing**](/docs/clipboard), on a Mac, iPhone or iPad |
+| Input | **Touch mode** · **Keyboard** · [**Virtual controller**](/docs/input#virtual-controller) · [**Send text**](/docs/input#on-screen-keyboard), on Android, iPhone and iPad · **Guide button** · **Quick access menu** · [**Controller mouse**](/docs/input#controller-mouse) · **Controller type** · **Release input** · [**Mouse mode**](/docs/input#mouse-modes) · [**Clipboard sharing**](/docs/clipboard), on a Mac, iPhone or iPad |
 | View | **Statistics** · [**Screens**](/docs/input#dual-screen-handhelds), for handhelds with two screens · **Fullscreen** · **Minimize**: the stream keeps running |
 | Audio | **Microphone** · **Mute this stream**, on this device only |
 | Host | **Sleep host** · **Restart host** · **Shut down host** ([Host power](/docs/host-power)). A Mac host offers only **Sleep host** |

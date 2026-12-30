@@ -828,7 +828,7 @@ public final class StreamViewController: StreamViewControllerBase {
             forName: .punktfunkStreamSlot, object: connection, queue: .main
         ) { [weak self] note in
             guard let self, note.userInfo?["slot"] as? String == SlotId.releaseInput.id else { return }
-            self.setCaptured(!self.captured)
+            self.setCaptured(note.userInfo?["capture"] as? Bool ?? !self.captured)
         })
         // The quick-action ring is SwiftUI above this layer. Unlock the pointer for as long as it
         // is up, and take the lock back when it closes: the false→true edge is the ask. A close

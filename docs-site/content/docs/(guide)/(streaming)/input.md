@@ -101,6 +101,16 @@ and **F1** to **F12**. Swipe it sideways to see them all, and hold a key to repe
 **Alt**, **Shift** or **Win** to hold it for the next key: **Ctrl**, then **c**, sends Ctrl+C. Tap
 it again to let it go.
 
+On an iPhone or iPad the keyboard sends each key as you press it, so Chinese, Japanese, Korean and
+dictation need **Send text** in [quick actions](/docs/shortcuts#the-quick-action-dial) instead.
+Write in the field that opens, then send it all at once. The field stays open for the next text, and
+with nothing in it the button presses **Enter** on the host.
+
+**Send text** is dimmed on a host that can't take text, such as GNOME before 50.1 or KDE Plasma
+before 6.5 ([what each host can type](/docs/support-matrix#things-both-ends-have-to-agree-on)).
+KDE Plasma 6.5 to 6.7 takes it, but while an input method runs there, characters that the host's
+keyboard layout lacks are lost.
+
 On Android 9 and 10 the row is at the top of the screen. On an iPad with a keyboard attached, the
 row shows alone at the bottom.
 
