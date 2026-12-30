@@ -2,7 +2,8 @@
 //!
 //! The owner's host writes the library in the owner's home. [`refresh_box_library`] copies it
 //! into `library/`, with every profile's layer, the plugins' grants and the firmware the
-//! plugins staged. The door serves that copy to every client.
+//! plugins staged. The door serves that copy to every client. [`refresh_seat_stats`] puts every
+//! seat's play stats beside it, which the door adds to the owner's.
 //!
 //! [`refresh_seat_library`] copies it on into a seat's trust copy, with only the layer of the
 //! profile that seat plays. The owner's row has no such copy: its host writes the library it
@@ -14,11 +15,12 @@
 //! also stops at its [`Budget`].
 
 use super::adoptions;
-use super::layout::{box_library_dir, io_err, trust_dir};
+use super::layout::{box_library_dir, io_err, ledger_root, trust_dir};
 use super::safe_open;
 use super::trust_copy::{open_copy, sync_file, unlink, Reader, MAX_TRUST_BYTES};
 use crate::backend::BackendError;
 use crate::model::SeatId;
+use pf_paths::seat::{PLAY_STATS, SEAT_STATS};
 use rustix::fs::{AtFlags, Mode};
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -26,7 +28,8 @@ use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
-/// The library files a host reads from its library dir. Play stats stay with each host.
+/// The library files a host reads from its library dir. Play stats are not among them: the door
+/// alone gets those ([`refresh_box_library`], [`refresh_seat_stats`]).
 const LIBRARY_FILES: [&str; 8] = [
     "library.json",
     crate::account_choice::FILE,
@@ -107,7 +110,8 @@ impl<'a> Budget<'a> {
 /// Brings the box's library level with the owner's own in `home`, for `reader`, the door's
 /// group. Returns whether anything changed. A config folder that isn't there, as in a home not
 /// mounted yet, leaves the copy as it is: the door keeps serving the last library it had. The
-/// display policy follows even when a library file can't; the first failure is the answer.
+/// display policy and the owner's play stats follow even when a library file can't; the first
+/// failure is the answer.
 pub(super) fn refresh_box_library(
     home: &Path,
     state: &Path,
@@ -127,7 +131,40 @@ pub(super) fn refresh_box_library(
         .map_err(|e| io("copy the owner's library", e));
     let policy = sync_file(Some(&src), &dst, OWNER_POLICY, reader, MAX_TRUST_BYTES)
         .map_err(|e| io("copy the owner's display policy", e));
-    Ok(library? | policy?)
+    let stats = sync_file(Some(&src), &dst, PLAY_STATS, reader, MAX_TRUST_BYTES)
+        .map_err(|e| io("copy the owner's play stats", e));
+    Ok(library? | policy? | stats?)
+}
+
+/// Brings [`SEAT_STATS`] in the box's library level with the play stats that each seat's host
+/// keeps in its config folder, whether the seat runs or not. `reader` is the door's group. Without
+/// a box library there is no door to read them, and nothing is copied.
+///
+/// A seat's account writes its own file. One that is a link, has a second name or is over
+/// [`MAX_TRUST_BYTES`] is not copied: the last good copy stays, the other seats' follow, and the
+/// first failure is the answer. A seat that is gone loses its copy.
+pub(super) fn refresh_seat_stats(state: &Path, reader: Reader) -> Result<bool, BackendError> {
+    let io = |what: &str, e| io_err("seat_stats", what, e);
+    let dst = open_source(&box_library_dir(state)).map_err(|e| io("open the library copy", e))?;
+    let Some(dst) = dst else {
+        return Ok(false);
+    };
+    let src = open_source(&ledger_root(state)).map_err(|e| io("open the seats' folder", e))?;
+    // A person's row has its host's config folder beside its home, a made seat in its home.
+    let config = |seat: OwnedFd| match safe_open::dir_at(&seat, "config")? {
+        Some(config) => Ok(Some(config)),
+        None => safe_open::walk(seat, &["home", ".config", "punktfunk"]),
+    };
+    let stats = |src: Option<&OwnedFd>, copy: &OwnedFd| {
+        sync_file(src, copy, PLAY_STATS, reader, MAX_TRUST_BYTES)
+    };
+    let seats = |src: Option<&OwnedFd>, copy: &OwnedFd| {
+        let mut found = folders(src, &Cell::new(MAX_TREE_NAMES), config)?;
+        found.retain(|(name, _)| SeatId::parse(name).is_ok());
+        sync_each(found, copy, reader, &stats)
+    };
+    sync_dir(src.as_ref(), &dst, SEAT_STATS, reader, &seats)
+        .map_err(|e| io("copy the seats' play stats", e))
 }
 
 /// Brings the box's library in a seat's trust copy level with [`box_library_dir`]: the seat's
@@ -516,13 +553,13 @@ fn safe_name(name: &str) -> bool {
 pub(super) mod tests {
     use super::*;
     use crate::linux::accounts::Passwd;
-    use crate::linux::layout::{ensure_person_dirs, person_config_dir};
+    use crate::linux::layout::{ensure_person_dirs, person_config_dir, seat_dir};
     use crate::linux::trust_copy::tests::{id, keeps_acls, mode, own_gid};
     use crate::linux::trust_copy::{copy_person_pin, refresh_trust, AVATARS, TRUST_FILES};
     use std::os::unix::fs::MetadataExt as _;
 
-    /// The box's library follows the owner's own files and reaches a seat's trust copy, minus
-    /// play stats and anything else in the owner's config folder.
+    /// The box's library follows the owner's own files and reaches a seat's trust copy, without
+    /// the play stats. Nothing else in the owner's config folder is copied.
     #[test]
     fn the_box_library_follows_the_owner_into_each_seat() {
         let temp = tempfile::tempdir().unwrap();
@@ -557,11 +594,8 @@ pub(super) mod tests {
         assert_eq!(mode(&copy), 0o750);
         assert_eq!(mode(&copy.join("library.json")), 0o640);
         assert!(copy.join("library-metadata/sgdb.json").exists());
-        for kept in [
-            "library-stats.json",
-            "mgmt-token",
-            "plugin-run/plugin-tokens.json",
-        ] {
+        assert_eq!(mode(&copy.join(PLAY_STATS)), 0o640);
+        for kept in ["mgmt-token", "plugin-run/plugin-tokens.json"] {
             assert!(!copy.join(kept).exists(), "{kept} stays the owner's");
         }
         assert!(
@@ -578,6 +612,7 @@ pub(super) mod tests {
         assert!(!trust.join(adoptions::LIST).exists());
         assert!(trust.join("library.json").exists());
         assert!(trust.join("library-metadata/sgdb.json").exists());
+        assert!(!trust.join(PLAY_STATS).exists(), "the door's alone");
         let state_copy = trust.join("plugin-state");
         for copied in [copy.clone(), trust.clone()] {
             assert!(copied.join("plugin-run/plugin-grants.json").exists());
@@ -641,6 +676,114 @@ pub(super) mod tests {
         assert!(refresh_seat_library(&home, &state, &id(), reader, true).unwrap());
         assert!(!trust.join("library.json").exists());
         assert!(!state_copy.exists());
+    }
+
+    /// A made seat's config folder and a person's row's, each with play stats, and an empty box
+    /// library in `state`.
+    fn two_seats(state: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let made = seat_dir(state, &id()).join("home/.config/punktfunk");
+        let person = person_config_dir(state, &SeatId::parse(OTHER_SEAT).unwrap());
+        for dir in [&made, &person, &box_library_dir(state)] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(made.join(PLAY_STATS), "made").unwrap();
+        std::fs::write(person.join(PLAY_STATS), "person").unwrap();
+        (made, person)
+    }
+
+    /// The door finds every seat's play stats beside the library, a made seat's and a person's
+    /// row's. No seat gets them, nothing else in a seat's config folder is copied, and a seat that
+    /// is gone takes its copy along.
+    #[test]
+    fn the_door_gets_every_seat_s_play_stats() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let reader = Reader::group(own_gid(temp.path()));
+        assert!(
+            !refresh_seat_stats(&state, reader).unwrap(),
+            "no box library"
+        );
+        let (_, person) = two_seats(&state);
+        std::fs::write(person.join("mgmt-token"), "secret").unwrap();
+        std::fs::create_dir_all(ledger_root(&state).join("hosts/config")).unwrap();
+
+        assert!(refresh_seat_stats(&state, reader).unwrap());
+        let copy = box_library_dir(&state).join(SEAT_STATS);
+        assert_eq!(listing(&copy), [id().as_str(), OTHER_SEAT]);
+        for (seat, text) in [(id().as_str(), "made"), (OTHER_SEAT, "person")] {
+            assert_eq!(listing(&copy.join(seat)), [PLAY_STATS]);
+            let file = copy.join(seat).join(PLAY_STATS);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            assert_eq!((mode(&copy.join(seat)), mode(&file)), (0o750, 0o640));
+        }
+        assert!(
+            !refresh_seat_stats(&state, reader).unwrap(),
+            "unchanged is a no-op"
+        );
+        refresh_seat_library(temp.path(), &state, &id(), reader, true).unwrap();
+        assert!(!trust_dir(&state, &id()).join(SEAT_STATS).exists());
+
+        std::fs::remove_dir_all(seat_dir(&state, &id())).unwrap();
+        assert!(refresh_seat_stats(&state, reader).unwrap());
+        assert_eq!(listing(&copy), [OTHER_SEAT]);
+    }
+
+    /// Play stats that are a link, have a second name, are over the cap or sit behind a linked
+    /// folder are not copied. The other seat's follow all the same, and a seat that had a good
+    /// copy keeps it.
+    #[test]
+    fn a_seat_spoils_its_own_play_stats_alone() {
+        use std::os::unix::fs::symlink;
+        type Spoil = fn(file: &Path, secret: &Path);
+        let spoils: [(&str, Spoil); 4] = [
+            ("a link", |file, secret| symlink(secret, file).unwrap()),
+            ("a second name", |file, secret| {
+                std::fs::hard_link(secret, file).unwrap();
+            }),
+            ("over the cap", |file, _| {
+                let big = std::fs::File::create(file).unwrap();
+                big.set_len(MAX_TRUST_BYTES + 1).unwrap();
+            }),
+            ("a linked folder", |file, secret| {
+                let config = file.parent().unwrap();
+                std::fs::remove_dir(config).unwrap();
+                symlink(secret.parent().unwrap(), config).unwrap();
+            }),
+        ];
+        for (what, spoil) in spoils {
+            let temp = tempfile::tempdir().unwrap();
+            let state = temp.path().join("state");
+            let reader = Reader::group(own_gid(temp.path()));
+            let (made, person) = two_seats(&state);
+            let secret = temp.path().join("secret").join(PLAY_STATS);
+            std::fs::create_dir(secret.parent().unwrap()).unwrap();
+            std::fs::write(&secret, "root only").unwrap();
+            std::fs::remove_file(made.join(PLAY_STATS)).unwrap();
+            spoil(&made.join(PLAY_STATS), &secret);
+
+            let _ = refresh_seat_stats(&state, reader);
+            let copy = box_library_dir(&state).join(SEAT_STATS);
+            assert!(
+                !copy.join(id().as_str()).join(PLAY_STATS).exists(),
+                "{what}"
+            );
+            let theirs = copy.join(OTHER_SEAT).join(PLAY_STATS);
+            assert_eq!(
+                std::fs::read_to_string(&theirs).unwrap(),
+                "person",
+                "{what}"
+            );
+
+            std::fs::remove_file(person.join(PLAY_STATS)).unwrap();
+            symlink(&secret, person.join(PLAY_STATS)).unwrap();
+            let error = refresh_seat_stats(&state, reader).unwrap_err();
+            assert_eq!(error.code, "seat_stats", "{what}");
+            assert_eq!(
+                std::fs::read_to_string(&theirs).unwrap(),
+                "person",
+                "{what}"
+            );
+        }
     }
 
     pub(in crate::linux) const ANNA: &str = "a1a1a1a1a1a1";
@@ -964,6 +1107,8 @@ pub(super) mod tests {
                 LIBRARY_METADATA,
                 LIBRARY_PROFILES,
                 OWNER_POLICY,
+                PLAY_STATS,
+                SEAT_STATS,
                 PLUGIN_RUN,
                 PLUGIN_GRANTS,
                 PLUGIN_STATE,

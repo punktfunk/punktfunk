@@ -12,7 +12,7 @@
 //! the backend is dropped.
 
 use super::copy_lock::CopyGuard;
-use super::owner_host::{owner_at_desk, refresh_box_library, user_host};
+use super::owner_host::{door_reader, owner_at_desk, refresh_box_library, user_host};
 use super::presence::person_trust;
 use super::resources::UnitChange;
 use super::start::{rewrite_env, stop_unit};
@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 /// The sync thread. Every [`TRUST_TICK`] it brings what the seats read up to date with the box,
 /// one job after another:
 ///
-/// 1. the box's library copy, under the copy lock
+/// 1. the box's library copy and every seat's play stats beside it, under the copy lock
 /// 2. the console's certificate in Firefox, and its pins for the seats ([`console_pins`])
 /// 3. each running seat's copies, and the desk yield of a row on the owner's or a person's own
 ///    account
@@ -45,6 +45,7 @@ pub(super) fn sync_loop(inner: Weak<Inner>) {
     let mut failing: HashSet<SeatId> = HashSet::new();
     let mut explained: HashMap<SeatId, String> = HashMap::new();
     let mut library_failing = false;
+    let mut stats_failing = false;
     let mut firefox_failing = false;
     let mut pins_failing = false;
     loop {
@@ -52,8 +53,12 @@ pub(super) fn sync_loop(inner: Weak<Inner>) {
         let Some(inner) = inner.upgrade() else { return };
         let guard = inner.copy_lock.lock();
         let library = refresh_box_library(&inner);
+        let stats = door_reader(&inner)
+            .map(|reader| library_copy::refresh_seat_stats(&inner.state, reader))
+            .transpose();
         drop(guard);
         once_per_outage(library, &mut library_failing, "box library not copied");
+        once_per_outage(stats, &mut stats_failing, "seats' play stats not copied");
         once_per_outage(
             firefox::sync(&inner.box_dir),
             &mut firefox_failing,
