@@ -8,7 +8,9 @@ Copy on your device and paste on the host, or the other way round, once three sw
 ## Turn it on
 
 1. **On the host:** in the web console, open **Host → Streaming** and set **Shared
-   clipboard** to **Text** or **Text and files**. It applies from the next stream.
+   clipboard** to **Text** or **Text and files**. It applies from the next stream. With
+   several [profiles](/docs/profiles), one setting applies to all of them. It starts as the
+   owner's. After that, a `PUNKTFUNK_CLIPBOARD` line in the owner's `host.env` no longer changes it.
 2. **For your device:** its [access level](/docs/access-levels) must include **Clipboard**.
    **Full control** does. **Controller only** and **View only** don't. To change it, open the
    web console's **Devices** page and use the device's **Edit access**.

@@ -57,10 +57,38 @@ pub mod host;
 
 /// The host's clipboard setting as a `CLIP_POLICY_*` bitfield. `Off` is `None`
 /// (default): the host neither advertises the cap nor starts [`host::session`].
+///
+/// A seat host follows the box's Seat defaults (`seat-defaults.json`), so toggling
+/// Shared clipboard on a door reaches a running seat host's next session without
+/// restarting it. While `seat-defaults.json` is absent or omits `clipboard` (for example
+/// while an upgraded door waits to adopt the owner's setting), the seat keeps its own
+/// value — matching `dualsense_usbip`, `webtransport` and `ipv6`. Once the box sets
+/// `clipboard` in `seat-defaults.json`, the box's value wins on every seat.
 pub fn policy() -> Option<u8> {
+    resolve_policy(
+        pf_host_config::seat_defaults::is_seat_host(),
+        pf_host_config::seat_defaults::of_box().as_ref(),
+        pf_host_config::config().clipboard,
+    )
+}
+
+fn resolve_policy(
+    is_seat: bool,
+    box_defaults: Option<&pf_host_config::seat_defaults::SeatDefaults>,
+    own: pf_host_config::ClipboardPolicy,
+) -> Option<u8> {
+    let active = if is_seat {
+        box_defaults.and_then(|d| d.clipboard).unwrap_or(own)
+    } else {
+        own
+    };
+    policy_bits(active)
+}
+
+fn policy_bits(policy: pf_host_config::ClipboardPolicy) -> Option<u8> {
     use pf_host_config::ClipboardPolicy;
     use punktfunk_core::quic::{CLIP_POLICY_FILES, CLIP_POLICY_TEXT};
-    match pf_host_config::config().clipboard {
+    match policy {
         ClipboardPolicy::Off => None,
         ClipboardPolicy::Text => Some(CLIP_POLICY_TEXT),
         ClipboardPolicy::Files => Some(CLIP_POLICY_TEXT | CLIP_POLICY_FILES),
@@ -241,5 +269,146 @@ mod tests {
         assert!(sync_permitted(&grants, &on));
         grants.store(GRANT_ALL & !GRANT_CLIPBOARD, Ordering::Relaxed);
         assert!(!sync_permitted(&grants, &on));
+    }
+
+    #[test]
+    fn policy_bits_map_each_setting() {
+        use pf_host_config::ClipboardPolicy;
+        use punktfunk_core::quic::{CLIP_POLICY_FILES, CLIP_POLICY_TEXT};
+        assert_eq!(policy_bits(ClipboardPolicy::Off), None);
+        assert_eq!(policy_bits(ClipboardPolicy::Text), Some(CLIP_POLICY_TEXT));
+        assert_eq!(
+            policy_bits(ClipboardPolicy::Files),
+            Some(CLIP_POLICY_TEXT | CLIP_POLICY_FILES)
+        );
+    }
+
+    #[test]
+    fn seat_policy_follows_box_and_falls_back_when_missing() {
+        use pf_host_config::seat_defaults::SeatDefaults;
+        use pf_host_config::{ClipboardPolicy, HostConfig};
+        use punktfunk_core::quic::{CLIP_POLICY_FILES, CLIP_POLICY_TEXT};
+
+        let box_with = |clipboard| {
+            SeatDefaults::of(&HostConfig {
+                clipboard,
+                ..Default::default()
+            })
+        };
+
+        // Standalone host follows its own config.
+        assert_eq!(
+            resolve_policy(false, None, ClipboardPolicy::Text),
+            Some(CLIP_POLICY_TEXT)
+        );
+        assert_eq!(resolve_policy(false, None, ClipboardPolicy::Off), None);
+
+        // Seat host follows SeatDefaults over its own config.
+        let box_text = box_with(ClipboardPolicy::Text);
+        let box_files = box_with(ClipboardPolicy::Files);
+        let box_off = box_with(ClipboardPolicy::Off);
+        assert_eq!(
+            resolve_policy(true, Some(&box_text), ClipboardPolicy::Off),
+            Some(CLIP_POLICY_TEXT)
+        );
+        assert_eq!(
+            resolve_policy(true, Some(&box_off), ClipboardPolicy::Files),
+            None
+        );
+        assert_eq!(
+            resolve_policy(true, Some(&box_files), ClipboardPolicy::Off),
+            Some(CLIP_POLICY_TEXT | CLIP_POLICY_FILES)
+        );
+
+        // Missing file or omitted clipboard key falls back to the host's own value.
+        assert_eq!(
+            resolve_policy(true, None, ClipboardPolicy::Files),
+            Some(CLIP_POLICY_TEXT | CLIP_POLICY_FILES)
+        );
+        let mut box_missing_clip = box_with(ClipboardPolicy::Off);
+        box_missing_clip.clipboard = None;
+        assert_eq!(
+            resolve_policy(true, Some(&box_missing_clip), ClipboardPolicy::Text),
+            Some(CLIP_POLICY_TEXT)
+        );
+    }
+
+    #[test]
+    fn seat_policy_end_to_end_reads_trust_dir_and_falls_back_when_missing() {
+        use punktfunk_core::quic::{CLIP_POLICY_FILES, CLIP_POLICY_TEXT};
+
+        const MODE_ENV: &str = "PF_TEST_CLIP_SEAT_MODE";
+        if let Ok(mode) = std::env::var(MODE_ENV) {
+            match mode.as_str() {
+                "from_box" => assert_eq!(policy(), Some(CLIP_POLICY_TEXT)),
+                "box_wins_over_env" => assert_eq!(policy(), Some(CLIP_POLICY_TEXT)),
+                "missing_file" => assert_eq!(policy(), Some(CLIP_POLICY_TEXT | CLIP_POLICY_FILES)),
+                "missing_file_env_off" => assert_eq!(policy(), None),
+                other => panic!("unknown mode {other}"),
+            }
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "pf-clip-seat-e2e-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let trust_with = dir.join("trust-with");
+        let trust_empty = dir.join("trust-empty");
+        let cfg_files = dir.join("cfg-files");
+        std::fs::create_dir_all(&trust_with).unwrap();
+        std::fs::create_dir_all(&trust_empty).unwrap();
+        std::fs::create_dir_all(&cfg_files).unwrap();
+        std::fs::write(
+            trust_with.join(pf_host_config::seat_defaults::FILE),
+            r#"{"clipboard":"text"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_files.join("host-settings.json"),
+            r#"{"version":1,"clipboard":"files"}"#,
+        )
+        .unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let test_name = "tests::seat_policy_end_to_end_reads_trust_dir_and_falls_back_when_missing";
+
+        let run =
+            |mode: &str, trust: &std::path::Path, cfg: &std::path::Path, clip_env: Option<&str>| {
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.args(["--exact", test_name, "--nocapture"])
+                    .env(MODE_ENV, mode)
+                    .env("PUNKTFUNK_SEAT_SESSION", "1")
+                    .env("PUNKTFUNK_SEAT_ID", "0123456789abcdef")
+                    .env("PUNKTFUNK_TRUST_DIR", trust)
+                    .env("PUNKTFUNK_CONFIG_DIR", cfg)
+                    .env_remove("PUNKTFUNK_CLIPBOARD");
+                if let Some(v) = clip_env {
+                    cmd.env("PUNKTFUNK_CLIPBOARD", v);
+                }
+                let out = cmd.output().unwrap();
+                assert!(
+                    out.status.success(),
+                    "mode={mode} failed:\nstdout: {}\nstderr: {}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr),
+                );
+            };
+
+        run("from_box", &trust_with, &trust_empty, None);
+        run("box_wins_over_env", &trust_with, &trust_empty, Some("off"));
+        run("missing_file", &trust_empty, &cfg_files, None);
+        run(
+            "missing_file_env_off",
+            &trust_empty,
+            &cfg_files,
+            Some("off"),
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

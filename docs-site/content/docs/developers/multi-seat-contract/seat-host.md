@@ -61,6 +61,7 @@ seat re-reads the file when it changes, so a change reaches the seat's next sess
 | `takeover` | A device may end another device's stream on a seat, by the rule above. |
 | `library_writable` | Linux: seats update games and install them into the owner's Steam libraries. The daemon reads this from the box's copy when a seat starts. |
 | `dualsense_usbip` | The box's own **DualSense over USB/IP** switch. When it is on, a seat's virtual DualSense is a USB/IP device with a sound card, as the box's is. |
+| `clipboard` | The box's **Shared clipboard** policy (`off`, `text` or `files`), applied to each seat's next session. |
 | `browser`, `browser_origins` | Each seat has a listener of its own for browser clients (its *browser plane*), and admits pages from those origins. |
 | `background_input` | Windows: every app a seat starts reads GameInput in the background. |
 | `ipv6`, `ipv6_public` | Each seat listens on IPv6, and answers public IPv6 addresses, when the box does. |

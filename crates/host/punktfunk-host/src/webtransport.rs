@@ -879,6 +879,7 @@ mod tests {
             background_input: true,
             ipv6: false,
             ipv6_public: false,
+            clipboard: None,
             seat_limit: 6,
         };
         let own = |on: bool| pf_host_config::HostConfig {

@@ -142,6 +142,14 @@ impl ClipboardPolicy {
             _ => None,
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClipboardPolicy::Off => "off",
+            ClipboardPolicy::Text => "text",
+            ClipboardPolicy::Files => "files",
+        }
+    }
 }
 
 /// Lowercase fragments a voice-chat app's `application.name`, process binary or
@@ -192,7 +200,7 @@ pub struct HostConfig {
     /// Blank = the machine hostname. Display-only; the DNS `<label>.local.`
     /// is a sanitized label so a spacey name cannot produce an invalid record.
     pub host_name: Option<String>,
-    /// Row `clipboard`.
+    /// Row `clipboard`. Handed on in [`seat_defaults`].
     pub clipboard: ClipboardPolicy,
     /// `PUNKTFUNK_MGMT_BIND` — management listen (`IP:PORT`). `--mgmt-bind` wins.
     /// Unset = [`listen::ListenPlan`]'s default (Sunshine's web UI port).

@@ -4,7 +4,7 @@
 use super::*;
 use crate::seats::hosts::{Answer, Forwarded, Seats, Target};
 use crate::seats::Snapshot;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -26,6 +26,8 @@ pub(super) struct FakeSeats {
     snapshot: Arc<Snapshot>,
     /// Target path → status and JSON body.
     answers: BTreeMap<String, (u16, Vec<u8>)>,
+    /// Scripted answers returned in order for a target path before falling back to `answers`.
+    scripted: Mutex<BTreeMap<String, VecDeque<Answer>>>,
     calls: Mutex<Vec<(Target, Forwarded)>>,
     /// The supervisor lists no owner row.
     no_owner: bool,
@@ -44,6 +46,7 @@ impl FakeSeats {
         Arc::new(FakeSeats {
             snapshot: Arc::new(snapshot),
             answers: BTreeMap::new(),
+            scripted: Mutex::new(BTreeMap::new()),
             calls: Mutex::new(Vec::new()),
             no_owner: false,
             relay: None,
@@ -107,6 +110,14 @@ impl FakeSeats {
         self
     }
 
+    fn answering_seq(self: Arc<Self>, target: &str, answers: Vec<Answer>) -> Arc<Self> {
+        self.scripted
+            .lock()
+            .unwrap()
+            .insert(target.into(), answers.into());
+        self
+    }
+
     fn calls(&self) -> Vec<(Target, Forwarded)> {
         self.calls.lock().unwrap().clone()
     }
@@ -160,6 +171,15 @@ impl Seats for FakeSeats {
                 Some("text/event-stream".into()),
                 Body::from("event: pad.state\ndata: {}\n\n"),
             );
+        }
+        if let Some(answer) = self
+            .scripted
+            .lock()
+            .unwrap()
+            .get_mut(&path)
+            .and_then(VecDeque::pop_front)
+        {
+            return answer;
         }
         match self.answers.get(&path) {
             Some((status, body)) => {
@@ -801,8 +821,10 @@ async fn an_export_adds_the_door_s_log_to_the_owner_s_zip() {
     assert!(!seats.calls()[0].1.start, "an export wakes nobody");
 }
 
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn host_settings_show_the_owner_s_rows_beside_the_door_s() {
+    let _dir = ConfigDirOverride::new();
     let seats = FakeSeats::new(box_snapshot(None)).answering(
         "host/settings",
         200,
@@ -822,6 +844,325 @@ async fn host_settings_show_the_owner_s_rows_beside_the_door_s() {
         .iter()
         .any(|r| r["id"] == "idle_timeout_ms" && r["title"] == "owner"));
     assert_eq!(body["env_file"], "/home/me/.config/punktfunk/host.env");
+}
+
+/// On a door without an owner row, `PATCH /host/settings {"clipboard": ...}` stays on the door
+/// and writes `seat-defaults.json`; on an owned door, `GET /host/settings` serves the door's row.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn clipboard_is_stored_on_the_door_and_written_to_seat_defaults() {
+    let dir = ConfigDirOverride::new();
+    let seats = FakeSeats::new(box_snapshot(None)).without_owner();
+    let app = admin_door(seats.clone());
+    let patch = json_req(
+        Method::PATCH,
+        "/api/v1/host/settings",
+        serde_json::json!({"clipboard": "text"}),
+    );
+    let (status, body) = send(&app, patch).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = body["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "clipboard")
+        .expect("clipboard row");
+    assert_eq!(row["value"], "text");
+    let raw = std::fs::read_to_string(dir.path().join(pf_host_config::seat_defaults::FILE))
+        .expect("seat-defaults.json written");
+    let defaults: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(defaults["clipboard"], "text");
+
+    // On an owned door, GET /host/settings keeps the door's clipboard row over the owner's,
+    // and PATCHes to `clipboard` (including `null` resets) are mirrored to the owner's host.
+    let owned = FakeSeats::new(box_snapshot(None)).answering(
+        "host/settings",
+        200,
+        serde_json::json!({
+            "settings": [{"id": "clipboard", "title": "owner", "value": "off"}],
+            "restart_pending": [],
+            "env_file": "/home/me/.config/punktfunk/host.env"
+        }),
+    );
+    let owned_app = admin_door(owned.clone());
+    let (status, body) = send(&owned_app, get_req("/api/v1/host/settings")).await;
+    assert_eq!(status, StatusCode::OK);
+    let row = body["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "clipboard")
+        .expect("clipboard row");
+    assert_eq!(row["value"], "text");
+    assert_ne!(row["title"], "owner");
+
+    let off = json_req(
+        Method::PATCH,
+        "/api/v1/host/settings",
+        serde_json::json!({"clipboard": "off"}),
+    );
+    let (status, _) = send(&owned_app, off).await;
+    assert_eq!(status, StatusCode::OK);
+    let reset = json_req(
+        Method::PATCH,
+        "/api/v1/host/settings",
+        serde_json::json!({"clipboard": null}),
+    );
+    let (status, _) = send(&owned_app, reset).await;
+    assert_eq!(status, StatusCode::OK);
+    let mirrored: Vec<serde_json::Value> = owned
+        .calls()
+        .into_iter()
+        .filter(|(_, c)| c.method == "PATCH")
+        .map(|(_, c)| serde_json::from_slice(&c.body).unwrap())
+        .collect();
+    assert_eq!(
+        mirrored,
+        vec![
+            serde_json::json!({"clipboard": "off"}),
+            serde_json::json!({"clipboard": null}),
+        ],
+        "door mirrors clipboard writes and null resets to owner host"
+    );
+}
+
+/// An upgraded door whose `seat-defaults.json` lacks `clipboard` takes over the owner's effective
+/// `clipboard` value once (covering both a later console edit and a `PUNKTFUNK_CLIPBOARD` pin in
+/// the owner's `host.env`), instead of reverting to the stale `host-settings.json` copied when the
+/// door was first switched on.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn upgraded_door_adopts_owner_clipboard_once() {
+    let dir = ConfigDirOverride::new();
+    // Simulate a door switched on earlier: its host-settings.json has a stale "files" copy, and
+    // its seat-defaults.json predates the `clipboard` key.
+    std::fs::write(
+        dir.path().join("host-settings.json"),
+        r#"{"clipboard":"files"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(pf_host_config::seat_defaults::FILE),
+        r#"{"end_on_game_exit":true,"dualsense_usbip":false}"#,
+    )
+    .unwrap();
+    pf_host_config::reload();
+    assert_eq!(
+        pf_host_config::config().clipboard,
+        pf_host_config::ClipboardPolicy::Files
+    );
+
+    // The owner later turned Shared clipboard off (or pinned PUNKTFUNK_CLIPBOARD=off in host.env).
+    let seats = FakeSeats::new(box_snapshot(None)).answering(
+        "host/settings",
+        200,
+        serde_json::json!({
+            "settings": [{"id": "clipboard", "value": "off", "source": "env", "title": "owner"}],
+            "restart_pending": [],
+            "env_file": "/home/me/.config/punktfunk/host.env"
+        }),
+    );
+    let app = admin_door(seats.clone());
+
+    // First GET adopts the owner's effective value ("off") onto the door and into seat-defaults.
+    let (status, body) = send(&app, get_req("/api/v1/host/settings")).await;
+    assert_eq!(status, StatusCode::OK);
+    let row = body["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "clipboard")
+        .expect("clipboard row");
+    assert_eq!(row["value"], "off", "door adopted owner's off policy");
+    let raw = std::fs::read_to_string(dir.path().join(pf_host_config::seat_defaults::FILE))
+        .expect("seat-defaults.json updated");
+    let defaults: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(defaults["clipboard"], "off");
+    assert_eq!(
+        pf_host_config::config().clipboard,
+        pf_host_config::ClipboardPolicy::Off
+    );
+
+    // Once adopted, an explicit PATCH on the door wins and is not overwritten by later GETs.
+    let patch = json_req(
+        Method::PATCH,
+        "/api/v1/host/settings",
+        serde_json::json!({"clipboard": "text"}),
+    );
+    let (status, body) = send(&app, patch).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(&app, get_req("/api/v1/host/settings")).await;
+    assert_eq!(status, StatusCode::OK);
+    let row = body["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "clipboard")
+        .expect("clipboard row");
+    assert_eq!(
+        row["value"], "text",
+        "door keeps its own setting after adoption"
+    );
+
+    // Boot adoption task also adopts directly without waiting for a GET /host/settings request.
+    std::fs::write(
+        dir.path().join("host-settings.json"),
+        r#"{"clipboard":"files"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(pf_host_config::seat_defaults::FILE),
+        r#"{"end_on_game_exit":true}"#,
+    )
+    .unwrap();
+    pf_host_config::reload();
+    crate::mgmt::settings::adopt_clipboard_on_boot(seats.clone(), dir.path().to_path_buf()).await;
+    assert_eq!(
+        pf_host_config::config().clipboard,
+        pf_host_config::ClipboardPolicy::Off
+    );
+    let raw = std::fs::read_to_string(dir.path().join(pf_host_config::seat_defaults::FILE))
+        .expect("seat-defaults.json written by boot task");
+    let defaults: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(defaults["clipboard"], "off");
+
+    // Reset so sibling tests sharing the global snapshot see the default.
+    let reset = json_req(
+        Method::PATCH,
+        "/api/v1/host/settings",
+        serde_json::json!({"clipboard": null}),
+    );
+    let (status, _) = send(&app, reset).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// At boot with nobody logged in, the owner's host can answer `Starting`, then `Down`, before
+/// answering `200`. The boot adoption task must keep retrying past both without waking the
+/// owner's desktop (`start: false`).
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn boot_clipboard_adoption_retries_starting_and_down_without_starting_owner() {
+    let dir = ConfigDirOverride::new();
+    std::fs::write(
+        dir.path().join("host-settings.json"),
+        r#"{"clipboard":"files"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(pf_host_config::seat_defaults::FILE),
+        r#"{"end_on_game_exit":true}"#,
+    )
+    .unwrap();
+    pf_host_config::reload();
+
+    let owner_ok = serde_json::json!({
+        "settings": [{"id": "clipboard", "value": "text", "source": "file", "title": "owner"}],
+        "restart_pending": [],
+        "env_file": "/home/me/.config/punktfunk/host.env"
+    })
+    .to_string()
+    .into_bytes();
+    let seats = FakeSeats::new(box_snapshot(None)).answering_seq(
+        "host/settings",
+        vec![
+            Answer::Starting,
+            Answer::Down,
+            Answer::Reply(500, None, Vec::new()),
+            Answer::Reply(200, Some("application/json".into()), b"not json".to_vec()),
+            Answer::Reply(200, Some("application/json".into()), owner_ok),
+        ],
+    );
+
+    let start = std::time::Instant::now();
+    crate::mgmt::settings::adopt_clipboard_on_boot_with(
+        seats.clone(),
+        dir.path().to_path_buf(),
+        std::time::Duration::from_millis(10),
+        std::time::Duration::from_millis(10),
+    )
+    .await;
+
+    let calls = seats.calls();
+    assert_eq!(
+        calls.len(),
+        5,
+        "retried through Starting, Down, 500, and bad 200 to valid 200"
+    );
+    assert!(
+        start.elapsed() >= std::time::Duration::from_millis(35),
+        "waited between every failed attempt instead of tight-looping"
+    );
+    assert!(
+        calls.iter().all(|(t, c)| *t == Target::Owner && !c.start),
+        "boot adoption must not start the owner's desktop"
+    );
+    assert_eq!(
+        pf_host_config::config().clipboard,
+        pf_host_config::ClipboardPolicy::Text
+    );
+    let raw = std::fs::read_to_string(dir.path().join(pf_host_config::seat_defaults::FILE))
+        .expect("seat-defaults.json written");
+    let defaults: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(defaults["clipboard"], "text");
+
+    std::fs::write(dir.path().join("host-settings.json"), "{}").unwrap();
+    pf_host_config::reload();
+}
+
+/// Switching the door off before clipboard adoption completes must not hand the door's stale
+/// `clipboard` row over the owner's own setting; once adopted, it is handed back normally.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn switching_door_off_before_clipboard_adoption_omits_stale_clipboard() {
+    let dir = ConfigDirOverride::new();
+    std::fs::write(
+        dir.path().join("host-settings.json"),
+        r#"{"clipboard":"files","mdns":false}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(pf_host_config::seat_defaults::FILE),
+        r#"{"end_on_game_exit":true}"#,
+    )
+    .unwrap();
+    pf_host_config::reload();
+
+    let seats = FakeSeats::new(box_snapshot(None)).answering(
+        "host/settings",
+        200,
+        serde_json::json!({"settings": [], "restart_pending": []}),
+    );
+    let not_adopted = std::sync::atomic::AtomicBool::new(false);
+    let res =
+        crate::mgmt::settings::hand_door_rows_home_with(seats.clone(), dir.path(), &not_adopted)
+            .await;
+    assert!(res.is_ok());
+    let calls = seats.calls();
+    assert_eq!(calls.len(), 1);
+    let patch: serde_json::Value = serde_json::from_slice(&calls[0].1.body).unwrap();
+    assert_eq!(patch["mdns"], false, "other door rows still go home");
+    assert!(
+        patch.get("clipboard").is_none(),
+        "stale un-adopted clipboard must not overwrite owner's choice: {patch}"
+    );
+
+    // Once adopted (seat-defaults.json records clipboard), switching off hands it home.
+    std::fs::write(
+        dir.path().join(pf_host_config::seat_defaults::FILE),
+        r#"{"end_on_game_exit":true,"clipboard":"files"}"#,
+    )
+    .unwrap();
+    let res =
+        crate::mgmt::settings::hand_door_rows_home_with(seats.clone(), dir.path(), &not_adopted)
+            .await;
+    assert!(res.is_ok());
+    let calls = seats.calls();
+    assert_eq!(calls.len(), 2);
+    let patch: serde_json::Value = serde_json::from_slice(&calls[1].1.body).unwrap();
+    assert_eq!(patch["clipboard"], "files");
+
+    std::fs::write(dir.path().join("host-settings.json"), "{}").unwrap();
+    pf_host_config::reload();
 }
 
 /// A door row the door won't take refuses the whole patch before the owner's host stores any.
