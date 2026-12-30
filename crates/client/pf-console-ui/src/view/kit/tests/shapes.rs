@@ -487,8 +487,11 @@ pub(crate) fn draw(
     let mut aside = skia_safe::surfaces::raster_n32_premul((1, 1)).unwrap();
     (0..90).for_each(|_| frame(&mut host, aside.canvas()));
     frame(&mut host, surface.canvas());
-    // As the shell has its trays over what a page scrolls.
-    let (top, foot) = host.tree().trays();
+    // As the shell has its trays over what a page scrolls, at the foot only under words.
+    let (top, mut foot) = host.tree().trays();
+    if host.tree().runs_on().over[1] == 0.0 {
+        foot = 0.0;
+    }
     for (at, toward) in [
         (Rect::from_wh(w, top), Toward::Top),
         (Rect::from_ltrb(0.0, h - foot, w, h), Toward::Bottom),

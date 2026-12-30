@@ -38,6 +38,8 @@ pub(crate) struct TrayBlur {
     pub(crate) picture: f32,
     /// How much is scrolled past the top, 0–1 of a run-up.
     pub(crate) scrolled: f32,
+    /// How much of what stands at the foot has words over its list, 0–1.
+    pub(crate) words: f32,
 }
 
 impl Default for TrayBlur {
@@ -46,6 +48,7 @@ impl Default for TrayBlur {
             strength: 1.0,
             picture: 0.0,
             scrolled: 0.0,
+            words: 0.0,
         }
     }
 }
@@ -101,7 +104,8 @@ impl Painter for Field {
 }
 
 /// A tray, out to the canvas's edges on its side of the screen: what is under it, blurred, and no
-/// colour of its own. The top of a title's picture stays sharp until rows come up over it.
+/// colour of its own. The top of a title's picture stays sharp until rows come up over it. At the foot
+/// one stands only where a page has words over its list: the legend can be read on its own ground.
 #[derive(PartialEq)]
 pub(super) struct Tray(pub(super) Scene, pub(super) Toward);
 
@@ -124,12 +128,13 @@ impl Painter for Tray {
             strength,
             picture,
             scrolled,
+            words,
         } = scene.blur.get();
-        let sharp = match toward {
-            Toward::Top => picture * (1.0 - scrolled),
-            Toward::Bottom => 0.0,
+        let there = match toward {
+            Toward::Top => 1.0 - picture * (1.0 - scrolled),
+            Toward::Bottom => words,
         };
-        tray(canvas, ui, to, *toward, k, strength * (1.0 - sharp));
+        tray(canvas, ui, to, *toward, k, strength * there);
     }
 }
 
