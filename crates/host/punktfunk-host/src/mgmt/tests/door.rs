@@ -1674,3 +1674,92 @@ async fn end_game_is_offered_only_where_the_call_gets_through() {
         assert_eq!(hades["endable"] == true, endable, "{hades}");
     }
 }
+
+/// A title somebody plays on a seat keeps its files, on a door and on a box that streams itself:
+/// the host that removes them hears it from the seats. A device that may not manage games gets
+/// the refusal it always got, and any other title is still removed.
+#[tokio::test]
+async fn a_title_played_on_a_seat_is_not_uninstalled() {
+    use punktfunk_core::quic::{GRANT_GAMEPAD, GRANT_LAUNCH, GRANT_MANAGE_GAMES};
+    let (manager, guest) = ("a8".repeat(32), "b8".repeat(32));
+    let path = crate::test_support::scratch().join("uninstall.json");
+    let np = crate::native_pairing::NativePairing::load_with(Some(path), None, false).unwrap();
+    for (fp, grants) in [(&manager, GRANT_MANAGE_GAMES), (&guest, GRANT_LAUNCH)] {
+        let access = crate::native_pairing::Access {
+            grants: grants | GRANT_GAMEPAD,
+            expires_unix: None,
+            until_disconnect: false,
+        };
+        np.add_with_access("device", fp, Some(access)).unwrap();
+    }
+    let np = Arc::new(np);
+    let mut playing = box_snapshot(Some(&"c8".repeat(32)));
+    playing.statuses.get_mut(KID_SEAT).unwrap()["games"][0]["app_id"] = "epic:hades".into();
+    let remove = |id: &str, fp: Option<&String>| {
+        let uri = format!("/api/v1/library/install/{id}");
+        let mut req = axum::http::Request::delete(uri)
+            .body(Body::empty())
+            .unwrap();
+        if let Some(fp) = fp {
+            req.extensions_mut()
+                .insert(PeerCertFingerprint(Some(fp.clone())));
+        }
+        req
+    };
+    let seats = FakeSeats::new(playing.clone());
+    let door = test_app_door(test_state(), Some(np.clone()), seats.clone());
+    let own = test_app_box(test_state(), Some(np), FakeSeats::new(playing));
+    for app in [&door, &own] {
+        for fp in [None, Some(&manager)] {
+            let (status, body) = send(app, remove("epic%3Ahades", fp)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["code"], "title_in_use", "{body}");
+            assert_eq!(body["params"]["title"], "Hades", "{body}");
+        }
+    }
+    assert!(seats.calls().is_empty(), "the owner's host is not asked");
+    let (status, body) = send(&own, remove("epic:hades", Some(&guest))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    send(&door, remove("epic:hades", Some(&guest))).await;
+    send(&door, remove("epic:quail", None)).await;
+    assert_eq!(
+        seats.calls().len(),
+        2,
+        "both are the owner's host's to answer"
+    );
+}
+
+/// **Update now** on a box that streams itself, as on Windows, asks first while somebody plays on
+/// a seat and while a running seat can't say. With `force`, and with every seat idle, the update
+/// goes its usual way. On a door it always does: the seats play on through it.
+#[tokio::test]
+async fn an_update_asks_first_while_a_seat_plays() {
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    let idle = |mut snapshot: Snapshot| {
+        for seat in [OWNER_SEAT, KID_SEAT] {
+            snapshot.occupants.entry(seat.into()).or_default();
+        }
+        snapshot
+    };
+    let playing = idle(box_snapshot(Some(&"d8".repeat(32))));
+    let (silent, idle) = (box_snapshot(None), idle(box_snapshot(None)));
+    let apply = |force: bool| {
+        let body = serde_json::json!({ "force": force });
+        json_req(Method::POST, "/api/v1/update/apply", body)
+    };
+    for (snapshot, force, asks) in [
+        (&playing, false, true),
+        (&playing, true, false),
+        (&silent, false, true),
+        (&idle, false, false),
+    ] {
+        let seats = || FakeSeats::new(snapshot.clone());
+        let door = test_app_door(test_state(), None, seats());
+        let own = test_app_box(test_state(), None, seats());
+        for (app, asks) in [(door, false), (own, asks)] {
+            let (_, body) = send(&app, apply(force)).await;
+            let asked = body["code"] == "update_session_active";
+            assert_eq!(asked, asks, "force {force}: {body}");
+        }
+    }
+}

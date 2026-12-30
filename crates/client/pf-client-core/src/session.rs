@@ -1592,6 +1592,8 @@ fn pump(
             ),
             ..Default::default()
         },
+        #[cfg(target_os = "linux")]
+        scan_answered: false,
         window_start: Instant::now(),
         total_frames: 0,
         picture: None,
@@ -1716,6 +1718,9 @@ struct Pump {
     /// Fixture capture of every AU as it reaches `decode_frame` (`au_dump.rs`).
     au_dump: Option<crate::au_dump::AuDump>,
     notices: WindowNotices,
+    /// This session answered a Wi-Fi scan ([`Pump::lock_after_scan`]).
+    #[cfg(target_os = "linux")]
+    scan_answered: bool,
     window_start: Instant,
     total_frames: u64,
     /// The last picture's size: the host may encode smaller than its mode.
@@ -2184,6 +2189,31 @@ impl Pump {
         end_message(&self.connector)
     }
 
+    /// Once the first scan that stalled the stream is over, keep the Wi-Fi on its access point
+    /// so that no further one follows. Once per session: a reconnect that fails costs seconds.
+    #[cfg(target_os = "linux")]
+    fn lock_after_scan(&mut self) {
+        let fresh = crate::wifi_lock::SCAN_FRESH;
+        if self.scan_answered || !self.connector.wifi_scan_just_over(fresh) {
+            return;
+        }
+        self.scan_answered = true;
+        let client = Arc::downgrade(&self.connector);
+        let (host, port) = (self.params.host.clone(), self.params.port);
+        let spawned = std::thread::Builder::new()
+            .name("pf-wifi-lock".into())
+            .spawn(move || {
+                if crate::wifi_lock::after_scan(&host, port) {
+                    if let Some(client) = client.upgrade() {
+                        client.wifi_scans_stopped();
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "wifi lock did not start");
+        }
+    }
+
     /// Close the 1-second window: the notices it owes, then the decode facts. A notice names
     /// the size this device decodes, not the host's mode.
     fn tick_window(&mut self) {
@@ -2193,10 +2223,6 @@ impl Pump {
             .picture
             .map_or(m, |(width, height)| Mode { width, height, ..m });
         let scan_stalled = c.wifi_scan_stalled();
-        #[cfg(target_os = "linux")]
-        if scan_stalled != self.notices.scan_told {
-            crate::wifi_lock::note_stall();
-        }
         for notice in self.notices.tick(
             c.frames_behind(),
             self.total_frames,
@@ -2211,6 +2237,8 @@ impl Pump {
             decoder: self.dec_path,
             health: self.decoder.decode_health(),
         }));
+        #[cfg(target_os = "linux")]
+        self.lock_after_scan();
         if self.pump_start.elapsed() < PQ_PIN_KEEP_WAIT {
             self.keep_pq_pin();
         }
@@ -2339,7 +2367,7 @@ impl WindowNotices {
         let (behind, decoded) = (behind - self.behind_seen, decoded - self.decoded_seen);
         self.behind_seen += behind;
         self.decoded_seen += decoded;
-        if scan_stalled != self.scan_told {
+        if scan_stalled > self.scan_told {
             self.scan_told = scan_stalled;
             notices.push(pf_l10n::client::notice_wifi_scan().to_string());
         }
@@ -3077,6 +3105,7 @@ mod tests {
         assert_eq!(said, [pf_l10n::client::notice_wifi_scan().to_string()]);
         assert!(said[0].contains("Wi-Fi is scanning"), "{}", said[0]);
         assert!(close(&mut w, 1).is_empty());
+        assert!(close(&mut w, 0).is_empty(), "the scans were stopped");
         assert_eq!(close(&mut w, 2).len(), 1, "the next scan is its own notice");
     }
 
