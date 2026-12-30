@@ -168,8 +168,8 @@ pub trait PlatformBackend: Send + Sync + 'static {
         Err(no_flatpaks())
     }
 
-    /// Remove the box-wide Flatpak app `id`, already checked; `purge` deletes its data too.
-    fn remove_flatpak(&self, _id: &str, _purge: bool) -> Result<(), BackendError> {
+    /// Remove the box-wide Flatpak app `id`, already checked. Every account keeps its data of it.
+    fn remove_flatpak(&self, _id: &str) -> Result<(), BackendError> {
         Err(no_flatpaks())
     }
 

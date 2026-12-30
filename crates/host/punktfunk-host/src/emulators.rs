@@ -547,7 +547,7 @@ pub fn install(id: &str, progress: &dyn hermir::progress::Progress) -> hermir::R
 }
 
 /// Removes the managed copy where its row says it went: a box-wide copy through the seat
-/// supervisor, which purges root's data of a Flatpak and never a person's. A purge deletes the
+/// supervisor, where every account keeps its data, `purge` or not. Any other purge deletes the
 /// emulator's folder whole and never through a link in it. Any other remove opens `app` to
 /// players again first, so a folder moved in with its own ACL is theirs, then runs as
 /// [`as_store`] lets it.
@@ -560,7 +560,7 @@ pub fn remove(id: &str, purge: bool) -> hermir::Result<()> {
             installation: Some(hermir::FlatpakInstallation::System),
             ..
         }) => {
-            supervisor(id, Command::RemoveFlatpak { id: app, purge })?;
+            supervisor(id, Command::RemoveFlatpak { id: app })?;
             let _lock = h.store().lock()?;
             h.store().forget(id)
         }

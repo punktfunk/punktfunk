@@ -337,7 +337,6 @@ mod tests {
         };
         let remove = Command::RemoveFlatpak {
             id: "net.pcsx2.PCSX2".into(),
-            purge: false,
         };
         let others = [
             Command::List,

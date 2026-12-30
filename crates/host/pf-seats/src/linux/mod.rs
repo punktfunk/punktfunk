@@ -1001,8 +1001,8 @@ impl PlatformBackend for LinuxBackend {
         flatpak::install(id)
     }
 
-    fn remove_flatpak(&self, id: &str, purge: bool) -> Result<(), BackendError> {
-        flatpak::remove(id, purge)
+    fn remove_flatpak(&self, id: &str) -> Result<(), BackendError> {
+        flatpak::remove(id)
     }
 
     fn install_emulator(&self, id: &str) -> Result<String, BackendError> {

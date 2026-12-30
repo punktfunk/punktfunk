@@ -89,11 +89,10 @@ pub enum Command {
     InstallFlatpak {
         id: String,
     },
-    /// Linux: a box-wide Flatpak app removed; `purge` deletes root's data of it too. The box
-    /// owner may send it too.
+    /// Linux: a box-wide Flatpak app removed, also when it is already gone. Every account keeps
+    /// its data of it. The box owner may send it too.
     RemoveFlatpak {
         id: String,
-        purge: bool,
     },
     /// Linux: the catalog emulator `id`'s archive build, installed for every account on the
     /// box, or updated when it is there. The box owner may send it too.
@@ -1044,9 +1043,8 @@ mod tests {
             (
                 Command::RemoveFlatpak {
                     id: "org.DolphinEmu.dolphin-emu".into(),
-                    purge: true,
                 },
-                r#"{"type":"remove_flatpak","id":"org.DolphinEmu.dolphin-emu","purge":true}"#,
+                r#"{"type":"remove_flatpak","id":"org.DolphinEmu.dolphin-emu"}"#,
             ),
         ] {
             assert_eq!(serde_json::to_string(&command).unwrap(), wire);

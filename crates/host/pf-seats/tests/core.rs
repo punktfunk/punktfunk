@@ -1146,7 +1146,7 @@ impl PlatformBackend for SlowWork {
         self.park();
         Ok(Some("1.0".into()))
     }
-    fn remove_flatpak(&self, id: &str, _purge: bool) -> Result<(), BackendError> {
+    fn remove_flatpak(&self, id: &str) -> Result<(), BackendError> {
         self.inner
             .state
             .calls
@@ -1186,7 +1186,6 @@ fn a_flatpak_change_is_checked_and_runs_one_at_a_time() {
     let busy = service
         .dispatch(Command::RemoveFlatpak {
             id: "org.DolphinEmu.dolphin-emu".into(),
-            purge: false,
         })
         .unwrap_err();
     assert_eq!(busy.code, ErrorCode::Conflict);
@@ -1202,7 +1201,6 @@ fn a_flatpak_change_is_checked_and_runs_one_at_a_time() {
         service
             .dispatch(Command::RemoveFlatpak {
                 id: "net.pcsx2.PCSX2".into(),
-                purge: true,
             })
             .unwrap(),
         CommandResult::Flatpak {
