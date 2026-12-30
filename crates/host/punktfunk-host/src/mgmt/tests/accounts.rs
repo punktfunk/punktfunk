@@ -152,8 +152,9 @@ async fn a_choice_names_reported_accounts_on_a_profile_without_a_sign_in() {
     assert_ne!(read, StatusCode::OK, "a device reads no account names");
 }
 
-/// A seat lists the box's games its owner plays as, and one its own launcher finds again once:
-/// as the box's row, so the box's hide holds. A game its own account hides stays away.
+/// A seat lists every game installed on the box and the shortcuts of the accounts its owner plays
+/// as. One its own launcher finds again is there once: as the box's row, so the box's hide holds.
+/// A game its own account hides stays away.
 #[tokio::test]
 async fn a_seat_lists_a_game_of_the_box_once() {
     let Some(library) = std::env::var_os(CHILD) else {
@@ -162,6 +163,8 @@ async fn a_seat_lists_a_game_of_the_box_once() {
         let printed = super::own_account::on_seat(&path, CHILD, false);
         return on_the_box(&printed).await;
     };
+    /// A Steam shortcut's id.
+    const BENS: &str = "9223372041183297536";
     let library = std::path::PathBuf::from(library);
     let write = |dir: &std::path::Path, file: &str, v: Value| {
         std::fs::write(dir.join(file), v.to_string()).unwrap();
@@ -182,7 +185,8 @@ async fn a_seat_lists_a_game_of_the_box_once() {
         "entries": [
             steam("a", "Portal", "400", json!({"store": "steam"})),
             steam("b", "Dota", "570", json!({"store": "steam"})),
-            steam("c", "Ben's", "80", json!({"store": "steam", "accounts": ["2"]})),
+            steam("c", "Ben's", BENS, json!({"store": "steam", "accounts": ["2"]})),
+            steam("d", "Ben bought", "620", json!({"store": "steam", "accounts": ["2"]})),
         ]}),
     );
     write(
@@ -201,7 +205,7 @@ async fn a_seat_lists_a_game_of_the_box_once() {
         json!({"entries": [
             steam("own:aaaaaaaaaaaa", "Portal", "400", json!({})),
             steam("own:bbbbbbbbbbbb", "Dota", "570", json!({})),
-            steam("own:cccccccccccc", "Mine", "80", json!({})),
+            steam("own:cccccccccccc", "Mine", BENS, json!({})),
             steam("own:dddddddddddd", "Put away", "90", json!({"hidden_by": ["7"]})),
             {"id": "own:eeeeeeeeeeee", "title": "Portal by hand",
              "launch": {"kind": "steam_appid", "value": "400"}},
@@ -215,7 +219,12 @@ async fn a_seat_lists_a_game_of_the_box_once() {
         .collect();
     shown.sort_unstable();
     // Ben's is left out by the owner's choice, so the seat's own copy is the only one.
-    let want = [("Mine", true), ("Portal", false), ("Portal by hand", true)];
+    let want = [
+        ("Ben bought", false),
+        ("Mine", true),
+        ("Portal", false),
+        ("Portal by hand", true),
+    ];
     assert_eq!(shown, want);
     println!(
         "{}",
