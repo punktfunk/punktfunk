@@ -1608,6 +1608,29 @@ fn a_keyframe_ask_rides_the_feedback_datagram() {
     host.join().unwrap().unwrap();
 }
 
+/// A timer still fires while a task that a timer woke waits for the disk.
+#[test]
+fn a_write_to_a_slow_disk_stops_no_timer() {
+    use std::time::Duration;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (fired, fires) = std::sync::mpsc::channel();
+    rt.spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        fired.send(()).unwrap();
+    });
+    let while_it_waited = rt.block_on(rt.spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut met = false;
+        off_worker(&mut || met = fires.recv_timeout(Duration::from_secs(10)).is_ok());
+        met
+    }));
+    assert!(while_it_waited.unwrap());
+}
+
 /// The software H.264 source drains both explicit keyframe requests and RFI asks (which fall
 /// back to an IDR because OpenH264 has no RFI) and emits an IDR marked `FLAG_SOF`.
 #[cfg(target_os = "linux")]
@@ -1617,6 +1640,13 @@ fn software_stream_answers_keyframe_and_rfi_asks() {
     let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (client, host) = synthetic_session(19824, Punktfunk1Source::Software, |p| {
         punktfunk_core::client::ConnectParams {
+            // Small, so a busy machine still encodes more than 15 frames between two of the
+            // client's own asks.
+            mode: punktfunk_core::Mode {
+                width: 320,
+                height: 180,
+                ..p.mode
+            },
             video_codecs: punktfunk_core::quic::CODEC_H264,
             bitrate_kbps: 4_000,
             ..p

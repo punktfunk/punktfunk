@@ -468,6 +468,9 @@ extension SettingsView {
                 }
             }
             renderScaleRow
+            described(L10n.playerUpscaleHint, field: "upscale") {
+                Toggle(L10n.playerUpscale, isOn: scoped(SettingsFields.upscale))
+            }
             pictureDepthRows
             presentationRows
             described(L10n.playerCompositorHint, field: "compositor") {
@@ -485,8 +488,8 @@ extension SettingsView {
     }
 
     private static let displayAdvancedFields = [
-        "smooth_buffer", "render_scale", "enable_444", "ten_bit_sdr", "vsync", "allow_vrr",
-        "compositor",
+        "smooth_buffer", "render_scale", "upscale", "enable_444", "ten_bit_sdr", "vsync",
+        "allow_vrr", "compositor",
     ]
 
     /// Advanced display rows away from their defaults, for the collapsed section's count.
@@ -494,7 +497,7 @@ extension SettingsView {
         let e = effective, d = EffectiveSettings()
         var changed = [
             e.presentPriority == "smooth" && e.smoothBuffer != d.smoothBuffer,
-            e.renderScale != d.renderScale, e.enable444 != d.enable444,
+            e.renderScale != d.renderScale, e.upscale != d.upscale, e.enable444 != d.enable444,
             e.tenBitSdr != d.tenBitSdr, e.compositor != d.compositor, !keepAwake,
         ]
         #if os(macOS)

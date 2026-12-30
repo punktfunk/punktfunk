@@ -55,7 +55,7 @@ advanced setting changed**; choose that to see it. While you edit a
 | Category | Advanced settings |
 |---|---|
 | **General** | **Interface size**, **Advanced statistics**, **Statistics position**, **Statistics size**, **Exit hint**, **Reduce interface resolution** |
-| **Display** | **Smoothness buffer**, **Render scale**, **Full chroma (4:4:4)**, **10-bit SDR**, **V-Sync**, **Follow variable refresh**, **Host compositor**, **Video decoder**, **GPU**, **Low-latency mode**, **Keep screen awake**, **Game picture mode** |
+| **Display** | **Smoothness buffer**, **Render scale**, **Upscaling**, **Full chroma (4:4:4)**, **10-bit SDR**, **V-Sync**, **Follow variable refresh**, **Host compositor**, **Video decoder**, **GPU**, **Low-latency mode**, **Keep screen awake**, **Game picture mode** |
 | **Input** | **Raw mouse input** |
 | **Audio** | **Audio quality**, **Play audio on**, **Echo cancellation**, **Low-latency audio**, **Audio processing** |
 | **Controllers** | **Forward controllers**, **Guide button**, **Controller haptics**, **Controller speaker**, **Controller microphone**, **DualSense over USB** |
@@ -149,6 +149,7 @@ the controller interface, only Linux, Windows and the Steam Deck have it.
 | **Refresh rate** | Native | How many frames per second the host sends. A higher rate looks smoother and needs a faster device and host. **Native** is your screen's own rate. | All. Apple TV sets it with **Stream mode**. |
 | **Bitrate** | Automatic | How much of your network the stream may use, sound included. Higher is sharper. **Automatic** follows what the network, the host and this device can handle: see [Bitrate](/docs/configuration#bitrate). A rate you set stays the same for the whole stream. With PyroWave, choose **Automatic** or **Fixed** here and the rate under **PyroWave quality**. | All. Linux and Windows: type any rate. Android, Apple TV and the controller interface: a list, or a rate you type. Mac, iPhone, iPad and Apple Vision Pro: the switch **Automatic bitrate** and a slider. |
 | **Render scale** | Native (1×) | Above 1×, the host draws a larger picture and scales it down before it sends it. That is sharper and costs the host's graphics card, not your network. A host that can't scale sends the larger picture, which does cost network speed. Below 1×, the host draws and sends a smaller picture and your device enlarges it, which is lighter on both. Choose a step from 0.5× to 4×, or type 50 to 400 percent. | All |
+| **Upscaling** | Off | Sharpens a stream that is smaller than the screen or window it fills, such as a 1080p stream on a 4K screen. This device's graphics card does the work, so the device uses more power. Nothing changes on the host or the network. On Windows, an NVIDIA or Intel graphics card sharpens an 8-bit SDR stream with its driver's own video upscaler. For NVIDIA's, turn on **Super Resolution** under **RTX Video Enhancement** in the NVIDIA app. | Linux, Windows, Mac, iPhone, iPad, Apple TV, Apple Vision Pro |
 | **Picture fit** | Fit | What you see when the stream and your screen have different shapes. **Fit** adds black bars, **Crop to fill** cuts off the edges and **Stretch to fill** distorts the picture. | All. On Android 9, **Crop to fill** squeezes the picture instead. |
 | **Dual screen** | On | The second screen of a dual-screen handheld, or one half of a half-open foldable, shows statistics, a keyboard and more ([dual-screen handhelds](/docs/input#dual-screen-handhelds)). Turn it off to keep the stream on one screen, for example with a phone connected to a TV. | Android |
 | **Screens** | This monitor | With **All monitors**, each monitor of this computer shows a host screen, in the same layout. A monitor you plug in during the stream joins. Close a window to get its monitor back. A host in Steam's Game Mode streams to one monitor only, until it switches to its desktop. | Linux, Windows, Mac |
@@ -317,6 +318,7 @@ have fewer settings than the apps above. The ones they have do the same and are 
 | **10-bit HDR** | Yes ¹ | Yes | — | — | Yes |
 | **10-bit SDR** | Yes ¹ | Yes | — | — | — |
 | **Prioritize**, **Smoothness buffer**, **Render scale**, **Host compositor** | Yes | Yes | Yes | — | — |
+| **Sharpening** | — | — | Yes | — | — |
 | **Audio channels** | Yes ¹ | Yes | — | — | Automatic |
 | **Mouse input**, **Invert scroll direction** | Yes | — | — | — | Yes |
 | **Controller type** | Yes ² | Yes ² | Yes ² | — | — |
@@ -344,6 +346,12 @@ have fewer settings than the apps above. The ones they have do the same and are 
 - The LG app also has **Game picture mode**, **Audio processing**, **Long press to right-click**,
   **Reduce interface resolution**, **DualSense over USB**, **Controller haptics**, **Controller
   speaker**, **Speaker volume** and **Controller microphone**, all explained above.
+
+### Switch
+
+- **Sharpening**, an advanced setting under **Display**, sharpens the stream's picture. It starts
+  off, and when on, the console uses more power.
+- Docked, a stream smaller than the TV's picture is also upscaled before it is sharpened.
 
 ### Samsung TV
 

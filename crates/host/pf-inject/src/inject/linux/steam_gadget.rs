@@ -20,6 +20,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 // linux/usb/raw_gadget.h, inlined; this crate has no kernel headers.
 const UDC_NAME_MAX: usize = 128;
@@ -74,8 +75,8 @@ const USB_RAW_EVENT_CONTROL: u32 = 2;
 const USB_SPEED_HIGH: u8 = 3;
 
 use super::steam_proto::{
-    deck_serial, feature_reply, neutral_deck_report, RDESC_DECK_CTRL as RDESC_CTRL,
-    RDESC_DECK_KBD as RDESC_KBD, RDESC_DECK_MOUSE as RDESC_MOUSE,
+    deck_report, deck_serial, feature_reply, neutral_deck_report, DECK_REPORT_PERIOD,
+    RDESC_DECK_CTRL as RDESC_CTRL, RDESC_DECK_KBD as RDESC_KBD, RDESC_DECK_MOUSE as RDESC_MOUSE,
 };
 
 // USB device descriptor: Valve 28DE:1205, bcdUSB 2.00, bcdDevice 3.00.
@@ -217,7 +218,6 @@ pub struct SteamDeckGadget {
     wakers: Vec<Waker>,
     /// Closing `/dev/raw-gadget` tears the gadget down.
     _fd: Arc<File>,
-    enc: super::steam_proto::DeckEncoder,
 }
 
 impl SteamDeckGadget {
@@ -288,7 +288,6 @@ impl SteamDeckGadget {
             threads: vec![control],
             wakers: vec![ctrl_waker],
             _fd: fd,
-            enc: Default::default(),
         };
         let stream = {
             let fd = gadget._fd.clone();
@@ -312,7 +311,7 @@ impl SteamDeckGadget {
     }
 
     pub fn write_state(&mut self, st: &super::steam_proto::SteamState) {
-        let r = self.enc.encode(st);
+        let r = deck_report(st);
         if let Ok(mut g) = self.report.lock() {
             *g = r;
         }
@@ -548,6 +547,7 @@ fn enable_endpoints(fd: BorrowedFd<'_>, ctrl_ep: &std::sync::atomic::AtomicI32) 
     ctrl_ep.store(enable(0x83, 64), Ordering::SeqCst);
 }
 
+/// Sends the latest report every [`DECK_REPORT_PERIOD`], numbered as a Deck numbers its own.
 fn stream_loop(
     file: Arc<File>,
     running: Arc<AtomicBool>,
@@ -556,13 +556,17 @@ fn stream_loop(
     report: Arc<Mutex<[u8; 64]>>,
 ) {
     let fd = file.as_fd();
+    let mut frame = 0u32;
+    let mut due = Instant::now();
     while running.load(Ordering::SeqCst) {
         let ep = ctrl_ep.load(Ordering::SeqCst);
         if configured.load(Ordering::SeqCst) && ep >= 0 {
-            let r = report
+            let mut r = report
                 .lock()
                 .map(|g| *g)
                 .unwrap_or_else(|_| neutral_deck_report());
+            frame = frame.wrapping_add(1);
+            r[4..8].copy_from_slice(&frame.to_le_bytes());
             let mut buf = [0u8; EPIO_HDR + 64];
             buf[0..2].copy_from_slice(&(ep as u16).to_ne_bytes());
             buf[4..8].copy_from_slice(&(64u32).to_ne_bytes());
@@ -570,7 +574,9 @@ fn stream_loop(
             // EP_WRITE blocks until the host polls interrupt-IN; this loop has its own thread.
             transfer(fd, IOCTL_EP_WRITE, &mut buf);
         }
-        std::thread::sleep(std::time::Duration::from_millis(8));
+        // `EP_WRITE` used up part of the period. A loop that fell behind restarts from now.
+        due = (due + DECK_REPORT_PERIOD).max(Instant::now());
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
     }
 }
 

@@ -344,6 +344,17 @@ pub struct Settings {
     /// hint. A setting there would have to fight that, not merely gate it.
     #[serde(default = "default_true")]
     pub allow_vrr: bool,
+    /// Upscale a stream shown larger than it was sent: the GPU driver's video upscaler
+    /// where it runs, FSR 1 elsewhere (`pf_presenter` `set_upscale`). Default off, since it
+    /// costs GPU time on this device. Only the desktop clients draw the row, so a file
+    /// saved with it off keeps no key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upscale: bool,
+    /// Sharpen the stream's picture as it is drawn, at its own size too. Default off, since
+    /// it costs GPU time on this device. Only the Switch draws the row and has the pass, so
+    /// a file saved with it off keeps no key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sharpen: bool,
     /// Legacy on/off for the stats overlay — kept in sync with `stats_verbosity`
     /// so pre-tier binaries reading the same file keep working. `alias`: older
     /// WinUI shells persisted this as `show_hud`.
@@ -1006,6 +1017,8 @@ impl Default for Settings {
             smooth_buffer: 0,
             vsync: true,
             allow_vrr: true,
+            upscale: false,
+            sharpen: false,
             show_stats: true,
             stats_verbosity: None,
             advanced_stats: false,
@@ -1358,6 +1371,8 @@ mod tests {
         assert_eq!(s.smooth_buffer, 0);
         assert!(s.vsync);
         assert!(s.allow_vrr);
+        assert!(!s.upscale);
+        assert!(!s.sharpen);
         assert_eq!(s.present_priority(), PresentPriority::Latency);
 
         assert_eq!(

@@ -105,6 +105,22 @@ final class PresentPacingTests: XCTestCase {
         XCTAssertEqual(store.take(), 2)
     }
 
+    /// Cadence take, one-frame buffer: a drawable handed over before a frame's due time takes
+    /// the frame when the drawable's last pick reaches that due time, so the next decode
+    /// evicts nothing. A frame is its own due time here.
+    func testFrameStoreReleasesAFrameDueByTheSlotsReach() {
+        let store = FrameStore<Double>(policy: .fifo(capacity: 1))
+        store.submit(0.004)
+        XCTAssertNil(store.take(dueBy: 0.003) { $0 }, "due after this slot: held")
+        XCTAssertEqual(store.take(dueBy: 0.007) { $0 }, 0.004, "due by the slot's last pick")
+        store.submit(0.012)
+        XCTAssertEqual(store.drainSmoothing().overflowDrops, 0)
+        XCTAssertNil(store.take(dueBy: 0.011) { $0 })
+        store.submit(0.020) // the held frame never left: the full store evicts it
+        XCTAssertEqual(store.drainSmoothing().overflowDrops, 1)
+        XCTAssertEqual(store.take(dueBy: 0.020) { $0 }, 0.020)
+    }
+
     // MARK: - LinkStallPolicy (stage-4's stale-link ladder)
 
     /// First stall relinks; a stall inside the window after that relink rebuilds (a wedged

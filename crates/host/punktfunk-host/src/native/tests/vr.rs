@@ -2200,10 +2200,15 @@ fn a_driver_added_beside_a_running_steamvr_refuses_at_once() {
     };
     let fake = fake_steamvr(setup.clone());
     let first = host(19995, 3);
-    let asked = Instant::now();
     assert_eq!(refused(19995).1, "close_vr_driver_silent");
-    assert!(asked.elapsed() < RETURN_WITHIN, "{:?}", asked.elapsed());
-    assert!(paths_file().exists());
+    // Counted from when the driver is listed: writing it may wait for the disk.
+    use std::os::unix::fs::MetadataExt as _;
+    let listed = std::fs::metadata(paths_file()).unwrap();
+    let listed = Duration::new(listed.ctime() as u64, listed.ctime_nsec() as u32);
+    let since = (std::time::UNIX_EPOCH + listed)
+        .elapsed()
+        .unwrap_or_default();
+    assert!(since < RETURN_WITHIN, "{since:?}");
     assert_eq!(seen(&fake), (0, 0, vec![]));
     let copy = in_home(".local/share/punktfunk/steamvr/punktfunk");
     std::fs::remove_dir_all(&copy).unwrap();

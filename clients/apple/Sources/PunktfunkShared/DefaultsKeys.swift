@@ -31,6 +31,10 @@ public enum DefaultsKey {
     /// before encoding (`RenderScale`). Clamped even + to the codec's max dimension at connect.
     /// Applies to the fixed mode and the match-window path.
     public static let renderScale = "punktfunk.renderScale"
+    /// Upscale a stream smaller than the screen with Apple's scalers instead of the presenter's
+    /// shader (`MetalVideoPresenter.upscaling`). Off by default: it costs GPU time. The
+    /// cross-client `upscale` key; read as a stream starts, and the host never hears of it.
+    public static let upscale = "punktfunk.upscale"
     /// How a frame whose shape differs from the view fills it: a `VideoFit` raw value, `"fit"`
     /// (default, bars), `"crop"` or `"stretch"`. The cross-client `video_fit` key.
     public static let videoFit = "punktfunk.videoFit"
@@ -281,6 +285,8 @@ public enum DefaultsKey {
     public static let exitHint = "punktfunk.exitHint"
     /// The player answered the macOS 26 variable-refresh stutter notice with "Don't warn again".
     public static let vrrWarningMuted = "punktfunk.vrrWarningMuted"
+    /// The person answered the Mac's notice about pasting the host's files with "Don't warn again".
+    public static let filesOffMuted = "punktfunk.filesOffMuted"
     /// macOS: this Mac has seen a PS VR2, so hosts offer Start in VR with the headset off too. An
     /// observation, not a setting: `VrStreamDriver` writes it and nothing resets it by hand.
     public static let vrHeadsetSeen = "punktfunk.vrHeadsetSeen"
@@ -367,6 +373,7 @@ public enum SettingDefault {
     /// PyroWave quality, bits per pixel; the host's own default.
     public static let pyrowaveBpp = 1.6
     public static let renderScale = 1.0
+    public static let upscale = false
     public static let videoFit = VideoFit.fit.rawValue
     public static let screens = "this"
     public static let codec = "auto"
@@ -420,6 +427,7 @@ public enum SettingDefault {
     public static let statsScalePct = 100
     public static let exitHint = true
     public static let vrrWarningMuted = false
+    public static let filesOffMuted = false
     public static let showAdvanced = false
     public static let hostSort = HostSort.added.rawValue
     public static let hostGrouping = HostGrouping.none.rawValue
@@ -433,7 +441,8 @@ public enum SettingDefault {
     /// place, the muted VRR notice and the seen headset are records and stay.
     public static let resetKeys: [String] = [
         DefaultsKey.streamWidth, DefaultsKey.streamHeight, DefaultsKey.streamHz,
-        DefaultsKey.matchWindow, DefaultsKey.renderScale, DefaultsKey.videoFit,
+        DefaultsKey.matchWindow, DefaultsKey.renderScale, DefaultsKey.upscale,
+        DefaultsKey.videoFit,
         DefaultsKey.screens, DefaultsKey.compositor, DefaultsKey.gamepadType,
         DefaultsKey.gamepadForwarding, DefaultsKey.systemButtons,
         DefaultsKey.guideGesture, DefaultsKey.bitrateKbps,

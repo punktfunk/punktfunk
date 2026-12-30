@@ -283,6 +283,11 @@ mod presenter {
             vk_or!(self, p => p.sync_native_overlay(overlay, logical), ())
         }
 
+        /// The player's Upscaling setting. The D3D11 backend has no upscaler.
+        pub(crate) fn set_upscale(&mut self, on: bool) {
+            vk_or!(self, p => p.set_upscale(on), ())
+        }
+
         /// The D3D11 backend's one side takes the fit of any `side`.
         pub(crate) fn set_video_fit(
             &mut self,

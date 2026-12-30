@@ -231,8 +231,9 @@ jobs:
           # its debris and a push replaces it.
           key: cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-target-debug-v4-${{ env.rustc }}-
-      - name: Drop a partial target restore
-        run: sh scripts/ci/drop-partial-target.sh "${{ steps.target.outputs.cache-hit }}" "cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}"
+      # One full build is 19 GB, two are 33 or more.
+      - name: Drop a partial or doubled target restore
+        run: sh scripts/ci/drop-partial-target.sh "${{ steps.target.outputs.cache-hit }}" "cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}" 25000
 
       # Cargo judges path crates by mtime, and this checkout is new. Every job that saves this
       # target cache must run this first: scripts/ci/src-mtimes.rs.
@@ -335,8 +336,13 @@ jobs:
         id: build
         run: cargo build --workspace --locked
 
+      # The tests save small files, and each save waits for the disk: seven seconds on a full
+      # runner, where a handshake may take ten. `eatmydata` drops the wait, which only a power
+      # cut needs.
       - name: Test (unit + loopback + proptest + C ABI harness)
-        run: cargo test --workspace --locked
+        run: |
+          apt-get install -y --no-install-recommends eatmydata
+          eatmydata cargo test --workspace --locked
 
       # The packages ship the driver linked by zig for glibc 2.31 (scripts/ci/build-steamvr-driver.sh).
       # The workspace build above links it against this image's glibc, which says nothing about

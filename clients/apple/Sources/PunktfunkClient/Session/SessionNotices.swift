@@ -40,6 +40,8 @@ struct SessionNotices {
     static let hintSeconds: UInt64 = 6
     /// How long a launch line stays up: long enough to read a sentence with its cause.
     static let launchSeconds: UInt64 = 10
+    /// How long a notice with buttons stays up: long enough to free the pointer and answer.
+    static let askSeconds: UInt64 = 20
 
     /// A pad whose motion this session cannot carry. The gyro otherwise just does nothing, and
     /// the fix is a settings change, so the hint names it.
@@ -71,6 +73,10 @@ struct SessionNotices {
     var sending: String?
     /// How a file send ended, or why none started.
     var fileSend = Flash<String>()
+    /// The host whose copied files this Mac may not paste until macOS allows it.
+    var filesOff = Flash<String>()
+    /// `filesOff` was shown: once a session is enough.
+    var filesOffSaid = false
     /// The last launch line shown, so one verdict is raised once.
     var launchShown: String?
 
@@ -98,5 +104,6 @@ struct SessionNotices {
         launch.clear()
         shortcutArm.clear()
         fileSend.clear()
+        filesOff.clear()
     }
 }

@@ -163,6 +163,10 @@ pub trait Display {
     /// overlay is empty, which spares a full-screen clear, flush and blend each frame.
     fn set_ui_layer(&mut self, _on: bool) {}
 
+    /// Whether [`Self::frame`] sharpens the stream picture as it draws it. A display with no
+    /// sharpen pass ignores it.
+    fn set_sharpen(&mut self, _on: bool) {}
+
     /// The last presented frame as tightly packed RGBA, for test-run bundles.
     fn read_back(&mut self) -> Result<Option<Rgba>>;
 }

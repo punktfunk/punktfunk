@@ -99,6 +99,8 @@ pub struct SessionOpts {
     pub vsync: bool,
     /// Prefer a present mode that drives VRR when the session starts fullscreen.
     pub allow_vrr: bool,
+    /// Upscale a stream shown larger than it was sent, from `Settings::upscale`.
+    pub upscale: bool,
     pub json_status: bool,
     /// The parent's commands for the first side's stream, and the `state` line that answers
     /// them ([`pf_client_core::session_control`]).

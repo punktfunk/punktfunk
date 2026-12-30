@@ -229,7 +229,7 @@ pub use pf_client_video::video_pyrowave;
 #[cfg(all(desktop, target_os = "linux"))]
 pub use pf_client_video::video_vaapi_native;
 #[cfg(any(desktop, all(feature = "d3d11va", windows)))]
-pub use pf_client_video::{video_color, video_csc_spv, video_types, video_vk};
+pub use pf_client_video::{video_color, video_csc_spv, video_types, video_upscale, video_vk};
 #[cfg(all(feature = "d3d11va", windows))]
 pub use pf_client_video::{video_d3d11, video_d3d11_native};
 

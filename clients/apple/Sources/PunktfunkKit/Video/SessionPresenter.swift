@@ -303,7 +303,8 @@ final class SessionPresenter {
                pacing: pacing,
                storePolicy: priority.storePolicy,
                vsyncPaced: vsyncPaced,
-               adaptiveSlotPaced: adaptiveSlotPaced) {
+               adaptiveSlotPaced: adaptiveSlotPaced,
+               upscale: connection.settings.upscale) {
             pipeline.onPresentWedged = { [weak self, weak pipeline] in
                 DispatchQueue.main.async {
                     // A report queued before a restart must not rebuild the successor.

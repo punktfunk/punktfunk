@@ -714,6 +714,7 @@ fn decode_facts(device: &ID3D11Device5, desc: &DXGI_ADAPTER_DESC1) -> VulkanDeco
         video_decode: false,
         d3d11_present: true,
         d3d11_fence: false,
+        d3d11_upscale: None,
         d3d11_device: Some(pf_client_core::video::video_vk::D3d11DeviceHandle::new(
             device.clone().into(),
         )),

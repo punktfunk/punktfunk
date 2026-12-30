@@ -229,7 +229,8 @@ final class InviteJoinTests: XCTestCase {
             XCTAssertTrue(text.contains("invite.example.net"), text)
             XCTAssertFalse(text.contains(code), text)
             XCTAssertFalse(text.contains("16 bytes"), text)
-            XCTAssertFalse(text.contains("167"), text)
+            // 0xA7 as a number of its own: a random id in the text may hold these three digits.
+            XCTAssertNil(text.range(of: #"\b167\b"#, options: .regularExpression), text)
         }
         // The Keychain item, which holds all of it.
         XCTAssertEqual(

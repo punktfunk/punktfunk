@@ -114,10 +114,4 @@ public struct DragOut: Equatable {
     /// This device drags the host's files. The stream takes no drop meanwhile: the files
     /// would go back where they came from.
     @MainActor public static var underWay = false
-
-    /// Whether `name`, which the host sent, is one name and no path: this device writes a
-    /// file under it.
-    static func plain(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
-    }
 }

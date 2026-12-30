@@ -212,7 +212,8 @@ pub(super) fn window_pq(pictures: impl IntoIterator<Item = Option<bool>>) -> boo
 pub(super) enum Route {
     /// The CSC pass draws straight into the swapchain image, at the picture's place.
     Direct,
-    /// Into the side's image, then the filter ladder (`scale.rs`) places it.
+    /// Into the side's image, then the scale pass (`scale.rs`) places it: the filter ladder
+    /// or the upscaler.
     Filtered,
     /// Into the side's image, or from a D3D11 RGB slot, then a blit places it.
     Blit,
@@ -231,18 +232,19 @@ pub(super) struct RouteFacts {
     pub(super) from_slot: bool,
     /// Every swapchain image has its overlay framebuffer, which the shader passes draw through.
     pub(super) targets_ready: bool,
-    /// The placement scales by a fraction ([`crate::scale::needs_filter`]).
-    pub(super) fractional: bool,
+    /// The placement takes a scale shader ([`crate::scale::filter_for`]): a fractional
+    /// scale, or growth with the upscaler on.
+    pub(super) filtered: bool,
     /// The placement samples the whole picture, uncropped.
     pub(super) whole: bool,
 }
 
-/// A lone side takes the filter ladder for a fractional scale, and otherwise the direct pass
-/// wherever its planes, the knob and the targets allow. Several sides always blit: the direct
-/// and scale passes clear the whole swapchain image around their one picture.
+/// A lone side takes the scale pass where its placement needs a shader, and otherwise the
+/// direct pass wherever its planes, the knob and the targets allow. Several sides always
+/// blit: the direct and scale passes clear the whole swapchain image around their one picture.
 pub(super) fn route(f: RouteFacts) -> Route {
     let lone = f.sides == 1;
-    if lone && f.targets_ready && !f.from_slot && f.fractional {
+    if lone && f.targets_ready && !f.from_slot && f.filtered {
         return Route::Filtered;
     }
     // The conversion pipe takes the video image and a blit: `DirectPass` has no pipeline for
@@ -268,7 +270,7 @@ mod tests {
             src: Some(DirectSrc::Native),
             from_slot: false,
             targets_ready: true,
-            fractional: false,
+            filtered: false,
             whole: true,
         }
     }
@@ -291,7 +293,7 @@ mod tests {
             (
                 "a fractional scale filters",
                 RouteFacts {
-                    fractional: true,
+                    filtered: true,
                     ..lone()
                 },
                 Route::Filtered,
@@ -299,7 +301,7 @@ mod tests {
             (
                 "two sides never filter",
                 RouteFacts {
-                    fractional: true,
+                    filtered: true,
                     ..two
                 },
                 Route::Blit,
@@ -349,7 +351,7 @@ mod tests {
                 "no overlay framebuffers yet",
                 RouteFacts {
                     targets_ready: false,
-                    fractional: true,
+                    filtered: true,
                     ..lone()
                 },
                 Route::Blit,
