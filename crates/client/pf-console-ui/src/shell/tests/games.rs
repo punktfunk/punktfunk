@@ -565,6 +565,55 @@ fn up_goes_back_through_the_covers_the_way_down_came() {
     assert_eq!(columns, 6);
 }
 
+/// A title goes, and the first cover of the next row flies up to the end of its row. However far that has
+/// come, a step from the first row takes it for one beside: Up goes to the line over the covers, and Down
+/// to the row under them.
+#[test]
+fn a_cover_in_flight_is_in_the_row_that_it_goes_to() {
+    let mut lost = Vec::new();
+    for (size, k) in [((1280, 800), None), ((960, 540), Some(0.9))] {
+        let d = Dump::blind(size, k);
+        let mut surface = d.surface();
+        let (mut s, _console) = games(&d, 0, "grid");
+        let all: Vec<_> = (0..16)
+            .map(|i| LibraryGame {
+                id: format!("t{i:02}"),
+                title: format!("Title {i:02}"),
+                store: "steam".into(),
+                ..Default::default()
+            })
+            .collect();
+        let mut fewer = all.clone();
+        fewer.remove(2);
+        let row = |s: &Shell, id: &str| match s.stack.last() {
+            Some(Screen::Library(l)) => l.peek().stands(id).expect("a cover").center_y(),
+            _ => unreachable!("Games is open"),
+        };
+        for dir in [MenuDir::Up, MenuDir::Down] {
+            for frames in (1..40).step_by(3) {
+                s.library.set_games(&s.library.req(), all.clone());
+                draw(&mut s, &d, &mut surface, 2);
+                tell(&mut s, Msg::Go("t03".into()));
+                draw(&mut s, &d, &mut surface, 60);
+                s.library.set_games(&s.library.req(), fewer.clone());
+                draw(&mut s, &d, &mut surface, frames);
+                assert_eq!(on(&s), "t03");
+                s.handle_menu(MenuEvent::Move(dir));
+                draw(&mut s, &d, &mut surface, 60);
+                let to = on(&s);
+                let fits = match dir {
+                    MenuDir::Up => !to.starts_with('t'),
+                    _ => to.starts_with('t') && row(&s, &to) > row(&s, "t03") + 1.0,
+                };
+                if !fits {
+                    lost.push(format!("{size:?}, {dir:?} after {frames} frames: {to}"));
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{}", lost.join("\n"));
+}
+
 /// Games in each of its states, for a look. Variables as [`Dump`] reads them.
 #[test]
 #[ignore]

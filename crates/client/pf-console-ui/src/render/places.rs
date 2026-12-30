@@ -52,8 +52,8 @@ pub(crate) struct Placed {
     /// What its groups remember it by.
     pub(crate) name: Id,
     pub(crate) rect: Rect,
-    /// `rect` once it has arrived, which a direction goes by: of two in a row the one that comes later is
-    /// lower until then, and is not under the other.
+    /// `rect` once it has arrived where the last layout put it, which a direction goes by: of two in a row
+    /// the one that comes later, or from another row, is not over or under the other on its way.
     pub(crate) stands: Rect,
     /// `rect` inside every scroll viewport around it: what shows.
     pub(crate) visible: Rect,

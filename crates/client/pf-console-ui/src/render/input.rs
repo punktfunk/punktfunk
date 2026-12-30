@@ -13,7 +13,7 @@
 //! What leaves takes no input and hears nothing. A tree that leaves as a whole answers none.
 
 use super::focus::score;
-use super::motion::{along, stands, LEFT};
+use super::motion::{along, laid_out, stands, LEFT};
 use super::places::{nearest, Id, Placed};
 use super::tree::{id, Kind, Node, Scrolled, Surface, Tree};
 use super::{Axis, Event, Fire, Follow, Touched};
@@ -1050,22 +1050,11 @@ impl Tree {
         n.listens.contains(&ev.name()) && !self.leaves(node) && fire(n.name, ev)
     }
 
-    /// Where `node`, drawn `on` screen now, is at the place the last layout gave it
-    /// ([`super::Attr::MovesChildren`]), px.
-    pub(super) fn laid_out(&self, node: NodeId, on: Rect) -> Rect {
-        let grown = self.node(node).moved.grown;
-        let left = |n| self.node(n).sides_left().map(|s| s.pos as f32);
-        let by = self.up(node).map(left);
-        let by = by.fold((0.0, 0.0), |by, s| (by.0 - s[0], by.1 - s[1]));
-        let size = (on.width() - grown.0, on.height() - grown.1);
-        Rect::from_xywh(on.left + by.0, on.top + by.1, size.0, size.1)
-    }
-
     /// Where `node` is on screen once it is at the place the last layout gave it, and the scroll around
     /// it back on its content, px. A scroll that got shorter still stands past its end when focus looks
     /// for its next node.
     fn comes_to(&self, node: NodeId) -> Rect {
-        let on = self.laid_out(node, self.on_screen(node));
+        let on = laid_out(&self.nodes, node, self.on_screen(node));
         let Some(Kind::Scroll(s)) = self.around(node).map(|s| &self.node(s).kind) else {
             return on;
         };

@@ -11,7 +11,7 @@
 //! drawn those over the rest.
 
 use super::flight::{landed, Flight};
-use super::motion::{stands, Former, Recoil};
+use super::motion::{laid_out, stands, Former, Recoil};
 use super::places::{GroupBox, Placed};
 use super::scope::{FadesAs, Mounted, ScopeKey};
 use super::tree::{id, Carried, Follow, Kind, Node, Page, Scope, Scrolled, Seen, Surface, Tree};
@@ -909,12 +909,15 @@ impl<'a> Walk<'a> {
                 shows = Rect::new_empty();
             }
             let (rect, (low, small)) = (view.on_screen(lies), n.moved.comes);
-            let mut stands = rect;
+            let mut stands = laid_out(self.nodes, node, rect);
             if (low, small) != (0.0, 1.0) {
-                let (w, h) = (rect.width() / small, rect.height() / small);
-                let (x, y) = (rect.center_x() - w / 2.0, rect.center_y() - low - h / 2.0);
+                let (w, h, mid) = (stands.width(), stands.height(), stands.center());
+                let (w, h) = (w / small, h / small);
+                stands = Rect::from_xywh(mid.x - w / 2.0, mid.y - low - h / 2.0, w, h);
+            }
+            if stands != rect {
                 // On whole pixels, as at rest: else two of a row are not as far down.
-                stands = Rect::from_xywh(x, y, w, h).round().into();
+                stands = stands.round().into();
             }
             self.note(Placed {
                 id: id(node),

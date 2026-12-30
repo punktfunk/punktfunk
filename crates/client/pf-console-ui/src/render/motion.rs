@@ -712,6 +712,18 @@ pub(super) fn carried(
     }
 }
 
+/// Where `node`, drawn `on` screen now, is at the place the last layout gave it
+/// ([`super::Attr::MovesChildren`]), px.
+pub(super) fn laid_out(nodes: &TaffyTree<Node>, node: NodeId, on: Rect) -> Rect {
+    let get = |n| nodes.get_node_context(n).expect("a live node");
+    let grown = get(node).moved.grown;
+    let up = std::iter::successors(Some(node), |n| nodes.parent(*n));
+    let left = up.map(|n| get(n).sides_left().map(|s| s.pos as f32));
+    let by = left.fold((0.0, 0.0), |by, s| (by.0 - s[0], by.1 - s[1]));
+    let size = (on.width() - grown.0, on.height() - grown.1);
+    Rect::from_xywh(on.left + by.0, on.top + by.1, size.0, size.1)
+}
+
 impl Tree {
     /// Lets the nodes with an [`Enter`] arrive, from the first frame that has any until the last
     /// of them has. Covers do so apart from the rest: a page may be there before its titles are. But for

@@ -11,7 +11,7 @@
 //! rectangle and needs no layout.
 
 use super::flight::Flights;
-use super::motion::{Absent, Enter, Motion, Moved, Moves, Numbers, Recoil, To};
+use super::motion::{laid_out, Absent, Enter, Motion, Moved, Moves, Numbers, Recoil, To};
 use super::move_children::Noted;
 use super::places::Places;
 use super::scope::{FadesAs, Mounted};
@@ -1324,7 +1324,7 @@ impl Tree {
         if let Some(i) = placed.iter().position(|p| p.id == id(node)) {
             let was = placed.remove(i).rect;
             if self.focus == Some(node) {
-                self.vacated = Some(self.laid_out(node, was));
+                self.vacated = Some(laid_out(&self.nodes, node, was));
             }
             for s in &mut self.surfaces {
                 s.after -= usize::from(s.after > i);

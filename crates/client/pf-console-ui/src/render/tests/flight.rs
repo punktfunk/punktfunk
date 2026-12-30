@@ -224,12 +224,10 @@ struct Pages {
 }
 
 impl Pages {
+    /// In a window 400 units wide, where the picture of [`Page::Title`] has the shape of its cover. In any
+    /// other shape it would not fly.
     fn new(k: f64) -> Pages {
-        Pages::within(((400.0 * k) as i32, (300.0 * k) as i32), k)
-    }
-
-    /// On a surface of this size, px.
-    fn within(size: (i32, i32), k: f64) -> Pages {
+        let size = ((400.0 * k) as i32, (300.0 * k) as i32);
         let tree = SharedTree::default();
         let mut shell = Host::new(Shell);
         shell.join(&tree);
@@ -858,7 +856,7 @@ fn dump_a_flight() {
         (None, &[0, 80, 160, 320, 640][..]),
         (Some(160), &[200, 320]),
     ] {
-        let mut p = Pages::within((1422, 800), 800.0 / 300.0);
+        let mut p = Pages::new(800.0 / 300.0);
         for ms in 0..=640 {
             if ms == 1 {
                 p.push(TITLE);
