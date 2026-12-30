@@ -66,8 +66,9 @@ const PROFILE_FILES: [&str; 9] = [
 /// the library, into the same dir.
 pub(super) const OWNER_SETTINGS: [&str; 2] = ["display-settings.json", "gpu-settings.json"];
 
-/// A big catalog with descriptions runs to tens of megabytes; past this it is not ours.
-const MAX_LIBRARY_BYTES: u64 = 64 * 1024 * 1024;
+/// Twice what one plugin may send the box's host in a sync: the host writes the catalog
+/// indented, and every plugin's titles share the file. Past this it is not ours.
+const MAX_LIBRARY_BYTES: u64 = 128 * 1024 * 1024;
 
 /// The folder of the plugins' runner files. Only [`PLUGIN_GRANTS`] is read: its tokens stay.
 pub(super) const PLUGIN_RUN: &str = "plugin-run";

@@ -37,8 +37,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Mutex, PoisonError};
 
-/// A catalog with descriptions runs to tens of megabytes; past this it isn't the box's.
-const MAX_CATALOG_BYTES: u64 = 64 * 1024 * 1024;
+/// Twice what one plugin may send the box's host in a sync: the host writes the catalog
+/// indented, and every plugin's titles share the file. Past this it isn't the box's.
+const MAX_CATALOG_BYTES: u64 = 128 * 1024 * 1024;
 /// A `shortcuts.vdf`, a `config.vdf` or a piece of grid art; past this it isn't one.
 const MAX_STEAM_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Grid art one start writes into a seat's Steam installs; the rest waits for a later start.

@@ -600,8 +600,7 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
             library::delete_custom_game
         ))
         .routes(routes!(library::list_own_titles, library::store_own_titles))
-        // A plugin sends its whole set in one PUT; descriptions across a big library outgrow
-        // axum's 2 MB default and a 413 fails the entire sync.
+        // A plugin sends its whole set in one PUT, and a 413 fails the entire sync.
         .merge(
             OpenApiRouter::new()
                 .routes(routes!(
@@ -612,7 +611,9 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
                     library::put_library_metadata,
                     library::delete_library_metadata
                 ))
-                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    library::PLUGIN_SET_MAX,
+                )),
         )
         .routes(routes!(
             library::list_library_metadata,
