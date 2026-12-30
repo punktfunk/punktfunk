@@ -1531,3 +1531,50 @@ async fn a_split_client_ends_the_game_on_the_seat_it_names() {
         ]
     );
 }
+
+/// Unpairing on a door drops the device's display settings where they are kept, on the owner's
+/// host. One that is still starting is asked again; a device paired again in between keeps its
+/// settings.
+#[tokio::test]
+async fn an_unpaired_device_s_display_settings_go_at_the_owner_s_host() {
+    use std::time::Duration;
+    let fp = "c4".repeat(32);
+    let route = format!("display/clients/{fp}");
+    let done = serde_json::json!({});
+    let asked = |seats: &FakeSeats| {
+        let drops = |(to, c): &(Target, Forwarded)| {
+            *to == Target::Owner && c.method == "DELETE" && c.target == route && c.start
+        };
+        seats.calls().iter().filter(|call| drops(call)).count()
+    };
+
+    let seats = FakeSeats::new(box_snapshot(None)).answering(&route, 200, done.clone());
+    let np = paired(&[fp.as_str()]);
+    let app = test_app_door(test_state(), Some(np), seats.clone());
+    let path = format!("/api/v1/native/clients/{fp}");
+    let unpair = Request::delete(path).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, unpair).await.0, StatusCode::NO_CONTENT);
+    let arrived = async {
+        while asked(&seats) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    (tokio::time::timeout(Duration::from_secs(10), arrived).await).expect("the owner's host");
+
+    // How often it is asked when the device is paired again after `after` checks.
+    let drop_it = |after: usize| {
+        let starting = vec![Answer::Starting, Answer::Down];
+        let seats = FakeSeats::new(box_snapshot(None))
+            .answering(&route, 200, done.clone())
+            .answering_seq(&route, starting);
+        let (fps, checks) = (vec![fp.clone()], AtomicUsize::new(0));
+        let again = move |_: &str| checks.fetch_add(1, Ordering::SeqCst) >= after;
+        async move {
+            let forget = super::super::display::forget_at_owner;
+            forget(seats.clone(), fps, again, Duration::ZERO).await;
+            asked(&seats)
+        }
+    };
+    assert_eq!(drop_it(usize::MAX).await, 3);
+    assert_eq!(drop_it(1).await, 1);
+}
