@@ -6,12 +6,13 @@ use super::{Mode, Msg, On, ProfilesScreen, State};
 use crate::render::{Absent, Enter, Look, Painted, Painter};
 use crate::screens::Ctx;
 use crate::theme::{size, space, stroke, CardState, Fonts, Frame, Tone, Type};
-use crate::view::kit::{page_edge, Button, Pill, Statement, StatementPage, Trail};
+use crate::view::kit::{broken, page_edge, Button, Pill, Statement, StatementPage, Trail};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::avatar::{draw_ask, draw_face};
 use crate::widgets::Size;
 use pf_client_core::profiles::{takeover, ListedProfile, UnlockNeed};
 use skia_safe::{Canvas, Rect};
+use std::rc::Rc;
 
 /// What a circle and its words have beside the next ones, and the least of it that keeps two focus
 /// plates apart.
@@ -19,12 +20,13 @@ const CELL_W: f64 = 170.0;
 const CELL_LEAST: f64 = 142.0;
 /// From a circle to its name.
 const CAPTION_AIR: f64 = 14.0;
-/// A circle's words: the baselines of its name and of the first line under it, the room of both, and
-/// what a second line takes.
+/// A circle's words: the baselines of its name and of the first line under it, the room of both, what
+/// each further line takes, and the most of them that one note goes on over.
 const NAME_BASE: f64 = 17.0;
 const LINE_BASE: f64 = 36.0;
 const CAPTION: f64 = 40.0;
 const LINE_H: f64 = 16.0;
+const NOTE_LINES: usize = 3;
 /// How far a notch of a wheel scrolls the circles.
 const NOTCH: f64 = 80.0;
 /// The ring round the current pick: the foreground at this strength.
@@ -38,9 +40,9 @@ const REMEMBER_AIR: f64 = 48.0;
 pub(crate) struct Cell {
     /// `None` is Ask every time.
     who: Option<ListedProfile>,
-    /// The lines under its name, two at most: what the host says of it, when its seat was last used,
+    /// The notes under its name, two at most: what the host says of it, when its seat was last used,
     /// that it is locked.
-    lines: Vec<String>,
+    notes: Vec<String>,
     /// What the host does now.
     chosen: bool,
     /// The share of its ink it keeps.
@@ -132,8 +134,7 @@ pub(crate) fn View(
 #[component]
 fn Circles(faces: Vec<Cell>, wide: f64, at: On) -> Element {
     // One height for every caption, so the rows stay level.
-    let two = faces.iter().any(|c| c.lines.len() > 1);
-    let caption = CAPTION + if two { LINE_H } else { 0.0 };
+    let notes = Rc::new(faces.iter().map(|c| c.notes.clone()).collect::<Vec<_>>());
     let cols = (wide + space::GRID_GAP) / (CELL_LEAST + space::GRID_GAP);
     let cols = (cols as usize).clamp(1, faces.len());
     let gaps = space::GRID_GAP * (cols - 1) as f64;
@@ -146,7 +147,7 @@ fn Circles(faces: Vec<Cell>, wide: f64, at: On) -> Element {
                 for (r, row) in faces.chunks(cols).enumerate() {
                     row { gap: space::GRID_GAP,
                         for (i, cell) in row.iter().enumerate().map(|(c, cell)| (r * cols + c, cell)) {
-                            Circle { cell: cell.clone(), i, face: size::FACE_PAGE, width, caption, autofocus: at == On::Face(i) }
+                            Circle { cell: cell.clone(), i, notes: notes.clone(), width, autofocus: at == On::Face(i) }
                         }
                     }
                 }
@@ -155,9 +156,17 @@ fn Circles(faces: Vec<Cell>, wide: f64, at: On) -> Element {
     }
 }
 
-/// Circle `i`, `face` across, over its caption in a cell `width` wide.
+/// Circle `i` over its caption in a cell `width` wide. The caption is as high as the highest of all
+/// `notes`.
 #[component]
-fn Circle(cell: Cell, i: usize, face: f64, width: f64, caption: f64, autofocus: bool) -> Element {
+fn Circle(
+    cell: Cell,
+    i: usize,
+    notes: Rc<Vec<Vec<String>>>,
+    width: f64,
+    autofocus: bool,
+) -> Element {
+    let face = size::FACE_PAGE;
     rsx! {
         // With a circle its words are in view.
         column { width, center: true, gap: CAPTION_AIR, whole: 0.0,
@@ -173,7 +182,7 @@ fn Circle(cell: Cell, i: usize, face: f64, width: f64, caption: f64, autofocus: 
                 onfocus: move |_| send(Msg::On(On::Face(i))),
                 onactivate: move |_| send(Msg::Pick(i)),
             }
-            paint { width, height: caption, painter: Painted::new(Caption(cell)) }
+            paint { width, painter: Painted::new(Caption { cell, notes }) }
         }
     }
 }
@@ -230,7 +239,7 @@ impl ProfilesScreen {
                 true => CardState::Resting.share(self.on == On::Face(i)),
                 false => 1.0,
             },
-            lines: [note, used, locked].into_iter().flatten().take(2).collect(),
+            notes: [note, used, locked].into_iter().flatten().take(2).collect(),
             who: who.cloned(),
             chosen,
         }
@@ -288,19 +297,36 @@ impl Painter for Face {
     }
 }
 
-/// A circle's name, in the ink the circle keeps, and its lines where it has some.
+/// A circle's name, in the ink the circle keeps, and its notes where it has some.
 #[derive(PartialEq)]
-struct Caption(Cell);
+struct Caption {
+    cell: Cell,
+    /// Those of every circle.
+    notes: Rc<Vec<Vec<String>>>,
+}
+
+/// `notes` in lines no wider than `room` px.
+fn lines(fonts: &Fonts, notes: &[String], room: f64, k: f64) -> Vec<String> {
+    let words = fonts.at(Type::FINE, k);
+    let each = notes
+        .iter()
+        .flat_map(|n| broken(&words, n, room, NOTE_LINES));
+    each.collect()
+}
 
 impl Painter for Caption {
-    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
-        (0.0, 0.0)
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
+        let wide = width.unwrap_or(CELL_LEAST as f32);
+        let high = |notes: &Vec<String>| lines(fonts, notes, f64::from(wide) * k, k).len();
+        let most = self.notes.iter().map(high).max().unwrap_or(0);
+        let more = most.saturating_sub(1) as f64;
+        (wide, (CAPTION + more * LINE_H) as f32)
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, _: Rect, k: f64, look: &Look) {
         let Cell {
-            who, lines, share, ..
-        } = &self.0;
+            who, notes, share, ..
+        } = &self.cell;
         let name = match who {
             Some(p) => p.display_name.as_str(),
             None => pf_l10n::console::console_profile_ask_every_time(),
@@ -309,7 +335,9 @@ impl Painter for Caption {
         let room = look.room;
         centred(canvas, fonts, name, Type::TILE, ink, room, NAME_BASE, k);
         let ink = ui.ink(Tone::SECOND);
-        for (line, base) in lines.iter().zip([LINE_BASE, LINE_BASE + LINE_H]) {
+        let lines = lines(fonts, notes, room.width().into(), k);
+        for (i, line) in lines.iter().enumerate() {
+            let base = LINE_BASE + i as f64 * LINE_H;
             centred(canvas, fonts, line, Type::FINE, ink, room, base, k);
         }
     }
@@ -330,5 +358,13 @@ fn centred(
     let (w, text) = (f64::from(room.width()), fonts.at(style, k));
     let own = f64::from(text.measure(words)).min(w);
     let x = f64::from(room.center_x()) - own / 2.0;
-    text.draw_clipped(canvas, words, x, f64::from(room.top) + base * k, ink, w);
+    // A line that was broken to fit may be a hair wider.
+    text.draw_clipped(
+        canvas,
+        words,
+        x,
+        f64::from(room.top) + base * k,
+        ink,
+        w + 0.5,
+    );
 }

@@ -168,6 +168,7 @@ pub(crate) fn Keyboard(
                             // The rim inside a filled key's edge would not show.
                             flush: !layer.fills(key),
                             autofocus: (r, c) == on,
+                            label: key.says(shift, layer),
                             painter: Painted::new(Face { key, shift, layer }),
                             onfocus: move |_| last.set(Some((r, c))),
                             onactivate: move |_| {

@@ -79,6 +79,10 @@ impl ScreenState for PinHosts {
         pf_l10n::console::console_preset_pin_title(&self.preset_name)
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("pin")
+    }
+
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
         let done = Hint::new(HintKey::Back, pf_l10n::common::common_done());
         if hosts(ctx).is_empty() {

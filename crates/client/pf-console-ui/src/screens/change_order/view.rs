@@ -1,7 +1,9 @@
 //! What Change order looks like: the columns of Controllers, each the place of one player. A place that
 //! is taken shows its controller, the one that waits asks for a press, and those to come are dashed.
+//! The other columns of Controllers stand at the end and rest, so that nothing there leaves its place.
 
 use super::{players, waits_on, ChangeOrderScreen, Done};
+use crate::icons;
 use crate::screens::Ctx;
 use crate::theme::CardState;
 use crate::view::kit::{ColumnSays, ColumnsPage, PadColumn, PadName};
@@ -18,9 +20,8 @@ pub(crate) struct Run {
     waits: u8,
     /// In number order.
     players: Vec<Player>,
-    /// The columns of Controllers that are no place, at the end. Without them a place still stands where
-    /// a controller stood.
-    others: usize,
+    /// The controllers that no player has, by name.
+    resting: Vec<(String, GamepadPref)>,
     /// Controllers has headings over its columns.
     headed: bool,
 }
@@ -37,7 +38,7 @@ fn view(run: Run) -> Element {
     let Run {
         waits,
         players,
-        others,
+        resting,
         headed,
     } = run;
     let place = |player: Player| {
@@ -47,7 +48,22 @@ fn view(run: Run) -> Element {
             rsx! { Place { player, turn } },
         )
     };
-    let columns: Vec<(String, Element)> = players.into_iter().map(place).collect();
+    let rests = |(i, (name, pref)): (usize, (String, GamepadPref))| {
+        let of = rsx! {
+            PadColumn { state: CardState::Resting, art: pref, PadName { name, middle: true } }
+        };
+        (format!("rests {i}"), of)
+    };
+    let add = rsx! {
+        PadColumn { state: CardState::Offered,
+            column { grow: true }
+            ColumnSays { icon: icons::PLUS, name: pf_l10n::console::console_pad_add_title() }
+            column { grow: true }
+        }
+    };
+    let columns = players.into_iter().map(place);
+    let columns = columns.chain(resting.into_iter().enumerate().map(rests));
+    let columns: Vec<(String, Element)> = columns.chain([("add".to_owned(), add)]).collect();
     let heads: Vec<(usize, Element)> = headed.then(|| (1, rsx! {})).into_iter().collect();
     rsx! {
         column {
@@ -56,7 +72,7 @@ fn view(run: Run) -> Element {
             least: 0.0,
             onactivate: |_| send(Done),
             onpointer: |e: Event<Touched>| e.prevent_default(),
-            ColumnsPage { columns, heads, fewer: others }
+            ColumnsPage { columns, heads }
         }
     }
 }
@@ -106,9 +122,11 @@ impl Drawn for ChangeOrderScreen {
             })
         };
         let players: Vec<Player> = players(ctx.pads).into_iter().filter_map(player).collect();
+        let resting = ctx.pads.iter();
+        let resting = resting.filter(|p| p.held.is_some() || p.number.is_none());
         Run {
             waits: waits_on(ctx.pads),
-            others: ctx.pads.len() + 1 - players.len(),
+            resting: resting.map(|p| (p.name.clone(), p.pref)).collect(),
             headed: ctx.split.is_some_and(|s| s.split()),
             players,
         }

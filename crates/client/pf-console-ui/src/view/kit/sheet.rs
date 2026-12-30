@@ -22,7 +22,7 @@ use crate::glyphs::{GlyphStyle, Hint, HintKey};
 use crate::icons::Icon;
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{is_short, size, space, surface, Fonts, Frame, Width};
+use crate::theme::{is_short, size, space, surface, Fonts, Frame, Width, EDGE_INSET};
 use crate::view::prelude::*;
 use crate::widgets::picker::{self, PICKER_W};
 use crate::widgets::sheet::{self, Shape, MODAL_SHARE, SCRIM_REACH};
@@ -89,7 +89,7 @@ pub(crate) enum Place {
     #[allow(dead_code)] // No screen hangs one yet, nor puts one at a point.
     Hung,
     /// With its top left corner at this point of the screen, design units. Where it does not fit
-    /// there it moves left, or up.
+    /// there it moves left, to the page's margin, or up.
     #[allow(dead_code)]
     At(f64, f64),
     /// At the foot, where it covers little of a picture and rises into its place.
@@ -233,7 +233,8 @@ pub(crate) fn Sheet(
                             column { pin: over(0.0), {children} }
                         }
                     } else {
-                        column { grow: true, least: 0.0, {children} }
+                        // Words in it break: they are no reason for a wider card.
+                        column { width: 0.0, grow: true, {children} }
                     }
                     column { width: inset }
                 }
@@ -283,6 +284,9 @@ pub(crate) fn Sheet(
                 }
                 if !hung {
                     column { grow: true }
+                }
+                if x.is_some() {
+                    column { width: EDGE_INSET }
                 }
             }
             if low {

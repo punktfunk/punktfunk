@@ -78,8 +78,9 @@ pub(super) fn take(area: &mut Signal<Area>, room: &Event<(f64, f64)>) {
     }
 }
 
-/// How far what has focus stays from the ends of its page's scroll, design units.
-const AIR: f32 = 24.0;
+/// How far what has focus stays from the ends of its page's scroll, design units: clear of the trays,
+/// which start so much before those.
+const AIR: f32 = TRAY_LEAD as f32;
 const KEEPS: Follow = Follow::Shown(AIR);
 const LEADING: Follow = Follow::Shown(LEADS as f32);
 const UNDER: Option<f64> = Some(TRAY_LEAD);
@@ -127,11 +128,12 @@ const FIND_KEYS_GAP: f64 = 40.0;
 /// of that to its own top.
 const LEADS: f64 = 4000.0;
 
-/// One of the rows of a page that `leads`: while focus is in it, it stands at the top of the page.
+/// One of the rows of a page that `leads`: while focus is in it, it stands at the top of the page, with
+/// its heading right under the tray.
 #[component]
 pub(crate) fn Leading(children: Element) -> Element {
     rsx! {
-        column { fill: true, whole: -LEADS, {children} }
+        column { fill: true, whole: TRAY_LEAD - LEADS, {children} }
     }
 }
 
@@ -556,10 +558,17 @@ const COLUMN_H: f64 = 604.0;
 /// What a heading over some of the columns takes from the height of all of them, its air included.
 const COLUMN_HEAD: f64 = 56.0;
 
+/// The least width of a column on a page that has all of them on the screen that way.
+const COLUMN_LEAST: f64 = 280.0;
+
 /// How wide each of `n` columns is that share `room`, `gap` apart.
 fn column_width(room: f64, n: usize, gap: f64) -> f64 {
     let n = n.max(1) as f64;
-    ((room - gap * (n - 1.0)) / n).clamp(size::COLUMN, size::COLUMN_MAX)
+    let share = (room - gap * (n - 1.0)) / n;
+    match share >= COLUMN_LEAST {
+        true => share.min(size::COLUMN_MAX),
+        false => size::COLUMN,
+    }
 }
 
 /// Things of one kind side by side, each in a column as high as the page. They share its width evenly.
@@ -578,9 +587,6 @@ pub(crate) fn ColumnsPage(
     /// those together.
     #[props(default)]
     heads: Vec<(usize, Element)>,
-    /// So many more would share the width.
-    #[props(default)]
-    fewer: usize,
 ) -> Element {
     let mut area = use_signal(Area::default);
     let (Area { w, h }, edge) = (area(), area().edge());
@@ -588,7 +594,7 @@ pub(crate) fn ColumnsPage(
     let gap = COLUMN_GAP[usize::from(narrow)];
     let width = match narrow {
         true => size::COLUMN,
-        false => column_width(w - 2.0 * edge, columns.len() + fewer, gap),
+        false => column_width(w - 2.0 * edge, columns.len(), gap),
     };
     let height = if area().short() { COLUMN_H } else { h };
     let headed = !heads.is_empty();
@@ -645,6 +651,9 @@ const NAME_FOOT: [f64; 2] = [18.0, 12.0];
 /// The first of those where the page has no actions: the logo is on the bright part of the picture,
 /// the facts on the dark one.
 const NAME_FOOT_HIGH: f64 = 135.0;
+/// How high such a page is without that space, its logo as high as one gets. A low screen leaves less for
+/// the space.
+const LOW_ALL: f64 = 390.0;
 /// From the facts to the actions, and from what stands over the children to them.
 const FACTS_FOOT: f64 = 20.0;
 const HEAD_FOOT: f64 = 64.0;
@@ -653,6 +662,9 @@ const HEAD_FOOT_LOW: f64 = 18.0;
 /// over that.
 const WORDS_FOOT: f64 = 38.0;
 const SHELF_FOOT: [f64; 2] = [4.0, 0.0];
+/// What a narrow page leaves of its height to the rows that wait under it: the heading of the first,
+/// clear of the legend's tray. On a wider screen they start under the screen's foot.
+const PEEK: f64 = 66.0;
 /// Between two actions.
 const ACTION_GAP: f64 = 12.0;
 /// The cover of a title that has no wide picture, at its widest, and the space after it.
@@ -689,15 +701,18 @@ pub(crate) fn PicturePage(
     /// The buttons, the first action before the others.
     actions: Option<Element>,
     children: Option<Element>,
-    /// [`Leading`] rows that wait under the page. Focus brings them up over the picture, which dims
-    /// while it is `below`, in one of them.
+    /// [`Leading`] rows that wait under the page, where the first heading shows on a narrow screen. Focus
+    /// brings them up over the picture, which dims while it is `below`, in one of them.
     rows: Option<Element>,
     #[props(default)] below: bool,
 ) -> Element {
     let mut area = use_signal(Area::default);
+    let mut gone = use_signal(|| 0.0);
     let (edge, narrow) = (area().edge(), area().width() == Width::Narrow);
     let step = usize::from(narrow);
     let dark = behind != Behind::Nothing;
+    // How far under the page the rows start.
+    let under = if narrow { -PEEK } else { past[3] };
     let cover = cover.filter(|_| !narrow);
     let (on_cover, in_room) = match &cover {
         Some(_) => (flies_as, None),
@@ -708,8 +723,8 @@ pub(crate) fn PicturePage(
         true => (HEAD_FOOT_LOW, SHELF_FOOT[step]),
         false => (HEAD_FOOT, WORDS_FOOT),
     };
-    let name_foot = match low && !narrow && !area().short() {
-        true => NAME_FOOT_HIGH,
+    let name_foot = match low && !narrow {
+        true => (area().h - LOW_ALL).clamp(NAME_FOOT[0], NAME_FOOT_HIGH),
         false => NAME_FOOT[step],
     };
     let actions = actions.map(|actions| {
@@ -787,16 +802,23 @@ pub(crate) fn PicturePage(
             }
             if !area().known() {
             } else if let Some(rows) = rows {
-                scroll { grow: true, follow: LEADING, under: UNDER,
+                scroll { grow: true, follow: LEADING,
+                    // A shelf at the foot stands where the tray would start, and nothing shows under
+                    // it: the tray comes as the page goes up.
+                    under: if low && !narrow { gone() } else { TRAY_LEAD },
+                    onscrolled: move |e: Event<f64>| {
+                        let by = e.data().clamp(0.0, TRAY_LEAD);
+                        if gone() != by {
+                            gone.set(by);
+                        }
+                    },
                     row { fill: true,
                         column { width: edge }
                         column { grow: true, least: 0.0, gap: SHELVES,
-                            // As high as the page and the screen's foot, so that the rows start
-                            // under all of it.
-                            column { fill: true, height: area().h + past[3], whole: -LEADS,
+                            column { fill: true, height: area().h + under, whole: -LEADS,
                                 column { grow: true, least: 0.0 }
                                 {head}
-                                column { height: past[3] }
+                                column { height: under.max(0.0) }
                             }
                             {rows}
                         }
@@ -897,6 +919,8 @@ const KEYS_GAP: f64 = 40.0;
 const TYPED_DOWN: f64 = 46.0;
 const KEYS_DOWN: f64 = 22.0;
 const PIN_DOWN: f64 = 50.0;
+/// How high the field of a PIN is with its line and its keys.
+const PIN_ALL: f64 = 394.0;
 /// All of the page.
 const OVER: Pin = Pin {
     x: Align::Fill,
@@ -948,7 +972,11 @@ pub(crate) fn TypingPage(
     };
     let free = area().w - 2.0 * edge;
     // A page that comes with a PIN keeps its place while another field takes that one's.
-    let down = use_hook(|| if pin { PIN_DOWN } else { 0.0 });
+    // On a low one it goes up as far as its last keys need.
+    let down = match use_hook(|| pin) {
+        true => PIN_DOWN.min(area().h - PIN_ALL - KEYS_DOWN),
+        false => 0.0,
+    };
     // A short screen has no room for the large digits over their keys.
     let pin = pin && !area().short();
     let keys = if pin { PIN_W } else { KEYS_W };

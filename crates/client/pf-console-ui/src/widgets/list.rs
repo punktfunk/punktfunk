@@ -935,8 +935,10 @@ impl RowLook<'_> {
         }
         let vcolor = if row.danger {
             crate::theme::ERROR
-        } else if (row.value_dim && preedit.is_empty()) || !row.enabled {
+        } else if !row.enabled {
             ui.ink(Tone::OFF)
+        } else if row.value_dim && preedit.is_empty() {
+            ui.ink(Tone::THIRD)
         } else if f > 0.5 {
             ui.ink(Tone::FULL)
         } else {

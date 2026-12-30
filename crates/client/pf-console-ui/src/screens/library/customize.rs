@@ -107,6 +107,10 @@ impl ScreenState for Customize {
         m::console_home_rows().into()
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("grip-vertical")
+    }
+
     fn title_line(&self, _: &Ctx) -> Option<String> {
         Some(m::console_lib_sections_foot().into())
     }

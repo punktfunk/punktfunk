@@ -52,6 +52,7 @@ mod launch_hold;
 mod legend;
 mod long_sheet;
 mod moving;
+mod narrow;
 mod plates;
 mod profile_gate;
 mod pseudo;
@@ -2789,25 +2790,9 @@ fn variant(s: &Screen) -> &'static str {
     }
 }
 
-/// Every screen, drawn once, speaks what it has focused to a screen reader, unless it is one
-/// of the few with no row or card to name.
-#[test]
-fn every_screen_speaks_its_focus() {
+/// One of each variant of [`Screen`], and the game that the pages of a title are about.
+fn one_of_each() -> (Vec<Screen>, crate::library::LibraryGame) {
     use crate::screens as sc;
-    let quiet = [
-        (
-            "InputTest",
-            "a live drawing of the pad in hand, with nothing to step through",
-        ),
-        (
-            "Licenses",
-            "one page of text that scrolls, with nothing to step through",
-        ),
-        (
-            "Update",
-            "one page of text that scrolls, with nothing to step through",
-        ),
-    ];
     let host = hosts()[0].clone();
     let mut settings = pf_client_core::trust::Settings::default();
     let library = LibraryShared::default();
@@ -2894,7 +2879,7 @@ fn every_screen_speaks_its_focus() {
             0,
         ))),
         Screen::Licenses(Hosted::of(sc::licenses::LicensesScreen::new(&mut fx))),
-        Screen::Update(Hosted::of(sc::update::UpdateScreen::new("1.2.0"))),
+        Screen::Update(Hosted::of(sc::update::UpdateScreen::default())),
         Screen::PresetMenu(Hosted::of(sc::preset::PresetMenu::new(
             "p1".into(),
             "Couch".into(),
@@ -2922,6 +2907,39 @@ fn every_screen_speaks_its_focus() {
     ];
     let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
     assert_eq!(names.len(), 31, "one of each variant");
+    (screens, game)
+}
+
+/// A page that was pushed has its name where the tabs were, after a mark of what it is about.
+#[test]
+fn every_named_page_has_a_mark() {
+    let mut settings = pf_client_core::trust::Settings::default();
+    let library = LibraryShared::default();
+    let hosts = hosts();
+    let mut ctx = crate::screens::Ctx::test(&mut settings, &library);
+    ctx.hosts = &hosts;
+    // These are never under a title line: they keep the bar, or have the picture of their title.
+    let own = [
+        "Home",
+        "Library",
+        "Settings",
+        "Players",
+        "ChangeOrder",
+        "Title",
+    ];
+    for screen in one_of_each().0 {
+        let name = variant(&screen);
+        let line = screen.view().titled(&ctx);
+        let bare = line.mark.is_none() && !line.name.is_empty();
+        assert!(!bare || own.contains(&name), "{name} has no mark");
+    }
+}
+
+/// Every screen, drawn once, speaks what it has focused to a screen reader, or what it is where it has no
+/// row or card to name.
+#[test]
+fn every_screen_speaks_its_focus() {
+    let (screens, game) = one_of_each();
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     for screen in screens {
@@ -2931,6 +2949,16 @@ fn every_screen_speaks_its_focus() {
         if name == "Grants" {
             s.device.platform = crate::platform::Platform::Android;
         }
+        // The update page is there for a version on offer.
+        s.device.update = Some(crate::model::AppUpdate {
+            offer: Some(crate::model::UpdateOffer {
+                version: "1.2.0".into(),
+                notes: Vec::new(),
+                how: crate::model::UpdateHow::Install,
+                restarts_host: false,
+            }),
+            ..Default::default()
+        });
         shelf.set_games(&shelf.req(), vec![game.clone()]);
         s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
         // A screen that opens on something other than its list is walked onto the list: the
@@ -2948,10 +2976,7 @@ fn every_screen_speaks_its_focus() {
             s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
         }
         let said = s.focus_announcement();
-        match quiet.iter().find(|(q, _)| *q == name) {
-            Some((_, why)) => assert_eq!(said, None, "{name}: {why}"),
-            None => assert!(said.is_some_and(|t| !t.is_empty()), "{name} says nothing"),
-        }
+        assert!(said.is_some_and(|t| !t.is_empty()), "{name} says nothing");
     }
 }
 

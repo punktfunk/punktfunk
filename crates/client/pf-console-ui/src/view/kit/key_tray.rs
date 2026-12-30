@@ -72,6 +72,7 @@ pub(crate) fn KeyTray(
                                     // The rim inside a filled key's edge would not show.
                                     flush: !chosen.contains(&name),
                                     autofocus: on == Some(name),
+                                    label: "{legend}",
                                     painter: Painted::new(Name { legend, chosen: chosen.contains(&name) }),
                                     onactivate: move |_| onpick.call(name),
                                 }

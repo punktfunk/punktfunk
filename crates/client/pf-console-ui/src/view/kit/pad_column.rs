@@ -262,7 +262,8 @@ impl Painter for Named {
         // A name needs less air at its end than the value of a row.
         let room = end - x + ROW_PAD / 2.0 * k;
         let fits = |s: &Type| f64::from(fonts.at(*s, k).measure(&self.name)) <= room;
-        let style = Some(Type::NAME).filter(fits).unwrap_or(Type::TILE);
+        let larger = [Type::NAME, Type::TILE].into_iter().find(fits);
+        let style = larger.unwrap_or(Type::ROW);
         let words = fonts.at(style, k);
         let wide = f64::from(words.measure(&self.name)).min(room);
         let at = if self.middle {

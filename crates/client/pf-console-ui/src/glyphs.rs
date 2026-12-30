@@ -27,6 +27,9 @@ pub enum GlyphStyle {
     /// Switch: south is B, east is A. Without this the legend says "A Select"
     /// over the engraved B.
     Nintendo,
+    /// Switch 2 GameCube controller: named as [`Self::Nintendo`], but it has no −, so
+    /// [`HintKey::View`] resolves to `None`.
+    GameCube,
     /// Desktop keys: keycaps, not a remote.
     Keyboard,
     /// Android keys: TV remote. No Y/X/shoulders — those hints resolve to `None`.
@@ -49,8 +52,8 @@ impl GlyphStyle {
             | GamepadPref::EightBitDoPro2
             | GamepadPref::EightBitDoPro3
             | GamepadPref::JoyConPair
-            | GamepadPref::Switch2Pro
-            | GamepadPref::Switch2GameCube => GlyphStyle::Nintendo,
+            | GamepadPref::Switch2Pro => GlyphStyle::Nintendo,
+            GamepadPref::Switch2GameCube => GlyphStyle::GameCube,
             GamepadPref::Auto
             | GamepadPref::Xbox360
             | GamepadPref::XboxOne
@@ -220,7 +223,7 @@ pub enum HintKey {
     /// A pad's Menu button (☰): the map of the screen's sides. A keyboard and a remote have
     /// none, so they show no glyph for it.
     Menu,
-    /// The button across from ☰, by its mark on the pad. Only a pad has it.
+    /// The button across from ☰, by its mark on the pad. No key device has it, nor has every pad.
     View,
     /// L2 and R2. Only a pad has them.
     Triggers,
@@ -317,11 +320,12 @@ impl Cap {
 
 /// The keys that `key` is on a device of this `style`: none where it has no such key.
 pub(crate) fn caps(key: HintKey, style: GlyphStyle) -> Vec<Cap> {
-    use GlyphStyle::{Keyboard, Letters, Nintendo, Remote, Shapes};
+    use GlyphStyle::{GameCube, Keyboard, Letters, Nintendo, Remote, Shapes};
     let icon = |icon| vec![Cap::Icon(icon)];
     match (key, style) {
         (HintKey::Secondary | HintKey::Tertiary | HintKey::Menu, Remote) => Vec::new(),
         (HintKey::View | HintKey::Triggers, Keyboard | Remote) => Vec::new(),
+        (HintKey::View, GameCube) => Vec::new(),
         (HintKey::View, Letters) => icon(WINDOWS),
         (HintKey::View, Shapes) => icon(RAYS),
         (HintKey::View, Nintendo) => icon(MINUS),
@@ -465,7 +469,7 @@ enum Face {
     Y,
 }
 
-/// `None` when the style has no glyph (a remote has no Y/X). Advertising a
+/// `None` when the style has no glyph (a remote has no Y/X, a GameCube pad no −). Advertising a
 /// missing button is worse than silence. Touch loses those two bar buttons
 /// in Remote too; Remote only rules while keys drove last, and each action
 /// still has an on-screen path.
@@ -513,6 +517,7 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
         HintKey::Up => Resolved::Up,
         HintKey::Menu => Resolved::Menu,
         HintKey::View => Resolved::Key(match style {
+            GlyphStyle::GameCube => return None,
             GlyphStyle::Shapes => "Create",
             GlyphStyle::Nintendo => "Minus",
             _ => "Select",
@@ -523,15 +528,12 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
 
 /// Nintendo swaps both pairs (south is B, east is A).
 fn face_letter(face: Face, style: GlyphStyle) -> &'static str {
-    match (style, face) {
-        (GlyphStyle::Nintendo, Face::A) => "B",
-        (GlyphStyle::Nintendo, Face::B) => "A",
-        (GlyphStyle::Nintendo, Face::X) => "Y",
-        (GlyphStyle::Nintendo, Face::Y) => "X",
-        (_, Face::A) => "A",
-        (_, Face::B) => "B",
-        (_, Face::X) => "X",
-        (_, Face::Y) => "Y",
+    let swaps = matches!(style, GlyphStyle::Nintendo | GlyphStyle::GameCube);
+    match (face, swaps) {
+        (Face::A, false) | (Face::B, true) => "A",
+        (Face::B, false) | (Face::A, true) => "B",
+        (Face::X, false) | (Face::Y, true) => "X",
+        (Face::Y, false) | (Face::X, true) => "Y",
     }
 }
 
@@ -1034,6 +1036,7 @@ mod tests {
             GlyphStyle::Letters,
             GlyphStyle::Shapes,
             GlyphStyle::Nintendo,
+            GlyphStyle::GameCube,
             GlyphStyle::Keyboard,
             GlyphStyle::Remote,
         ] {
@@ -1198,6 +1201,7 @@ mod tests {
         assert_eq!(of(Letters), (WINDOWS.0, "Select"));
         assert_eq!(of(Shapes), (RAYS.0, "Create"));
         assert_eq!(of(Nintendo), (MINUS.0, "Minus"));
+        assert!(caps(HintKey::View, GlyphStyle::GameCube).is_empty());
     }
 
     #[test]

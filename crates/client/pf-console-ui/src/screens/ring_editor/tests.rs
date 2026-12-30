@@ -253,6 +253,25 @@ fn the_label_is_as_small_as_its_ring() {
     }
 }
 
+/// Over the rows the ring's card is as wide as theirs, on half a window and on a phone.
+#[test]
+fn the_rings_card_is_as_wide_as_the_rows() {
+    for wide in [710.0, 390.0] {
+        let mut bed = page(COMBO);
+        bed.rect.right = wide;
+        bed.settle();
+        let ring = bed.place(RING);
+        all(&mut bed, &[Move(Down), Move(Down), Move(Down), Move(Down)]);
+        bed.settle();
+        let row = bed.screen.tree().focused().expect("a row has focus");
+        assert_ne!(row.0, RING);
+        let inset = crate::theme::space::LIST_INSET as f32;
+        let card = (row.1.left - inset, row.1.right + inset);
+        let off = (card.0 - ring.left).abs() + (card.1 - ring.right).abs();
+        assert!(off < 2.0, "at {wide}: {ring:?} over {card:?}");
+    }
+}
+
 /// The ring and its rows, a pick, a lift, a swap and the picker move by the rules, with inputs from
 /// 50 to 300 ms apart, and beside each other on a low screen too.
 #[test]

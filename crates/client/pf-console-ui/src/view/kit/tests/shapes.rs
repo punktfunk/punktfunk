@@ -9,7 +9,7 @@ use crate::theme::{size, CardState, Fonts, Tone, Type};
 use crate::view::kit::*;
 use crate::widgets::framed::{Front, Words};
 use crate::widgets::sheet::Shape;
-use crate::widgets::{tray, Size, Tag as Player, Toward};
+use crate::widgets::{tray, Size, Tag as Player, Toward, TRAY_LEAD};
 use punktfunk_core::config::GamepadPref;
 use skia_safe::Surface;
 
@@ -31,6 +31,8 @@ pub(crate) enum Shows {
     Picture,
     Cover,
     Home,
+    /// The same with a second shelf under the page.
+    Waits,
     Typing,
     Pin,
     Statement,
@@ -121,7 +123,10 @@ pub(crate) fn Top(over: Over, on_picture: bool) -> Element {
 /// A whole screen: the bar, the page, the legend.
 #[component]
 pub(crate) fn Screen(shows: Shows, over: Over) -> Element {
-    let on_picture = matches!(shows, Shows::Picture | Shows::Cover | Shows::Home);
+    let on_picture = matches!(
+        shows,
+        Shows::Picture | Shows::Cover | Shows::Home | Shows::Waits
+    );
     let sheet = matches!(shows, Shows::Tiles | Shows::Hung);
     // A sheet has its own.
     let hints = if sheet { Vec::new() } else { hints() };
@@ -375,9 +380,10 @@ fn Shown(shows: Shows) -> Element {
                 }
             }
         }
-        Shows::Home => rsx! {
+        Shows::Home | Shows::Waits => rsx! {
             PicturePage {
                 behind, past, name: NAMES[0], logo: logo(NAMES[0]), facts: facts(),
+                rows: (shows == Shows::Waits).then(|| rsx! { Leading { {shelf("two", Some("Recently added"), size::SHELF_LOW_H, false)} } }),
                 {shelf("one", None, size::SHELF_LOW_H, false)}
             }
         },
@@ -792,6 +798,10 @@ fn a_title_stands_at_the_foot_of_its_picture() {
         let first = Stands::page(size, Shows::Home).at("one t0");
         assert_eq!((first.bottom, first.height()), (ends(size).1 - foot, high));
     }
+    // With rows under it, on the lowest screen that is not short.
+    let least = (1066, crate::theme::LAYOUT_LEAST_H as i32);
+    let first = Stands::page(least, Shows::Waits).at("one t0");
+    assert_eq!(first.bottom, ends(least).1 - 4.0);
 
     let low = Stands::page(SHORT, Shows::Picture);
     assert!(low.at("play").bottom < ends(SHORT).1, "focus is in view");
@@ -810,6 +820,11 @@ fn the_keys_stand_beside_the_rows_or_under_them() {
     let [pad, words] = [&pin, &wide].map(|s| s.at("field"));
     assert_eq!(pad.width(), 344.0);
     assert_eq!(pad.center_x(), words.center_x());
+    // The lowest screen that has the keys beside the rows.
+    let low = (1066, crate::theme::LAYOUT_LEAST_H as i32);
+    let pin = Stands::page(low, Shows::Pin);
+    let last = pin.at("key 3 0");
+    assert!(last.bottom + 8.0 <= ends(low).1, "{last:?}");
 
     for size in [MEDIUM, NARROW] {
         let s = Stands::page(size, Shows::Typing);
@@ -930,15 +945,61 @@ fn the_bar_steps_down_with_the_screen() {
 }
 
 #[test]
-fn the_legend_drops_its_last_hints() {
+fn the_legend_drops_the_tabs_and_keeps_the_way_back() {
     let left = |size| {
         let s = Stands::page(size, Shows::Statement);
         let there = ["Play", "Details", "Options", "Tabs", "Back"].map(|hint| s.says(hint));
-        (there.iter().filter(|on| **on).count(), s.at("legend"))
+        (there, s.at("legend"))
     };
     let [(wide, at), (narrow, low)] = [WIDE, NARROW].map(left);
-    assert_eq!((wide, narrow), (5, 3));
+    assert_eq!(wide, [true; 5]);
+    assert_eq!(narrow, [true, true, true, false, true]);
     assert_eq!((at.left, at.bottom, at.height()), (28.0, 780.0, 48.0));
     assert_eq!((low.left, low.bottom), (10.0, 830.0));
     assert!(low.right <= 380.0);
+}
+
+/// The rows under a picture's page start under the screen. On a narrow one the first shows its heading
+/// clear of the legend's tray, and what leads the page stands over that.
+#[test]
+fn a_narrow_page_shows_that_rows_wait_under_it() {
+    let narrow = Stands::page(NARROW, Shows::Waits);
+    let (_, foot) = ends(NARROW);
+    let [one, two] = ["one t0", "two t0"].map(|id| narrow.at(id));
+    assert!(one.bottom < foot - TRAY_LEAD as f32 - 20.0, "{one:?}");
+    assert!(two.top < foot && narrow.says("Recently added"), "{two:?}");
+    let wide = Stands::page(WIDE, Shows::Waits);
+    assert!(wide.at("two t0").top > 800.0 && !wide.says("Recently added"));
+}
+
+/// Hints that have no room in a legend as wide as a phone, down to two that have none.
+fn wordy_legend(_: ()) -> Element {
+    let hints = [
+        (HintKey::Confirm, "Continue to where the search was"),
+        (HintKey::Tertiary, "Details"),
+        (HintKey::Back, "Clear the search"),
+        (HintKey::Menu, "Map"),
+    ];
+    let hints = hints.map(|(key, label)| Hint::new(key, label)).to_vec();
+    rsx! {
+        column { width: 390.0,
+            Row { id: "over", label: "Over" }
+            Legend { hints }
+        }
+    }
+}
+
+/// A legend with no room for the first hint and Back keeps the two, and shortens the longer one.
+#[test]
+fn a_legend_too_narrow_for_two_hints_cuts_the_longer() {
+    let mut host = super::pieces::at_rest(wordy_legend, "over");
+    let said = super::pieces::words(&mut host);
+    let there: Vec<(&str, bool)> = said.iter().map(|r| (r.text.as_str(), r.cut)).collect();
+    let [_, _, (first, true), _, ("Clear the search", false)] = there[..] else {
+        panic!("{there:?}");
+    };
+    assert!(
+        first.starts_with("Continue to") && first.ends_with('\u{2026}'),
+        "{first}"
+    );
 }

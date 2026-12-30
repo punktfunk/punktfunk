@@ -955,7 +955,7 @@ impl ScreenState for CardMenu {
         match self.is_page() {
             true => self.head(),
             false => Title {
-                mark: None,
+                mark: Some(host_mark(&self.host)),
                 name: self.title(),
                 state: Vec::new(),
                 online: None,

@@ -677,15 +677,23 @@ pub(crate) trait ScreenState: 'static {
         None
     }
 
+    /// The Lucide name of the icon before the title: that of the row or the action that leads here.
+    fn title_icon(&self) -> Option<&'static str> {
+        None
+    }
+
     /// One line of facts under the title, where the screen has them.
     fn title_line(&self, _ctx: &Ctx) -> Option<String> {
         None
     }
 
-    /// A screen whose title line has another mark than a player's tag, or a dot, answers this one.
+    /// A screen whose title line has another mark than a player's tag or an icon, or a dot, answers
+    /// this one.
     fn titled(&self, ctx: &Ctx) -> crate::view::shell::Title {
+        use crate::view::kit::Mark;
+        let icon = || self.title_icon().and_then(crate::icons::by_name);
         crate::view::shell::Title {
-            mark: self.title_tag(ctx).map(crate::view::kit::Mark::Player),
+            mark: (self.title_tag(ctx).map(Mark::Player)).or_else(|| icon().map(Mark::Icon)),
             name: self.title(),
             state: Vec::from_iter(self.title_line(ctx)),
             online: None,
@@ -771,6 +779,9 @@ pub(crate) trait ScreenView {
     /// The first part of a frame, `dt` seconds after the last one: the screen is laid out in `rect`,
     /// at scale `k`, and what moves in it goes on. The console's tree then paints it.
     fn lay(&mut self, rect: Rect, k: f64, dt: f64, fonts: &Fonts, ctx: &mut Ctx);
+
+    /// How far the shell's trays are to reach in over the screen, px ([`crate::render::Tree::trays`]).
+    fn trays(&self) -> (f32, f32);
 
     /// The last part, once it is painted.
     fn rested(&mut self, ctx: &mut Ctx);
@@ -891,13 +902,7 @@ impl Screen {
     /// How far past the shell's bands at the top and at the foot its trays reach in, px, beside what
     /// it writes there itself.
     pub(crate) fn trays(&self) -> (f32, f32) {
-        match self {
-            Screen::Settings(s) => s.trays(),
-            Screen::PresetEdit(s) => s.trays(),
-            Screen::Library(s) => s.trays(),
-            Screen::Style(s) => s.trays(),
-            _ => (0.0, 0.0),
-        }
+        self.view().trays()
     }
 
     pub(crate) fn background(&self) -> Bg {

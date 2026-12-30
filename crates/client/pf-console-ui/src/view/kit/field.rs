@@ -4,7 +4,7 @@
 //! [`Keyboard`](super::Keyboard), whose keys stand in a card on such a page. A field in a list is a
 //! row of that list instead ([`List`](super::List)).
 
-use super::rows::{fitted, mark};
+use super::rows::{broken, fitted, mark};
 use super::search::{LENS, LENS_AIR, PAD as FIND_PAD, WORDS};
 use super::typing::{Typed, Typing};
 use crate::icons::Icon;
@@ -25,6 +25,10 @@ const FIND_CARET_H: f64 = 17.0;
 const CARET_AIR: f64 = 3.0;
 /// Between two digits of a PIN.
 const DIGIT_GAP: f64 = 22.0;
+/// The size of the hint where it has no room at the size of the text. Then it goes on over two lines.
+const HINT: Type = Type::BODY;
+/// From one of the two to the next, design units.
+const HINT_LINE: f64 = 18.0;
 /// A line under text that an input method is still composing: under the baseline, and its height.
 const COMPOSED: [f64; 2] = [4.0, 1.5];
 
@@ -160,15 +164,18 @@ impl Line {
         let right = f64::from(rect.right) - pad * k;
         let composed = if self.open { ui.preedit.as_str() } else { "" };
         if self.text.is_empty() && composed.is_empty() {
-            fitted(
-                canvas,
-                &font,
-                &self.hint,
-                left,
-                cy,
-                ui.ink(Tone::OFF),
-                right - left,
-            );
+            let (room, ink) = (right - left, ui.ink(Tone::THIRD));
+            if self.finds || f64::from(font.measure(&self.hint)) <= room {
+                fitted(canvas, &font, &self.hint, left, cy, ink, room);
+            } else {
+                let font = fonts.at(HINT, k);
+                let lines = broken(&font, &self.hint, room, 2);
+                let mut mid = cy - (lines.len() - 1) as f64 / 2.0 * HINT_LINE * k;
+                for line in &lines {
+                    fitted(canvas, &font, line, left, mid, ink, room);
+                    mid += HINT_LINE * k;
+                }
+            }
             return if self.finds {
                 left
             } else {
@@ -210,5 +217,32 @@ impl Line {
             x += wide(d);
         }
         x
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What stands in an empty field is there to be read: it has a placeholder's ink, and not that of
+    /// something that is off.
+    #[test]
+    fn a_hint_can_be_read() {
+        let fonts = crate::theme::test_fonts(&[]);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 60)).unwrap();
+        let line = Line {
+            text: String::new(),
+            hint: "Living Room".into(),
+            pin: false,
+            finds: false,
+            open: false,
+        };
+        let rect = Rect::from_wh(400.0, 60.0);
+        line.words(surface.canvas(), &Frame::default(), &fonts, rect, 1.0);
+        let pixels = surface.peek_pixels().unwrap();
+        let all = (0..60).flat_map(|y| (0..400).map(move |x| (x, y)));
+        let most = all.map(|at| pixels.get_color(at).a()).max().unwrap();
+        let ink = f32::from(most) / 255.0;
+        assert!((ink - Tone::THIRD.share()).abs() < 0.02, "{ink}");
     }
 }

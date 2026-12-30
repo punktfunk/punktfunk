@@ -8,7 +8,7 @@ use crate::render::{Look, Painted, Painter};
 use crate::ring::{opens, Dial, Discs, Edit, Slots, LABEL_H};
 use crate::screens::Ctx;
 use crate::theme::{corner, space, surface, Fonts, Frame, Tone, Type, Width};
-use crate::view::kit::{ListPage, Picker, RowCards};
+use crate::view::kit::{page_edge, ListPage, Picker, RowCards};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
 use pf_client_core::menu_nav::MenuDir;
@@ -59,10 +59,11 @@ pub(crate) fn View(
     picker: Option<(Vec<CatalogueGroup>, String)>,
 ) -> Element {
     let mut room = use_signal(|| (0.0, 0.0));
-    let mut inside = use_signal(|| 0.0);
     let wide = Width::of(room().0) == Width::Wide;
-    let fit = fit(if wide { RING_W } else { inside() }, room().1);
-    let width = if wide { RING_W * fit } else { inside() };
+    // On a page with no column beside the rows it is as wide as they are.
+    let inside = room().0 - 2.0 * page_edge(room().0);
+    let fit = fit(if wide { RING_W } else { inside }, room().1);
+    let width = if wide { RING_W * fit } else { inside };
     let (still, carries) = (discs.still, discs.edit.is_some_and(|e| e.carried.is_some()));
     let touch = move |e: Event<Touched>| {
         let at = e.data();
@@ -85,6 +86,7 @@ pub(crate) fn View(
                 focusable: corner::CARD,
                 flush: true,
                 autofocus: true,
+                label: label.clone(),
                 painter: Painted::new(Plate),
                 onfocus: |_| send(Msg::On(None)),
                 onmove: |e: Event<MenuDir>| send(Msg::Turn(*e.data())),
@@ -96,7 +98,7 @@ pub(crate) fn View(
                 Dial {
                     discs,
                     lit,
-                    label,
+                    label: label.clone(),
                     at: (width / 2.0, (STAGE_PAD + RING_ABOVE) * fit),
                     fit,
                     ontouch: touch,
@@ -130,9 +132,6 @@ pub(crate) fn View(
                 dir @ (MenuDir::Left | MenuDir::Right) if !on => send(Msg::Leave(dir)),
                 _ => {}
             },
-            column { fill: true, edge: true,
-                onroom: move |e: Event<(f64, f64)>| inside.set(e.data().0),
-            }
             ListPage { aside,
                 text { style: Type::BODY, tone: Tone::SECOND, "{words}" }
                 if !wide {

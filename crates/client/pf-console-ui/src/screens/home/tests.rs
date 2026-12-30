@@ -413,7 +413,7 @@ fn further_rows_come_up_over_the_picture() {
     assert!(on.starts_with("not_played "), "{on}");
     let now = head(&mut bed);
     assert!(now.below && now.behind == was.behind && now.name == was.name);
-    assert!(bed.place(&on).top < 60.0, "the row stands at the top");
+    assert!(bed.place(&on).top < 90.0, "the row stands at the top");
     bed.go(MenuDir::Up);
     bed.settle();
     assert_eq!(bed.focus(), at("continue", 0));
@@ -769,8 +769,9 @@ fn only_the_rows_near_what_shows_are_built() {
             bed.settle();
             let on = bed.focus().unwrap();
             let top = bed.place(&on).top;
+            // At the top, or as far under it as the bar's tray reaches.
             assert!(
-                (top - page.top).abs() < 1.0,
+                (-1.0..=31.0).contains(&(top - page.top)),
                 "the row with focus is at the top: {top}"
             );
         }

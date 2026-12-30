@@ -392,6 +392,10 @@ impl ScreenState for PresetName {
         }
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("settings")
+    }
+
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
         match &self.open {
             Some(typing) => typing.hints(ctx.device, common::common_save()),
@@ -585,6 +589,10 @@ impl ScreenState for PresetEdit {
 
     fn title(&self) -> String {
         console::console_preset_title(&lock(&self.draft).name)
+    }
+
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("settings")
     }
 
     /// What the dot on a row says, and which button takes it away.

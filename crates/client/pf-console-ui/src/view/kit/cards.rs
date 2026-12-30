@@ -145,9 +145,11 @@ fn Line(
         true => (None, row.value),
         false => (row.value, None),
     };
+    let icon = row.icon.and_then(icons::by_name);
+    let marked = icon.is_some();
     let drawing = Drawing {
         label: row.label,
-        icon: row.icon.and_then(icons::by_name),
+        icon,
         value,
         hint,
         note: row.note,
@@ -199,7 +201,7 @@ fn Line(
             },
             onpointer: move |e: Event<Touched>| {
                 let at = e.data();
-                let on = along_track(at.x, at.width, dots);
+                let on = along_track(at.x, at.width, dots, marked);
                 if let (PointerKind::Press, Some(f), Some(to)) = (at.kind, seeks, on) {
                     f.call((i, to));
                 }

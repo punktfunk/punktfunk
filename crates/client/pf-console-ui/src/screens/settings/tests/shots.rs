@@ -2,7 +2,7 @@
 //! lists with far more than fits: what a controller finds on every one of them, and their pictures.
 //!
 //! `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_settings_pages` writes
-//! them at `PF_DUMP_SIZE` (1280x800 when unset), pale under `PF_DUMP_GROUND=pale`.
+//! them at `PF_DUMP_SIZE` (1280x800 when unset), on the palette of `PF_DUMP_GROUND`.
 
 use super::*;
 use crate::dump::Dump;
@@ -135,7 +135,7 @@ const PAGES: &[Page] = &[
     ),
     (
         "update",
-        |_| Screen::Update(Hosted::of(UpdateScreen::new("1.2.0"))),
+        |_| Screen::Update(Hosted::of(UpdateScreen::default())),
         &[],
     ),
 ];

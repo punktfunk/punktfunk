@@ -118,6 +118,108 @@ fn a_tray_never_flashes_on_a_push_or_a_pop() {
     }
 }
 
+/// What has focus rests between the trays on every page with rows that run on under them, all the way
+/// down it and back up.
+#[test]
+fn what_has_focus_is_clear_of_the_trays() {
+    let mut under = Vec::new();
+    for (size, k) in [
+        ((1280, 800), 1.0),
+        ((710, 800), 1.0),
+        ((960, 540), 0.9),
+        ((780, 1688), 2.0),
+    ] {
+        let d = Dump::blind(size, Some(k));
+        let mut surface = d.surface();
+        for page in ["settings", "host", "background"] {
+            let mut s = settings("violet");
+            draw(&mut s, &d, &mut surface, 1);
+            let part = crate::screens::style::Part::Background;
+            match page {
+                "host" => {
+                    let host = crate::screens::card_menu::CardMenu::host_details(&s.hosts[0]);
+                    s.push_screen(Screen::CardMenu(Hosted::of(host)));
+                }
+                "background" => s.push_screen(Screen::Style(Hosted::of(
+                    crate::screens::style::StyleScreen::at(part),
+                ))),
+                _ => {}
+            }
+            settle(&mut s);
+            for way in [[MenuDir::Down; 24], [MenuDir::Up; 24]].as_flattened() {
+                go(&mut s, *way);
+                if s.on_bar() {
+                    break;
+                }
+                let on = match s.stack.last_mut() {
+                    Some(Screen::Settings(page)) => page.tree().focused(),
+                    Some(Screen::CardMenu(page)) => page.tree().focused(),
+                    Some(Screen::Style(page)) => page.tree().focused(),
+                    _ => None,
+                };
+                let (id, at) = on.expect("something has focus");
+                let (top, foot) = s.reach.get();
+                // All of it is on whole pixels.
+                let from = (TOP_BAND * k) as f32 + top - 1.0;
+                let to = size.1 as f32 - (BOTTOM_BAND * k) as f32 - foot + 1.0;
+                // A page's sections stand on the tray.
+                if id != "sections" && (at.top < from || at.bottom > to) {
+                    under.push(format!(
+                        "{page} {size:?} {way:?} {id}: {at:?}, {from} to {to}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(under.is_empty(), "{}", under.join("\n"));
+}
+
+/// On a narrow screen a page's words stand over the legend and its rows run on under them, so the shell's
+/// tray reaches up over all of the words, on every page that has them.
+#[test]
+fn the_words_over_the_legend_stand_on_the_tray_of_every_page() {
+    let grants = || Screen::Grants(Hosted::of(crate::screens::grants::Grants::default()));
+    // From the first section of a host's page to the next: they stand over its rows, or beside them.
+    let over = [MenuDir::Up, MenuDir::Right].as_slice();
+    let beside = [MenuDir::Left, MenuDir::Down, MenuDir::Right].as_slice();
+    for (size, k, next) in [((780, 1688), 2.0, over), ((710, 800), 1.0, beside)] {
+        let d = Dump::blind(size, Some(k));
+        let mut surface = d.surface();
+        for page in ["host", "grants"] {
+            let mut s = settings("violet");
+            draw(&mut s, &d, &mut surface, 1);
+            // The rows it shows are those of Android.
+            s.device.platform = crate::platform::Platform::Android;
+            let host = crate::screens::card_menu::CardMenu::host_details(&s.hosts[0]);
+            s.push_screen(match page {
+                "host" => Screen::CardMenu(Hosted::of(host)),
+                _ => grants(),
+            });
+            settle(&mut s);
+            if page == "host" {
+                next.iter().for_each(|way| _ = go(&mut s, *way));
+            }
+            let mut met = 0;
+            for _ in 0..4 {
+                go(&mut s, MenuDir::Down);
+                let all = match s.stack.last_mut() {
+                    Some(Screen::CardMenu(page)) => page.tree().stand(),
+                    Some(Screen::Grants(page)) => page.tree().stand(),
+                    _ => panic!("{page} has left"),
+                };
+                let words = all.into_iter().find(|(_, id, ..)| id == "explainer");
+                let Some((_, _, words, _)) = words else {
+                    continue;
+                };
+                met += 1;
+                let tray = size.1 as f32 - (BOTTOM_BAND * k) as f32 - s.reach.get().1;
+                assert!(tray <= words.top, "{page} at {size:?}: {tray}, {words:?}");
+            }
+            assert!(met > 0, "{page} at {size:?} has no words there");
+        }
+    }
+}
+
 /// The trays for a look: Settings at the top of its list and half way down, the licences, how those come,
 /// and Home on its rows and as one picture. Variables as [`Dump`] reads them.
 #[test]

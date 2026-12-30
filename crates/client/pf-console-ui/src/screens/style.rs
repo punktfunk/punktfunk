@@ -125,6 +125,13 @@ impl ScreenState for StyleScreen {
         }
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some(match self.part {
+            Part::Sounds => "volume-2",
+            Part::Background => "palette",
+        })
+    }
+
     fn title_line(&self, _ctx: &Ctx) -> Option<String> {
         (self.part == Part::Background).then(|| client::player_ui_palette_hint().into())
     }

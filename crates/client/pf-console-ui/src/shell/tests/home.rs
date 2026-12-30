@@ -107,6 +107,54 @@ fn only_a_picture_page_has_its_trays_on_the_picture() {
     }
 }
 
+/// The row with focus stands between the trays with its heading, in both layouts, from the first row on.
+#[test]
+fn a_row_with_focus_is_clear_of_the_trays() {
+    let mut under = Vec::new();
+    for (size, k) in [
+        ((1280, 800), 1.0),
+        ((710, 800), 1.0),
+        ((960, 540), 0.9),
+        ((780, 1688), 2.0),
+    ] {
+        let d = Dump::blind(size, Some(k));
+        for (layout, (mut s, _console)) in [
+            ("rows", with_titles(&d, &[])),
+            ("picture", with_picture(&d, &[])),
+        ] {
+            let mut pictures = Pictures::default();
+            settle(&mut s, &d, &mut pictures);
+            for heading in [None, Some("Not played yet"), Some("Play again")] {
+                if heading.is_some() {
+                    s.handle_menu(MenuEvent::Move(MenuDir::Down));
+                }
+                let mut surface = settle(&mut s, &d, &mut pictures);
+                crate::textprobe::begin();
+                draw(&mut s, &d, &mut surface, 1);
+                let said = crate::textprobe::end();
+                let Some(Screen::Home(home)) = s.stack.last() else {
+                    panic!("Home is up");
+                };
+                let at = home.peek().focused().expect("a title has focus").1;
+                let named = said.iter().find(|r| Some(r.text.as_str()) == heading);
+                assert_eq!(named.is_some(), heading.is_some(), "{heading:?}");
+                let (top, foot) = s.reach.get();
+                // All of it is on whole pixels.
+                let from = (TOP_BAND * k) as f32 + top - 1.0;
+                let to = size.1 as f32 - (BOTTOM_BAND * k) as f32 - foot + 1.0;
+                let first = named.map_or(at.top, |r| r.y0);
+                if first < from || at.bottom > to {
+                    under.push(format!(
+                        "{layout} {size:?} {heading:?}: {first} to {}, room {from} to {to}",
+                        at.bottom
+                    ));
+                }
+            }
+        }
+    }
+    assert!(under.is_empty(), "{}", under.join("\n"));
+}
+
 type Start = fn(&Dump) -> (Shell, ConsoleShared);
 
 /// Each kind of page that the bar stands over, with the bar's chips all there.

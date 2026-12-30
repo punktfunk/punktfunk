@@ -516,6 +516,37 @@ fn more_than_fits_scrolls() {
     }
 }
 
+/// Each of forty key combinations is as sharp in focus as with no trays drawn, on the way down and on the
+/// way back up.
+#[test]
+fn a_combination_in_focus_is_clear_of_the_trays() {
+    let many = RingFacts {
+        overlay_actions: combinations(40),
+        ..all()
+    };
+    // Reduced, so that nothing but the trays blurs.
+    let ui = Frame::new(Frame::default().ink, true, true, 0.0);
+    let half = ((710, 800), 1.0);
+    for screen in SCREENS.into_iter().chain([half]) {
+        let mut r = menu(&many, screen);
+        r.menu(MenuEvent::JumpBack);
+        for way in [[MenuDir::Down; 40], [MenuDir::Up; 40]].as_flattened() {
+            rests(&mut r, screen);
+            let at = r.host.tree().focused().expect("a tile has focus").1;
+            let mut shot = |bare| {
+                crate::textprobe::set_bare(bare);
+                let mut drawn = draw_as(&mut r, screen.0, screen.1, 1, &ui);
+                crate::textprobe::set_bare(false);
+                let part = drawn.image_snapshot_with_bounds(at.round()).unwrap();
+                part.encode(None, skia_safe::EncodedImageFormat::PNG, 100)
+            };
+            let (with, without) = (shot(false).unwrap(), shot(true).unwrap());
+            assert!(*with == *without, "{screen:?}, {way:?}: {at:?} is blurred");
+            r.menu(MenuEvent::Move(*way));
+        }
+    }
+}
+
 /// No word of the menu is cut, in any language: not a tab, not what a tile is called, not what it is
 /// set to or why it is off.
 #[test]

@@ -253,6 +253,32 @@ mod tests {
         bed.fx
     }
 
+    /// What a question says breaks into lines on its sheet, which is no wider for it and keeps its
+    /// distance from both sides of the screen.
+    #[test]
+    fn a_long_message_breaks_on_its_sheet() {
+        for wide in [1280.0, 390.0] {
+            let card = |message: String| {
+                let mut bed = bed(Question::new(crate::Prompt {
+                    id: "q".into(),
+                    title: "Reset".into(),
+                    message,
+                    choices: vec!["Keep".into(), "Reset".into()],
+                }));
+                bed.rect.right = wide;
+                bed.settle();
+                let rect = bed.screen.tree().modal_rect();
+                rect.expect("a sheet")
+            };
+            let (short, long) = (card("All.".into()), card("Paired hosts stay. ".repeat(12)));
+            assert!(
+                (short.width() - long.width()).abs() < 1.0,
+                "{short:?} {long:?}"
+            );
+            assert!(long.left > 8.0 && long.right < wide - 8.0, "{long:?}");
+        }
+    }
+
     /// The pad's first OK lands on Cancel, which dials nothing; Down then OK dials with the flag.
     #[test]
     fn a_take_over_needs_cancel_passed() {

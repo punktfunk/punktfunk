@@ -260,6 +260,64 @@ fn every_controller_reaches_the_search_and_the_letters() {
     }
 }
 
+/// The legend of Games names a button only where the controller in hand has it, by the drawing of its
+/// family. A GameCube controller has no −, and so no key for the search.
+#[test]
+fn the_legend_names_the_buttons_of_the_controller_in_hand() {
+    use crate::pad_art::Part;
+    let d = Dump::blind((1280, 800), None);
+    let fonts = crate::theme::build_fonts().unwrap();
+    let (mut s, _console) = games(&d, 300, "grid");
+    draw(&mut s, &d, &mut d.surface(), 60);
+    let mut surface = d.surface();
+    let ids = |key: HintKey| -> &[&str] {
+        match key {
+            HintKey::Confirm => &["A"],
+            HintKey::Back => &["B"],
+            HintKey::Tertiary => &["X"],
+            HintKey::Secondary => &["Y"],
+            HintKey::Shoulders => &["LB", "RB"],
+            HintKey::Triggers => &["LT", "RT"],
+            HintKey::View => &["Back"],
+            HintKey::Menu => &["Start"],
+            key => panic!("{key:?} is no button"),
+        }
+    };
+    for &pref in GamepadPref::ALL {
+        let art = crate::widgets::pad::art_for(Some(pref));
+        let drawn = |id: &&str| {
+            (art.parts.iter())
+                .any(|p| matches!(p, Part::Button(on, _) | Part::Trigger(on, _) if on == id))
+        };
+        let has = |key| ids(key).iter().all(drawn);
+        let pad = PadInfo {
+            pref,
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let pads = std::slice::from_ref(&pad);
+            s.render_in(
+                surface.canvas(),
+                &d.viewport(),
+                &fonts,
+                None,
+                Some(pref),
+                pads,
+            );
+        }
+        let keys: Vec<HintKey> = s.hint_rects().into_iter().map(|(key, _)| key).collect();
+        assert!(keys.contains(&HintKey::Confirm), "{pref:?}: {keys:?}");
+        for &key in &keys {
+            assert!(has(key), "{pref:?} has no {key:?}");
+        }
+        for key in [HintKey::View, HintKey::Triggers] {
+            assert_eq!(keys.contains(&key), has(key), "{pref:?}: {key:?}");
+        }
+        let view = pref != GamepadPref::Switch2GameCube;
+        assert_eq!(keys.contains(&HintKey::View), view, "{pref:?}");
+    }
+}
+
 /// A page that has no use for ⧉ and the triggers is as it was after each of them.
 #[test]
 fn other_pages_leave_view_and_the_triggers_be() {

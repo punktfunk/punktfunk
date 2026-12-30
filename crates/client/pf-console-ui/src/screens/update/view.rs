@@ -5,22 +5,20 @@ use super::{Msg, UpdateScreen};
 use crate::model::{AppUpdate, UpdateEnd, UpdateHow, UpdatePhase};
 use crate::screens::Ctx;
 use crate::theme::{size, space, Tone, Type};
-use crate::view::kit::{Passage, Statement, StatementPage};
+use crate::view::kit::{Passage, Statement, StatementPage, Words};
 use crate::view::{prelude::*, Drawn};
 use pf_l10n::{client as m, console};
 
 /// A style and an ink.
 type Look = (Type, Tone);
 /// Where the install stands.
-const STATUS: Look = (Type::STRONG, Tone::FULL);
-const HEADING: Look = STATUS;
-const BODY: Look = (Type::BODY, Tone::TEXT);
-/// What installing does.
-const FACT: Look = (Type::BODY, Tone::SECOND);
+const STATUS: Look = (Type::HERO, Tone::FULL);
+const HEADING: Look = (Type::NAME, Tone::FULL);
+const BODY: Look = (Type::LEAD, Tone::TEXT);
+/// What installing does, and why it failed.
+const FACT: Look = (Type::LEAD, Tone::SECOND);
 /// A command or an address to type elsewhere.
-const CODE: Look = (Type::VALUE, Tone::FULL);
-/// Why an install failed.
-const FINE: Look = (Type::FINE, Tone::THIRD);
+const CODE: Look = (Type::TILE, Tone::FULL);
 
 /// Where an install stands, what installing does, then the notes.
 pub(super) fn lines(u: &AppUpdate) -> Vec<Passage> {
@@ -44,7 +42,7 @@ pub(super) fn lines(u: &AppUpdate) -> Vec<Passage> {
         }
         UpdatePhase::Ended(UpdateEnd::Failed(why)) => {
             push(STATUS, m::appupdate_failed().into());
-            push(FINE, why.clone());
+            push(FACT, why.clone());
         }
         _ => push(STATUS, m::appupdate_available(v)),
     }
@@ -90,10 +88,12 @@ fn update(u: AppUpdate) -> Element {
             onsecondary: |_| send(Msg::Copy),
             onback: |_| send(Msg::Leave),
             StatementPage {
-                Statement { sentence, line, style: Type::HERO }
-                column { fill: true, max_width: size::STATEMENT_W, gap: space::LINE_GAP,
+                Statement { sentence, line, style: STATUS.0 }
+                column { fill: true, max_width: size::STATEMENT_W, gap: space::ROW_GAP,
                     for (i, Passage { words, style, tone }) in lines.enumerate() {
-                        text { key: "{i}", style, tone, "{words}" }
+                        row { key: "{i}", fill: true,
+                            Words { words, style, tone }
+                        }
                     }
                 }
             }

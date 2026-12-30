@@ -11,8 +11,6 @@ use skia_safe::{Canvas, RRect, Rect};
 const MARK: f64 = 76.0;
 const CORNER: f64 = 0.27;
 const ICON: f64 = 0.46;
-/// How many buttons a narrow page has room for in a row.
-const BESIDE: usize = 2;
 
 /// One button of a [`SaysPage`].
 #[derive(Clone, Debug, PartialEq)]
@@ -54,7 +52,7 @@ pub(crate) fn SaysPage(
         column { fill: true, grow: true, least: 0.0, onroom,
             StatementPage { middle: true,
                 Statement {
-                    stacked: narrow && acts.len() > BESIDE,
+                    stacked: narrow,
                     sentence,
                     line,
                     style: Type::NAME,

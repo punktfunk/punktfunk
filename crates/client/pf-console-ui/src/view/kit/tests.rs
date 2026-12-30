@@ -8,7 +8,7 @@ use crate::render::Event as Did;
 use crate::screens::{Ctx, Outbox, ScreenState, ScreenView};
 use crate::testbed::Testbed;
 use crate::textprobe::Run;
-use crate::theme::{space, Frame};
+use crate::theme::{size, space, Frame};
 use crate::view::{prelude::*, Drawn, Host, Hosted};
 use crate::widgets::{Control, RowSpec, HEADER_H, PLATE_AIR, ROW_H, ROW_MAX_W, SOFT_EDGE};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};

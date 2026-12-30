@@ -532,8 +532,11 @@ fn edge(ui: &Frame) -> [f32; 2] {
     }
 }
 
-/// `facts` in one line from `at`, its left end and its middle, with a dot between each two. What has
-/// no `room` is cut, px.
+/// The layout may give a line a hair less than it asked for, px.
+const HAIR: f64 = 0.5;
+
+/// `facts` in one line from `at`, its left end and its middle, with a dot between each two. In less
+/// `room`, px, the last ones go first, each as a whole, and the first one is cut.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_facts(
     canvas: &Canvas,
@@ -553,7 +556,7 @@ pub(crate) fn draw_facts(
     for (i, fact) in facts.iter().enumerate() {
         if i > 0 {
             let next = x + 2.0 * gap + dot;
-            if next >= end {
+            if next + f64::from(style.measure(fact)) > end + HAIR {
                 return;
             }
             let mark = Color4f {
@@ -564,11 +567,8 @@ pub(crate) fn draw_facts(
             canvas.draw_circle(mid, (dot / 2.0) as f32, &fill(mark));
             x = next;
         }
-        style.draw_clipped(canvas, fact, x, base, ink, end - x);
+        style.draw_clipped(canvas, fact, x, base, ink, end + HAIR - x);
         x += f64::from(style.measure(fact));
-        if x >= end {
-            return;
-        }
     }
 }
 

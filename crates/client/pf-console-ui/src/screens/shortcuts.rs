@@ -142,7 +142,7 @@ fn names_for(t: &Trigger, ctx: &Ctx, client: Client) -> Client {
 fn pad_names(ctx: &Ctx, client: Client) -> Client {
     match pad_style(ctx) {
         GlyphStyle::Shapes => Client::Ps5,
-        GlyphStyle::Nintendo => Client::Switch,
+        GlyphStyle::Nintendo | GlyphStyle::GameCube => Client::Switch,
         _ => client,
     }
 }
@@ -295,6 +295,10 @@ impl ScreenState for ShortcutsScreen {
 
     fn title(&self) -> String {
         c::player_shortcuts().into()
+    }
+
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("keyboard")
     }
 
     fn hints(&self, _: &Ctx) -> Vec<Hint> {
@@ -897,6 +901,10 @@ impl ScreenState for ShortcutRowScreen {
         } else {
             self.title.clone()
         }
+    }
+
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("keyboard")
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {

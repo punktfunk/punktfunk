@@ -496,11 +496,24 @@ impl ScreenState for ProfilesScreen {
 
     /// The switch says which way it is, and its label does not.
     fn announcement(&self, _: &Ctx) -> Option<String> {
-        let says = match self.remember {
-            true => pf_l10n::console::console_profile_remember_on_a11y(),
-            false => pf_l10n::console::console_profile_remember_off_a11y(),
-        };
-        (self.on == On::Remember).then(|| says.into())
+        use pf_l10n::console::console_profile_note_a11y as with;
+        match self.on {
+            On::Remember => Some(match self.remember {
+                true => pf_l10n::console::console_profile_remember_on_a11y().into(),
+                false => pf_l10n::console::console_profile_remember_off_a11y().into(),
+            }),
+            On::Retry => Some(with(self.line()?, pf_l10n::common::common_retry())),
+            // Without a face nothing in focus has a name: the page says what it asks, and what it
+            // waits for.
+            On::Face(_) if self.faces().is_empty() => {
+                let asks = pf_l10n::client::profile_title(&self.ask.name);
+                Some(match self.line() {
+                    Some(line) => with(asks, line),
+                    None => asks,
+                })
+            }
+            On::Face(_) => None,
+        }
     }
 }
 

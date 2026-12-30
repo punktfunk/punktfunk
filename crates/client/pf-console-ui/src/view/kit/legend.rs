@@ -1,10 +1,13 @@
 //! The [`Legend`]: what the buttons do on the page in front, at the screen's foot. A pointer has no
 //! buttons, so for one it is a row of them: a press on a hint is its key.
 //!
-//! A row that has no room for all of its hints leaves the last ones out, so a page names its first
-//! action first. A hint whose key the device does not have ([`GlyphStyle`]) takes no room.
+//! A row that has no room for all of its hints leaves some out: the map first, then the tabs, which show
+//! at the top anyway, then the page's own from its last one. What the thing in focus takes, which a page
+//! names first, and the way back always stand there, with the longer of the two cut at the worst. A hint
+//! whose key the device does not have ([`GlyphStyle`]) takes no room.
 
 use super::page::Area;
+use super::rows::fitted;
 use crate::glyphs::{caps, Cap, GlyphStyle, Hint, HintKey, PAIR_GAP, WORDS_GAP};
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
@@ -123,23 +126,42 @@ impl Row {
             if caps.is_empty() {
                 continue;
             }
-            let x = all.last().map_or(left, |before| before.end + gap);
             let keys: f64 = caps.iter().map(|c| c.wide(fonts, k)).sum();
-            let words = x + keys + PAIR_GAP * (caps.len() - 1) as f64 + WORDS_GAP;
+            let words = keys + PAIR_GAP * (caps.len() - 1) as f64 + WORDS_GAP;
             let own = f64::from(fonts.at(Type::STRONG, k).measure(&hint.label)) / k;
-            let end = words + own;
-            if !all.is_empty() && end + right > self.room {
-                break;
-            }
-            let placed = Placed {
+            all.push(Placed {
                 hint,
                 i,
                 caps,
-                x,
+                x: 0.0,
                 words,
-                end,
+                end: words + own,
+            });
+        }
+        let past = |all: &[Placed]| {
+            let gaps = all.len().saturating_sub(1) as f64 * gap;
+            left + all.iter().map(|p| p.end).sum::<f64>() + gaps + right - self.room
+        };
+        while past(&all) > 0.0 {
+            let rest = all.iter().enumerate().skip(1);
+            let rest = rest.filter(|(_, p)| p.hint.key != HintKey::Back);
+            let order = |key| match key {
+                HintKey::Menu => 2,
+                HintKey::Shoulders => 1,
+                _ => 0,
             };
-            all.push(placed);
+            match rest.max_by_key(|(at, p)| (order(p.hint.key), *at)) {
+                Some((at, _)) => drop(all.remove(at)),
+                None => break,
+            }
+        }
+        let over = past(&all).max(0.0);
+        let longest = all.iter_mut().max_by(|a, b| a.end.total_cmp(&b.end));
+        longest.into_iter().for_each(|p| p.end -= over);
+        let mut x = left;
+        for p in &mut all {
+            (p.x, p.words, p.end) = (x, x + p.words, x + p.end);
+            x = p.end + gap;
         }
         all
     }
@@ -191,7 +213,8 @@ impl Painter for Row {
                 x += (cap.wide(fonts, k) + PAIR_GAP) * k;
             }
             let (label, at) = (&placed.hint.label, left + placed.words * k);
-            words.mid(canvas, label, at, cy, ui.ink(Tone::TEXT));
+            let room = (placed.end - placed.words) * k;
+            fitted(canvas, &words, label, at, cy, ui.ink(Tone::TEXT), room);
         }
         if shown < 1.0 {
             canvas.restore();

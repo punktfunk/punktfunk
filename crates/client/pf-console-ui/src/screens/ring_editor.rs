@@ -318,6 +318,10 @@ impl ScreenState for RingEditorScreen {
         c::ring_editor_title().into()
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("ellipsis")
+    }
+
     fn hints(&self, _: &Ctx) -> Vec<Hint> {
         let confirm = |label| Hint::new(HintKey::Confirm, label);
         let back = |label| Hint::new(HintKey::Back, label);

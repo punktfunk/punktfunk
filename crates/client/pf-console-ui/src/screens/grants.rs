@@ -51,6 +51,10 @@ impl ScreenState for Grants {
         pf_l10n::console::console_pad_access_title().into()
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("gamepad-2")
+    }
+
     fn hints(&self, _: &Ctx) -> Vec<Hint> {
         let done = Hint::new(HintKey::Back, pf_l10n::common::common_done());
         let verb = PASSTHROUGH.get(self.on).map(|(.., verb)| verb());

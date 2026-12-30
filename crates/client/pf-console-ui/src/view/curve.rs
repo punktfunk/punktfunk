@@ -6,7 +6,7 @@
 use crate::anim::approach;
 use crate::model::SpeedStatus;
 use crate::render::{Look, Painter};
-use crate::theme::{fade, fill, Fonts, Frame, Tone, Type};
+use crate::theme::{fade, fill, space, Fonts, Frame, Tone, Type};
 use skia_safe::{gradient, Canvas, PathBuilder, Point, Rect, TileMode};
 
 /// The curve in the room it is given.
@@ -21,10 +21,13 @@ pub(crate) struct Curve {
     pub(crate) eased: Eased,
 }
 
-/// From the sides of its room to the curve, and what the labels over and under it take.
+/// From the sides of its room to the curve and its labels, and what the labels over and under it take.
 const SIDE: f64 = 14.0;
 const OVER: f64 = 26.0;
 const UNDER: f64 = 32.0;
+/// The widest rate at the left of a curve. The line starts beside the rates, so that it crosses none, and
+/// its left end stays where it is while the scale eases.
+const WIDEST: &str = "000 Mbit/s";
 
 impl Painter for Curve {
     /// It takes the room it is given.
@@ -168,24 +171,26 @@ const LINE_W: f32 = 2.5;
 const RULE_W: f32 = 1.5;
 
 impl Curve {
-    /// A smoothed line in `r` over a fading fill, a faint grid at round rates that slides as the scale
+    /// A smoothed line in `room` over a fading fill, a faint grid at round rates that slides as the scale
     /// eases, and once measured the recommendation as a dashed green rule.
-    fn draw(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, r: Rect, k: f64, t: f64) {
+    fn draw(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, room: Rect, k: f64, t: f64) {
         let (view, trace, rec) = (&self.eased, &self.trace, self.rec);
         let kf = k as f32;
         let (x_max, y_max) = (view.x_max as f32, view.y_max as f32);
         let grid = crate::theme::stroke(ui.fg(GRID), kf);
         let (axis_label, axis_ink) = (fonts.at(Type::BADGE, k), ui.ink(Tone::THIRD));
+        let rates = axis_label.measure(WIDEST) + (space::CONTROL_GAP * k) as f32;
+        let r = Rect::from_ltrb(room.left + rates, room.top, room.right, room.bottom);
         for i in 0..=2u32 {
             let value = view.y_round / 2 * i;
             let y = r.bottom - r.height() * value as f32 / y_max;
             if y < r.top - 1.0 {
                 continue;
             }
-            canvas.draw_line((r.left, y), (r.right, y), &grid);
+            canvas.draw_line((room.left, y), (r.right, y), &grid);
             if i > 0 {
                 let base = f64::from(y) - 6.0 * k;
-                axis_label.draw(canvas, &mbps(value), f64::from(r.left), base, axis_ink);
+                axis_label.draw(canvas, &mbps(value), f64::from(room.left), base, axis_ink);
             }
         }
         let axis = f64::from(r.bottom) + 18.0 * k;
@@ -241,14 +246,14 @@ impl Curve {
         match rec {
             Some(rec) => {
                 let y = r.bottom - r.height() * (rec as f32 / y_max).min(1.0);
-                let mut rule = crate::theme::stroke(crate::theme::ONLINE_GREEN, RULE_W * kf);
+                let mut rule = crate::theme::stroke(ui.online(), RULE_W * kf);
                 rule.set_path_effect(skia_safe::PathEffect::dash(&[6.0 * kf, 4.0 * kf], 0.0));
                 canvas.draw_line((r.left, y), (r.right, y), &rule);
                 let label = pf_l10n::client::speedtest_chart_recommended(mbps(rec));
                 let legend = fonts.at(Type::LEGEND, k);
                 let lw = f64::from(legend.measure(&label));
                 let (x, base) = (f64::from(r.right) - lw, f64::from(y) - 6.0 * k);
-                legend.draw(canvas, &label, x, base, crate::theme::ONLINE_GREEN);
+                legend.draw(canvas, &label, x, base, ui.online());
             }
             None if self.live => {
                 // The newest sample breathes while more are coming.
@@ -265,6 +270,81 @@ impl Curve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No label has a pixel of the line on it: the frame with the line and the one without differ nowhere
+    /// in the room of a rate, on a wide card and on a phone.
+    #[test]
+    fn the_line_crosses_no_label() {
+        let fonts = crate::theme::test_fonts(&[]);
+        let mut sp = SpeedStatus::new("aa11".into(), "Box".into());
+        sp.trace = vec![(0.1, 900_000), (0.5, 700_000), (1.5, 1_000)];
+        let mut eased = Eased::default();
+        (0..240).for_each(|_| eased.step(&sp, Some(900_000), None, 1.0 / 60.0));
+        for wide in [350, 640] {
+            let shot = |trace: &[(f32, u32)]| {
+                let mut surface = skia_safe::surfaces::raster_n32_premul((wide, 360)).unwrap();
+                let curve = Curve {
+                    trace: trace.to_vec(),
+                    rec: None,
+                    live: false,
+                    eased: eased.clone(),
+                };
+                let (ui, room) = (Frame::default(), Rect::from_wh(wide as f32, 330.0));
+                let room = room.with_inset((14.0, 14.0));
+                curve.draw(surface.canvas(), &ui, &fonts, room, 1.0, 0.0);
+                surface
+            };
+            crate::textprobe::begin();
+            let (mut with, mut without) = (shot(&sp.trace), shot(&[]));
+            let labels = crate::textprobe::end();
+            assert!(labels.iter().any(|l| l.text == "500 Mbit/s"), "{labels:?}");
+            let pixels = |s: &mut skia_safe::Surface| {
+                let shot = s.image_snapshot();
+                let pixmap = shot.peek_pixels().unwrap();
+                pixmap.pixels::<u32>().unwrap().to_vec()
+            };
+            let (with, without) = (pixels(&mut with), pixels(&mut without));
+            for l in labels {
+                let (x, y) = (l.x0 as i32..l.x1 as i32, l.y0 as i32..l.y1 as i32);
+                let at = y.flat_map(|y| x.clone().map(move |x| (y * wide + x) as usize));
+                assert!(at.clone().all(|i| with[i] == without[i]), "{}", l.text);
+            }
+        }
+    }
+
+    /// The words over the recommended rate read on a white card, as a pale background has them. They are
+    /// drawn large, so that a letter has pixels in its whole ink.
+    #[test]
+    fn the_recommendation_reads_on_a_pale_card() {
+        let white = skia_safe::colors::WHITE;
+        let ui = Frame::new(
+            crate::theme::Ink::of(crate::palette::palette("paper")),
+            false,
+            false,
+            0.0,
+        );
+        let mut sp = SpeedStatus::new("aa11".into(), "Box".into());
+        sp.trace = vec![(0.1, 1_000), (1.5, 1_000)];
+        let mut eased = Eased::default();
+        (0..240).for_each(|_| eased.step(&sp, Some(900_000), None, 1.0 / 60.0));
+        let curve = Curve {
+            trace: sp.trace.clone(),
+            rec: Some(900_000),
+            live: false,
+            eased,
+        };
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 720)).unwrap();
+        surface.canvas().clear(white);
+        let (fonts, room) = (crate::theme::test_fonts(&[]), Rect::from_wh(1280.0, 660.0));
+        curve.draw(surface.canvas(), &ui, &fonts, room, 4.0, 0.0);
+        let shot = surface.peek_pixels().unwrap();
+        let all = (0..720).flat_map(|y| (0..1280).map(move |x| (x, y)));
+        let inks = all.map(|at| skia_safe::Color4f::from(shot.get_color(at)));
+        let green = inks.filter(|c| c.g > c.r + 0.2 && c.g > c.b + 0.2);
+        let ratio = green.map(|c| crate::theme::contrast(c, white));
+        let most = ratio.fold(0.0, f64::max);
+        assert!(most > 4.5, "{most}");
+    }
 
     /// A new sample glides the head up rather than jumping to it, the scale eases toward its
     /// round step, and once measured the view rests exactly on the samples.

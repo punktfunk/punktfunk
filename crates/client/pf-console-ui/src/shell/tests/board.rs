@@ -688,6 +688,25 @@ fn the_map_draws_alone_over_a_clear_canvas() {
     assert!(drawn && text.iter().any(|t| t == pick), "{text:?}");
 }
 
+/// The column that adds a controller is whole beside three controllers at 1280, on Controllers and while
+/// their order changes.
+#[test]
+fn three_controllers_leave_room_to_add_one() {
+    for orders in [false, true] {
+        let mut stack = vec![Screen::Home(HomeScreen::new())];
+        stack.extend(orders.then(|| Screen::ChangeOrder(Hosted::of(ChangeOrderScreen))));
+        let (mut s, _c, _l) = shell(stack);
+        assert!(orders || s.switch_tab(Tab::Players));
+        let runs = runs_at(&mut s, (1280, 800, None), &trio());
+        let add = runs.iter().find(|r| r.text == "Add a controller");
+        let add = add.unwrap_or_else(|| panic!("orders: {orders}"));
+        let (at, last) = ((add.x0 + add.x1) / 2.0, 1280.0 - 40.0 - 288.0 / 2.0);
+        assert!((at - last).abs() < 1.0, "orders: {orders}, {at}");
+        let cut = runs.iter().find(|r| r.cut);
+        assert!(cut.is_none(), "orders: {orders}, {cut:?}");
+    }
+}
+
 /// Change order's places, read from their tags' numbers: the lowest run of each, under the
 /// chip's. They hold still from the first wait to everyone in where they fit, and share one row where
 /// they do not.

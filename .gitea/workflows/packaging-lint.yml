@@ -70,6 +70,9 @@ jobs:
       - name: Frame adapter hook
         run: sh scripts/ci/check-frame-adapter-hook.sh
 
+      - name: Package upload retry
+        run: sh scripts/ci/publish-package-test.sh
+
       - name: Workflow path lists
         run: python3 scripts/ci/check-workflow-paths.py --lanes
 

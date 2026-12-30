@@ -121,11 +121,6 @@ impl<S: Drawn> Hosted<S> {
         &mut self.state
     }
 
-    /// How far the shell's trays are to reach in over the screen, px ([`Tree::trays`]).
-    pub(crate) fn trays(&self) -> (f32, f32) {
-        self.host.trays()
-    }
-
     /// The screen on its own, in one go.
     #[cfg(test)]
     pub(crate) fn render(
@@ -239,6 +234,10 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         };
         Host::lay(self, |s| &mut s.host, props, ui, fonts, rect, k, dt, step);
         self.asked = asked;
+    }
+
+    fn trays(&self) -> (f32, f32) {
+        self.host.trays()
     }
 
     fn rested(&mut self, ctx: &mut Ctx) {

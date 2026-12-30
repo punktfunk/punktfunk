@@ -30,14 +30,18 @@ const ARROW_AIR: f64 = 10.0;
 /// A mark at the end of a row, and between it and the words before it.
 const END: f64 = 16.0;
 const END_AIR: f64 = 8.0;
-/// The most of a row its value takes: the rest is the label's.
-const VALUE_SHARE: f64 = 0.55;
+/// The most of a row that text being typed takes, unless its label leaves more.
+const TYPED_SHARE: f64 = 0.55;
+/// The most of what a label and its value share that the value takes beside a label of two lines.
+const VALUE_SHARE: f64 = 0.5;
 /// How far a stepped value travels to its place.
 const SLIP: f64 = 14.0;
 /// The track of a value that has a range, and how far past its ends a press still takes hold of it.
 const TRACK_W: f64 = 120.0;
 const TRACK_H: f64 = 6.0;
 const TRACK_REACH: f64 = 8.0;
+/// A row that is narrower has its track under the label and the value, as wide as the two.
+const TRACK_BESIDE: f64 = 480.0;
 /// The radius of the dot that marks a value.
 const DOT: f64 = 4.0;
 /// The caret after what is typed, and the line under text that an input method still composes: under
@@ -51,9 +55,14 @@ pub(super) const SHEET_PAD: f64 = 12.0;
 /// Between the name and the state under it: the middles of the two lines, from the row's own.
 const NAME_UP: f64 = 11.0;
 const STATE_DOWN: f64 = 11.0;
-/// The same of a row's label and the note under it, which share the height of one line.
-const LABEL_UP: f64 = 9.0;
-const NOTE_DOWN: f64 = 10.0;
+/// From one line of a row to the next: of its label, and of what stands under that. Two lines share the
+/// height of a row with one. A row of more is as high as they are, with this air over and under them.
+const LABEL_LINE: f64 = 20.0;
+const UNDER_LINE: f64 = 18.0;
+const LINES_AIR: f64 = 9.0;
+/// The most lines that a label and a value go on over, and a note.
+const LINES: usize = 2;
+const NOTE_LINES: usize = 3;
 
 /// What stands at the end of a row.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -86,6 +95,9 @@ impl End {
 
 /// A row of a list card or of a menu, 50 high, or 46 where it is `low`: in a menu, and on a page
 /// about one thing.
+///
+/// A value that has no room beside its label leaves that a second line, and one that is long itself goes
+/// under it. A row whose words need more lines than two is higher.
 #[component]
 pub(crate) fn Row(
     label: String,
@@ -185,14 +197,48 @@ pub(super) struct Line {
     pub(super) caret: bool,
 }
 
+/// Where the parts of a [`Line`] go, by how much room its words have. Widths are px.
+struct Laid {
+    /// From the row's left side to its words, and to where they end at the most.
+    left: f64,
+    right: f64,
+    label: Vec<String>,
+    /// The most room the value has beside the label. Without it the value stands `under` that.
+    beside: Option<f64>,
+    under: Vec<String>,
+    note: Vec<String>,
+    /// The track has a line of its own.
+    track: bool,
+}
+
+impl Laid {
+    /// How high its lines are, design units.
+    fn high(&self) -> f64 {
+        let under = self.under.len() + self.note.len() + usize::from(self.track);
+        self.label.len() as f64 * LABEL_LINE + under as f64 * UNDER_LINE
+    }
+
+    fn lines(&self) -> usize {
+        self.label.len() + self.under.len() + self.note.len() + usize::from(self.track)
+    }
+}
+
 impl Painter for Line {
-    fn measure(&self, _: &Fonts, _: f64, width: Option<f32>) -> (f32, f32) {
-        let h = if self.low {
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
+        let one = if self.low {
             size::ROW_LOW_H
         } else {
             size::ROW_H
         };
-        (width.unwrap_or(0.0), h as f32)
+        let Some(w) = width else {
+            return (0.0, one as f32);
+        };
+        let laid = self.laid(fonts, f64::from(w) * k, k);
+        let high = match laid.lines() <= LINES {
+            true => one,
+            false => laid.high() + 2.0 * LINES_AIR,
+        };
+        (w, high as f32)
     }
 
     fn reads_clock(&self, _: bool) -> bool {
@@ -210,39 +256,135 @@ impl Painter for Line {
                 false => ink(Tone::FULL),
             };
             let cy = f64::from(rect.center_y());
-            let mut x = f64::from(rect.left) + ROW_PAD * k;
             if let Some(icon) = self.icon {
                 let tint = match self.danger {
                     true => named,
                     false => between(ink(Tone::SECOND), named, look.focus),
                 };
+                let x = f64::from(rect.left) + ROW_PAD * k;
                 mark(canvas, icon, x, cy, ICON, k, tint);
-                x += (ICON + ROW_PAD) * k;
             }
-            let room = self.end(canvas, ui, fonts, rect, k, look) - ROW_PAD * k - x;
-            let up = self.note.as_ref().map_or(0.0, |_| LABEL_UP * k);
+            let laid = self.laid(fonts, rect.width().into(), k);
+            let x = f64::from(rect.left) + laid.left;
+            let room = laid.right - laid.left;
+            let mut top = cy - laid.high() / 2.0 * k;
+            let labels = laid.label.len() as f64 * LABEL_LINE * k;
+            // A track of its own is under the value too.
+            let beside = if laid.track { top + labels / 2.0 } else { cy };
+            self.end(canvas, ui, fonts, rect, &laid, beside, k, look);
             let words = fonts.at(Type::ROW, k);
-            fitted(canvas, &words, &self.label, x, cy - up, named, room);
-            if let Some(note) = &self.note {
-                let small = fonts.at(Type::NOTE, k);
-                let ink = ui.ink(Tone::SECOND);
-                fitted(canvas, &small, note, x, cy + NOTE_DOWN * k, ink, room);
+            for line in &laid.label {
+                fitted(
+                    canvas,
+                    &words,
+                    line,
+                    x,
+                    top + LABEL_LINE / 2.0 * k,
+                    named,
+                    room,
+                );
+                top += LABEL_LINE * k;
+            }
+            top += laid.under.len() as f64 * UNDER_LINE * k;
+            let small = fonts.at(Type::NOTE, k);
+            for line in &laid.note {
+                let (mid, ink) = (top + UNDER_LINE / 2.0 * k, ui.ink(Tone::SECOND));
+                fitted(canvas, &small, line, x, mid, ink, room);
+                top += UNDER_LINE * k;
             }
         });
     }
 }
 
 impl Line {
-    /// Draws what stands at the end, and answers with where it starts, px.
+    /// What stands at the end as the value, and in which ink. A row that waits has none yet, and a switch
+    /// takes its place.
+    fn said(&self) -> Option<(&str, Tone)> {
+        let shows = !self.loading && !matches!(self.end, End::Switch(_));
+        let value = self.value.as_deref().map(|v| (v, Tone::SECOND));
+        let hint = || self.hint.as_deref().map(|h| (h, Tone::THIRD));
+        value.or_else(hint).filter(|_| shows)
+    }
+
+    /// From a row's left side to its words, design units.
+    fn words_from(marked: bool) -> f64 {
+        ROW_PAD + if marked { ICON + ROW_PAD } else { 0.0 }
+    }
+
+    /// Its parts in a row `width` px wide. They stand as they do in focus, where a value has its arrows,
+    /// so that no line breaks anew as focus comes.
+    fn laid(&self, fonts: &Fonts, width: f64, k: f64) -> Laid {
+        let left = Line::words_from(self.icon.is_some()) * k;
+        let dot = self.dot.map_or(0.0, |_| 2.0 * DOT + ARROW_AIR);
+        let track = self.track.is_some() && width < TRACK_BESIDE * k;
+        let said = self.said();
+        let steps = self.end == End::Steps && !self.off && self.track.is_none();
+        let end = match self.end {
+            _ if self.caret => 0.0,
+            _ if self.loading => size::SPINNER,
+            End::Switch(_) => size::SWITCH_W,
+            end if end.icon().is_some() => END + said.map_or(0.0, |_| END_AIR),
+            _ if steps && said.is_some() => 2.0 * (ARROW + ARROW_AIR),
+            _ if self.track.is_some() && !track => TRACK_W + 2.0 * (ARROW + ARROW_AIR),
+            _ => 0.0,
+        };
+        let right = width - (ROW_PAD + dot + end) * k;
+        let (words, gap) = (fonts.at(Type::ROW, k), ROW_PAD * k);
+        let wide = |s: &str| f64::from(words.measure(s));
+        // In focus a value is semibold, which is the wider of its two weights.
+        let value = said.map(|(v, _)| f64::from(fonts.at(Type::CONTROL, k).measure(v)));
+        let free = right - left;
+        let own = wide(&self.label);
+        let broken_in = |room: f64| broken(&words, &self.label, room, LINES);
+        let mut under = Vec::new();
+        let (label, beside, right) = match value {
+            _ if self.caret => {
+                let most = (width * TYPED_SHARE).max(free - own - gap);
+                (broken_in(free - most - gap), Some(most), right - most - gap)
+            }
+            None if end > 0.0 => (broken_in(free - gap), None, right - gap),
+            None => (broken_in(free), None, right),
+            Some(v) => {
+                let room = free - v - gap;
+                let beside = broken_in(room);
+                let widest = beside.iter().map(|l| wide(l)).fold(0.0, f64::max);
+                let two = v <= free * VALUE_SHARE && widest <= room + 0.5;
+                if beside.len() == 1 && widest <= room || two || track {
+                    (beside, Some((free - gap - widest).max(v)), right - v - gap)
+                } else {
+                    let (value, _) = said.expect("a value that was measured");
+                    under = broken(&fonts.at(Type::CONTROL, k), value, free, LINES);
+                    (broken_in(free), None, right)
+                }
+            }
+        };
+        let small = fonts.at(Type::NOTE, k);
+        let note = self.note.as_ref();
+        let note = note.map(|note| broken(&small, note, right - left, NOTE_LINES));
+        Laid {
+            left,
+            right,
+            label,
+            beside,
+            under,
+            note: note.unwrap_or_default(),
+            track,
+        }
+    }
+
+    /// Draws what stands at the end, and the value: about the line `beside`, or under the label.
+    #[allow(clippy::too_many_arguments)]
     fn end(
         &self,
         canvas: &Canvas,
         ui: &Frame,
         fonts: &Fonts,
         rect: Rect,
+        laid: &Laid,
+        beside: f64,
         k: f64,
         look: &Look,
-    ) -> f64 {
+    ) {
         let ink = |tone| ui.ink(if self.off { Tone::OFF } else { tone });
         let cy = f64::from(rect.center_y());
         let mut right = f64::from(rect.right) - ROW_PAD * k;
@@ -254,96 +396,109 @@ impl Line {
             right -= (2.0 * DOT + ARROW_AIR) * k;
         }
         if self.caret {
-            return self.typed(canvas, ui, fonts, rect, right, k);
+            let most = laid.beside.unwrap_or_default();
+            return self.typed(canvas, ui, fonts, rect, (right, most), k);
         }
         if self.loading {
             let r = size::SPINNER / 2.0 * k;
-            spinner(canvas, ui, right - r, cy, r, look.t);
-            return right - 2.0 * r;
+            return spinner(canvas, ui, right - r, cy, r, look.t);
         }
         if let End::Switch(on) = self.end {
             let knob = look.number.unwrap_or(f64::from(u8::from(on)));
-            widgets::switch(canvas, ui, (right, cy), knob, !self.off, k);
-            return right - size::SWITCH_W * k;
+            return widgets::switch(canvas, ui, (right, cy), knob, !self.off, k);
         }
         let at = end_mark(canvas, self.end, right, cy, k, &ink);
-        let (value, rest) = match (&self.value, &self.hint) {
-            (Some(value), _) => (value, Tone::SECOND),
-            (None, Some(hint)) => (hint, Tone::THIRD),
-            (None, None) => return at.unwrap_or(right),
+        let Some((value, rest)) = self.said() else {
+            return;
         };
         let steps = self.end == End::Steps && !self.off;
         let lit = if steps { look.focus } else { 0.0 };
         let arrow = faded(ui.ink(Tone::SECOND), lit);
+        let arrows = |left: f64, right: f64, cy: f64| {
+            mark(canvas, icons::CHEVRON_LEFT, left, cy, ARROW, k, arrow);
+            mark(canvas, icons::CHEVRON_RIGHT, right, cy, ARROW, k, arrow);
+        };
         if let Some(share) = self.track {
             // The track keeps its place whatever the value is, so that a press finds it.
-            mark(
-                canvas,
-                icons::CHEVRON_RIGHT,
-                right - ARROW * k,
-                cy,
-                ARROW,
-                k,
-                arrow,
-            );
-            let track = track_in(rect, self.dot.is_some(), k);
-            let round = track.height() / 2.0;
+            let mut track = track_in(rect, self.dot.is_some(), self.icon.is_some(), k);
+            if laid.track {
+                let foot = cy + (laid.high() / 2.0 - UNDER_LINE / 2.0) * k;
+                track.offset((0.0, foot as f32 - track.center_y()));
+            }
+            let (round, mid) = (track.height() / 2.0, track.center_y().into());
             let full =
                 Rect::from_xywh(track.left, track.top, track.width() * share, track.height());
             canvas.draw_round_rect(track, round, round, &fill(ui.fg(wash::SWITCH_OFF)));
             canvas.draw_round_rect(full, round, round, &fill(ink(Tone::FULL)));
             let left = f64::from(track.left) - (ARROW_AIR + ARROW) * k;
-            mark(canvas, icons::CHEVRON_LEFT, left, cy, ARROW, k, arrow);
-            right = left - ARROW_AIR * k;
+            arrows(left, f64::from(track.right) + ARROW_AIR * k, mid);
+            if !laid.track {
+                right = left - ARROW_AIR * k;
+            }
         }
-        let (steps, lit) = match self.track {
-            Some(_) => (0.0, lit),
-            None => (lit, lit),
+        let tint = between(ink(rest), ink(Tone::FULL), lit);
+        let steps = if self.track.is_some() { 0.0 } else { lit };
+        let Some(most) = laid.beside else {
+            let x = f64::from(rect.left) + laid.left;
+            let labels = laid.label.len() as f64 * LABEL_LINE;
+            let mut mid = cy + (labels - laid.high() / 2.0 + UNDER_LINE / 2.0) * k;
+            for line in &laid.under {
+                let swap = look.swap.filter(|_| laid.under.len() == 1);
+                let (at, most) = ((x, mid), laid.right - laid.left);
+                stepped(canvas, fonts, line, at, true, most, (tint, lit), k, swap);
+                mid += UNDER_LINE * k;
+            }
+            if steps > 0.01 {
+                let by = (ARROW + ARROW_AIR) * k;
+                arrows(right - ARROW * k - by, right - ARROW * k, cy);
+            }
+            return;
         };
         let right = at.map_or(right, |at| at - END_AIR * k) - steps * (ARROW + ARROW_AIR) * k;
-        let most = f64::from(rect.width()) * VALUE_SHARE;
-        let tint = between(ink(rest), ink(Tone::FULL), lit);
+        let at = (right, beside);
         let left = stepped(
             canvas,
             fonts,
             value,
-            (right, cy),
+            at,
+            false,
             most,
             (tint, lit),
             k,
             look.swap,
         );
         if steps > 0.01 {
-            let (l, r) = (left - (ARROW_AIR + ARROW) * k, right + ARROW_AIR * k);
-            mark(canvas, icons::CHEVRON_LEFT, l, cy, ARROW, k, arrow);
-            mark(canvas, icons::CHEVRON_RIGHT, r, cy, ARROW, k, arrow);
-            return l;
+            arrows(left - (ARROW_AIR + ARROW) * k, right + ARROW_AIR * k, cy);
         }
-        left
     }
 
-    /// The text that is being typed, up to `right`, with what an input method still composes and the
-    /// caret after it. A text that is longer than its room loses its start.
+    /// The text that is being typed, up to `right` and at `most` so wide, px, with what an input method
+    /// still composes and the caret after it. A text that is longer than its room loses its start.
     fn typed(
         &self,
         canvas: &Canvas,
         ui: &Frame,
         fonts: &Fonts,
         rect: Rect,
-        right: f64,
+        (right, most): (f64, f64),
         k: f64,
-    ) -> f64 {
+    ) {
         let (cy, composed) = (f64::from(rect.center_y()), ui.preedit.as_str());
         let right = right - (CARET_AIR + CARET_W) * k;
+        let words = fonts.at(Type::CONTROL, k);
         let (text, ink) = match (&self.value, composed) {
-            (None, "") => (self.hint.clone().unwrap_or_default(), ui.ink(Tone::OFF)),
+            (None, "") => {
+                // One that has no room would lose its start, which says what it is.
+                let fits = |hint: &&String| f64::from(words.measure(hint)) <= most;
+                let hint = self.hint.as_ref().filter(fits);
+                (hint.cloned().unwrap_or_default(), ui.ink(Tone::THIRD))
+            }
             (value, _) => {
                 let text = format!("{}{composed}", value.as_deref().unwrap_or_default());
                 (text, ui.ink(Tone::FULL))
             }
         };
-        let words = fonts.at(Type::CONTROL, k);
-        let left = right - f64::from(rect.width()) * VALUE_SHARE;
+        let left = right - most;
         let x = right - f64::from(words.measure(&text));
         canvas.save();
         let room = Rect::from_ltrb(left as f32, rect.top, right as f32, rect.bottom);
@@ -363,42 +518,46 @@ impl Line {
         let (field, _) = device.map_rect(rect);
         let at = device.map_point((bar.left, rect.top)).x;
         ui.caret.set(Some((field, at - field.left)));
-        x.max(left)
     }
 }
 
-/// Where the track of a row in `rect` lies, px. `dots` says whether the row leaves the room of a dot.
-fn track_in(rect: Rect, dots: bool, k: f64) -> Rect {
+/// Where the track of a row in `rect` lies across, px, in the middle of its height. `dots` says whether
+/// the row leaves the room of a dot, and `marked` whether it has an icon.
+fn track_in(rect: Rect, dots: bool, marked: bool, k: f64) -> Rect {
     let dot = if dots { 2.0 * DOT + ARROW_AIR } else { 0.0 };
     let right = f64::from(rect.right) - (ROW_PAD + dot + ARROW + ARROW_AIR) * k;
-    let (w, h) = (TRACK_W * k, TRACK_H * k);
+    let left = f64::from(rect.left) + (Line::words_from(marked) + ARROW + ARROW_AIR) * k;
+    let under = f64::from(rect.width()) < TRACK_BESIDE * k;
+    let (w, h) = (if under { right - left } else { TRACK_W * k }, TRACK_H * k);
     let top = f64::from(rect.center_y()) - h / 2.0;
     Rect::from_xywh((right - w) as f32, top as f32, w as f32, h as f32)
 }
 
 /// How far along the track of a row `width` wide `x` is, 0–1. A press as far as [`TRACK_REACH`] past
 /// an end is on that end. `None` beside it. Design units.
-pub(super) fn along_track(x: f64, width: f64, dots: bool) -> Option<f32> {
-    let track = track_in(Rect::from_wh(width as f32, size::ROW_H as f32), dots, 1.0);
+pub(super) fn along_track(x: f64, width: f64, dots: bool, marked: bool) -> Option<f32> {
+    let row = Rect::from_wh(width as f32, size::ROW_H as f32);
+    let track = track_in(row, dots, marked, 1.0);
     let (x, reach) = (x as f32, TRACK_REACH as f32);
     let on = x >= track.left - reach && x < track.right + reach;
     on.then(|| ((x - track.left) / track.width()).clamp(0.0, 1.0))
 }
 
-/// `value` up to `right`, semibold as far as `lit` says. After a step the former one makes way for
-/// it, against the way of the step. Answers with where it starts, px.
+/// `value` up to `end`, or from there where it `leads`, semibold as far as `lit` says. After a step the
+/// former one makes way for it, against the way of the step. Answers with where it starts, px.
 #[allow(clippy::too_many_arguments)]
 fn stepped(
     canvas: &Canvas,
     fonts: &Fonts,
     value: &str,
-    (right, cy): (f64, f64),
+    (end, cy): (f64, f64),
+    leads: bool,
     most: f64,
     (ink, lit): (Color4f, f64),
     k: f64,
     swap: Option<Swap>,
 ) -> f64 {
-    let mut start = right;
+    let mut start = end;
     let mut draw = |text: &str, dx: f64, strength: f64| {
         for (style, share) in [(Type::VALUE, 1.0 - lit), (Type::CONTROL, lit)] {
             if share * strength < 0.01 {
@@ -406,9 +565,10 @@ fn stepped(
             }
             let words = fonts.at(style, k);
             let w = f64::from(words.measure(text)).min(most);
-            let x = right - w + dx;
-            fitted(canvas, &words, text, x, cy, faded(ink, share * strength), w);
-            start = start.min(right - w);
+            let from = if leads { end } else { end - w };
+            let ink = faded(ink, share * strength);
+            fitted(canvas, &words, text, from + dx, cy, ink, w);
+            start = start.min(from);
         }
     };
     let Some(swap) = swap else {
@@ -419,7 +579,8 @@ fn stepped(
     let gone = (swap.left / swap.from).clamp(0.0, 1.0);
     let dx = SLIP * swap.left * k;
     canvas.save();
-    let field = Rect::from_ltrb((right - most) as f32, -f32::MAX, right as f32, f32::MAX);
+    let from = if leads { end } else { end - most };
+    let field = Rect::from_ltrb(from as f32, -f32::MAX, (from + most) as f32, f32::MAX);
     canvas.clip_rect(field, None, true);
     draw(swap.was, dx - SLIP * swap.way * k, gone);
     draw(value, dx, 1.0 - gone);
@@ -659,6 +820,27 @@ pub(super) fn fitted(
 ) {
     let baseline = cy + words.size() * HALF_CAP;
     words.draw_clipped(canvas, text, x, baseline, ink, room.max(0.0) + 0.5);
+}
+
+/// `text` in lines no wider than `room` px, broken between words and after a hyphen, `most` at the
+/// most: the last one has all that is left. [`fitted`] cuts a line that is wider all the same.
+pub(crate) fn broken(words: &Styled, text: &str, room: f64, most: usize) -> Vec<String> {
+    let fits = |line: &str| f64::from(words.measure(line.trim_end())) <= room + 0.5;
+    if fits(text) {
+        return vec![text.to_owned()];
+    }
+    let (mut lines, mut line) = (Vec::new(), String::new());
+    for piece in text.split_inclusive([' ', '-']) {
+        let longer = format!("{line}{piece}");
+        if line.is_empty() || lines.len() + 1 >= most || fits(&longer) {
+            line = longer;
+        } else {
+            lines.push(std::mem::replace(&mut line, piece.to_owned()));
+        }
+    }
+    lines.push(line);
+    let trimmed = lines.iter().map(|line| line.trim_end().to_owned());
+    trimmed.collect()
 }
 
 /// `ink` at this share of its strength.

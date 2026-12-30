@@ -401,7 +401,10 @@ impl Shell {
         // buttons it ignores. The map's own hints stand in its sheet.
         // An open sheet does too: its keys stand at its own foot.
         let show_hints = self.takeover().is_none() && self.map.is_none() && self.sheet.is_none();
+        // A remote's legend is empty where the remote has a Back button, and the page has that room.
+        let bare = self.glyphs == GlyphStyle::Remote && !no_back_button(&self.device);
         let legends = Legends {
+            band: if bare { EDGE_INSET } else { BOTTOM_BAND },
             style: self.glyphs,
             show: show_hints,
             chip: self.on_bar() && self.on_chip(),
@@ -410,7 +413,7 @@ impl Shell {
             backdrop: self.backdrop.clone(),
             detail: self.field_detail(),
             insets,
-            foot: legends.band(),
+            foot: legends.band,
             reach: self.reach.clone(),
             blur: self.blur.clone(),
         };
@@ -638,6 +641,8 @@ struct Safe {
 /// How the legends of a frame show.
 #[derive(Clone, Copy)]
 struct Legends {
+    /// The height of their band, design units.
+    band: f64,
     style: GlyphStyle,
     show: bool,
     /// Focus is on a chip of the bar, which takes OK. The page keeps Back alone.
@@ -650,7 +655,7 @@ impl Legends {
         let view = screen.view();
         Shown {
             key,
-            bottom: self.band(),
+            bottom: self.band,
             // A title's page has its name on its picture.
             title: (!root && !screen.keeps_bar() && !matches!(screen, Screen::Title(_)))
                 .then(|| view.titled(ctx)),
@@ -678,14 +683,6 @@ impl Legends {
         // The options of a title take the shoulders and Back, as a pushed screen does.
         let root = root && !screen.has_menu();
         shortcuts(hints, self.style, root, back, split, every)
-    }
-
-    /// The height of the legend's band, design units.
-    fn band(&self) -> f64 {
-        match self.style {
-            GlyphStyle::Remote => EDGE_INSET,
-            _ => BOTTOM_BAND,
-        }
     }
 }
 

@@ -282,7 +282,8 @@ fn every_stop_shows_the_plate() {
 }
 
 /// On a phone and in a low window the name and the buttons stand on the lower part of the picture, which
-/// is dark. The facts are under all that, and focus brings them up whole.
+/// is dark. The facts are under all that, on a phone with their first heading in view, and focus brings
+/// them up whole.
 #[test]
 fn the_facts_wait_under_a_page_that_is_too_low() {
     for size in [(390, 844), (640, 400)] {
@@ -291,7 +292,8 @@ fn the_facts_wait_under_a_page_that_is_too_low() {
         let at = |bed: &mut Bed, id: &str| bed.screen.tree().room_from(id).expect(id);
         let (name, facts) = (at(&mut bed, "name"), at(&mut bed, "facts"));
         assert!(name.top > high * 0.4, "{size:?}: {name:?}");
-        assert!(facts.top >= high, "{size:?}: {facts:?}");
+        let shows = if size.0 < 600 { 40.0..60.0 } else { -high..0.5 };
+        assert!(shows.contains(&(high - facts.top)), "{size:?}: {facts:?}");
         while on(&mut bed) != "facts" {
             assert_eq!(bed.go(MenuDir::Down), Some(MenuPulse::Move));
             bed.settle();

@@ -98,6 +98,10 @@ impl ScreenState for InputTestScreen {
         pf_l10n::console::console_pad_test_title().into()
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("gamepad-2")
+    }
+
     /// The player's tag, dimmed while its place is held. A resting controller has none.
     fn title_tag(&self, ctx: &Ctx) -> Option<Tag> {
         let pad = ctx.pads.iter().find(|p| p.id == self.pad)?;
@@ -113,6 +117,11 @@ impl ScreenState for InputTestScreen {
         let style = GlyphStyle::from_pref(Some(self.drawn_as()));
         let ends = c::console_pad_test_finish_hold(button_name(HintKey::Back, style));
         Some(format!("{} {ends}", c::console_pad_test_blurb()))
+    }
+
+    /// Nothing in it takes focus, so it says what it is for and how it ends.
+    fn announcement(&self, ctx: &Ctx) -> Option<String> {
+        self.title_line(ctx)
     }
 
     fn hints(&self, _: &Ctx) -> Vec<Hint> {

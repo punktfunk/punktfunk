@@ -2,7 +2,7 @@
 //! Holds the ink, the reduced-motion and reduced-interface flags and the safe area's inset.
 //! Holds no drawing: what paints under content is in `surface.rs`.
 
-use super::ink::{Ink, DARK_INK};
+use super::ink::{Ink, DARK_INK, ONLINE_GREEN};
 use super::tokens::{Tone, EDGE_AIR, EDGE_INSET};
 use skia_safe::{Color4f, Rect};
 use std::cell::Cell;
@@ -160,6 +160,17 @@ impl Frame {
             Color4f::new(0.06, 0.50, 0.18, self.opacity)
         } else {
             Color4f::new(0.64, 0.95, 0.60, self.opacity)
+        }
+    }
+
+    /// The green of a mark, as the dot of a host that answers: bright under white ink, deep under dark
+    /// ink, where the bright one is as pale as the background.
+    pub(crate) fn online(&self) -> Color4f {
+        if self.ink.scrim.r > 0.5 {
+            self.live()
+        } else {
+            let a = self.opacity;
+            Color4f { a, ..ONLINE_GREEN }
         }
     }
 

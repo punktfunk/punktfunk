@@ -80,7 +80,7 @@ pub(crate) fn Statement(
 
 /// A paragraph in its room, from the left or in the middle of it.
 #[component]
-pub(super) fn Words(
+pub(crate) fn Words(
     words: String,
     style: Type,
     #[props(default = Tone::SECOND)] tone: Tone,

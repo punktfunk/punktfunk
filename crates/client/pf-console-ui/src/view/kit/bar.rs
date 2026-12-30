@@ -8,15 +8,14 @@
 //! Every screen reader hears a chip's name, drawn or not.
 
 use super::page::{take, Area};
-use super::rows::{fitted, mark as line_icon};
+use super::rows::{broken, fitted, mark as line_icon};
 use super::Face;
 use crate::glyphs::{battery_pip, pad_mark};
 use crate::icons::Icon;
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{
-    fill, panel, size, space, surface, wash, Fonts, Frame, PanelStroke, Tone, Type, Width,
-    ONLINE_GREEN, W,
+    fill, panel, size, space, surface, wash, Fonts, Frame, PanelStroke, Tone, Type, Width, W,
 };
 use crate::view::prelude::*;
 use crate::widgets::avatar::{draw_badge, BADGE, BADGE_CORNER};
@@ -49,7 +48,6 @@ const PILL_PAD: [f64; 2] = [20.0, 14.0];
 #[derive(Clone, PartialEq)]
 pub(crate) enum Mark {
     /// An icon in the ink of the words. In a title line it has a tile.
-    #[cfg_attr(not(test), allow(dead_code))] // Only the gallery has one yet.
     Icon(Icon),
     /// A controller by the outline of its kind.
     Pad(Icon),
@@ -122,10 +120,9 @@ const GLOW_INK: f32 = 0.18;
 fn dot(canvas: &Canvas, ui: &Frame, x: f64, cy: f64, on: bool, k: f64) {
     let at = ((x + DOT / 2.0 * k) as f32, cy as f32);
     let pale = ui.ink.scrim.r > 0.5;
-    let ink = match (on, pale) {
-        (false, _) => ui.ink(Tone::OFF),
-        (true, true) => ui.live(),
-        (true, false) => ONLINE_GREEN,
+    let ink = match on {
+        false => ui.ink(Tone::OFF),
+        true => ui.online(),
     };
     let own = |share: f32| skia_safe::Color4f {
         a: ink.a * share,
@@ -701,10 +698,18 @@ const TITLE_GAP: f64 = 16.0;
 const STATE_GAP: f64 = 7.0;
 /// A controller's outline or an icon on its tile.
 const TITLE_ICON: f64 = 24.0;
+/// The sizes of a name in turn, each where the one before has no room.
+const TITLE_SIZES: [Type; 3] = [Type::TITLE, Type::SECTION, Type::NAME];
+/// The most that a name and what stands under it take of [`size::BAR_BAND`]'s height, and from one line
+/// to the next where that goes on over several.
+const TITLE_HIGH: f64 = 90.0;
+const STATE_PITCH: f64 = 1.3;
 
-/// What a pushed page is about, in the place of the tabs: a mark, its name, and one line of state. It
-/// cuts what is wider than its room; a name with no line under it breaks onto a second one first. It
-/// keeps its height under the top of the bar by itself.
+/// What a pushed page is about, in the place of the tabs: a mark, its name, and one line of state. A name
+/// that has no room is set smaller, then on two lines. What stands under it goes on over as many lines as
+/// the bar is high, and an icon gives them its room where they are longer than that. Only what is longer
+/// all the same ends in an ellipsis. It keeps its height under the top
+/// of the bar by itself.
 #[component]
 pub(crate) fn TitleLine(
     mark: Option<Mark>,
@@ -736,6 +741,58 @@ struct Title {
     online: Option<bool>,
 }
 
+impl Title {
+    /// How large the name is, its lines, and those under it, in `room` px. One line under it stays in its
+    /// parts, which the painter sets by itself.
+    fn laid(&self, fonts: &Fonts, room: f64, k: f64) -> (Type, Vec<String>, Vec<String>) {
+        let small = fonts.at(Type::CAPTION, k);
+        let dot = self.online.map_or(0.0, |_| DOT + space::MARK_GAP);
+        let parts = self.state.iter().map(|part| f64::from(small.measure(part)));
+        let between = 2.0 * space::FACT_GAP + size::FACT_DOT;
+        let gaps = self.state.len().saturating_sub(1) as f64 * between;
+        let one = parts.sum::<f64>() + (gaps + dot) * k <= room;
+        let said = self.state.join(" \u{b7} ");
+        let under = |most: usize| match (one, self.state.is_empty()) {
+            (_, true) => Vec::new(),
+            (true, _) => vec![said.clone()],
+            _ => broken(&small, &said, room - dot * k, most),
+        };
+        let fits = |style: &Type| {
+            let name = f64::from(fonts.at(*style, k).measure(&self.name)) <= room;
+            name && title_high(*style, 1, under(usize::MAX).len()) <= TITLE_HIGH
+        };
+        if let Some(style) = TITLE_SIZES.into_iter().find(fits) {
+            return (style, vec![self.name.clone()], under(usize::MAX));
+        }
+        let style = Type::NAME;
+        let name = broken(&fonts.at(style, k), &self.name, room, 2);
+        let free = |n: &usize| title_high(style, name.len(), *n) <= TITLE_HIGH;
+        let most = (1..=TITLE_HIGH as usize).take_while(free).last();
+        (style, name, under(most.unwrap_or(1)))
+    }
+
+    /// Whether `room` px hold all of it.
+    fn whole(&self, fonts: &Fonts, room: f64, k: f64) -> bool {
+        let (style, name, state) = self.laid(fonts, room, k);
+        let under = room - self.online.map_or(0.0, |_| (DOT + space::MARK_GAP) * k);
+        let holds = |style: Type, lines: &[String], room: f64| {
+            let words = fonts.at(style, k);
+            (lines.iter()).all(|line| f64::from(words.measure(line)) <= room + 0.5)
+        };
+        holds(style, &name, room) && holds(Type::CAPTION, &state, under)
+    }
+}
+
+/// How high `lines` of a name at `style` are with `under` lines under them, design units.
+fn title_high(style: Type, lines: usize, under: usize) -> f64 {
+    let state = match under {
+        0 => 0.0,
+        1 => STATE_GAP + Type::CAPTION.size * LEADING,
+        n => STATE_GAP + Type::CAPTION.size * STATE_PITCH * n as f64,
+    };
+    style.size * LEADING * lines as f64 + state
+}
+
 impl Painter for Title {
     fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
         (0.0, BADGE as f32)
@@ -744,7 +801,10 @@ impl Painter for Title {
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
         let (mut x, end) = (f64::from(look.room.left), f64::from(look.room.right));
         let cy = f64::from(rect.center_y());
-        if let Some(mark) = &self.mark {
+        let aside = (BADGE + TITLE_GAP) * k;
+        let kept =
+            |mark: &&Mark| !matches!(mark, Mark::Icon(_)) || self.whole(fonts, end - x - aside, k);
+        if let Some(mark) = self.mark.as_ref().filter(kept) {
             let side = (BADGE * k) as f32;
             let at = Rect::from_xywh(x as f32, rect.top, side, side);
             if matches!(mark, Mark::Icon(_) | Mark::Pad(_)) {
@@ -754,46 +814,37 @@ impl Painter for Title {
             }
             let pen = (canvas, ui, fonts);
             mark.draw(pen, at, TITLE_ICON * k, Tone::SECOND, k);
-            x += (BADGE + TITLE_GAP) * k;
+            x += aside;
         }
-        let (name, line) = (fonts.at(Type::TITLE, k), Type::CAPTION);
-        let high = |style: Type| style.size * LEADING * k;
-        let lined = !self.state.is_empty();
-        let room = end - x;
-        if !lined && f64::from(name.measure(&self.name)) > room {
-            let Type { size, weight } = Type::NAME;
-            let (size, ink) = (size * k, ui.ink(Tone::FULL));
-            let tall = |room| fonts.title_height(&self.name, weight, size, ink, room);
-            let (one, both) = (tall(f64::INFINITY), tall(room));
-            if both < 2.5 * one {
-                let top = cy - both / 2.0;
-                fonts.title(canvas, &self.name, weight, size, ink, x, top, room);
-                return;
-            }
+        let (style, name, state) = self.laid(fonts, end - x, k);
+        let high = style.size * LEADING * k;
+        let mut top = cy - title_high(style, name.len(), state.len()) / 2.0 * k;
+        let words = fonts.at(style, k);
+        for line in &name {
+            let ink = ui.ink(Tone::FULL);
+            fitted(canvas, &words, line, x, top + high / 2.0, ink, end - x);
+            top += high;
         }
-        let both = high(Type::TITLE) + STATE_GAP * k + high(line);
-        let mid = match lined {
-            true => cy - both / 2.0 + high(Type::TITLE) / 2.0,
-            false => cy,
+        top += STATE_GAP * k;
+        let (small, ink) = (Type::CAPTION, ui.ink(Tone::SECOND));
+        let pitch = match state.len() {
+            0 => return,
+            1 => small.size * LEADING * k,
+            _ => small.size * STATE_PITCH * k,
         };
-        fitted(
-            canvas,
-            &name,
-            &self.name,
-            x,
-            mid,
-            ui.ink(Tone::FULL),
-            end - x,
-        );
-        if !lined {
-            return;
-        }
-        let mid = cy + both / 2.0 - high(line) / 2.0;
         if let Some(on) = self.online {
-            dot(canvas, ui, x, mid, on, k);
+            dot(canvas, ui, x, top + pitch / 2.0, on, k);
             x += (DOT + space::MARK_GAP) * k;
         }
-        let ink = ui.ink(Tone::SECOND);
-        draw_facts(canvas, fonts, &self.state, line, ink, (x, mid), end - x, k);
+        if state.len() == 1 {
+            let at = (x, top + pitch / 2.0);
+            draw_facts(canvas, fonts, &self.state, small, ink, at, end - x, k);
+            return;
+        }
+        for line in &state {
+            let words = fonts.at(small, k);
+            fitted(canvas, &words, line, x, top + pitch / 2.0, ink, end - x);
+            top += pitch;
+        }
     }
 }

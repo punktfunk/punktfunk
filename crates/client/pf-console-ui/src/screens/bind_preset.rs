@@ -106,6 +106,10 @@ impl ScreenState for BindPreset {
         }
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("settings")
+    }
+
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
         let done = Hint::new(HintKey::Back, pf_l10n::common::common_done());
         let verb = if self.game.is_some() {

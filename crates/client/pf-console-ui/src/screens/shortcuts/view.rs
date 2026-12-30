@@ -200,7 +200,7 @@ impl Chord {
             press: Press::Keys(keep(&words)),
             // Nintendo letters are the pad's own already: its style would swap them again.
             style: match pad_style(ctx) {
-                GlyphStyle::Nintendo => GlyphStyle::Letters,
+                GlyphStyle::Nintendo | GlyphStyle::GameCube => GlyphStyle::Letters,
                 style => style,
             },
         }

@@ -118,6 +118,10 @@ impl ScreenState for PowerMenu {
         pf_l10n::client::hostcard_section_power().into()
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("power")
+    }
+
     fn hints(&self, _: &Ctx) -> Vec<Hint> {
         vec![
             Hint::new(HintKey::Confirm, pf_l10n::common::common_choose()),

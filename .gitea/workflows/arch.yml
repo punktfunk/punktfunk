@@ -470,16 +470,13 @@ jobs:
           # The gamescope companion rides the same loop (same repo, same channel).
           cp -f dist-gamescope/*.pkg.tar.zst dist/ 2>/dev/null || true
           for pkg in dist/*.pkg.tar.zst; do
-            echo "uploading $pkg"
             NAME=$(bsdtar -xOf "$pkg" .PKGINFO | sed -n 's/^pkgname = //p')
             VER=$(bsdtar -xOf "$pkg" .PKGINFO | sed -n 's/^pkgver = //p')
             ARCH=$(bsdtar -xOf "$pkg" .PKGINFO | sed -n 's/^arch = //p')
-            # A re-tagged release re-fires this workflow and the registry 409s on duplicate
-            # package versions — delete any prior copy first (404 on the first publish is fine).
-            curl -fsS -o /dev/null --user "enricobuehler:$TOKEN" -X DELETE \
-              "https://$REGISTRY/api/packages/$OWNER/arch/$REPO/$NAME/$VER/$ARCH" || true
-            curl -fsS --user "enricobuehler:$TOKEN" --upload-file "$pkg" \
-              "https://$REGISTRY/api/packages/$OWNER/arch/$REPO"
+            sh scripts/ci/publish-package.sh \
+              "https://$REGISTRY/api/packages/$OWNER/arch/$REPO/$NAME/$VER/$ARCH" \
+              "https://$REGISTRY/api/packages/$OWNER/arch/$REPO" \
+              "$pkg"
           done
           echo "published to $OWNER/arch/$REPO"
 

@@ -22,6 +22,8 @@ const PAD: f64 = 14.0;
 const ICON: f64 = 20.0;
 /// Two lines of a label, from one middle to the next, and from the label's last to the value's.
 const LINE: f64 = 17.5;
+/// How small a label gets for a long word, a share of its size.
+const LEAST_LABEL: f64 = 0.75;
 const VALUE: f64 = 20.0;
 /// The lines of a tile, the label's and the value's: a tile of either size has room for no more.
 const LINES: usize = 3;
@@ -162,6 +164,15 @@ impl Face {
     ) {
         let ink = |tone| ui.ink(if self.off { Tone::OFF } else { tone });
         let (label, value) = (fonts.at(Type::STRONG, k), fonts.at(Type::NOTE, k));
+        // A word that is wider than the tile makes its label smaller. Else it would break in the middle.
+        let words = self.label.split_whitespace();
+        let widest = words.map(|w| label.measure(w)).fold(0.0, f32::max);
+        let share = match f64::from(widest) <= room {
+            true => 1.0,
+            // A size is not exactly a share of another's width.
+            false => ((room - k) / f64::from(widest)).max(LEAST_LABEL),
+        };
+        let label = fonts.at(Type::STRONG, k * share);
         let most = LINES - usize::from(self.value.is_some());
         let lines = wrapped(&self.label, most, room as f32, |t| label.measure(t));
         let values = self.value.as_ref().map_or_else(Vec::new, |text| {
@@ -206,7 +217,38 @@ fn wrapped(text: &str, most: usize, room: f32, measure: impl Fn(&str) -> f32) ->
 
 #[cfg(test)]
 mod tests {
-    use super::wrapped;
+    use super::*;
+
+    /// A long word stays whole on a narrow tile, and a short one keeps its size.
+    #[test]
+    fn a_long_word_makes_its_label_smaller() {
+        let fonts = crate::theme::test_fonts(&[]);
+        let rect = Rect::from_wh(150.0, 118.0);
+        let said = |label: &str| {
+            let face = Face {
+                icon: crate::icons::PLUS,
+                label: label.to_owned(),
+                value: None,
+                flat: false,
+                on: false,
+                ending: false,
+                opened: false,
+                off: false,
+                loading: false,
+            };
+            let canvas = skia_safe::utils::new_null_canvas();
+            crate::textprobe::begin();
+            let at = (PAD, 122.0);
+            face.words(&canvas, &Frame::default(), &fonts, rect, at, 1.0);
+            crate::textprobe::end()
+        };
+        let long = said("Schnellzugriffsmenü");
+        let texts: Vec<_> = long.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["Schnellzugriffsmenü"]);
+        assert!(long[0].x1 <= 136.0, "{:?}", long[0]);
+        let high = |label| said(label).iter().map(|r| r.y1 - r.y0).fold(0.0, f32::max);
+        assert!(high("Schnell") > high("Schnellzugriffsmenü"));
+    }
 
     /// A long label takes two lines, and the second keeps every word that is left.
     #[test]
