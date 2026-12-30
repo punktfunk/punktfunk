@@ -56,6 +56,8 @@ pf-vr = { path = "../pf-vr" }
 # trait. The host's nvenc/qsv/vulkan-encode/pyrowave features forward here (see [features]); the
 # encoder deps (the NVENC SDK, openh264, pyrowave-sys) are declared in pf-encode and its sub-crates.
 pf-encode = { path = "../pf-encode" }
+# The HEVC header recode a GameStream session runs on a narrow picture count.
+pf-bitstream = { path = "../../codec/pf-bitstream" }
 # Frame capture backends behind one Capturer trait. The facade (src/capture.rs, and
 # src/windows/idd.rs for the Windows opens) hands it the pre-resolved encode facts and, on
 # Windows, the driver-control closures, so the edge stays one-way.
@@ -206,6 +208,8 @@ tempfile = "3"
 punktfunk-ffi = { path = "../../client/punktfunk-ffi", features = ["quic"] }
 # Codecs to offer on a Windows box with no GPU.
 pf-encode = { path = "../pf-encode", features = ["test-support"] }
+# HEVC streams with a narrow and a wide picture count, for the GameStream recode's tests.
+pf-bitstream = { path = "../../codec/pf-bitstream", features = ["test-vectors"] }
 # The scripted `FakeCapturer` the stream-loop tests drive.
 pf-capture = { path = "../pf-capture", features = ["test-support"] }
 # The invite server's logic, which the registration tests run against.

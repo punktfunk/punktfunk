@@ -5080,6 +5080,7 @@ dependencies = [
  "omur",
  "opus",
  "pf-audio",
+ "pf-bitstream",
  "pf-capture",
  "pf-client-core",
  "pf-clipboard",
