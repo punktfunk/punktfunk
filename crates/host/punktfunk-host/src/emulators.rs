@@ -534,7 +534,7 @@ pub fn install(id: &str, progress: &dyn hermir::progress::Progress) -> hermir::R
     crate::plugins::open_for_players(&home);
     let row = match box_flatpak(emulator.entry()).filter(|_| box_wide()) {
         Some(app) => install_box_wide(&h, id, app)?,
-        None if box_wide() => install_box_archive(&h, id)?,
+        None if box_wide() => install_box_archive(&h, id, true)?,
         None => as_store(id, || emulator.install(progress))?,
     };
     std::fs::create_dir_all(&home).map_err(|e| hermir::Error::Io {
@@ -547,9 +547,10 @@ pub fn install(id: &str, progress: &dyn hermir::progress::Progress) -> hermir::R
 }
 
 /// Removes the managed copy where its row says it went: a box-wide copy through the seat
-/// supervisor, where every account keeps its data, `purge` or not. Any other purge deletes the
-/// emulator's folder whole and never through a link in it. Any other remove opens `app` to
-/// players again first, so a folder moved in with its own ACL is theirs, then runs as
+/// supervisor, where every account keeps its data, `purge` or not. With seats turned off no
+/// supervisor runs, and a system Flatpak goes as this account may remove it. Any other purge
+/// deletes the emulator's folder whole and never through a link in it. Any other remove opens
+/// `app` to players again first, so a folder moved in with its own ACL is theirs, then runs as
 /// [`as_store`] lets it.
 pub fn remove(id: &str, purge: bool) -> hermir::Result<()> {
     let h = open()?;
@@ -559,7 +560,7 @@ pub fn remove(id: &str, purge: bool) -> hermir::Result<()> {
             exe: hermir::Exe::FlatpakRun(app),
             installation: Some(hermir::FlatpakInstallation::System),
             ..
-        }) => {
+        }) if box_wide() => {
             supervisor(id, Command::RemoveFlatpak { id: app })?;
             let _lock = h.store().lock()?;
             h.store().forget(id)
@@ -615,11 +616,16 @@ fn install_box_wide(h: &Hermir, id: &str, app: &str) -> hermir::Result<Installed
     Ok(row)
 }
 
-/// `id`'s archive build installed for every account by the seat supervisor, or updated when it
-/// is there, and recorded here as the supervisor answered it, so it updates and shows like a
-/// copy of this account's own. This account's own copy goes; its data is in this account's home.
-fn install_box_archive(h: &Hermir, id: &str) -> hermir::Result<Installed> {
-    let row = match supervisor(id, Command::InstallEmulator { id: id.into() })? {
+/// `id`'s archive build installed for every account by the seat supervisor, updated when it is
+/// there, or placed again with `reinstall`. Recorded here as the supervisor answered it, so it
+/// updates and shows like a copy of this account's own. This account's own copy goes; its data
+/// is in this account's home.
+fn install_box_archive(h: &Hermir, id: &str, reinstall: bool) -> hermir::Result<Installed> {
+    let install = Command::InstallEmulator {
+        id: id.into(),
+        reinstall,
+    };
+    let row = match supervisor(id, install)? {
         CommandResult::Emulator { row: Some(row), .. } => row,
         other => return Err(place(id, format!("the seat supervisor answered {other:?}"))),
     };
@@ -748,7 +754,7 @@ fn update_all() {
         let _held = archive.then(|| Updating::begin(id));
         let updated = match &row.exe {
             hermir::Exe::FlatpakRun(app)
-                if row.installation == Some(hermir::FlatpakInstallation::System) =>
+                if box_wide() && row.installation == Some(hermir::FlatpakInstallation::System) =>
             {
                 update_box_wide(&h, id, app, &row)
             }
@@ -813,7 +819,7 @@ fn update_box_wide(
 /// A box-wide archive copy's update, which the seat supervisor holds back while anyone plays
 /// it; `Some` when the release moved or the copy moved box-wide.
 fn update_box_archive(h: &Hermir, id: &str, row: &Installed) -> hermir::Result<Option<Installed>> {
-    let fresh = install_box_archive(h, id)?;
+    let fresh = install_box_archive(h, id, false)?;
     let moved = !boxed(row) || fresh.release != row.release || fresh.version != row.version;
     Ok(moved.then_some(fresh))
 }
@@ -829,8 +835,11 @@ fn in_use(id: &str) -> bool {
         .is_empty()
 }
 
-/// One Flatpak change by the seat supervisor; its refusal is `id`'s, in its words.
+/// One box-wide change by the seat supervisor, which refuses a second one meanwhile: this host's
+/// wait their turn here. Its refusal is `id`'s, in its words.
 fn supervisor(id: &str, command: Command) -> hermir::Result<CommandResult> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     crate::seats::call(command).map_err(|e| place(id, e.message))
 }
 

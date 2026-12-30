@@ -75,10 +75,11 @@ needs `CAP_SYS_ADMIN`, and the daemon's unit has no such capability.
 ## Box-wide emulators
 
 hermir is the library that installs and sets up emulators for Punktfunk, from a catalog of its own.
-`install_emulator {id}` has it install an emulator of that catalog under `emulators/`, or update
-the copy that is there. The build is an AppImage or an archive from the emulator's GitHub
-releases. `remove_emulator {id}` removes the copy. Both answer `emulator {id, row}`, where `row`
-is hermir's record of the copy as JSON. A removal's answer has no `row`.
+`install_emulator {id, reinstall?}` has it install an emulator of that catalog under `emulators/`,
+or update the copy that is there. With `reinstall` it downloads and places the copy again. The build
+is an AppImage or an archive from the emulator's GitHub releases. `remove_emulator {id}` removes the
+copy. Both answer `emulator {id, row}`, where `row` is hermir's record of the copy as JSON. A
+removal's answer has no `row`.
 
 The system user `punktfunk-emulators` owns that folder, mode `0755`, and runs each change. The
 daemon creates the user at the first install, and runs `punktfunk-seats install-emulator <id>` as

@@ -175,7 +175,7 @@ pub trait PlatformBackend: Send + Sync + 'static {
 
     /// Install the catalog emulator `id`, already checked, for every account on the box, or
     /// update it, and answer hermir's row for the copy as JSON.
-    fn install_emulator(&self, _id: &str) -> Result<String, BackendError> {
+    fn install_emulator(&self, _id: &str, _reinstall: bool) -> Result<String, BackendError> {
         Err(no_box_emulators())
     }
 

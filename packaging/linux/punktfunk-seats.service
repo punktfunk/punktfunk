@@ -48,7 +48,7 @@ ReadWritePaths=-/sys/bus/usb/drivers/usb -/sys/bus/hid/drivers -/sys/devices
 # first open of /dev/cuse still autoloads cuse; the kernel runs that modprobe, not this unit.
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictRealtime=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes

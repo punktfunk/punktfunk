@@ -3,7 +3,7 @@
 //!
 //! The id is checked before it gets here ([`crate::ipc::valid_flatpak_id`]).
 
-use super::{output, run};
+use super::{output, run, run_named};
 use crate::backend::BackendError;
 
 const FLATHUB: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
@@ -11,10 +11,12 @@ const CODE: &str = "flatpak_failed";
 
 /// A Flatpak change in a unit of its own. Flatpak runs its triggers and an app's extra data in
 /// `bwrap`, which as root needs `CAP_SYS_ADMIN`, and this daemon's unit has no such capability.
+/// A failure names the `flatpak` command, whose words a person reads beside the emulator.
 fn change(args: &[&str]) -> Result<String, BackendError> {
     let mut argv = vec!["--quiet", "--wait", "--pipe", "--collect", "flatpak"];
     argv.extend(args);
-    run(CODE, "systemd-run", &argv)
+    let named = format!("flatpak {}", args.first().unwrap_or(&""));
+    run_named(CODE, &named, "systemd-run", &argv)
 }
 
 /// Installs the app `id` from Flathub, or updates it when it is there, adding the remote first if
@@ -38,8 +40,9 @@ pub(super) fn install(id: &str) -> Result<Option<String>, BackendError> {
         "flathub",
         id,
     ])?;
-    let info = run(CODE, "flatpak", &["info", "--system", id]);
-    Ok(info.ok().as_deref().and_then(version))
+    let columns = "--columns=application,version";
+    let list = run(CODE, "flatpak", &["list", "--system", "--app", columns]);
+    Ok(list.ok().and_then(|list| version(&list, id)))
 }
 
 /// Uninstalls the app `id`; one that is already gone counts as removed, so the caller's record of
@@ -62,11 +65,12 @@ pub(super) fn remove(id: &str) -> Result<(), BackendError> {
     }
 }
 
-/// The `Version:` line of `flatpak info`, when it has one.
-fn version(info: &str) -> Option<String> {
-    info.lines()
-        .find_map(|line| line.trim().strip_prefix("Version:"))
-        .map(|v| v.trim().to_owned())
+/// `id`'s version in a `flatpak list` of applications and versions, when it has one. A list has
+/// no labels: `flatpak info` prints its own in the system's language.
+fn version(list: &str, id: &str) -> Option<String> {
+    let mut rows = list.lines().filter_map(|line| line.split_once('\t'));
+    rows.find(|(app, _)| app.trim() == id)
+        .map(|(_, v)| v.trim().to_owned())
         .filter(|v| !v.is_empty())
 }
 
@@ -92,7 +96,8 @@ mod tests {
         super::remove("org.ppsspp.PPSSPP").unwrap();
         drop(gone);
         let _stays = fake::install(|program, _| (i32::from(program != "flatpak"), String::new()));
-        assert!(super::remove("org.ppsspp.PPSSPP").is_err());
+        let error = super::remove("org.ppsspp.PPSSPP").unwrap_err();
+        assert!(error.message.starts_with("flatpak uninstall: "));
     }
 
     #[test]
@@ -107,10 +112,13 @@ mod tests {
     }
 
     #[test]
-    fn the_version_is_the_info_s_version_line() {
-        let info = "\nPCSX2 - PlayStation 2 Emulator\n\n          ID: net.pcsx2.PCSX2\n         Ref: app/net.pcsx2.PCSX2/x86_64/stable\n     Version: v2.2.0\n      Branch: stable\n";
-        assert_eq!(super::version(info).as_deref(), Some("v2.2.0"));
-        assert_eq!(super::version("ID: a.b\nVersion: \n"), None);
-        assert_eq!(super::version(""), None);
+    fn the_version_is_the_app_s_own_row() {
+        let list = "net.pcsx2.PCSX2\tv2.2.0\norg.ppsspp.PPSSPP\t\n";
+        assert_eq!(
+            super::version(list, "net.pcsx2.PCSX2").as_deref(),
+            Some("v2.2.0")
+        );
+        assert_eq!(super::version(list, "org.ppsspp.PPSSPP"), None);
+        assert_eq!(super::version(list, "net.pcsx2"), None);
     }
 }
