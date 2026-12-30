@@ -270,6 +270,8 @@ fn hostname_string() -> String {
 
 /// Raw machine hostname — no `PUNKTFUNK_HOST_NAME`, no display sanitizing.
 /// Certificate SAN and DNS-ish consumers want this, not [`hostname_string`].
+/// `punktfunk-host` is the same on every machine: two hosts that fall back to it answer for
+/// one mDNS name.
 pub(crate) fn machine_hostname() -> String {
     #[cfg(target_os = "windows")]
     if let Some(n) = std::env::var_os("COMPUTERNAME") {
@@ -282,6 +284,7 @@ pub(crate) fn machine_hostname() -> String {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+        .or_else(punktfunk_core::client::os_hostname)
         .unwrap_or_else(|| "punktfunk-host".to_string())
 }
 
@@ -373,6 +376,13 @@ pub(crate) static CONFIG_DIR_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Mac has a name of its own. Two hosts with the fallback name answer for one mDNS name.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_host_is_named_after_the_machine() {
+        assert_ne!(machine_hostname(), "punktfunk-host");
+    }
 
     /// Scoped `PUNKTFUNK_CONFIG_DIR` override, restored on drop even if an
     /// assertion panics. These tests write identity files and must never
