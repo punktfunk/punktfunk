@@ -32,7 +32,7 @@
 	"android_lib_error_host_unpaired": "this host isn't paired",
 	"android_lib_error_no_identity": "this device has no identity yet",
 	"android_ring_screens": "Screens",
-	"android_ring_screens_note": "Dual-screen handhelds: the panel below, the picture below, or across both",
+	"android_ring_screens_note": "Where the picture goes with a second screen, display glasses or a monitor",
 	"android_ring_keyboard_not_granted": "The host doesn't allow keyboard input in this stream",
 	"android_ring_send_text_unsupported": "This host doesn't accept typed text",
 	"android_hdr_unsupported_hint": "This display can't show HDR10, so streams stay in SDR.",

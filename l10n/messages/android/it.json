@@ -32,7 +32,7 @@
 	"android_lib_error_host_unpaired": "questo host non è associato",
 	"android_lib_error_no_identity": "questo dispositivo non ha ancora un’identità",
 	"android_ring_screens": "Schermi",
-	"android_ring_screens_note": "Dispositivi portatili a doppio schermo: pannello sotto, immagine sotto o su entrambi",
+	"android_ring_screens_note": "Dove va l’immagine con un secondo schermo, occhiali video o un monitor",
 	"android_ring_keyboard_not_granted": "L’host non consente l’input da tastiera durante questo streaming",
 	"android_ring_send_text_unsupported": "Questo host non accetta testo digitato",
 	"android_hdr_unsupported_hint": "Questo schermo non può mostrare HDR10, quindi lo streaming resta in SDR.",
