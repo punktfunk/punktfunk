@@ -114,8 +114,9 @@ export const Home: Story = {
 				))}
 				sessions={
 					<RecentSessionsCard
-						sessions={[{ ...lastSession, client_name: "MacBook Air" }]}
-						recordings={[]}
+						past={[
+							{ sessions: [{ ...lastSession, client_name: "MacBook Air" }] },
+						]}
 					/>
 				}
 			/>

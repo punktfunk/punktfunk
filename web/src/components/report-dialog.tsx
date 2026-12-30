@@ -71,13 +71,13 @@ export const ReportContent: FC<{
 	</DialogContent>
 );
 
-/** Downloads the diagnostics file, about `session` or about the host. */
-export const useDiagnosticsDownload = (session?: number) => {
+/** Downloads the diagnostics file, about `session`, on `seat` when it ran there, or the host. */
+export const useDiagnosticsDownload = (session?: number, seat?: string) => {
 	const [working, setWorking] = useState(false);
 	const onDownload = async () => {
 		setWorking(true);
 		try {
-			await downloadDiagnostics(session);
+			await downloadDiagnostics(session, seat);
 		} catch {
 			toast.error(m.logs_export_all_failed());
 		} finally {
@@ -89,15 +89,17 @@ export const useDiagnosticsDownload = (session?: number) => {
 
 /**
  * "Report a problem": the file to attach, the device's log when it is missing from that file, and
- * the bug form. `session` is a finished session; without one the file is about the host.
+ * the bug form. `session` is a finished session, on `seat` when a seat's host ran it; without one
+ * the file is about the host.
  */
 export const ReportButton: FC<{
 	session?: SessionSummary;
+	seat?: string;
 	size?: "sm";
 	className?: string;
-}> = ({ session, size, className }) => {
+}> = ({ session, seat, size, className }) => {
 	const [open, setOpen] = useState(false);
-	const { working, onDownload } = useDiagnosticsDownload(session?.id);
+	const { working, onDownload } = useDiagnosticsDownload(session?.id, seat);
 	// Polled while the dialog is open: its text asks for the device's log.
 	const sent = useClientLogsList({
 		query: { enabled: open, refetchInterval: 3_000 },

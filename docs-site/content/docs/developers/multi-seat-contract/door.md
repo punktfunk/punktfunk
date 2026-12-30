@@ -74,6 +74,11 @@ A path that contains a `.` or `..` segment is never passed on.
   `webtransport` and `ipv6`. Every other row is the owner's host's.
 - `status` lists every seat's sessions, games and downloads for the operator. Each row has a `seat`
   field, which names the profile whose host runs it.
+- `diagnostics/export` with `seat=<profile>` is the file of that profile's seat host. The door adds its
+  own log and the device logs, which only it keeps. An export about no session also has the log of
+  each seat that runs, as `seats/<seat>.log`.
+- Past sessions (`session/last`) and performance recordings (`stats/*`) are each host's own. The console
+  reads a seat's through `profiles/<id>/proxy/…`.
 - When the door passes a device's call on, it names the device in the header `X-Punktfunk-Device`. A
   seat host accepts that header only with its admin token and only for a device paired there. It then
   allows what that device's access level allows.
