@@ -20,6 +20,9 @@ use std::rc::Rc;
 const LETTER_ROOM: f64 = size::LETTER + space::GRID_GAP;
 /// Covers across on the narrowest screen.
 const LEAST: usize = 3;
+/// A row down counts as this many steps of the covers' arrival, so that rows follow one another instead
+/// of each rippling at once.
+const ROW_STEPS: usize = 3;
 
 /// The square of the letter, over covers of any light: near black, with the look of the console's own
 /// background in it, and white in and round it.
@@ -66,6 +69,15 @@ impl Shape {
     }
 }
 
+/// How cover `i` arrives in rows of `cols`: outward from the one at `from`.
+pub(crate) fn arrives(i: usize, from: usize, cols: usize) -> Enter {
+    let (down, across) = (
+        (i / cols).abs_diff(from / cols),
+        (i % cols).abs_diff(from % cols),
+    );
+    Enter::Cell(ROW_STEPS * down + across)
+}
+
 /// The covers of `titles` in rows, with the words of the one in focus under it.
 ///
 /// It fills the width it stands in. `on` is the title in focus, as the screen heard it from `onfocus`,
@@ -89,6 +101,8 @@ pub(crate) fn Grid(
     onfocus: EventHandler<usize>,
     onblur: Option<EventHandler<usize>>,
 ) -> Element {
+    // The covers arrive from the one in focus.
+    let first = use_hook(|| on.unwrap_or(0));
     // The width it has, and which rows of that are in view.
     let mut width = use_signal(|| 0.0);
     let mut span = use_signal(Span::default);
@@ -107,6 +121,7 @@ pub(crate) fn Grid(
                 width: shape.cover.0,
                 height: shape.cover.1,
                 words,
+                enter: arrives(i, first, cols),
                 flies_as: flies_as.clone().filter(|_| on == Some(i)),
                 onpick: move |()| onpick.call(i),
                 onfocus: move |()| onfocus.call(i),

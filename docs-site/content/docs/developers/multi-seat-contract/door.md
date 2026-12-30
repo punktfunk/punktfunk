@@ -50,7 +50,9 @@ asks the owner's host for the picture, over that host's loopback API. While that
 cover answers 404. Asking for a cover never starts the owner's session.
 
 A title's play stats are the owner's and every seat's, added up from the
-[copies beside the library](/docs/developers/multi-seat-contract/linux#play-stats).
+[copies beside the library](/docs/developers/multi-seat-contract/linux#play-stats). The time a title
+was first listed comes from the owner's host too, or from the door for a title that is
+[new since](/docs/developers/multi-seat-contract/linux#first-seen-times).
 
 ## Which calls the door answers
 

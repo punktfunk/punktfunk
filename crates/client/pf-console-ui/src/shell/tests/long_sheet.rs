@@ -1,6 +1,6 @@
 //! The hosts sheet with more hosts than it shows: its rows run on behind the title and the legend.
 
-use super::bar::{console, draw, go, home, open, press, settle};
+use super::bar::{console, draw, go, home, open, press, retrace, settle, HELD};
 use super::*;
 use crate::theme::corner;
 
@@ -161,6 +161,32 @@ fn each_row_of_a_long_sheet_rests_clear_of_the_trays() {
     assert!(behind, "the trays are there");
 }
 
+/// Up goes back the way that Down came on Home, in Settings and in a long sheet too, wide and narrow,
+/// however fast the steps come.
+#[test]
+fn up_goes_back_the_way_down_came_in_every_list() {
+    for size in [SIZE, (640, 800), (640, 400)] {
+        let d = Dump::blind(size, Some(1.0));
+        let (mut rows, _console) = super::home::with_titles(&d, &[]);
+        let (mut settings, _console) = console(home(), 2);
+        settings.switch_tab(Tab::Settings);
+        let mut sheet = hosts_sheet(9, "violet", false);
+        for s in [&mut rows, &mut settings, &mut sheet] {
+            draw(s, &d, &mut d.surface(), 40);
+        }
+        // Another size has closed it.
+        if sheet.sheet.is_none() {
+            open(&mut sheet, "host");
+            settle(&mut sheet);
+        }
+        for (s, downs) in [(&mut rows, 3), (&mut settings, 9), (&mut sheet, 9)] {
+            for frames in [1, HELD, 40] {
+                retrace(s, downs, frames);
+            }
+        }
+    }
+}
+
 /// A sheet that shows all of its hosts has no tray.
 #[test]
 fn a_sheet_that_fits_has_no_tray() {
@@ -273,6 +299,62 @@ fn a_pushed_sheet_stands_over_its_page() {
     assert_eq!((s.stack.len(), s.tab), (1, Tab::Settings));
     assert_eq!(s.picture.standing(), [page]);
     assert_eq!(on(&s), was);
+}
+
+/// Back on the tab of each page opens the device's power as a sheet over that page, which stays where it
+/// is. Its Back, and a press beside it, leave focus on the tab that it was opened from. Shut down asks once
+/// more in the sheet, and only then acts and closes it.
+#[test]
+fn power_is_a_sheet_over_the_page_of_each_tab() {
+    let (mut s, console) = console(home(), 2);
+    console.set_device_actions(crate::screens::power::actions_for_test());
+    settle(&mut s);
+    let up = |s: &Shell| matches!(s.stack[..], [_, Screen::Power(_)]);
+    let mut seen = Vec::new();
+    loop {
+        s.enter_bar();
+        settle(&mut s);
+        let (tab, on) = (s.tab, s.picture.on());
+        if seen.contains(&tab) {
+            break;
+        }
+        seen.push(tab);
+        let page = s.stack[0].view().scope();
+        for close in [true, false] {
+            press(&mut s, MenuEvent::Back);
+            assert!(up(&s), "{tab:?}");
+            assert_eq!(s.picture.strength(page), 1.0, "{tab:?}");
+            assert_eq!(s.picture.standing().len(), 2, "{tab:?}");
+            match close {
+                true => _ = press(&mut s, MenuEvent::Back),
+                false => {
+                    let (x, y, kind) = (60.0, 700.0, PointerKind::Press);
+                    s.pointer(Pointer { x, y, kind });
+                    settle(&mut s);
+                }
+            }
+            assert_eq!((s.stack.len(), s.tab), (1, tab));
+            let now = (s.on_bar(), s.picture.on());
+            assert_eq!(now, (true, on.clone()), "{tab:?}, by Back: {close}");
+        }
+        press(&mut s, MenuEvent::JumpForward);
+    }
+    assert_eq!(seen.len(), crate::shell::TABS.len());
+    s.bus.drain();
+    press(&mut s, MenuEvent::Back);
+    let last = |s: &mut Shell| {
+        press(s, MenuEvent::Move(MenuDir::Down));
+        s.focus_announcement().is_some_and(|on| on == "Shut down")
+    };
+    assert!((0..5).any(|_| last(&mut s)));
+    press(&mut s, MenuEvent::Confirm);
+    assert!(up(&s) && s.bus.drain().is_empty(), "it asks first");
+    press(&mut s, MenuEvent::Confirm);
+    let shut = ConsoleCmd::DevicePower {
+        verb: crate::DeviceVerb::ShutDown,
+        also_host: None,
+    };
+    assert!(s.stack.len() == 1 && s.bus.drain().contains(&shut));
 }
 
 /// No point of the screen carries more than two blurs. A sheet and the tray in it are two already, so

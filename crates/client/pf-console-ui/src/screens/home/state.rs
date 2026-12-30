@@ -9,7 +9,7 @@ use super::cut::{kept, Cut, From, Item};
 use super::layout::Layout;
 use super::rows::Holds;
 use super::tile::{host_says, HostCard};
-use crate::art::pictures::{Behind, Wide};
+use crate::art::pictures::{Behind, NameLine, Wide};
 use crate::art::{ArtBudget, Covers, Pic};
 use crate::glyphs::{Hint, HintKey};
 use crate::library::{LastHost, LibraryGame, LibraryPhase, LibraryShared, DESKTOP_ID};
@@ -130,7 +130,10 @@ pub(crate) struct Lead {
     pub(super) id: String,
     pub(super) icon: &'static str,
     pub(super) name: String,
-    pub(super) line: String,
+    /// The line under the name, part by part.
+    pub(super) facts: Vec<String>,
+    /// What a screen reader says after the name.
+    pub(super) spoken: String,
 }
 
 /// What the last frame drew.
@@ -156,6 +159,7 @@ pub(crate) struct Head {
     pub(super) past: [f64; 4],
     pub(super) name: String,
     pub(super) logo: Option<Pic>,
+    pub(super) has_logo: bool,
     pub(super) facts: Vec<String>,
     /// Focus is in a row under that one.
     pub(super) below: bool,
@@ -184,8 +188,8 @@ pub(crate) struct Home {
     big: Option<String>,
     /// The picture behind the page, which stays while the next one is on its way.
     pub(super) room: Behind,
-    /// The title's logo. `Some(None)`: it is on its way.
-    logo: Option<Option<Pic>>,
+    /// The title that the page is about, by its id, and the line of its name.
+    line: (String, NameLine),
     /// Counts the covers that turned out not to load.
     failed: u64,
     /// The rows that the last frame showed.
@@ -328,7 +332,7 @@ impl ScreenState for Home {
                 Some(match item {
                     Item::Tile(i) => {
                         let lead = &leads(ctx)[i];
-                        say(&lead.name, &lead.line)
+                        say(&lead.name, &lead.spoken)
                     }
                     Item::Title(i) => {
                         let title = &cut.titles[row][i];
@@ -392,11 +396,15 @@ pub(super) fn leads(ctx: &Ctx) -> Vec<Lead> {
     let desktop = || c::lib_desktop().to_owned();
     let mut leads = Vec::new();
     if !host.local {
+        let says = Some(host_says(host).0).filter(|s| !s.is_empty());
+        let [side, screen] = desktop_facts(ctx, host);
+        let spoken = [side.clone(), says, screen.clone()].into_iter().flatten();
         leads.push(Lead {
             id: DESKTOP_ID.into(),
             icon: "monitor",
             name: desktop(),
-            line: desktop_line(ctx, host),
+            spoken: spoken.collect::<Vec<_>>().join(" \u{b7} "),
+            facts: [side, screen].into_iter().flatten().collect(),
         });
         let pinned = ctx.hosts.iter().filter(|h| h.fp_hex == host.fp_hex);
         leads.extend(pinned.filter_map(|h| {
@@ -404,7 +412,8 @@ pub(super) fn leads(ctx: &Ctx) -> Vec<Lead> {
                 id: h.key.clone(),
                 icon: "monitor",
                 name: h.pin.as_ref()?.name.clone(),
-                line: desktop(),
+                facts: desktop_facts(ctx, h).into_iter().flatten().collect(),
+                spoken: desktop(),
             })
         }));
     }
@@ -413,20 +422,18 @@ pub(super) fn leads(ctx: &Ctx) -> Vec<Lead> {
             id: UPDATE.into(),
             icon: "download",
             name: c::appupdate_show().into(),
-            line: version.into(),
+            facts: vec![version.into()],
+            spoken: version.into(),
         });
     }
     leads
 }
 
-/// The other side that plays on `h`, how the host is, and the screen it streams to this device unless
-/// that is the default one.
-fn desktop_line(ctx: &Ctx, h: &HostRow) -> String {
+/// The other side that plays on `h`, and the screen it streams to this device unless that is the default
+/// one. The bar says how the host is, and a title that runs there has its badge.
+fn desktop_facts(ctx: &Ctx, h: &HostRow) -> [Option<String>; 2] {
     let screen = (h.screens.as_ref()).and_then(|t| t.card_line_under(h.screen_preset()));
-    let side = playing_side(ctx, h).map(str::to_owned);
-    let parts = [side, Some(host_says(h).0).filter(|s| !s.is_empty()), screen];
-    let parts: Vec<String> = parts.into_iter().flatten().collect();
-    parts.join(" \u{b7} ")
+    [playing_side(ctx, h).map(str::to_owned), screen]
 }
 
 /// The other side of a split window that plays on `h`, by name; the first when several do.
@@ -822,7 +829,7 @@ impl Home {
             _ => None,
         };
         let (Some(g), Some(page)) = (title, seen.page) else {
-            (self.room, self.logo) = (Behind::Nothing, None);
+            (self.room, self.line) = Default::default();
             return;
         };
         let screen = (title::whole(page, seen.k, ctx), seen.k);
@@ -831,7 +838,11 @@ impl Home {
         if behind != Behind::Waits {
             self.room = behind;
         }
-        self.logo = logo;
+        let id = &cut.games[g].id;
+        if self.line.0 != *id {
+            self.line = (id.clone(), NameLine::new(logo.clone()));
+        }
+        self.line.1.follow(logo, ctx.t);
     }
 
     /// What the page says of the title or the tile that it is about.
@@ -852,19 +863,19 @@ impl Home {
             Some((_, Item::Tile(i))) => {
                 let tile = &tiles[i];
                 let host = host().filter(|_| tile.id != UPDATE);
-                let facts = host.into_iter().chain([tile.line.clone()]);
+                let facts = host.into_iter().chain(tile.facts.iter().cloned());
                 (tile.name.clone(), facts.collect())
             }
             None => (host().unwrap_or_default(), Vec::new()),
         };
-        // The name does not show for the moment that the logo is on its way.
-        let waits = self.logo == Some(None);
+        let line = &self.line.1;
         Head {
             behind: self.room.clone(),
             flies_as,
             past: ctx.ui.past.get(),
-            name: if waits { String::new() } else { name },
-            logo: self.logo.clone().flatten(),
+            name: line.name(&name),
+            logo: line.logo(),
+            has_logo: line.high(),
             facts,
             below: at.is_some_and(|at| at.0 > 0),
         }

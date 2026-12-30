@@ -191,8 +191,8 @@ pub(crate) fn Sheet(
         glyphs,
         shape,
     };
-    // How high the screen, the card and the content are. A card that is cut short still says how high
-    // it wants to be: what is over and under its content does not change with that.
+    // How high the screen, the card and the content are. With a `height` a card that is cut short still
+    // says how high it wants to be: what is over and under its content does not change with that.
     let mut high = use_signal(|| [0.0; 3]);
     let mut hear = move |i: usize, e: Event<(f64, f64)>| {
         if clear > 0.0 {
@@ -200,7 +200,13 @@ pub(crate) fn Sheet(
         }
     };
     let [screen, whole, inner] = high();
-    let wants = height.map_or(whole, |height| whole - inner + height);
+    // Without one, a card as high as it may be under the band is cut there and wants more. Taken at that
+    // height it would fit over the band again, and each frame would undo the last one's place.
+    let below = (screen - clear) * f64::from(share);
+    let cut = height.is_none() && (whole - below).abs() < 1.0;
+    let wants = height.map_or(if cut { screen } else { whole }, |height| {
+        whole - inner + height
+    });
     let wants = wants.min(screen * f64::from(share));
     let middle = place == Place::Middle;
     let hung = place == Place::Hung && !low;
@@ -418,9 +424,8 @@ impl Painter for Scrim {
         (0.0, 0.0)
     }
 
-    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, _: f64, look: &Look) {
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, _: f64, _: &Look) {
         surface::veil(canvas, ui, rect);
-        ui.dimmed.set(ui.dimmed.get().max(look.strength));
     }
 }
 
@@ -437,6 +442,9 @@ impl Painter for Plate {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, _: &Look) {
+        // It covers the text of what it stands over.
+        #[cfg(test)]
+        crate::textprobe::layer();
         let (reach, corner) = (surface::SHEET_REACH * k as f32, self.shape.corner());
         let card = rect.with_inset((reach, reach));
         match self.video {
@@ -482,7 +490,10 @@ impl Painter for Head {
     fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
         let wide = width.map_or(f64::INFINITY, f64::from);
         let lines = self.lines(fonts, wide * k, k);
-        (0.0, sheet::top(self.shape, lines.len()) as f32)
+        (
+            0.0,
+            sheet::top(self.shape, lines.len(), self.tag.is_some()) as f32,
+        )
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {

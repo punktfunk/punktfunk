@@ -76,6 +76,13 @@ impl Drawn for Flow {
 type Bed = Testbed<Hosted<Flow>>;
 
 fn bed(n: usize) -> Bed {
+    let mut bed = new_bed(n);
+    bed.settle();
+    bed
+}
+
+/// A page before its first frame.
+fn new_bed(n: usize) -> Bed {
     let mut bed = Testbed::new(
         Hosted::of(Flow {
             titles: titles(0..n),
@@ -87,7 +94,6 @@ fn bed(n: usize) -> Bed {
     );
     // The line glides under Reduce Motion too.
     bed.jumps = true;
-    bed.settle();
     bed
 }
 
@@ -109,6 +115,42 @@ fn the_current_cover_stands_in_the_middle() {
     assert!(smaller, "{after:?} {now:?}");
     let (plate, _) = bed.screen.tree().plate_rect().expect("a plate");
     assert!(plate.contains(now), "{plate:?} {now:?}");
+}
+
+/// The covers come one after another, the current one first, and are all there once the last one can be.
+#[test]
+fn the_covers_arrive_outward_from_the_current_one() {
+    let mut there = bed(40);
+    let at = ["t0", "t1", "t2"].map(|t| {
+        let at = there.screen.tree().drawn(t).expect("it shows");
+        (at.center_x() as i32, at.center_y() as i32)
+    });
+    let light = |bed: &mut Bed| {
+        bed.surface.canvas().clear(skia_safe::Color::BLACK);
+        bed.frames(1);
+        let px = bed.surface.peek_pixels().expect("a raster");
+        at.map(|at| {
+            let c = skia_safe::Color4f::from(px.get_color(at));
+            c.r + c.g + c.b
+        })
+    };
+    let rest = light(&mut there);
+    let mut bed = new_bed(40);
+    bed.dt = 0.01;
+    // The focus plate stands before the first cover does.
+    let from = light(&mut bed);
+    assert_eq!(from[1..], [0.0; 2]);
+    let mut half = [None; 3];
+    let all = crate::anim::entrances::CARDS;
+    for frame in 0..((all.cap + all.window) / bed.dt).ceil() as usize {
+        let now = light(&mut bed);
+        for i in 0..3 {
+            half[i] = half[i].or((now[i] > (from[i] + rest[i]) / 2.0).then_some(frame));
+        }
+    }
+    let half = half.map(|h| h.expect("it came"));
+    assert!(half.windows(2).all(|w| w[0] < w[1]), "{half:?}");
+    assert_eq!(light(&mut bed), rest);
 }
 
 /// A press beside the middle only brings that cover there, and one on the current cover is OK.

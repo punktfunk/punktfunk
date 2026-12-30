@@ -4,6 +4,7 @@ use super::bar::{console, draw, go, home, settle};
 use super::*;
 use crate::render::{Look, Painter};
 use crate::screens::licenses::LicensesScreen;
+use crate::theme::Width;
 use crate::view::shell::Field;
 
 const SIZE: (i32, i32) = (1280, 800);
@@ -23,8 +24,21 @@ fn licences() -> Screen {
     Screen::Licenses(Hosted::of(LicensesScreen::new(&mut Outbox::default())))
 }
 
+/// Every cue by its name, a long list of rows.
+fn cues() -> Screen {
+    Screen::Feel(Hosted::of(crate::screens::feel::FeelScreen))
+}
+
+/// A preset's settings, which are a page over Settings.
+fn preset() -> Screen {
+    use crate::screens::preset::PresetEdit;
+    let edit = PresetEdit::new("p1".into(), "Gaming rig".into(), Default::default());
+    Screen::PresetEdit(Hosted::of(edit))
+}
+
 /// How far the last frame, on `surface`, is from the background alone at the most, 0–255, in the lower
-/// quarter and the upper quarter of the screen beside the rows.
+/// quarter and the upper quarter of the screen beside the rows. Under a title the background is blurred
+/// as much as the frame is there: that alone moves a colour where the background bends.
 fn off_the_field(s: &Shell, surface: &mut skia_safe::Surface) -> u8 {
     let (w, h) = SIZE;
     let mut alone = skia_safe::surfaces::raster_n32_premul(SIZE).unwrap();
@@ -35,6 +49,15 @@ fn off_the_field(s: &Shell, surface: &mut skia_safe::Surface) -> u8 {
     let fonts = crate::theme::test_fonts(&[]);
     let all = Rect::from_wh(w as f32, h as f32);
     Field(s.scene()).paint(alone.canvas(), &s.ui, &fonts, all, s.last_k, &look);
+    let band = crate::blur::Band {
+        edge: 0.0,
+        clear: TOP_BAND as f32 + s.reach.get().0,
+        sigma: 14.0,
+        over: 0.0,
+    };
+    let deep = Rect::from_wh(w as f32, band.clear);
+    let band = band.ramped(crate::widgets::TRAY_RAMP as f32);
+    crate::blur::backdrop(alone.canvas(), &s.ui, deep, band);
     let (frame, field) = (surface.peek_pixels().unwrap(), alone.peek_pixels().unwrap());
     let rows = (0..h / 4).chain(h - h / 4..h);
     let off = rows.flat_map(|y| [BESIDE, w - BESIDE].map(|x| (x, y)));
@@ -96,8 +119,10 @@ fn a_tray_never_flashes_on_a_push_or_a_pop() {
         let style = crate::screens::style::StyleScreen::at(crate::screens::style::Part::Background);
         Screen::Style(Hosted::of(style))
     };
-    for page in ["licences", "details", "background"] {
+    let pages = ["licences", "details", "background"];
+    for (page, still) in pages.into_iter().flat_map(|p| [(p, false), (p, true)]) {
         let mut s = settings("violet");
+        s.settings.reduce_motion = still;
         settle(&mut s);
         (0..8).for_each(|_| _ = go(&mut s, MenuDir::Down));
         let to = match page {
@@ -112,7 +137,7 @@ fn a_tray_never_flashes_on_a_push_or_a_pop() {
                 let far: Vec<f32> = frames.iter().map(at).collect();
                 let on = (far[far.len() - 1] - far[0]).signum();
                 let back = far.windows(2).find(|w| (w[1] - w[0]) * on < -0.01);
-                assert_eq!(back, None, "{page} {way}: {far:?}");
+                assert_eq!(back, None, "{page} {way}, {still}: {far:?}");
             }
         }
     }
@@ -266,6 +291,196 @@ fn the_legend_lies_on_the_full_blur() {
     }
 }
 
+/// The five sizes that the console is judged at, with their scales.
+const SIZES: [((i32, i32), f64); 5] = [
+    ((1280, 800), 1.0),
+    ((710, 800), 1.0),
+    ((960, 540), 0.9),
+    ((780, 1688), 2.0),
+    ((2130, 2400), 3.0),
+];
+
+const NAME: &str = "Living Room PC";
+/// A name that takes two lines.
+const LONG: &str = "Living room television with the projector";
+
+/// The page of a host called `name`, scrolled down in a section that is longer than any screen, and
+/// whether its sections stand across, over the rows, or down beside them.
+fn on_a_host(d: &Dump, name: &str) -> (Shell, ConsoleShared, bool) {
+    let (mut s, console) = super::host_page::full(d);
+    s.sync();
+    let mut hosts = super::host_page::with_monitors(&s.hosts, 16);
+    hosts[0].name = name.into();
+    console.set_hosts(hosts);
+    s.sync();
+    let host = crate::screens::card_menu::CardMenu::host_details(&s.hosts[0]);
+    draw(&mut s, d, &mut d.surface(), 20);
+    s.push_screen(Screen::CardMenu(Hosted::of(host)));
+    settle(&mut s);
+    let across = Width::of(f64::from(d.w) / s.last_k) == Width::Narrow;
+    let (along, into) = match across {
+        true => (MenuDir::Right, MenuDir::Down),
+        false => (MenuDir::Down, MenuDir::Right),
+    };
+    let Some(Screen::CardMenu(page)) = s.stack.last_mut() else {
+        panic!("the host's page is up");
+    };
+    page.tree().focus_on("sections", &mut |_, _| false);
+    let steps = [along, into].into_iter().chain([MenuDir::Down; 12]);
+    steps.for_each(|to| _ = go(&mut s, to));
+    (s, console, across)
+}
+
+/// A title lies on the full blur down to its last line once rows are under it: one with no line under
+/// it, one with its facts, and a long name on two lines with those. What stands beside the rows stands
+/// on the tray, and so do the sections of a narrow screen.
+#[test]
+fn a_title_lies_on_the_full_blur() {
+    for (size, k) in SIZES {
+        for name in ["", NAME, LONG] {
+            let d = Dump::blind(size, Some(k));
+            let (mut s, _console, across) =
+                on_a_host(&d, if name.is_empty() { LONG } else { name });
+            if name.is_empty() {
+                s.push_screen(licences());
+                settle(&mut s);
+                (0..2).for_each(|_| _ = go(&mut s, MenuDir::Right));
+            }
+            crate::render::frame_begins();
+            crate::textprobe::begin();
+            draw(&mut s, &d, &mut d.surface(), 1);
+            let said = crate::textprobe::end();
+            let page = s.stack.last().unwrap().view().scope();
+            let last = s.picture.title_foot(page).expect("it has a title") - 1.0;
+            let at = |y: f32| crate::blur::sigma_at((size.0 / 2, y as i32));
+            let full = (14.0 * k) as f32;
+            for y in [1.0, last / 2.0, last] {
+                assert!(
+                    at(y) > 0.99 * full,
+                    "{name:?} at {size:?}: {} at {y}",
+                    at(y)
+                );
+            }
+            let ends = (TOP_BAND * k) as f32 + s.reach.get().0;
+            assert!(
+                at(ends - 1.0) < 1.0 && at(ends + 1.0) == 0.0,
+                "{name:?} at {size:?}"
+            );
+            let layer = |word: &str| said.iter().find(|r| r.text == word).map(|r| r.layer);
+            if !name.is_empty() {
+                let (rows, section) = (layer("Monitor 6"), layer("Overview"));
+                assert!(
+                    rows.is_some() && section > rows,
+                    "{size:?}: {rows:?}, {section:?}"
+                );
+                let under = at((TOP_BAND * k) as f32 + (18.0 * k) as f32);
+                assert!(!across || under > 0.3 * full, "{size:?}: {under}");
+            }
+        }
+    }
+}
+
+/// How much the blur of the last frame changes at the most from one of `rows` to the next, σ a pixel, at
+/// the side of a screen `w` wide, where nothing but the trays blurs.
+fn steepest(rows: std::ops::Range<i32>, w: i32) -> f32 {
+    let at = |y| crate::blur::sigma_at((w / 200, y));
+    rows.map(|y| (at(y + 1) - at(y)).abs()).fold(0.0, f32::max)
+}
+
+/// The blur of each tray grows as gently as that of the bar over a list, whatever the page and wherever
+/// it is scrolled to: a steeper one smears a row within one line.
+#[test]
+fn every_tray_is_as_gentle_as_the_bars() {
+    use crate::screens::home::tests::gallery;
+    let pages = [
+        "settings",
+        "host",
+        "long name",
+        "licences",
+        "preset",
+        "cues",
+        "access",
+        "background",
+        "shortcuts",
+        "typing",
+        "controllers",
+        "home",
+        "picture",
+        "title",
+        "games",
+        "games of a host",
+        "update",
+    ];
+    let mut bars = 0.0_f32;
+    let mut steep = Vec::new();
+    for (size, k) in SIZES {
+        let d = Dump::blind(size, Some(k));
+        for page in pages {
+            let (mut s, _console) = match page {
+                "host" | "long name" => {
+                    let name = if page == "host" { NAME } else { LONG };
+                    let (s, console, _) = on_a_host(&d, name);
+                    (s, console)
+                }
+                "picture" | "title" => super::title::on_home(&d, &[], true),
+                "home" | "games" | "games of a host" => super::title::on_home(&d, &[], false),
+                _ => console(home(), 2),
+            };
+            s.settings.reduce_motion = true;
+            draw(&mut s, &d, &mut d.surface(), 2);
+            match page {
+                "settings" => s.switch_tab(Tab::Settings),
+                "controllers" => s.switch_tab(Tab::Players),
+                "games" => s.switch_tab(Tab::Games),
+                "title" => s.handle_menu(MenuEvent::Tertiary).is_some(),
+                _ => false,
+            };
+            let to = match page {
+                "licences" => Some(licences()),
+                "preset" => Some(preset()),
+                "cues" => Some(cues()),
+                "update" => Some(Screen::Update(Hosted::of(Default::default()))),
+                "access" => Some(Screen::Grants(Hosted::of(Default::default()))),
+                "background" => Some(Screen::Style(Hosted::of(
+                    crate::screens::style::StyleScreen::at(crate::screens::style::Part::Background),
+                ))),
+                "shortcuts" => {
+                    let (ctx, _) = s.ctx_and_top();
+                    let scope = crate::screens::preset::Scope::Global;
+                    let page = crate::screens::shortcuts::ShortcutsScreen::new(&ctx, scope);
+                    Some(Screen::Shortcuts(Hosted::of(page)))
+                }
+                "typing" => Some(Screen::AddHost(Hosted::of(
+                    crate::screens::add_host::AddHost::new(),
+                ))),
+                "games of a host" => Some(Screen::Library(LibraryScreen::new(&hosts()[0]))),
+                _ => None,
+            };
+            if let Some(to) = to {
+                s.push_screen(to);
+            }
+            draw(&mut s, &d, &mut d.surface(), 2);
+            if page.starts_with("games") {
+                s.library.set_games(&s.library.req(), gallery::games(&[]));
+            }
+            for steps in [0, 1, 3, 30] {
+                (0..steps).for_each(|_| _ = s.handle_menu(MenuEvent::Move(MenuDir::Down)));
+                draw(&mut s, &d, &mut d.surface(), 12);
+                crate::render::frame_begins();
+                draw(&mut s, &d, &mut d.surface(), 1);
+                if page == "settings" && size == SIZES[0].0 {
+                    bars = bars.max(steepest(0..size.1 / 2, size.0));
+                }
+                let most = steepest(0..size.1 - 1, size.0);
+                if most > bars * 1.01 {
+                    steep.push(format!("{page} at {size:?}, {steps} down: {most}"));
+                }
+            }
+        }
+    }
+    assert!(bars > 0.0 && steep.is_empty(), "{bars}: {steep:#?}");
+}
+
 /// The trays for a look: Settings at the top of its list and half way down, the licences, how those come,
 /// and Home on its rows and as one picture. Variables as [`Dump`] reads them.
 #[test]
@@ -301,7 +516,7 @@ fn dump_trays() {
 }
 
 /// A sheet of a page with a title dims all of the screen alike in each frame, also the band that the
-/// title stands on, where the field covers what scrolls up.
+/// title stands on.
 #[test]
 fn a_sheet_dims_the_title_band_as_the_page() {
     use crate::screens::ring_editor::RingEditorScreen;
@@ -378,5 +593,31 @@ fn a_sheet_in_games_dims_the_bar_as_the_page() {
             assert!(alike, "{size:?}, pushed {pushed}, frame {n}: {share:?}");
             assert!(n < 39 || page < 0.7, "the sheet is up: {page}");
         }
+    }
+}
+
+/// Pages with a title in the top band, a row of what they hold in the ramp of the tray under it, for a
+/// look: the licences, a section of a host's page, the list of cues, and that section of a host with a
+/// long name. Variables as [`Dump`] reads them.
+#[test]
+#[ignore]
+fn dump_titles() {
+    let d = Dump::from_env(SIZE);
+    for name in ["licences", "host", "cues", "long-name"] {
+        let named = if name == "long-name" { LONG } else { NAME };
+        let (mut s, _console, _) = on_a_host(&d, named);
+        let (to, steps) = match name {
+            "licences" => (Some(licences()), vec![MenuDir::Right; 3]),
+            "cues" => (Some(cues()), vec![MenuDir::Down; 14]),
+            _ => (None, vec![]),
+        };
+        if let Some(to) = to {
+            s.push_screen(to);
+            settle(&mut s);
+        }
+        steps.into_iter().for_each(|to| _ = go(&mut s, to));
+        let mut surface = d.surface();
+        draw(&mut s, &d, &mut surface, 2);
+        d.save(&mut surface, name);
     }
 }

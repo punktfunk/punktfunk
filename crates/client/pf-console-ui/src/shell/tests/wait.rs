@@ -217,7 +217,8 @@ fn each_state_keeps_its_words_and_keys() {
     for ((name, raise), (of, spins, word, more, keys)) in STATES.into_iter().zip(rows) {
         assert_eq!(name, of);
         raise(&mut s);
-        draw(&mut s, &d, &mut d.surface(), 30);
+        // The name is the page's own once it no longer flies.
+        draw(&mut s, &d, &mut d.surface(), 60);
         {
             let shown = s.picture.shown();
             let shown = shown.as_ref().unwrap();

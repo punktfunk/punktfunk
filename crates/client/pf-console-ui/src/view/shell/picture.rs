@@ -2,7 +2,7 @@
 //! place of another: the one that goes leaves as a whole while the one that comes is already there.
 
 use super::hold::{Held, HeldView};
-use super::{Hit, Holds, Scene, ShellView, Shows, WaitCard};
+use super::{title_id, Hit, Holds, Scene, ShellView, Shows, WaitCard};
 use crate::glyphs::Hint;
 use crate::pointer::{Pointer, PointerKind};
 use crate::render::{Absent, RunsOn, ScopeKey, Speed};
@@ -302,6 +302,12 @@ impl Picture {
         self.host.peek().mount(screen)
     }
 
+    /// Where the title of a pushed screen ends, px under the safe area's top. `None` for one without.
+    pub(crate) fn title_foot(&self, screen: ScopeKey) -> Option<f32> {
+        let title = self.host.peek().stands(&title_id(screen));
+        title.map(|title| title.bottom)
+    }
+
     /// How strong the screen stands, 0–1, and how far the trays are to reach in over it, px.
     pub(crate) fn strength(&self, screen: ScopeKey) -> f32 {
         self.tree.borrow_mut().enter(screen).strength()
@@ -375,6 +381,11 @@ impl Picture {
 impl Picture {
     pub(crate) fn shown(&self) -> std::cell::Ref<'_, Option<Shows>> {
         self.host.shown()
+    }
+
+    /// The scope of the wait over the screens.
+    pub(crate) fn waiting(&self) -> ScopeKey {
+        self.wait.scope()
     }
 
     /// What the last frame did in the shell's scope and in that of each screen that stands.

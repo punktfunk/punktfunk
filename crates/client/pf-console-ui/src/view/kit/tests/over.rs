@@ -337,7 +337,7 @@ fn a_sheet_keeps_clear_of_a_band_at_the_top() {
             bed.frames(1);
             let card = card(&mut bed);
             // What is over and under the content: the title and the air at both ends.
-            let ends = ((crate::widgets::sheet::top(Shape::Card, 1)) * k) as f32
+            let ends = ((crate::widgets::sheet::top(Shape::Card, 1, false)) * k) as f32
                 + crate::widgets::sheet::foot(Shape::Card, 0.0, k) as f32;
             let wants = (height * k) as f32 + ends;
             let under = (high - wants.min(high * 0.9)) / 2.0 < band;

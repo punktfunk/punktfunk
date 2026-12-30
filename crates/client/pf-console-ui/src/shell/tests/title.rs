@@ -1,6 +1,7 @@
 //! A title's page, its options and what leads to them, in the console.
 
 use super::bar::draw;
+use super::flights::{hurry, launch, on_games};
 use super::home::{save, settle, with_picture, with_titles};
 use super::*;
 use crate::glyphs::HintKey;
@@ -8,6 +9,7 @@ use crate::screens::home::tests::gallery::{self, Pictures};
 use crate::screens::title::tests::told;
 use crate::store::{PresetEntry, SnapshotStore};
 use crate::widgets::framed::DREW;
+use pf_client_core::library::ArtKind;
 
 fn go(s: &mut Shell, dir: MenuDir) -> Option<MenuPulse> {
     s.handle_menu(MenuEvent::Move(dir))
@@ -56,16 +58,17 @@ fn on(s: &Shell) -> Option<String> {
 }
 
 /// X on a cover opens the title's page, and Back leaves a person on the cover. What both pages show flies
-/// there and back again: the cover of a title without a wide picture, and the wide picture where Home has
-/// that behind it. Under Reduce Motion nothing flies.
+/// there and back again: the cover of a title without a wide picture, and the wide picture with the shade
+/// on it where Home has those behind it, with the name and the line under that. Under Reduce Motion
+/// nothing flies.
 #[test]
 fn a_cover_opens_the_page_and_back() {
     let d = Dump::blind((1280, 800), None);
     for (bare, picture, reduced, flying) in [
         (&[][..], false, false, 0),
         (&[0], false, false, 1),
-        (&[], true, false, 1),
-        (&[0], true, false, 1),
+        (&[], true, false, 4),
+        (&[0], true, false, 3),
         (&[0], false, true, 0),
     ] {
         let (mut s, _console) = on_home(&d, bare, picture);
@@ -212,6 +215,147 @@ fn the_words_of_a_page_come_in_turn() {
         assert!(reduced || early[0].1 > early[2].1 + 0.3, "{early:?}");
         assert!(reduced || way[1][0].0 > last[0].0 + 3.0, "{:?}", way[1]);
     }
+}
+
+/// What stands on the line of the title's name on a page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Named {
+    Nothing,
+    /// How strong it is.
+    Logo(f32),
+    /// The same of the name in type.
+    Type(f32),
+}
+
+/// What stands on the name's line of the page in front, and where what is under it stands on that page:
+/// the first button and the facts, where it has those.
+fn named(s: &Shell) -> (Named, Vec<Rect>) {
+    let of = s.stack.last().unwrap().view().scope();
+    let mut tree = s.picture.tree().borrow_mut();
+    let around = tree.entered();
+    let page = tree.enter(of);
+    let (all, strength) = (page.stand(), page.strength());
+    tree.enter(around);
+    let at = |id: &str| {
+        all.iter()
+            .find(|w| w.1 == id)
+            .map(|w| (w.2, w.3 / strength))
+    };
+    // The type has the line to itself, and a logo is as wide as it is.
+    let named = match at("name") {
+        Some((at, there)) if at.width() > 400.0 => Named::Type(there),
+        Some((_, there)) => Named::Logo(there),
+        None => Named::Nothing,
+    };
+    let under = ["Play", "facts"].into_iter().filter_map(at);
+    (named, under.map(|w| w.0).collect())
+}
+
+/// The frame of a page number `i`, where the logo comes `after` so many. No other picture does.
+fn with_logo(s: &mut Shell, d: &Dump, i: usize, after: usize, asked: &mut Vec<String>) {
+    let asks = s.library.take_picture_asks().into_iter();
+    asked.extend(asks.filter(|a| a.1 == ArtKind::Logo).map(|a| a.0));
+    let now = if i >= after { asked.len() } else { 0 };
+    for id in asked.drain(..now) {
+        let logo = gallery::answer(&id, ArtKind::Logo);
+        s.library.push_picture(&id, ArtKind::Logo, Some(logo));
+    }
+    frames(s, d, 1);
+    if (after..after + 5).contains(&i) {
+        // Another thread decodes it.
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+}
+
+/// The frames of the page in front over two seconds, where the logo comes `after` so many.
+fn waits(s: &mut Shell, d: &Dump, after: usize) -> Vec<(Named, Vec<Rect>)> {
+    let mut asked = Vec::new();
+    let frame = |i| {
+        with_logo(s, d, i, after, &mut asked);
+        named(s)
+    };
+    (0..120).map(frame).collect()
+}
+
+/// A page always has the name of its title. Where the title has no logo the name stands in type from the
+/// first frame. A logo on its way is waited for a quarter of a second, and fades in; one that is later is
+/// for the next visit, and this one keeps the name in type. What is under the line stays where it is.
+#[test]
+fn a_page_always_has_its_name() {
+    for size in [(1280, 800), (800, 640)] {
+        let d = Dump::blind(size, Some(1.0));
+        let page = |after: usize, logos: bool| {
+            let (mut s, _console) = on_games(&d, &[], false);
+            if !logos {
+                let mut games = s.library.shelf_for_test().1;
+                games.iter_mut().for_each(|g| g.art.logo = None);
+                s.library.set_games(&s.library.req(), games);
+                frames(&mut s, &d, 1);
+            }
+            s.fake_clock = Some((1000.0, 1.0 / 60.0));
+            hurry(&mut s, &d);
+            waits(&mut s, &d, after)
+        };
+        let (bare, soon, late) = (page(0, false), page(6, true), page(36, true));
+        let typed = |w: &(Named, Vec<Rect>)| matches!(w.0, Named::Type(_));
+        assert!(bare.iter().all(typed), "{:?}", bare[0].0);
+        assert_eq!(bare[30].0, Named::Type(1.0));
+
+        assert!(!soon.iter().any(typed), "never the name");
+        let first = soon.iter().position(|w| w.0 != Named::Nothing);
+        let first = first.expect("the logo");
+        assert!((6..12).contains(&first), "{first}");
+        assert!(matches!(soon[first].0, Named::Logo(there) if there < 0.5));
+        assert_eq!(soon[60].0, Named::Logo(1.0));
+
+        let first = late.iter().position(|w| w.0 != Named::Nothing);
+        assert!((15..18).contains(&first.expect("the name")), "{first:?}");
+        assert!(late[18..].iter().all(typed), "{:?}", late[119].0);
+        assert_eq!(late[119].0, Named::Type(1.0));
+
+        assert_eq!(bare[60].1, bare[119].1);
+        for (i, (soon, late)) in soon.iter().zip(&late).enumerate() {
+            assert_eq!(soon.1.len(), 2);
+            assert_eq!(soon.1, late.1, "{size:?}, frame {i}");
+        }
+        assert_eq!(late[30].1, late[119].1, "{size:?}");
+    }
+}
+
+/// Home keeps to that too where its page is about the title in focus, from when focus came to it, and so
+/// does the wait for a stream.
+#[test]
+fn home_and_the_wait_have_the_name_too() {
+    let d = Dump::blind((1280, 800), Some(1.0));
+    let (mut s, _console) = on_home(&d, &[], true);
+    s.fake_clock = Some((1000.0, 1.0 / 60.0));
+    for (after, logo) in [(6, true), (36, false)] {
+        go(&mut s, MenuDir::Right);
+        let way = waits(&mut s, &d, after);
+        assert_eq!(way[2].0, Named::Nothing);
+        let last = if logo {
+            Named::Logo(1.0)
+        } else {
+            Named::Type(1.0)
+        };
+        assert_eq!(way[119].0, last);
+        let other = |w: &(Named, Vec<Rect>)| matches!(w.0, Named::Type(_)) == logo;
+        assert!(!way[2..].iter().any(|w| w.0 != Named::Nothing && other(w)));
+    }
+    let (mut s, _console) = on_games(&d, &[], false);
+    s.fake_clock = Some((1000.0, 1.0 / 60.0));
+    go(&mut s, MenuDir::Right);
+    frames(&mut s, &d, 2);
+    launch(&mut s, &d);
+    let (mut asked, mut said) = (Vec::new(), Vec::new());
+    for i in 0..120 {
+        with_logo(&mut s, &d, i, 36, &mut asked);
+        let shown = s.picture.shown().clone().and_then(|s| s.wait);
+        let face = shown.expect("it waits").face;
+        said.push((face.name.is_empty(), face.logo.is_some()));
+    }
+    assert!(said[..14].iter().all(|w| *w == (true, false)), "{said:?}");
+    assert!(said[18..].iter().all(|w| *w == (false, false)), "{said:?}");
 }
 
 /// X dips the cover that it opens in the frame after the press, as OK does what it opens.

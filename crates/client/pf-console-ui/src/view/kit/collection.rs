@@ -5,7 +5,7 @@
 
 use super::page::page_edge;
 use crate::art::Pic;
-use crate::render::{Look, Numbers, Painted, Painter, Speed};
+use crate::render::{Enter, Look, Numbers, Painted, Painter, Speed};
 use crate::theme::{corner, fade, size, space, surface, Fonts, Frame, Tone, Type, HALF_CAP};
 use crate::view::prelude::*;
 use crate::widgets::framed::{one_of_many, waits, Badge, LEADING, TALL};
@@ -42,6 +42,8 @@ pub(crate) fn CollectionTile(
     #[props(default = size::COLLECTION_H)] height: f64,
     /// Where that is not by its height.
     width: Option<f64>,
+    /// How it arrives with its page.
+    enter: Option<Enter>,
     #[props(default)] on: bool,
     onpick: Option<EventHandler<()>>,
     onfocus: Option<EventHandler<()>>,
@@ -57,6 +59,7 @@ pub(crate) fn CollectionTile(
         paint {
             id,
             label: "{name}, {line}",
+            enter,
             width: width.unwrap_or(height * COLLECTION),
             height,
             focusable: onpick.map(|_| corner::TILE),
@@ -88,7 +91,13 @@ impl Painter for Face {
         (0.0, 0.0)
     }
 
+    fn fades(&self) -> bool {
+        true
+    }
+
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let faded = look.faded(ui);
+        let ui = faded.as_ref().unwrap_or(ui);
         // The focus plate has a face and an edge of its own.
         let rest = ui.dim(1.0 - look.focus as f32);
         surface::rest(canvas, &rest, rect, corner::TILE, k);

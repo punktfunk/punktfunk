@@ -146,9 +146,10 @@ impl Stage {
     }
 }
 
-/// `ui` for what is off.
-fn dimmed(ui: &Frame, off: bool) -> Option<Frame> {
-    off.then(|| ui.dim(Tone::OFF.share()))
+/// `ui` for what is off, or stands so `strong`.
+fn dimmed(ui: &Frame, off: bool, strong: f32) -> Option<Frame> {
+    let by = strong * if off { Tone::OFF.share() } else { 1.0 };
+    (by < 1.0).then(|| ui.dim(by))
 }
 
 /// The corners of a cover, design units: closed and open.
@@ -335,12 +336,16 @@ impl Painter for Under {
         (0.0, 0.0)
     }
 
+    fn fades(&self) -> bool {
+        true
+    }
+
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
         let (framed, at) = (&*self.0, Stage::of(look));
-        let off = dimmed(ui, framed.off);
+        let off = dimmed(ui, framed.off, 1.0);
         let ui = off.as_ref().unwrap_or(ui);
         let (there, bare) = (framed.there(at), framed.bare(at));
-        let draw = |canvas: &Canvas| {
+        let draw = |canvas: &Canvas, ui: &Frame| {
             let rr = rounded(rect, corners(framed.large), at.open, k);
             if !ui.reduced_ui && there > 0.0 {
                 let corner = rr.simple_radii().x / k as f32;
@@ -356,8 +361,9 @@ impl Painter for Under {
         let words = bare.then_some((&framed.mark, &framed.name));
         let key = ("under", words, framed.large, at.bits(), kept_as(ui, k));
         let area = rect.with_outset((reach, reach));
-        if !at.rests() || !crate::kept::draw(canvas, key, area, 1.0, draw) {
-            draw(canvas);
+        let whole = |canvas: &Canvas| draw(canvas, ui);
+        if !at.rests() || !crate::kept::draw(canvas, key, area, look.strength, whole) {
+            draw(canvas, look.faded(ui).as_ref().unwrap_or(ui));
         }
     }
 }
@@ -404,6 +410,10 @@ impl Painter for Picture {
         (0.0, 0.0)
     }
 
+    fn fades(&self) -> bool {
+        true
+    }
+
     fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, look: &Look) {
         let at = Stage::of(look);
         let strength = ui.opacity * if self.off { Tone::OFF.share() } else { 1.0 };
@@ -421,7 +431,7 @@ impl Painter for Picture {
                 DREW.with_borrow_mut(|all| all.push((pic.0.dimensions(), rect)));
             }
         }
-        let draw = |canvas: &Canvas| {
+        let draw = |canvas: &Canvas, strength: f32| {
             let rr = rounded(rect, self.corners, at.open, k);
             for (pic, share) in [(front, at.come), (wide, at.open)] {
                 if let Some(pic) = pic {
@@ -429,11 +439,12 @@ impl Painter for Picture {
                 }
             }
         };
+        let whole = |canvas: &Canvas| draw(canvas, strength);
         let ids = [front, wide].map(|p| p.map(|p| p.0.unique_id()));
         let round = self.corners.map(f64::to_bits);
         let key = ("picture", ids, round, strength.to_bits(), k.to_bits());
-        if !at.rests() || !crate::kept::draw(canvas, key, rect, 1.0, draw) {
-            draw(canvas);
+        if !at.rests() || !crate::kept::draw(canvas, key, rect, look.strength, whole) {
+            draw(canvas, strength * look.strength);
         }
     }
 }
@@ -448,9 +459,13 @@ impl Painter for Over {
         (0.0, 0.0)
     }
 
+    fn fades(&self) -> bool {
+        true
+    }
+
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
         let (framed, at) = (&*self.0, Stage::of(look));
-        let off = dimmed(ui, framed.off);
+        let off = dimmed(ui, framed.off, look.strength);
         let ui = off.as_ref().unwrap_or(ui);
         let rr = rounded(rect, corners(framed.large), at.open, k);
         if at.open > 0.0 {

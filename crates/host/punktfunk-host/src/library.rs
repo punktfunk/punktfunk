@@ -574,8 +574,8 @@ pub(crate) fn copy_stamp(dir: &Path) -> Stamps {
 
 /// Every file the list is built from is named `library*` in the library dir, or sits in its
 /// `library-metadata` folder or the view's own layer. A seat that reads the box's library adds
-/// its own play stats and own titles, and a box its seats' play stats ([`seat_folders`]). A file
-/// outside that rule would leave a stale list.
+/// its own play stats and own titles, a box its seats' play stats ([`seat_folders`]), and a door
+/// the owner's first-seen times. A file outside that rule would leave a stale list.
 fn inputs(view: &View) -> Inputs {
     let dir = pf_paths::seat::library_dir();
     let own = pf_paths::config_dir();
@@ -585,6 +585,9 @@ fn inputs(view: &View) -> Inputs {
     }
     if let Some(layer) = view.own_dir() {
         folders.push((layer, ""));
+    }
+    if pf_paths::seat::role().is_door() {
+        folders.push((dir.clone(), pf_paths::seat::FIRST_SEEN));
     }
     let seats = seat_folders().into_iter();
     folders.extend(seats.map(|(_, dir)| (dir, pf_paths::seat::PLAY_STATS)));

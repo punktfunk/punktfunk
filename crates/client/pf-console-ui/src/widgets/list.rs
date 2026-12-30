@@ -181,9 +181,9 @@ impl RowSpec {
 pub const ROW_H: f64 = 50.0;
 /// Full blur under pinned text, design units: Glur's radius on the Apple gamepad trays.
 const TRAY_SIGMA: f64 = 14.0;
-/// How far a tray notionally runs past the glass, design units. At more than this, words under the
-/// top bar lie on less than 40 % of the full blur.
-const TRAY_OVERHANG: f64 = 66.0;
+/// From nothing to that blur in every tray, design units, however deep the tray is. A row is 50 high and
+/// fades over all of its lines: on half of this ramp its words smear toward the tray within one line.
+pub(crate) const TRAY_RAMP: f64 = 102.0;
 /// The field being typed into: its edge in the accent, and the accent's wash over its plate.
 const CARET_EDGE: f32 = 0.7;
 const CARET_WASH: f32 = 0.30;
@@ -211,24 +211,6 @@ pub enum Toward {
 /// where a sheet comes, whose frost takes the place of this blur.
 pub fn tray(canvas: &Canvas, ui: &Frame, rect: Rect, toward: Toward, k: f64, strength: f32) {
     tray_on(canvas, ui, None, rect, toward, k, strength);
-}
-
-/// The [`tray`] at a screen's foot, under words that stand close to the glass: `words` is their top
-/// edge, and from there on the blur is whole.
-pub(crate) fn tray_under(
-    canvas: &Canvas,
-    ui: &Frame,
-    rect: Rect,
-    words: f32,
-    k: f64,
-    strength: f32,
-) {
-    if rect.height() < 1.0 || strength <= 0.0 {
-        return;
-    }
-    let mut band = tray_band(rect, Toward::Bottom, k).full_from(words);
-    band.sigma *= strength;
-    crate::blur::backdrop(canvas, ui, rect, band);
 }
 
 /// [`tray`] on the whole screen, or within the shape of a `card`.
@@ -293,8 +275,9 @@ fn tray_band(rect: Rect, toward: Toward, k: f64) -> crate::blur::Band {
         edge,
         clear,
         sigma: (TRAY_SIGMA * k) as f32,
-        over: (TRAY_OVERHANG * k) as f32,
+        over: 0.0,
     }
+    .ramped((TRAY_RAMP * k) as f32)
 }
 
 /// The height of the line at a screen's foot, design units, and where its words start in it.
@@ -302,7 +285,7 @@ pub const FOOT_DETAIL_H: f64 = 34.0;
 const FOOT_DETAIL_TOP: f64 = 6.0;
 /// A tray's run-up into rows that bleed under pinned text, design units: the ramp starts
 /// this far before the text, which then sits at 40 % of full blur or more.
-pub const TRAY_LEAD: f64 = 30.0;
+pub const TRAY_LEAD: f64 = 36.0;
 
 /// The line at a screen's foot, `words` over `band` from `left` to `right`, with the shell's tray
 /// already under it. On a remote, which has no hint bar, it leaves for a toast as that does

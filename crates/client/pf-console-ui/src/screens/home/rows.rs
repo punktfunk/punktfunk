@@ -1,7 +1,8 @@
 //! Home's rows as plain values: what the host in use has to play, and why each title is in its row.
 //!
-//! Continue leads whatever order is stored. After it come the rows that are switched on and have
-//! titles. A title can be in more than one of them. Nothing here draws or asks a host.
+//! Continue leads whatever order is stored, and what runs leads in it. After Continue come the rows that
+//! are switched on and have titles. A title can be in more than one of them. Nothing here draws or asks
+//! a host.
 
 use crate::collate::{filtered, Collatable, SortKey};
 use crate::collections::{collections, Collection};
@@ -93,11 +94,14 @@ pub(crate) fn rows(of: &Of) -> Vec<Row> {
         note: None,
         holds: Holds::Titles(titles),
     };
-    let recent = library_rows::recent(games, all);
+    // What runs needs no play numbers: a host can run a title and have none of it.
+    let mut going = titles(&|g| g.running);
+    going.sort_by_key(|&i| std::cmp::Reverse(games[i].last_played_ms()));
+    going.extend(library_rows::recent(games, |i| !games[i].running));
     let mut out = Vec::new();
-    if of.desktop || !recent.is_empty() {
+    if of.desktop || !going.is_empty() {
         let name = pf_l10n::console::console_home_continue();
-        out.push(row(Key::Continue, name, recent));
+        out.push(row(Key::Continue, name, going));
     }
     for (kind, _) in of.order.iter().filter(|(_, on)| *on) {
         let own = |titles| row(Key::Row(*kind), name(*kind), titles);
@@ -122,7 +126,7 @@ pub(crate) fn rows(of: &Of) -> Vec<Row> {
                 let sort = SortKey::HostOrder;
                 own(library_rows::favorites(games, sort, of.favorites, all))
             }
-            HomeRow::NotPlayed => own(titles(&|g| g.last_played_ms() == 0)),
+            HomeRow::NotPlayed => own(titles(&|g| g.last_played_ms() == 0 && !g.running)),
             HomeRow::PlayAgain => {
                 let before = of.now_ms.saturating_sub(LONG_AGO_MS);
                 let mut titles = titles(&|g| (1..=before).contains(&g.last_played_ms()));
@@ -273,6 +277,23 @@ mod tests {
             "over every stored row, and no switch of the Games tab hides it"
         );
         assert_eq!(given.row("favorites").unwrap(), ["b"]);
+    }
+
+    /// Whether it has play numbers or not, and with no desktop too. Of two the one played last is first.
+    #[test]
+    fn a_title_that_runs_leads_continue() {
+        let up = |g: LibraryGame| LibraryGame { running: true, ..g };
+        let games = [
+            played("today", 0, 1),
+            up(game("never")),
+            up(played("old", 90, 1)),
+        ];
+        let mut given = Given::new(games);
+        assert_eq!(given.row("continue").unwrap(), ["old", "never", "today"]);
+        assert_eq!(given.row("not_played"), None, "it is played now");
+        given.desktop = false;
+        given.games = vec![up(game("never"))];
+        assert_eq!(given.row("continue").unwrap(), ["never"]);
     }
 
     /// The desktop alone is a Home. A host with neither a desktop nor a title has no row at all.

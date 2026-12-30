@@ -180,6 +180,78 @@ fn a_page_of_a_title_comes_and_goes() {
     }
 }
 
+/// How strong the page that comes stands, and the one that leaves, in each of so many frames of a
+/// millisecond. No page's strength jumps from one frame to the next.
+fn strengths(w: &mut Walk, frames: usize) -> Vec<(f32, f32)> {
+    let mut all = Vec::new();
+    for i in 0..frames {
+        let was = w.stood.clone();
+        w.frame(1.0);
+        for (key, now) in &w.stood {
+            let jump = was.get(key).map_or(0.0, |was| (now - was).abs());
+            assert!(i == 0 || jump < 0.03, "{key} jumps by {jump} at {i} ms");
+        }
+        let mut both = (0.0, 0.0);
+        for key in w.s.picture.standing() {
+            let mut tree = w.s.picture.tree().borrow_mut();
+            let around = tree.entered();
+            let page = tree.enter(*key);
+            match page.is_leaving() {
+                true => both.1 = page.strength(),
+                false => both.0 = page.strength(),
+            }
+            tree.enter(around);
+        }
+        all.push(both);
+    }
+    all
+}
+
+/// A page that leaves is as good as gone while the one that comes still has a fifth of its way to go, on
+/// a push and on a pop, for a title's page as for any other. Back in the middle turns both round: how
+/// strong a page is goes by how far it is on its way, and neither jumps. Under Reduce Motion the two
+/// cross evenly.
+#[test]
+fn a_page_that_leaves_is_gone_first() {
+    let titles = |still| {
+        let d = Dump::blind((SIZE.0 as i32, SIZE.1 as i32), Some(1.0));
+        let (s, _console) = super::title::on_home(&d, &[], false);
+        Walk::over(s, 1.0, still)
+    };
+    let details: fn(&mut Shell) = |s| _ = s.handle_menu(MenuEvent::Tertiary);
+    type Way<'a> = (&'a dyn Fn(bool) -> Walk, fn(&mut Shell));
+    let from: [Way; 2] = [(&|still| Walk::new(1.0, still), push), (&titles, details)];
+    for (from, open) in from {
+        let mut w = from(false);
+        // A page that a pop comes back to starts at 0.4.
+        for (act, starts) in [(open, 0.0), (back as fn(&mut Shell), 0.4)] {
+            act(&mut w.s);
+            let way = strengths(&mut w, 700);
+            let far = |comes: f32| (comes - starts) / (1.0 - starts);
+            let near = way.iter().find(|w| far(w.0) >= 0.8).expect("it comes");
+            assert!(near.1 < 0.05, "from {starts}: {near:?}");
+            assert_eq!(way[699], (1.0, 0.0));
+        }
+        open(&mut w.s);
+        let there = strengths(&mut w, 60);
+        let was = w.stood.clone();
+        back(&mut w.s);
+        w.frame(1.0);
+        for (key, now) in &w.stood {
+            let jump = (now - was[key]).abs();
+            assert!(jump < 0.03, "{key} turns with a jump of {jump}");
+        }
+        assert!(there[59].0 > 0.1 && there[59].1 > 0.1, "{:?}", there[59]);
+        assert_eq!(strengths(&mut w, 700)[699], (1.0, 0.0));
+
+        let mut w = from(true);
+        open(&mut w.s);
+        for (comes, goes) in strengths(&mut w, 700) {
+            assert!((comes + goes - 1.0).abs() < 0.01, "{comes} {goes}");
+        }
+    }
+}
+
 #[test]
 fn a_push_and_a_pop_turn_round() {
     walk(&[push, back, push, back, back]);

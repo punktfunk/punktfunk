@@ -1,0 +1,91 @@
+{
+  "$comment": "Whose play numbers a title shows: `stats` on the wire holds the totals of everyone who played on the host, and `stats.mine` the numbers of the profile the request named, absent until that profile launched the title. A device that acts as nobody shows the totals. One that acts as a person shows that person's own, and none for a title they never launched. Every client's test replays these: pf-client-core library.rs, Swift LibraryClientTests, Kotlin PlayNumbersTest. `pick` is the profile id this device saved for the host, null for none. `host` answers each path, matched as written, with `status` and `body`; a path it does not list answers 404 with no body. `expect` is what each title shows, by id, null for no numbers. `library` is the catalog, `hidden_list` the titles that profile hid.",
+  "library": [
+    {
+      "name": "nobody: the totals",
+      "pick": null,
+      "host": {
+        "/api/v1/library/page?limit=200": {"status": 200, "body": {"items": [
+          {"id": "custom:quail", "store": "custom", "title": "Quail", "art": {},
+           "stats": {"last_played_unix_ms": 9000, "play_time_ms": 700, "last_run_ms": 70, "launch_count": 4}},
+          {"id": "custom:heron", "store": "custom", "title": "Heron", "art": {}}
+        ]}}
+      },
+      "expect": {
+        "custom:quail": {"last_played_unix_ms": 9000, "play_time_ms": 700, "last_run_ms": 70, "launch_count": 4},
+        "custom:heron": null
+      }
+    },
+    {
+      "name": "a person: their own numbers, and none for a title only others launched",
+      "pick": "a1b2c3d4e5f6",
+      "host": {
+        "/api/v1/library/page?limit=200&as=a1b2c3d4e5f6": {"status": 200, "body": {"items": [
+          {"id": "custom:quail", "store": "custom", "title": "Quail", "art": {},
+           "stats": {"last_played_unix_ms": 9000, "play_time_ms": 700, "last_run_ms": 70, "launch_count": 4,
+                     "mine": {"last_played_unix_ms": 3000, "play_time_ms": 200, "last_run_ms": 20, "launch_count": 1}}},
+          {"id": "custom:heron", "store": "custom", "title": "Heron", "art": {},
+           "stats": {"last_played_unix_ms": 8000, "play_time_ms": 600, "last_run_ms": 60, "launch_count": 3}},
+          {"id": "custom:wren", "store": "custom", "title": "Wren", "art": {}}
+        ]}}
+      },
+      "expect": {
+        "custom:quail": {"last_played_unix_ms": 3000, "play_time_ms": 200, "last_run_ms": 20, "launch_count": 1},
+        "custom:heron": null,
+        "custom:wren": null
+      }
+    },
+    {
+      "name": "a person, on a host that answers the whole list at once",
+      "pick": "a1b2c3d4e5f6",
+      "host": {
+        "/api/v1/library?as=a1b2c3d4e5f6": {"status": 200, "body": [
+          {"id": "custom:quail", "store": "custom", "title": "Quail", "art": {},
+           "stats": {"last_played_unix_ms": 9000, "play_time_ms": 700, "last_run_ms": 70, "launch_count": 4,
+                     "mine": {"last_played_unix_ms": 3000, "play_time_ms": 200, "last_run_ms": 20, "launch_count": 1}}},
+          {"id": "custom:heron", "store": "custom", "title": "Heron", "art": {},
+           "stats": {"last_played_unix_ms": 8000, "play_time_ms": 600, "last_run_ms": 60, "launch_count": 3}}
+        ]}
+      },
+      "expect": {
+        "custom:quail": {"last_played_unix_ms": 3000, "play_time_ms": 200, "last_run_ms": 20, "launch_count": 1},
+        "custom:heron": null
+      }
+    },
+    {
+      "name": "a profile that is gone: the totals, as the box",
+      "pick": "a1b2c3d4e5f6",
+      "host": {
+        "/api/v1/library/page?limit=200&as=a1b2c3d4e5f6": {"status": 404, "body": {
+          "error": "That profile is no longer on this host. Pick another one.", "code": "profile_unknown"
+        }},
+        "/api/v1/library/page?limit=200": {"status": 200, "body": {"items": [
+          {"id": "custom:quail", "store": "custom", "title": "Quail", "art": {},
+           "stats": {"last_played_unix_ms": 9000, "play_time_ms": 700, "last_run_ms": 70, "launch_count": 4}}
+        ]}}
+      },
+      "expect": {
+        "custom:quail": {"last_played_unix_ms": 9000, "play_time_ms": 700, "last_run_ms": 70, "launch_count": 4}
+      }
+    }
+  ],
+  "hidden_list": [
+    {
+      "name": "what a person hid: their own numbers",
+      "pick": "a1b2c3d4e5f6",
+      "host": {
+        "/api/v1/library/page?limit=200&hidden=true&as=a1b2c3d4e5f6": {"status": 200, "body": {"items": [
+          {"id": "custom:quail", "store": "custom", "title": "Quail", "art": {}, "hidden": true,
+           "stats": {"last_played_unix_ms": 9000, "play_time_ms": 700, "last_run_ms": 70, "launch_count": 4,
+                     "mine": {"last_played_unix_ms": 3000, "play_time_ms": 200, "last_run_ms": 20, "launch_count": 1}}},
+          {"id": "custom:heron", "store": "custom", "title": "Heron", "art": {}, "hidden": true,
+           "stats": {"last_played_unix_ms": 8000, "play_time_ms": 600, "last_run_ms": 60, "launch_count": 3}}
+        ]}}
+      },
+      "expect": {
+        "custom:quail": {"last_played_unix_ms": 3000, "play_time_ms": 200, "last_run_ms": 20, "launch_count": 1},
+        "custom:heron": null
+      }
+    }
+  ]
+}

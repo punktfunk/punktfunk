@@ -4,6 +4,7 @@
 use super::super::view::TABS;
 use super::*;
 use crate::dump::Dump;
+use crate::theme::space;
 use crate::view::kit::tests::pictures;
 use pf_client_core::host_actions::ActionInfo;
 use pf_client_core::ring::Measured;
@@ -543,6 +544,35 @@ fn more_than_fits_scrolls() {
                 _ => 37,
             })
         );
+    }
+}
+
+/// The picture, the tabs and the tiles are one inset in from the menu's top and sides, and its legend
+/// stands on the inset of words. A list of choices holds its rows as far in on every side.
+#[test]
+fn the_menu_holds_what_is_on_it_as_far_in_on_every_side() {
+    for screen in [SCREENS[0], SCREENS[2]] {
+        let mut r = menu(&all(), screen);
+        r.set_plays(None, Some(pictures::picture(3, (300, 450))));
+        let look = |r: &mut Ring, [side, top, foot]: [f64; 3]| {
+            rests(r, screen);
+            let mut surface = draw(r, screen.0, screen.1, 1);
+            let (card, on) = {
+                let tree = r.host.tree();
+                (tree.modal_rect().expect("the menu"), tree.reached())
+            };
+            let found = crate::testbed::insets(&mut surface, card, &on, 3.0);
+            for (v, to) in found.into_iter().zip([side, top, side, foot]) {
+                assert!((v - to as f32).abs() <= 1.0, "{screen:?}: {found:?}");
+            }
+        };
+        look(
+            &mut r,
+            [space::SHEET_INSET, space::SHEET_INSET, space::CARD_INSET],
+        );
+        r.menu(MenuEvent::JumpForward);
+        r.menu(MenuEvent::Confirm);
+        look(&mut r, [space::LIST_INSET; 3]);
     }
 }
 

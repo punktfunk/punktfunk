@@ -61,13 +61,8 @@ pub(crate) struct Testbed<S> {
     /// Under Reduce Motion a row of this screen is at once where it goes, so [`Self::walk`] lets it
     /// jump there.
     pub(crate) jumps: bool,
-    /// What the shell has the screen draw over its trays, after each frame.
-    pub(crate) over: Option<Over<S>>,
     fonts: Rc<Fonts>,
 }
-
-/// Draws the part of a screen that stands over the shell's trays.
-pub(crate) type Over<S> = fn(&mut S, &skia_safe::Canvas, Rect, f64, f64, &Fonts, &Ctx);
 
 impl<S: Drawn> Testbed<Hosted<S>> {
     /// `screen` over `hosts`, all of a surface of 1280 by 800 px at a scale of 1.
@@ -94,7 +89,6 @@ impl<S: Drawn> Testbed<Hosted<S>> {
             k: 1.0,
             surface: skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap(),
             jumps: false,
-            over: None,
             fonts: Rc::new(crate::theme::test_fonts(&[])),
         }
     }
@@ -155,15 +149,13 @@ impl<S: Drawn> Testbed<Hosted<S>> {
         for _ in 0..n {
             self.t += self.dt;
             let (mut surface, fonts) = (self.surface.clone(), self.fonts.clone());
-            let (rect, k, dt, over) = (self.rect, self.k, self.dt, self.over);
+            let (rect, k, dt) = (self.rect, self.k, self.dt);
             let canvas = surface.canvas();
             self.with(|s, ctx, fx| {
                 // The screen adds to what the bed holds, and the bed has it back.
                 std::mem::swap(s.asked(), fx);
                 s.render(canvas, rect, k, dt, &fonts, ctx);
                 std::mem::swap(s.asked(), fx);
-                over.iter()
-                    .for_each(|over| over(s, canvas, rect, k, dt, &fonts, ctx));
             });
         }
     }
@@ -187,12 +179,6 @@ impl<S: Drawn> Testbed<Hosted<S>> {
     /// What a screen reader says.
     pub(crate) fn spoken(&mut self) -> Option<String> {
         self.with(|s, ctx, _| s.announcement(ctx))
-    }
-
-    /// Has every frame draw what stands over the shell's trays too.
-    pub(crate) fn draw_over(&mut self) {
-        self.over =
-            Some(|s, canvas, _, k, dt, fonts, ctx| s.render_over(canvas, k, dt, fonts, ctx));
     }
 
     /// Where the node with this id stands, px.
@@ -253,4 +239,37 @@ impl<S: Drawn> Testbed<Hosted<S>> {
             assert!(broken.is_empty(), "{broken:?} at {k}");
         }
     }
+}
+
+/// From each side of `card` to what is on it, px: to `plates`, and to what is brighter than any plate,
+/// `rim` or more from the card's own edge. Left, top, right, foot.
+pub(crate) fn insets(
+    surface: &mut skia_safe::Surface,
+    card: Rect,
+    plates: &[Rect],
+    rim: f64,
+) -> [f32; 4] {
+    let image = surface.image_snapshot();
+    let map = image.peek_pixels().expect("a raster surface");
+    let seen = card.with_inset((rim as f32, rim as f32)).round_in();
+    let bright = |x: &i32, y: i32| {
+        let c = map.get_color((*x, y));
+        c.r().min(c.g()) > 130
+    };
+    let mut sides = [f32::MAX; 4];
+    let mut add = |r: Rect| {
+        let to = [r.left - card.left, r.top - card.top];
+        let from = [card.right - r.right, card.bottom - r.bottom];
+        for (side, by) in sides.iter_mut().zip(to.into_iter().chain(from)) {
+            *side = side.min(by);
+        }
+    };
+    for y in seen.top.max(0)..seen.bottom.min(map.height()) {
+        let row = seen.left.max(0)..seen.right.min(map.width());
+        for x in row.filter(|x| bright(x, y)) {
+            add(Rect::from_xywh(x as f32, y as f32, 1.0, 1.0));
+        }
+    }
+    plates.iter().for_each(|p| add(*p));
+    sides
 }

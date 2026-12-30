@@ -24,7 +24,6 @@ fn drawn(screen: SettingsScreen, settings: Settings) -> Bed {
     let mut bed = Testbed::new(Hosted::of(screen), &[]);
     bed.store = crate::store::SnapshotStore::new(settings.clone(), screen_presets(&bed));
     bed.settings = settings;
-    bed.draw_over();
     bed.rect = Rect::from_ltrb(0.0, 64.0, 1280.0, 714.0);
     bed.frames(1);
     bed

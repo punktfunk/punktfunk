@@ -122,14 +122,27 @@ final class ConsoleABITests: XCTestCase {
         }
     }
 
+    /// What the console raised since the last call.
+    private func raised() -> [String] {
+        var events: [String] = []
+        while let raw = punktfunk_console_next_event(console) {
+            events.append(String(cString: raw))
+            punktfunk_console_string_free(raw)
+        }
+        return events
+    }
+
     /// ⧉ and the triggers do nothing on a page with no use for them, as an unknown code does.
-    /// None of them is the system's.
+    /// None of them is the system's. All that a new console raises over them is what has focus,
+    /// once, for VoiceOver.
     func testAKeyThePageHasNoUseForIsStillTheConsoles() {
         let page: [ConsoleBridge.Menu] = [.view, .pageBack, .pageForward]
         for code in page.map(\.rawValue) + [99] {
             XCTAssertTrue(punktfunk_console_menu(console, code, 1), "code \(code)")
         }
-        XCTAssertNil(punktfunk_console_next_event(console), "and raises nothing")
+        let events = raised()
+        XCTAssertEqual(events.count, 1, "events: \(events)")
+        XCTAssertTrue(events.allSatisfy { $0.hasPrefix(#"{"announce":"#) }, "events: \(events)")
         XCTAssertFalse(punktfunk_console_at_root(console), "focus stays on the card")
     }
 
@@ -140,11 +153,7 @@ final class ConsoleABITests: XCTestCase {
         XCTAssertTrue(punktfunk_console_menu(console, 5, 1), "Back on a card is the console's")
         XCTAssertTrue(punktfunk_console_at_root(console), "and lands on the tab")
         XCTAssertTrue(punktfunk_console_menu(console, 5, 1))
-        var events: [String] = []
-        while let raw = punktfunk_console_next_event(console) {
-            events.append(String(cString: raw))
-            punktfunk_console_string_free(raw)
-        }
+        let events = raised()
         XCTAssertFalse(events.contains(#"{"action":"Quit"}"#), "events: \(events)")
     }
 

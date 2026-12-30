@@ -14,7 +14,7 @@
 
 use super::focus::score;
 use super::motion::{along, stands, LEFT};
-use super::places::{nearest, Placed};
+use super::places::{nearest, Id, Placed};
 use super::tree::{id, Kind, Node, Scrolled, Surface, Tree};
 use super::{Axis, Event, Fire, Follow, Touched};
 use crate::anim::{SPRING_C, SPRING_K};
@@ -277,12 +277,21 @@ impl Tree {
         around.find(|s| self.axis(*s) == Axis::Vertical)
     }
 
+    /// The lists around `node`, the innermost first.
+    fn lists(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(self.list_around(node), |list| self.list_around(*list))
+    }
+
+    fn is_in(&self, node: NodeId, list: NodeId) -> bool {
+        self.up(node).any(|n| n == list)
+    }
+
     /// The list that a wheel goes along from `node`: the innermost around it, or the next one out while
     /// that has nothing to scroll.
     fn wheeled(&self, node: NodeId) -> Option<NodeId> {
         let whole =
             |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.max == 0.0);
-        let mut around = std::iter::successors(self.list_around(node), |s| self.list_around(*s));
+        let mut around = self.lists(node);
         let mut last = around.next()?;
         for next in around {
             if !whole(last) {
@@ -691,7 +700,8 @@ impl Tree {
             return self.read_on(dir);
         };
         let to = match self.places.rect(id(from)) {
-            Some(_) => (self.places.step(id(from), dir))
+            Some(_) => (self.step_in_list(from, dir))
+                .or_else(|| self.places.step(id(from), dir))
                 .map(|i| NodeId::from(i.0))
                 .filter(|to| self.keeps(from, *to, dir)),
             None => self.next(from, dir),
@@ -720,6 +730,16 @@ impl Tree {
                 MenuPulse::Boundary
             }
         }
+    }
+
+    /// Where a step up or down goes in the innermost list around `from` that has a target that way. The
+    /// rows of a list run on behind what stands over it, so that can be drawn nearer than the next row.
+    fn step_in_list(&self, from: NodeId, dir: MenuDir) -> Option<Id> {
+        let mut lists = (self.lists(from)).take_while(|_| along(dir).0 == Axis::Vertical);
+        lists.find_map(|list| {
+            let held = |to: Id| self.is_in(NodeId::from(to.0), list);
+            self.places.step_among(id(from), dir, held)
+        })
     }
 
     /// `node` stands outside of `list`, which has yet to follow focus there. Its place is good for a
@@ -751,13 +771,15 @@ impl Tree {
             matches!(&self.node(*n).kind, Kind::Scroll(s) if s.lines.is_some()) && reached(*n)
         };
         let text = self.scrolls().iter().copied().find(text);
+        let trays: f32 = text.map_or(0.0, |n| self.leads(n).iter().sum());
         let Some(s) = text.and_then(|n| self.scrolled(n)) else {
             return MenuPulse::Boundary;
         };
         let line = s.lines.unwrap_or(0.0) * k;
         let by = match axis {
             Axis::Vertical => STEP_LINES * line,
-            Axis::Horizontal => (s.scroll.view - line).max(line),
+            // What shows between the trays, so that no line goes from the one to the other unread.
+            Axis::Horizontal => (s.scroll.view - trays - line).max(line),
         };
         match s.scroll.turn(way as f32 * by, reduced) {
             true => MenuPulse::Move,
@@ -848,8 +870,9 @@ impl Tree {
 
     /// Where a step up or down from `from` to `to` stops on its way: in the first sideways scroll that it
     /// would pass over, at the nearest target. A scroll is as wide as its room, so one that holds little
-    /// is also met where it is empty.
+    /// is also met where it is empty. Between two rows of a list is only what the list holds.
     fn row_between(&self, from: NodeId, to: NodeId, dir: MenuDir) -> Option<NodeId> {
+        let list = self.lists(from).find(|list| self.is_in(to, *list));
         let (at, end) = (self.on_screen(from), self.on_screen(to));
         let (over, under) = match dir {
             MenuDir::Up => (end, at),
@@ -864,7 +887,8 @@ impl Tree {
             let off = (self.on_screen(*n).center_x() - at.center_x()).abs();
             Some(((gap, off), *n))
         };
-        let all = self.reach().iter().filter_map(on_way);
+        let held = |n: &&NodeId| list.is_none_or(|list| self.is_in(**n, list));
+        let all = self.reach().iter().filter(held).filter_map(on_way);
         let near = |a: &(f32, f32), b: &(f32, f32)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1));
         let (_, to) = all.min_by(|a, b| near(&a.0, &b.0))?;
         Some(NodeId::from(self.places.lands(id(from), id(to), dir).0))
@@ -891,10 +915,9 @@ impl Tree {
         if on.left < at.right && at.left < on.right {
             return false;
         }
-        let mut lists = std::iter::successors(self.list_around(from), |l| self.list_around(*l));
-        lists.any(|list| {
+        self.lists(from).any(|list| {
             let view = self.on_screen(list);
-            (view.top..view.bottom).contains(&on.center_y()) && !self.up(to).any(|n| n == list)
+            (view.top..view.bottom).contains(&on.center_y()) && !self.is_in(to, list)
         })
     }
 

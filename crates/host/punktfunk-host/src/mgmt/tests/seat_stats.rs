@@ -7,7 +7,7 @@ use pf_paths::seat::{PLAY_STATS, SEAT_STATS};
 use std::path::Path;
 
 /// Set in the child process that is the door.
-const CHILD: &str = "PF_SEAT_STATS_CHILD";
+const DOOR_CHILD: &str = "PF_DOOR_TEST_CHILD";
 /// A second profile with a seat of its own, and that seat.
 const OTHER_P: &str = "b2b2b2b2b2b2";
 const OTHER_SEAT: &str = "fedcba9876543210fedcba9876543210";
@@ -115,18 +115,46 @@ async fn a_bad_file_counts_as_none(app: &Router, seats: &Path) {
     }
 }
 
+/// Whether this process is the child of [`run_door_child`], which then is the door. The first
+/// [`pf_paths::seat::resolve`] of a process wins, so a test of the door runs in a child of its own.
+pub(super) fn is_door_child() -> bool {
+    let child = std::env::var_os(DOOR_CHILD).is_some();
+    if child {
+        pf_paths::seat::resolve(true);
+    }
+    child
+}
+
+/// `test`, by its path in [`crate`], in a child of this test binary that is the door, with its own
+/// config in `config` and the box's library in `library`.
+pub(super) fn run_door_child(test: &str, config: &Path, library: &Path) {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(DOOR_CHILD, "1")
+        .env("PUNKTFUNK_CONFIG_DIR", config)
+        .env("PUNKTFUNK_LIBRARY_DIR", library)
+        .env_remove("PUNKTFUNK_SEAT_SESSION")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("1 passed"),
+        "the child ran no test: {stdout}"
+    );
+}
+
 async fn as_the_box(app: &Router, seats: &Path) {
     adds_up(app).await;
     a_bad_file_counts_as_none(app, seats).await;
 }
 
-/// The door answers from the supervisor's copies. The first [`pf_paths::seat::resolve`] of a
-/// process wins, so the door runs in a child of this test. The box's host on Windows reads the
-/// seat hosts' own files. A host with no seats answers with its own numbers alone.
+/// The door answers from the supervisor's copies. The box's host on Windows reads the seat hosts'
+/// own files. A host with no seats answers with its own numbers alone.
 #[tokio::test]
 async fn a_box_adds_up_the_play_stats_of_its_seats() {
-    if std::env::var_os(CHILD).is_some() {
-        pf_paths::seat::resolve(true);
+    if is_door_child() {
         let app = test_app(profiles_state(&pf_paths::config_dir(), two_seats()), None);
         as_the_box(&app, &pf_paths::seat::library_dir().join(SEAT_STATS)).await;
         return;
@@ -146,19 +174,5 @@ async fn a_box_adds_up_the_play_stats_of_its_seats() {
     write_box(library.path(), &library.path().join(SEAT_STATS));
     let module = module_path!().split_once("::").expect("crate::module").1;
     let test = format!("{module}::a_box_adds_up_the_play_stats_of_its_seats");
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &test, "--nocapture"])
-        .env(CHILD, "1")
-        .env("PUNKTFUNK_CONFIG_DIR", config.path())
-        .env("PUNKTFUNK_LIBRARY_DIR", library.path())
-        .env_remove("PUNKTFUNK_SEAT_SESSION")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stdout}{stderr}");
-    assert!(
-        stdout.contains("1 passed"),
-        "the child ran no test: {stdout}"
-    );
+    run_door_child(&test, config.path(), library.path());
 }

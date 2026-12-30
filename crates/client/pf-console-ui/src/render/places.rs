@@ -52,6 +52,9 @@ pub(crate) struct Placed {
     /// What its groups remember it by.
     pub(crate) name: Id,
     pub(crate) rect: Rect,
+    /// `rect` once it has arrived, which a direction goes by: of two in a row the one that comes later is
+    /// lower until then, and is not under the other.
+    pub(crate) stands: Rect,
     /// `rect` inside every scroll viewport around it: what shows.
     pub(crate) visible: Rect,
     /// Every scroll viewport around the node, intersected; `None` outside any scroll.
@@ -84,6 +87,16 @@ impl Places {
     /// The target one step `dir` from `from`. `None` when nothing is that way, or `from` was
     /// not painted as a target.
     pub(crate) fn step(&self, from: Id, dir: MenuDir) -> Option<Id> {
+        self.step_among(from, dir, |_| true)
+    }
+
+    /// [`Self::step`] to one of the targets that `among` takes.
+    pub(crate) fn step_among(
+        &self,
+        from: Id,
+        dir: MenuDir,
+        among: impl Fn(Id) -> bool,
+    ) -> Option<Id> {
         let from = self
             .placed
             .iter()
@@ -91,11 +104,11 @@ impl Places {
         let targets = || {
             self.placed
                 .iter()
-                .filter(move |p| p.focus.is_some() && p.id != from.id)
+                .filter(|p| p.focus.is_some() && p.id != from.id && among(p.id))
         };
         let nearest = |cands: &mut dyn Iterator<Item = &Placed>| {
             cands
-                .filter_map(|p| score(from.rect, p.rect, dir).map(|s| (s, p.id)))
+                .filter_map(|p| score(from.stands, p.stands, dir).map(|s| (s, p.id)))
                 .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
                 .map(|(_, id)| id)
         };
@@ -266,6 +279,7 @@ mod tests {
             id: Id::new(name, i),
             name: Id::new(name, i),
             rect,
+            stands: rect,
             visible: rect,
             clip: None,
             axis: None,

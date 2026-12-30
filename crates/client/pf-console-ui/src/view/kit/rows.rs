@@ -110,6 +110,10 @@ pub(crate) fn Row(
     note: Option<String>,
     #[props(default)] end: End,
     #[props(default)] low: bool,
+    /// It stands in a sheet ([`Shape::Rows`](crate::widgets::sheet::Shape)), whose corner is wider than a
+    /// card's or a menu's: so is the row's own.
+    #[props(default)]
+    in_sheet: bool,
     /// It removes or ends something: its words are red.
     #[props(default)]
     danger: bool,
@@ -148,7 +152,7 @@ pub(crate) fn Row(
         paint {
             id,
             fill: true,
-            focusable: (!off || note.is_some()).then_some(corner::BLOCK),
+            focusable: (!off || note.is_some()).then_some(row_corner(in_sheet)),
             flush: true,
             autofocus,
             enter,
@@ -156,7 +160,7 @@ pub(crate) fn Row(
             value: value.clone().filter(|_| end == End::Steps),
             number: knob,
             crossfades: true,
-            painter: Painted::new(Line { label, icon, value, hint, note, end, low, danger, chosen, off, loading, ..Line::default() }),
+            painter: Painted::new(Line { label, icon, value, hint, note, end, low, in_sheet, danger, chosen, off, loading, ..Line::default() }),
             onactivate: move |_| onpick.iter().for_each(|f| f.call(())),
             onpress: move |_| onpress.iter().for_each(|f| f.call(())),
             onfocus: move |_| onfocus.iter().for_each(|f| f.call(())),
@@ -175,6 +179,14 @@ pub(crate) fn Row(
     }
 }
 
+/// The corner of a row, which nests in that of the card or the sheet around it.
+fn row_corner(in_sheet: bool) -> f64 {
+    match in_sheet {
+        true => corner::SHEET_ROW,
+        false => corner::BLOCK,
+    }
+}
+
 /// [`Row`]'s painter, and that of a [`RowCards`](super::RowCards) row, which has the last three.
 #[derive(Default, PartialEq)]
 pub(super) struct Line {
@@ -185,6 +197,7 @@ pub(super) struct Line {
     pub(super) note: Option<String>,
     pub(super) end: End,
     pub(super) low: bool,
+    pub(super) in_sheet: bool,
     pub(super) danger: bool,
     pub(super) chosen: bool,
     pub(super) off: bool,
@@ -249,7 +262,7 @@ impl Painter for Line {
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
         coming(canvas, rect, k, look, || {
             if self.chosen || self.caret {
-                chosen(canvas, ui, rect, corner::BLOCK, k);
+                chosen(canvas, ui, rect, row_corner(self.in_sheet), k);
             }
             let ink = |tone| ui.ink(if self.off { Tone::OFF } else { tone });
             let named = match self.danger && !self.off {

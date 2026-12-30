@@ -8,12 +8,13 @@
 //!
 //! [`space::TILE_GAP`]: crate::theme::space::TILE_GAP
 
-use super::rows::{coming, faded, fitted, mark};
+use super::rows::{broken, coming, faded, fitted, mark};
 use crate::anim::springs;
 use crate::icons::Icon;
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{corner, fill, size, space, surface, wash, Fonts, Frame, Tone, Type};
+use crate::theme::{corner, fill, size, space, surface, wash, Fonts, Frame, Styled, Tone, Type};
 use crate::view::prelude::*;
+use crate::widgets::framed::LEADING;
 use skia_safe::{Canvas, Color4f, RRect, Rect};
 
 /// A tile's sides to what it holds, design units.
@@ -27,6 +28,8 @@ const LEAST_LABEL: f64 = 0.75;
 const VALUE: f64 = 20.0;
 /// The lines of a tile, the label's and the value's: a tile of either size has room for no more.
 const LINES: usize = 3;
+/// The most lines that a name takes in [`TileWords`], and that its facts do.
+const WORDS_LINES: usize = 2;
 
 #[component]
 pub(crate) fn Tile(
@@ -203,6 +206,98 @@ impl Face {
     }
 }
 
+/// The words of a tile that stands beside covers, in the middle of it: its name, and under that its
+/// facts, where it has any. The name takes a second line where the two hold all of it. A longer one is
+/// cut on one line, and the facts are on the second of theirs.
+#[component]
+pub(crate) fn TileWords(name: String, facts: Vec<String>) -> Element {
+    rsx! {
+        paint { fill: true, painter: Painted::new(Middle { name, facts }) }
+    }
+}
+
+#[derive(PartialEq)]
+struct Middle {
+    name: String,
+    facts: Vec<String>,
+}
+
+/// A line of a [`Middle`], with what it keeps free over it.
+struct Line {
+    words: String,
+    style: Type,
+    tone: Tone,
+    air: f64,
+}
+
+/// What the words have of a tile `width` wide, both in px.
+fn words_room(width: f64, k: f64) -> f64 {
+    width - 2.0 * space::COVER_NAME * k
+}
+
+impl Middle {
+    fn lines(&self, fonts: &Fonts, room: f64, k: f64) -> Vec<Line> {
+        let [large, small] = [Type::TILE, Type::FINE].map(|style| fonts.at(style, k));
+        let fits = |font: &Styled, words: &str| f64::from(font.measure(words)) <= room;
+        let mut name = broken(&large, &self.name, room, WORDS_LINES);
+        if !name.iter().all(|line| fits(&large, line)) {
+            name = vec![self.name.clone()];
+        }
+        let joined = self.facts.join(" \u{b7} ");
+        let facts = match &self.facts[..] {
+            [] => Vec::new(),
+            // On one line, or the dot between the two would end the first.
+            [_, _] if !fits(&small, &joined) => self.facts.clone(),
+            _ => broken(&small, &joined, room, WORDS_LINES),
+        };
+        let line = |words, style, tone, air| Line {
+            words,
+            style,
+            tone,
+            air,
+        };
+        let name = name.into_iter();
+        let name = name.map(|words| line(words, Type::TILE, Tone::FULL, 0.0));
+        let facts = facts.into_iter();
+        let facts = facts.map(|words| line(words, Type::FINE, Tone::THIRD, space::LINE_GAP));
+        name.chain(facts).collect()
+    }
+}
+
+impl Painter for Middle {
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
+        let width = width.unwrap_or_default();
+        let lines = self.lines(fonts, words_room(f64::from(width) * k, k), k);
+        let high = lines.iter().map(|l| l.air + l.style.size * LEADING);
+        (width, high.sum::<f64>() as f32)
+    }
+
+    fn fades(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let faded = look.faded(ui);
+        let ui = faded.as_ref().unwrap_or(ui);
+        let room = words_room(look.room.width().into(), k);
+        let mut top = f64::from(rect.top);
+        for Line {
+            words,
+            style,
+            tone,
+            air,
+        } in self.lines(fonts, room, k)
+        {
+            let (font, high) = (fonts.at(style, k), style.size * LEADING * k);
+            let left =
+                f64::from(look.room.center_x()) - f64::from(font.measure(&words)).min(room) / 2.0;
+            let cy = top + air * k + high / 2.0;
+            fitted(canvas, &font, &words, left, cy, ui.ink(tone), room);
+            top += air * k + high;
+        }
+    }
+}
+
 /// `text` in the lines it takes, `most` of them: what is left goes on in the last, which is cut.
 fn wrapped(text: &str, most: usize, room: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
     let mut lines = crate::screens::licenses::wrap(text, room, measure);
@@ -249,6 +344,27 @@ mod tests {
         assert!(long[0].x1 <= 136.0, "{:?}", long[0]);
         let high = |label| said(label).iter().map(|r| r.y1 - r.y0).fold(0.0, f32::max);
         assert!(high("Schnell") > high("Schnellzugriffsmenü"));
+    }
+
+    /// Beside a cover a name is whole on two lines or cut on one, and two facts do not share a line that
+    /// is too short for both.
+    #[test]
+    fn a_name_is_whole_on_two_lines_or_cut_on_one() {
+        let fonts = crate::theme::test_fonts(&[]);
+        let lines = |name: &str, facts: &[&str]| -> Vec<String> {
+            let facts = facts.iter().map(|f| (*f).to_owned()).collect();
+            let name = name.to_owned();
+            let lines = Middle { name, facts }.lines(&fonts, 132.0, 1.0);
+            lines.into_iter().map(|l| l.words).collect()
+        };
+        assert_eq!(lines("Desktop", &[]), ["Desktop"]);
+        assert_eq!(lines("Área de trabalho", &[]), ["Área de", "trabalho"]);
+        let long = "Bedroom projector at 4K with HDR and 5.1";
+        assert_eq!(lines(long, &[]), [long]);
+        let short = ["Left side", "Sofa TV"];
+        assert_eq!(lines("4K", &short)[1..], ["Left side \u{b7} Sofa TV"]);
+        let facts = ["Left side", "Streams Bedroom TV"];
+        assert_eq!(lines("4K", &facts)[1..], facts);
     }
 
     /// A long label takes two lines, and the second keeps every word that is left.

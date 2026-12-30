@@ -172,13 +172,14 @@ impl Service {
     }
 
     /// Answers under `req`: the model drops a list or phase for any fetch but the one the shell
-    /// is on. A row with no pin is not paired, and its library is not asked for.
+    /// is on. A row with no pin is not paired, and its library is not asked for. `profile` is who
+    /// this console acts as on the host.
     pub(super) fn fetch_library(
         &mut self,
         addr: &str,
         port: u16,
         mgmt: u16,
-        fp_hex: &str,
+        (fp_hex, profile): (&str, Option<String>),
         req: RequestKey,
     ) {
         // `Loading`, and the posters a superseded fetch left go.
@@ -192,8 +193,8 @@ impl Service {
             return;
         };
         let (identity, pin) = self.mgmt_certs(name);
-        let rx =
-            library::load_games_async(addr.to_string(), port, mgmt, identity, pin, budget::REQUEST);
+        let (addr, whole) = (addr.to_string(), budget::REQUEST);
+        let rx = library::load_games_async(addr, port, mgmt, identity, pin, profile, whole);
         self.games = Some((req, rx));
     }
 

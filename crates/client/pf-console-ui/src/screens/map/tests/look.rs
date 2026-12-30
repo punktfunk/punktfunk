@@ -303,6 +303,31 @@ fn no_word_is_cut_in_any_language() {
     }
 }
 
+/// The cells are one inset in from the map's sides, and its title is as far under its top as its legend is
+/// over its foot.
+#[test]
+fn the_map_holds_what_is_on_it_as_far_in_on_every_side() {
+    use crate::theme::space::{CARD_INSET, SHEET_INSET};
+    let (w, fonts, ui) = (world(), crate::theme::test_fonts(&[]), Frame::default());
+    for ((width, height), k) in [SCREENS[0], SCREENS[2]] {
+        let split = Split::of(&w.four, w.a, |_| None);
+        let mut map = Map::open(&w.four, &split, Who::Keyboard);
+        rests(&mut map, ((width, height), k), 0.0);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((width, height)).unwrap();
+        let area = Rect::from_wh(width as f32, height as f32);
+        map.draw(surface.canvas(), &ui, &fonts, area, 0.0, &pads(9), k, 0.05);
+        let (card, cells) = {
+            let tree = map.host.tree();
+            (tree.modal_rect().expect("the map"), tree.reached())
+        };
+        let found = crate::testbed::insets(&mut surface, card, &cells, 3.0);
+        let want = [SHEET_INSET, CARD_INSET, SHEET_INSET, CARD_INSET];
+        for (v, to) in found.into_iter().zip(want) {
+            assert!((v - to as f32).abs() <= 1.0, "{width}: {found:?}");
+        }
+    }
+}
+
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_map_look`. The map over a
 /// console and over a stream, a side armed to close, the compact one in both places, a side with eight
 /// players, and one side alone.

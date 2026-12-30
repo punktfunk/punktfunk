@@ -9,7 +9,7 @@ use super::page::{take, Area};
 use super::{Cover, Title};
 use crate::art::pictures::Wide;
 use crate::art::Shown;
-use crate::render::{Follow, Look, Painted, Painter};
+use crate::render::{Enter, Follow, Look, Painted, Painter};
 use crate::theme::{
     size, space, Fonts, Frame, Tone, Type, EDGE_INSET, EDGE_INSET_NARROW, NARROW_UNDER,
 };
@@ -107,6 +107,9 @@ pub(crate) fn Shelf(
     /// What stands before the first cover, as high as the covers ([`cover_height`]), each a focus
     /// target of the screen's own.
     lead: Option<Element>,
+    /// How many covers that takes the place of: these arrive after it.
+    #[props(default)]
+    before: usize,
     /// Without it the row keeps its place and draws its frames empty: one of many, far from what
     /// shows.
     #[props(default = true)]
@@ -150,6 +153,7 @@ pub(crate) fn Shelf(
                 title,
                 height,
                 words,
+                enter: Enter::Cover(before + i),
                 flies_as: flies_as.clone().filter(|_| on == Some(i)),
                 onpick: move |()| onpick.call(i),
                 onfocus: move |()| onfocus.call(i),

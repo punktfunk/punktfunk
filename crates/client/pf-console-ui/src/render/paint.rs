@@ -112,7 +112,7 @@ impl Tree {
         fire: Fire,
     ) {
         self.age += dt;
-        self.reduced = ui.reduce_motion;
+        (self.reduced, self.trays) = (ui.reduce_motion, ui.trays.get());
         self.origin = self.corner(rect);
         self.layout(ui, fonts, (rect.width(), rect.height()), k);
         self.reseat(fire);
@@ -292,8 +292,10 @@ impl Tree {
         let whole = |n: NodeId| self.node(n).whole.map(|more| (n, more));
         let (on, more) = inside.filter_map(whole).last().unwrap_or((focus, 0.0));
         let (at, view) = (self.exact(on), self.exact(scroll));
-        let above = more * self.scale() as f32 + air;
-        let down = from.max(at.bottom + air - view.bottom);
+        // Where a tray lies over the end it stays clear of that.
+        let [top, foot] = self.leads(scroll);
+        let above = (more * self.scale() as f32 + air.max(top)).max(top);
+        let down = from.max(at.bottom + air.max(foot) - view.bottom);
         down.min(at.top - above - view.top)
     }
 
@@ -810,7 +812,7 @@ impl<'a> Walk<'a> {
     /// painter by painter, so that one that lies on another shows it through, or as one
     /// ([`super::Attr::FadesWhole`]).
     fn node(&mut self, node: NodeId, view: &View, look: Look<'a>) {
-        self.flies(|f| f.at == Some(node), &view.moved);
+        self.flies(|f| f.is_at(node), &view.moved);
         let moved = self.get(node).moved;
         let rect = self.get(node).drawn().with_offset(view.at);
         let place = moved.place(rect);
@@ -827,10 +829,12 @@ impl<'a> Walk<'a> {
         inner.strength *= landed(self.pass.air, with, inner.on_screen(rect));
         let faded = inner.strength < 0.999;
         let whole = faded && self.get(node).fades_whole;
-        let faded = faded && self.leaf(node);
+        let faded = faded && self.leaf(node) && !self.fades_itself(node);
         if whole {
-            // As in a page that fades ([`Pass::scope`]).
-            self.flies(|f| f.is_in(node), &inner.moved);
+            // As in a page that fades ([`Pass::scope`]). What leaves its page fades with the picture.
+            if !self.get(node).leaves() {
+                self.flies(|f| f.is_in(node), &inner.moved);
+            }
             save_layer_alpha(self.canvas, None, inner.strength);
             inner.strength = 1.0;
         }
@@ -891,6 +895,7 @@ impl<'a> Walk<'a> {
         let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
         look.swap = setting.and_then(|s| s.swap());
         look.arrived = n.moved.arrived.unwrap_or(look.arrived);
+        look.line = n.moved.line.or(look.line);
         (look.t, look.age) = (0.0, 0.0);
         let ticks = matches!(&n.kind, Kind::Paint(Some(p)) if p.painter.reads_clock(self.reduced));
         if ticks {
@@ -903,10 +908,19 @@ impl<'a> Walk<'a> {
             if !view.clip.is_none_or(|c| shows.intersect(c)) {
                 shows = Rect::new_empty();
             }
+            let (rect, (low, small)) = (view.on_screen(lies), n.moved.comes);
+            let mut stands = rect;
+            if (low, small) != (0.0, 1.0) {
+                let (w, h) = (rect.width() / small, rect.height() / small);
+                let (x, y) = (rect.center_x() - w / 2.0, rect.center_y() - low - h / 2.0);
+                // On whole pixels, as at rest: else two of a row are not as far down.
+                stands = Rect::from_xywh(x, y, w, h).round().into();
+            }
             self.note(Placed {
                 id: id(node),
                 name: self.called(node),
-                rect: view.on_screen(lies),
+                rect,
+                stands,
                 visible: view.on_screen(shows),
                 clip: view.clip.map(|c| view.on_screen(c)),
                 axis: None,
@@ -959,8 +973,9 @@ impl<'a> Walk<'a> {
         let lifted = self.lifted.iter().any(|l| l.0 == node);
         let lifts = self.lifted.iter().find(|l| l.1 == node);
         let own = lifts.map_or(n, |l| self.get(l.0));
-        let leaves = self.get(self.root).leaves();
         let flies = n.flies_as.as_ref().is_some_and(|key| {
+            let mut up = std::iter::successors(Some(node), |n| self.nodes.parent(*n));
+            let leaves = up.any(|n| self.get(n).leaves());
             let mut air = self.pass.air.iter();
             air.any(|f| f.replaces(node, key, leaves))
         });
@@ -1062,7 +1077,12 @@ impl<'a> Walk<'a> {
         adds.set_alpha_f(1.0 - left);
         adds.set_blend_mode(BlendMode::Plus);
         let draw = |painter: &Painted, rect, look: &Look| {
-            (painter.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, look);
+            let mut look = *look;
+            // The two fade in the layers here.
+            if painter.painter.fades() {
+                look.strength = 1.0;
+            }
+            (painter.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look);
         };
         let reach = PLATE_SHADOW_REACH * self.k as f32;
         let all = Rect::join2(rect, was).with_outset((reach, reach));
@@ -1095,7 +1115,7 @@ impl<'a> Walk<'a> {
     }
 
     /// Draws another scope here, and over the last whole one what is on its way between them and is not
-    /// drawn in one ([`Flight::at`]). One that was dropped since shows nothing.
+    /// drawn in one ([`Flight::is_over_all`]). One that was dropped since shows nothing.
     fn mount(&mut self, node: NodeId, of: Mounted) {
         let key = of.key();
         let over = self.over + self.blurs_after(node);
@@ -1108,7 +1128,7 @@ impl<'a> Walk<'a> {
         self.others[key.at()] = Some(scope);
         if self.pass.top == Some(of) {
             let air = self.pass.air.iter();
-            air.filter(|f| f.at.is_none()).for_each(|f| self.fly(f));
+            air.filter(|f| f.is_over_all()).for_each(|f| self.fly(f));
         }
     }
 
@@ -1171,6 +1191,13 @@ impl<'a> Walk<'a> {
 
     fn leaf(&self, node: NodeId) -> bool {
         matches!(self.get(node).kind, Kind::Paint(_) | Kind::Str(..))
+    }
+
+    /// [`super::Painter::fades`], also of the painter that it had before, while that still shows.
+    fn fades_itself(&self, node: NodeId) -> bool {
+        let n = self.get(node);
+        let own = matches!(&n.kind, Kind::Paint(Some(p)) if p.painter.fades());
+        own && n.motion.as_ref().is_none_or(|m| m.former.is_none())
     }
 
     /// The list in `card` that has more than its place there shows. It runs on to the edges of the
@@ -1324,6 +1351,7 @@ impl<'a> Walk<'a> {
             id: id(node),
             name: self.called(node),
             rect: view.on_screen(sides),
+            stands: view.on_screen(sides),
             visible: view.on_screen(sides),
             clip: view.clip.map(|c| view.on_screen(c)),
             axis: Some(s.axis),
@@ -1481,6 +1509,7 @@ impl<'a> Walk<'a> {
             true => (gone.0 / dt, gone.1 / dt),
             false => (0.0, 0.0),
         };
+        let sets_out = on.is_some_and(|on| !self.plate.goes_to(id(on))) && self.plate.visible();
         match on {
             Some(on) => {
                 let content = (view.at.0 + view.shift.0, view.at.1 + view.shift.1);
@@ -1522,13 +1551,14 @@ impl<'a> Walk<'a> {
             }
             None => (self.plate).lose(self.dt, stays.then_some(view.shift), ui),
         }
-        // A plate still coming in from outside its viewport would be cut at its edge, and one that
-        // was whole elsewhere stays whole, also once it has landed on what still fades in.
+        // A plate still coming in from outside its viewport would be cut at its edge. One stays as
+        // strong as it was, also on what is weaker and still fades in, and fades out with what it is on.
         let (clip, shown) = match self.plate.arriving() {
             true => (None, 1.0),
-            false if stays && left.shown > left.strength && left.strength > 0.0 => {
-                let shown = left.shown * strength / left.strength;
-                (view.clip, shown.min(1.0).max(strength))
+            false if stays && left.shown > left.strength || sets_out => {
+                let fell = !sets_out && strength < left.strength;
+                let falls = if fell { strength / left.strength } else { 1.0 };
+                (view.clip, (left.shown * falls).max(strength))
             }
             false => (view.clip, strength),
         };
@@ -1622,6 +1652,7 @@ impl<'a> Walk<'a> {
         Look {
             focus: n.lit,
             arrived: around.arrived,
+            line: around.line,
             number: around.number,
             recoil,
             ..Look::STILL

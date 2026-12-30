@@ -56,7 +56,7 @@ data class Artwork(val portrait: String?, val header: String?, val hero: String?
     val posterCandidates: List<String> get() = listOfNotNull(portrait, header, hero)
 }
 
-/** A title's play numbers as the host keeps them (`GameEntry.stats`), in the host's keys. */
+/** One title's play numbers, in the host's keys (`GameEntry.stats`). */
 data class GameStats(
     val lastPlayedUnixMs: Long = 0,
     val playTimeMs: Long = 0,
@@ -79,6 +79,15 @@ data class GameStats(
                 launchCount = it.optInt("launch_count"),
             )
         }
+
+        /**
+         * The numbers a title of a host's answer shows [profile], the one the request named. The
+         * host counts everyone's play in [stats], which a device that acts as nobody (null) shows,
+         * and the profile's own in `stats.mine`, absent until that profile launches the title.
+         * `clients/shared/play-number-vectors.json` pins this here, in Rust and in Swift.
+         */
+        fun of(stats: JSONObject?, profile: String?): GameStats? =
+            from(if (profile == null) stats else stats?.optJSONObject("mine"))
     }
 }
 
@@ -114,7 +123,10 @@ data class GameEntry(
     val genres: List<String> = emptyList(),
     /** What age boards gave the title, for the shelf's age filter. */
     val ageRatings: List<AgeRating> = emptyList(),
-    /** Null until the host has launched the title once. */
+    /**
+     * The play numbers of who the catalog was fetched as: the person's own, else everyone's
+     * ([GameStats.of]). Null for a title they never launched.
+     */
     val stats: GameStats? = null,
     /** A title a plugin installs. Null is installed, as every other title is. */
     val install: TitleInstall? = null,
@@ -591,11 +603,12 @@ object LibraryClient {
 
     /**
      * The whole catalog, a page at a time, so no answer grows with the library. [get] takes the
-     * cursor of the page before and answers one page's status and body. Only rows [keep] takes
-     * are listed. Any page failing fails the walk: half a catalog is not one.
+     * cursor of the page before and answers one page's status and body, asked as [profile]. Only
+     * rows [keep] takes are listed. Any page failing fails the walk: half a catalog is not one.
      */
     internal fun walkPages(
         base: String,
+        profile: String? = null,
         keep: (JSONObject) -> Boolean = { true },
         get: (cursor: String?) -> Pair<Int, String>,
     ): Walk {
@@ -607,7 +620,7 @@ object LibraryClient {
             if (code != 200) return Walk.Refused(code)
             val page = JSONObject(body)
             if (at == 0 && !page.isNull("event_seq")) seq = page.optLong("event_seq")
-            games += parseItems(page.getJSONArray("items"), base, keep)
+            games += parseItems(page.getJSONArray("items"), base, profile, keep)
             val next = str(page, "next_cursor")
             // A cursor that does not move would ask for the same page forever.
             if (next == null || next == cursor) return Walk.Done(games, seq)
@@ -635,11 +648,11 @@ object LibraryClient {
                         runCatching { JSONObject(body).optString("code") }.getOrNull() == "profile_unknown"
                 }
             }
-            return when (val walked = walkPages(base) { cursor -> ask(pagePath(cursor)) }) {
+            return when (val walked = walkPages(base, profile) { cursor -> ask(pagePath(cursor)) }) {
                 is Walk.Done -> LibraryResult.Ok(walked.games.launchersFirst(), profile, walked.seq)
                 is Walk.Refused -> if (walked.code in setOf(401, 403, 404) && !gone) {
                     val (code, body) = ask("/api/v1/library")
-                    if (code == 200) LibraryResult.Ok(parse(body, base), profile) else refused(code)
+                    if (code == 200) LibraryResult.Ok(parse(body, base, profile), profile) else refused(code)
                 } else {
                     refused(walked.code)
                 }
@@ -912,11 +925,16 @@ object LibraryClient {
         return out
     }
 
-    private fun parse(json: String, base: String): List<GameEntry> =
-        parseItems(JSONArray(json), base).launchersFirst()
+    private fun parse(json: String, base: String, profile: String?): List<GameEntry> =
+        parseItems(JSONArray(json), base, profile).launchersFirst()
 
-    /** The titles of one answer that [keep] takes, in the host's order. */
-    private fun parseItems(arr: JSONArray, base: String, keep: (JSONObject) -> Boolean = { true }): List<GameEntry> {
+    /** The titles of one answer to [profile] that [keep] takes, in the host's order. */
+    private fun parseItems(
+        arr: JSONArray,
+        base: String,
+        profile: String?,
+        keep: (JSONObject) -> Boolean = { true },
+    ): List<GameEntry> {
         val out = ArrayList<GameEntry>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
@@ -941,7 +959,7 @@ object LibraryClient {
                         (0 until g.length()).mapNotNull { g.optString(it).ifBlank { null } }
                     } ?: emptyList(),
                     ageRatings = AgeRating.from(o.optJSONArray("age_ratings")),
-                    stats = GameStats.from(o.optJSONObject("stats")),
+                    stats = GameStats.of(o.optJSONObject("stats"), profile),
                     install = TitleInstall.from(o.optJSONObject("install")),
                     overrides = GameOverrides.from(o.optJSONObject("overrides")),
                 ),

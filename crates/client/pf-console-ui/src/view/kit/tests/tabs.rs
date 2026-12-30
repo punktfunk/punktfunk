@@ -174,7 +174,6 @@ fn the_strip_stands<S: Drawn>(
 ) {
     let (k, all) = (bed.k, bed.rect);
     let on = format!("{at} of {labels:?} at {k} in {all:?}, focus {focused}");
-    bed.draw_over();
     bed.settle();
     let (words, plate) = seen(&mut bed);
 

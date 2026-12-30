@@ -94,7 +94,7 @@ pub(crate) struct Top {
     /// The screens under the tabs that are drawn, and the current tab.
     pub(crate) roots: Vec<ScopeKey>,
     pub(crate) tab: Tab,
-    /// One of them is in front, and no screen that was pushed.
+    /// One of them is in front, or right under a sheet, and no other screen that was pushed.
     pub(crate) at_root: bool,
     /// The one in front has a title's picture behind it, and so has the one that the tabs belong to.
     pub(crate) on_picture: bool,
@@ -201,7 +201,6 @@ fn ShellView(shows: Shows) -> Element {
         .iter()
         .filter_map(|s| Some((s.key, s.title.clone()?)));
     let titles: Vec<_> = titles.collect();
-    let titled: Vec<_> = titles.iter().map(|(key, _)| *key).collect();
     rsx! {
         paint { pin: ALL, painter: Painted::new(field::Field(scene.clone())) }
         {safe(insets, rsx! {
@@ -229,11 +228,6 @@ fn ShellView(shows: Shows) -> Element {
                 mount { key: "{s.key:?}", scope: Mounted::Over(s.key) }
             }
         })}
-        if !titled.is_empty() {
-            column { pin: ALL, fades_as: FadesAs(titled),
-                paint { pin: ALL, painter: Painted::new(field::Cover(scene.clone())) }
-            }
-        }
         {safe(insets, rsx! {
             column { pin: ALL, Over { top, titles } }
             for s in screens {
@@ -311,6 +305,11 @@ fn ShellView(shows: Shows) -> Element {
     }
 }
 
+/// What finds the title of `screen` in the bar.
+fn title_id(screen: ScopeKey) -> String {
+    format!("title {screen:?}")
+}
+
 /// The bar, with the title of each pushed screen that is drawn. The chips stay while one page takes the
 /// place of another.
 #[component]
@@ -335,7 +334,7 @@ fn Over(top: Top, titles: Vec<(ScopeKey, Title)>) -> Element {
             onperson: |()| send(Hit::Person),
             for (key, Title { mark, name, state, online }) in titles {
                 column { key: "{key:?}", pin: ALL, fades_as: FadesAs(vec![key]),
-                    TitleLine { mark, name, state, online }
+                    TitleLine { id: title_id(key), mark, name, state, online }
                 }
             }
         }
@@ -415,6 +414,6 @@ impl Painter for Nobody {
             line: pf_l10n::console::console_side_no_controller_body(),
             buttons: &[],
         };
-        notice::draw_card(canvas, ui, fonts, &n, rect, k);
+        notice::draw_card(canvas, ui, fonts, &n, rect, false, k);
     }
 }

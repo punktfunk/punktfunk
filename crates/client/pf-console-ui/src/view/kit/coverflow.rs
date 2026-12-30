@@ -84,7 +84,7 @@ pub(crate) fn Coverflow(
                     recoil: Recoil::Whole(Axis::Horizontal),
                     carousel: true,
                     number: To(at as f64, spring),
-                    enter: Enter::Cell(0),
+                    enter: Enter::Line,
                     paint {
                         pin: Pin { x: Align::Fill, y: Align::Fill, air: 0.0 },
                         painter: Painted::new(strip.clone()),
@@ -142,13 +142,18 @@ impl Painter for Place {
     }
 
     /// The rectangle around the turned cover. The current one's is that of the cover facing the screen,
-    /// which only goes along with the row: the focus plate follows that to the pixel, and a turn not.
+    /// which only goes along with the row: the focus plate follows that to the pixel, and a turn not. One
+    /// that arrives lies where it will stand.
     fn lies(&self, rect: Rect, k: f64, look: &Look) -> Rect {
         if self.i == self.strip.at {
             return Rect::from_ltrb(look.room.left, rect.top, look.room.right, rect.bottom);
         }
         let at = (look.room.center_x().into(), rect.center_y().into());
         let (w, h) = (self.strip.size.0 * k, self.strip.size.1 * k);
+        let look = &Look {
+            line: None,
+            ..*look
+        };
         let c = self.strip.cover(self.i, at, (w, h), k, look);
         let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(x, y)| project(&c.at, x, y));
         let side = |of: fn(&(f64, f64)) -> f64, most: fn(f64, f64) -> f64| {
@@ -235,7 +240,7 @@ impl Strip {
 
     /// Cover `i`, `w` by `h` px large, whose place has its middle at `x`, `y`, with the shelf at the
     /// look's number. One step off the middle a cover shrinks, fades and turns about the edge facing
-    /// that; further ones hold that pose. While the shelf arrives all of them turn into it.
+    /// that; further ones hold that pose. While the shelf arrives they turn into it, one after another.
     fn cover(
         &self,
         i: usize,
@@ -245,7 +250,7 @@ impl Strip {
         look: &Look,
     ) -> Turned {
         let v = (i as f64 - look.number.unwrap_or(self.at as f64)).clamp(-1.0, 1.0);
-        let (off, come) = (v.abs(), look.arrived);
+        let (off, come) = (v.abs(), look.arrives(i.abs_diff(self.at)));
         let away = 1.0 - come.travel;
         let side = if i < self.at { -1.0 } else { 1.0 };
         Turned {
@@ -283,6 +288,7 @@ impl Strip {
             numbers: &goals,
             on: false,
             focus: 0.0,
+            strength: 1.0,
             ..*look
         };
         let ui = &ui.dim(c.fade as f32);

@@ -12,10 +12,10 @@ use super::tile::{HostCard, MarkTile, HOST_CORNER, HOST_H, HOST_W};
 use crate::art::pictures::{Behind, Wide};
 use crate::art::Shown;
 use crate::library::LibraryPhase;
-use crate::render::{Painted, Tree};
+use crate::render::{Enter, Painted, Tree};
 use crate::screens::title::{flies_as, Pictures};
 use crate::screens::{title_menu, Ctx, Titles};
-use crate::theme::{size, space, Tone, Type};
+use crate::theme::{size, space, Tone, Type, NARROW_UNDER};
 use crate::view::kit::{
     self, cover_height, on_shelf, BrowsePage, CollectionTile, Facts, Leading, PicturePage,
     SaysPage, Shelf, Statement, StatementPage, Title,
@@ -110,9 +110,19 @@ fn Rows(
             move |i: usize| titles.get(i).map(|t: &Title| on_shelf(&id, &t.id))
         };
         let here = on.filter(|(row, _)| *row == r).map(|(_, item)| item);
+        // The page's own words stand over this one, and say what they say of the thing in focus.
+        let low = r == 0 && picture;
+        let words = if low { Words::Never } else { Words::default() };
         let tiles = match (first, decks) {
             (true, _) => Some(rsx! {
-                Leads { leads: leads.clone(), on: here, height: high, on_picture: dark }
+                Leads {
+                    leads: leads.clone(),
+                    on: here,
+                    height: high,
+                    on_picture: dark,
+                    low,
+                    narrow: width() < NARROW_UNDER,
+                }
             }),
             (_, true) => Some(rsx! {
                 Decks {
@@ -130,8 +140,6 @@ fn Rows(
             _ => None,
         };
         let loading = (first && loads).then(|| pf_l10n::client::lib_loading().to_owned());
-        // The page's own words stand over this one, and say what they say of the title in focus.
-        let low = r == 0 && picture;
         rsx! {
             Leading { key: "{id}",
                 Shelf {
@@ -152,9 +160,10 @@ fn Rows(
                         _ => size::SHELF_H,
                     },
                     gap: if low { space::GRID_GAP } else { space::SHELF_GAP },
-                    words: if low { Words::Never } else { Words::default() },
+                    words,
                     flies_as: flies,
                     lead: tiles,
+                    before: if first { leads.len() } else { 0 },
                     built: decks || built.get(r).copied().unwrap_or(true),
                     onpick: |_| send(Msg::Open),
                     onfocus: move |i| named(i).into_iter().for_each(|on| send(Msg::Reached(on))),
@@ -170,11 +179,13 @@ fn Rows(
             past,
             name,
             logo,
+            has_logo,
             mut facts,
             below,
         }) => {
             facts.extend(loads.then(|| pf_l10n::client::lib_loading().to_owned()));
             let first = shelves.next();
+            let line = flies_as.as_ref().map(|key| format!("{key}, line"));
             rsx! {
                 PicturePage {
                     behind,
@@ -182,7 +193,8 @@ fn Rows(
                     past,
                     name,
                     logo,
-                    facts: rsx! { Facts { facts, tone: Tone::FULL } },
+                    has_logo,
+                    facts: rsx! { Facts { facts, tone: Tone::FULL, flies_as: line } },
                     rows: rsx! { {shelves} },
                     below,
                     {first}
@@ -198,10 +210,21 @@ fn Rows(
     }
 }
 
-/// The tiles before the titles of Continue.
+/// The tiles before the titles of Continue. In the `low` row, over which the page says the name and the
+/// line of what has focus, a tile is its icon alone. It has its name too where another one has the same
+/// icon, but not on a `narrow` page.
 #[component]
-fn Leads(leads: Vec<Lead>, on: Option<Item>, height: f64, on_picture: bool) -> Element {
+fn Leads(
+    leads: Vec<Lead>,
+    on: Option<Item>,
+    height: f64,
+    on_picture: bool,
+    low: bool,
+    narrow: bool,
+) -> Element {
     let row = Key::Continue.id();
+    let icons: Vec<_> = leads.iter().map(|lead| lead.icon).collect();
+    let alike = |icon| icons.iter().filter(|i| **i == icon).count() > 1;
     rsx! {
         for (i, lead) in leads.into_iter().enumerate() {
             MarkTile {
@@ -209,9 +232,11 @@ fn Leads(leads: Vec<Lead>, on: Option<Item>, height: f64, on_picture: bool) -> E
                 id: on_shelf(&row, &lead.id),
                 icon: lead.icon,
                 name: lead.name,
-                line: lead.line,
+                named: !low || (!narrow && alike(lead.icon)),
+                facts: if low { Vec::new() } else { lead.facts },
                 height,
                 on_picture,
+                at: i,
                 on: on == Some(Item::Tile(i)),
                 onpick: |()| send(Msg::Open),
                 onfocus: {
@@ -240,6 +265,7 @@ fn Decks(cut: Rc<Cut>, row: usize, covers: Shown, on: Option<Item>, height: f64)
                 kind: c.kind(),
                 covers: cut.deck(c, &covers),
                 height,
+                enter: Enter::Cover(i),
                 on: on == Some(Item::Title(i)),
                 onpick: |()| send(Msg::Open),
                 onfocus: {

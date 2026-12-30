@@ -792,6 +792,9 @@ pub(crate) trait ScreenView {
     /// Another frame would differ from the last though nobody acts.
     fn moves(&self) -> bool;
 
+    /// A sheet or a menu is up over this page, so a step past its first row stays in it.
+    fn has_sheet(&self) -> bool;
+
     /// The text field open on this screen, as a host's own keyboard sees it.
     fn edit_field(&self) -> Option<EditField>;
 
@@ -919,7 +922,7 @@ impl Screen {
     pub(crate) fn is_sheet(&self) -> bool {
         matches!(
             self,
-            Screen::Prompt(_) | Screen::PresetMenu(_) | Screen::PresetStarter(_)
+            Screen::Prompt(_) | Screen::Power(_) | Screen::PresetMenu(_) | Screen::PresetStarter(_)
         )
     }
 

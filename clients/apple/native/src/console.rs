@@ -1454,6 +1454,33 @@ mod tests {
         c
     }
 
+    /// ⧉ and the triggers do nothing on a page with no use for them, as an unknown code does. All that a
+    /// new console raises over them is what has focus, once, for a screen reader.
+    #[test]
+    fn a_key_the_page_has_no_use_for_does_nothing() {
+        let c = metal_console();
+        let mut events = Vec::new();
+        for code in [13, 14, 15, 99, 13, 14, 15] {
+            // SAFETY: a live console on this thread, and strings that are freed once.
+            unsafe {
+                assert!(punktfunk_console_menu(c, code, 1), "code {code}");
+                loop {
+                    let raw = punktfunk_console_next_event(c);
+                    if raw.is_null() {
+                        break;
+                    }
+                    let text = CStr::from_ptr(raw).to_str().unwrap().to_owned();
+                    punktfunk_console_string_free(raw);
+                    events.push((code, text));
+                }
+            }
+        }
+        let named = matches!(&events[..], [(13, e)] if e.starts_with("{\"announce\":"));
+        assert!(named, "{events:?}");
+        // SAFETY: from `punktfunk_console_new` on this thread, and not used again.
+        unsafe { punktfunk_console_free(c) };
+    }
+
     /// Each kind Swift pushes, with its sample from the bridge vectors, moves its own model
     /// slots and no others: the console's, and the ones this host keeps for the next frame.
     #[test]

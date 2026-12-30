@@ -4,6 +4,8 @@ use super::bar::{console, draw, home};
 use super::draw as draw_once;
 use super::*;
 use crate::screens::home::tests::gallery::{self, Pictures};
+use pf_client_core::display_targets::{DisplayTarget, Target, Targets};
+use pf_client_core::library::RunningGame;
 
 /// Settled frames of `s`, whose titles have their pictures.
 pub(super) fn settle(s: &mut Shell, d: &Dump, pictures: &mut Pictures) -> skia_safe::Surface {
@@ -298,4 +300,92 @@ fn dump_home_more() {
     settle(&mut s, &d, &mut Pictures::default());
     go(&mut s, MenuDir::Down);
     save(&mut s, &d, "home-editor");
+}
+
+/// Over a dozen titles, one of which runs on the host without play numbers. `pins` are presets that are
+/// pinned to the host, which then streams its TV to this device.
+fn with_running(d: &Dump, pins: &[&str]) -> (Shell, ConsoleShared) {
+    let (mut s, console) = with_titles(d, &[]);
+    let mut games = gallery::games(&[]);
+    games.truncate(13);
+    for i in [4, 9, 11] {
+        games[i].stats = None;
+    }
+    s.library.set_games(&s.library.req(), games);
+    s.library.set_running(&[RunningGame {
+        app_id: Some(gallery::id(3)),
+        state: "running".into(),
+        endable: true,
+        ..serde_json::from_str("{}").unwrap()
+    }]);
+    let mut hosts = s.hosts.clone();
+    hosts[0].running = "Tin Astronaut".into();
+    hosts[0].screens = (!pins.is_empty()).then(|| Targets {
+        yours: Some(DisplayTarget::Monitor("HDMI-A-1".into())),
+        targets: vec![Target {
+            id: "HDMI-A-1".into(),
+            label: "Living Room TV".into(),
+            ..Target::default()
+        }],
+        ..Targets::default()
+    });
+    let desk = hosts[0].clone();
+    hosts.extend(pins.iter().enumerate().map(|(i, name)| HostRow {
+        key: format!("aa11\0p{i}"),
+        pin: Some(crate::model::PresetChip {
+            id: format!("p{i}"),
+            name: (*name).into(),
+            accent: None,
+            bitrate_kbps: None,
+            host_screen: None,
+        }),
+        ..desk.clone()
+    }));
+    console.set_hosts(hosts);
+    s.sync();
+    (s, console)
+}
+
+/// Home while a title runs on the host, in both layouts, with focus on that and on the desktop.
+#[test]
+#[ignore]
+fn dump_home_running() {
+    let d = Dump::from_env((1280, 800));
+    let left = |s: &mut Shell| _ = s.handle_menu(MenuEvent::Move(MenuDir::Left));
+    for layout in ["rows", "picture"] {
+        let (mut s, _console) = with_running(&d, &[]);
+        let extra = &mut s.settings.extra;
+        extra.insert("home_layout".into(), layout.into());
+        save(&mut s, &d, &format!("{layout}-running"));
+        left(&mut s);
+        save(&mut s, &d, &format!("{layout}-desktop"));
+    }
+    let (mut s, _console) = with_running(&d, &[]);
+    s.settings.ui_palette = "paper".into();
+    save(&mut s, &d, "rows-paper");
+    let (mut s, _console) = with_running(&d, &[LONG]);
+    settle(&mut s, &d, &mut Pictures::default());
+    left(&mut s);
+    save(&mut s, &d, "rows-preset");
+}
+
+/// The name of a preset, of 40 letters.
+const LONG: &str = "Bedroom projector at 4K with HDR and 5.1";
+
+/// The picture layout with tiles that look alike, with focus on a title and on one of those, and the rows
+/// of a person who shares the host with another one.
+#[test]
+#[ignore]
+fn dump_home_own() {
+    let d = Dump::from_env((1280, 800));
+    let (mut s, _console) = with_running(&d, &["Handheld", LONG]);
+    let extra = &mut s.settings.extra;
+    extra.insert("home_layout".into(), "picture".into());
+    save(&mut s, &d, "picture-presets-title");
+    s.handle_menu(MenuEvent::Move(MenuDir::Left));
+    save(&mut s, &d, "picture-presets-preset");
+    let (mut s, _console) = with_titles(&d, &[]);
+    let titles = gallery::shared_box(Some(gallery::MARA));
+    s.library.set_games(&s.library.req(), titles);
+    save(&mut s, &d, "rows-mara");
 }

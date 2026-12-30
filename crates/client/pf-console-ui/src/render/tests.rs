@@ -141,6 +141,14 @@ impl Tree {
         Some((id, self.on_screen(on)))
     }
 
+    /// Where the last frame drew the node that has focus, all of it, and the part of that which nothing
+    /// lies over, neither the end of its scroll nor what stands on that.
+    pub(crate) fn focused_shown(&self) -> Option<(Rect, Rect)> {
+        let on = tree::id(self.focus?);
+        let at = self.places.placed.iter().find(|p| p.id == on)?;
+        Some((at.rect, at.visible))
+    }
+
     /// The node that has focus shows it, so that a plate is on it or on its way there. A key of a
     /// tray of names shows it by itself.
     pub(crate) fn has_plate(&self) -> bool {
@@ -160,6 +168,18 @@ impl Tree {
     /// Where the modal node on top stands.
     pub(crate) fn modal_rect(&self) -> Option<Rect> {
         self.modal().map(|m| self.on_screen(m))
+    }
+
+    /// The corner that the modal node on top cuts what it holds to, design units.
+    pub(crate) fn modal_corner(&self) -> Option<f64> {
+        let on = self.find(self.modal()?, &|n| n.cut.is_some())?;
+        self.node(on).cut
+    }
+
+    /// Where the last frame drew each target that focus can go to, px.
+    pub(crate) fn reached(&self) -> Vec<Rect> {
+        let on = |n: &NodeId| self.places.rect(tree::id(*n));
+        self.reach().iter().filter_map(on).collect()
     }
 
     /// Each part that a painter tells apart ([`Painter::parts`]), px, as the last frame drew it.
@@ -1252,6 +1272,7 @@ impl Look<'_> {
             on: self.on,
             pressed: self.pressed,
             arrived: self.arrived,
+            line: None,
             strength: self.strength,
             recoil: self.recoil,
             number: self.number,
@@ -1428,7 +1449,7 @@ fn a_node_with_a_place_arrives() {
     for _ in 0..60 {
         frame(&mut tree);
     }
-    assert!(tree.entrance.is_none());
+    assert!(tree.entrance[0].is_none());
     assert_eq!(card(&tree, 5), motion::Moved::STILL);
 
     let [row, late] = [Enter::Row(6), Enter::Card(7)].map(|enter| {
@@ -3652,7 +3673,7 @@ impl Painter for Looked {
 
 type Seeing = Rc<Cell<Option<Look<'static>>>>;
 
-/// Two cells, the second four steps after the first.
+/// Two cells, one under the other.
 fn cells() -> (Tree, [NodeId; 2], [Seeing; 2]) {
     let mut tree = Tree::default();
     let looks = [Seeing::default(), Seeing::default()];
@@ -3670,23 +3691,24 @@ fn cells() -> (Tree, [NodeId; 2], [Seeing; 2]) {
 
 #[test]
 fn the_cells_of_a_grid_arrive_a_step_after_each_other() {
-    let (mut tree, nodes, looks) = cells();
-    let travel = |i: usize| looks[i].get().unwrap().arrived.travel;
+    let (mut tree, nodes, _) = cells();
+    let there = |tree: &Tree, i: usize| tree.node(nodes[i]).moved.opacity;
     frame(&mut tree);
-    assert_eq!(travel(1), 1.0, "nothing says that it arrives");
+    assert_eq!(there(&tree, 1), 1.0, "nothing says that it arrives");
     for (i, n) in nodes.into_iter().enumerate() {
         tree.set(n, Attr::Enter(Some(Enter::Cell(4 * i))));
     }
     frame(&mut tree);
-    assert!(travel(0) < 1e-9 && travel(1) < 1e-9);
+    assert_eq!([0, 1].map(|i| there(&tree, i)), [0.0; 2]);
     for _ in 0..8 {
         frame(&mut tree);
     }
-    assert!(travel(0) > travel(1), "{} {}", travel(0), travel(1));
+    let (first, second) = (there(&tree, 0), there(&tree, 1));
+    assert!(first > second, "{first} {second}");
     for _ in 0..90 {
         frame(&mut tree);
     }
-    assert_eq!((travel(0), travel(1)), (1.0, 1.0));
+    assert_eq!([0, 1].map(|i| there(&tree, i)), [1.0; 2]);
 }
 
 #[test]

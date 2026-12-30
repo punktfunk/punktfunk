@@ -1,6 +1,6 @@
 //! Games as a person sees it: on the host in use, under the bar and over the legend.
 
-use super::bar::{console, draw, home, settle};
+use super::bar::{console, draw, home, on, retrace, settle, HELD};
 use super::*;
 use crate::glyphs::HintKey;
 use crate::library::{DecodedPoster, LibraryGame};
@@ -9,7 +9,7 @@ use crate::screens::library::{Choice, Filter, Msg};
 use crate::view::kit::tests::pictures::picture;
 use crate::view::shell::Shows;
 
-fn tell(s: &mut Shell, msg: Msg) {
+pub(super) fn tell(s: &mut Shell, msg: Msg) {
     let mut fx = Outbox::default();
     let (mut ctx, top) = s.ctx_and_top();
     let Screen::Library(l) = top else {
@@ -410,7 +410,7 @@ fn titles(more: usize) -> (Vec<LibraryGame>, Vec<(String, skia_safe::Image)>) {
 }
 
 /// A console on Games over [`titles`], sorted by name.
-fn games(d: &Dump, more: usize, view: &str) -> (Shell, ConsoleShared) {
+pub(super) fn games(d: &Dump, more: usize, view: &str) -> (Shell, ConsoleShared) {
     let (mut s, console) = console(home(), 4);
     d.ground(&mut s.settings);
     s.settings.library_sort = "title".into();
@@ -428,6 +428,18 @@ fn games(d: &Dump, more: usize, view: &str) -> (Shell, ConsoleShared) {
             .push_decoded(id, DecodedPoster::new(cover).unwrap());
     }
     s.switch_tab(Tab::Games);
+    (s, console)
+}
+
+/// [`games`], with titles that every board rated: the most limits that the age sheet can offer.
+pub(super) fn rated(d: &Dump) -> (Shell, ConsoleShared) {
+    let (s, console) = games(d, 40, "grid");
+    let (mut list, _) = titles(40);
+    let all = pf_client_core::library::AgeRating::all();
+    for (game, rating) in list.iter_mut().zip(all) {
+        game.age_ratings = vec![rating];
+    }
+    s.library.set_games(&s.library.req(), list);
     (s, console)
 }
 
@@ -520,6 +532,37 @@ fn what_is_hidden_is_along_the_line_over_the_covers() {
         }
     }
     assert!(lost.is_empty(), "{}", lost.join("\n"));
+}
+
+/// Up goes back through the covers the way that Down came, a row a step, from any depth and column, however
+/// fast the steps come. Only from the first row does it go on to the line over the covers.
+#[test]
+fn up_goes_back_through_the_covers_the_way_down_came() {
+    let d = Dump::blind((1280, 800), None);
+    let (mut s, _console) = games(&d, 66 - gallery::games(&[]).len(), "grid");
+    settle(&mut s);
+    let mut columns = 0;
+    while !on(&s).starts_with('\0') {
+        columns += 1;
+        let from = on(&s);
+        for frames in [HELD, 40] {
+            for downs in [3, 8] {
+                retrace(&mut s, downs, frames);
+            }
+            s.handle_menu(MenuEvent::Move(MenuDir::Up));
+            settle(&mut s);
+            let over = on(&s);
+            assert!(over == "search" || over.starts_with('\0'), "{from}: {over}");
+            tell(&mut s, Msg::Go(from.clone()));
+            settle(&mut s);
+        }
+        s.handle_menu(MenuEvent::Move(MenuDir::Right));
+        settle(&mut s);
+        if on(&s) == from {
+            break;
+        }
+    }
+    assert_eq!(columns, 6);
 }
 
 /// Games in each of its states, for a look. Variables as [`Dump`] reads them.

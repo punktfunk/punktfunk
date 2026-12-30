@@ -153,9 +153,7 @@ impl Drawn for Told {
 }
 
 fn telling(waits: bool) -> Testbed<Hosted<Told>> {
-    let mut bed = Testbed::new(Hosted::of(Told { open: None, waits }), &[]);
-    bed.draw_over();
-    bed
+    Testbed::new(Hosted::of(Told { open: None, waits }), &[])
 }
 
 /// The platform's keyboard is told what the field is called and holds, not what its row shows.

@@ -7,7 +7,7 @@
 use crate::anim::{springs, Spring};
 use crate::art::pictures::Wide;
 use crate::art::Shown;
-use crate::render::{Align, Look, Numbers, Painted, Painter, Pin, Speed};
+use crate::render::{Align, Enter, Look, Numbers, Painted, Painter, Pin, Speed};
 use crate::theme::{corner, fade, Fonts, Frame, Tone};
 use crate::view::prelude::*;
 use crate::widgets::framed::{
@@ -74,6 +74,8 @@ pub(crate) fn Cover(
     /// The name that this picture has on every page that shows it: from one page to the next it then
     /// goes as one picture. A page has a name once. A drawn face stays with its tile.
     flies_as: Option<String>,
+    /// How it arrives with its page.
+    enter: Option<Enter>,
     /// It has focus, as the screen has it. A press on it is then a pick, and one on any other cover only
     /// brings focus there.
     #[props(default)]
@@ -117,6 +119,7 @@ pub(crate) fn Cover(
         column {
             id,
             label,
+            enter,
             width: width.unwrap_or(height * shape),
             height,
             focusable: onpick.map(|_| round),
@@ -156,6 +159,10 @@ pub(super) struct Flown(pub(super) Picture, pub(super) Vec<f64>);
 impl Painter for Flown {
     fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
         self.0.measure(fonts, k, width)
+    }
+
+    fn fades(&self) -> bool {
+        self.0.fades()
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {

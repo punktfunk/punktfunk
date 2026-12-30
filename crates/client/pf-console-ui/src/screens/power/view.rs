@@ -1,31 +1,21 @@
-//! What the power menu looks like: a card of its rows.
+//! What the power menu looks like: a sheet with a row for each thing that it can do.
 
 use super::{Msg, PowerMenu, Row};
-use crate::icons;
 use crate::model::DeviceVerb;
 use crate::screens::Ctx;
-use crate::view::kit::{Card, ListPage, Row as Line};
+use crate::view::kit::Choices;
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
 
 #[component]
 pub(crate) fn View(rows: Vec<RowSpec>) -> Element {
     rsx! {
-        ListPage {
-            Card {
-                for (i, row) in rows.into_iter().enumerate() {
-                    Line {
-                        key: "{i}",
-                        id: row.id,
-                        label: row.label,
-                        icon: row.icon.and_then(icons::by_name),
-                        off: !row.enabled,
-                        note: row.note,
-                        onpick: move |()| send(Msg::Choose(i)),
-                        onfocus: move |()| send(Msg::On(i)),
-                    }
-                }
-            }
+        Choices {
+            title: pf_l10n::client::hostcard_section_power(),
+            rows,
+            onpick: |i| send(Msg::Choose(i)),
+            onfocus: |i| send(Msg::On(i)),
+            onclose: |()| send(Msg::Close),
         }
     }
 }

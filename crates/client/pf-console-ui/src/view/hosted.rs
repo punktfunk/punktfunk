@@ -121,7 +121,7 @@ impl<S: Drawn> Hosted<S> {
         &mut self.state
     }
 
-    /// The screen on its own, in one go.
+    /// The screen on its own, in one go, with what stands over the shell's trays.
     #[cfg(test)]
     pub(crate) fn render(
         &mut self,
@@ -134,20 +134,8 @@ impl<S: Drawn> Hosted<S> {
     ) {
         self.lay(rect, k, dt, fonts, ctx);
         self.tree().paint(canvas, ctx.ui, fonts, k, dt);
-        self.rested(ctx);
-    }
-
-    /// Draws what stands over the shell's trays, over [`Self::render`].
-    #[cfg(test)]
-    pub(crate) fn render_over(
-        &mut self,
-        canvas: &Canvas,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &Ctx,
-    ) {
         self.tree().draw_over(canvas, ctx.ui, fonts, k, dt);
+        self.rested(ctx);
     }
 
     /// The tree, for where something in it stands.
@@ -254,6 +242,10 @@ impl<S: Drawn> ScreenView for Hosted<S> {
 
     fn moves(&self) -> bool {
         self.host.restless()
+    }
+
+    fn has_sheet(&self) -> bool {
+        self.host.has_modal()
     }
 
     fn press(&mut self) {

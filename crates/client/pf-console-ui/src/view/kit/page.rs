@@ -418,7 +418,10 @@ pub(crate) fn SectionsPage(
         column { fill: true, grow: true, least: 0.0, onroom: move |e| take(&mut area, &e),
             if !area().known() {
             } else if let Some(step) = step {
-                column { pin: BESIDE, width: EDGE_INSET - HANG + SECTIONS_W[step],
+                // They stand still while the rows go up beside them, so they stand on the title's tray.
+                // On a short screen the explainer's words take the foot from the last of them.
+                column { pin: BESIDE, over: step == 0 || !area().short(), ground: true,
+                    width: EDGE_INSET - HANG + SECTIONS_W[step],
                     column { height: SECTIONS_DOWN }
                     row { fill: true,
                         column { width: EDGE_INSET - HANG }
@@ -512,7 +515,8 @@ fn Rows(
                     }
                 }
                 if beside.is_some() {
-                    column { width: side,
+                    // On the title's tray, under which the rows go up.
+                    column { width: side, over: true,
                         column { height: BESIDE_DOWN }
                         if let Some(explains) = explains {
                             Explainer { ..ExplainerProps { foot: false, ..explains } }
@@ -692,11 +696,15 @@ pub(crate) fn PicturePage(
     /// [`Room`]'s, with `past`.
     behind: Behind,
     past: [f64; 4],
-    /// What the title's cover is called on every page that shows it. The room has a name of its own by it:
-    /// it is another picture.
+    /// What the title's cover is called on every page that shows it. The room and the title's name are
+    /// called after it: they fly too.
     flies_as: Option<String>,
+    /// Nothing while the logo is on its way.
     name: String,
     logo: Option<Pic>,
+    /// The title has a logo: the line of its name is as high as one gets, whatever stands there.
+    #[props(default)]
+    has_logo: bool,
     cover: Option<Front>,
     /// The mark on that while it has no picture.
     mark: Option<String>,
@@ -723,7 +731,9 @@ pub(crate) fn PicturePage(
     let under = if narrow { -PEEK } else { past[3] };
     let cover = cover.filter(|_| !narrow);
     let in_room = flies_as.as_ref().map(|key| format!("{key}, wide"));
+    let named = flies_as.as_ref().map(|key| format!("{key}, name"));
     let low = actions.is_none() && children.is_some();
+    let empty = logo.is_none() && name.is_empty();
     let (head_foot, foot) = match low {
         true => (HEAD_FOOT_LOW, SHELF_FOOT[step]),
         false => (HEAD_FOOT, WORDS_FOOT),
@@ -763,24 +773,37 @@ pub(crate) fn PicturePage(
             column { grow: true, least: 0.0,
                 // The words end where the cover does.
                 column { grow: true }
-                if let Some(logo) = logo {
-                    // In a row it has its own width.
-                    row { id: "name", enter: turn(0),
-                        paint { label: name, painter: Painted::new(Logo(logo, LOGO[step])) }
-                    }
-                } else {
-                    row { id: "name", enter: turn(0), fill: true,
-                        Words {
-                            words: name,
-                            style: if narrow { Type::HERO } else { Type::DISPLAY },
-                            tone: Tone::FULL,
-                            pitch: pitch::HEADLINE,
+                row { fill: true,
+                    column { height: has_logo.then_some(LOGO[step].1) }
+                    column { grow: true, least: 0.0,
+                        column { grow: true }
+                        // In a row a logo has its own width.
+                        row {
+                            id: "name",
+                            enter: turn(0),
+                            fill: true,
+                            opacity: To(f64::from(u8::from(!empty)), springs::ARRIVE.kc()),
+                            if let Some(logo) = logo {
+                                paint {
+                                    label: name,
+                                    flies_as: named,
+                                    painter: Painted::new(Logo(logo, LOGO[step])),
+                                }
+                            } else if !empty {
+                                Words {
+                                    words: name,
+                                    style: if narrow { Type::HERO } else { Type::DISPLAY },
+                                    tone: Tone::FULL,
+                                    pitch: pitch::HEADLINE,
+                                    flies_as: named,
+                                }
+                            }
                         }
                     }
                 }
                 if let Some(facts) = facts {
                     column { height: name_foot }
-                    column { enter: turn(1), fill: true, {facts} }
+                    column { id: "line", enter: turn(1), fill: true, {facts} }
                 }
                 {actions}
             }
@@ -809,9 +832,9 @@ pub(crate) fn PicturePage(
             if !area().known() {
             } else if let Some(rows) = rows {
                 scroll { grow: true, follow: LEADING,
-                    // A shelf at the foot stands where the tray would start, and nothing shows under
-                    // it: the tray comes as the page goes up.
-                    under: if low && !narrow { gone() } else { TRAY_LEAD },
+                    // What stands at the foot of the picture ends where the tray would start. So that
+                    // comes as the page goes up.
+                    under: gone(),
                     onscrolled: move |e: Event<f64>| {
                         let by = e.data().clamp(0.0, TRAY_LEAD);
                         if gone() != by {
@@ -865,6 +888,10 @@ impl Painter for Dim {
 struct Logo(Pic, (f64, f64));
 
 impl Painter for Logo {
+    fn is_words(&self) -> bool {
+        true
+    }
+
     fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
         let (w, h) = (f64::from(self.0 .0.width()), f64::from(self.0 .0.height()));
         let by = (self.1 .0 / w).min(self.1 .1 / h);

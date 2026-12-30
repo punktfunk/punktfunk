@@ -7,6 +7,7 @@
 //! [`TitleArt::behind`] for a page.
 
 use super::{decode_near, ArtBudget, Pic, Worker};
+use crate::anim::LOGO_WAITS;
 use crate::library::{DecodedPoster, LibraryGame, LibraryPhase, LibraryShared, Stale};
 use crate::model::RequestKey;
 use crate::theme::{art_sampling, fill, shaded};
@@ -107,6 +108,65 @@ pub(crate) enum Named {
     Drawn,
 }
 
+/// What stands on the line of a title's name, on a page about that title. The logo or the name in type,
+/// once it stands there, stays for as long as the page is about the title.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum NameLine {
+    /// The name in type: the title has no logo.
+    #[default]
+    Name,
+    /// Nothing: the logo is on its way, and waited for since then, by the console's clock. Before the
+    /// page's first frame that is [`f64::INFINITY`].
+    Waits(f64),
+    Logo(Pic),
+    /// The name in type: the logo did not come in [`LOGO_WAITS`]. It is there for the next page.
+    Late,
+}
+
+impl NameLine {
+    /// The line of a page that opens, by what there is of the `logo` then. `Some(None)`: it is on its way.
+    pub(crate) fn new(logo: Option<Option<Pic>>) -> NameLine {
+        match logo {
+            None => NameLine::Name,
+            Some(None) => NameLine::Waits(f64::INFINITY),
+            Some(Some(logo)) => NameLine::Logo(logo),
+        }
+    }
+
+    /// Once a frame, with what there is of the `logo` now, `t` the console's clock.
+    pub(crate) fn follow(&mut self, logo: Option<Option<Pic>>, t: f64) {
+        *self = match (std::mem::take(self), logo) {
+            // A logo that stands can come again, for a place of another size.
+            (NameLine::Waits(_) | NameLine::Logo(_), Some(Some(logo))) => NameLine::Logo(logo),
+            (NameLine::Waits(since), Some(None)) if t - since < LOGO_WAITS => {
+                NameLine::Waits(since.min(t))
+            }
+            (NameLine::Waits(_), _) => NameLine::Late,
+            (stands, _) => stands,
+        };
+    }
+
+    /// The title has a logo, so the line is as high as one gets, whatever stands on it.
+    pub(crate) fn high(&self) -> bool {
+        *self != NameLine::Name
+    }
+
+    pub(crate) fn logo(&self) -> Option<Pic> {
+        match self {
+            NameLine::Logo(logo) => Some(logo.clone()),
+            _ => None,
+        }
+    }
+
+    /// The `name` as the page has it: nothing while the line is empty.
+    pub(crate) fn name(&self, name: &str) -> String {
+        match self {
+            NameLine::Waits(_) => String::new(),
+            _ => name.to_owned(),
+        }
+    }
+}
+
 /// What a page has behind it of the title it is about.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum Behind {
@@ -173,6 +233,8 @@ pub(crate) struct TitleArt {
     titles: Vec<(String, Vec<Slot>)>,
     /// What the pages wanted since the last [`Self::sync`].
     wanted: Vec<(Key, Px)>,
+    /// [`Self::is_tall`]
+    tall: bool,
     /// The fetch these pictures are from.
     req: RequestKey,
     /// The host itself answered that fetch: its titles are not the cached ones.
@@ -187,6 +249,7 @@ impl Default for TitleArt {
         TitleArt {
             titles: Vec::new(),
             wanted: Vec::new(),
+            tall: false,
             req: RequestKey::default(),
             live: false,
             worker: Worker::new(|(key, bytes, size)| {
@@ -261,8 +324,14 @@ impl TitleArt {
     /// Wants what a page about `game` has behind it, in a place of `size` px, and says what is there
     /// of it. A page taller than it is wide has the cover, which is made for that shape. Any other has
     /// the wide picture, and without one the cover's blurred copy. The logo is the page's own to want.
+    ///
+    /// A page that has no size yet comes over one that has: with a `size` of 0 it is given what that one
+    /// would show, and wants nothing.
     pub(crate) fn behind(&mut self, game: &LibraryGame, size: Px) -> Behind {
-        let tall = size.1 > size.0;
+        if size.0 > 0 && size.1 > 0 {
+            self.tall = size.1 > size.0;
+        }
+        let tall = self.tall;
         let kinds = match tall {
             true => [ArtKind::Cover, ArtKind::Wide],
             false => [ArtKind::Wide, ArtKind::Cover],
@@ -279,6 +348,11 @@ impl TitleArt {
             (ArtKind::Cover, false, Some(blurred)) => Behind::Blurred(blurred),
             (_, _, blurred) => Behind::Picture(Pic(p.image.clone()), blurred),
         }
+    }
+
+    /// The last place behind a page was taller than it is wide.
+    pub(crate) fn is_tall(&self) -> bool {
+        self.tall
     }
 
     /// What is held of title `id`'s picture of `kind`, for each place that wanted it.

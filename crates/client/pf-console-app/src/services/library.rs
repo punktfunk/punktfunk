@@ -76,14 +76,15 @@ pub struct GamesLoaded {
     pub result: Result<Vec<GameEntry>, LibraryError>,
 }
 
-/// Reads the host's library on a thread of its own, each request within `whole`. Dropping the
-/// receiver drops the answer.
+/// Reads the host's library as `profile` plays it, or the box's, on a thread of its own, each
+/// request within `whole`. Dropping the receiver drops the answer.
 pub fn load_games_async(
     host: String,
     port: u16,
     mgmt_port: u16,
     identity: (String, String),
     pin: [u8; 32],
+    profile: Option<String>,
     whole: std::time::Duration,
 ) -> std::sync::mpsc::Receiver<GamesLoaded> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -92,7 +93,7 @@ pub fn load_games_async(
         .spawn(move || {
             let api = host_api(&host, mgmt_port, &identity, pin);
             let result = agent_within(&identity, pin, budget::limits(whole))
-                .and_then(|https| api.fetch_catalog(&https, None))
+                .and_then(|https| api.fetch_catalog(&https, profile.as_deref()))
                 .map(|(games, ..)| games);
             let _ = tx.send(GamesLoaded {
                 host,
@@ -221,7 +222,7 @@ mod tests {
         let me = generate_identity().expect("this device's identity");
         let host = TestHost::start(answer);
         let (addr, port) = ("127.0.0.1".into(), host.stream_port);
-        let rx = load_games_async(addr, port, host.port, me, host.pin, budget::REQUEST);
+        let rx = load_games_async(addr, port, host.port, me, host.pin, None, budget::REQUEST);
         (rx.recv().expect("an answer").result, host.lines())
     }
 

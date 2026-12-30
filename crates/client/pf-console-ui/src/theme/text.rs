@@ -639,8 +639,8 @@ impl Fonts {
         self.frame.get()
     }
 
-    /// Draw a cached paragraph and return its laid-out height. `at` is top-left and
-    /// is not part of the key. With no canvas it only shapes, for a caller placing
+    /// Draw a cached paragraph and return the width of its longest line and its laid-out height. `at` is
+    /// top-left and is not part of the key. With no canvas it only shapes, for a caller placing
     /// a block by a title's height before drawing it. A shape no face completes adds its
     /// chars to [`Self::take_missing`].
     #[allow(clippy::too_many_arguments)]
@@ -655,7 +655,7 @@ impl Fonts {
         max_w: f64,
         pitch: Option<f64>,
         at: Point,
-    ) -> f64 {
+    ) -> (f64, f64) {
         let frame = self.frame.get();
         // Owned key: a hit still allocates a `String`. Cheap next to a reshape.
         let key = ParaKey {
@@ -710,12 +710,15 @@ impl Fonts {
                 crate::textprobe::run(canvas, text, run, rows, Some(max_w as f32), missing);
             }
         }
-        let height = f64::from(entry.para.height());
+        let size = (
+            f64::from(entry.para.longest_line()),
+            f64::from(entry.para.height()),
+        );
         // Reap entries not drawn this frame or the last (`used + 1 >= frame`).
         if cache.len() > PARA_CACHE_MAX {
             cache.retain(|_, c| c.used + 1 >= frame);
         }
-        height
+        size
     }
 
     /// Centered wrapping paragraph; `y` is the top edge (CJK fallback).
@@ -772,6 +775,7 @@ impl Fonts {
             None,
             at,
         )
+        .1
     }
 
     /// Left-aligned title at `(x, y)` top edge, at most three lines then an ellipsis.
@@ -800,6 +804,7 @@ impl Fonts {
             None,
             at,
         )
+        .1
     }
 
     /// The height [`title`](Self::title) draws at `max_w`, without drawing it. Same
@@ -807,6 +812,7 @@ impl Fonts {
     pub fn title_height(&self, text: &str, w: W, size: f64, color: Color4f, max_w: f64) -> f64 {
         let at = Point::new(0.0, 0.0);
         self.draw_paragraph(None, text, Para::Title, w, size, color, max_w, None, at)
+            .1
     }
 
     /// Left-aligned heading at `(x, y)`, one ellipsized line at `max_w`. A wrap would
@@ -985,11 +991,18 @@ impl Styled<'_> {
     ) -> f64 {
         let at = Point::new(x as f32, y as f32);
         self.paragraph(Some(canvas), text, Para::Leading, color, max_w, at)
+            .1
     }
 
     /// The height [`leading`](Self::leading) draws at `max_w` in `color`, without drawing it.
     /// Same cache entry, so measuring before drawing shapes once.
     pub fn leading_height(&self, text: &str, color: Color4f, max_w: f64) -> f64 {
+        self.leading_size(text, color, max_w).1
+    }
+
+    /// The width of the longest line that [`leading`](Self::leading) draws, and
+    /// [`leading_height`](Self::leading_height).
+    pub(crate) fn leading_size(&self, text: &str, color: Color4f, max_w: f64) -> (f64, f64) {
         self.paragraph(None, text, Para::Leading, color, max_w, Point::default())
     }
 
@@ -1002,7 +1015,7 @@ impl Styled<'_> {
         color: Color4f,
         max_w: f64,
         at: Point,
-    ) -> f64 {
+    ) -> (f64, f64) {
         let (w, size, pitch) = (self.weight, self.size, self.pitch);
         self.fonts
             .draw_paragraph(canvas, text, kind, w, size, color, max_w, pitch, at)

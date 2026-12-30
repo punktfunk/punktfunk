@@ -322,6 +322,11 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         self.peek().restless()
     }
 
+    /// Whether a sheet or a menu is up ([`Tree::has_modal`]).
+    pub(super) fn has_modal(&self) -> bool {
+        self.to.tree().has_modal()
+    }
+
     /// What `read` makes of the text field that is open.
     pub(super) fn field<T>(&self, read: impl FnOnce(Field) -> T) -> Option<T> {
         self.peek().field().map(read)

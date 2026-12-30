@@ -6,7 +6,6 @@ use super::ink::{Ink, DARK_INK, ONLINE_GREEN};
 use super::tokens::{Tone, EDGE_AIR, EDGE_INSET};
 use skia_safe::{Color4f, Rect};
 use std::cell::Cell;
-use std::rc::Rc;
 
 /// What one frame draws with: the palette's ink and the opacity its colours keep, whether
 /// motion and the interface are reduced, the safe area's left inset, the legend, and the text
@@ -35,9 +34,6 @@ pub struct Frame {
     /// How strong a blur is here, 0–1. No point carries more than two, so what lies under a sheet gives
     /// way to the blurs of that ([`crate::blur`]).
     pub(crate) blurs: Cell<f32>,
-    /// How much a sheet of a page dims the screen in this frame, 0–1. What the shell draws of its
-    /// background after that page is dimmed as much.
-    pub(crate) dimmed: Rc<Cell<f32>>,
     /// An input method's text in progress. The field being typed into draws it at its caret,
     /// underlined; it is not in the field's value until the input method commits it.
     pub(crate) preedit: String,
@@ -48,6 +44,9 @@ pub struct Frame {
     /// laid out now, design units: under the bar, the legend and a notch. A picture behind the page
     /// fills that too ([`Room`](crate::view::kit::Room)).
     pub(crate) past: Cell<[f64; 4]>,
+    /// How far down that page the tray at the top of the screen has to reach, and how far up the one at
+    /// its foot, for their blur to be whole under all that the shell writes there, design units.
+    pub(crate) trays: Cell<[f64; 2]>,
     /// How much of what stands at the foot of the screen shows, 0–1: the hint bar, or on a remote
     /// the line at the screen's foot ([`foot_line`](crate::widgets::foot_line)). It leaves for a toast.
     pub(crate) foot: f32,
@@ -86,10 +85,10 @@ impl Frame {
             opacity: 1.0,
             in_layer: Cell::new(false),
             blurs: Cell::new(1.0),
-            dimmed: Rc::default(),
             preedit: String::new(),
             caret: Cell::new(None),
             past: Cell::default(),
+            trays: Cell::default(),
             foot: 1.0,
             part: None,
         }
@@ -191,7 +190,6 @@ impl Frame {
             opacity: self.opacity * by,
             in_layer: Cell::new(self.in_layer.get()),
             blurs: self.blurs.clone(),
-            dimmed: self.dimmed.clone(),
             foot: self.foot,
             ..Frame::new(
                 self.ink,

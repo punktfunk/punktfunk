@@ -8,7 +8,7 @@ use crate::screens::home::tests::gallery::{self, Pictures};
 use pf_client_core::display_targets::{DisplayTarget, Role, RoleInfo, Target, Targets};
 
 /// A host that has all that a host can have, and runs a title of [`gallery`]'s.
-fn full(d: &Dump) -> (Shell, ConsoleShared) {
+pub(super) fn full(d: &Dump) -> (Shell, ConsoleShared) {
     let (s, console) = with_titles(d, &[]);
     let mut all = s.hosts.clone();
     let act = |id: &str, label: &str, danger: bool, why: &str| HostAction {
@@ -68,6 +68,19 @@ fn full(d: &Dump) -> (Shell, ConsoleShared) {
     });
     console.set_hosts(all);
     (s, console)
+}
+
+/// `hosts`, the first of which has `n` monitors more: more than its page has room for.
+pub(super) fn with_monitors(hosts: &[HostRow], n: usize) -> Vec<HostRow> {
+    let mut hosts = hosts.to_vec();
+    let screens = &mut hosts[0].screens.as_mut().expect("its screens").targets;
+    let last = screens.last().expect("a screen").clone();
+    screens.extend((1..=n).map(|i| Target {
+        id: format!("DP-{}", i + 1),
+        label: format!("Monitor {i}"),
+        ..last.clone()
+    }));
+    hosts
 }
 
 /// The shell with its motion over, and one frame of it kept.

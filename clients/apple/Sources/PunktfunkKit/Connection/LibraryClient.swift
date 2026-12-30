@@ -29,7 +29,7 @@ public struct Artwork: Codable, Hashable, Sendable {
     }
 }
 
-/// One title's play numbers as the host keeps them (`GameEntry.stats`).
+/// One title's play numbers, in the host's keys (`GameEntry.stats`).
 public struct GameStats: Codable, Hashable, Sendable {
     /// Unix ms of the last launch.
     public var lastPlayedUnixMs: UInt64
@@ -90,7 +90,8 @@ public struct GameEntry: Codable, Hashable, Identifiable, Sendable {
     public var players: Int?
     /// What the rating boards gave it; `nil` when the host has no rating.
     public var ageRatings: AgeRatings?
-    /// Host play stats; `nil` until the host has launched the title once.
+    /// The play numbers of who the catalog was fetched as: the person's own, else everyone's
+    /// (``LibraryClient/Row``). `nil` for a title they never launched.
     public var stats: GameStats?
     /// A title a plugin installs; `nil` is installed, as every other title is.
     public var install: TitleInstall?
@@ -653,6 +654,31 @@ public enum LibraryClient {
         }
     }
 
+    /// One title of an answer. The host counts everyone's play in `stats`, and the play of the
+    /// profile a request names in `stats.mine`, absent until that profile launches the title.
+    /// `clients/shared/play-number-vectors.json` pins this here, in Rust and in Kotlin.
+    struct Row: Decodable {
+        private let total: GameEntry
+        private let mine: GameStats?
+
+        private enum Keys: CodingKey { case stats }
+        private struct Stats: Decodable { let mine: GameStats? }
+
+        init(from decoder: Decoder) throws {
+            total = try GameEntry(from: decoder)
+            mine = try decoder.container(keyedBy: Keys.self)
+                .decodeIfPresent(Stats.self, forKey: .stats)?.mine
+        }
+
+        /// The title as `profile` played it, else (nil) with everyone's numbers.
+        func played(by profile: String?) -> GameEntry {
+            guard profile != nil else { return total }
+            var own = total
+            own.stats = mine
+            return own
+        }
+    }
+
     /// Titles a request: the host's ceiling for one page.
     static let pageLimit = 200
 
@@ -732,7 +758,7 @@ public enum LibraryClient {
     static func catalog(
         as profile: String?, _ get: (String) async throws -> HTTPResponse
     ) async throws -> Catalog {
-        func walk(_ profile: String?) async throws -> (items: [GameEntry], seq: UInt64?) {
+        func walk(_ profile: String?) async throws -> Catalog {
             func body(_ path: String) async throws -> Data {
                 let response = try await get(named(path, as: profile))
                 if profile != nil, response.status == 404,
@@ -745,21 +771,20 @@ public enum LibraryClient {
                 return response.body
             }
             do {
-                return try await walkPagesWithSeq(of: GameEntry.self) { cursor in
+                let walked = try await walkPagesWithSeq(of: Row.self) { cursor in
                     try await body(pagePath(cursor: cursor))
                 }
+                return (walked.items.map { $0.played(by: profile) }, profile, walked.seq)
             } catch LibraryError.unauthorized, LibraryError.http(404) {
                 let whole = try JSONDecoder().decode(
-                    [GameEntry].self, from: try await body("/api/v1/library"))
-                return (whole, nil)
+                    [Row].self, from: try await body("/api/v1/library"))
+                return (whole.map { $0.played(by: profile) }, profile, nil)
             }
         }
         do {
-            let walked = try await walk(profile)
-            return (walked.items, profile, walked.seq)
+            return try await walk(profile)
         } catch is ProfileGone {
-            let walked = try await walk(nil)
-            return (walked.items, nil, walked.seq)
+            return try await walk(nil)
         }
     }
 

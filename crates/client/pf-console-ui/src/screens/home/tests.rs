@@ -14,11 +14,15 @@ use crate::platform::Platform;
 use crate::pointer::PointerKind;
 use crate::screens::{Ctx, Device, Nav, Outbox, Screen, ScreenView};
 use crate::testbed::Testbed;
+use crate::textprobe::Run;
+use crate::theme::space;
 use crate::view::{Drawn, Hosted};
+use crate::widgets::TRAY_LEAD;
 use pf_client_core::host_status::Status;
+use pf_client_core::library::RunningGame;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::trust::Settings;
-use skia_safe::Point;
+use skia_safe::{Point, Rect};
 
 pub(crate) mod gallery;
 mod offers;
@@ -397,7 +401,7 @@ fn the_picture_in_focus_fills_the_page() {
     let desktop = head(&mut bed);
     assert!(desktop.behind == Behind::Nothing && desktop.logo.is_none());
     assert_eq!(desktop.name, "Desktop");
-    assert_eq!(desktop.facts, ["Living Room PC", "Online"]);
+    assert_eq!(desktop.facts, ["Living Room PC"]);
 }
 
 /// Down brings the further rows up over the picture of the title that focus left, which stays, and Up
@@ -673,22 +677,27 @@ fn home_shows_the_host_in_use() {
     assert_eq!(used(&mut bed).as_deref(), Some("Living Room PC"));
 }
 
-/// A preset that is pinned to the host is a tile after the desktop, and connects with that.
-#[test]
-fn a_pinned_preset_is_a_tile_of_its_own() {
-    let mut bed = full();
+/// The card of a preset called `name` that is pinned to [`desk`].
+fn pinned(name: &str) -> HostRow {
     let pin = PresetChip {
         id: "p1".into(),
-        name: "4K".into(),
+        name: name.into(),
         accent: None,
         bitrate_kbps: None,
         host_screen: None,
     };
-    bed.hosts.push(HostRow {
+    HostRow {
         key: "aa\0p1".into(),
         pin: Some(pin),
         ..desk()
-    });
+    }
+}
+
+/// A preset that is pinned to the host is a tile after the desktop, and connects with that.
+#[test]
+fn a_pinned_preset_is_a_tile_of_its_own() {
+    let mut bed = full();
+    bed.hosts.push(pinned("4K"));
     bed.frames(3);
     assert_eq!(bed.focus(), at("continue", 0));
     bed.go(MenuDir::Left);
@@ -702,11 +711,36 @@ fn a_pinned_preset_is_a_tile_of_its_own() {
     );
 }
 
-/// A version on offer is a tile after those of the host, whose OK opens the update screen. Later and
-/// a running stream take the tile away.
+/// Two people on one box: each finds in Continue and Play again what they played themselves, and what
+/// only the other one did under what is not played yet. A device that acts as nobody has it all.
 #[test]
-fn an_update_on_offer_is_the_last_tile() {
-    let update = AppUpdate {
+fn each_person_continues_what_they_played() {
+    use gallery::{shared_box, JONAS, JONAS_PLAYED, MARA, MARA_PLAYED};
+    let mut all = [&JONAS_PLAYED[..], &MARA_PLAYED].concat();
+    all.sort_unstable();
+    for (person, played, again) in [
+        (Some(MARA), &MARA_PLAYED[..], &[8][..]),
+        (Some(JONAS), &JONAS_PLAYED, &[9]),
+        (None, &all, &[8, 9]),
+    ] {
+        let mut bed = Testbed::new(HomeScreen::new(), &[desk()]);
+        listed(&mut bed, "aa", shared_box(person));
+        bed.frames(3);
+        let cut = bed.with(|s, _, _| s.last().unwrap());
+        let row = |name: &str| -> Vec<String> {
+            let titles = &cut.titles[cut.row(name).unwrap()];
+            titles.iter().map(|t| t.id.clone()).collect()
+        };
+        let ids = |of: &[usize]| -> Vec<String> { of.iter().map(|i| id(*i)).collect() };
+        assert_eq!(row("continue"), ids(played), "{person:?}");
+        assert_eq!(row("play_again"), ids(again), "{person:?}");
+        let rest: Vec<_> = (0..12).filter(|i| !played.contains(i)).collect();
+        assert_eq!(row("not_played"), ids(&rest), "{person:?}");
+    }
+}
+
+fn update() -> AppUpdate {
+    AppUpdate {
         offer: Some(UpdateOffer {
             version: "1.2.0".into(),
             notes: Vec::new(),
@@ -715,7 +749,14 @@ fn an_update_on_offer_is_the_last_tile() {
         }),
         notice: true,
         ..AppUpdate::default()
-    };
+    }
+}
+
+/// A version on offer is a tile after those of the host, whose OK opens the update screen. Later and
+/// a running stream take the tile away.
+#[test]
+fn an_update_on_offer_is_the_last_tile() {
+    let update = update();
     let mut bed = full();
     bed.device.update = Some(update.clone());
     bed.frames(3);
@@ -730,6 +771,121 @@ fn an_update_on_offer_is_the_last_tile() {
     });
     bed.frames(3);
     assert_eq!(bed.focus(), at("continue", 0), "back where Home starts");
+}
+
+fn laid_out(bed: &mut Bed, layout: &str) {
+    let layout = serde_json::Value::from(layout);
+    bed.settings.extra.insert(HOME_LAYOUT_KEY.into(), layout);
+}
+
+/// The words of the tile called `id`, and where the tile is.
+fn on_tile(bed: &mut Bed, id: &str) -> (Vec<Run>, Rect) {
+    crate::textprobe::begin();
+    bed.frames(1);
+    let mut said = crate::textprobe::end();
+    let tile = bed.place(&format!("continue {id}"));
+    said.retain(|r| tile.left < r.x1 && r.x0 < tile.right && tile.top < r.y1 && r.y0 < tile.bottom);
+    (said, tile)
+}
+
+/// The page of the picture layout says the name and the line of what has focus, so a tile there is its
+/// icon alone, but for its name where another tile has the same icon. Where focus is changes nothing,
+/// and every tile is as high as the covers. In the rows each tile says its own.
+#[test]
+fn a_tile_says_only_what_the_page_does_not() {
+    const TILES: [&str; 3] = [DESKTOP_ID, "aa\0p1", "\0update"];
+    let none = [&[][..]; 3];
+    let names = [&["Desktop"][..], &["4K"], &[]];
+    let all = [&["Desktop"][..], &["4K"], &["Show update", "1.2.0"]];
+    for (layout, width, presets, says) in [
+        ("rows", 1280.0, 1, all),
+        ("picture", 1280.0, 1, names),
+        ("picture", 1280.0, 0, none),
+        ("picture", 390.0, 1, none),
+    ] {
+        let mut bed = full();
+        bed.rect = Rect::from_wh(width, 800.0);
+        laid_out(&mut bed, layout);
+        bed.hosts.extend((0..presets).map(|_| pinned("4K")));
+        bed.device.update = Some(update());
+        bed.frames(3);
+        for on in [at("continue", 0), desktop()] {
+            while bed.focus() != on {
+                assert_eq!(bed.go(MenuDir::Left), Some(MenuPulse::Move));
+            }
+            bed.settle();
+            let high = bed.place(&at("continue", 1).unwrap()).height();
+            let there = |(id, _): &(&str, _)| presets > 0 || *id != TILES[1];
+            for (id, words) in TILES.into_iter().zip(says).filter(there) {
+                let (said, tile) = on_tile(&mut bed, id);
+                let said: Vec<_> = said.iter().map(|r| r.text.as_str()).collect();
+                assert_eq!(said, words, "{layout} {width} {presets} {on:?}");
+                assert_eq!(tile.height(), high, "{layout} {width}");
+            }
+        }
+    }
+}
+
+/// A name that two lines do not hold is cut on one, and the line under it on its second, both with air to
+/// the tile's sides, on a phone too. The picture layout has the name alone.
+#[test]
+fn a_tile_cuts_words_that_are_too_long() {
+    use pf_client_core::display_targets::{DisplayTarget, Target, Targets};
+    let mut long = pinned("Bedroom projector at 4K with HDR and 5.1");
+    assert_eq!(long.pin.as_ref().unwrap().name.len(), 40);
+    long.screens = Some(Targets {
+        yours: Some(DisplayTarget::Monitor("HDMI-A-1".into())),
+        targets: vec![Target {
+            id: "HDMI-A-1".into(),
+            label: "Projector on the ceiling of the bedroom upstairs".into(),
+            ..Target::default()
+        }],
+        ..Targets::default()
+    });
+    for (layout, width, cuts) in [
+        ("rows", 1280.0, &[true, false, true][..]),
+        ("rows", 390.0, &[true, false, true]),
+        ("picture", 1280.0, &[true]),
+    ] {
+        let mut bed = full();
+        bed.rect = Rect::from_wh(width, 800.0);
+        laid_out(&mut bed, layout);
+        bed.hosts.push(long.clone());
+        bed.frames(3);
+        bed.go(MenuDir::Left);
+        bed.settle();
+        let (said, tile) = on_tile(&mut bed, "aa\0p1");
+        let cut: Vec<_> = said.iter().map(|r| r.cut).collect();
+        assert_eq!(cut, cuts, "{said:?}");
+        let inner = tile.with_inset((space::COVER_NAME as f32 - 0.5, 0.0));
+        for r in &said {
+            assert!(r.x0 >= inner.left && r.x1 <= inner.right, "{r:?} {tile:?}");
+        }
+    }
+}
+
+/// A title that runs is the first of Continue in both layouts, whether it was never played or longer
+/// ago than others. It has its badge, and OK resumes it.
+#[test]
+fn a_title_that_runs_leads_continue() {
+    for layout in ["rows", "picture"] {
+        for i in [13, 6] {
+            let mut bed = full();
+            laid_out(&mut bed, layout);
+            bed.library.set_running(&[RunningGame {
+                app_id: Some(id(i)),
+                state: "running".into(),
+                endable: true,
+                ..serde_json::from_str("{}").unwrap()
+            }]);
+            bed.frames(3);
+            assert_eq!(bed.focus(), at("continue", i), "{layout}");
+            let badge = bed.with(|s, _, _| s.last().unwrap().titles[0][0].badge.clone());
+            assert!(badge.is_some_and(|b| b.runs));
+            let start = press(&mut bed, MenuEvent::Confirm).connect.unwrap();
+            assert_eq!(start.launch, Some(id(i)));
+        }
+    }
 }
 
 /// Two controllers that are on bring the titles for two, and say so.
@@ -771,7 +927,7 @@ fn only_the_rows_near_what_shows_are_built() {
             let top = bed.place(&on).top;
             // At the top, or as far under it as the bar's tray reaches.
             assert!(
-                (-1.0..=31.0).contains(&(top - page.top)),
+                (-1.0..=TRAY_LEAD as f32 + 1.0).contains(&(top - page.top)),
                 "the row with focus is at the top: {top}"
             );
         }
@@ -1006,22 +1162,37 @@ fn a_saved_cards_status_follows_its_row() {
 }
 
 /// The desktop's tile names a monitor this device streams, or its role when that is not the only
-/// screen; the default adds nothing, as a host without the route adds nothing.
+/// screen; the default adds nothing, as a host without the route adds nothing. No tile says how the host
+/// is, or what runs there.
 #[test]
 fn the_desktop_says_which_screen_it_streams() {
     use pf_client_core::display_targets::{DisplayTarget, Role, RoleInfo, Target, Targets};
     let mut settings = Settings::default();
     let library = crate::library::LibraryShared::default();
     let mut line = |h: &HostRow| {
-        let hosts = [h.clone()];
+        let pin = HostRow {
+            screens: h.screens.clone(),
+            running: h.running.clone(),
+            ..pinned("4K")
+        };
+        let hosts = [h.clone(), pin];
         let ctx = Ctx {
             hosts: &hosts,
             ..Ctx::test(&mut settings, &library)
         };
-        super::state::leads(&ctx)[0].line.clone()
+        let [desktop, preset] = &super::state::leads(&ctx)[..] else {
+            panic!("the desktop and the preset");
+        };
+        assert_eq!(desktop.facts, preset.facts);
+        desktop.facts.join(", ")
     };
     let plain = desk();
-    assert_eq!(line(&plain), "Online");
+    assert_eq!(line(&plain), "");
+    let plain = HostRow {
+        running: "Hades".into(),
+        ..plain
+    };
+    assert_eq!(line(&plain), "");
     let tv = Target {
         id: "HDMI-A-1".into(),
         label: "LG TV".into(),
@@ -1035,16 +1206,16 @@ fn the_desktop_says_which_screen_it_streams() {
         }),
         ..plain
     };
-    assert_eq!(line(&screened), "Online \u{b7} Streams LG TV");
+    assert_eq!(line(&screened), "Streams LG TV");
     screened.screens.as_mut().unwrap().yours = None;
-    assert_eq!(line(&screened), "Online");
+    assert_eq!(line(&screened), "");
     let role = |yours| RoleInfo {
         yours,
         host_default: Role::Only,
         offered: Role::ALL.to_vec(),
     };
     screened.screens.as_mut().unwrap().role = Some(role(Some(Role::Second)));
-    assert_eq!(line(&screened), "Online \u{b7} Second screen");
+    assert_eq!(line(&screened), "Second screen");
     screened.screens.as_mut().unwrap().role = Some(role(None));
-    assert_eq!(line(&screened), "Online");
+    assert_eq!(line(&screened), "");
 }

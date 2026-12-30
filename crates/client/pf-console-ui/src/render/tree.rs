@@ -20,7 +20,7 @@ use super::window::Windowed;
 use super::{Axis, Form, Group, Id, Input, Painted, Plate};
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
 use crate::theme::{Finish, Fonts, Frame, Tone, Type};
-use crate::widgets::{PLATE_AIR, SOFT_EDGE};
+use crate::widgets::{LIST_FLOOR, PLATE_AIR, SOFT_EDGE, TRAY_LEAD};
 use skia_safe::{IRect, Rect};
 use std::ops::{Deref, DerefMut, Range};
 use taffy::{
@@ -449,8 +449,8 @@ pub(crate) enum Attr {
     /// Reaches this far past its parent's left side, for what hangs over that side to show.
     Bleed(Option<f32>),
     /// A list that runs on under the shell's trays, out to the top and the bottom of the canvas. They
-    /// blur what is there, so its own edges are not soft. A tray starts this far before what stands
-    /// over it ([`Tree::trays`]). While a modal node stands the list keeps to its place.
+    /// blur what is there, so its own edges are not soft. A tray starts at least this far before
+    /// what stands over it ([`Tree::leads`]). While a modal node stands the list keeps to its place.
     Under(Option<f32>),
     /// How deep the edges of a list fade where it goes on past them, at most, and nothing blurs there.
     /// Without it they are as deep as every list's ([`SOFT_EDGE`]), and blur what they fade.
@@ -475,7 +475,8 @@ pub(crate) enum Attr {
     /// It is as strong as the scopes that it belongs to stand.
     FadesAs(Option<FadesAs>),
     /// It fades as one, in a layer as large as the surface: what it holds does not show through what
-    /// lies on it. Else each painter fades by itself.
+    /// lies on it. Else each painter fades by itself. A picture in it that flies ([`Attr::FliesAs`]) is
+    /// the ground of its page.
     FadesWhole(bool),
     /// Another painter of the node takes the place of the one before by a crossfade, where no step on the
     /// node made the change ([`Attr::Value`]). What it says to an input is new at once.
@@ -801,8 +802,8 @@ pub(crate) struct RunsOn {
     pub(crate) over: [f32; 2],
     /// How much there is to scroll that way, 0–1 of the run-up.
     pub(crate) past: [f32; 2],
-    /// How far a tray reaches in past those parts at the most, px.
-    pub(crate) run_up: f32,
+    /// How far a tray reaches in past those parts at the most, px ([`Tree::leads`]).
+    pub(crate) leads: [f32; 2],
 }
 
 /// A console's nodes: those of the shell, and those of each of its screens. They stand in one store,
@@ -915,17 +916,19 @@ pub(crate) struct Scope {
     pub(super) drawn_at: f64,
     /// The time a painter reads, where that is not [`Self::age`] ([`Tree::clock`]).
     pub(super) time: Option<f64>,
-    /// This frame's Reduce Motion.
+    /// This frame's Reduce Motion, and what it says of the shell's trays ([`Frame::trays`]).
     pub(super) reduced: bool,
+    pub(super) trays: [f64; 2],
     /// The nodes lifted out of their places in this frame, each with the one that is drawn for it
     /// ([`Attr::Lifts`]).
     pub(super) lifted: Vec<(NodeId, NodeId)>,
     /// The last frame drew a painter that reads the clock where a person sees it.
     pub(super) clock_shows: bool,
-    /// The rows, the cards, the cells and the parts arriving ([`Enter`]), until the last of them has.
-    pub(super) entrance: Option<[Entrance; 4]>,
-    /// The nodes have started to arrive.
-    pub(super) came: bool,
+    /// What arrives ([`Enter`]), until the last of it has: the rows, cards and parts, and the covers. Each
+    /// has the entrances of rows, cards, cells and parts.
+    pub(super) entrance: [Option<[Entrance; 4]>; 2],
+    /// The first of each of the two have started to arrive.
+    pub(super) came: [bool; 2],
     /// How bright a press still has the focused node ([`super::Look::pressed`]).
     pub(super) flash: f64,
     /// Nothing has been drawn yet: the first frame lands every motion at once.
@@ -1034,10 +1037,11 @@ impl Scope {
             drawn_at: -1.0,
             time: None,
             reduced: false,
+            trays: [0.0; 2],
             lifted: Vec::new(),
             clock_shows: false,
-            entrance: None,
-            came: false,
+            entrance: [None; 2],
+            came: [false; 2],
             flash: 0.0,
             fresh: true,
             in_place: false,
@@ -2211,6 +2215,11 @@ impl Tree {
         self.order.as_ref()?.modal.as_ref().map(|m| m.0)
     }
 
+    /// A modal node is up, also one that no frame has drawn yet.
+    pub(crate) fn has_modal(&mut self) -> bool {
+        self.listed().modal.is_some()
+    }
+
     /// The targets that focus can go to: all, or those of the modal node on top.
     pub(super) fn reach(&self) -> &[NodeId] {
         match self.order.as_ref().and_then(|o| o.modal.clone()) {
@@ -2263,8 +2272,42 @@ impl Tree {
     /// runs on under them ([`Attr::Under`]). That grows with what is scrolled under the tray, and
     /// shrinks with what is left to scroll, so that a list is sharp at its start and at its end.
     pub(crate) fn trays(&self) -> (f32, f32) {
-        let RunsOn { over, past, run_up } = self.runs_on();
-        (over[0] + run_up * past[0], over[1] + run_up * past[1])
+        let RunsOn { over, past, leads } = self.runs_on();
+        (over[0] + leads[0] * past[0], over[1] + leads[1] * past[1])
+    }
+
+    /// How far the shell's trays reach in at the most over the two ends of `list`, past what stands over
+    /// them there, px. That is a run-up, or more where the shell's own words need it ([`Frame::trays`]).
+    /// The row in focus stays as far from both ends. A low list keeps the room of two rows between them.
+    pub(super) fn leads(&self, list: NodeId) -> [f32; 2] {
+        let Kind::Scroll(s) = &self.node(list).kind else {
+            return [0.0; 2];
+        };
+        let (Some(under), k) = (s.under, self.scale()) else {
+            return [0.0; 2];
+        };
+        let share = (f64::from(under) / TRAY_LEAD).min(1.0);
+        let high = f64::from(self.node(list).rect.height()) / k;
+        let most = ((high - LIST_FLOOR) / 2.0).max(TRAY_LEAD);
+        let over = self.over(list).map(|over| f64::from(over) / k);
+        let lead = |i: usize| (self.trays[i] - over[i]).clamp(TRAY_LEAD, most) * share * k;
+        [lead(0) as f32, lead(1) as f32]
+    }
+
+    /// How deep the parts are that stand over the shell's trays above `list` and under it, px. What
+    /// stands beside it there lies on the tray too, and needs none of it.
+    fn over(&self, list: NodeId) -> [f32; 2] {
+        let view = self.node(list).rect;
+        let all = self.order.as_ref().map_or(&[][..], |o| &o.over);
+        let mut deep = [0.0; 2];
+        for r in all.iter().map(|(n, _)| self.node(*n).rect) {
+            if r.center_y() < view.top {
+                deep[0] += r.height();
+            } else if r.center_y() > view.bottom {
+                deep[1] += r.height();
+            }
+        }
+        deep
     }
 
     /// What of the tree runs on under the shell's trays. A modal node has the bottom to itself.
@@ -2276,22 +2319,17 @@ impl Tree {
                 Kind::Scroll(s) => Some((n, s.under?, s.scroll.offset, s.scroll.max)),
                 _ => None,
             });
-        let (Some((list, under, offset, max)), Some(order)) = (list, &self.order) else {
+        let Some((list, under, offset, max)) = list else {
             return RunsOn::default();
         };
         let free = 1.0 - self.covered() as f32;
-        let run_up = under * self.places.k;
+        let run_up = under * self.scale() as f32;
         let past = |left: f32| (left / run_up.max(1.0)).clamp(0.0, 1.0) * free;
-        let top = self.node(*list).rect.top;
-        let deep = |above: bool| -> f32 {
-            let over = order.over.iter().map(|(n, _)| self.node(*n).rect);
-            let there = over.filter(|r| (r.top < top) == above);
-            there.map(|r| r.height()).sum()
-        };
+        let [above, below] = self.over(*list);
         RunsOn {
-            over: [deep(true), deep(false) * free],
+            over: [above, below * free],
             past: [past(offset), past(max - offset)],
-            run_up,
+            leads: self.leads(*list),
         }
     }
 

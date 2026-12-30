@@ -1,8 +1,12 @@
 //! A picture that two pages share flies from the one to the other ([`super::Attr::FliesAs`]). While
-//! one page takes the place of the other the tree draws the picture once, on its way from where the one
-//! that leaves had it to where the one that comes has it. Neither draws its own copy. It is drawn as a
-//! part of the page that lies over the other, in the turn of that one's own copy: over all of the lower
-//! page, and under the words that stand on it. Once that page is gone it is over everything.
+//! one page takes the place of the other the tree has the picture once, on its way from where the one
+//! that leaves had it to where the one that comes has it. Neither draws its own copy.
+//!
+//! A cover is drawn as a part of the page that lies over the other, in the turn of that one's own copy:
+//! over all of the lower page, and under the words that stand on it. Once that page is gone it is over
+//! everything. A picture that is the ground of its page, which is one with the shade on it
+//! ([`super::Attr::FadesWhole`]), is drawn in each page that has it, in the turn of that one's own copy.
+//! So it is under the shade and the words of all of them, and is never over everything.
 //!
 //! [`Tree::leave`] writes down where the page that leaves shows its pictures. Once the other page is
 //! laid out, [`Tree::fly`] looks for the same keys in it and has a [`Flight`] for each that it finds.
@@ -10,7 +14,8 @@
 //! there when it is sent back, or to a third page.
 //!
 //! A picture flies only between two places of one shape ([`one_shape`]): drawn in another one it would be
-//! cut anew in each frame. Two pages that have it in two shapes each draw their own.
+//! cut anew in each frame. Two pages that have it in two shapes each draw their own. Words have no shape
+//! ([`super::Painter::is_words`]): a title's name and the line under it fly as its picture does.
 
 use super::motion::{stands, Moved};
 use super::tree::{Kind, Scope, Tree};
@@ -50,11 +55,12 @@ pub(super) struct Flight {
     goal: Place,
     /// What the pages draw of it, each over the ones before.
     drawings: Vec<Drawing>,
-    /// The page that lay over the other as it was last sent, and the node there that it is drawn for,
-    /// while both are there.
+    /// The page that lay over the other as it was last sent.
     over: Option<ScopeKey>,
-    pub(super) at: Option<NodeId>,
-    /// That node, and each around it up to the page's root.
+    /// The nodes in whose turn it is drawn, of the lowest page first. Without one it is over everything.
+    turns: Vec<NodeId>,
+    /// The one of them that it is whole for while a layer around that fades, and each node around it up to
+    /// the page's root.
     around: Vec<NodeId>,
     /// No page has a place for it any more: it goes on to its last one and fades out.
     lost: bool,
@@ -70,6 +76,8 @@ struct Drawing {
     node: NodeId,
     painted: Painted,
     look: Look<'static>,
+    /// It is the ground of its page ([`Tree::is_ground`]).
+    ground: bool,
     /// How much of it shows over the ones before, 0–1, and whether it goes to 1.
     there: Spring,
     stays: bool,
@@ -85,7 +93,7 @@ impl Flight {
             goal: at,
             drawings: vec![Drawing { there, ..drawing }],
             over: None,
-            at: None,
+            turns: Vec::new(),
             around: Vec::new(),
             lost: false,
             strength: Spring::rest(1.0),
@@ -97,6 +105,18 @@ impl Flight {
     fn to(&self) -> &Drawing {
         let to = self.drawings.iter().rfind(|d| d.stays);
         to.expect("a drawing that stays")
+    }
+
+    /// How strong drawing `i` is, 0–1. A picture goes over into the next one. Of two lines of words the one
+    /// is gone before the other shows: nobody can read both in one place.
+    fn shown(&self, i: usize) -> f64 {
+        let there = self.drawings[i].there.pos;
+        if !self.drawings[i].painted.painter.is_words() {
+            return there;
+        }
+        let over = self.drawings[i + 1..].iter().map(|d| d.there.pos);
+        let over = over.fold(0.0, f64::max);
+        (2.0 * there - 1.0).max(0.0) * (1.0 - 2.0 * over).max(0.0)
     }
 
     /// Where it is drawn in this frame. The spring of a side runs past its goal, and nothing is
@@ -121,23 +141,45 @@ impl Flight {
         (1.0 - far / (place.width() * 0.1).max(1.0)).max(0.0)
     }
 
-    /// Whether the node that it is drawn for is `node`, or in it.
+    /// Whether it is drawn in the turn of `node`.
+    pub(super) fn is_at(&self, node: NodeId) -> bool {
+        self.turns.contains(&node)
+    }
+
+    /// Whether it is drawn in no page's turn.
+    pub(super) fn is_over_all(&self) -> bool {
+        self.turns.is_empty()
+    }
+
+    /// Whether it is to be whole while a layer around `node` fades: the node it is so for is that or in it.
     pub(super) fn is_in(&self, node: NodeId) -> bool {
         self.around.contains(&node)
     }
 
-    /// Whether it is drawn in place of `node`, which has `key`: that is a node it came from or goes to,
-    /// or stands in a page that `leaves`.
+    /// Whether it is drawn in place of `node`, which has `key`: that is a node it came from or goes to or
+    /// is drawn for, or one that `leaves`, by itself or with what it stands in.
     pub(super) fn replaces(&self, node: NodeId, key: &str, leaves: bool) -> bool {
-        self.drawings.iter().any(|d| d.node == node) || (leaves && self.key == key)
+        let has = self.drawings.iter().any(|d| d.node == node) || self.is_at(node);
+        has || (leaves && self.key == key)
+    }
+
+    /// Whether it can go to `goal` from the place it was sent to last.
+    fn fits(&self, goal: Place) -> bool {
+        self.to().painted.painter.is_words() || one_shape(self.goal, goal)
     }
 
     /// Sends it to `goal`, where `new` is drawn. A drawing that it still has goes on from as strong as
-    /// it is.
+    /// it is. So does a ground that looks the same on both pages, as a shade over itself is darker than
+    /// either page has it, and so do words, whose edges would be heavier.
     fn send(&mut self, goal: Place, new: Drawing) {
         (self.goal, self.lost) = (goal, false);
-        match self.drawings.iter().position(|d| d.node == new.node) {
+        let once = new.painted.painter.is_words();
+        let same = |d: &Drawing| (once || d.ground && new.ground) && d.painted == new.painted;
+        let has = |d: &Drawing| d.node == new.node || same(d);
+        match self.drawings.iter().position(has) {
             Some(at) => {
+                let d = &mut self.drawings[at];
+                (d.page, d.node) = (new.page, new.node);
                 let from = self.drawings[at..].iter_mut().enumerate();
                 from.for_each(|(i, d)| d.stays = i == 0);
             }
@@ -184,8 +226,11 @@ impl Flight {
     pub(super) fn draw(&self, canvas: &Canvas, with: (&Frame, &Fonts), k: f64, t: f64, view: Rect) {
         let picture = self.drawn.get_or_init(|| {
             let (rect, mut recorder) = (self.rect(), PictureRecorder::new());
-            // A shadow falls past it.
-            let all = rect.with_outset((rect.width(), rect.height()));
+            // A shadow falls past it. A shade takes the canvas for the screen.
+            let mut all = rect.with_outset((rect.width(), rect.height()));
+            if let Some(screen) = canvas.local_clip_bounds() {
+                all.intersect(screen);
+            }
             self.record(recorder.begin_recording(all, false), with, k, t, view);
             recorder
                 .finish_recording_as_picture(None)
@@ -212,7 +257,7 @@ impl Flight {
             canvas.clip_rrect(RRect::new_rect_xy(rect, corner, corner), None, true);
         }
         let fades = layer(self.strength.pos);
-        for d in &self.drawings {
+        for (i, d) in self.drawings.iter().enumerate() {
             let painter = &d.painted.painter;
             let (t, age) = match painter.reads_clock(false) {
                 true => (t, d.look.age),
@@ -225,7 +270,7 @@ impl Flight {
                 age,
                 ..d.look
             };
-            let over = layer(d.there.pos);
+            let over = layer(self.shown(i));
             painter.paint(canvas, ui, fonts, rect, k, &look);
             if over {
                 canvas.restore();
@@ -275,6 +320,15 @@ impl Tree {
         self.flights.air.iter().map(|f| f.strength.pos).collect()
     }
 
+    /// The key and the place of each picture on its way, and how strong each page's drawing of it is.
+    #[cfg(test)]
+    pub(crate) fn aloft(&self) -> Vec<(String, Rect, Vec<f32>)> {
+        let shown = |f: &Flight, i| (f.shown(i) * f.strength.pos) as f32;
+        let all = |f: &Flight| (0..f.drawings.len()).map(|i| shown(f, i)).collect();
+        let air = self.flights.air.iter();
+        air.map(|f| (f.key.clone(), f.rect(), all(f))).collect()
+    }
+
     /// The scope that was entered is about to leave: writes down where it shows its pictures.
     pub(super) fn note_pictures(&mut self) {
         if !self.flights.shared {
@@ -283,7 +337,7 @@ impl Tree {
         let (scope, page) = (self.entered(), &*self.now);
         let k = f64::from(page.places.k);
         let mut noted = Vec::new();
-        for node in self.pictures(page) {
+        for node in self.pictures(page, false) {
             let Some((key, painted)) = self.picture(node) else {
                 continue;
             };
@@ -338,21 +392,18 @@ impl Tree {
         k: f64,
     ) {
         let shown = self.scope(page).filter(|_| flights.shared);
-        let shown = shown.map_or_else(Vec::new, |s| self.pictures(s));
+        let shown = shown.map_or_else(Vec::new, |s| self.pictures(s, false));
         let has = |key: &str| shown.iter().copied().find(|n| self.has(*n, key));
         for (key, at, drawing) in noted {
             let flies = flights.air.iter().any(|f| f.key == key);
-            let place = |to| self.goal(to, page, k).filter(|to| one_shape(at, *to));
-            let to = has(&key).filter(|to| place(*to).is_some() && !self.stays(*to, page, at, k));
-            if !flies && to.is_some() {
-                flights.air.push(Flight::new(key, at, drawing));
+            let to = has(&key).filter(|to| !flies && !self.stays(*to, page, at, k));
+            let goal = to.and_then(|to| self.goal(to, page, k));
+            let flight = Flight::new(key, at, drawing);
+            if goal.is_some_and(|goal| flight.fits(goal)) {
+                flights.air.push(flight);
             }
         }
-        let mounts = self.order.as_ref().map_or(&[][..], |o| &o.mounts);
-        let over = mounts.iter().rev().find_map(|n| match self.node(*n).kind {
-            Kind::Mount(Some(Mounted::Whole(key))) => Some(key),
-            _ => None,
-        });
+        let over = self.whole().next_back();
         for f in &mut flights.air {
             let to = has(&f.key);
             f.over = over;
@@ -384,7 +435,7 @@ impl Tree {
             return;
         };
         let goal = self.goal(to, page, k);
-        let goal = goal.filter(|goal| one_shape(f.goal, *goal));
+        let goal = goal.filter(|goal| f.fits(*goal));
         if let Some((goal, (_, painted))) = goal.zip(self.picture(to)) {
             f.send(goal, self.drawing(to, painted, page, on));
         }
@@ -401,25 +452,68 @@ impl Tree {
         }
         let Drawing { page, node, .. } = *f.to();
         let Some(on) = self.scope(page).filter(|s| !self.node(s.root).gone()) else {
-            return f.lost;
+            return f.lost && self.take_turns(f);
         };
-        if self.has(node, &f.key) {
+        // A node that leaves keeps it only where no other one of the page has it.
+        let has = self.has(node, &f.key);
+        let mut other = None;
+        if !has || self.goes(node, on) {
+            let mut shown = self.pictures(on, false).into_iter();
+            other = shown.find(|n| self.has(*n, &f.key));
+        }
+        if has && other.is_none() {
             f.goal = self.place_of(node, on, Some(on.root), k);
         } else if !f.lost {
-            let mut shown = self.pictures(on).into_iter();
-            let to = shown.find(|n| self.has(*n, &f.key));
-            self.send(f, to, page, k);
+            self.send(f, other, page, k);
         }
-        f.at = None;
-        if let Some(over) = f.over.filter(|_| !f.lost) {
-            let there = self.scope(over).is_some_and(|s| !self.node(s.root).gone());
-            let own = f.drawings.iter().rfind(|d| d.page == over);
-            let own = own.map(|d| d.node).filter(|n| self.has(*n, &f.key));
-            f.at = own.filter(|_| there);
-        }
+        self.take_turns(f)
+    }
+
+    /// Finds the nodes in whose turn `f` is drawn. `false` where it is the ground of pages that are gone.
+    fn take_turns(&self, f: &mut Flight) -> bool {
+        let there = |page| self.scope(page).filter(|s| !self.node(s.root).gone());
+        let has = |n: &NodeId| self.has(*n, &f.key);
+        let ground = f.drawings.iter().all(|d| d.ground);
+        let turns: Vec<Option<NodeId>> = if ground {
+            // One that leaves has it where no other does.
+            let own = |s: &Scope| {
+                let of = |leaving| self.pictures(s, leaving).into_iter().find(has);
+                let own = of(false).or_else(|| of(true));
+                own.filter(|n| self.is_ground(*n))
+            };
+            self.whole().filter_map(there).map(own).collect()
+        } else {
+            let over = f.over.filter(|over| !f.lost && there(*over).is_some());
+            let own = over.and_then(|over| f.drawings.iter().rfind(|d| d.page == over));
+            vec![own.map(|d| d.node).filter(has)]
+        };
+        let lowest = turns.first().copied().flatten();
+        f.turns = turns.into_iter().flatten().collect();
+        // A lost one is not whole over a lower page that does not have it: it would hide the words there.
+        let whole = lowest.or(f.turns.first().copied().filter(|_| !f.lost));
         f.around.clear();
-        f.around.extend(f.at.iter().flat_map(|n| self.up(*n)));
-        true
+        f.around.extend(whole.iter().flat_map(|n| self.up(*n)));
+        !(ground && f.turns.is_empty())
+    }
+
+    /// The pages that are mounted whole, the lowest first.
+    fn whole(&self) -> impl DoubleEndedIterator<Item = ScopeKey> + '_ {
+        let mounts = self.order.as_ref().map_or(&[][..], |o| &o.mounts);
+        mounts.iter().filter_map(|n| match self.node(*n).kind {
+            Kind::Mount(Some(Mounted::Whole(key))) => Some(key),
+            _ => None,
+        })
+    }
+
+    /// Whether `node` is the ground of its page: it is one with what lies on it there.
+    fn is_ground(&self, node: NodeId) -> bool {
+        self.up(node).any(|n| self.node(n).fades_whole)
+    }
+
+    /// Whether `node` leaves its `page`, which itself may stay or leave.
+    fn goes(&self, node: NodeId, page: &Scope) -> bool {
+        let mut in_page = self.up(node).take_while(|n| *n != page.root);
+        in_page.any(|n| self.node(n).leaves())
     }
 
     /// Every scope stands still as a whole, or is gone.
@@ -449,13 +543,15 @@ impl Tree {
         self.picture(node).is_some_and(|(own, _)| own == key)
     }
 
-    /// The pictures that the last frame of `page` has in view, in tree order.
-    fn pictures(&self, page: &Scope) -> Vec<NodeId> {
+    /// The pictures that the last frame of `page` has in view, in tree order: also those that leave it
+    /// where `leaving`.
+    fn pictures(&self, page: &Scope, leaving: bool) -> Vec<NodeId> {
         let (mut all, mut left) = (Vec::new(), vec![page.root]);
         while let Some(at) = left.pop() {
             let n = self.node(at);
             let drawn = n.born.is_some_and(|born| born <= page.drawn_at);
-            if !drawn || n.gone() || (n.leaves() && at != page.root) {
+            let leaves = !leaving && at != page.root && n.leaves();
+            if !drawn || n.gone() || leaves {
                 continue;
             }
             if self.picture(at).is_some() && self.in_sight(at, page) {
@@ -491,6 +587,7 @@ impl Tree {
             node,
             painted: painted.clone(),
             look: self.look_of(node, on),
+            ground: self.is_ground(node),
             there: Spring::rest(0.0),
             stays: true,
         }

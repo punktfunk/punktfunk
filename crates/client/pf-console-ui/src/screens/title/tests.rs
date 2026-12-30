@@ -416,6 +416,33 @@ fn a_picture_on_its_way_is_not_said_to_be_missing() {
     assert!(none.face.cover == Some(Front::Name) && none.face.name == "Glass Orchard");
 }
 
+/// The pages of a title share its pictures: one that opens from another has the same picture and the same
+/// logo in its first frame, before it has a size. A title without a wide picture shows its cover on a tall
+/// screen, with the logo on it, and that cover blurred on a wide one.
+#[test]
+fn a_page_opens_with_what_the_last_one_showed() {
+    let mut game = told(0);
+    game.art.hero = None;
+    for (size, tall) in [((390.0, 844.0), true), ((1280.0, 800.0), false)] {
+        let (art, library) = (SharedArt::default(), LibraryShared::default());
+        gallery::fetched(&library);
+        let mut pictures = gallery::Pictures::default();
+        let ask = || pictures_of(&mut art.borrow_mut(), &game, Some((size, 1.0)));
+        for _ in 0..100 {
+            ask();
+            art.borrow_mut().sync(&library, ArtBudget::DESKTOP, 0.0);
+            pictures.serve(&library);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let (behind, logo) = ask();
+        assert_eq!(matches!(behind, Behind::Picture(..)), tall);
+        assert_eq!(matches!(logo, Some(Some(_))), tall);
+        let opens = Large::new(art.clone(), &game);
+        assert!(opens.room == behind, "{size:?}");
+        assert!(opens.line == NameLine::new(logo), "{size:?}: another line");
+    }
+}
+
 /// The presets are more than the sheet has room for, and each is reached and starts the stream.
 #[test]
 fn every_preset_is_reached() {

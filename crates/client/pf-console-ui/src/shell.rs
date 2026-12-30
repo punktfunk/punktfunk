@@ -69,6 +69,9 @@ const NAV_EXIT_SCALE: f64 = 0.96;
 const TITLE_ENTER_SCALE: f64 = 1.03;
 /// Revealed-screen alpha at the start of a pop. Not 0: it was already behind the leaving screen.
 const NAV_REVEAL_ALPHA: f64 = 0.4;
+/// A page that leaves is as strong as what is left of its way to this power, so that little of it still
+/// shows through the one that comes. Under Reduce Motion the two cross evenly.
+const NAV_LEAVES_BY: f64 = 2.0;
 /// Spring position at which non-Back input is accepted. Position, not elapsed time:
 /// the question is whether the screen under the cursor is the one being aimed at.
 const NAV_INPUT_OPENS: f64 = 0.85;
@@ -1865,11 +1868,11 @@ impl Shell {
             let (mut ctx, top) = self.ctx_and_top();
             top.view_mut().menu(ev, &mut ctx, &mut fx)
         };
-        // Up that a screen bumps or leaves unanswered lands in the bar over it.
+        // Up that a screen bumps or leaves unanswered lands in the bar over it, but not from a sheet.
         let up = ev == MenuEvent::Move(MenuDir::Up)
             && matches!(pulse, Some(MenuPulse::Boundary) | None)
             && fx.nav.is_none()
-            && !(self.stack.last()).is_some_and(|s| s.view().editing() || s.has_menu());
+            && !(self.stack.last()).is_some_and(|s| s.view().editing() || s.view().has_sheet());
         fx.cue = pulse;
         let pulse = self.apply_felt(fx, was_editing, ev == MenuEvent::Back);
         if up && self.enter_bar() {
@@ -2070,7 +2073,10 @@ impl Shell {
         if !p.press() {
             return self.screen_pointer(p);
         }
-        (self.strip_focus, self.left_for_bar) = (false, None);
+        // A press takes focus out of the bar, but not from under a sheet: that is for the sheet.
+        if !over {
+            (self.strip_focus, self.left_for_bar) = (false, None);
+        }
         let depth = self.stack.len();
         let used = self.screen_pointer(p);
         // A tap dips what it landed on, unless it opened a screen over it.

@@ -1249,7 +1249,6 @@ fn every_stop_shows_the_plate_and_leads_out() {
     for room in ROOMS {
         for tab in 0..sections(&h).len() {
             let mut s = bed_in(CardMenu { tab, ..details(&h) }, room);
-            s.draw_over();
             s.settle();
             let rows = rows(&CardMenu { tab, ..details(&h) });
             let mut stops: Vec<String> = rows.iter().map(|a| a.id()).collect();

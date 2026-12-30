@@ -921,8 +921,8 @@ fn sheets_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f
             tag: None,
             hints: &hints,
             width,
-            // Even in all, so that the card's middle is on a whole pixel.
-            height: 62.0,
+            // Even in all, so that the card's middle is on a whole pixel: a title's part is odd.
+            height: if title.is_some() { 63.0 } else { 62.0 },
             look,
             shape: sheet::Shape::Rows,
         };
@@ -957,7 +957,7 @@ fn over_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64
             "Select + A",
             sheet::Shape::Card,
             // An even height in all: the card's middle is on a whole pixel.
-            61.0,
+            62.0,
         ),
     ];
     for (i, (title, hints, row, shape, height)) in sheets.into_iter().enumerate() {

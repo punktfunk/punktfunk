@@ -5,6 +5,7 @@ use crate::screens::Device as This;
 use crate::screens::ScreenView;
 use crate::store::{SettingsStore, SnapshotStore};
 use crate::testbed::Testbed;
+use crate::theme::space;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 use punktfunk_core::config::GamepadPref;
 use skia_safe::Rect;
@@ -281,6 +282,38 @@ fn the_recorder_closes_on_back_only() {
     }
     bed.pad(MenuEvent::Back);
     assert!(!bed.screen.recording());
+}
+
+/// The recorder's title is as far under its sheet's top as the buttons held so far are over its foot. The
+/// keys of a tray are as far from its top as from its foot, in the middle of a tray that is as wide for
+/// every set of keys.
+#[test]
+fn what_lies_over_a_binding_is_as_far_in_at_the_top_as_at_the_foot() {
+    let held = Recorder {
+        armed: true,
+        chord: bits(&["select", "a"]),
+    };
+    // A key's outline is too faint to be found: its letter stands so far over it.
+    let letter = (crate::glyphs::chord_height(1.0) - 11.5) / 2.0;
+    for (over, inset, letter) in [
+        (Over::Recorder(held), space::CARD_INSET, letter),
+        (Over::Buttons, space::LIST_INSET, 0.0),
+        (Over::Keys, space::LIST_INSET, 0.0),
+    ] {
+        let mut bed = edit(1);
+        bed.screen.state_mut().over = Some(over);
+        bed.settle();
+        let (card, keys) = {
+            let tree = bed.screen.peek();
+            (tree.modal_rect().expect("it is up"), tree.reached())
+        };
+        let found = crate::testbed::insets(&mut bed.surface, card, &keys, 3.0);
+        let [left, top, right, foot] = found;
+        let near = |v: f32, to: f64| (v - to as f32).abs() <= 1.0;
+        let ends = near(top, inset) && near(foot, inset + letter);
+        assert!(ends, "{found:?}");
+        assert!(letter > 0.0 || near(left - right, 0.0), "{found:?}");
+    }
 }
 
 /// A trigger another row already has asks first; Replace drops that row.

@@ -42,6 +42,7 @@ pub(crate) fn Choices(
                         key: "{i}",
                         id: row.id.unwrap_or_else(|| format!("#{i}")),
                         low: true,
+                        in_sheet: true,
                         label: row.label,
                         note: row.note,
                         icon: row.icon.and_then(icons::by_name),

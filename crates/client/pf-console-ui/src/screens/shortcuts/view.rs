@@ -2,10 +2,10 @@
 
 use super::{actions, grid_legend, keep, pad_names, pad_style, Field, Over, PAD_GRID};
 use super::{PageMsg, RowMsg, ShortcutRowScreen, ShortcutsScreen};
-use crate::glyphs::{chord_width, draw_chord, GlyphStyle};
+use crate::glyphs::{chord_height, chord_width, draw_chord, GlyphStyle};
 use crate::render::{Look, Painted, Painter};
 use crate::screens::Ctx;
-use crate::theme::{Fonts, Frame, Tone, Type};
+use crate::theme::{space, Fonts, Frame, Tone, Type};
 use crate::view::kit::{named, AtFoot, KeyTray, ListPage, Named, Picker, RowCards, Sheet};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::sheet::Shape;
@@ -54,10 +54,10 @@ impl Drawn for ShortcutsScreen {
 
 // --- one shortcut ----------------------------------------------------------------------------
 
-/// The recorder's sheet, dp: its width, its content's height, and the middle of the chord in it.
+/// The recorder's sheet, dp: its width, and the air over the chord. That one's keys stand on the
+/// sheet's own inset at the foot, and their place is kept while none is held.
 const RECORDER_W: f64 = 560.0;
-const RECORDER_H: f64 = 96.0;
-const CHORD_DROP: f64 = 48.0;
+const CHORD_AIR: f64 = space::CONTROL_GAP;
 
 /// The binding's rows or the question's answers, and what lies over them.
 #[derive(Clone, PartialEq)]
@@ -107,7 +107,7 @@ fn row(shows: RowShows) -> Element {
             Sheet {
                 title: client::shortcuts_record_prompt().to_string(),
                 width: RECORDER_W,
-                height: RECORDER_H,
+                height: CHORD_AIR + chord_height(1.0),
                 shape: Shape::Card,
                 stays: true,
                 onclose,
@@ -215,7 +215,7 @@ impl Painter for Chord {
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
         let Chord { press, style } = *self;
         let x = f64::from(rect.center_x()) - chord_width(fonts, press, style, k) / 2.0;
-        let y = f64::from(rect.top) + CHORD_DROP * k;
+        let y = f64::from(rect.bottom) - chord_height(k) / 2.0;
         draw_chord(canvas, ui, fonts, press, style, x, y, k);
     }
 }

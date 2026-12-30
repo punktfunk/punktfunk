@@ -95,6 +95,7 @@ fn Wait(
         behind,
         name,
         logo,
+        has_logo,
         cover,
         mark,
     } = face;
@@ -126,6 +127,7 @@ fn Wait(
                 flies_as: picture,
                 name,
                 logo,
+                has_logo,
                 cover,
                 mark,
                 facts,

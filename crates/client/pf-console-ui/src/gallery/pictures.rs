@@ -211,6 +211,7 @@ fn covers_by_kind(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
             .into(),
         style: Type::VALUE,
         tone: Tone::TEXT,
+        flies_as: None,
     };
     pen.sample(
         "Facts",

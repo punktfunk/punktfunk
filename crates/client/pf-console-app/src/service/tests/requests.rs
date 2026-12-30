@@ -92,6 +92,10 @@ impl Paired {
     }
 
     fn fetch_library(&mut self) {
+        self.fetch_library_as(None);
+    }
+
+    fn fetch_library_as(&mut self, profile: Option<&str>) {
         let req = RequestKey {
             host: self.fp(),
             epoch: 1,
@@ -103,7 +107,7 @@ impl Paired {
             mgmt: self.host.port,
             fp_hex: self.fp(),
             req,
-            profile: None,
+            profile: profile.map(str::to_owned),
         };
         self.run.send(cmd);
     }
@@ -295,6 +299,27 @@ fn a_host_without_the_paged_route_is_asked_for_the_whole_library() {
             ["GET /api/v1/library/page?limit=200", "GET /api/v1/library"]
         );
     }
+}
+
+/// The library is asked for as the person this console acts as, and each title has that person's play
+/// numbers.
+#[test]
+fn a_persons_library_has_their_play_numbers() {
+    let mut desk = Paired::with(TestHost::start(|_| {
+        let mut mine = title("a", json!({}));
+        mine["stats"] = json!({"launch_count": 4, "mine": {"launch_count": 1}});
+        let mut others = title("b", json!({}));
+        others["stats"] = json!({"launch_count": 3});
+        page(vec![mine, others], None)
+    }));
+    desk.fetch_library_as(Some("a1b2c3d4e5f6"));
+    assert_eq!(desk.titles(), ["a", "b"]);
+    let (_, shelf) = desk.run.handles.library.shelf_for_test();
+    let shelf = shelf.iter().filter(|g| !g.id.starts_with('\0'));
+    let launches: Vec<_> = shelf.map(|g| g.stats.map(|s| s.launch_count)).collect();
+    assert_eq!(launches, [Some(1), None]);
+    let asked = "GET /api/v1/library/page?limit=200&as=a1b2c3d4e5f6";
+    assert_eq!(desk.host.lines(), [asked]);
 }
 
 /// A cover on a public address is fetched there, by a client that presents no certificate.

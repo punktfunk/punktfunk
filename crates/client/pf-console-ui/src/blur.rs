@@ -180,13 +180,10 @@ pub struct Band {
 }
 
 impl Band {
-    /// The band at full strength from the row `y` on, which is as far into it as the ramp takes.
-    pub(crate) fn full_from(self, y: f32) -> Band {
-        let (ramp, depth) = ((self.clear - y).abs(), (self.clear - self.edge).abs());
-        Band {
-            over: ramp / RAMP - depth,
-            ..self
-        }
+    /// The band with a ramp of `ramp` px, however deep it is.
+    pub(crate) fn ramped(self, ramp: f32) -> Band {
+        let over = ramp / RAMP - (self.clear - self.edge).abs();
+        Band { over, ..self }
     }
 
     /// The depth, as a fraction of the visible band, where σ peaks.

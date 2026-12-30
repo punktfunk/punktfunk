@@ -4,9 +4,11 @@ use super::bar::draw;
 use super::home::{settle, with_titles};
 use super::title::on_home;
 use super::*;
+use crate::library::DecodedPoster;
 use crate::screens::home::tests::gallery::{self, Pictures};
 use crate::widgets::framed::DREW;
 use pf_client_core::library::ArtKind;
+use skia_safe::{Color, IRect};
 
 /// Every title of the gallery, for one where each has a cover alone.
 const ALL: [usize; 18] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
@@ -30,7 +32,7 @@ fn on_page(s: &Shell) -> String {
 
 /// Games over titles that a host tells everything of, in a grid or in the line of large covers, with the
 /// first picture in focus. The `bare` ones have a cover alone.
-fn on_games(d: &Dump, bare: &[usize], line: bool) -> (Shell, ConsoleShared) {
+pub(super) fn on_games(d: &Dump, bare: &[usize], line: bool) -> (Shell, ConsoleShared) {
     let (mut s, console) = on_home(d, bare, false);
     s.settings.library_view = if line { "shelf" } else { "grid" }.into();
     s.switch_tab(Tab::Games);
@@ -54,7 +56,7 @@ fn on_games(d: &Dump, bare: &[usize], line: bool) -> (Shell, ConsoleShared) {
 
 /// Opens the page of the next title in Games before focus has rested on it, so before anything of it is
 /// asked for.
-fn hurry(s: &mut Shell, d: &Dump) {
+pub(super) fn hurry(s: &mut Shell, d: &Dump) {
     s.handle_menu(MenuEvent::Move(MenuDir::Right));
     draw(s, d, &mut d.surface(), 2);
     s.library.take_picture_asks();
@@ -270,7 +272,7 @@ fn a_cover_lands_quickly_and_whole() {
 }
 
 /// OK on the cover in focus, which starts its title, up to the first frame of the wait.
-fn launch(s: &mut Shell, d: &Dump) {
+pub(super) fn launch(s: &mut Shell, d: &Dump) {
     let waits = |s: &Shell| s.picture.shown().as_ref().is_some_and(|s| s.wait.is_some());
     s.handle_menu(MenuEvent::Confirm);
     for _ in 0..300 {
@@ -310,6 +312,179 @@ fn a_cover_flies_to_its_wait_and_back() {
         settle(&mut s, &d, &mut Pictures::default());
         assert_eq!(in_flight(&s), 0, "{name}, back");
     }
+}
+
+/// Home about a title whose pictures for a page are one bright green each. The covers on its shelves are
+/// black, so that nothing else on screen is green.
+fn on_green(d: &Dump) -> (Shell, ConsoleShared) {
+    let flat = |size, color: Color| {
+        let mut surface = skia_safe::surfaces::raster_n32_premul(size).unwrap();
+        surface.canvas().clear(color);
+        surface.image_snapshot()
+    };
+    let green = |size| {
+        let image = flat(size, Color::from_rgb(0, 255, 0));
+        let png = image.encode(None, skia_safe::EncodedImageFormat::PNG, 100);
+        png.unwrap().as_bytes().to_vec()
+    };
+    let (mut s, console) = super::bar::console(super::bar::home(), 4);
+    s.sync();
+    let extra = &mut s.settings.extra;
+    extra.insert("home_layout".into(), "picture".into());
+    s.library.set_games(&s.library.req(), gallery::games(&[]));
+    for i in ALL {
+        let black = DecodedPoster::new(flat((300, 450), Color::BLACK)).unwrap();
+        s.library.push_art(gallery::id(i), green((300, 450)));
+        s.library.push_decoded(gallery::id(i), black);
+    }
+    s.fake_clock = Some((1000.0, 1.0 / 60.0));
+    // The next title's too, and then back.
+    for to in [None, Some(MenuDir::Right), Some(MenuDir::Left)] {
+        to.map(|to| s.handle_menu(MenuEvent::Move(to)));
+        for _ in 0..25 {
+            for (id, kind) in s.library.take_picture_asks() {
+                let picture = match kind {
+                    ArtKind::Logo => gallery::answer(&id, kind),
+                    _ => green((1280, 720)),
+                };
+                s.library.push_picture(&id, kind, Some(picture));
+            }
+            draw(&mut s, d, &mut d.surface(), 1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    (s, console)
+}
+
+/// What a frame has of the green picture and of the words on it.
+struct Lit {
+    /// How green the greenest pixel is in each fourth row, from the top.
+    green: Vec<i32>,
+    /// How strong the name, the facts and the first button of each page are to show, and how white they
+    /// are.
+    words: Vec<(f32, f32)>,
+}
+
+fn lit(s: &mut Shell, d: &Dump) -> Lit {
+    let mut surface = d.surface();
+    draw(s, d, &mut surface, 1);
+    let shot = surface.image_snapshot();
+    let map = shot.peek_pixels().unwrap();
+    let least = |x, y| {
+        let c = map.get_color((x, y));
+        let green = i32::from(c.g()) - i32::from(c.r().max(c.b()));
+        (green, c.r().min(c.g()).min(c.b()))
+    };
+    let row = |y| (0..map.width()).step_by(4).map(|x| least(x, y).0).max();
+    let green = (0..map.height()).step_by(4).filter_map(row).collect();
+    let white = |on: Rect| {
+        let on: IRect = on.round();
+        let on = IRect::intersect(&on, &map.bounds()).unwrap_or_default();
+        let all = (on.top..on.bottom).flat_map(|y| (on.left..on.right).map(move |x| (x, y)));
+        let most = all.map(|(x, y)| least(x, y).1).max();
+        f32::from(most.unwrap_or(0)) / 255.0
+    };
+    let mut words = Vec::new();
+    let mut tree = s.picture.tree().borrow_mut();
+    // A name on its way is on no page.
+    let named = (tree.aloft().into_iter()).find(|f| f.0.ends_with(", name"));
+    let strong = |shown: &[f32]| shown.iter().copied().fold(0.0, f32::max);
+    words.extend(named.iter().map(|f| (strong(&f.2), white(f.1))));
+    let around = tree.entered();
+    let mut pages = [s.picture.standing(), &[s.picture.waiting()]].concat();
+    pages.reverse();
+    // From the top one down: what shows through the pages over it.
+    let mut through = 1.0;
+    for key in pages {
+        let page = tree.enter(key);
+        if page.strength() == 0.0 {
+            continue;
+        }
+        let on_it = page.stand().into_iter();
+        let on_it = on_it.filter(|w| {
+            let words = ["name", "Play", "title", "home"].contains(&w.1.as_str());
+            let words = words && (named.is_none() || w.1 != "name");
+            words && w.2.width() < 0.9 * d.w as f32 && w.2.bottom < 0.8 * d.h as f32
+        });
+        words.extend(on_it.map(|w| (w.3 * through, white(w.2))));
+        through *= 1.0 - page.strength();
+    }
+    tree.enter(around);
+    drop(tree);
+    Lit { green, words }
+}
+
+/// All the way to a page and back, the picture behind the two is under all that they have on it. Their
+/// shade lies over it wherever they have that once they stand, and their words show as strong as they are.
+/// The picture itself never fades for the background to show.
+/// So it is for a title's page and Home, for the wait before a stream over either, for Home that goes on
+/// to the next title meanwhile, and for a screen that is taller than wide, whose picture is the cover.
+#[test]
+fn a_picture_stays_under_the_shade_and_the_words_of_its_pages() {
+    let page = |s: &mut Shell, _: &Dump| _ = s.handle_menu(MenuEvent::Tertiary);
+    let back = |s: &mut Shell, _: &Dump| _ = s.handle_menu(MenuEvent::Back);
+    // As soon as the page that comes takes an input.
+    fn on(s: &mut Shell, d: &Dump, ev: MenuEvent, then: fn(&mut Shell, &Dump)) {
+        s.handle_menu(ev);
+        while s.nav_pos() < NAV_INPUT_OPENS {
+            draw(s, d, &mut d.surface(), 1);
+        }
+        then(s, d);
+    }
+    let next = |s: &mut Shell, d: &Dump| {
+        on(s, d, MenuEvent::Back, |s, _| {
+            _ = s.handle_menu(MenuEvent::Move(MenuDir::Right))
+        });
+    };
+    let starts = |s: &mut Shell, d: &Dump| on(s, d, MenuEvent::Tertiary, launch);
+    let ends = |s: &mut Shell, _: &Dump| cancel(s);
+    type Act = fn(&mut Shell, &Dump);
+    let way: [(&str, Act, usize); 10] = [
+        ("to the page", page, 30),
+        ("home", back, 30),
+        ("to the page again", page, 6),
+        ("home from half-way", back, 30),
+        ("to the wait", launch, 30),
+        ("home from the wait", ends, 30),
+        ("to the page and on to the wait", starts, 30),
+        ("back to the page", ends, 30),
+        ("home and on", next, 30),
+        ("to the next page", page, 30),
+    ];
+    let mut wrong = Vec::new();
+    for size in [(640, 400), (195, 422)] {
+        let d = Dump::probe(size, Some(0.5));
+        let (mut s, _console) = on_green(&d.unseen());
+        let mut was = lit(&mut s, &d);
+        assert!(was.green[20] > 200, "{:?}", was.green);
+        for (name, act, frames) in way {
+            act(&mut s, &d.unseen());
+            let all: Vec<Lit> = (0..frames).map(|_| lit(&mut s, &d)).collect();
+            let stand = was.green.iter().zip(&all.last().unwrap().green);
+            let most: Vec<i32> = stand.clone().map(|(a, b)| *a.max(b)).collect();
+            // Down to there the words leave some of the picture and its shade free in each row.
+            let least: Vec<i32> = stand.map(|(a, b)| *a.min(b)).take(60).collect();
+            for (i, now) in all.iter().enumerate() {
+                let over = now.green.iter().zip(&most).map(|(now, most)| now - most);
+                let over = over.max().unwrap();
+                if over > 12 {
+                    wrong.push(format!("{size:?} {name}, {i}: {over} too bright"));
+                }
+                let under = least.iter().zip(&now.green).map(|(least, now)| least - now);
+                let under = under.max().unwrap();
+                if under > 12 {
+                    wrong.push(format!("{size:?} {name}, {i}: {under} too dark"));
+                }
+                for (there, white) in &now.words {
+                    if *white < 0.6 * there - 0.05 {
+                        wrong.push(format!("{size:?} {name}, {i}: {white} of {there}"));
+                    }
+                }
+            }
+            was = all.into_iter().last().unwrap();
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The desktop and a launcher without a picture alone, on Home or in a view of Games, with focus on the
@@ -387,9 +562,61 @@ fn a_drawn_face_stays_on_its_tile() {
     }
 }
 
+/// Each copy of what the page has as `of` that is drawn: where, and how strong.
+fn copies(s: &Shell, of: &str) -> Vec<(Rect, f32)> {
+    let mut tree = s.picture.tree().borrow_mut();
+    let aloft = tree.aloft().into_iter();
+    let mut aloft = aloft.filter(|f| f.0.ends_with(&format!(", {of}")));
+    if let Some((_, at, shown)) = aloft.next() {
+        return shown.into_iter().map(|there| (at, there)).collect();
+    }
+    let (around, mut all) = (tree.entered(), Vec::new());
+    for key in s.picture.standing() {
+        let page = tree.enter(*key);
+        let own = page.stand().into_iter().filter(|n| n.1 == of);
+        let strength = page.strength();
+        all.extend(own.map(|n| (n.2, n.3 * strength)));
+    }
+    tree.enter(around);
+    all
+}
+
+/// Between Home on a title's picture and the title's page there is one name, or one logo, which is whole
+/// all the way, and one line under it. What that says changes on the way, and is never there twice.
+#[test]
+fn a_name_goes_to_its_page_and_back_as_one() {
+    for (size, k) in [((1280, 800), 1.0), ((780, 1688), 2.0)] {
+        for bare in [&[][..], &ALL] {
+            let d = Dump::blind(size, Some(k));
+            let (mut s, _console) = on_home(&d, bare, true);
+            for ev in [MenuEvent::Tertiary, MenuEvent::Back] {
+                let was = copies(&s, "name");
+                let at = format!("{size:?}, {} bare, {ev:?}", bare.len());
+                s.handle_menu(ev);
+                for i in 0..60 {
+                    draw(&mut s, &d, &mut d.surface(), 1);
+                    let [name, line] = ["name", "line"].map(|of| {
+                        let all = copies(&s, of);
+                        assert!(!all.is_empty(), "{at}, {i}: no {of}");
+                        let strong: Vec<_> = all.iter().filter(|c| c.1 > 0.15).collect();
+                        assert!(strong.len() <= 1, "{at}, {i}: {of} {all:?}");
+                        strong.first().copied().copied()
+                    });
+                    let name = name.filter(|n| n.1 > 0.99);
+                    let name = name.unwrap_or_else(|| panic!("{at}, {i}: a weak name")).0;
+                    let clear = line.is_none_or(|f| f.0.top > name.bottom - 1.0);
+                    assert!(clear, "{at}, {i}: {line:?} is on {name:?}");
+                }
+                let (from, to) = (was[0].0, copies(&s, "name")[0].0);
+                assert!((from.top - to.top).abs() > 20.0, "{from:?} {to:?}");
+            }
+        }
+    }
+}
+
 /// Writes the frames of [`LOOKS`] after `act`, each as `name` and its time. The pictures that are asked
 /// for come after a quarter of a second.
-fn film(s: &mut Shell, d: &Dump, name: &str, act: impl FnOnce(&mut Shell)) {
+pub(super) fn film(s: &mut Shell, d: &Dump, name: &str, act: impl FnOnce(&mut Shell)) {
     let (unseen, mut drawn) = (d.unseen(), 0);
     act(s);
     for at in LOOKS {
@@ -456,6 +683,26 @@ fn dump_title_pages() {
     film(&mut s, &d, "3-cover", |s| {
         s.handle_menu(MenuEvent::Tertiary);
     });
+}
+
+/// How a page of covers, Home's rows and a long list arrive, and how a title's page comes over Home on a
+/// title's picture and goes, for a look. Variables as [`Dump`] reads them.
+#[test]
+#[ignore]
+fn dump_arrivals() {
+    let d = Dump::from_env((1280, 800));
+    let (mut s, _console) = on_home(&d.unseen(), &[], true);
+    film(&mut s, &d, "page", |s| {
+        s.handle_menu(MenuEvent::Tertiary);
+    });
+    film(&mut s, &d, "page-back", |s| {
+        s.handle_menu(MenuEvent::Back);
+    });
+    s.settings.library_view = "grid".into();
+    film(&mut s, &d, "games", |s| _ = s.switch_tab(Tab::Games));
+    film(&mut s, &d, "settings", |s| _ = s.switch_tab(Tab::Settings));
+    let (mut s, _console) = super::home::with_titles(&d.unseen(), &[]);
+    film(&mut s, &d, "home", |_| ());
 }
 
 /// Each flight of a cover for a look. Variables as [`Dump`] reads them.

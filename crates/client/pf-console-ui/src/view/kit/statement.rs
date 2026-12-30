@@ -88,12 +88,15 @@ pub(crate) fn Words(
     #[props(default = pitch::BODY)]
     pitch: f64,
     #[props(default)] middle: bool,
+    /// What they are called on every page that shows them, as a picture is.
+    flies_as: Option<String>,
 ) -> Element {
     rsx! {
         paint {
             fill: true,
             grow: true,
             least: 0.0,
+            flies_as,
             painter: Painted::new(Paragraph { words, style, tone, pitch, middle }),
         }
     }
@@ -109,6 +112,10 @@ struct Paragraph {
 }
 
 impl Painter for Paragraph {
+    fn is_words(&self) -> bool {
+        true
+    }
+
     fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
         let ink = Frame::default().ink(self.tone);
         let font: Styled = fonts.at(self.style, k).pitch(self.pitch);

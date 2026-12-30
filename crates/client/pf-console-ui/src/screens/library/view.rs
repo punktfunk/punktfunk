@@ -13,8 +13,8 @@ use crate::render::Tree;
 use crate::screens::{title, title_menu, Ctx};
 use crate::theme::{size, space, Width};
 use crate::view::kit::{
-    filters_high, tiles_across, BrowsePage, CollectionTile, Coverflow, End, Grid, Heading, Index,
-    Lead, Pill, Query, Row, SaysPage, Sheet, Statement, Trail,
+    arrives, filters_high, tiles_across, BrowsePage, CollectionTile, Coverflow, End, Grid, Heading,
+    Index, Lead, Pill, Query, Row, SaysPage, Sheet, Statement, Trail,
 };
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::framed::Words;
@@ -288,12 +288,14 @@ fn Nothing(cut: Rc<Cut>) -> Element {
 #[component]
 fn Decks(cut: Rc<Cut>, covers: Shown, on: Option<String>, width: f64) -> Element {
     let (cols, wide) = tiles_across(width);
-    let rows = cut.decks.chunks(cols).map(|row| {
+    let first = use_hook(|| cut.decks.iter().position(|d| on.as_ref() == Some(&d.name)));
+    let rows = cut.decks.chunks(cols).enumerate().map(|(down, row)| {
         rsx! {
             row { key: "{row[0].name}", gap: space::GRID_GAP,
-                for deck in row {
+                for (i, deck) in row.iter().enumerate() {
                     CollectionTile {
                         key: "{deck.name}",
+                        enter: arrives(down * cols + i, first.unwrap_or(0), cols),
                         id: deck.name.clone(),
                         name: deck.of.label.clone(),
                         line: c::lib_collection_titles(deck.of.count as u64),
@@ -344,6 +346,7 @@ fn Choices(groups: Vec<Group>, clear: f64) -> Element {
                             label,
                             end: if applies { End::Check } else { End::None },
                             chosen: applies,
+                            in_sheet: true,
                             autofocus: g == 0 && applies,
                             onpick: move |()| send(Msg::Pick(pick)),
                         }

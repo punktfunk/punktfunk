@@ -4,11 +4,11 @@
 use crate::icons::{by_name, draw_icon};
 use crate::model::HostRow;
 use crate::os_marks::os_mark;
-use crate::render::{Look, Painted, Painter};
+use crate::render::{Enter, Look, Painted, Painter};
 use crate::theme::{
     card, corner, fill, space, surface, CardState, Fonts, Frame, PanelStroke, Tone, Type,
 };
-use crate::view::kit::IconMark;
+use crate::view::kit::{IconMark, TileWords};
 use crate::view::prelude::*;
 use crate::widgets::avatar::{draw_badge, BADGE, BADGE_CORNER};
 use crate::widgets::framed::TALL;
@@ -19,7 +19,7 @@ use skia_safe::{Canvas, Rect};
 const BADGE_ICON: f64 = 0.46;
 /// The desktop's mark.
 const MARK: f64 = 56.0;
-/// From the mark to the name, and from the name to its line.
+/// From the mark to the name.
 const NAME_AIR: f64 = 16.0;
 
 /// A host's card: its badge with the same air on three sides.
@@ -31,16 +31,21 @@ const WORDS_LEFT: f64 = 16.0;
 const NAME_BASE: f64 = -3.0;
 const LINE_BASE: f64 = 20.0;
 
-/// A tile as high as the covers beside it: a mark, a name and a line.
+/// A tile as high as the covers beside it: a mark, a name and a line. One that is not `named` is its
+/// mark alone, as a cover is its picture.
 #[component]
 pub(super) fn MarkTile(
     id: String,
     icon: &'static str,
     name: String,
-    line: String,
+    named: bool,
+    /// The line, part by part. Without any the name stands alone.
+    facts: Vec<String>,
     height: f64,
     /// It lies on a title's picture.
     on_picture: bool,
+    /// Its place among the covers, which come after it where the titles do.
+    at: usize,
     on: bool,
     onpick: EventHandler<()>,
     onfocus: EventHandler<()>,
@@ -50,10 +55,13 @@ pub(super) fn MarkTile(
         y: Align::Fill,
         air: 0.0,
     };
+    let label = name.clone();
+    let words = named.then(|| rsx! { TileWords { name, facts } });
     rsx! {
         column {
             id,
-            label: name.clone(),
+            label,
+            enter: Enter::Card(at),
             width: height * TALL,
             height,
             center: true,
@@ -69,10 +77,10 @@ pub(super) fn MarkTile(
             paint { pin: all, painter: Painted::new(Glass(on_picture)) }
             column { grow: true }
             paint { width: MARK, height: MARK, painter: Painted::new(IconMark { icon, quiet: false }) }
-            column { height: NAME_AIR }
-            text { style: Type::TILE, tone: Tone::FULL, "{name}" }
-            column { height: space::LINE_GAP }
-            text { style: Type::FINE, tone: Tone::THIRD, "{line}" }
+            if let Some(words) = words {
+                column { height: NAME_AIR }
+                {words}
+            }
             column { grow: true }
         }
     }
@@ -86,10 +94,16 @@ impl Painter for Glass {
         (0.0, 0.0)
     }
 
-    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, _: &Look) {
+    fn fades(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, look: &Look) {
+        // The focus plate has a face and an edge of its own.
+        let rest = ui.dim(look.strength * (1.0 - look.focus as f32));
         match self.0 {
-            true => surface::on_picture(canvas, ui, rect, corner::COVER, k),
-            false => surface::rest(canvas, ui, rect, corner::COVER, k),
+            true => surface::on_picture(canvas, &rest, rect, corner::COVER, k),
+            false => surface::rest(canvas, &rest, rect, corner::COVER, k),
         }
     }
 }

@@ -712,10 +712,11 @@ const STATE_PITCH: f64 = 1.3;
 /// What a pushed page is about, in the place of the tabs: a mark, its name, and one line of state. A name
 /// that has no room is set smaller, then on two lines. What stands under it goes on over as many lines as
 /// the bar is high, and an icon gives them its room where they are longer than that. Only what is longer
-/// all the same ends in an ellipsis. It keeps its height under the top
-/// of the bar by itself.
+/// all the same ends in an ellipsis. It keeps its height under the top of the bar by itself.
 #[component]
 pub(crate) fn TitleLine(
+    /// What finds its place by name: that is as high as what it draws.
+    id: Option<String>,
     mark: Option<Mark>,
     name: String,
     /// The line under the name, part by part.
@@ -726,12 +727,15 @@ pub(crate) fn TitleLine(
 ) -> Element {
     rsx! {
         column { fill: true,
-            column { height: MIDDLE + TITLE_DOWN - BADGE / 2.0 }
-            paint {
-                fill: true,
-                height: BADGE,
-                label: name.clone(),
-                painter: Painted::new(Title { mark, name, state, online }),
+            column { fill: true, height: 2.0 * (MIDDLE + TITLE_DOWN),
+                column { grow: true }
+                paint {
+                    id,
+                    fill: true,
+                    label: name.clone(),
+                    painter: Painted::new(Title { mark, name, state, online }),
+                }
+                column { grow: true }
             }
         }
     }
@@ -745,10 +749,13 @@ struct Title {
     online: Option<bool>,
 }
 
+/// The size of a name, its lines and those under it.
+type Laid = (Type, Vec<String>, Vec<String>);
+
 impl Title {
     /// How large the name is, its lines, and those under it, in `room` px. One line under it stays in its
     /// parts, which the painter sets by itself.
-    fn laid(&self, fonts: &Fonts, room: f64, k: f64) -> (Type, Vec<String>, Vec<String>) {
+    fn laid(&self, fonts: &Fonts, room: f64, k: f64) -> Laid {
         let small = fonts.at(Type::CAPTION, k);
         let dot = self.online.map_or(0.0, |_| DOT + space::MARK_GAP);
         let parts = self.state.iter().map(|part| f64::from(small.measure(part)));
@@ -785,6 +792,15 @@ impl Title {
         };
         holds(style, &name, room) && holds(Type::CAPTION, &state, under)
     }
+
+    /// The mark, where `room` px have a place for it, and the words as [`Self::laid`] sets them beside it.
+    fn set(&self, fonts: &Fonts, room: f64, k: f64) -> (Option<&Mark>, Laid) {
+        let beside = room - (BADGE + TITLE_GAP) * k;
+        let kept = |mark: &&Mark| !matches!(mark, Mark::Icon(_)) || self.whole(fonts, beside, k);
+        let mark = self.mark.as_ref().filter(kept);
+        let room = if mark.is_some() { beside } else { room };
+        (mark, self.laid(fonts, room, k))
+    }
 }
 
 /// How high `lines` of a name at `style` are with `under` lines under them, design units.
@@ -798,19 +814,24 @@ fn title_high(style: Type, lines: usize, under: usize) -> f64 {
 }
 
 impl Painter for Title {
-    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
-        (0.0, BADGE as f32)
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
+        let room = width.map_or(f64::INFINITY, |w| f64::from(w) * k);
+        let (mark, (style, name, state)) = self.set(fonts, room, k);
+        let mark = mark.map_or(0.0, |_| BADGE);
+        let high = title_high(style, name.len(), state.len()).max(mark);
+        // Whole pixels more or less than a mark, above and below: every title has its middle on one row.
+        let more = ((high - BADGE) / 2.0 * k).ceil() / k;
+        (0.0, (BADGE + 2.0 * more) as f32)
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
         let (mut x, end) = (f64::from(look.room.left), f64::from(look.room.right));
         let cy = f64::from(rect.center_y());
-        let aside = (BADGE + TITLE_GAP) * k;
-        let kept =
-            |mark: &&Mark| !matches!(mark, Mark::Icon(_)) || self.whole(fonts, end - x - aside, k);
-        if let Some(mark) = self.mark.as_ref().filter(kept) {
+        let (mark, (style, name, state)) = self.set(fonts, end - x, k);
+        if let Some(mark) = mark {
             let side = (BADGE * k) as f32;
-            let at = Rect::from_xywh(x as f32, rect.top, side, side);
+            let top = (rect.center_y() - side / 2.0).round();
+            let at = Rect::from_xywh(x as f32, top, side, side);
             if matches!(mark, Mark::Icon(_) | Mark::Pad(_)) {
                 let round = (BADGE_CORNER * k) as f32;
                 let tile = RRect::new_rect_xy(at, round, round);
@@ -818,9 +839,8 @@ impl Painter for Title {
             }
             let pen = (canvas, ui, fonts);
             mark.draw(pen, at, TITLE_ICON * k, Tone::SECOND, k);
-            x += aside;
+            x += (BADGE + TITLE_GAP) * k;
         }
-        let (style, name, state) = self.laid(fonts, end - x, k);
         let high = style.size * LEADING * k;
         let mut top = cy - title_high(style, name.len(), state.len()) / 2.0 * k;
         let words = fonts.at(style, k);

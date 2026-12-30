@@ -7,14 +7,14 @@ use crate::render::{Absent, ScopeKey, Speed};
 use crate::screens::{Bg, Ctx, Outbox, Screen};
 use crate::stream::OpenMap;
 use crate::theme::{fade, scale_for, sized, Fonts, EDGE_INSET};
-use crate::view::kit::{OnHost, Pads, Person};
+use crate::view::kit::{legend_top, OnHost, Pads, Person};
 #[cfg(any(
     test,
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
 ))]
 use crate::view::shell::seam;
 use crate::view::shell::{Passage, Scene, Shown, Shows, Top, TrayBlur};
-use crate::widgets::Tag;
+use crate::widgets::{Tag, TRAY_RAMP};
 use pf_client_core::menu_nav::PadInfo;
 #[cfg(any(
     test,
@@ -25,8 +25,8 @@ use skia_safe::{Canvas, Rect};
 use std::time::Instant;
 
 use super::{
-    Motion, NavKind, Shell, Tab, BOTTOM_BAND, NAV_ENTER_SCALE, NAV_EXIT_SCALE, NAV_REVEAL_ALPHA,
-    NAV_SLIDE_DP, TAB_SLIDE, TITLE_ENTER_SCALE, TOP_BAND,
+    Motion, NavKind, Shell, Tab, BOTTOM_BAND, NAV_ENTER_SCALE, NAV_EXIT_SCALE, NAV_LEAVES_BY,
+    NAV_REVEAL_ALPHA, NAV_SLIDE_DP, TAB_SLIDE, TITLE_ENTER_SCALE, TOP_BAND,
 };
 
 impl Shell {
@@ -323,7 +323,8 @@ impl Shell {
 
     /// How the screen in front takes the place of the one before it, on a screen `w` design units wide.
     /// A push: it rises into place over the other, which steps back. A pop: it steps forward, and the
-    /// other sinks away over it. A tab: both slide a quarter of the width, towards the side it is on.
+    /// other sinks away over it. In both the one that leaves fades first ([`NAV_LEAVES_BY`]). A tab: both
+    /// slide a quarter of the width, towards the side it is on.
     ///
     /// A title's page is a picture as large as the screen. It stays where it is, and settles to its size
     /// as fast as a cover flies onto it.
@@ -361,7 +362,14 @@ impl Shell {
             Some(Screen::Title(_)) => large,
             _ => other,
         };
-        let to = |comes, goes, over| Some(Passage { comes, goes, over });
+        let falls = match self.reduce_motion() {
+            true => away.falls,
+            false => NAV_LEAVES_BY,
+        };
+        let to = |comes, goes, over| {
+            let goes = Absent { falls, ..goes };
+            Some(Passage { comes, goes, over })
+        };
         match &self.motion {
             Motion::None => None,
             Motion::Nav {
@@ -370,6 +378,9 @@ impl Shell {
                 ..
             } => {
                 let pushed = of(self.stack.last(), small);
+                // Both pages go at one speed, so the one is as far on its way as the other.
+                let speed = pushed.speed;
+                let back = Absent { speed, ..back };
                 match *target == 0.0 {
                     true => to(back, pushed, false),
                     false => to(pushed, back, true),
@@ -383,7 +394,11 @@ impl Shell {
             Motion::Tab { from, .. } => {
                 let right = from.index() < self.tab.index();
                 let x = if right { w * TAB_SLIDE } else { -w * TAB_SLIDE };
-                to(Absent { x, ..away }, Absent { x: -x, ..away }, true)
+                Some(Passage {
+                    comes: Absent { x, ..away },
+                    goes: Absent { x: -x, ..away },
+                    over: true,
+                })
             }
         }
     }
@@ -458,7 +473,8 @@ impl Shell {
         let edge = self.ui.edge(k);
         let still = self.ui.reduce_motion;
         let top = Top {
-            at_root: roots.contains(&front),
+            // Under a sheet the tabs keep their focus, for when that closes.
+            at_root: roots.contains(&under.unwrap_or(front)),
             ..self.over(pad_pref)
         };
         let shown = Shows {
@@ -516,6 +532,11 @@ impl Shell {
         let surface = Rect::from_xywh(-insets[0], -insets[1], safe.full.0, safe.full.1);
         // What a screen says of itself can change as it is laid out, and is right in the same frame.
         let mut over_foot = Vec::new();
+        // The blur is whole from the top edge of the legend down, where the page has one.
+        let legend = match bare {
+            true => 0.0,
+            false => legend_top(w / k) + TRAY_RAMP - legends.band,
+        };
         for round in 0..2 {
             let mut shows = shown.clone();
             for (key, screen) in &on {
@@ -533,12 +554,17 @@ impl Shell {
             over_foot = shows.screens.iter().map(|s| high(s) as f32).collect();
             let dt = if round == 0 { dt } else { 0.0 };
             picture.lay(shows, ctx.ui, fonts, surface, k, (t, dt));
-            for (key, screen) in on.iter_mut().filter(|_| round == 0) {
+            let screens = on.iter_mut().zip(&over_foot);
+            for ((key, screen), over) in screens.filter(|_| round == 0) {
                 let room = picture.room(*key).expect("a screen that stands");
                 let [left, top] = [room.left - surface.left, room.top - surface.top];
                 let [right, foot] = [surface.right - room.right, surface.bottom - room.bottom];
                 let past = [left, top, right, foot].map(|side| f64::from(side) / k);
                 ctx.ui.past.set(past);
+                // It is whole down to the last line of the page's title too.
+                let title = picture.title_foot(*key).map(f64::from);
+                let title = title.map_or(0.0, |foot| foot / k + TRAY_RAMP - TOP_BAND);
+                ctx.ui.trays.set([title, legend - f64::from(*over) / k]);
                 screen.view_mut().lay(room, k, dt, fonts, &mut ctx);
             }
         }
@@ -572,7 +598,6 @@ impl Shell {
         });
         canvas.save();
         canvas.translate((insets[0], insets[1]));
-        ctx.ui.dimmed.set(0.0);
         crate::kept::upload(canvas);
         picture.paint(canvas, ctx.ui, fonts, k, dt);
         canvas.restore();

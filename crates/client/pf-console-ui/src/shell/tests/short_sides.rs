@@ -171,13 +171,15 @@ fn a_remote_toast_lands_on_no_word() {
     }
 }
 
-/// What scrolls up under a title band fades out before the title's words: the list of cues
-/// scrolled to its last row draws the band above the fade as it draws with nothing scrolled
-/// under it.
+/// A title stands on the blur of what scrolls under it: with the list of cues at its last row the band
+/// behind the title's words is not what it is with nothing under it, and the blur is whole there.
 #[test]
-fn a_title_band_hides_what_scrolls_under_it() {
+fn a_title_stands_on_the_blur_of_its_list() {
     use crate::screens::feel::FeelScreen;
     let fonts = crate::theme::build_fonts().unwrap();
+    // Between the margin and the chips, down to the last line of a title.
+    let k = crate::theme::SIDE_FLOOR;
+    let (left, rows) = ((EDGE_INSET_NARROW * k) as i32, (66.0 * k) as i32);
     let band = |down: usize| {
         let cues = Screen::Feel(crate::view::Hosted::of(FeelScreen));
         let home = Screen::Home(crate::screens::home::HomeScreen::new());
@@ -189,6 +191,7 @@ fn a_title_band_hides_what_scrolls_under_it() {
             if (1..=down).contains(&step) {
                 s.handle_menu(MenuEvent::Move(MenuDir::Down));
             }
+            crate::render::frame_begins();
             s.render_in(
                 surface.canvas(),
                 &side(640, 400),
@@ -198,26 +201,25 @@ fn a_title_band_hides_what_scrolls_under_it() {
                 &[],
             );
         }
-        // The band from the top down to the fade's whole part: 88 − 36 dp at 0.9.
-        let rows = (52.0 * crate::theme::SIDE_FLOOR) as i32;
-        let info = skia_safe::ImageInfo::new_n32_premul((640, rows), None);
-        let mut px = vec![0u8; (640 * rows * 4) as usize];
-        assert!(surface.read_pixels(&info, &mut px, 640 * 4, (0, 0)));
-        px
+        let info = skia_safe::ImageInfo::new_n32_premul((200, rows), None);
+        let mut px = vec![0u8; (200 * rows * 4) as usize];
+        assert!(surface.read_pixels(&info, &mut px, 200 * 4, (left, 0)));
+        let sigma = [1, rows / 2, rows - 1].map(|y| crate::blur::sigma_at((left + 20, y)));
+        (px, sigma)
     };
-    let (top, bottom) = (
-        band(0),
-        band(pf_client_core::menu_nav::MenuPulse::ALL.len()),
-    );
+    let (top, _) = band(0);
+    let (scrolled, sigma) = band(pf_client_core::menu_nav::MenuPulse::ALL.len());
     let differ = top
         .chunks(4)
-        .zip(bottom.chunks(4))
-        .filter(|(a, b)| a != b)
+        .zip(scrolled.chunks(4))
+        .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2))
         .count();
-    assert_eq!(
-        differ, 0,
+    assert!(
+        differ > 200 * rows as usize / 10,
         "{differ} px of the band show what scrolled under it"
     );
+    let whole = sigma[0] > 8.5 * k as f32 && sigma.iter().all(|s| *s == sigma[0]);
+    assert!(whole, "{sigma:?}");
 }
 
 /// The side sizes where text meets a soft edge first: deck-quarter and least-quarter.

@@ -36,6 +36,8 @@ pub(crate) struct Face {
     pub(crate) behind: Behind,
     pub(crate) name: String,
     pub(crate) logo: Option<Pic>,
+    /// The title has a logo, whether that stands on the page or not.
+    pub(crate) has_logo: bool,
     /// Where nothing wide is behind it, the title's cover stands on the page.
     pub(crate) cover: Option<Front>,
     /// The mark that a launcher has on its cover while that has no picture.
@@ -43,23 +45,18 @@ pub(crate) struct Face {
 }
 
 impl Large {
-    /// What there is of `game`, whose `cover` is here or not yet. The name does not show for the moment
-    /// that the logo is on its way.
+    /// What there is of `game`, whose `cover` is here or not yet.
     pub(crate) fn face(&self, game: &LibraryGame, cover: Option<Pic>) -> Face {
         let front = (!self.has_wide(game)).then(|| match cover {
             Some(cover) => Front::Picture(cover),
             None if self.art.borrow().can(game, ArtKind::Cover) => Front::Waits,
             None => Front::Name,
         });
-        let waits = self.logo == Some(None);
         Face {
             behind: self.room.clone(),
-            name: if waits {
-                String::new()
-            } else {
-                game.title.clone()
-            },
-            logo: self.logo.clone().flatten(),
+            name: self.line.name(&game.title),
+            logo: self.line.logo(),
+            has_logo: self.line.high(),
             cover: front,
             mark: has_mark(&game.icon).then(|| game.icon.clone()),
         }
@@ -101,6 +98,7 @@ pub(crate) fn View(
         behind,
         name,
         logo,
+        has_logo,
         cover,
         mark,
     } = face;
@@ -166,12 +164,15 @@ pub(crate) fn View(
             PicturePage {
                 behind,
                 past,
-                flies_as: picture,
+                flies_as: picture.clone(),
                 name,
                 logo,
+                has_logo,
                 cover,
                 mark,
-                facts: (!line.is_empty()).then(|| rsx! { Facts { facts: line, tone: Tone::FULL } }),
+                facts: (!line.is_empty()).then(|| {
+                    rsx! { Facts { facts: line, tone: Tone::FULL, flies_as: "{picture}, line" } }
+                }),
                 actions: rsx! { {buttons} },
                 children: blocks,
                 rows,

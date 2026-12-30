@@ -23,15 +23,24 @@ const FACT: Type = Type {
     weight: W::Medium,
 };
 
-/// One line of facts, as wide as they are. In less room the last ones go first, each as a whole.
+/// One line of facts, as wide as they are. In less room the last ones go first, each as a whole. One that
+/// flies to another page has all of its room, which each page's own facts then have on the way.
 #[component]
 pub(crate) fn Facts(
     facts: Vec<String>,
     #[props(default = Type::VALUE)] style: Type,
     #[props(default = Tone::SECOND)] tone: Tone,
+    /// What the line is called on every page that shows it, as a picture is.
+    flies_as: Option<String>,
 ) -> Element {
     rsx! {
-        paint { least: 0.0, crossfades: true, painter: Painted::new(Line { facts, style, tone }) }
+        paint {
+            fill: flies_as.is_some(),
+            least: 0.0,
+            crossfades: true,
+            flies_as,
+            painter: Painted::new(Line { facts, style, tone }),
+        }
     }
 }
 
@@ -43,6 +52,10 @@ struct Line {
 }
 
 impl Painter for Line {
+    fn is_words(&self) -> bool {
+        true
+    }
+
     fn measure(&self, fonts: &Fonts, k: f64, _: Option<f32>) -> (f32, f32) {
         let wide = facts_width(fonts, &self.facts, self.style, k) / k;
         (wide as f32, (self.style.size * LEADING) as f32)

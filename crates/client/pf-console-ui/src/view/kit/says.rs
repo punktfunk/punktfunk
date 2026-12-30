@@ -91,7 +91,13 @@ impl Painter for IconMark {
         (0.0, 0.0)
     }
 
-    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, _: &Look) {
+    fn fades(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let faded = look.faded(ui);
+        let ui = faded.as_ref().unwrap_or(ui);
         let (face, ink) = match self.quiet {
             false => (ui.accent(ACCENT), ui.on_accent()),
             true => (ui.fg(wash::TAB), ui.ink(Tone::SECOND)),

@@ -81,13 +81,13 @@ pub(crate) use {
     sections::{Sections, HANG},
     sheet::{Menu, Place},
     statement::{Statement, Words},
-    tile::Tile,
+    tile::{Tile, TileWords},
 };
 
 pub(crate) use cover::{opened_size, Cover, Title};
 pub(crate) use coverflow::Coverflow;
 pub(crate) use face::Face;
-pub(crate) use grid::{Grid, Letters};
+pub(crate) use grid::{arrives, Grid, Letters};
 pub(crate) use pad_art::PadArt;
 pub(crate) use pad_column::{
     ColumnNotes, ColumnSays, ColumnWaits, PadColumn, PadName, PadRow, SideHead,

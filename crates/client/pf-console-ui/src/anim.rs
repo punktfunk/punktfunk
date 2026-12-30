@@ -182,6 +182,10 @@ pub const PRESS_SCALE: f64 = 0.97;
 /// [`MENU_REPEAT_INTERVAL`]: pf_client_core::menu_nav::MENU_REPEAT_INTERVAL
 pub const FOCUS_RESTS: f64 = 0.2;
 
+/// How long a page about a title has its name's line empty for a logo that is on its way, seconds. Then
+/// the name stands there in type.
+pub const LOGO_WAITS: f64 = 0.25;
+
 /// A scroll that a finger let go of.
 pub mod coast {
     /// The speed of a released fling falls to 1/e every this many seconds.
@@ -257,22 +261,29 @@ pub fn ease_out_back(t: f64) -> f64 {
 /// Fraction of `window` spent fading. 0.34 so the card is solid before it stops moving.
 const FADE_SHARE: f64 = 0.34;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct EntranceSpec {
     /// Seconds for one item to arrive.
     pub window: f64,
-    /// Seconds of delay per step from the anchor.
+    /// Seconds from the anchor to the item beside it.
     pub stagger: f64,
-    /// Seconds, ceiling on delay. `cap / stagger` is how many steps ever fan;
-    /// raise `stagger` alone and the far half of a shelf lands in one block.
+    /// Seconds that the delay comes near to and never passes. Each gap is smaller than the one before it
+    /// by the share `stagger / cap`, so the far items close up and none of them land in one block.
     pub cap: f64,
+}
+
+impl EntranceSpec {
+    /// Seconds that an item so many `steps` from the anchor waits.
+    fn delay(&self, steps: usize) -> f64 {
+        self.cap * (1.0 - (1.0 - self.stagger / self.cap).powf(steps as f64))
+    }
 }
 
 pub mod entrances {
     use super::EntranceSpec;
 
-    /// Cards, posters and coverflow: 40 ms apart, a ripple rather than a sequence. Six steps
-    /// fan; the rest of a long row lands with the sixth.
+    /// Cards, posters and coverflow: 40 ms from the first to the second, a ripple rather than a
+    /// sequence. Each gap after that is a sixth smaller.
     pub const CARDS: EntranceSpec = EntranceSpec {
         window: 0.5,
         stagger: 0.04,
@@ -317,7 +328,7 @@ impl EntranceAt {
 
 /// Pure function of the shell clock. A screen holds one and asks it per item;
 /// there is no per-card state. Arm once per mount, not per frame.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Entrance {
     spec: EntranceSpec,
     anchor: usize,
@@ -346,7 +357,7 @@ impl Entrance {
                 fade: (elapsed / self.spec.window).clamp(0.0, 1.0),
             };
         }
-        let delay = (self.anchor.abs_diff(i) as f64 * self.spec.stagger).min(self.spec.cap);
+        let delay = self.spec.delay(self.anchor.abs_diff(i));
         let w = ((elapsed - delay) / self.spec.window).clamp(0.0, 1.0);
         EntranceAt {
             travel: ease_out_back(w),
@@ -517,10 +528,9 @@ mod tests {
             assert_eq!(e.at(3, t), e.at(7, t));
         }
 
-        // Past `cap / stagger` steps, everything starts together. Derived so a
-        // re-tune re-aims the probe.
-        let beyond = (entrances::CARDS.cap / entrances::CARDS.stagger).ceil() as usize + 1;
-        assert_eq!(e.at(5 + beyond, 0.3), e.at(5 + 250, 0.3));
+        // Past `cap / stagger` steps one item still comes after the other.
+        let far = (entrances::CARDS.cap / entrances::CARDS.stagger).ceil() as usize + 1;
+        assert!(e.at(5 + far, 0.3).fade > e.at(6 + far, 0.3).fade);
 
         let mut last = 0.0;
         for step in 0..=120 {
@@ -535,6 +545,33 @@ mod tests {
         assert!(!e.done(over - 0.01));
         for i in [5, 9, 400] {
             assert_eq!(e.at(i, over), EntranceAt::SETTLED, "item {i} never landed");
+        }
+    }
+
+    /// The items of a long list follow each other more and more closely, and no two come at once. The
+    /// list is over when the farthest one has arrived.
+    #[test]
+    fn the_gaps_of_an_entrance_shrink_with_distance() {
+        for (name, spec) in [
+            ("CARDS", entrances::CARDS),
+            ("GRID", entrances::GRID),
+            ("ROWS", entrances::ROWS),
+            ("PARTS", entrances::PARTS),
+        ] {
+            let gaps = (0..40).map(|i| spec.delay(i + 1) - spec.delay(i));
+            let gaps: Vec<f64> = gaps.collect();
+            assert!((gaps[0] - spec.stagger).abs() < 1e-12, "{name}: {gaps:?}");
+            for (i, pair) in gaps.windows(2).enumerate() {
+                let shrinks = 0.0 < pair[1] && pair[1] < pair[0];
+                assert!(shrinks, "{name}, step {}: {pair:?}", i + 2);
+            }
+            let e = Entrance::new(spec, 0, 0.0, false);
+            let over = spec.cap + spec.window;
+            for i in [1, 40, 4000] {
+                assert!(spec.delay(i) <= spec.cap, "{name}: {}", spec.delay(i));
+                assert_eq!(e.at(i, over), EntranceAt::SETTLED, "{name} {i}");
+            }
+            assert!(e.done(over));
         }
     }
 
@@ -560,8 +597,8 @@ mod tests {
             ("GRID", entrances::GRID, 1.25),
             ("ROWS", entrances::ROWS, 0.8),
         ] {
-            // `cap / stagger` is how many steps ever fan. Drop this and a wider
-            // `stagger` buys more offset across fewer steps, which is worse.
+            // Where a gap is less than three quarters of the one before it, the
+            // third item already comes with the rest.
             let steps = spec.cap / spec.stagger;
             assert!(steps >= 4.0, "{name} fans only {steps} steps");
             // Cursor delay is 0, so this budget is peripheral polish. Fail here

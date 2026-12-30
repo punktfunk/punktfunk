@@ -22,6 +22,7 @@ impl Painter for Halves {
 /// How bright the next frame is in the half that stays, in the one that changes, and past both.
 fn frame_of(tree: &mut Tree, reduced: bool) -> [u8; 3] {
     let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    surface.canvas().clear(Color::BLACK);
     let ui = Frame::new(Frame::default().ink, reduced, false, 0.0);
     let rect = Rect::from_wh(400.0, 300.0);
     FONTS.with(|fonts| {
@@ -94,4 +95,44 @@ fn a_painter_is_another_at_once_without_it() {
     let (mut tree, node) = halves(true);
     tree.set(node, bright());
     assert_eq!(frame_of(&mut tree, false)[1], 200);
+}
+
+/// White, as strong as it stands. Two of them draw the same.
+#[derive(PartialEq)]
+struct White(u8);
+
+impl Painter for White {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (150.0, 50.0)
+    }
+
+    fn fades(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, canvas: &Canvas, _: &Frame, _: &Fonts, rect: Rect, _: f64, look: &Look) {
+        let mut white = crate::theme::fill(Color::WHITE.into());
+        white.set_alpha_f(look.strength);
+        canvas.draw_rect(rect, &white);
+    }
+}
+
+/// A painter that fades itself is as strong as its node says, alone and while another takes over.
+#[test]
+fn a_painter_that_fades_itself_fades_once() {
+    let (mut tree, node) = halves(true);
+    tree.set(node, Attr::Painter(Some(Painted::new(White(0)))));
+    tree.set(
+        node,
+        Attr::Send(Moves::Opacity, Some(To(0.5, (400.0, 40.0)))),
+    );
+    let grey = |tree: &mut Tree| frame_of(tree, false)[0].abs_diff(128) <= 1;
+    for _ in 0..90 {
+        frame_of(&mut tree, false);
+    }
+    assert!(grey(&mut tree));
+    tree.set(node, Attr::Painter(Some(Painted::new(White(1)))));
+    for frame in 0..30 {
+        assert!(grey(&mut tree), "{frame}");
+    }
 }

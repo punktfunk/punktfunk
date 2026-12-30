@@ -85,7 +85,7 @@ pub(crate) fn View(
             Sheet {
                 title: address,
                 width: size::MENU_W,
-                shape: Shape::Rows,
+                shape: Shape::Menu,
                 dims: false,
                 onclose: |()| send(Msg::Shut),
                 for (i, row) in rows.into_iter().enumerate() {

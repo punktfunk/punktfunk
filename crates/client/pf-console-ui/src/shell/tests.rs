@@ -34,6 +34,7 @@ use skia_safe::Rect;
 /// The `#[ignore]` screenshot harnesses and their art.
 mod shots;
 
+mod arrivals;
 mod background;
 mod bar;
 mod board;
@@ -49,6 +50,7 @@ mod games;
 mod guards;
 mod home;
 mod host_page;
+mod insets;
 mod launch_hold;
 mod legend;
 mod long_sheet;
@@ -63,6 +65,7 @@ mod title;
 mod trays;
 mod unlock_gate;
 mod wait;
+mod whole_rows;
 
 /// The redesign's motion table against `motion_springs` in `console-vectors.json`: each
 /// spring's response and damping, and the press, tab-slide and entrance numbers.

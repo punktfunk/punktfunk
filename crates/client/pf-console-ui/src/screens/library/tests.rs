@@ -35,8 +35,6 @@ impl Bed {
     fn unseen(screen: LibraryScreen, view: LibraryView, list: Vec<LibraryGame>) -> Bed {
         crate::screens::settings::tests::fake_home();
         let mut bed = Testbed::new(screen, &[host()]);
-        // The search and the pills stand over the shell's trays.
-        bed.over = Some(|s, canvas, _, k, dt, fonts, ctx| s.render_over(canvas, k, dt, fonts, ctx));
         bed.settings.library_view = view.id().to_string();
         bed.settings.library_sort = SortKey::Title.id().to_string();
         bed.list(list);
@@ -951,6 +949,28 @@ fn titles_take_focus_once_they_come() {
     bed.list(six());
     bed.frames(3);
     assert_eq!(bed.focus().as_deref(), Some("g1"));
+}
+
+/// Recent and Most played go by what the person at this device played, not by what others on the box did.
+#[test]
+fn the_sorts_go_by_the_persons_own_play() {
+    use crate::screens::home::tests::gallery::{id, shared_box, JONAS, MARA};
+    for (person, sort, first) in [
+        (MARA, SortKey::Recent, &[1, 4, 8, 0][..]),
+        (MARA, SortKey::PlayTime, &[8, 1, 4, 0]),
+        (JONAS, SortKey::Recent, &[0, 2, 3, 5, 9, 1]),
+        (JONAS, SortKey::PlayTime, &[3, 0, 9, 5, 2, 1]),
+    ] {
+        let page = LibraryScreen::new(&host());
+        let mut bed = Bed::unseen(page, LibraryView::Grid, shared_box(Some(person)));
+        bed.settings.library_sort = sort.id().to_string();
+        bed.settle();
+        let cut = bed.cut();
+        let titles = cut.titles.iter().map(|t| t.id.clone());
+        let titles: Vec<_> = titles.filter(|id| !id.starts_with('\0')).collect();
+        let first: Vec<_> = first.iter().map(|i| id(*i)).collect();
+        assert_eq!(titles[..first.len()], first, "{person} {sort:?}");
+    }
 }
 
 /// The same host's list again, with titles added and gone: what has focus keeps it, and where its title

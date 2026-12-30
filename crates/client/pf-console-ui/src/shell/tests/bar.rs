@@ -3,6 +3,7 @@
 use super::*;
 use crate::glyphs::HintKey;
 use crate::model::ProfilesAnswer;
+use pf_client_core::menu_nav::MENU_REPEAT_INTERVAL;
 use pf_client_core::profiles::{ListedProfile, UnlockNeed};
 use pf_client_core::sides::{SideId, Sides, Who};
 
@@ -73,11 +74,12 @@ fn pad() -> PadInfo {
 
 /// Settled frames of `s` with a controller in use.
 pub(super) fn draw(s: &mut Shell, d: &Dump, surface: &mut skia_safe::Surface, frames: usize) {
-    let fonts = crate::theme::build_fonts().unwrap();
+    // Built once for a test, as for a console: that takes longer than most frames.
+    thread_local!(static FONTS: crate::theme::Fonts = crate::theme::build_fonts().unwrap());
     let pref = Some(GamepadPref::Xbox360);
     for _ in 0..frames {
         let (canvas, viewport) = (surface.canvas(), d.viewport());
-        s.render_in(canvas, &viewport, &fonts, Some(PAD), pref, &[pad()]);
+        FONTS.with(|fonts| s.render_in(canvas, &viewport, fonts, Some(PAD), pref, &[pad()]));
     }
 }
 
@@ -99,6 +101,44 @@ pub(super) fn go(s: &mut Shell, dir: MenuDir) -> Option<String> {
     s.handle_menu(MenuEvent::Move(dir));
     settle(s);
     s.picture.on()
+}
+
+/// The frames between two steps of a direction that is held, at 60 a second.
+pub(super) const HELD: usize = MENU_REPEAT_INTERVAL.as_millis() as usize * 60 / 1000;
+
+/// What has focus, by its name: in the bar, in a sheet over the page, or on the page in front.
+pub(super) fn on(s: &Shell) -> String {
+    let on = match s.stack.last() {
+        _ if s.on_bar() || s.sheet.is_some() => s.picture.on(),
+        Some(Screen::Home(page)) => page.peek().focused().map(|on| on.0),
+        Some(Screen::Library(page)) => page.peek().focused().map(|on| on.0),
+        Some(Screen::Settings(page)) => page.peek().focused().map(|on| on.0),
+        _ => None,
+    };
+    on.expect("something has focus")
+}
+
+/// Goes `downs` steps down and up again, `frames` apart. Each step down goes on, and each step up is
+/// back where the way down was.
+pub(super) fn retrace(s: &mut Shell, downs: usize, frames: usize) {
+    let d = Dump::blind((s.last_full.0 as i32, s.last_full.1 as i32), Some(s.last_k));
+    let mut surface = d.surface();
+    let mut step = |s: &mut Shell, dir| {
+        s.handle_menu(MenuEvent::Move(dir));
+        draw(s, &d, &mut surface, frames);
+        on(s)
+    };
+    let mut way = vec![on(s)];
+    way.extend((0..downs).map(|_| step(s, MenuDir::Down)));
+    let back: Vec<_> = (0..downs).map(|_| step(s, MenuDir::Up)).collect();
+    assert!(way.windows(2).all(|two| two[0] != two[1]), "{way:?}");
+    way.pop();
+    way.reverse();
+    assert_eq!(
+        back, way,
+        "{downs} down, {frames} frames apart, {:?}",
+        s.last_full
+    );
 }
 
 /// Up from a page goes into the bar, a step along it goes over the tabs and then the chips, and Down

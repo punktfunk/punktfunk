@@ -89,6 +89,37 @@ pub(crate) fn games(bare: &[usize]) -> Vec<LibraryGame> {
     all.chain([launcher]).collect()
 }
 
+/// Two people on [`shared_box`], and the titles each of them played there, the last one first.
+pub(crate) const MARA: &str = "a1b2c3d4e5f6";
+pub(crate) const JONAS: &str = "0f1e2d3c4b5a";
+pub(crate) const MARA_PLAYED: [usize; 3] = [1, 4, 8];
+pub(crate) const JONAS_PLAYED: [usize; 5] = [0, 2, 3, 5, 9];
+
+/// The first twelve of [`TITLES`] on a box that two people share, as its host answers a device that
+/// acts as `person`, or as nobody.
+pub(crate) fn shared_box(person: Option<&str>) -> Vec<LibraryGame> {
+    let row = |(i, g): (usize, LibraryGame)| {
+        let by = match i {
+            i if MARA_PLAYED.contains(&i) => Some(MARA),
+            i if JONAS_PLAYED.contains(&i) => Some(JONAS),
+            _ => None,
+        };
+        let mut stats = serde_json::json!(g.stats.filter(|_| by.is_some()));
+        if by.is_some() && by == person {
+            stats["mine"] = stats.clone();
+        }
+        serde_json::json!({
+            "id": g.id, "store": g.store, "title": g.title, "genres": g.genres, "art": g.art,
+            "stats": stats,
+        })
+    };
+    let titles = games(&[]).into_iter().skip(1).take(12).enumerate();
+    let page = serde_json::json!({ "items": titles.map(row).collect::<Vec<_>>() });
+    let answer = |_: &str| Ok((200, page.to_string().into_bytes()));
+    let (titles, _) = pf_client_core::library::fetch_catalog(person, answer).unwrap();
+    titles.iter().map(LibraryGame::from).collect()
+}
+
 /// Title number `i`.
 pub(crate) fn id(i: usize) -> String {
     format!("steam:{i}")

@@ -28,8 +28,8 @@ pub(crate) struct To(pub(crate) f64, pub(crate) (f64, f64));
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Numbers(pub(crate) Vec<f64>, pub(crate) Speed);
 
-/// How a node arrives, once, and for all but the last its place in the order at that time. Rows and
-/// cards arrive outward from the place of the focused one.
+/// How a node arrives, once, and for all but the last three its place in the order at that time. Rows,
+/// cards and covers arrive outward from the place of the focused one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) enum Enter {
@@ -43,13 +43,20 @@ pub(crate) enum Enter {
     /// As a card ([`entrances::CARDS`]). The tree raises it to its size and place, and fades it in.
     /// One that comes later than the first arrives on its own. It leaves as [`Absent::CARD`].
     Card(usize),
+    /// As a cover in a row ([`entrances::CARDS`]). The tree raises it as it does a card, but only with
+    /// the first covers of its page: one that a scroll, a filter or another order brings stands at once,
+    /// and one that is removed goes at once.
+    Cover(usize),
     /// As a part of a page ([`entrances::PARTS`]), from the first one on. The tree raises it to its
     /// place and fades it in. It keeps its size: a line as wide as the page would shift its first word.
     /// Under Reduce Motion it is there with its page.
     Part(usize),
-    /// As a cell of a grid ([`entrances::GRID`]), so many steps after the first. Its painter draws
-    /// it coming and going, as that of a row does.
+    /// As a cover in a grid ([`entrances::GRID`]), so many steps after the first, and else as
+    /// [`Enter::Cover`].
     Cell(usize),
+    /// As a whole row of covers that one painter draws ([`entrances::CARDS`]). That draws each of them
+    /// coming, by how many steps it is from the first one ([`super::Look::arrives`]).
+    Line,
     /// On its own, from there. It leaves the same way.
     From(Absent),
     /// On its own, at the first speed, and it leaves at the second. The painters in it draw it coming
@@ -95,6 +102,9 @@ pub(crate) struct Absent {
     /// Times its size, about its middle.
     pub(crate) scale: f64,
     pub(crate) opacity: f64,
+    /// Its strength between the two goes by how much of it is there to this power. At 1 it fades evenly,
+    /// at more it is as good as gone before it has left.
+    pub(crate) falls: f64,
     pub(crate) speed: Speed,
 }
 
@@ -105,6 +115,7 @@ impl Absent {
         y: 0.0,
         scale: 1.0,
         opacity: 0.0,
+        falls: 1.0,
         speed: Speed::Spring(TRAY_K, TRAY_C),
     };
     /// As a card is before it arrives.
@@ -113,6 +124,15 @@ impl Absent {
         scale: ENTER_SCALE,
         ..Absent::FADED
     };
+
+    /// How strong it is while it is so far `off`, and how fast that changes.
+    fn strength(&self, off: Spring) -> Spring {
+        let (all, there) = (1.0 - self.opacity, (1.0 - off.pos).max(0.0));
+        Spring {
+            pos: self.opacity + all * there.powf(self.falls),
+            vel: -all * self.falls * there.powf(self.falls - 1.0) * off.vel,
+        }
+    }
 }
 
 /// The speed that a bent way's own spring starts with, 1/s: it then gets about as far as 1 on the
@@ -383,9 +403,7 @@ impl Motion {
         match self.enter? {
             Enter::From(absent) => Some(absent),
             Enter::Card(_) => Some(Absent::CARD),
-            Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_) | Enter::Part(_) | Enter::Drawn(..) => {
-                None
-            }
+            _ => None,
         }
     }
 
@@ -455,15 +473,16 @@ impl Motion {
         let Some(was) = self.absent.replace(to).filter(|_| off.pos != 0.0) else {
             return;
         };
-        let part = |by: f64, left: Absent, per: f64| Absent {
+        let part = |by: f64, fades: f64, left: Absent, per: f64| Absent {
             x: ((was.x - to.x) * by + left.x) / per,
             y: ((was.y - to.y) * by + left.y) / per,
             scale: ((was.scale - to.scale) * by + left.scale) / per,
-            opacity: ((was.opacity - to.opacity) * by + left.opacity) / per,
-            speed: to.speed,
+            opacity: (fades + left.opacity) / per,
+            ..to
         };
-        let far = part(off.pos, self.bent(|s| s.pos), 1.0);
-        let fast = part(off.vel, self.bent(|s| s.vel), BENT_V);
+        let [is, goes_by] = [was, to].map(|way| way.strength(off));
+        let far = part(off.pos, is.pos - goes_by.pos, self.bent(|s| s.pos), 1.0);
+        let fast = part(off.vel, is.vel - goes_by.vel, self.bent(|s| s.vel), BENT_V);
         let goes = Spring {
             pos: 0.0,
             vel: BENT_V,
@@ -624,8 +643,12 @@ pub(super) struct Moved {
     /// About the node's middle, across and down.
     pub(super) scale: (f32, f32),
     pub(super) opacity: f32,
+    /// The part of `by`, down, and of `scale` that it has only until it has arrived.
+    pub(super) comes: (f32, f32),
     pub(super) number: Option<f64>,
     pub(super) arrived: Option<EntranceAt>,
+    /// The entrance of a [`Enter::Line`], and how long the tree has been drawn.
+    pub(super) line: Option<(Entrance, f64)>,
 }
 
 impl Moved {
@@ -636,8 +659,10 @@ impl Moved {
         grows: (0.0, 0.0),
         scale: (1.0, 1.0),
         opacity: 1.0,
+        comes: (0.0, 1.0),
         number: None,
         arrived: None,
+        line: None,
     };
 
     /// Takes a node that was laid out at `rect`, and all it holds, to where it is drawn.
@@ -689,30 +714,39 @@ pub(super) fn carried(
 
 impl Tree {
     /// Lets the nodes with an [`Enter`] arrive, from the first frame that has any until the last
-    /// of them has. A row and a cell that come after that stand at once, and so does a part of a
-    /// tree that comes whole ([`Tree::land_in_place`]).
+    /// of them has. Covers do so apart from the rest: a page may be there before its titles are. But for
+    /// a card what comes after that stands at once, and so does a part of a tree that comes whole
+    /// ([`Tree::land_in_place`]).
     pub(super) fn arrive(&mut self) {
         let reduced = self.reduced;
         let place = |n: &Node| match n.motion.as_ref()?.enter? {
-            Enter::Row(i) | Enter::Card(i) | Enter::Cell(i) | Enter::Part(i) => Some(i),
+            Enter::Row(i) | Enter::Card(i) | Enter::Cover(i) => Some(i),
+            Enter::Cell(i) | Enter::Part(i) => Some(i),
+            Enter::Line => Some(0),
             Enter::Anew(_) | Enter::From(_) | Enter::Drawn(..) => None,
         };
-        let first = !self.came && self.moving().iter().any(|n| place(self.node(*n)).is_some());
-        if first {
-            self.came = true;
-            let mut up = std::iter::successors(self.focus, |n| self.nodes.parent(*n));
-            let from = up.find_map(|n| place(self.node(n))).unwrap_or(0);
-            let new = |spec, from| Entrance::new(spec, from, self.age, reduced);
-            self.entrance = Some([
-                new(entrances::ROWS, from),
-                new(entrances::CARDS, from),
-                new(entrances::GRID, 0),
-                new(entrances::PARTS, 0),
-            ]);
+        let covers = |e| matches!(e, Enter::Cover(_) | Enter::Cell(_) | Enter::Line);
+        let (mut first, age) = ([false; 2], self.age);
+        for of in [0, 1] {
+            let comes = |n: &Node| {
+                let enter = n.motion.as_ref().and_then(|m| m.enter);
+                place(n).is_some() && enter.is_some_and(|e| usize::from(covers(e)) == of)
+            };
+            if !self.came[of] && self.moving().iter().any(|n| comes(self.node(*n))) {
+                (self.came[of], first[of]) = (true, true);
+                let mut up = std::iter::successors(self.focus, |n| self.nodes.parent(*n));
+                let from = up.find_map(|n| place(self.node(n))).unwrap_or(0);
+                let new = |spec, from| Entrance::new(spec, from, age, reduced);
+                self.entrance[of] = Some([
+                    new(entrances::ROWS, from),
+                    new(entrances::CARDS, from),
+                    new(entrances::GRID, 0),
+                    new(entrances::PARTS, 0),
+                ]);
+            }
+            self.entrance[of] = (self.entrance[of]).filter(|all| all.iter().any(|e| !e.done(age)));
         }
-        let age = self.age;
-        self.entrance = (self.entrance).filter(|all| all.iter().any(|e| !e.done(age)));
-        let all = self.entrance;
+        let (entrance, [first, _]) = (self.entrance, first);
         let whole = self.in_place && self.fresh && reduced;
         for i in 0..self.moving().len() {
             let n = self.moving()[i];
@@ -720,6 +754,7 @@ impl Tree {
             let motion = motion.expect("listed as moving");
             if let (Some(enter), false) = (motion.enter, motion.begun) {
                 motion.begun = true;
+                let all = entrance[usize::from(covers(enter))];
                 motion.coming = match enter {
                     Enter::Row(i) => all.map(|e| (e[0], i)),
                     Enter::Anew(i) => Some((Entrance::new(entrances::ROWS, 0, age, reduced), i)),
@@ -727,6 +762,8 @@ impl Tree {
                         Some(e) => (e[1], i),
                         None => (Entrance::new(entrances::CARDS, i, age, reduced), i),
                     }),
+                    Enter::Cover(i) => all.map(|e| (e[1], i)),
+                    Enter::Line => all.map(|e| (e[1], 0)),
                     Enter::Cell(i) => all.map(|e| (e[2], i)),
                     Enter::Part(i) => all.filter(|_| !reduced).map(|e| (e[3], i)),
                     Enter::From(_) | Enter::Drawn(..) => {
@@ -921,11 +958,12 @@ impl Tree {
                 let by = |i: usize| (of(&sides[i + 2]) - of(&sides[i])) as f32;
                 (by(0), by(1))
             };
-            let (mut row, mut card) = (None, EntranceAt::SETTLED);
+            let (mut row, mut card, mut line) = (None, EntranceAt::SETTLED, None);
             if let Some((entrance, i)) = motion.coming {
                 match motion.enter {
-                    Some(Enter::Card(_) | Enter::Part(_)) => card = entrance.at(i, age),
-                    _ => row = Some(entrance.at(i, age)),
+                    Some(Enter::Row(_) | Enter::Anew(_)) => row = Some(entrance.at(i, age)),
+                    Some(Enter::Line) => line = Some((entrance, age)),
+                    _ => card = entrance.at(i, age),
                 }
             }
             let was = motion.gone();
@@ -939,11 +977,12 @@ impl Tree {
                 let faded = Some(absent.opacity).filter(|o| *o < 1.0);
                 absent = Absent {
                     opacity: faded.unwrap_or(0.0),
+                    falls: absent.falls,
                     ..Absent::FADED
                 };
             }
             let painter = match motion.enter {
-                Some(Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_)) => !reduced,
+                Some(Enter::Row(_) | Enter::Anew(_)) => !reduced,
                 Some(Enter::Drawn(..)) => true,
                 _ => false,
             };
@@ -970,8 +1009,9 @@ impl Tree {
                 Some(Enter::Part(_)) => 1.0,
                 _ => ENTER_SCALE + (1.0 - ENTER_SCALE) * card.travel,
             };
+            let comes = (((1.0 - card.travel) * ENTER_RISE * k) as f32, grown as f32);
             let grown = grown * (1.0 + (absent.scale - 1.0) * off + bent.scale);
-            let strength = 1.0 + (absent.opacity - 1.0) * off + bent.opacity;
+            let strength = absent.strength(motion.off).pos + bent.opacity;
             let strength = card.fade * strength;
             // A spring runs past its goal, and nothing is smaller than gone.
             let scale = |len: f32| {
@@ -993,8 +1033,10 @@ impl Tree {
                 grows: longer(|s| s.vel),
                 scale: (scale(n.rect.width()), scale(n.rect.height())),
                 opacity: opacity.clamp(0.0, 1.0) as f32,
+                comes,
                 number: motion.now(Moves::Number),
                 arrived: row,
+                line,
             };
         }
         if gone {

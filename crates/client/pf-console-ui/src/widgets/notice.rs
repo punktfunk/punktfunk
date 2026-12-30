@@ -3,10 +3,13 @@
 //! height, so a title or a line that wraps moves what follows it down.
 //!
 //! [`draw`] paints one and returns its buttons' rectangles, for a pointer; [`height`] measures
-//! it. [`draw_card`] paints one on a modal sheet. A [`Stand`] sets the spacing.
+//! it. [`draw_card`] paints one on a card over a part of the screen. A [`Stand`] sets the spacing.
 
 use crate::icons::{draw_icon, Icon};
-use crate::theme::{space, spinner, Fonts, Frame, Tone, Type, W};
+use crate::theme::{
+    corner, fill, pitch, size, space, spinner, surface, wash, Fonts, Frame, Styled, Tone, Type,
+    HALF_CAP, W,
+};
 use crate::widgets::{button, button_w, BUTTON_H};
 use skia_safe::{Canvas, Rect};
 
@@ -265,30 +268,81 @@ pub fn draw(
     rects
 }
 
-/// A notice's card, dp wide: a notice on a modal sheet.
-const CARD_W: f64 = 400.0;
+/// On a card, dp: from the mark to the title's capitals, and from the line the title stands on to the
+/// capitals of the line under it.
+const CARD_AIR: [f64; 2] = [20.0, 18.0];
 
-/// Paints `n` on a modal sheet centred in `area`, px: the part dims under the card, and the dim
-/// stops at the part's edge.
-pub fn draw_card(canvas: &Canvas, ui: &Frame, fonts: &Fonts, n: &Notice, area: Rect, k: f64) {
-    use crate::widgets::sheet::{self, Sheet};
-    let mut s = Sheet {
-        title: None,
-        tag: None,
-        hints: &[],
-        width: CARD_W,
-        height: 0.0,
-        look: sheet::Look::Modal,
-        shape: sheet::Shape::Rows,
+/// Paints `n`, which has no buttons, on a card in the middle of `area`, px, and answers with the card.
+/// Its lead is a mark or nothing. The part dims under the card, up to the part's edge. Over a `video` the
+/// card takes no colour from the palette, and what dims that is the caller's.
+///
+/// The card is as wide as its longest line, up to a sheet's share of the part. They stand one inset
+/// ([`space::CARD_INSET`]) from every side of it: at the top that is from the capitals, or from the mark,
+/// and at the foot from the line that the last letters stand on.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_card(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    n: &Notice,
+    area: Rect,
+    video: bool,
+    k: f64,
+) -> Rect {
+    use crate::widgets::sheet::{Shape, WIDTH_SHARE};
+    let (light, inset) = (ui.on_dark(), Shape::Card.inset() * k);
+    let ink = |tone| light.as_ref().unwrap_or(ui).ink(tone);
+    let (title, line) = (
+        fonts.at(Type::NAME, k).pitch(pitch::HEADLINE),
+        fonts.at(Type::BODY, k).pitch(pitch::BODY),
+    );
+    let most = f64::from(area.width() * WIDTH_SHARE) - 2.0 * inset;
+    let (title_w, title_h) = title.leading_size(n.title, ink(Tone::FULL), most);
+    let (line_w, line_h) = line.leading_size(n.line, ink(Tone::SECOND), most);
+    // A hair more than its longest line, so that no line breaks anew.
+    let wide = title_w.max(line_w).ceil() + 1.0;
+    // The capitals stand in the middle of a paragraph's line. This much of it is over them, and under.
+    let slack = |words: &Styled, pitch: f64| words.size() * (pitch / 2.0 - HALF_CAP);
+    let slack = [slack(&title, pitch::HEADLINE), slack(&line, pitch::BODY)];
+    let mark = match n.lead {
+        Lead::Mark(_) => size::SHEET_MARK * k,
+        Lead::None | Lead::Spinner => 0.0,
     };
-    let (room, _) = sheet::room(fonts, ui, area, &s, k);
-    s.height = height(fonts, ui, n, Stand::Region, room, k) / k;
+    let [under_mark, under_title] = CARD_AIR.map(|air| air * k);
+    // From the card's top to the capitals of each.
+    let title_at = inset + if mark > 0.0 { mark + under_mark } else { 0.0 };
+    let line_at = title_at + title_h - 2.0 * slack[0] + under_title;
+    let (w, h) = (
+        wide + 2.0 * inset,
+        line_at + line_h - 2.0 * slack[1] + inset,
+    );
+    let (cx, cy) = (f64::from(area.center_x()), f64::from(area.center_y()));
+    let (left, top) = ((cx - w / 2.0).round(), (cy - h / 2.0).round());
+    let (cx, corner) = (left + w / 2.0, Shape::Card.corner());
+    let card = Rect::from_xywh(left as f32, top as f32, w as f32, h as f32);
     canvas.save();
     canvas.clip_rect(area, None, false);
-    sheet::draw(canvas, ui, fonts, area, &s, k, |ui, content| {
-        draw(canvas, ui, fonts, n, Stand::Region, content, k, 0.0);
-    });
+    if video {
+        surface::neutral(canvas, ui, card, corner, k);
+    } else {
+        surface::veil(canvas, ui, area);
+        surface::sheet(canvas, ui, card, corner, k);
+    }
+    if let Lead::Mark(icon) = n.lead {
+        let (x, y) = (cx - mark / 2.0, top + inset);
+        let chip = Rect::from_xywh(x as f32, y as f32, mark as f32, mark as f32);
+        let (round, at) = ((corner::CONTROL * k) as f32, chip.center());
+        let wash = light.as_ref().unwrap_or(ui).fg(wash::CHOSEN);
+        canvas.draw_round_rect(chip, round, round, &fill(wash));
+        let half = chip.width() / 2.0;
+        draw_icon(canvas, icon, at.x, at.y, half, k as f32, ink(Tone::FULL));
+    }
+    let y = top + title_at - slack[0];
+    title.centered(canvas, n.title, ink(Tone::FULL), cx, y, wide);
+    let y = top + line_at - slack[1];
+    line.centered(canvas, n.line, ink(Tone::SECOND), cx, y, wide);
     canvas.restore();
+    card
 }
 
 #[cfg(test)]
@@ -323,5 +377,43 @@ mod tests {
             "{wrapped:?}"
         );
         assert_eq!(wrapped.height - one.height, wrapped.buttons - one.buttons);
+    }
+
+    /// A card holds its words one inset in: from its top to the capitals or to the mark, from the line
+    /// that the last letters stand on to its foot, and from its sides to the longest line, also where the
+    /// part is too narrow for the words in one line.
+    #[test]
+    fn a_card_holds_its_words_as_far_in_on_every_side() {
+        let fonts = crate::theme::test_fonts(&[]);
+        let ui = Frame::default();
+        let mark = Lead::Mark(Icon(pf_client_core::lucide::GAMEPAD_2));
+        // Without a letter that reaches under its line, and with a capital at each end.
+        let line = "Another one can move here from the MENU";
+        for (lead, w, k) in [(Lead::None, 640, 1.0), (mark, 300, 1.0), (mark, 640, 2.0)] {
+            let n = Notice {
+                lead,
+                title: "HARBOR",
+                line,
+                buttons: &[],
+            };
+            let mut surface = skia_safe::surfaces::raster_n32_premul((w, 500)).unwrap();
+            let area = Rect::from_wh(w as f32, 500.0);
+            let card = draw_card(surface.canvas(), &ui, &fonts, &n, area, true, k);
+            // The mark's plate is no brighter than the card.
+            let side = (size::SHEET_MARK * k) as f32;
+            let (x, y) = (
+                card.center_x() - side / 2.0,
+                card.top + (space::CARD_INSET * k) as f32,
+            );
+            let plate = [Rect::from_xywh(x, y, side, side)];
+            let plates = if lead == mark { &plate[..] } else { &[] };
+            let found = crate::testbed::insets(&mut surface, card, plates, 3.0 * k);
+            let [left, top, right, foot] = found.map(|v| v / k as f32);
+            let near = |v: f32, by| (v - space::CARD_INSET as f32).abs() <= by;
+            assert!(near(top, 1.0) && near(foot, 1.0), "{w} at {k}: {found:?}");
+            // A letter has a little air of its own at its sides.
+            assert!(near(left, 2.0) && near(right, 2.0), "{w} at {k}: {found:?}");
+            assert!((left - right).abs() <= 1.0, "{w} at {k}: {found:?}");
+        }
     }
 }

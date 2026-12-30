@@ -25,6 +25,8 @@ use std::cell::RefCell;
 const WORDS_INSET: f64 = 20.0;
 /// A wrapped title's line step, in the title's size.
 const TITLE_LEADING: f64 = 1.25;
+/// From the top of a title's line to its capitals, dp, a whole number: `0.5 - HALF_CAP` of its size.
+const CAPS_DROP: f64 = 3.0;
 /// Air between the title and the content, and between the content and the hints, dp.
 const AIR: f64 = space::CONTROL_GAP;
 /// The most of the area's width a card takes.
@@ -102,13 +104,23 @@ pub struct Sheet<'a> {
     pub shape: Shape,
 }
 
-/// The card's height above its content, dp: `title` lines on the words' inset and the air under
-/// them, or the content's inset.
-pub(crate) fn top(shape: Shape, title: usize) -> f64 {
+/// The card's height above its content, dp: `title` lines, after a player's tag where the title is
+/// `tagged`, and the air under them, or the content's inset.
+pub(crate) fn top(shape: Shape, title: usize, tagged: bool) -> f64 {
     match title {
         0 => shape.inset(),
-        n => shape.words() + Type::NAME.size * (1.0 + (n - 1) as f64 * TITLE_LEADING) + AIR,
+        n => middle(shape, tagged) + Type::NAME.size * (0.5 + (n - 1) as f64 * TITLE_LEADING) + AIR,
     }
+}
+
+/// The middle of the title's first line under the card's top, dp. What stands highest in that line, its
+/// capitals or its tag, is as far from the top as from the card's side.
+fn middle(shape: Shape, tagged: bool) -> f64 {
+    let half = match tagged {
+        true => TAG_ON_CARD / 2.0,
+        false => Type::NAME.size / 2.0 - CAPS_DROP,
+    };
+    shape.words() + half
 }
 
 /// The card's height below its content, px: hints `hints_h` px high on the words' inset and the
@@ -199,7 +211,7 @@ pub(crate) fn hints_h(fonts: &Fonts, glyphs: GlyphStyle, rows: &[&[Hint]], k: f6
 pub fn room(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, f64) {
     let (w, title) = card_w(fonts, ui, area, s, k);
     let rows = hint_rows(fonts, ui.glyphs, s.hints, s.shape, w, k);
-    let top = top(s.shape, title.len()) * k;
+    let top = top(s.shape, title.len(), s.tag.is_some()) * k;
     let foot = foot(s.shape, hints_h(fonts, ui.glyphs, &rows, k), k);
     let tall = f64::from(area.height() * share(s.look));
     (w - 2.0 * s.shape.inset() * k, (tall - top - foot).max(0.0))
@@ -210,7 +222,7 @@ pub fn room(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, f
 pub fn height(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> f32 {
     let (w, title) = card_w(fonts, ui, area, s, k);
     let rows = hint_rows(fonts, ui.glyphs, s.hints, s.shape, w, k);
-    let top = top(s.shape, title.len()) * k;
+    let top = top(s.shape, title.len(), s.tag.is_some()) * k;
     let foot = foot(s.shape, hints_h(fonts, ui.glyphs, &rows, k), k);
     ((top + s.height * k + foot) as f32).min(area.height() * share(s.look))
 }
@@ -246,7 +258,7 @@ pub fn draw(
     let kf = k as f32;
     let (w, title) = card_w(fonts, ui, area, s, k);
     let rows = hint_rows(fonts, ui.glyphs, s.hints, s.shape, w, k);
-    let top = top(s.shape, title.len()) * k;
+    let top = top(s.shape, title.len(), s.tag.is_some()) * k;
     let foot = foot(s.shape, hints_h(fonts, ui.glyphs, &rows, k), k);
     let w = w as f32;
     let h = height(fonts, ui, area, s, k);
@@ -303,7 +315,7 @@ pub(crate) fn draw_title(
         return;
     }
     let (words, name) = (shape.words() * k, fonts.at(Type::NAME, k));
-    let mid = f64::from(top) + words + name.size() / 2.0;
+    let mid = f64::from(top) + middle(shape, player.is_some()) * k;
     let mut x = f64::from(left) + words;
     let max_w = w - beside(player, shape, k);
     if let Some(t) = player {

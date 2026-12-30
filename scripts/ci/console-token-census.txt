@@ -22,7 +22,7 @@ screens/map/view.rs size 14
 screens/players/view.rs size 1
 screens/profiles/view.rs size 12
 screens/ring_editor/view.rs size 1
-screens/shortcuts/view.rs size 3
+screens/shortcuts/view.rs size 1
 screens/speed_test/view.rs size 1
 screens/title_menu/view.rs size 1
 shell.rs color 1

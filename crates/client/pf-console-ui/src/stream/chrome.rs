@@ -5,15 +5,12 @@
 //! On a side of a split window the chrome draws inside that side's part.
 
 use crate::glyphs::pad_icon;
-use crate::icons::{draw_icon, Icon};
+use crate::icons::Icon;
 use crate::render::{self, Painted, Painter};
-use crate::theme::{
-    corner, fade, fill, pitch, size, spinner, surface, wash, Fonts, Frame, Tone, Type, ERROR, W,
-};
+use crate::theme::{fade, fill, spinner, Fonts, Frame, ERROR, W};
 use crate::view::prelude::*;
 use crate::view::Host;
-use crate::widgets::sheet::WIDTH_SHARE;
-use crate::widgets::{Lead, Look, Mark, Pill, Size, Tag, Trail};
+use crate::widgets::{notice, Lead, Look, Mark, Pill, Size, Tag, Trail};
 
 use super::stats::StatsPanel;
 use pf_client_core::lucide;
@@ -597,11 +594,7 @@ impl Painter for Chip {
     }
 }
 
-/// The loss card's insets at its sides and at its top and foot, and between its mark, its title and its
-/// line, design units.
-const LOST_IN: [f64; 2] = [26.0, 22.0];
-const LOST_GAPS: [f64; 2] = [14.0, 8.0];
-/// How dark the picture is under it, and under [`Scrim`].
+/// How dark the picture is under [`Lost`] and under [`Scrim`].
 const DIM: Color4f = Color4f::new(0.0, 0.0, 0.0, 0.55);
 
 /// A side's last controller left: the part dims under a card that says so, and how another
@@ -624,47 +617,13 @@ impl Painter for Lost {
         _: &render::Look,
     ) {
         canvas.draw_rect(rect, &fill(DIM));
-        let light = ui.on_dark();
-        let ui = light.as_ref().unwrap_or(ui);
-        let (title, line) = (
-            pf_l10n::console::console_side_no_controller_title(),
-            pf_l10n::console::console_side_no_controller_body(),
-        );
-        let (name, body) = (fonts.at(Type::NAME, k), fonts.at(Type::BODY, k));
-        let body = body.pitch(pitch::BODY);
-        let (full, quiet) = (ui.ink(Tone::FULL), ui.ink(Tone::SECOND));
-        let ([side, end], [under_mark, under_title]) = (LOST_IN.map(|v| v * k), LOST_GAPS);
-        let most = f64::from(rect.width() * WIDTH_SHARE) - 2.0 * side;
-        let wide = f64::from(name.measure(title).max(body.measure(line)).ceil() + 1.0).min(most);
-        let mark = size::SHEET_MARK * k;
-        // Each piece's top under the card's.
-        let title_at = end + mark + under_mark * k;
-        let line_at = title_at + name.leading_height(title, full, wide) + under_title * k;
-        let high = line_at + body.leading_height(line, quiet, wide) + end;
-        let (cx, w) = (f64::from(rect.center_x()), wide + 2.0 * side);
-        let top = f64::from(rect.center_y()) - high / 2.0;
-        let card = Rect::from_xywh((cx - w / 2.0) as f32, top as f32, w as f32, high as f32);
-        surface::neutral(canvas, ui, card, corner::CARD, k);
-        let chip = Rect::from_xywh(
-            (cx - mark / 2.0) as f32,
-            (top + end) as f32,
-            mark as f32,
-            mark as f32,
-        );
-        let round = (corner::CONTROL * k) as f32;
-        canvas.draw_round_rect(chip, round, round, &fill(ui.fg(wash::CHOSEN)));
-        let (at, half) = (chip.center(), chip.width() / 2.0);
-        draw_icon(
-            canvas,
-            Icon(lucide::GAMEPAD_2),
-            at.x,
-            at.y,
-            half,
-            k as f32,
-            full,
-        );
-        name.centered(canvas, title, full, cx, top + title_at, wide);
-        body.centered(canvas, line, quiet, cx, top + line_at, wide);
+        let n = notice::Notice {
+            lead: notice::Lead::Mark(Icon(lucide::GAMEPAD_2)),
+            title: pf_l10n::console::console_side_no_controller_title(),
+            line: pf_l10n::console::console_side_no_controller_body(),
+            buttons: &[],
+        };
+        notice::draw_card(canvas, ui, fonts, &n, rect, true, k);
     }
 }
 

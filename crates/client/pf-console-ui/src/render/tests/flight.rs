@@ -8,7 +8,7 @@ use crate::motionprobe::{Rules, DT};
 use crate::render::{Absent, Align, Follow, Mounted, Pin, ScopeKey, Speed};
 use crate::view::prelude::*;
 use crate::view::{Host, SharedTree};
-use skia_safe::{Color, Color4f, Surface};
+use skia_safe::{Color, Color4f, Point, Surface};
 use std::cell::RefCell;
 
 /// The most a side changes its speed by in a millisecond, design units. A spring over the longest way
@@ -62,8 +62,9 @@ enum Page {
     Tall(usize),
     /// Its picture as [`Page::Wait`] has it, with a green line under it that belongs to it.
     Framed(usize),
-    /// Its picture as the room, which comes and goes as one with a shade, and a green word on it.
-    Worded(usize),
+    /// Its picture as the room, which comes and goes as one with a shade, and a green word on it. Another
+    /// number is another picture of the title, which stands at once under the last one that fades.
+    Worded(usize, usize),
 }
 
 const COVERS: usize = 0;
@@ -133,13 +134,15 @@ fn Shown(page: Page) -> Element {
                 }
             }
         },
-        Page::Worded(i) => {
+        Page::Worded(i, n) => {
             let all = ALL;
             rsx! {
                 column { grow: true,
-                    column { pin: all, fades_whole: true,
-                        paint { height: 240.0, painter: art("title", i, BLUE), flies_as: "title {i}" }
-                        paint { height: 1.0, painter: Painted::new(Green::Foot) }
+                    for n in [n] {
+                        column { key: "{n}", pin: all, exit: Absent::FADED, fades_whole: true,
+                            paint { height: 240.0, painter: art("title", i, BLUE), flies_as: "title {i}" }
+                            paint { height: 1.0, painter: Painted::new(Green::Foot) }
+                        }
                     }
                     column { height: f64::from(WORD.top) }
                     row {
@@ -164,7 +167,7 @@ const WORD: Rect = Rect {
     bottom: 160.0,
 };
 
-/// The word of a [`Page::Worded`], what shades the last 30 units of all that shows, or the line under the
+/// The word of a [`Page::Worded`], what shades the last 90 units of all that shows, or the line under the
 /// picture of a [`Page::Framed`].
 #[derive(PartialEq)]
 enum Green {
@@ -182,7 +185,7 @@ impl Painter for Green {
         let mut on = rect;
         if *self == Green::Foot {
             on = canvas.local_clip_bounds().unwrap_or(rect);
-            on.top = on.bottom - 30.0;
+            on.top = on.bottom - 90.0;
         }
         if *self == Green::Edge {
             on = Rect::from_ltrb(rect.left, rect.bottom, rect.right, rect.bottom + 12.0);
@@ -360,6 +363,7 @@ impl Pages {
             let again = own[..i].iter().any(|d| d.0 == *page);
             // That page has a second node for it.
             let again = again && !matches!(self.shows[WAIT], Page::Wait(_, true));
+            let again = again && !matches!(self.shows[TITLE], Page::Worded(_, 1));
             let off = sides(*at).into_iter().zip(sides(own[0].1));
             let off = off.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             assert!(!again && off < 0.01, "one picture in one place: {own:?}");
@@ -577,7 +581,7 @@ fn a_flight_goes_on_to_a_third_page() {
 #[test]
 fn a_picture_flies_under_the_words_on_it() {
     let mut p = Pages::new(1.0);
-    p.shows[TITLE] = Page::Worded(4);
+    p.shows[TITLE] = Page::Worded(4, 0);
     // The page moves with its word, whose middle is in it all the way.
     let word = WORD.center();
     let mut on_it = 0;
@@ -606,6 +610,32 @@ fn a_picture_flies_under_the_words_on_it() {
         }
     }
     assert!(on_it > 200, "{on_it}");
+}
+
+/// A page takes another picture of its title for its room while the first one is on its way there: the
+/// shade of the page lies over both all the time.
+#[test]
+fn a_picture_that_changes_on_its_way_stays_under_the_shade() {
+    let mut p = Pages::new(1.0);
+    p.shows[TITLE] = Page::Worded(4, 0);
+    p.push(TITLE);
+    let mut on_it = 0;
+    for ms in 0..700 {
+        if ms == 150 {
+            p.shows[TITLE] = Page::Worded(4, 1);
+        }
+        let at = p.frame();
+        let title = p.hosts[TITLE].scope();
+        let there = p.tree.borrow_mut().enter(title).strength();
+        // The picture reaches into the shade, which is green.
+        if p.flies() == 0 || !at.contains(Point::new(300.0, 225.0)) {
+            continue;
+        }
+        on_it += 1;
+        let shade = f32::from(p.pixel(300.0, 225.0).g()) / 255.0;
+        assert!(shade > there - 0.02, "{shade} of {there} after {ms}");
+    }
+    assert!(on_it > 100, "{on_it}");
 }
 
 /// Nothing but the picture shows there.

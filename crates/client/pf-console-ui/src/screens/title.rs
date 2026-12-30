@@ -8,7 +8,7 @@
 //! [`view`] is what it looks like.
 
 use crate::anim::FOCUS_RESTS;
-use crate::art::pictures::{Behind, TitleArt};
+use crate::art::pictures::{Behind, NameLine, TitleArt};
 use crate::art::{ArtBudget, Covers, Pic};
 use crate::glyphs::{Hint, HintKey};
 use crate::library::{LibraryGame, LibraryShared};
@@ -49,8 +49,7 @@ pub(crate) struct Large {
     /// What is behind the page: nothing until its picture is there, which stays while a sharper one is on
     /// its way.
     room: Behind,
-    /// The title's logo. `Some(None)`: it is on its way.
-    logo: Option<Option<Pic>>,
+    line: NameLine,
 }
 
 /// The actions that stand on the page as buttons, the first one filled.
@@ -159,7 +158,8 @@ impl Large {
             Behind::Waits => Behind::Nothing,
             there => there,
         };
-        Large { art, room, logo }
+        let line = NameLine::new(logo);
+        Large { art, room, line }
     }
 
     /// Asks for the pictures of `game` on a `screen` of that size, px, and that scale, and takes those
@@ -177,7 +177,7 @@ impl Large {
         if behind != Behind::Waits {
             self.room = behind;
         }
-        self.logo = logo;
+        self.line.follow(logo, t);
         art.sync(library, budget, t);
     }
 
@@ -205,7 +205,7 @@ pub(crate) fn pictures_of(
     let ((w, h), k) = screen.unwrap_or(((0.0, 0.0), 1.0));
     // A place of no size is not asked for.
     let behind = art.behind(game, room_size(w, h));
-    let blurred = !art.can(game, ArtKind::Wide) && w >= h;
+    let blurred = !art.can(game, ArtKind::Wide) && !art.is_tall();
     let logo = (art.can(game, ArtKind::Logo) && !blurred).then(|| {
         if screen.is_some() {
             art.want(&game.id, ArtKind::Logo, logo_size(w / k, k));
