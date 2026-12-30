@@ -336,8 +336,13 @@ jobs:
         id: build
         run: cargo build --workspace --locked
 
+      # The tests save small files, and each save waits for the disk: seven seconds on a full
+      # runner, where a handshake may take ten. `eatmydata` drops the wait, which only a power
+      # cut needs.
       - name: Test (unit + loopback + proptest + C ABI harness)
-        run: cargo test --workspace --locked
+        run: |
+          apt-get install -y --no-install-recommends eatmydata
+          eatmydata cargo test --workspace --locked
 
       # The packages ship the driver linked by zig for glibc 2.31 (scripts/ci/build-steamvr-driver.sh).
       # The workspace build above links it against this image's glibc, which says nothing about

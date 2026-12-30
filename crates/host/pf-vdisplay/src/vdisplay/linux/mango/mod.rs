@@ -474,15 +474,16 @@ mod tests {
         assert_eq!(pick(None, &[]), ("PF-0".into(), false));
         assert_eq!(pick(None, &[head("PF-0", false)]), ("PF-0".into(), true));
         let heads = [
+            // No process has the number 0, so no new name is one of these.
             head("DP-1", false),
             head("PF-office", false),
             head("PF-3", true),
             head("PF-0", true),
-            head("PF-77-2", true),
-            head("PF-77-1", false),
+            head("PF-0-2", true),
+            head("PF-0-1", false),
         ];
-        assert_eq!(pick(Some(3), &heads), ("PF-77-1".into(), true));
-        assert_eq!(pick(None, &heads), ("PF-77-1".into(), true));
+        assert_eq!(pick(Some(3), &heads), ("PF-0-1".into(), true));
+        assert_eq!(pick(None, &heads), ("PF-0-1".into(), true));
         let (fresh, listed) = pick(None, &heads[..5]);
         assert!(is_counter_name(&fresh) && !listed, "{fresh}");
         assert!(!heads.iter().any(|h| h.name == fresh));

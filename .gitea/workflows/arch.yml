@@ -113,6 +113,7 @@ on:
       - 'scripts/ci/check-steamvr-driver.sh'
       - 'scripts/ci/gitea-release.sh'
       - 'scripts/ci/pf-version.sh'
+      - 'ci/skia-binaries.sh'
       - 'scripts/ci/retry.sh'
       - 'ci/bun.env'
       - 'ci/install-bun.sh'
@@ -174,6 +175,8 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_HOME: /usr/local/cargo
+      # Prebuilt Skia from disk, never github.com; see ci/skia-binaries.sh.
+      SKIA_BINARIES_URL: file:///opt/skia-binaries/skia-binaries-{key}.tar.gz
     steps:
       # git + nodejs must exist before actions/checkout — base-devel ships neither, and
       # act_runner runs the action's JS with the CONTAINER's node, it does not inject one.
@@ -194,6 +197,9 @@ jobs:
           # way it can carry inputs the tag predates) and its SOURCE from the tag. Empty string
           # = checkout's own default, i.e. the triggering ref, for every other trigger.
           ref: ${{ github.event.inputs.release_tag }}
+
+      - name: Prebuilt Skia
+        run: sh ci/skia-binaries.sh x86_64-unknown-linux-gnu
 
       # The PKGBUILD vendors this bun, so it is the pin in ci/bun.env, never [extra]'s rolling bun.
       # Baked into arch-ci; the script heals an image that lags the pin. A rebuilt tag older than

@@ -721,12 +721,16 @@ pub(crate) fn logged<T>(body: impl FnOnce() -> T) -> (T, String) {
 /// for the caller to remove, and the `PATH` that puts it first.
 #[cfg(target_os = "linux")]
 pub(crate) fn fake_tool(test: &str, tool: &str, script: &str) -> (std::path::PathBuf, String) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("pf-{tool}-{test}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("fake bin dir");
     let bin = dir.join(tool);
-    std::fs::write(&bin, format!("#!/bin/sh\n{script}")).expect("write the fake");
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    // `install` writes the file that runs. A fork in another test's thread copies every file open
+    // for writing here, and the kernel starts none that is (`ETXTBSY`).
+    let text = dir.join(format!("{tool}.text"));
+    std::fs::write(&text, format!("#!/bin/sh\n{script}")).expect("write the fake");
+    let mut install = std::process::Command::new("install");
+    let made = install.args(["-m", "755"]).args([&text, &bin]).status();
+    assert!(made.expect("run install").success());
     let path = format!(
         "{}:{}",
         dir.display(),
