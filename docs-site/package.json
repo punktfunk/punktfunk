@@ -39,7 +39,7 @@
   },
   "overrides": {
     "glob": "^14.0.2",
-    "minimatch": "^11.0.1",
+    "minimatch": "^11.0.25",
     "node-forge": "^1.5.0",
     "serialize-javascript": "^7.1.3",
     "tar": "^8.1.6",
