@@ -579,10 +579,14 @@ clear the ones before it: it stands beside them, or under them where it would co
 so that words over it can be read. The shell draws it. It is the page, blurred, and has no colour of its
 own on any background. The keys of a keyboard stand on a tray of their own.
 
+**Sheet tray**: a shell tray's band inside a sheet, at the top or the bottom of its card. A list with
+more rows than its sheet has room for runs on to the edges of the card, and its rows are blurred behind
+the title and the legend. One that fits has no tray.
+
 **Over**: a node stands over the shell trays when it is drawn after them, as the tabs over a list and
 the line under it are.
 
-**Run-up**: how far a shell tray starts before the words over it, so that they stand where the blur is
+**Run-up**: how far a tray starts before the words over it, so that they stand where the blur is
 under way. It is no longer than what the list has left to scroll that way.
 
 **Tight**: how a row of words makes room for what does not fit: the space beside the words gives way

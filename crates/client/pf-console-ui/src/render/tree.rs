@@ -932,8 +932,8 @@ pub(super) struct Seen {
     pub(super) focus: Option<(NodeId, usize)>,
     /// The scroll in whose content a plate without a target fades out, or the root.
     pub(super) lost: Option<Id>,
-    /// A modal node has some of the room ([`Tree::covered`]), and one is up.
-    pub(super) covered: bool,
+    /// How much of the room a modal node has ([`Tree::covered`]), and that one is up.
+    pub(super) covered: f32,
     pub(super) modal: bool,
 }
 

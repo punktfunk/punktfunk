@@ -6,7 +6,8 @@
 //! foot of a picture ([`Place`]). On a narrow screen one that hangs, starts at a point or has
 //! [`tiles`](SheetProps::tiles) stands at the foot too. Rows go in [`Shape::Rows`] and tiles in
 //! [`Shape::Tiles`], as wide as that leaves them. Without a `height` the card is as high as what it
-//! holds.
+//! holds. A list that is longer than its place scrolls behind the title and the hints, which then
+//! stand on trays ([`crate::widgets::end_trays`]).
 //!
 //! It is the last thing its screen draws, for as long as it is asked for: it fades in as it comes and
 //! out as it leaves, and at the foot of a picture it rises. One that is
@@ -26,7 +27,7 @@ use crate::view::prelude::*;
 use crate::widgets::picker::{self, PICKER_W};
 use crate::widgets::sheet::{self, Shape, MODAL_SHARE, SCRIM_REACH};
 use crate::widgets::sheet::{VIDEO_FOOT, VIDEO_RISE, VIDEO_SHARE, WIDTH_SHARE};
-use crate::widgets::{RowSpec, Tag, HEADER_H};
+use crate::widgets::{RowSpec, Tag, HEADER_H, TRAY_LEAD};
 use pf_client_core::overlay_actions::CatalogueGroup;
 use skia_safe::{Canvas, Rect};
 
@@ -295,7 +296,8 @@ pub(crate) fn Sheet(
     }
 }
 
-/// `tiles` in rows of `across`, all of one width. They scroll where the sheet has no room for them.
+/// `tiles` in rows of `across`, all of one width. They scroll where the sheet has no room for them,
+/// and the one in focus rests clear of the trays.
 fn rows_of(
     tiles: Vec<TileSpec>,
     across: usize,
@@ -334,7 +336,7 @@ fn rows_of(
         }
     };
     Some(rsx! {
-        scroll { least: 0.0, gap: space::TILE_GAP, follow: Follow::Shown(0.0),
+        scroll { least: 0.0, gap: space::TILE_GAP, follow: Follow::Shown(TRAY_LEAD as f32),
             {tiles.chunks(across).enumerate().map(row)}
         }
     })

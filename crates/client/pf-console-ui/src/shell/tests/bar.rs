@@ -232,7 +232,7 @@ fn the_controllers_chip_asks_for_the_map_for_who_pressed() {
 }
 
 /// The sheet opened from the bar's chip called `chip`.
-fn open(s: &mut Shell, chip: &str) {
+pub(super) fn open(s: &mut Shell, chip: &str) {
     settle(s);
     s.enter_bar();
     assert!(s.picture.go_to(chip));

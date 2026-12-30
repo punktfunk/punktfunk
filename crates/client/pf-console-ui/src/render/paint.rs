@@ -2,9 +2,10 @@
 //! walked once from its root, drawing.
 //!
 //! A scroll keeps the focused node where its [`Follow`] says. One that runs down draws its
-//! children through soft edges. The focus plate goes under everything in the focused node's
-//! scroll, so it covers no neighbour. It travels from node to node; the node it is on or on its way
-//! to takes it along. What lies wholly outside its scroll is not drawn.
+//! children through soft edges, or on a dark card under trays. The focus plate goes under
+//! everything in the focused node's scroll, so it covers no neighbour. It travels from node to
+//! node; the node it is on or on its way to takes it along. What lies wholly outside its scroll is
+//! not drawn.
 //!
 //! What stands over the shell's trays ([`super::Attr::Over`]) is walked apart, once the shell has
 //! drawn those over the rest.
@@ -16,9 +17,10 @@ use super::scope::{FadesAs, Mounted, ScopeKey};
 use super::tree::{id, Carried, Follow, Kind, Node, Page, Scope, Scrolled, Seen, Surface, Tree};
 use super::{Axis, Fire, Group, Id, Look, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::anim::{approach, Spring, BUMP_C, BUMP_K, TRAY_C, TRAY_K};
-use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
+use crate::theme::{fade, save_layer_alpha, Fonts, Frame, HAIRLINE};
 use crate::widgets::{
-    fade_above, rest, soft_across, soft_inside, soft_scroll, soft_scroll_by, whip, PLATE_AIR,
+    end_trays, fade_above, rest, soft_across, soft_inside, soft_scroll, soft_scroll_by, whip,
+    PLATE_AIR,
 };
 use skia_safe::{Canvas, IRect, Matrix, RRect, Rect, RoundOut};
 use std::ops::Range;
@@ -491,7 +493,7 @@ impl Tree {
         self.seen = Seen {
             focus: focus.zip(focus.as_ref().and_then(place)),
             lost: self.under_plate().filter(holds).map(id),
-            covered: self.covered() > 0.0,
+            covered: self.covered() as f32,
             modal: self.modal().is_some(),
         };
     }
@@ -592,6 +594,7 @@ impl Pass<'_> {
             push: (0.0, 0.0),
             targets: 0,
             leaves: false,
+            list: None,
             canvas,
             ui: self.ui,
             fonts: self.fonts,
@@ -726,8 +729,8 @@ struct Walk<'a> {
     /// What stands over the shell's trays, each with which of the targets are in it. The walk of the
     /// tree passes it by.
     apart: &'a [(NodeId, Range<usize>)],
-    /// A modal node has some of the room ([`Tree::covered`]).
-    covered: bool,
+    /// How much of the room a modal node has, 0–1 ([`Tree::covered`]).
+    covered: f32,
     /// The scroll in whose content a plate without a target fades out, or the tree's own.
     lost: Option<Id>,
     recoil: f64,
@@ -742,6 +745,8 @@ struct Walk<'a> {
     /// The walk is in something that leaves, or that a modal node lies over: it is drawn, and stands
     /// in the way of nothing.
     leaves: bool,
+    /// The list that runs on to the edges of the card that is drawn now ([`Self::list_on`]).
+    list: Option<NodeId>,
     canvas: &'a Canvas,
     /// What the walk draws with here.
     ui: &'a Frame,
@@ -903,6 +908,10 @@ impl<'a> Walk<'a> {
         if n.dark {
             self.ui = self.pass.dark;
         }
+        let list = self.list;
+        if n.dark && round.is_some() {
+            self.list = self.list_on(node);
+        }
         if ground {
             self.plate(view);
         }
@@ -979,6 +988,7 @@ impl<'a> Walk<'a> {
         }
         self.push = stood;
         self.ui = ink;
+        self.list = list;
         if cuts.is_some() {
             self.canvas.restore();
         }
@@ -1062,9 +1072,32 @@ impl<'a> Walk<'a> {
         matches!(self.get(node).kind, Kind::Paint(_) | Kind::Str(..))
     }
 
+    /// The list in `card` that has more than its place there shows. It runs on to the edges of the
+    /// card, under what stands over and under it.
+    fn list_on(&self, card: NodeId) -> Option<NodeId> {
+        let held = (0..self.nodes.child_count(card)).map(|i| self.nodes.child_at_index(card, i));
+        held.map(|n| n.expect("a child"))
+            .filter(|n| !self.get(*n).gone())
+            .find_map(|n| match &self.get(n).kind {
+                Kind::Scroll(s) => (s.axis == Axis::Vertical
+                    && s.scroll.max > 0.0
+                    && s.page.is_none()
+                    && s.deep.is_none()
+                    && crate::blur::active())
+                .then_some(n),
+                _ => self.list_on(n),
+            })
+    }
+
+    /// Draws what `node` holds. A list that runs on to the edges of its card comes first: the rest of
+    /// the card stands on the trays of that.
     fn children(&mut self, node: NodeId, view: &View, look: Look<'a>) {
-        for i in 0..self.nodes.child_count(node) {
-            let child = self.nodes.child_at_index(node, i).expect("a child");
+        let nodes = self.nodes;
+        let up = |n: &NodeId| nodes.parent(*n);
+        let first = std::iter::successors(self.list, up).find(|n| up(n) == Some(node));
+        let held = (0..nodes.child_count(node)).map(|i| nodes.child_at_index(node, i));
+        let held = held.map(|n| n.expect("a child"));
+        for child in first.into_iter().chain(held.filter(|n| Some(*n) != first)) {
             if let Some((_, held)) = self.apart.iter().find(|a| a.0 == child) {
                 self.targets = held.end;
                 continue;
@@ -1082,7 +1115,8 @@ impl<'a> Walk<'a> {
     /// viewport holds the plate's outset around the focused node; past an end it does only while the
     /// scroll rests on that end. A sideways scroll is cut there, a list fades, and so does a sideways
     /// one of words ([`super::Tight`]). A list that runs on under the shell's trays
-    /// ([`super::Attr::Under`]) is cut where the canvas ends. At the tree's own side a page and a
+    /// ([`super::Attr::Under`]) is cut where the canvas ends, and one on a dark card where the card
+    /// does, under trays of its own ([`end_trays`]). At the tree's own side a page and a
     /// sideways one are not cut in view: a push shows the whole screen smaller than it is. A sideways
     /// one cuts nothing above or below it: a plate's shadow falls there.
     fn scroll(&mut self, node: NodeId, s: &Scrolled, mut rect: Rect, view: &View, look: Look<'a>) {
@@ -1092,7 +1126,7 @@ impl<'a> Walk<'a> {
         let air = (PLATE_AIR * self.k) as f32;
         let past = |hidden: f32| if hidden > 0.5 { 0.0 } else { air };
         let blurs = crate::blur::active();
-        let runs_on = s.under.is_some() && !self.covered;
+        let runs_on = s.under.is_some() && self.covered <= 0.0;
         let tree = self.get(self.root).rect.with_offset(view.at);
         let more = |at_side: bool| if at_side { tree.width() * BESIDE } else { 0.0 };
         let (left, right) = (rect.left <= tree.left, rect.right >= tree.right);
@@ -1135,11 +1169,21 @@ impl<'a> Walk<'a> {
         };
         clip = view.within(clip);
         let sides = clip;
+        let card = view.round.filter(|_| self.list == Some(node));
+        if let Some(card) = card.map(|c| *c.rect()) {
+            clip = view.within(Rect::from_ltrb(
+                clip.left,
+                card.top,
+                clip.right,
+                card.bottom,
+            ));
+        }
+        let found = (self.placed.len(), self.surfaces.len());
         self.note(Placed {
             id: id(node),
             name: self.called(node),
-            rect: view.on_screen(clip),
-            visible: view.on_screen(clip),
+            rect: view.on_screen(sides),
+            visible: view.on_screen(sides),
             clip: view.clip.map(|c| view.on_screen(c)),
             axis: Some(s.axis),
             focus: None,
@@ -1172,6 +1216,8 @@ impl<'a> Walk<'a> {
             self.drew(clip);
         }
         let (canvas, ui, k) = (self.canvas, self.ui, self.k);
+        // The frost of a sheet over the list takes the place of its own blur.
+        let soft = (s.soft, 1.0 - self.covered);
         // The layer that the ends fade in is hardly larger than the viewport: it would cut a plate that
         // is on its way in, so that one is drawn under it.
         let mut plate = self.step_plate(&inner);
@@ -1185,6 +1231,29 @@ impl<'a> Walk<'a> {
             self.children(node, &inner, look);
             canvas.restore();
         };
+        if let Some(card) = card {
+            // The card's edge is a line inside it, and stays whole.
+            let line = ((HAIRLINE * k) as f32).max(1.0);
+            canvas.save();
+            canvas.clip_rrect(card.with_inset((line, line)), None, true);
+            inside();
+            let there = (s.soft, view.strength);
+            end_trays(canvas, ui, *card.rect(), rect, (offset, max), there, k);
+            canvas.restore();
+            // A pointer finds a row only where nothing stands over it.
+            let place = view.on_screen(sides);
+            let cut = |r: &mut Rect| {
+                if !r.intersect(place) {
+                    *r = Rect::new_empty();
+                }
+            };
+            for at in self.placed.iter_mut().skip(found.0) {
+                cut(&mut at.visible);
+                at.clip.iter_mut().for_each(cut);
+            }
+            let heard = self.surfaces.iter_mut().skip(found.1);
+            return heard.for_each(|at| cut(&mut at.visible));
+        }
         match s.axis {
             Axis::Vertical if s.page.is_some() => match s.page {
                 Some(Page::Fades(over)) if blurs => {
@@ -1198,7 +1267,7 @@ impl<'a> Walk<'a> {
                 soft_inside(canvas, rect, (offset, max), s.soft.max(1.0), inside);
             }
             Axis::Vertical => {
-                soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, inside);
+                soft_scroll_by(canvas, ui, clip, rect, (offset, max), soft, k, inside);
             }
             Axis::Horizontal if s.tight.is_some() => {
                 let band = Rect::from_ltrb(rect.left, clip.top, rect.right, clip.bottom);

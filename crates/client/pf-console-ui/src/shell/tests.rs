@@ -47,6 +47,7 @@ mod guards;
 mod home;
 mod launch_hold;
 mod legend;
+mod long_sheet;
 mod moving;
 mod plates;
 mod profile_gate;

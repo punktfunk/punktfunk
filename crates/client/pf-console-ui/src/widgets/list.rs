@@ -218,6 +218,30 @@ pub fn tray(canvas: &Canvas, ui: &Frame, rect: Rect, toward: Toward, k: f64, str
     crate::blur::backdrop(canvas, ui, rect, crate::blur::Band { sigma, ..band });
 }
 
+/// The trays of a list that runs on to both ends of its `card`, under what stands over and under its
+/// own `rect`. Each comes with what is `scrolled` past that end, the offset and its reach, so a list
+/// at rest on an end is sharp there. They start a run-up inside `rect`, at most `soft` px, which is
+/// as deep as leaves the row in focus whole. `there` is how strong the card stands.
+pub(crate) fn end_trays(
+    canvas: &Canvas,
+    ui: &Frame,
+    card: Rect,
+    rect: Rect,
+    scrolled: (f32, f32),
+    (soft, there): (f32, f32),
+    k: f64,
+) {
+    let lead = soft
+        .min((TRAY_LEAD * k) as f32)
+        .clamp(1.0, (rect.height() / 2.0).max(1.0));
+    let strength = |past: f32| (past / lead).clamp(0.0, 1.0) * there;
+    let (offset, max) = scrolled;
+    let top = Rect::from_ltrb(card.left, card.top, card.right, rect.top + lead);
+    let foot = Rect::from_ltrb(card.left, rect.bottom - lead, card.right, card.bottom);
+    tray(canvas, ui, top, Toward::Top, k, strength(offset));
+    tray(canvas, ui, foot, Toward::Bottom, k, strength(max - offset));
+}
+
 /// A tray's ramp over `rect`.
 fn tray_band(rect: Rect, toward: Toward, k: f64) -> crate::blur::Band {
     let (edge, clear) = match toward {
@@ -458,10 +482,10 @@ pub fn soft_scroll(
     paint: impl FnOnce(),
 ) {
     let soft = (SOFT_EDGE * k) as f32;
-    soft_scroll_by(canvas, ui, view, rect, scrolled, soft, k, paint);
+    soft_scroll_by(canvas, ui, view, rect, scrolled, (soft, 1.0), k, paint);
 }
 
-/// [`soft_scroll`] with edges `soft` px deep.
+/// [`soft_scroll`] with edges `soft` px deep, whose blur has the strength `blurs`, 0–1.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn soft_scroll_by(
     canvas: &Canvas,
@@ -469,7 +493,7 @@ pub(crate) fn soft_scroll_by(
     view: Rect,
     rect: Rect,
     (offset, max): (f32, f32),
-    soft: f32,
+    (soft, blurs): (f32, f32),
     k: f64,
     paint: impl FnOnce(),
 ) {
@@ -489,7 +513,8 @@ pub(crate) fn soft_scroll_by(
     }
     paint();
     if edged {
-        soft_edges(canvas, ui, (layer, view), rect, soft, (above, below), k);
+        let depth = (soft, blurs);
+        soft_edges(canvas, ui, (layer, view), rect, depth, (above, below), k);
     }
 }
 
@@ -596,7 +621,7 @@ fn soft_edges(
     ui: &Frame,
     (layer, view): (Rect, Rect),
     rect: Rect,
-    depth: f32,
+    (depth, blurs): (f32, f32),
     strength: (f32, f32),
     k: f64,
 ) {
@@ -609,9 +634,12 @@ fn soft_edges(
     let blur = |band: Rect, toward: Toward, strength: f32| {
         let edge = Rect::from_ltrb(l, band.top.max(rect.top), r, band.bottom.min(rect.bottom));
         let mut b = tray_band(edge, toward, k);
-        b.sigma *= strength;
+        b.sigma *= strength * blurs;
         crate::blur::backdrop(canvas, ui, band, b);
     };
+    if blurs <= 0.0 {
+        return;
+    }
     if top > 0.0 {
         let band = Rect::from_ltrb(l, view.top, r, rect.top + depth);
         blur(band, Toward::Top, top);
@@ -1192,10 +1220,19 @@ mod tests {
                 let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
                 let canvas = surface.canvas();
                 canvas.clear(Color4f::new(0.13, 0.11, 0.42, 1.0));
-                soft_scroll_by(canvas, ui, rect, rect, (0.0, 100.0), depth, 1.0, || {
-                    let ink = Color4f::new(1.0, 1.0, 1.0, 1.0);
-                    words.draw(canvas, text, 20.0, f64::from(base), ink);
-                });
+                soft_scroll_by(
+                    canvas,
+                    ui,
+                    rect,
+                    rect,
+                    (0.0, 100.0),
+                    (depth, 1.0),
+                    1.0,
+                    || {
+                        let ink = Color4f::new(1.0, 1.0, 1.0, 1.0);
+                        words.draw(canvas, text, 20.0, f64::from(base), ink);
+                    },
+                );
                 set_style_override(None);
                 read_back(&mut surface, w, h)
             };
