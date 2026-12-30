@@ -1,164 +1,351 @@
-//! What Home looks like: one page that scrolls, with the row of tiles, the verbs that hang from the
-//! tile it goes by, and the games of that host under them.
+//! What Home looks like: the titles of the host in use in rows, each under its heading, or one
+//! sentence in their place, or the hosts to choose from.
 //!
-//! The page moves no further than focus needs. While focus is on the hosts all of them shows, so the
-//! page stands at its start there. A finger leads it wherever it likes, and focus follows.
+//! The row with focus stands at the top of the page. Rows far from it keep their place and draw no
+//! cover of their own.
 
-use super::state::{keys, verb_id, Home, Msg, Spot};
-use super::tile::{draw_action_tile, draw_host_tile, ActionTile, TILE_CORNER, TILE_H, TILE_W};
-use super::{default_key, group_of, grouping, is_default, no_games, offer, playing_side, slot_at};
-use super::{verbs, Slot, Verb, FOCUS_LIFT, GAMES_AIR, GROUP_AIR, ROW_AIR, VERB_AIR};
-use crate::anim::{SPRING_C, SPRING_K};
-use crate::model::HostRow;
-use crate::render::{Look, Painted, Painter, Tree};
-use crate::screens::library::{self, Under, PAGE, REVEAL_AIR};
-use crate::screens::Ctx;
-use crate::theme::{space, Fonts, Frame, Tone, Type};
-use crate::view::kit::Button;
+use super::cut::{Cut, Item};
+use super::layout::Layout;
+use super::rows::{Holds, Key};
+use super::state::{leads, names, Act, Head, Home, Lead, Msg, Page, Says, Seen, ADD};
+use super::tile::{HostCard, MarkTile, HOST_CORNER, HOST_H, HOST_W};
+use crate::art::pictures::{Behind, Wide};
+use crate::art::Shown;
+use crate::library::LibraryPhase;
+use crate::render::{Enter, Painted, Tree};
+use crate::screens::title::{flies_as, Pictures};
+use crate::screens::{title_menu, Ctx, Titles};
+use crate::theme::{size, space, Tone, Type, NARROW_UNDER};
+use crate::view::kit::{
+    self, cover_height, on_shelf, BrowsePage, CollectionTile, Facts, Leading, PicturePage,
+    SaysPage, Shelf, Statement, StatementPage, Title,
+};
 use crate::view::{prelude::*, Drawn};
-use crate::widgets::heading::{self, Kind};
-use crate::widgets::Size;
-use pf_client_core::menu_nav::MenuDir;
-use skia_safe::{Canvas, Rect};
+use crate::widgets::framed::Words;
+use skia_safe::Image;
+use std::rc::Rc;
 
-/// The node that holds the games, or says why there are none. Host keys start with no `\0`.
-pub(super) const GAMES: &str = "\0games";
-/// The most a tile takes of the row, so that a narrow screen shows the next one.
-const TILE_SHARE: f64 = 0.8;
-/// The verbs reach past the screen's left side, for a plate's outset to show there.
-const VERBS_BLEED: f64 = 32.0;
+/// Between two hosts, from the words over them, and to the words under them.
+const CARDS_GAP: f64 = 22.0;
+const CARDS_AIR: f64 = 20.0;
+const CARDS_FOOT: f64 = 34.0;
+/// The most a host's card takes of a narrow screen, so that the next one shows.
+const CARD_SHARE: f64 = 0.86;
 
-/// A tile of the row.
+/// [`Page`], as the component has it.
 #[derive(Clone, PartialEq)]
-pub(crate) struct Entry {
-    pub(super) key: String,
-    pub(super) face: Painted,
-    /// The name of the band it is the first card of.
-    pub(super) caption: Option<String>,
+pub(crate) enum Shows {
+    Asks(Vec<HostCard>),
+    Says(Says),
+    Rows(Rc<Cut>),
 }
 
-/// `at` is the place of the tile the row goes by, and `verbs` are its own. `games` stand under it,
-/// and `titles` says that they have some to walk. Without them `line` says why there are none.
+/// The page, by its name in the tree.
+const PAGE: &str = "home";
+
+/// `on` is what has focus, by its name in the tree. From `leads` on all is for the rows alone. With a
+/// `head` they are those of [`Layout::Picture`].
 #[component]
 pub(crate) fn View(
-    tiles: Vec<Entry>,
-    at: usize,
-    verbs: Vec<(Verb, String)>,
-    games: Option<library::ViewProps>,
-    titles: bool,
-    line: Option<String>,
-    captions: bool,
+    shows: Shows,
+    on: Option<String>,
+    leads: Vec<Lead>,
+    covers: Shown,
+    wide: Vec<(String, Wide)>,
+    built: Vec<bool>,
+    loads: bool,
+    head: Option<Head>,
+    menu: Option<title_menu::ViewProps>,
 ) -> Element {
-    let mut high = use_signal(|| 0.0);
-    let row_air = ROW_AIR + if captions { GROUP_AIR } else { 0.0 };
-    let under = match verbs.is_empty() {
-        true => 0.0,
-        false => VERB_AIR + Size::Control.h(),
-    };
-    // From the hosts' own heights and not from where the games are: the page scrolls those.
-    let room = (high() - (row_air + TILE_H + under + GAMES_AIR)).max(0.0);
-    let some = !verbs.is_empty();
-    // Down always lands on the first verb.
-    let down = match (some, titles) {
-        (true, _) => Some(Spot::Verb(0)),
-        (false, true) => Some(Spot::Games),
-        (false, false) => None,
-    };
+    use_messages(Msg::Menu);
     rsx! {
-        scroll {
+        column {
             id: PAGE,
+            fill: true,
             grow: true,
-            follow: Follow::Shown(REVEAL_AIR as f32),
-            page: Page::Whole,
-            led: true,
-            onroom: move |e: Event<(f64, f64)>| high.set(e.data().1),
-            column {
-                whole: 0.0,
-                onsecondary: |_| send(Msg::Options),
-                ontertiary: |_| send(Msg::Settings),
-                scroll {
-                    sideways: true,
-                    follow: Follow::Start,
-                    gap: space::CARD_GAP,
-                    edge: true,
-                    recoil: Recoil::Whole(Axis::Horizontal),
-                    onmove: move |e: Event<MenuDir>| {
-                        if let (MenuDir::Down, Some(to)) = (*e.data(), down) {
-                            send(Msg::Go(to));
-                        }
-                    },
-                    for (i, tile) in tiles.into_iter().enumerate() {
-                        column {
-                            key: "{tile.key}",
-                            width: TILE_W,
-                            max_share: TILE_SHARE,
-                            paint {
-                                height: row_air,
-                                painter: Painted::new(Caption(tile.caption)),
-                                enter: Enter::Card(i),
-                            }
-                            paint {
-                                id: "{tile.key}",
-                                height: TILE_H,
-                                focusable: TILE_CORNER,
-                                aims: true,
-                                painter: tile.face,
-                                enter: Enter::Card(i),
-                                scale: To(if i == at { 1.0 + FOCUS_LIFT } else { 1.0 }, (SPRING_K, SPRING_C)),
-                                onactivate: |_| send(Msg::Open),
-                                onfocus: {
-                                    let key = tile.key.clone();
-                                    move |_| send(Msg::Reached(key.clone()))
-                                },
-                                onrest: move |_| send(Msg::Rests(tile.key.clone())),
-                            }
-                        }
-                    }
-                }
-                if some {
-                    column { height: VERB_AIR }
-                    scroll {
-                        sideways: true,
-                        hangs: true,
-                        bleed: VERBS_BLEED,
-                        gap: space::CONTROL_GAP,
-                        onmove: move |e: Event<MenuDir>| match *e.data() {
-                            MenuDir::Up => send(Msg::Go(Spot::Tile)),
-                            MenuDir::Down if titles => send(Msg::Go(Spot::Games)),
-                            _ => {}
-                        },
-                        onback: |_| send(Msg::Back),
-                        for (i, (verb, label)) in verbs.into_iter().enumerate() {
-                            Button {
-                                key: "{i}",
-                                id: verb_id(i),
-                                label,
-                                onpress: move |()| send(Msg::Run(verb)),
-                                onfocus: move |()| send(Msg::ReachedVerb(i)),
-                            }
-                        }
-                    }
-                }
-                column { height: GAMES_AIR }
-            }
-            if let Some(games) = games {
-                column {
-                    id: GAMES,
-                    onback: |_| send(Msg::Back),
-                    Games { games, room }
-                }
-            } else {
-                paint { id: GAMES, height: LINE_H, painter: Painted::new(Line(line)) }
+            least: 0.0,
+            onsecondary: |_| send(Msg::Options),
+            ontertiary: |_| send(Msg::Details),
+            {match shows {
+                Shows::Asks(cards) => rsx! { Asks { cards, on } },
+                Shows::Says(says) => rsx! { OneSentence { says, on } },
+                Shows::Rows(cut) => rsx! { Rows { cut, on, leads, covers, wide, built, loads, head } },
+            }}
+            if let Some(menu) = menu {
+                title_menu::View { ..menu }
             }
         }
     }
 }
 
-/// The games' own component, whose messages are Home's here.
 #[component]
-fn Games(games: library::ViewProps, room: f64) -> Element {
-    use_messages(Msg::Games);
-    rsx! { Under { games, room } }
+fn Rows(
+    cut: Rc<Cut>,
+    on: Option<String>,
+    leads: Vec<Lead>,
+    covers: Shown,
+    wide: Vec<(String, Wide)>,
+    built: Vec<bool>,
+    loads: bool,
+    head: Option<Head>,
+) -> Element {
+    let mut width = use_signal(|| 0.0);
+    let on = on.and_then(|on| cut.find(&on, &names(&leads)));
+    let first_h = match head {
+        Some(_) => size::SHELF_LOW_H,
+        None => size::SHELF_OPEN_H,
+    };
+    let high = cover_height(first_h, width());
+    let dark = head.as_ref().is_some_and(|h| h.behind != Behind::Nothing);
+    let picture = head.is_some();
+    let mut shelves = cut.rows.iter().enumerate().map(|(r, row)| {
+        let (id, first) = (row.key.id(), row.key == Key::Continue);
+        let decks = matches!(row.holds, Holds::Collections(_));
+        let titles = match decks {
+            true => Rc::default(),
+            false => cut.titles[r].clone(),
+        };
+        let named = {
+            let (id, titles) = (id.clone(), titles.clone());
+            move |i: usize| titles.get(i).map(|t: &Title| on_shelf(&id, &t.id))
+        };
+        let here = on.filter(|(row, _)| *row == r).map(|(_, item)| item);
+        // The page's own words stand over this one, and say what they say of the thing in focus.
+        let low = r == 0 && picture;
+        let words = if low { Words::Never } else { Words::default() };
+        let tiles = match (first, decks) {
+            (true, _) => Some(rsx! {
+                Leads {
+                    leads: leads.clone(),
+                    on: here,
+                    height: high,
+                    on_picture: dark,
+                    low,
+                    narrow: width() < NARROW_UNDER,
+                }
+            }),
+            (_, true) => Some(rsx! {
+                Decks {
+                    cut: cut.clone(),
+                    row: r,
+                    covers: covers.clone(),
+                    on: here,
+                    height: cover_height(size::COLLECTION_H, width()),
+                }
+            }),
+            _ => None,
+        };
+        let flies = match here {
+            Some(Item::Title(i)) => titles.get(i).map(|t| flies_as(&t.id)),
+            _ => None,
+        };
+        let loading = (first && loads).then(|| pf_l10n::client::lib_loading().to_owned());
+        rsx! {
+            Leading { key: "{id}",
+                Shelf {
+                    id: id.clone(),
+                    heading: (!low).then(|| row.name.clone()),
+                    note: loading.or(row.note.clone()),
+                    titles,
+                    covers: covers.clone(),
+                    on: match here {
+                        Some(Item::Title(i)) => Some(i),
+                        _ => None,
+                    },
+                    wide: if first { wide.clone() } else { Vec::new() },
+                    height: match (low, first) {
+                        (true, _) => size::SHELF_LOW_H,
+                        (_, true) => size::SHELF_OPEN_H,
+                        _ if decks => size::COLLECTION_H,
+                        _ => size::SHELF_H,
+                    },
+                    gap: if low { space::GRID_GAP } else { space::SHELF_GAP },
+                    words,
+                    flies_as: flies,
+                    lead: tiles,
+                    before: if first { leads.len() } else { 0 },
+                    built: decks || built.get(r).copied().unwrap_or(true),
+                    onpick: |_| send(Msg::Open),
+                    onfocus: move |i| named(i).into_iter().for_each(|on| send(Msg::Reached(on))),
+                }
+            }
+        }
+    });
+    let page = match head {
+        None => rsx! { BrowsePage { leads: true, {shelves} } },
+        Some(Head {
+            behind,
+            flies_as,
+            past,
+            name,
+            logo,
+            has_logo,
+            mut facts,
+            below,
+        }) => {
+            facts.extend(loads.then(|| pf_l10n::client::lib_loading().to_owned()));
+            let first = shelves.next();
+            let line = flies_as.as_ref().map(|key| format!("{key}, line"));
+            rsx! {
+                PicturePage {
+                    behind,
+                    flies_as,
+                    past,
+                    name,
+                    logo,
+                    has_logo,
+                    facts: rsx! { Facts { facts, tone: Tone::FULL, flies_as: line } },
+                    rows: rsx! { {shelves} },
+                    below,
+                    {first}
+                }
+            }
+        }
+    };
+    rsx! {
+        column { fill: true, grow: true, least: 0.0,
+            onroom: move |e: Event<(f64, f64)>| width.set(e.data().0),
+            {page}
+        }
+    }
+}
+
+/// The tiles before the titles of Continue. In the `low` row, over which the page says the name and the
+/// line of what has focus, a tile is its icon alone. It has its name too where another one has the same
+/// icon, but not on a `narrow` page.
+#[component]
+fn Leads(
+    leads: Vec<Lead>,
+    on: Option<Item>,
+    height: f64,
+    on_picture: bool,
+    low: bool,
+    narrow: bool,
+) -> Element {
+    let row = Key::Continue.id();
+    let icons: Vec<_> = leads.iter().map(|lead| lead.icon).collect();
+    let alike = |icon| icons.iter().filter(|i| **i == icon).count() > 1;
+    rsx! {
+        for (i, lead) in leads.into_iter().enumerate() {
+            MarkTile {
+                key: "{lead.id}",
+                id: on_shelf(&row, &lead.id),
+                icon: lead.icon,
+                name: lead.name,
+                named: !low || (!narrow && alike(lead.icon)),
+                facts: if low { Vec::new() } else { lead.facts },
+                height,
+                on_picture,
+                at: i,
+                on: on == Some(Item::Tile(i)),
+                onpick: |()| send(Msg::Open),
+                onfocus: {
+                    let id = on_shelf(&row, &lead.id);
+                    move |()| send(Msg::Reached(id.clone()))
+                },
+            }
+        }
+    }
+}
+
+/// The collections of row `row`, which stand where another row has its covers.
+#[component]
+fn Decks(cut: Rc<Cut>, row: usize, covers: Shown, on: Option<Item>, height: f64) -> Element {
+    let Holds::Collections(all) = &cut.rows[row].holds else {
+        return rsx! {};
+    };
+    let tiles = all.iter().zip(cut.titles[row].iter()).enumerate();
+    rsx! {
+        for (i, (c, title)) in tiles {
+            CollectionTile {
+                key: "{title.id}",
+                id: on_shelf(&cut.rows[row].key.id(), &title.id),
+                name: title.name.clone(),
+                line: title.facts.concat(),
+                kind: c.kind(),
+                covers: cut.deck(c, &covers),
+                height,
+                enter: Enter::Cover(i),
+                on: on == Some(Item::Title(i)),
+                onpick: |()| send(Msg::Open),
+                onfocus: {
+                    let id = on_shelf(&cut.rows[row].key.id(), &title.id);
+                    move |()| send(Msg::Reached(id.clone()))
+                },
+            }
+        }
+    }
+}
+
+#[component]
+fn OneSentence(says: Says, on: Option<String>) -> Element {
+    let acts = says.acts.iter().map(|a| kit::Act {
+        id: a.id(),
+        label: a.label(),
+        icon: a.icon(),
+    });
+    let on = (says.acts.iter()).position(|a| on.as_deref() == Some(a.id()));
+    let does: Rc<[Act]> = says.acts.clone().into();
+    let reached = does.clone();
+    rsx! {
+        SaysPage {
+            icon: says.mark,
+            quiet: says.mark == "moon",
+            sentence: says.sentence,
+            line: says.line,
+            waits: says.waits,
+            acts: acts.collect::<Vec<_>>(),
+            on,
+            onpress: move |i: usize| send(Msg::Do(does[i])),
+            onfocus: move |i: usize| send(Msg::Reached(reached[i].id().to_owned())),
+        }
+    }
+}
+
+/// No host is paired: those that are there, and a card that adds one.
+#[component]
+fn Asks(cards: Vec<HostCard>, on: Option<String>) -> Element {
+    rsx! {
+        StatementPage {
+            Statement {
+                sentence: pf_l10n::console::console_home_title(),
+                line: pf_l10n::console::console_home_first_body(),
+            }
+            column { height: CARDS_AIR }
+            scroll {
+                sideways: true,
+                height: HOST_H,
+                gap: CARDS_GAP,
+                follow: Follow::Current,
+                beyond: crate::theme::EDGE_INSET,
+                for card in cards {
+                    column { key: "{card.key}", width: HOST_W, max_share: CARD_SHARE,
+                        paint {
+                            id: card.key.clone(),
+                            label: card.name.clone(),
+                            fill: true,
+                            height: HOST_H,
+                            focusable: HOST_CORNER,
+                            autofocus: on.as_ref() == Some(&card.key),
+                            onactivate: |_| send(Msg::Open),
+                            onfocus: {
+                                let key = card.key.clone();
+                                move |_| send(Msg::Reached(key.clone()))
+                            },
+                            painter: Painted::new(card),
+                        }
+                    }
+                }
+            }
+            column { height: CARDS_FOOT }
+            column { fill: true, max_width: size::STATEMENT_W,
+                text { style: Type::BODY, tone: Tone::THIRD,
+                    "{pf_l10n::console::console_home_first_hint()}"
+                }
+            }
+            column { height: space::CARD_GAP }
+        }
+    }
 }
 
 impl Drawn for Home {
@@ -166,151 +353,89 @@ impl Drawn for Home {
     const COMPONENT: fn(ViewProps) -> Element = View;
 
     fn props(&self, ctx: &Ctx) -> ViewProps {
-        let slot = self.slot(ctx.hosts);
-        let verbs = match &slot {
-            Slot::Host(h) => verbs(&slot, ctx)
-                .into_iter()
-                .map(|v| (v, v.label(h)))
-                .collect(),
-            _ => Vec::new(),
+        let on = self.at(ctx);
+        let mut props = ViewProps {
+            shows: Shows::Asks(Vec::new()),
+            leads: Vec::new(),
+            covers: Shown::default(),
+            wide: Vec::new(),
+            built: Vec::new(),
+            loads: false,
+            head: None,
+            menu: self.menu.props(ctx),
+            on,
         };
-        let live = self.live(ctx.hosts);
-        // Before the games' titles are asked after: this lists them anew where they are others.
-        let games = live.map(|g| {
-            let mut games = g.props(ctx);
-            games.on = games.on.filter(|_| self.below());
-            games
-        });
-        let line = match ctx.hosts.is_empty() {
-            true => Some(pf_l10n::client::hosts_empty_body().into()),
-            false => no_games(&slot),
+        props.shows = match self.page(ctx) {
+            Page::Asks(hosts) => {
+                let cards = hosts.into_iter().map(HostCard::of);
+                Shows::Asks(cards.chain([HostCard::add(ADD)]).collect())
+            }
+            Page::Says(says) => Shows::Says(says),
+            Page::Rows(cut) => {
+                props.leads = leads(ctx);
+                props.covers = self.shown();
+                props.wide = self.wide.clone();
+                props.built = self.built(&cut, props.on.as_deref());
+                props.loads = *self.phase(&cut) == LibraryPhase::Loading;
+                let picture = Layout::of(ctx.settings) == Layout::Picture;
+                props.head = picture.then(|| self.head(&cut, ctx));
+                Shows::Rows(cut)
+            }
         };
-        ViewProps {
-            tiles: entries(ctx),
-            at: self.at(ctx.hosts),
-            verbs,
-            titles: live.is_some_and(library::Library::has_titles),
-            line: line.filter(|_| games.is_none()),
-            games,
-            captions: grouping(ctx.settings) != "none",
-        }
+        props
     }
 
     fn on_change(&self, was: &ViewProps, now: &ViewProps) -> Option<Msg> {
-        let mut tiles = was.tiles.iter();
-        let at = tiles.position(|t| self.key.as_ref() == Some(&t.key));
-        let at = at.unwrap_or(was.at);
-        let games = (self.games.as_ref()).zip(was.games.as_ref().zip(now.games.as_ref()));
-        let games = games.and_then(|(g, (was, now))| g.on_change(was, now));
-        Some(Msg::Changed { at, games })
+        let tiles = |props: &ViewProps| names(&props.leads);
+        (was.shows != now.shows || tiles(was) != tiles(now)).then(|| {
+            let rows = match &was.shows {
+                Shows::Rows(cut) => Some(cut.clone()),
+                _ => None,
+            };
+            Msg::Changed(rows, was.on.clone())
+        })
     }
 
     fn on_frame(&self, k: f64, tree: &Tree) -> Option<Msg> {
-        self.games.as_ref()?.on_frame(k, tree).map(Msg::Games)
+        let shows: Vec<String> = tree.shows().map(str::to_owned).collect();
+        let first = Key::Continue.id();
+        let mut covers = shows
+            .iter()
+            .filter(|n| n.split_once(' ').is_some_and(|n| n.0 == first));
+        let cover = covers.find_map(|n| tree.drawn(n)).map(|rect| rect.height());
+        let page = tree.room_size();
+        Some(Msg::Frame(Seen {
+            k,
+            cover,
+            shows,
+            page,
+            spot: self.menu.spot(PAGE, k, tree),
+        }))
     }
 }
 
-/// What the row shows. The first card of each band carries its name.
-fn entries(ctx: &Ctx) -> Vec<Entry> {
-    let (default, grouping) = (default_key(ctx.hosts, ctx.settings), grouping(ctx.settings));
-    let entry = |(i, key): (usize, String)| {
-        let slot = slot_at(i, ctx.hosts);
-        let band = |i: usize| ctx.hosts.get(i).and_then(|h| group_of(h, grouping));
-        let caption = band(i).filter(|here| i == 0 || band(i - 1).as_ref() != Some(here));
-        let face = match slot {
-            Slot::Host(h) => Face::Host {
-                host: Box::new(h.clone()),
-                starred: is_default(h, default),
-                side: playing_side(ctx, h),
-            },
-            Slot::AddHost => Face::Add,
-            Slot::Rescan => Face::Rescan,
-            Slot::Update => Face::Update(offer(ctx).unwrap_or_default().to_owned()),
-        };
-        Entry {
-            key,
-            face: Painted::new(face),
-            caption,
-        }
-    };
-    keys(ctx).enumerate().map(entry).collect()
-}
-
-/// What a tile shows, whole.
-#[derive(Clone, PartialEq)]
-pub(crate) enum Face {
-    Host {
-        host: Box<HostRow>,
-        /// The default host's card.
-        starred: bool,
-        /// The other side that plays on the host, by name.
-        side: Option<&'static str>,
-    },
-    Add,
-    Rescan,
-    /// The version on offer.
-    Update(String),
-}
-
-impl Painter for Face {
-    fn measure(&self, _: &Fonts, _: f64, width: Option<f32>) -> (f32, f32) {
-        (width.unwrap_or(0.0), TILE_H as f32)
+/// What the shell asks of the titles. They are there while [`Home::shelf`] says so.
+impl Titles for Home {
+    fn host(&self) -> Option<(&str, u16, &str)> {
+        let h = self.host.row()?;
+        Some((&h.addr, h.mgmt_port, &h.fp_hex))
     }
 
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let kind = match self {
-            Face::Host {
-                host,
-                starred,
-                side,
-            } => return draw_host_tile(canvas, ui, fonts, host, *starred, *side, rect, k),
-            Face::Add => ActionTile::AddHost,
-            Face::Rescan => ActionTile::Rescan,
-            Face::Update(version) => ActionTile::Update(version),
-        };
-        draw_action_tile(canvas, ui, fonts, rect, k, kind);
-    }
-}
-
-/// The name of a band over its first card, in the air above the row.
-#[derive(PartialEq)]
-struct Caption(Option<String>);
-
-impl Painter for Caption {
-    fn measure(&self, _: &Fonts, _: f64, width: Option<f32>) -> (f32, f32) {
-        (width.unwrap_or(0.0), 0.0)
+    fn pictures(&self, id: &str) -> Pictures {
+        self.pictures(id)
     }
 
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        if let Some(text) = &self.0 {
-            let (x, y) = (f64::from(rect.left), f64::from(rect.bottom) - 10.0 * k);
-            heading::draw(canvas, ui, fonts, Kind::Group, None, text, x, y, k);
+    fn keep_cover(&mut self, id: &str) {
+        if let Some(cut) = self.last() {
+            self.covers.keep_cover(id, &cut.games);
         }
     }
-}
 
-/// Why there are no games, on the margin at their top.
-#[derive(PartialEq)]
-struct Line(Option<String>);
-
-/// The line's room, down to under its descenders.
-const LINE_H: f64 = 40.0;
-
-impl Painter for Line {
-    fn measure(&self, _: &Fonts, _: f64, width: Option<f32>) -> (f32, f32) {
-        (width.unwrap_or(0.0), 0.0)
-    }
-
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let Some(line) = &self.0 else {
+    fn warm(&mut self, art: &Image) {
+        let Some(cut) = self.last() else {
             return;
         };
-        let (margin, base) = (ui.edge(k), f64::from(rect.top) + 30.0 * k);
-        let (x, w) = (
-            f64::from(rect.left) + margin,
-            f64::from(rect.width()) - 2.0 * margin,
-        );
-        let ink = ui.ink(Tone::SECOND);
-        (fonts.at(Type::VALUE, k)).draw_clipped(canvas, line, x, base, ink, w);
+        let covers = Rc::make_mut(&mut self.covers.art);
+        covers.extend(cut.games.iter().map(|g| (g.id.clone(), art.clone())));
     }
 }

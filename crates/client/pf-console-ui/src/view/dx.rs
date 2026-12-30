@@ -186,10 +186,11 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
             let event = ev.name();
             let data: Rc<dyn Any> = match ev {
                 Did::Move(dir) => Rc::new(dir),
-                Did::Jump(by) | Did::Wheel(by) => Rc::new(by),
+                Did::Jump(by) | Did::Page(by) | Did::Wheel(by) => Rc::new(by),
                 Did::Range(span) => Rc::new(span),
                 Did::Room(size) => Rc::new(size),
                 Did::Shows(high) => Rc::new(high),
+                Did::Scrolled(past) => Rc::new(past),
                 Did::Sector(at) => Rc::new(at),
                 Did::Key(key) => Rc::new(key),
                 Did::Pointer(at) => Rc::new(at),
@@ -203,6 +204,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 | Did::Secondary
                 | Did::Tertiary
                 | Did::Menu
+                | Did::View
                 | Did::Back => Rc::new(()),
             };
             // The tree has chosen the node; the virtual DOM asks no other.
@@ -318,6 +320,11 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
     /// Whether another frame would differ from the last though nobody acts ([`Tree::restless`]).
     pub(crate) fn restless(&self) -> bool {
         self.peek().restless()
+    }
+
+    /// Whether a sheet or a menu is up ([`Tree::has_modal`]).
+    pub(super) fn has_modal(&self) -> bool {
+        self.to.tree().has_modal()
     }
 
     /// What `read` makes of the text field that is open.
@@ -610,6 +617,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "yields" => Attr::Yields(on()),
         "cut" => Attr::Cut(length().map(f64::from)),
         "dark" => Attr::Dark(on()),
+        "ground" => Attr::Ground(on()),
         "aims" => Attr::Aims(on()),
         "bare" => Attr::Bare(on()),
         "outset" => Attr::Outset(length()),
@@ -659,7 +667,9 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "scope" => Attr::Scope(own(name, value)),
         "fades_as" => Attr::FadesAs(own(name, value)),
         "fades_whole" => Attr::FadesWhole(on()),
+        "crossfades" => Attr::Crossfades(on()),
         "flies_as" => Attr::FliesAs(words()),
+        "lands_with" => Attr::LandsWith(words()),
         "number" => Attr::Send(Moves::Number, own(name, value)),
         "numbers" => Attr::Numbers(own(name, value)),
         _ => unreachable!("an attribute without a meaning: {name}"),
@@ -709,7 +719,7 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
+            width max_width max_share most height fill grow least yields gap padding center edge cut dark ground focusable
             outset flush outlined autofocus aims group line wheel modal label id pin clear whole over
             shift_x shift_y scale opacity enter exit shown held recoil glides moves_children fades_as fades_whole
         }
@@ -721,12 +731,12 @@ pub(crate) mod dioxus_elements {
         window { count extent gap moves_children }
         scroll {
             width height grow least gap center edge sideways follow page beyond tight hangs still lines led bleed under
-            soft hides_focus id shift_x shift_y scale opacity exit shown recoil carousel moves_children
+            soft hides_focus id shift_x shift_y scale opacity enter exit shown recoil carousel moves_children
         }
         paint {
             painter value width max_width most height fill grow least focusable bare outset flush outlined autofocus
-            current aims input label id at pin cut flies_as
-            shift_x shift_y scale opacity number numbers enter exit shown lifts glides
+            current aims input label id at pin cut flies_as lands_with
+            shift_x shift_y scale opacity number numbers enter exit shown lifts glides crossfades
         }
         mount { scope grow }
         text { style tone width max_width grow yields shift_x shift_y scale opacity exit shown }
@@ -769,9 +779,12 @@ pub(crate) mod dioxus_elements {
         onrange: Span
         onroom: (f64, f64)
         onshows: f64
+        onscrolled: f64
         onsecondary: ()
         ontertiary: ()
         onmenu: ()
+        onview: ()
+        onpage: isize
         onback: ()
         onsector: Option<u8>
         onkey: Key

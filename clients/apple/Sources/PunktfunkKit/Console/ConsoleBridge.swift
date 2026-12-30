@@ -56,6 +56,10 @@ public final class ConsoleBridge {
         case okDown = 10, okUp = 11
         /// ☰, the Menu or Start button.
         case menu = 12
+        /// ⧉, the button across from ☰: View, Create or −, by brand.
+        case view = 13
+        /// The triggers, L2 and R2.
+        case pageBack = 14, pageForward = 15
     }
 
     /// Which device the event came from — it picks the glyph legend.
@@ -206,6 +210,26 @@ public final class ConsoleBridge {
         }
     }
 
+    /// The wide pictures and logos the pages wait for since the last call. `kind` is the art
+    /// field that serves one: `hero`, `header` or `logo`.
+    public func pictureAsks() -> [(id: String, kind: String)] {
+        guard let raw = punktfunk_console_picture_asks(handle) else { return [] }
+        defer { punktfunk_console_string_free(raw) }
+        let json = try? JSONSerialization.jsonObject(with: Data(String(cString: raw).utf8))
+        return (json as? [[String: String]] ?? []).compactMap { ask in
+            guard let id = ask["id"], let kind = ask["kind"] else { return nil }
+            return (id, kind)
+        }
+    }
+
+    /// The answer to one of `pictureAsks`; nil where there is no such picture.
+    public func picture(id: String, kind: String, bytes: Data?) {
+        (bytes ?? Data()).withUnsafeBytes { raw in
+            punktfunk_console_picture(
+                handle, id, kind, raw.bindMemory(to: UInt8.self).baseAddress, UInt(raw.count))
+        }
+    }
+
     /// The next event the shell raised, or nil when there is none.
     public func nextEvent() -> String? {
         guard let raw = punktfunk_console_next_event(handle) else { return nil }
@@ -227,20 +251,21 @@ public final class ConsoleBridge {
         case none, keyboard, pad(Int32)
 
         /// Whether a press from wire pad `press` steers a map open for this: only the controller
-        /// it was opened for, playing on wire pad `index`. A map open for the keyboard, or for
-        /// nobody, hears no controller.
-        public func hears(press: UInt32?, index: UInt32?) -> Bool {
+        /// it was opened for, playing on wire pad `index`. One open for the keyboard hears `back`
+        /// from any controller, since there may be no keyboard to close it. Nobody's hears none.
+        public func hears(press: UInt32?, index: UInt32?, back: Bool = false) -> Bool {
+            if case .keyboard = self { return back }
             guard case .pad = self, let press, let index else { return false }
             return press == index
         }
 
         /// Whether a map open for this turns away the controller on wire pad `press`: it is the
-        /// keyboard's, or another controller's still on `board`. One whose controller left hears
-        /// any, so that a press can close it.
-        public func ignores(press: UInt32, on board: PlayerBoard) -> Bool {
+        /// keyboard's and the press is not `back`, or another controller's still on `board`. One
+        /// whose controller left hears any, so that a press can close it.
+        public func ignores(press: UInt32, on board: PlayerBoard, back: Bool = false) -> Bool {
             switch self {
             case .none: false
-            case .keyboard: true
+            case .keyboard: !back
             case .pad(let pad): board.card(pad) != nil && !hears(press: press, index: board.index(pad))
             }
         }

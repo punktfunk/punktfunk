@@ -20,7 +20,7 @@ use super::safe_open;
 use super::trust_copy::{open_copy, sync_file, unlink, Reader, MAX_TRUST_BYTES};
 use crate::backend::BackendError;
 use crate::model::SeatId;
-use pf_paths::seat::{PLAY_STATS, SEAT_STATS};
+use pf_paths::seat::{FIRST_SEEN, PLAY_STATS, SEAT_STATS};
 use rustix::fs::{AtFlags, Mode};
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -28,8 +28,8 @@ use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
-/// The library files a host reads from its library dir. Play stats are not among them: the door
-/// alone gets those ([`refresh_box_library`], [`refresh_seat_stats`]).
+/// The library files a host reads from its library dir. Play stats and first-seen times are not
+/// among them: the door alone gets those ([`refresh_box_library`], [`refresh_seat_stats`]).
 const LIBRARY_FILES: [&str; 8] = [
     "library.json",
     crate::account_choice::FILE,
@@ -111,8 +111,8 @@ impl<'a> Budget<'a> {
 /// Brings the box's library level with the owner's own in `home`, for `reader`, the door's
 /// group. Returns whether anything changed. A config folder that isn't there, as in a home not
 /// mounted yet, leaves the copy as it is: the door keeps serving the last library it had. The
-/// owner's settings and play stats follow even when a library file can't; the first failure is
-/// the answer.
+/// owner's settings, play stats and first-seen times follow even when a library file can't; the
+/// first failure is the answer.
 pub(super) fn refresh_box_library(
     home: &Path,
     state: &Path,
@@ -136,8 +136,10 @@ pub(super) fn refresh_box_library(
     });
     let stats = sync_file(Some(&src), &dst, PLAY_STATS, reader, MAX_TRUST_BYTES)
         .map_err(|e| io("copy the owner's play stats", e));
+    let seen = sync_file(Some(&src), &dst, FIRST_SEEN, reader, MAX_TRUST_BYTES)
+        .map_err(|e| io("copy the owner's first-seen times", e));
     let [policy, gpu] = settings;
-    Ok(library? | policy? | gpu? | stats?)
+    Ok(library? | policy? | gpu? | stats? | seen?)
 }
 
 /// Brings [`SEAT_STATS`] in the box's library level with the play stats that each seat's host
@@ -563,7 +565,7 @@ pub(super) mod tests {
     use std::os::unix::fs::MetadataExt as _;
 
     /// The box's library follows the owner's own files and reaches a seat's trust copy, without
-    /// the play stats. Nothing else in the owner's config folder is copied.
+    /// the play stats and first-seen times. Nothing else in the owner's config folder is copied.
     #[test]
     fn the_box_library_follows_the_owner_into_each_seat() {
         let temp = tempfile::tempdir().unwrap();
@@ -574,6 +576,7 @@ pub(super) mod tests {
         std::fs::write(config.join("library.json"), r#"{"entries":[]}"#).unwrap();
         std::fs::write(config.join("library-metadata/sgdb.json"), "{}").unwrap();
         std::fs::write(config.join("library-stats.json"), "{}").unwrap();
+        std::fs::write(config.join("title-first-seen.json"), "{}").unwrap();
         std::fs::write(config.join("mgmt-token"), "secret").unwrap();
         let (run, romm) = (config.join("plugin-run"), config.join("plugin-state/romm"));
         std::fs::create_dir_all(&run).unwrap();
@@ -599,6 +602,7 @@ pub(super) mod tests {
         assert_eq!(mode(&copy.join("library.json")), 0o640);
         assert!(copy.join("library-metadata/sgdb.json").exists());
         assert_eq!(mode(&copy.join(PLAY_STATS)), 0o640);
+        assert_eq!(mode(&copy.join(FIRST_SEEN)), 0o640);
         for kept in ["mgmt-token", "plugin-run/plugin-tokens.json"] {
             assert!(!copy.join(kept).exists(), "{kept} stays the owner's");
         }
@@ -617,6 +621,7 @@ pub(super) mod tests {
         assert!(trust.join("library.json").exists());
         assert!(trust.join("library-metadata/sgdb.json").exists());
         assert!(!trust.join(PLAY_STATS).exists(), "the door's alone");
+        assert!(!trust.join(FIRST_SEEN).exists(), "the door's alone");
         let state_copy = trust.join("plugin-state");
         for copied in [copy.clone(), trust.clone()] {
             assert!(copied.join("plugin-run/plugin-grants.json").exists());
@@ -1087,6 +1092,36 @@ pub(super) mod tests {
         assert_eq!(read("display-settings.json"), "{}");
     }
 
+    /// First-seen times that are a link, have a second name or are over the cap are not copied.
+    /// The library follows all the same.
+    #[test]
+    fn spoiled_first_seen_times_stop_no_library_file() {
+        for what in ["a link", "a second name", "over the cap"] {
+            let temp = tempfile::tempdir().unwrap();
+            let (home, state) = (temp.path().join("home"), temp.path().join("state"));
+            let config = home.join(".config/punktfunk");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::create_dir(&state).unwrap();
+            std::fs::write(config.join("library.json"), "{}").unwrap();
+            let (file, secret) = (config.join(FIRST_SEEN), temp.path().join("secret"));
+            std::fs::write(&secret, "root only").unwrap();
+            match what {
+                "a link" => std::os::unix::fs::symlink(&secret, &file).unwrap(),
+                "a second name" => std::fs::hard_link(&secret, &file).unwrap(),
+                _ => {
+                    let big = std::fs::File::create(&file).unwrap();
+                    big.set_len(MAX_TRUST_BYTES + 1).unwrap();
+                }
+            }
+            let reader = Reader::group(own_gid(&home));
+            let error = refresh_box_library(&home, &state, reader).unwrap_err();
+            assert_eq!(error.code, "box_library", "{what}");
+            let copy = box_library_dir(&state);
+            assert!(copy.join("library.json").exists(), "{what}");
+            assert!(!copy.join(FIRST_SEEN).exists(), "{what}");
+        }
+    }
+
     /// The person token stays the person's: no copy list names it, and a person's row hands the
     /// box the certificate alone from the folder that holds it.
     #[test]
@@ -1102,6 +1137,7 @@ pub(super) mod tests {
                 LIBRARY_METADATA,
                 LIBRARY_PROFILES,
                 PLAY_STATS,
+                FIRST_SEEN,
                 SEAT_STATS,
                 PLUGIN_RUN,
                 PLUGIN_GRANTS,

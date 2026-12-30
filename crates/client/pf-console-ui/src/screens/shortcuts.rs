@@ -142,7 +142,7 @@ fn names_for(t: &Trigger, ctx: &Ctx, client: Client) -> Client {
 fn pad_names(ctx: &Ctx, client: Client) -> Client {
     match pad_style(ctx) {
         GlyphStyle::Shapes => Client::Ps5,
-        GlyphStyle::Nintendo => Client::Switch,
+        GlyphStyle::Nintendo | GlyphStyle::GameCube => Client::Switch,
         _ => client,
     }
 }
@@ -295,6 +295,10 @@ impl ScreenState for ShortcutsScreen {
 
     fn title(&self) -> String {
         c::player_shortcuts().into()
+    }
+
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("keyboard")
     }
 
     fn hints(&self, _: &Ctx) -> Vec<Hint> {
@@ -847,12 +851,8 @@ impl ShortcutRowScreen {
             .filter(|n| button_bit(n).is_some_and(|b| buttons.contains(&b)))
             .collect()
     }
-}
 
-impl ScreenState for ShortcutRowScreen {
-    type Msg = RowMsg;
-
-    fn step(&mut self, msg: RowMsg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+    fn take(&mut self, msg: RowMsg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         let field = |row: &Self, i: usize, ctx: &Ctx| row.fields(ctx).get(i).copied();
         match msg {
             RowMsg::On(i) => {
@@ -880,6 +880,20 @@ impl ScreenState for ShortcutRowScreen {
         }
         Some(MenuPulse::Confirm)
     }
+}
+
+impl ScreenState for ShortcutRowScreen {
+    type Msg = RowMsg;
+
+    /// What closes over the rows leads back to the row that has it, also where it was up before them.
+    fn step(&mut self, msg: RowMsg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let covered = self.over.is_some();
+        let pulse = self.take(msg, ctx, fx);
+        if covered && self.over.is_none() {
+            fx.focus.get_or_insert(Focus::On(self.on.id()));
+        }
+        pulse
+    }
 
     fn title(&self) -> String {
         if self.title.is_empty() {
@@ -887,6 +901,10 @@ impl ScreenState for ShortcutRowScreen {
         } else {
             self.title.clone()
         }
+    }
+
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("keyboard")
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {

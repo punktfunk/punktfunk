@@ -2,8 +2,9 @@
 //! keeps the presence pips, waking a host, its power actions and screens, the log upload, the
 //! speed test and the host's profiles. Each runs on a thread of its own and answers through the
 //! shell's model or a channel the tick drains.
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -59,22 +60,26 @@ pub struct Pairings(pub(super) Arc<Mutex<Vec<PairOutcome>>>);
 
 /// One host the sweep will ask about. A struct rather than a tuple because five fields in a
 /// row is exactly where positional access stops being readable.
-struct SweepTarget {
-    key: String,
+#[derive(Default)]
+pub(super) struct SweepTarget {
+    pub(super) key: String,
     /// The record as saved when the sweep began: every address it is asked at.
-    host: trust::KnownHost,
+    pub(super) host: trust::KnownHost,
     /// Where the host advertises on this network, asked before its saved address.
-    advert: Option<(String, u16)>,
-    mgmt: u16,
-    fingerprint: Option<[u8; 32]>,
+    pub(super) advert: Option<(String, u16)>,
+    pub(super) mgmt: u16,
+    pub(super) fingerprint: Option<[u8; 32]>,
     /// The host's ML-DSA-87 pin, which picks the certificates the management calls go out on.
-    pq: Option<PqPin>,
+    pub(super) pq: Option<PqPin>,
     /// Its last screens answer is older than [`screens::REFRESH_FLOOR`].
-    screens_due: bool,
+    pub(super) screens_due: bool,
+    /// What it last let this console do to it.
+    pub(super) rights: Option<PowerRights>,
 }
 
 /// One host's sweep answer: is it up, and (for a paired one) what it lets this console do to it
-/// and which screens it offers. `screens` is `None` when this round did not ask.
+/// and which screens it offers. `screens` is `None` when this round did not ask, or has yet to.
+#[derive(Clone)]
 pub(super) struct Swept {
     pub(super) key: String,
     pub(super) online: bool,
@@ -83,6 +88,56 @@ pub(super) struct Swept {
     /// The record asked and where it answered, for [`Service::settle`].
     pub(super) asked: trust::KnownHost,
     pub(super) found: Answered,
+}
+
+/// One sweep of `targets`, the host in use first. `ask` tells how each answered, by its index, as
+/// soon as that is known, and it goes to `tx` at once. Then a paired one that is up is asked for its
+/// rights and screens (`more`), which go to `tx` in a second answer.
+pub(super) fn sweep(
+    targets: &[SweepTarget],
+    tx: &Sender<Swept>,
+    ask: impl FnOnce(&(dyn Fn(usize, &Answered) + Sync)) + Send,
+    more: impl Fn(&SweepTarget, &str) -> (Option<PowerRights>, Option<Option<Targets>>),
+) {
+    let (up, answering) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            ask(&|i, found| {
+                let t = &targets[i];
+                let _ = tx.send(Swept {
+                    key: t.key.clone(),
+                    online: found.at.is_some(),
+                    rights: t.rights.filter(|_| found.at.is_some()),
+                    screens: None,
+                    asked: t.host.clone(),
+                    found: found.clone(),
+                });
+                if let Some((at, _)) = found.at.clone().filter(|_| t.fingerprint.is_some()) {
+                    let _ = up.send((i, at));
+                }
+            });
+        });
+        let mut due = BTreeMap::new();
+        while let Ok(first) = answering.recv() {
+            due.extend([first]);
+            while let Some((i, at)) = due.pop_first() {
+                let (t, (rights, screens)) = (&targets[i], more(&targets[i], &at));
+                let swept = Swept {
+                    key: t.key.clone(),
+                    online: true,
+                    rights,
+                    screens,
+                    asked: t.host.clone(),
+                    // The first answer says where.
+                    found: Answered::default(),
+                };
+                if tx.send(swept).is_err() {
+                    return;
+                }
+                due.extend(answering.try_iter());
+            }
+        }
+    });
 }
 
 impl Service {
@@ -117,13 +172,14 @@ impl Service {
     }
 
     /// Answers under `req`: the model drops a list or phase for any fetch but the one the shell
-    /// is on. A row with no pin is not paired, and its library is not asked for.
+    /// is on. A row with no pin is not paired, and its library is not asked for. `profile` is who
+    /// this console acts as on the host.
     pub(super) fn fetch_library(
         &mut self,
         addr: &str,
         port: u16,
         mgmt: u16,
-        fp_hex: &str,
+        (fp_hex, profile): (&str, Option<String>),
         req: RequestKey,
     ) {
         // `Loading`, and the posters a superseded fetch left go.
@@ -137,8 +193,8 @@ impl Service {
             return;
         };
         let (identity, pin) = self.mgmt_certs(name);
-        let rx =
-            library::load_games_async(addr.to_string(), port, mgmt, identity, pin, budget::REQUEST);
+        let (addr, whole) = (addr.to_string(), budget::REQUEST);
+        let rx = library::load_games_async(addr, port, mgmt, identity, pin, profile, whole);
         self.games = Some((req, rx));
     }
 
@@ -170,8 +226,15 @@ impl Service {
         self.handles.library.set_games(&req, rows::to_model(&games));
         self.handles.library.set_stale(Stale::No);
         self.art = loaded.fingerprint.map(|pin| {
-            let (host, mgmt) = (loaded.host, loaded.mgmt_port);
-            spawn_art(host, mgmt, loaded.port, loaded.identity, pin, games)
+            let (host, mgmt, identity) = (loaded.host, loaded.mgmt_port, loaded.identity);
+            // The same flag ends them: a newer library fetch drops the receiver.
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let shelf = &self.handles.library;
+            let at = (host.as_str(), mgmt);
+            crate::services::art::answer_picture_asks(
+                shelf, &games, at, &identity, pin, &cancelled,
+            );
+            spawn_art(host, mgmt, loaded.port, identity, pin, games, cancelled)
         });
     }
 
@@ -319,9 +382,11 @@ impl Service {
             return;
         }
         let state = self.store.snapshot();
-        let targets: Vec<SweepTarget> = state
-            .known_hosts
-            .iter()
+        let used = state.settings.default_host.as_ref();
+        let mut saved: Vec<_> = state.known_hosts.iter().collect();
+        saved.sort_by_key(|h| used.is_none() || h.id.as_ref() != used);
+        let targets: Vec<SweepTarget> = saved
+            .into_iter()
             .map(|h| {
                 let key = shared::known_host_key(h);
                 let screens_due = self
@@ -330,6 +395,7 @@ impl Service {
                     .is_none_or(|(at, _)| at.elapsed() >= screens::REFRESH_FLOOR);
                 let advert = self.adverts().find(|d| same_host(h, d));
                 SweepTarget {
+                    rights: self.rights.get(&key).copied(),
                     key,
                     host: h.shared.clone(),
                     advert: advert.map(|d| (d.addr.clone(), d.port)),
@@ -346,44 +412,30 @@ impl Service {
         self.last_sweep = Some(Instant::now());
         let (tx, rx) = std::sync::mpsc::channel();
         self.sweep = Some(rx);
-        // One thread for the whole sweep, one host after another: the host count is a
-        // handful, and a thread per host would spike a console's few cores for a presence
-        // dot. A host's own addresses are asked together (`trust::ask_known`), a few at most.
+        // Every host is asked at the same time: a thread that waits on a socket costs a console's
+        // few cores nothing, and no host waits for a silent one. The TLS exchanges after an answer
+        // do cost them, so those run on this thread, one host after another.
         spawn("pf-console-sweep", move || {
-            for t in targets {
-                let advert = |_: &trust::KnownHost| t.advert.clone();
-                let asked = std::slice::from_ref(&t.host);
-                let found =
-                    (trust::ask_known(asked, &advert, budget::PROBE).pop()).unwrap_or_default();
-                let online = found.at.is_some();
-                let at = found
-                    .at
-                    .as_ref()
-                    .map_or(t.host.addr.as_str(), |(addr, _)| addr);
-                // Only a paired host that answered has anything to say about power or
-                // screens, and only that pairing's own access mask decides it.
-                let certs = t.fingerprint.filter(|_| online);
-                let certs = certs.map(|name| store::mgmt_certs(name, t.pq));
+            let ask = |each: &(dyn Fn(usize, &Answered) + Sync)| {
+                let hosts: Vec<_> = targets.iter().map(|t| t.host.clone()).collect();
+                let advert = |h: &trust::KnownHost| {
+                    let i = hosts.iter().position(|of| std::ptr::eq(of, h))?;
+                    targets[i].advert.clone()
+                };
+                trust::ask_known(&hosts, &advert, budget::PROBE, each);
+            };
+            // Only a paired host has anything to say about power or screens, and only that
+            // pairing's own access mask decides it.
+            let more = |t: &SweepTarget, at: &str| {
+                let certs = t.fingerprint.map(|name| store::mgmt_certs(name, t.pq));
                 let rights = certs.and_then(|(identity, pin)| {
                     power::probe_rights(at, t.mgmt, identity, pin).ok()
                 });
-                let screens = certs
-                    .filter(|_| t.screens_due)
-                    .map(|(identity, pin)| screens::fetch(at, t.mgmt, identity, pin));
-                if tx
-                    .send(Swept {
-                        key: t.key,
-                        online,
-                        rights,
-                        screens,
-                        asked: t.host,
-                        found,
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-            }
+                let due = certs.filter(|_| t.screens_due);
+                let screens = due.map(|(identity, pin)| screens::fetch(at, t.mgmt, identity, pin));
+                (rights, screens)
+            };
+            sweep(&targets, &tx, ask, more);
         });
     }
 
@@ -743,9 +795,9 @@ fn spawn_art(
     identity: (String, String),
     pin: [u8; 32],
     games: Vec<GameEntry>,
+    cancelled: Arc<AtomicBool>,
 ) -> ArtReceiver {
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
-    let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancelled.clone();
     spawn("pf-console-art", move || {
         let limits = budget::limits(budget::REQUEST);
@@ -811,7 +863,8 @@ fn spawn_art(
     ArtReceiver { rx, cancelled }
 }
 
-/// Covers as a shelf's art worker sends them. Dropping it stops the worker.
+/// Covers as a shelf's art worker sends them. Dropping it stops that worker and the shelf's
+/// picture workers.
 pub(super) struct ArtReceiver {
     rx: Receiver<(String, Vec<u8>)>,
     cancelled: Arc<AtomicBool>,

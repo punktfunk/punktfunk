@@ -20,6 +20,9 @@ use std::rc::Rc;
 const LETTER_ROOM: f64 = size::LETTER + space::GRID_GAP;
 /// Covers across on the narrowest screen.
 const LEAST: usize = 3;
+/// A row down counts as this many steps of the covers' arrival, so that rows follow one another instead
+/// of each rippling at once.
+const ROW_STEPS: usize = 3;
 
 /// The square of the letter, over covers of any light: near black, with the look of the console's own
 /// background in it, and white in and round it.
@@ -40,8 +43,9 @@ struct Shape {
 }
 
 impl Shape {
-    /// In `width`, which keeps room for the letters where they stand beside the covers.
-    fn of(width: f64, letters: bool) -> Shape {
+    /// In `width`, which keeps room for the letters where they stand beside the covers. A cover with its
+    /// words is no higher than `high`, so more of them stand in a row on a low page.
+    fn of(width: f64, letters: bool, high: f64) -> Shape {
         let wide = width >= NARROW_UNDER - 2.0 * EDGE_INSET_NARROW;
         let (least, gap, foot) = match wide {
             true => (size::GRID_COVER, space::GRID_GAP, size::COVER_FOOT),
@@ -52,7 +56,9 @@ impl Shape {
             ),
         };
         let room = width - if wide && letters { LETTER_ROOM } else { 0.0 };
-        let cols = (((room + gap) / (least + gap)) as usize).max(LEAST);
+        let most = (high - foot).max(least) * TALL;
+        let fits = (((room + gap) / (least + gap)) as usize).max(LEAST);
+        let cols = fits.max(((room + gap) / (most + gap)).ceil() as usize);
         let w = (room - gap * (cols - 1) as f64) / cols as f64;
         Shape {
             cols,
@@ -61,6 +67,15 @@ impl Shape {
             foot,
         }
     }
+}
+
+/// How cover `i` arrives in rows of `cols`: outward from the one at `from`.
+pub(crate) fn arrives(i: usize, from: usize, cols: usize) -> Enter {
+    let (down, across) = (
+        (i / cols).abs_diff(from / cols),
+        (i % cols).abs_diff(from % cols),
+    );
+    Enter::Cell(ROW_STEPS * down + across)
 }
 
 /// The covers of `titles` in rows, with the words of the one in focus under it.
@@ -76,6 +91,9 @@ pub(crate) fn Grid(
     /// [`Letters`] stand at its right.
     #[props(default)]
     letters: bool,
+    /// The height of its page, design units: one row shows whole there.
+    #[props(default = f64::INFINITY)]
+    high: f64,
     #[props(default)] words: Words,
     /// [`Cover`]'s, for the one in focus.
     flies_as: Option<String>,
@@ -83,10 +101,12 @@ pub(crate) fn Grid(
     onfocus: EventHandler<usize>,
     onblur: Option<EventHandler<usize>>,
 ) -> Element {
+    // The covers arrive from the one in focus.
+    let first = use_hook(|| on.unwrap_or(0));
     // The width it has, and which rows of that are in view.
     let mut width = use_signal(|| 0.0);
     let mut span = use_signal(Span::default);
-    let shape = Shape::of(width(), letters);
+    let shape = Shape::of(width(), letters, high);
     let (cols, len) = (shape.cols, titles.len());
     let count = if width() > 0.0 { len.div_ceil(cols) } else { 0 };
     let cell = |i: usize| {
@@ -101,6 +121,7 @@ pub(crate) fn Grid(
                 width: shape.cover.0,
                 height: shape.cover.1,
                 words,
+                enter: arrives(i, first, cols),
                 flies_as: flies_as.clone().filter(|_| on == Some(i)),
                 onpick: move |()| onpick.call(i),
                 onfocus: move |()| onfocus.call(i),
@@ -153,6 +174,9 @@ pub(crate) fn Letters(
     /// The page is narrow.
     #[props(default)]
     narrow: bool,
+    /// They stand in the margin. Without that a jump alone shows, over a page that runs through it.
+    #[props(default = true)]
+    rail: bool,
     /// A press on a letter.
     onpick: EventHandler<usize>,
 ) -> Element {
@@ -179,18 +203,20 @@ pub(crate) fn Letters(
     let now = at.filter(|_| jumps && !narrow);
     let now = now.and_then(|i| letters.get(i)).cloned();
     rsx! {
-        column { pin: pin(Align::End, Align::Fill, 0.0), width: margin, onpointer: touched,
-            for (i, letter) in letters.iter().cloned().enumerate() {
-                column {
-                    key: "{i}",
-                    fill: true,
-                    grow: true,
-                    least: 0.0,
-                    center: true,
-                    text {
-                        style: Type::LETTERS,
-                        tone: if at == Some(i) { Tone::FULL } else { Tone::LETTERS },
-                        "{letter}"
+        if rail {
+            column { pin: pin(Align::End, Align::Fill, 0.0), width: margin, onpointer: touched,
+                for (i, letter) in letters.iter().cloned().enumerate() {
+                    column {
+                        key: "{i}",
+                        fill: true,
+                        grow: true,
+                        least: 0.0,
+                        center: true,
+                        text {
+                            style: Type::LETTERS,
+                            tone: if at == Some(i) { Tone::FULL } else { Tone::LETTERS },
+                            "{letter}"
+                        }
                     }
                 }
             }

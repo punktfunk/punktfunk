@@ -43,6 +43,15 @@ impl ScreenState for LicensesScreen {
         pf_l10n::client::about_licenses_title().into()
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("info")
+    }
+
+    /// Nothing in it takes focus.
+    fn announcement(&self, _: &Ctx) -> Option<String> {
+        Some(self.title())
+    }
+
     fn hints(&self, _: &Ctx) -> Vec<Hint> {
         vec![
             Hint::new(HintKey::Adjust, pf_l10n::console::console_hint_page()),

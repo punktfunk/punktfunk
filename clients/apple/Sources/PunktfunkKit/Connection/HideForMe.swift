@@ -72,13 +72,13 @@ public enum HideForMe {
 
     /// One title on the hidden list, as the page marks it.
     struct Listed: Decodable {
-        var entry: GameEntry
+        var row: LibraryClient.Row
         var hidden: Bool
 
         private enum Keys: String, CodingKey { case hidden }
 
         init(from decoder: Decoder) throws {
-            entry = try GameEntry(from: decoder)
+            row = try LibraryClient.Row(from: decoder)
             hidden = try decoder.container(keyedBy: Keys.self)
                 .decodeIfPresent(Bool.self, forKey: .hidden) ?? false
         }
@@ -98,7 +98,7 @@ public enum HideForMe {
             try LibraryClient.expectOK(response)
             return response.body
         }
-        return rows.filter(\.hidden).map(\.entry)
+        return rows.filter(\.hidden).map { $0.row.played(by: profile) }
     }
 
     /// ``fetchHidden(profile:_:)`` over `target`'s lanes. Fetched when the player asks, never

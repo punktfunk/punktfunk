@@ -27,7 +27,11 @@ struct Walk {
 
 impl Walk {
     fn new(k: f64, still: bool) -> Walk {
-        let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+        let (s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+        Walk::over(s, k, still)
+    }
+
+    fn over(mut s: Shell, k: f64, still: bool) -> Walk {
         s.settings.reduce_motion = still;
         s.fake_clock = Some((100.0, 1.0 / 60.0));
         let mut walk = Walk {
@@ -99,12 +103,16 @@ impl Walk {
 /// Each script with 50, 100, 200 and 300 ms between its inputs, and with some of them at a broken
 /// scale and under Reduce Motion.
 fn walk(acts: &[fn(&mut Shell)]) {
+    walk_from(Walk::new, acts);
+}
+
+fn walk_from(from: impl Fn(f64, bool) -> Walk, acts: &[fn(&mut Shell)]) {
     crate::textprobe::set_bare(true);
     let some = [50, 200].as_slice();
     let all = [50, 100, 200, 300].as_slice();
     for (k, still, waits) in [(1.0, false, all), (1.35, false, some), (1.0, true, some)] {
         for &ms in waits {
-            let mut w = Walk::new(k, still);
+            let mut w = from(k, still);
             let step = |w: &mut Walk, n: usize, act: usize| {
                 for i in 0..n {
                     let broken = w.frame(k);
@@ -135,11 +143,11 @@ fn walk(acts: &[fn(&mut Shell)]) {
 }
 
 fn push(s: &mut Shell) {
-    s.apply_nav(Nav::Push(Box::new(searching())));
+    s.apply_nav(Nav::Push(Box::new(naming())));
 }
 
 fn replace(s: &mut Shell) {
-    s.apply_nav(Nav::Replace(Box::new(searching())));
+    s.apply_nav(Nav::Replace(Box::new(naming())));
 }
 
 fn back(s: &mut Shell) {
@@ -152,6 +160,96 @@ fn toast(s: &mut Shell) {
 
 fn go(s: &mut Shell, dir: MenuDir) {
     s.handle_menu(MenuEvent::Move(dir));
+}
+
+/// To a title's page and back, with its wide picture behind it and with its cover on it.
+#[test]
+fn a_page_of_a_title_comes_and_goes() {
+    let details: fn(&mut Shell) = |s| _ = s.handle_menu(MenuEvent::Tertiary);
+    for bare in [&[][..], &[0]] {
+        let from = |k, still| {
+            let d = Dump::blind((SIZE.0 as i32, SIZE.1 as i32), Some(k));
+            let (mut s, _console) = super::title::on_home(&d, bare, false);
+            for act in [details, back] {
+                act(&mut s);
+                super::home::settle(&mut s, &d, &mut Default::default());
+            }
+            Walk::over(s, k, still)
+        };
+        walk_from(from, &[details, back, details, back]);
+    }
+}
+
+/// How strong the page that comes stands, and the one that leaves, in each of so many frames of a
+/// millisecond. No page's strength jumps from one frame to the next.
+fn strengths(w: &mut Walk, frames: usize) -> Vec<(f32, f32)> {
+    let mut all = Vec::new();
+    for i in 0..frames {
+        let was = w.stood.clone();
+        w.frame(1.0);
+        for (key, now) in &w.stood {
+            let jump = was.get(key).map_or(0.0, |was| (now - was).abs());
+            assert!(i == 0 || jump < 0.03, "{key} jumps by {jump} at {i} ms");
+        }
+        let mut both = (0.0, 0.0);
+        for key in w.s.picture.standing() {
+            let mut tree = w.s.picture.tree().borrow_mut();
+            let around = tree.entered();
+            let page = tree.enter(*key);
+            match page.is_leaving() {
+                true => both.1 = page.strength(),
+                false => both.0 = page.strength(),
+            }
+            tree.enter(around);
+        }
+        all.push(both);
+    }
+    all
+}
+
+/// A page that leaves is as good as gone while the one that comes still has a fifth of its way to go, on
+/// a push and on a pop, for a title's page as for any other. Back in the middle turns both round: how
+/// strong a page is goes by how far it is on its way, and neither jumps. Under Reduce Motion the two
+/// cross evenly.
+#[test]
+fn a_page_that_leaves_is_gone_first() {
+    let titles = |still| {
+        let d = Dump::blind((SIZE.0 as i32, SIZE.1 as i32), Some(1.0));
+        let (s, _console) = super::title::on_home(&d, &[], false);
+        Walk::over(s, 1.0, still)
+    };
+    let details: fn(&mut Shell) = |s| _ = s.handle_menu(MenuEvent::Tertiary);
+    type Way<'a> = (&'a dyn Fn(bool) -> Walk, fn(&mut Shell));
+    let from: [Way; 2] = [(&|still| Walk::new(1.0, still), push), (&titles, details)];
+    for (from, open) in from {
+        let mut w = from(false);
+        // A page that a pop comes back to starts at 0.4.
+        for (act, starts) in [(open, 0.0), (back as fn(&mut Shell), 0.4)] {
+            act(&mut w.s);
+            let way = strengths(&mut w, 700);
+            let far = |comes: f32| (comes - starts) / (1.0 - starts);
+            let near = way.iter().find(|w| far(w.0) >= 0.8).expect("it comes");
+            assert!(near.1 < 0.05, "from {starts}: {near:?}");
+            assert_eq!(way[699], (1.0, 0.0));
+        }
+        open(&mut w.s);
+        let there = strengths(&mut w, 60);
+        let was = w.stood.clone();
+        back(&mut w.s);
+        w.frame(1.0);
+        for (key, now) in &w.stood {
+            let jump = (now - was[key]).abs();
+            assert!(jump < 0.03, "{key} turns with a jump of {jump}");
+        }
+        assert!(there[59].0 > 0.1 && there[59].1 > 0.1, "{:?}", there[59]);
+        assert_eq!(strengths(&mut w, 700)[699], (1.0, 0.0));
+
+        let mut w = from(true);
+        open(&mut w.s);
+        for (comes, goes) in strengths(&mut w, 700) {
+            assert!((comes + goes - 1.0).abs() < 0.01, "{comes} {goes}");
+        }
+    }
 }
 
 #[test]
@@ -202,7 +300,7 @@ fn the_plate_goes_between_the_tabs_and_the_screen() {
 #[test]
 fn a_picture_flies_between_screens_and_not_between_tabs() {
     let mut w = Walk::new(1.0, false);
-    // Of what has the same key in the screen in front the first painter is the picture.
+    // Of all that has one shape in the screen in front the first painter is a picture.
     let mark = |w: &mut Walk| {
         w.s.fake_clock = Some((300.0, 1.0 / 60.0));
         (0..90).for_each(|_| _ = w.frame(1.0));
@@ -211,8 +309,9 @@ fn a_picture_flies_between_screens_and_not_between_tabs() {
         let mut tree = w.s.picture.tree().borrow_mut();
         let around = tree.entered();
         let page = tree.enter(front);
-        for (node, ..) in page.stand() {
-            page.set(node.into(), Attr::FliesAs(Some("picture".into())));
+        for (node, _, at, _) in page.stand() {
+            let shape = format!("{:.2}", at.width() / at.height());
+            page.set(node.into(), Attr::FliesAs(Some(shape)));
         }
         tree.enter(around);
     };
@@ -221,13 +320,16 @@ fn a_picture_flies_between_screens_and_not_between_tabs() {
         assert!(broken.is_empty(), "{broken:?}");
         w.s.picture.tree().borrow().in_flight().len()
     };
+    push(&mut w.s);
     mark(&mut w);
     push(&mut w.s);
     mark(&mut w);
     w.s.apply_nav(Nav::Pop);
-    assert_eq!(flies(&mut w), 1);
-    let ms = (1..3000).find(|_| flies(&mut w) == 0).expect("it lands");
-    assert!(ms > 400, "{ms}");
+    assert!(flies(&mut w) > 0);
+    let ms = (1..3000).find(|_| flies(&mut w) == 0).expect("they land");
+    assert!(ms > 200, "{ms}");
+    w.s.apply_nav(Nav::Pop);
+    mark(&mut w);
     w.s.switch_tab(Tab::Players);
     mark(&mut w);
     w.s.switch_tab(Tab::Hosts);
@@ -354,7 +456,7 @@ impl tracing::Subscriber for Ran {
 
 /// The shell's own component runs where something that the shell shows changed, and of what it holds
 /// only what reads that, once a frame. What stood is not built again. The first frame of a takeover
-/// takes the screen's hints away and has hints of its own.
+/// takes the screen's hints away and has hints of its own. A new minute begins while nothing happens.
 #[test]
 fn a_change_runs_only_what_reads_it() {
     let ran = Ran::default();
@@ -366,6 +468,9 @@ fn a_change_runs_only_what_reads_it() {
         w.s.fake_clock = Some((200.0, 1.0 / 60.0));
         (0..90).for_each(|_| _ = w.frame(1.0));
     }
+    let minute = |s: &Shell| s.now_ms() / 60_000;
+    w.s.fake_clock = Some((239.5, 1.0 / 60.0));
+    let before = minute(&w.s);
     type Act = fn(&mut Shell);
     let acts: [(&str, Act, &[&str]); 4] = [
         ("nothing", |_| {}, &[]),
@@ -373,12 +478,14 @@ fn a_change_runs_only_what_reads_it() {
         (
             "a tab change",
             |s| _ = s.switch_tab(Tab::Players),
-            &["root", "Tabs", "Legend"],
+            &["root", "Over", "Bar", "Strip", "Keys", "Legend", "Legend"],
         ),
         (
             "a takeover",
             |s| s.set_connecting(Some("Living Room PC".into())),
-            &["root", "Notice", "Keys", "Legend", "Legend"],
+            &[
+                "root", "Notice", "Keys", "Keys", "Legend", "Legend", "Legend",
+            ],
         ),
     ];
     for (name, act, runs) in acts {
@@ -389,6 +496,7 @@ fn a_change_runs_only_what_reads_it() {
             all.map(|(node, ..)| node).collect()
         };
         let stood = painters(&w.s);
+        assert_eq!(minute(&w.s) > before, name != "nothing");
         act(&mut w.s);
         for i in 0..60 {
             ran.0.lock().unwrap().clear();

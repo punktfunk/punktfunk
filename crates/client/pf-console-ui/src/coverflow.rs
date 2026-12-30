@@ -1,4 +1,4 @@
-//! Coverflow geometry and the 4×4 card transform.
+//! The geometry of Games as one line of covers, and the 4×4 transform of a cover there.
 
 /// The shelf's largest 2:3 cover, design units. The height fits the field between
 /// [`SHELF_COVER_MIN`] and this.
@@ -16,29 +16,6 @@ pub const RECEDE_FADE: f64 = 0.38;
 pub const ROTATE_DEG: f64 = 38.0;
 /// The shelf's eye sits `cover height / SHELF_EYE` away (SwiftUI's perspective 0.55).
 pub const SHELF_EYE: f64 = 0.55;
-/// Perspective depth for the launch hold's tilt, px (CSS `perspective()` semantics).
-pub const PERSPECTIVE: f64 = 800.0;
-
-/// `T(cx,cy) · P(depth) · Ry(angle) · S(s) · T(-w/2,-h/2)`: card-local (0..w, 0..h) → screen.
-/// Rotation is about the card's vertical centre. Row-major for `Canvas::concat_44`.
-#[allow(clippy::too_many_arguments)]
-pub fn card_matrix(
-    cx: f64,
-    cy: f64,
-    angle_deg: f64,
-    scale: f64,
-    w: f64,
-    h: f64,
-    depth: f64,
-) -> [f32; 16] {
-    let t1 = translate(cx, cy);
-    let p = perspective(depth);
-    let r = rotate_y(angle_deg.to_radians());
-    let s = scale_xy(scale);
-    let t2 = translate(-w / 2.0, -h / 2.0);
-    let m = mat_mul(&mat_mul(&mat_mul(&mat_mul(&t1, &p), &r), &s), &t2);
-    core::array::from_fn(|i| m[i] as f32)
-}
 
 /// A shelf cover's transform, card-local (0..w, 0..h) to screen: scaled about its centre,
 /// then turned `angle_deg` about its vertical edge at `pivot_x` (0 or `w`, the side facing
@@ -128,47 +105,6 @@ fn mat_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
 mod tests {
     use super::*;
 
-    /// Focused card (angle 0, scale 1) maps its centre to (cx, cy) exactly.
-    #[test]
-    fn card_matrix_centers_the_focused_card() {
-        let m = card_matrix(640.0, 400.0, 0.0, 1.0, POSTER_W, POSTER_H, PERSPECTIVE);
-        // Apply to the card-local center (w/2, h/2, 0, 1).
-        let (x, y) = (POSTER_W as f32 / 2.0, POSTER_H as f32 / 2.0);
-        let px = m[0] * x + m[1] * y + m[3];
-        let py = m[4] * x + m[5] * y + m[7];
-        let pw = m[12] * x + m[13] * y + m[15];
-        assert!((px / pw - 640.0).abs() < 0.01, "{}", px / pw);
-        assert!((py / pw - 400.0).abs() < 0.01, "{}", py / pw);
-    }
-
-    /// Right-side card: inner (left) edge recedes; projected x compresses toward the centre.
-    #[test]
-    fn side_card_inner_edge_recedes() {
-        let flat = card_matrix(900.0, 400.0, 0.0, 1.0, POSTER_W, POSTER_H, PERSPECTIVE);
-        let tilted = card_matrix(
-            900.0,
-            400.0,
-            -ROTATE_DEG,
-            1.0,
-            POSTER_W,
-            POSTER_H,
-            PERSPECTIVE,
-        );
-        let project = |m: &[f32; 16], x: f32, y: f32| {
-            let px = m[0] * x + m[1] * y + m[3];
-            let pw = m[12] * x + m[13] * y + m[15];
-            px / pw
-        };
-        // The inner edge is x=0 in card space. Perspective divide: receding (w < 1 side)
-        // pushes it AWAY from the vanishing center — the edge reads as farther.
-        let flat_left = project(&flat, 0.0, POSTER_H as f32 / 2.0);
-        let tilt_left = project(&tilted, 0.0, POSTER_H as f32 / 2.0);
-        let flat_right = project(&flat, POSTER_W as f32, POSTER_H as f32 / 2.0);
-        let tilt_right = project(&tilted, POSTER_W as f32, POSTER_H as f32 / 2.0);
-        // Tilt narrows the card's projected width (it turned away from the viewer).
-        assert!((tilt_right - tilt_left) < (flat_right - flat_left) * 0.95);
-    }
-
     /// Unturned, a cover is its rect. Turned about the edge facing focus, that edge stays
     /// put and the outer edge swings toward the eye, taller than the inner one.
     #[test]
@@ -176,13 +112,13 @@ mod tests {
         let (w, h) = (POSTER_W, POSTER_H);
         let depth = h / SHELF_EYE;
         let flat = shelf_matrix((640.0, 400.0), (w, h), 1.0, 0.0, w, depth);
-        let (x, y) = super::project(&flat, 0.0, 0.0);
+        let (x, y) = project(&flat, 0.0, 0.0);
         assert!((x - (640.0 - w / 2.0)).abs() < 1e-6 && (y - (400.0 - h / 2.0)).abs() < 1e-6);
         // Left of focus: the right edge faces it and is the pivot.
         let left = shelf_matrix((300.0, 400.0), (w, h), 1.0, ROTATE_DEG, w, depth);
-        let (px, py) = super::project(&left, w, 0.0);
+        let (px, py) = project(&left, w, 0.0);
         assert!((px - (300.0 + w / 2.0)).abs() < 1e-6 && (py - (400.0 - h / 2.0)).abs() < 1e-6);
-        let tall = |m: &[f64; 16], x: f64| super::project(m, x, h).1 - super::project(m, x, 0.0).1;
+        let tall = |m: &[f64; 16], x: f64| project(m, x, h).1 - project(m, x, 0.0).1;
         assert!(
             tall(&left, 0.0) > tall(&left, w),
             "the outer edge comes forward"

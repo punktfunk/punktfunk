@@ -72,9 +72,8 @@ pub(crate) fn row_press(u: &AppUpdate) -> RowPress {
 
 /// The update screen over the version on offer, when there is one.
 pub(crate) fn open(u: &AppUpdate) -> Option<Screen> {
-    let offer = u.offer.as_ref()?;
-    let screen = UpdateScreen::new(&offer.version);
-    Some(Screen::Update(Hosted::of(screen)))
+    let page = || Screen::Update(Hosted::of(UpdateScreen::default()));
+    u.offer.is_some().then(page)
 }
 
 /// The command this screen offers to copy: the one an install ended on, else the one the
@@ -107,8 +106,8 @@ fn says_later(u: &AppUpdate) -> bool {
     !matches!(u.phase, UpdatePhase::Installing(_) | UpdatePhase::Ended(_))
 }
 
+#[derive(Default)]
 pub(crate) struct UpdateScreen {
-    version: String,
     /// Update now was pressed and the updater has not answered: a second press does nothing.
     asked: bool,
 }
@@ -122,13 +121,6 @@ pub(crate) enum Msg {
 }
 
 impl UpdateScreen {
-    pub(crate) fn new(version: &str) -> UpdateScreen {
-        UpdateScreen {
-            version: version.into(),
-            asked: false,
-        }
-    }
-
     /// Update now does something.
     fn can_install(&self, ctx: &Ctx) -> bool {
         installs(view(ctx.device)) && !self.asked && !ctx.streaming
@@ -169,19 +161,35 @@ impl ScreenState for UpdateScreen {
         }
     }
 
+    /// The page's sentence says it.
     fn title(&self) -> String {
-        m::appupdate_title(&self.version)
+        String::new()
     }
 
+    /// Nothing in it takes focus, so it says its sentence and the line under that. A share that is
+    /// downloaded is not read out, as it changes all the time.
+    fn announcement(&self, ctx: &Ctx) -> Option<String> {
+        let u = view(ctx.device);
+        if matches!(u.phase, UpdatePhase::Installing(_)) {
+            return Some(m::appupdate_installing().into());
+        }
+        let said: Vec<_> = (view::lines(u).into_iter().take(2))
+            .map(|p| p.words)
+            .collect();
+        (!said.is_empty()).then(|| said.join(" \u{b7} "))
+    }
+
+    /// The verbs come first: a legend with no room for all drops its last ones.
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
         let u = view(ctx.device);
-        let mut hints = vec![Hint::new(HintKey::Adjust, console::console_hint_page())];
-        if command(u).is_some() {
-            hints.push(Hint::new(HintKey::Secondary, m::appupdate_copy()));
-        }
+        let mut hints = Vec::new();
         if self.can_install(ctx) {
             hints.push(Hint::new(HintKey::Confirm, m::appupdate_now()));
         }
+        if command(u).is_some() {
+            hints.push(Hint::new(HintKey::Secondary, m::appupdate_copy()));
+        }
+        hints.push(Hint::new(HintKey::Adjust, console::console_hint_page()));
         let back = match says_later(u) {
             true => m::appupdate_later(),
             false => common::common_done(),
@@ -269,7 +277,7 @@ mod tests {
 
     /// The screen over an update that stands like this.
     fn screen(how: UpdateHow, phase: UpdatePhase) -> Testbed<Hosted<UpdateScreen>> {
-        let mut bed = Testbed::new(Hosted::of(UpdateScreen::new("1.2.0")), &[]);
+        let mut bed = Testbed::new(Hosted::of(UpdateScreen::default()), &[]);
         bed.device.update = Some(offered(how, phase));
         bed.frames(1);
         bed
@@ -289,6 +297,41 @@ mod tests {
         bed.pad(MenuEvent::Back);
         let later = ConsoleCmd::AppUpdate(UpdateAsk::Later);
         assert_eq!(bed.fx.cmds, [later]);
+    }
+
+    /// One title, and what follows it in the statement's measures. The notes scroll into view, whole.
+    #[test]
+    fn the_notes_are_to_be_read() {
+        let mut u = offered(UpdateHow::Install, UpdatePhase::Idle);
+        let notes = (1..=30).map(|i| format!("Change {i} says in some words what it does."));
+        u.offer.as_mut().unwrap().notes = notes.collect();
+        let mut bed = screen(UpdateHow::Install, UpdatePhase::Idle);
+        bed.rect.right = 390.0;
+        bed.device.update = Some(u.clone());
+        bed.settle();
+        assert!(
+            crate::screens::ScreenView::title(&bed.screen).is_empty(),
+            "the sentence is the title"
+        );
+        for line in &view::lines(&u)[1..] {
+            let least = crate::theme::Type::LEAD.size;
+            assert!(
+                line.words.is_empty() || line.style.size >= least,
+                "{}",
+                line.words
+            );
+        }
+        let before = bed.screen.tree().runs_on();
+        assert!(before.past[1] > 0.0, "more waits below");
+        (0..60).for_each(|_| _ = bed.go(pf_client_core::menu_nav::MenuDir::Down));
+        bed.settle();
+        assert_eq!(
+            bed.screen.tree().runs_on().past[1],
+            0.0,
+            "the last note is in view"
+        );
+        // The verb outlives the hint that says how to read on, where a legend has room for few.
+        assert_eq!(bed.hints()[0], HintKey::Confirm);
     }
 
     /// Once, until the updater has gone on: a failed install can be tried again.

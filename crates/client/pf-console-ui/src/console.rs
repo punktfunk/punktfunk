@@ -368,8 +368,8 @@ impl Console {
         self.shell.set_sides(sides, this, plays);
     }
 
-    /// Opens the map for `who` over this console: the run loop calls it on ☰ and when
-    /// [`Self::map_asked`] says yes. Until it closes, send this console only `who`'s menu events.
+    /// Opens the map for `who` over this console: the run loop calls it on ☰ and for whom
+    /// [`Self::map_asked`] names. Until it closes, send this console only `who`'s menu events.
     pub fn open_map(&mut self, sides: &Sides, who: Who) {
         self.shell.open_map(sides, who);
     }
@@ -419,8 +419,9 @@ impl Console {
         (self.shell).draw_map_alone(canvas, compact, (w, h), &self.fonts, pads)
     }
 
-    /// A click or a touch on the chip or the hint tray's ☰ asked for the map.
-    pub fn map_asked(&mut self) -> bool {
+    /// Who asked for the map: a controller by OK on the chip, or the keyboard, whose are a click
+    /// and a touch there and on the hint tray's ☰.
+    pub fn map_asked(&mut self) -> Option<Who> {
         self.shell.map_asked()
     }
 
@@ -695,13 +696,9 @@ mod tests {
             console.shell.device.system_keyboard = system_keyboard;
             let store = crate::store::SnapshotStore::new(Default::default(), Vec::new());
             let mut published = Published::new(&console, &store);
-            let search = crate::screens::search::Search::new(
-                &row(),
-                &Default::default(),
-                &console.shell.device,
-            );
-            let search = Screen::Search(crate::view::Hosted::of(search));
-            console.shell.push_screen(search);
+            let named = crate::screens::preset::PresetName::new(&console.shell.device);
+            let named = Screen::PresetName(crate::view::Hosted::of(named));
+            console.shell.push_screen(named);
             draw(&mut console);
             let mut events = Vec::new();
             published.publish(&mut console, &store, |e| events.push(e.to_json()));
@@ -731,14 +728,17 @@ mod tests {
             });
             assert!(frames.is_some_and(|n| n > 2), "{what}: {frames:?} frames");
         };
-        stands(&mut console, "the cards arrive");
-        draw(&mut console);
+        let titles = |console: &mut Console, of: Vec<_>| {
+            handles.library.set_games(&handles.library.req(), of);
+            draw(console);
+        };
+        titles(&mut console, vec![title("a:1"), title("a:2")]);
+        (0..60).for_each(|_| draw(&mut console));
         assert!(!now(&console), "a frame in which nothing changed");
-        console.menu(MenuEvent::Move(MenuDir::Right), InputSource::Pad);
+        console.menu(MenuEvent::Move(MenuDir::Down), InputSource::Pad);
         stands(&mut console, "a step");
-        handles.console.set_hosts(vec![row()]);
-        draw(&mut console);
-        stands(&mut console, "a card leaves");
+        titles(&mut console, Vec::new());
+        stands(&mut console, "a row leaves");
         let presets = crate::screens::bind_preset::BindPreset::new(
             "aa".into(),
             "Desk".into(),

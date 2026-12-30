@@ -201,6 +201,23 @@ pub(crate) fn type_text(text: &mut String, typed: &str, admits: impl Fn(&str, ch
     }
 }
 
+impl Key {
+    /// What it types or does, for a screen reader, with `shift` armed and `layer` on the keys.
+    pub(crate) fn says(self, shift: bool, layer: Layer) -> String {
+        use pf_l10n::{common, console as m};
+        match self {
+            Key::Char(c) if shift => c.to_ascii_uppercase().into(),
+            Key::Char(c) => c.into(),
+            Key::Shift => m::console_key_shift_a11y().into(),
+            Key::Layer if layer == Layer::Letters => m::console_key_symbols_a11y().into(),
+            Key::Layer => m::console_key_letters_a11y().into(),
+            Key::Space => m::console_key_space_a11y().into(),
+            Key::Backspace => common::common_delete().into(),
+            Key::Done => common::common_done().into(),
+        }
+    }
+}
+
 /// One key's face and legend in `r`. Focus is the plate behind it. Armed, Shift's face is
 /// lit and the letters show the capital they would type. The layer key names the other layer.
 /// Done is filled with ink ([`Layer::fills`]).
@@ -246,12 +263,16 @@ pub(crate) fn draw_key(
         Key::Done => {
             let label = pf_l10n::common::common_done();
             let tw = f64::from(word.measure(label));
-            let tick = TICK * k;
-            let x = cx - (tick + TICK_GAP * k + tw) / 2.0;
+            let (tick, gap) = (TICK * k, TICK_GAP * k);
+            // On a narrow screen a long word has the key to itself.
+            if tick + tw + 3.0 * gap > f64::from(r.width()) {
+                return word.mid_centered(canvas, label, cx, cy, ink);
+            }
+            let x = cx - (tick + gap + tw) / 2.0;
             let mid = ((x + tick / 2.0) as f32, cy as f32);
             let check = Icon(pf_client_core::lucide::CHECK);
             draw_icon(canvas, check, mid.0, mid.1, tick as f32, k as f32, ink);
-            word.mid(canvas, label, x + tick + TICK_GAP * k, cy, ink);
+            word.mid(canvas, label, x + tick + gap, cy, ink);
         }
     }
 }

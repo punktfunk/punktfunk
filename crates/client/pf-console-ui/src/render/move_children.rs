@@ -18,9 +18,10 @@ use crate::anim::Spring;
 use skia_safe::Rect;
 use taffy::{NodeId, TraversePartialTree};
 
-/// Each side of a node is rounded to a whole pixel by itself, so one that keeps its place can be a
-/// pixel off. A side that goes less than this goes at once, px.
-const ROUNDED: f64 = 1.5;
+/// A side that goes less than this goes at once, px. A layout rounds each side to a whole pixel, so the
+/// least that one goes is a whole pixel, and that is seen: where a row closes up, one of its nodes can
+/// go by one while those beside it glide.
+const STANDS: f64 = 0.5;
 
 /// What a container held before a layout, and where that itself was.
 pub(super) struct Noted {
@@ -295,7 +296,7 @@ impl Tree {
         let n = self.node(node);
         let grew = [n.rect.width() - was.size.0, n.rect.height() - was.size.1];
         let worded = matches!(n.kind, Kind::Text(..) | Kind::Str(..));
-        let resized = !worded && grew.iter().any(|by| f64::from(by.abs()) >= ROUNDED);
+        let resized = !worded && grew.iter().any(|by| f64::from(by.abs()) >= STANDS);
         let by: [Spring; 4] = std::array::from_fn(|i| {
             // Words are broken for the width that they were laid out in, so they only go along.
             let i = if worded { i % 2 } else { i };
@@ -305,7 +306,7 @@ impl Tree {
             }
         });
         let on_its_way = n.sides_left() != [Spring::default(); 4];
-        let far = |by: &Spring| by.pos.abs() >= ROUNDED || by.vel.abs() >= 1.0;
+        let far = |by: &Spring| by.pos.abs() >= STANDS || by.vel.abs() >= 1.0;
         if on_its_way || (goes && by.iter().any(far)) {
             self.send_out(node, by);
         }

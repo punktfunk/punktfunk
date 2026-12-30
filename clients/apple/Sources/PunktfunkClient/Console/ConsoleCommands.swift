@@ -365,14 +365,16 @@ extension ConsoleModel {
         }
         artTask?.cancel()
         artShown = []
+        shelfArt = nil
         bridge.push(.libraryBegin, "{}")
         // The Running row stands from the shelf's first frame, before the host is asked.
         if let up = nowPlaying.games(for: host) {
             bridge.push(.libraryRunning, ConsoleJSON.runningGames(up))
         }
-        // The session binary's console wakes on the same switch.
-        let autoWake = UserDefaults.standard.object(forKey: DefaultsKey.autoWake) as? Bool
-            ?? SettingDefault.autoWake
+        // The session binary's console wakes on the same switch, and never a host that no probe
+        // has answered for: Home fetches at start, and that is no wish to play.
+        let autoWake = (UserDefaults.standard.object(forKey: DefaultsKey.autoWake) as? Bool
+            ?? SettingDefault.autoWake) && store.probedAsked.contains(host.id)
         // The console plays as a remembered pick only, so its shelf is that profile's.
         let profile = host.pickedProfile.flatMap { $0.remember ? $0.id : nil }
         let events = LibraryLoad.run(
@@ -438,9 +440,36 @@ extension ConsoleModel {
     /// asks the disk cache alone, for a shelf whose host has not answered.
     private func loadArt(_ games: [GameEntry], target: MgmtTarget, cachedOnly: Bool = false) {
         let loader = LibraryArtLoader(target)
+        let titles = games.map { ($0.id, $0.art) }
+        shelfArt = (loader, Dictionary(titles, uniquingKeysWith: { _, last in last }))
         pushArt(games) { url in
             if cachedOnly { return await loader.cached(for: url) }
             return try? await loader.data(for: url)
+        }
+    }
+
+    /// Answers the pages' picture asks from the open shelf, each on a task of its own, so that a
+    /// slow one holds up no other.
+    func answerPictureAsks() {
+        for ask in bridge.pictureAsks() {
+            let serial = fetchSerial
+            let loader = shelfArt?.loader
+            let art = shelfArt?.titles[ask.id]
+            let named: String? =
+                switch ask.kind {
+                case "hero": art?.hero
+                case "header": art?.header
+                default: art?.logo
+                }
+            Task { [weak self] in
+                var bytes: Data?
+                if let loader, let url = named.flatMap({ URL(string: $0) }) {
+                    bytes = try? await loader.data(for: url)
+                }
+                // A newer fetch owns the shelf by now.
+                guard let self, serial == fetchSerial else { return }
+                bridge.picture(id: ask.id, kind: ask.kind, bytes: bytes)
+            }
         }
     }
 

@@ -1,5 +1,4 @@
-//! Every takeover's card and keys, over the connect's phases, the wake, the speed test and
-//! the pad session: which takeover owns the input, what the card draws, and what each key and
+//! Every takeover's card and keys, over the connect's phases, the wake and the pad session: which takeover owns the input, what the card draws, and what each key and
 //! each press does.
 
 use super::launch_hold::{intent, on_shelf};
@@ -17,7 +16,6 @@ type Raise = fn(&mut Shell);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Shape {
     Plain { spinner: bool },
-    Chart,
     Hold,
 }
 
@@ -217,56 +215,6 @@ fn parked(s: &mut Shell) {
     wake(s, true, false);
 }
 
-/// The phase set as a service sets it, with no wall-clock trace: the chart is then the same
-/// in every run.
-fn speed(s: &mut Shell, phase: SpeedPhase) {
-    s.console.set_speed(Some(SpeedStatus {
-        phase,
-        ..SpeedStatus::new("aa11".into(), HOST.into())
-    }));
-    s.sync();
-}
-
-fn testing(s: &mut Shell) {
-    speed(s, SpeedPhase::Connecting);
-}
-
-fn measuring(s: &mut Shell) {
-    speed(s, SpeedPhase::Measuring);
-}
-
-fn speed_failed(s: &mut Shell) {
-    speed(s, SpeedPhase::Failed("refusal".into()));
-}
-
-fn done() -> SpeedPhase {
-    SpeedPhase::Done {
-        throughput_kbps: 100_000,
-        wall: true,
-        clean: None,
-        recommended_kbps: 70_000,
-        findings: Vec::new(),
-    }
-}
-
-fn measured(s: &mut Shell) {
-    speed(s, done());
-}
-
-/// A preset bound to the tested host pins its bitrate: the answer is read-only.
-fn measured_pinned(s: &mut Shell) {
-    let mut rows = hosts();
-    rows[0].bound_preset = Some(crate::model::PresetChip {
-        id: "work".into(),
-        name: "Work".into(),
-        accent: None,
-        bitrate_kbps: Some(20_000),
-        host_screen: None,
-    });
-    s.console.set_hosts(rows);
-    speed(s, done());
-}
-
 /// The pad session's phase set as a service sets it, on the card the shell raised.
 fn pad_session(s: &mut Shell, phase: PadSessionPhase) {
     s.send_cmd(ConsoleCmd::pad_session(&hosts()[0]));
@@ -329,6 +277,8 @@ struct Shows {
 
 fn shows(raise: &[Raise], fonts: &Fonts) -> Shows {
     let (mut s, _bus) = build(raise);
+    // A cover's name is kept as a picture once it is drawn, and is no run from then on.
+    draw(&mut s, fonts);
     crate::textprobe::begin();
     let drawn = draw(&mut s, fonts);
     // A run drawn now lands in the layer the takeover drew in, so it marks that layer.
@@ -371,7 +321,6 @@ fn phase(s: &Shell) -> String {
     };
     let beside = [
         (s.wake.card()).map(|w| if w.timed_out { "parked" } else { "waking" }),
-        s.speed.as_ref().map(|_| "speed"),
         (s.pad_session.as_ref()).map(|p| match p.sound {
             Some(true) => "controller+sound",
             _ => "controller",
@@ -482,7 +431,6 @@ struct Row {
 
 const ESC: &str = "Esc";
 const ENTER: &str = "Enter";
-const FACTS: &str = "PC \u{b7} Steam";
 
 fn plain(spinner: bool) -> Shape {
     Shape::Plain { spinner }
@@ -514,11 +462,11 @@ fn row(
 /// The table. A row's acts read `A`, `B`, `Y`, a press on each legend entry in front, a press
 /// on the card away from its legend, and the right button, each as the phase it leaves.
 ///
-/// A wake or a speed card can be up under any phase: an untagged wake status lands with no
-/// card up, and a link or a redial raises a phase over either card.
+/// A wake's card can be up under any phase: an untagged wake status lands with no card up, and a link
+/// or a redial raises a phase over the card.
 #[rustfmt::skip]
 fn rows() -> Vec<Row> {
-    use pf_l10n::{client as l, common as c, console as cn};
+    use pf_l10n::{client as l, common as c};
     use Takeover as T;
     let cancel = c::common_cancel();
     let close = c::common_close();
@@ -533,10 +481,6 @@ fn rows() -> Vec<Row> {
     };
     let downloading = format!("{} \u{b7} {}", l::lib_hold_downloading(), download.line());
     let died = LaunchVerdict { code: "launch_download_failed".into(), ..Default::default() };
-    let testing_host = cn::console_speedtest_testing(HOST);
-    let chart = ["\u{2014}", "0.8 Mbit/s", "1.5 Mbit/s", "0 s", "2 s"];
-    // A title with no cover keeps its mark on the hold's card.
-    let mark = crate::library::initials(GAME);
     vec![
         row("idle", &[], None, own(&[], &[]), ""),
         row("asking", &[asking], Some(T::Asking), own(&[], &[]),
@@ -562,35 +506,35 @@ fn rows() -> Vec<Row> {
             own(&[plain(true)], &[&pf_client_core::unlock::starting_line(HOST), ESC, cancel]),
             "A - | B idle +CancelConnect | Y - | tap [Back idle +CancelConnect] | elsewhere - | right idle +CancelConnect"),
         row("hold", &[hold], Some(T::Launching),
-            own(&[Shape::Hold], &[&mark, GAME, FACTS, l::lib_hold_connecting(), ESC, cancel]),
+            own(&[Shape::Hold], &[GAME, l::lib_hold_connecting(), HOST, ESC, cancel]),
             "A - | B idle +CancelConnect | Y - | tap [Back idle +CancelConnect] | elsewhere - | right idle +CancelConnect"),
         row("hold, connected", &[hold_up], Some(T::Launching),
-            own(&[Shape::Hold], &[&mark, GAME, FACTS, l::lib_hold_starting(), ENTER, l::lib_hold_show_stream()]),
+            own(&[Shape::Hold], &[GAME, l::lib_hold_starting(), HOST, ENTER, l::lib_hold_show_stream()]),
             "A idle stream +ShowStream | B idle stream +ShowStream | Y - | tap [Confirm idle stream +ShowStream] | elsewhere idle stream +ShowStream | right idle stream +ShowStream"),
         row("hold, window", &[hold_window], Some(T::Launching),
-            own(&[Shape::Hold], &[&mark, GAME, FACTS, l::lib_hold_waiting_window(), ENTER, l::lib_hold_show_stream()]),
+            own(&[Shape::Hold], &[GAME, l::lib_hold_waiting_window(), HOST, ENTER, l::lib_hold_show_stream()]),
             "A idle stream +ShowStream | B idle stream +ShowStream | Y - | tap [Confirm idle stream +ShowStream] | elsewhere idle stream +ShowStream | right idle stream +ShowStream"),
         row("hold, download", &[hold_download], Some(T::Launching),
-            own(&[Shape::Hold], &[&mark, GAME, FACTS, &downloading, l::lib_hold_leaving(), ESC, cancel]),
+            own(&[Shape::Hold], &[GAME, &downloading, HOST, l::lib_hold_leaving(), ESC, cancel]),
             "A - | B idle +CancelConnect | Y - | tap [Back idle +CancelConnect] | elsewhere - | right idle +CancelConnect"),
         // Refused while the dial is out: no desktop to show yet, so B cancels.
         row("hold, refused", &[hold_refused], Some(T::Launching),
-            own(&[Shape::Hold], &[&mark, GAME, FACTS, "refusal", ESC, cancel]),
+            own(&[Shape::Hold], &[GAME, "refusal", ESC, cancel]),
             "A - | B idle +CancelConnect | Y - | tap [Back idle +CancelConnect] | elsewhere - | right idle +CancelConnect"),
         row("hold, connected, refused", &[hold_up_refused], Some(T::Launching),
-            own(&[Shape::Hold], &[&mark, GAME, FACTS, "refusal", ENTER, l::lib_hold_show_desktop()]),
+            own(&[Shape::Hold], &[GAME, "refusal", ENTER, l::lib_hold_show_desktop()]),
             "A idle stream +ShowStream | B idle stream +ShowStream | Y - | tap [Confirm idle stream +ShowStream] | elsewhere idle stream +ShowStream | right idle stream +ShowStream"),
         row("local", &[local], Some(T::Launching),
-            own(&[Shape::Hold], &[&mark, GAME, FACTS, l::lib_hold_starting(), ESC, c::common_back()]),
+            own(&[Shape::Hold], &[GAME, l::lib_hold_starting(), HOST, ESC, c::common_back()]),
             "A - | B watching | Y - | tap [Back watching] | elsewhere - | right watching"),
         row("local, started", &[local_up], Some(T::Launching),
-            own(&[Shape::Hold], &[&mark, GAME, FACTS, l::lib_hold_starting(), ESC, c::common_back()]),
+            own(&[Shape::Hold], &[GAME, l::lib_hold_starting(), HOST, ESC, c::common_back()]),
             "A - | B watching | Y - | tap [Back watching] | elsewhere - | right watching"),
         row("local, refused", &[local_refused], Some(T::Launching),
-            own(&[Shape::Hold], &[&mark, GAME, FACTS, "refusal", ESC, close]),
+            own(&[Shape::Hold], &[GAME, "refusal", ESC, close]),
             "A idle | B idle | Y - | tap [Back idle] | elsewhere idle | right idle"),
         row("local, started, died", &[local_up_died], Some(T::Launching),
-            own(&[Shape::Hold], &[&mark, GAME, FACTS, &died.line(GAME), ESC, close]),
+            own(&[Shape::Hold], &[GAME, &died.line(GAME), ESC, close]),
             "A idle | B idle | Y - | tap [Back idle] | elsewhere idle | right idle"),
         row("watching", &[watching], None, own(&[], &[]), ""),
         row("here", &[here], Some(T::PlayingHere), own(&[], &[]),
@@ -607,22 +551,6 @@ fn rows() -> Vec<Row> {
         row("parked", &[parked], Some(T::Wake),
             own(&[plain(false)], &[&l::dial_wake_parked(OTHER), l::dial_wake_parked_hint(), ENTER, c::common_retry(), ESC, cancel]),
             "A idle waking +Wake | B idle +CancelWake | Y - | tap [Confirm idle waking +Wake, Back idle +CancelWake] | elsewhere - | right idle +CancelWake"),
-        row("testing", &[testing], Some(T::Speed),
-            own(&[plain(true)], &[&testing_host, l::speedtest_connecting(), ESC, cancel]),
-            "A - | B idle | Y - | tap [Back idle] | elsewhere - | right idle"),
-        row("measuring", &[measuring], Some(T::Speed),
-            Draws::Own(vec![Shape::Chart], [&testing_host as &str].into_iter().chain(chart)
-                .chain([l::speedtest_measuring_body(), ESC, cancel]).map(String::from).collect()),
-            "A - | B idle | Y - | tap [Back idle] | elsewhere - | right idle"),
-        row("speed failed", &[speed_failed], Some(T::Speed),
-            own(&[plain(false)], &[&l::speedtest_failed_title(HOST), "refusal", ESC, close]),
-            "A - | B idle | Y - | tap [Back idle] | elsewhere - | right idle"),
-        row("measured", &[measured], Some(T::Speed),
-            own(&[Shape::Chart], &[HOST, "0.0 Mbit/s", "0 s", "2 s", &l::speedtest_recommended_body("70 Mbit/s"), ENTER, l::speedtest_set_default(), ESC, close]),
-            "A idle +toast | B idle | Y - | tap [Confirm idle +toast, Back idle] | elsewhere - | right idle"),
-        row("measured, pinned", &[measured_pinned], Some(T::Speed),
-            own(&[Shape::Chart], &[HOST, "0.0 Mbit/s", "0 s", "2 s", &cn::console_speedtest_preset_sets_body("Work"), ESC, close]),
-            "A - | B idle | Y - | tap [Back idle] | elsewhere - | right idle"),
         // The dial's B cancels it. Live, the pads play on the host: keys leave, B does not.
         row("controller, dialing", &[pad_dialing], Some(T::Controller),
             own(&[plain(true)], &[&connecting_to, l::dial_connecting_detail(), ESC, cancel]),
@@ -640,103 +568,31 @@ fn rows() -> Vec<Row> {
         row("controller, sound on", &[pad_sound_on], Some(T::Controller),
             own(&[plain(false)], &[&l::controller_connected(HOST), &format!("{LEAVE}\n{}", l::controller_sound_on_press(HOST)), ENTER, l::controller_sound_turn_off(), ESC, c::common_disconnect()]),
             "A idle controller | B idle | Y - | tap [Confirm idle controller, Back idle] | elsewhere idle controller | right idle"),
-        row("measuring + controller", &[measuring, pad_live], Some(T::Speed), Draws::Like(&["measuring"]),
-            "A - | B idle controller | Y - | tap [Back idle controller] | elsewhere - | right idle controller"),
-        row("parked + measuring", &[parked, measuring], Some(T::Wake), Draws::Like(&["parked"]),
-            "A idle waking speed +Wake | B idle speed +CancelWake | Y - | tap [Confirm idle waking speed +Wake, Back idle speed +CancelWake] | elsewhere - | right idle speed +CancelWake"),
-        row("parked + speed failed", &[parked, speed_failed], Some(T::Wake), Draws::Like(&["parked"]),
-            "A idle waking speed +Wake | B idle speed +CancelWake | Y - | tap [Confirm idle waking speed +Wake, Back idle speed +CancelWake] | elsewhere - | right idle speed +CancelWake"),
-        // An ask with no card of its own: the wake's or the speed test's card is up, and the
-        // legend drawn is not the keys taken. They are the ask's.
+        // An ask with no card of its own: the wake's card is up, and the legend drawn is not the keys
+        // taken. They are the ask's.
         row("asking + parked", &[asking, parked], Some(T::Asking), Draws::Like(&["parked"]),
             "A - | B idle parked | Y - | tap [Confirm -, Back idle parked] | elsewhere - | right idle parked"),
-        row("asking + parked + measuring", &[asking, parked, measuring], Some(T::Asking), Draws::Like(&["parked"]),
-            "A - | B idle parked speed | Y - | tap [Confirm -, Back idle parked speed] | elsewhere - | right idle parked speed"),
-        row("asking + parked + speed failed", &[asking, parked, speed_failed], Some(T::Asking), Draws::Like(&["parked"]),
-            "A - | B idle parked speed | Y - | tap [Confirm -, Back idle parked speed] | elsewhere - | right idle parked speed"),
-        row("asking + measuring", &[asking, measuring], Some(T::Asking), Draws::Like(&["measuring"]),
-            "A - | B idle speed | Y - | tap [Back idle speed] | elsewhere - | right idle speed"),
-        row("asking + speed failed", &[asking, speed_failed], Some(T::Asking), Draws::Like(&["speed failed"]),
-            "A - | B idle speed | Y - | tap [Back idle speed] | elsewhere - | right idle speed"),
         row("asking+card + parked", &[asking_card, parked], Some(T::Asking), Draws::Like(&["asking+card"]),
             "A - | B idle parked | Y - | tap [Back idle parked] | elsewhere - | right idle parked"),
-        row("asking+card + parked + measuring", &[asking_card, parked, measuring], Some(T::Asking), Draws::Like(&["asking+card"]),
-            "A - | B idle parked speed | Y - | tap [Back idle parked speed] | elsewhere - | right idle parked speed"),
-        row("asking+card + parked + speed failed", &[asking_card, parked, speed_failed], Some(T::Asking), Draws::Like(&["asking+card"]),
-            "A - | B idle parked speed | Y - | tap [Back idle parked speed] | elsewhere - | right idle parked speed"),
-        row("asking+card + measuring", &[asking_card, measuring], Some(T::Asking), Draws::Like(&["asking+card"]),
-            "A - | B idle speed | Y - | tap [Back idle speed] | elsewhere - | right idle speed"),
-        row("asking+card + speed failed", &[asking_card, speed_failed], Some(T::Asking), Draws::Like(&["asking+card"]),
-            "A - | B idle speed | Y - | tap [Back idle speed] | elsewhere - | right idle speed"),
         row("seat + parked", &[seat, parked], Some(T::SeatWait), Draws::Like(&["seat"]),
             "A - | B idle parked | Y - | tap [Back idle parked] | elsewhere - | right idle parked"),
-        row("seat + parked + measuring", &[seat, parked, measuring], Some(T::SeatWait), Draws::Like(&["seat"]),
-            "A - | B idle parked speed | Y - | tap [Back idle parked speed] | elsewhere - | right idle parked speed"),
-        row("seat + parked + speed failed", &[seat, parked, speed_failed], Some(T::SeatWait), Draws::Like(&["seat"]),
-            "A - | B idle parked speed | Y - | tap [Back idle parked speed] | elsewhere - | right idle parked speed"),
-        // A test measuring under the wait keeps its chart for its own card.
-        row("seat + measuring", &[seat, measuring], Some(T::SeatWait), Draws::Like(&["seat"]),
-            "A - | B idle speed | Y - | tap [Back idle speed] | elsewhere - | right idle speed"),
-        row("seat + speed failed", &[seat, speed_failed], Some(T::SeatWait), Draws::Like(&["seat"]),
-            "A - | B idle speed | Y - | tap [Back idle speed] | elsewhere - | right idle speed"),
         row("connecting + parked", &[connecting, parked], Some(T::Connecting), Draws::Like(&["connecting"]),
             "A - | B idle parked +CancelConnect | Y - | tap [Back idle parked +CancelConnect] | elsewhere - | right idle parked +CancelConnect"),
-        row("connecting + parked + measuring", &[connecting, parked, measuring], Some(T::Connecting), Draws::Like(&["connecting"]),
-            "A - | B idle parked speed +CancelConnect | Y - | tap [Back idle parked speed +CancelConnect] | elsewhere - | right idle parked speed +CancelConnect"),
-        row("connecting + parked + speed failed", &[connecting, parked, speed_failed], Some(T::Connecting), Draws::Like(&["connecting"]),
-            "A - | B idle parked speed +CancelConnect | Y - | tap [Back idle parked speed +CancelConnect] | elsewhere - | right idle parked speed +CancelConnect"),
-        row("connecting + measuring", &[connecting, measuring], Some(T::Connecting), Draws::Like(&["connecting"]),
-            "A - | B idle speed +CancelConnect | Y - | tap [Back idle speed +CancelConnect] | elsewhere - | right idle speed +CancelConnect"),
-        row("connecting + speed failed", &[connecting, speed_failed], Some(T::Connecting), Draws::Like(&["connecting"]),
-            "A - | B idle speed +CancelConnect | Y - | tap [Back idle speed +CancelConnect] | elsewhere - | right idle speed +CancelConnect"),
         // The hold draws over the card raised under it.
         row("hold + parked", &[hold, parked], Some(T::Launching), Draws::Like(&["parked", "hold"]),
             "A - | B idle parked +CancelConnect | Y - | tap [Back idle parked +CancelConnect] | elsewhere - | right idle parked +CancelConnect"),
-        row("hold + parked + measuring", &[hold, parked, measuring], Some(T::Launching), Draws::Like(&["parked", "hold"]),
-            "A - | B idle parked speed +CancelConnect | Y - | tap [Back idle parked speed +CancelConnect] | elsewhere - | right idle parked speed +CancelConnect"),
-        row("hold + parked + speed failed", &[hold, parked, speed_failed], Some(T::Launching), Draws::Like(&["parked", "hold"]),
-            "A - | B idle parked speed +CancelConnect | Y - | tap [Back idle parked speed +CancelConnect] | elsewhere - | right idle parked speed +CancelConnect"),
-        row("hold + measuring", &[hold, measuring], Some(T::Launching), Draws::Like(&["measuring", "hold"]),
-            "A - | B idle speed +CancelConnect | Y - | tap [Back idle speed +CancelConnect] | elsewhere - | right idle speed +CancelConnect"),
-        row("hold + speed failed", &[hold, speed_failed], Some(T::Launching), Draws::Like(&["speed failed", "hold"]),
-            "A - | B idle speed +CancelConnect | Y - | tap [Back idle speed +CancelConnect] | elsewhere - | right idle speed +CancelConnect"),
         row("watching + parked", &[watching, parked], Some(T::Wake), Draws::Like(&["parked"]),
             "A watching waking +Wake | B watching +CancelWake | Y - | tap [Confirm watching waking +Wake, Back watching +CancelWake] | elsewhere - | right watching +CancelWake"),
-        row("watching + parked + measuring", &[watching, parked, measuring], Some(T::Wake), Draws::Like(&["parked"]),
-            "A watching waking speed +Wake | B watching speed +CancelWake | Y - | tap [Confirm watching waking speed +Wake, Back watching speed +CancelWake] | elsewhere - | right watching speed +CancelWake"),
-        row("watching + parked + speed failed", &[watching, parked, speed_failed], Some(T::Wake), Draws::Like(&["parked"]),
-            "A watching waking speed +Wake | B watching speed +CancelWake | Y - | tap [Confirm watching waking speed +Wake, Back watching speed +CancelWake] | elsewhere - | right watching speed +CancelWake"),
-        row("watching + measuring", &[watching, measuring], Some(T::Speed), Draws::Like(&["measuring"]),
-            "A - | B watching | Y - | tap [Back watching] | elsewhere - | right watching"),
-        row("watching + speed failed", &[watching, speed_failed], Some(T::Speed), Draws::Like(&["speed failed"]),
-            "A - | B watching | Y - | tap [Back watching] | elsewhere - | right watching"),
         // A title playing here with the console let go: a card raised beside it is drawn, and
         // the legend drawn is not the keys taken. No key acts.
         row("here + parked", &[here, parked], Some(T::PlayingHere), Draws::Like(&["parked"]),
             "A - | B - | Y - | tap [Confirm -, Back -] | elsewhere - | right -"),
-        row("here + parked + measuring", &[here, parked, measuring], Some(T::PlayingHere), Draws::Like(&["parked"]),
-            "A - | B - | Y - | tap [Confirm -, Back -] | elsewhere - | right -"),
-        row("here + parked + speed failed", &[here, parked, speed_failed], Some(T::PlayingHere), Draws::Like(&["parked"]),
-            "A - | B - | Y - | tap [Confirm -, Back -] | elsewhere - | right -"),
-        row("here + measuring", &[here, measuring], Some(T::PlayingHere), Draws::Like(&["measuring"]),
-            "A - | B - | Y - | tap [Back -] | elsewhere - | right -"),
-        row("here + speed failed", &[here, speed_failed], Some(T::PlayingHere), Draws::Like(&["speed failed"]),
-            "A - | B - | Y - | tap [Back -] | elsewhere - | right -"),
         row("here+card + parked", &[here_card, parked], Some(T::PlayingHere), Draws::Like(&["here+card"]),
-            "A - +EndGame | B - | Y - | tap [Confirm - +EndGame] | elsewhere - | right -"),
-        row("here+card + parked + measuring", &[here_card, parked, measuring], Some(T::PlayingHere), Draws::Like(&["here+card"]),
-            "A - +EndGame | B - | Y - | tap [Confirm - +EndGame] | elsewhere - | right -"),
-        row("here+card + parked + speed failed", &[here_card, parked, speed_failed], Some(T::PlayingHere), Draws::Like(&["here+card"]),
-            "A - +EndGame | B - | Y - | tap [Confirm - +EndGame] | elsewhere - | right -"),
-        // A test measuring under the card keeps its chart for its own card.
-        row("here+card + measuring", &[here_card, measuring], Some(T::PlayingHere), Draws::Like(&["here+card"]),
-            "A - +EndGame | B - | Y - | tap [Confirm - +EndGame] | elsewhere - | right -"),
-        row("here+card + speed failed", &[here_card, speed_failed], Some(T::PlayingHere), Draws::Like(&["here+card"]),
             "A - +EndGame | B - | Y - | tap [Confirm - +EndGame] | elsewhere - | right -"),
     ]
 }
 
-/// Each state of the connect, alone and under a wake or a speed test the service raised:
+/// Each state of the connect, alone and under a wake the service raised:
 /// who owns the input, what the takeover draws, and what each key, each press on a drawn
 /// legend entry, a press elsewhere and the right button do.
 #[test]
@@ -785,7 +641,7 @@ fn every_takeover_draws_its_card_and_takes_its_keys() {
 /// owns the input, and a host stops the text input it keeps up for an open field.
 #[test]
 fn a_field_under_a_takeover_takes_nothing_typed() {
-    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), naming()]);
     let typed = |s: &Shell| {
         let field = s.stack.last().and_then(|top| top.view().edit_field());
         field.map(|f| f.text).unwrap_or_default()
@@ -937,4 +793,43 @@ fn leaving_the_controller_card_names_its_pad_session() {
     s.close_pad_session();
     assert_eq!(bus.drain(), vec![ConsoleCmd::LeavePadSession { req }]);
     assert!(s.pad_session.is_none());
+}
+
+/// A takeover that ends fades out over the page, as it came. Its card has no keys then and takes no input.
+/// A takeover that comes meanwhile goes on from there, and a stream ends it at once.
+#[test]
+fn the_card_of_a_takeover_leaves_as_it_came() {
+    let (mut s, _console) = super::bar::console(super::bar::home(), 1);
+    super::bar::settle(&mut s);
+    let d = Dump::blind((SIZE.0 as i32, SIZE.1 as i32), None);
+    let up = |s: &mut Shell| {
+        super::bar::draw(s, &d, &mut d.surface(), 1);
+        let shown = s.picture.shown();
+        let card = shown.as_ref().unwrap().card.as_ref();
+        card.map(|card| (card.appear, card.keys.len()))
+    };
+    let end = |s: &mut Shell| s.connect = Connect::Idle;
+    connecting(&mut s);
+    assert_eq!((0..60).filter_map(|_| up(&mut s)).last().unwrap().1, 1);
+    end(&mut s);
+    let mut was = 1.0;
+    for n in 0..5 {
+        let (now, keys) = up(&mut s).expect("it is still there");
+        assert!(now < was && now > 0.1, "{n}: {now} after {was}");
+        assert_eq!((keys, s.takeover()), (0, None));
+        was = now;
+    }
+    connecting(&mut s);
+    assert!(up(&mut s).unwrap().0 > was, "it turns round");
+    end(&mut s);
+    assert!(
+        (0..60).any(|_| up(&mut s).is_none()),
+        "it is gone in the end"
+    );
+    connecting(&mut s);
+    super::bar::settle(&mut s);
+    end(&mut s);
+    s.enter_stream();
+    s.in_stream = false;
+    assert_eq!(up(&mut s), None, "nothing of it is left after a stream");
 }

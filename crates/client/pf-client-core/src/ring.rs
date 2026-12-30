@@ -2,6 +2,8 @@
 //! back, facts the slots draw from, and the 100 % geometry every editor uses.
 //! Pin: `design/touch-client-overlay.md`.
 
+use punktfunk_core::hud::{Hdr, StatsSnapshot};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RingInput {
     /// `progress` 0…1; `x`/`y` are window pixels of the twist centroid.
@@ -161,6 +163,26 @@ mod geometry_tests {
     }
 }
 
+/// What the statistics overlay last read of the stream. `None` is not known yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Measured {
+    /// The picture is on the screen in HDR.
+    pub hdr: bool,
+    pub bitrate_kbps: Option<u32>,
+    pub latency_us: Option<u32>,
+}
+
+impl From<&StatsSnapshot> for Measured {
+    fn from(s: &StatsSnapshot) -> Measured {
+        Measured {
+            hdr: s.hdr == Hdr::Hdr,
+            // A window without a picture measured no rate.
+            bitrate_kbps: (s.bytes > 0).then(|| (s.mbps() * 1000.0) as u32),
+            latency_us: s.latency_us(),
+        }
+    }
+}
+
 /// Per-frame session facts the slots show and gate on.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RingFacts {
@@ -194,6 +216,7 @@ pub struct RingFacts {
     /// Live `(w, h, hz)`. `native_mode` is the Welcome native.
     pub mode: (u32, u32, u32),
     pub native_mode: (u32, u32, u32),
+    pub measured: Measured,
     /// Host identity for pre-fetched actions; `fp_hex` is the pinned fingerprint.
     pub addr: String,
     pub mgmt_port: u16,
@@ -204,4 +227,34 @@ pub struct RingFacts {
     pub streamed_game: Option<(String, String)>,
     /// A file send to the host is running: the sheet offers to stop it.
     pub sending: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use punktfunk_core::hud::Summary;
+
+    /// The first window of a stream has measured nothing, and a tone-mapped picture is no HDR one.
+    #[test]
+    fn a_stream_says_only_what_it_measured() {
+        let mut s = StatsSnapshot {
+            window_ms: 1000,
+            hdr: Hdr::ToneMapped,
+            ..StatsSnapshot::default()
+        };
+        assert_eq!(Measured::from(&s), Measured::default());
+        s.hdr = Hdr::Hdr;
+        s.bytes = 4_750_000;
+        s.e2e = Summary {
+            n: 60,
+            p50_us: 6_200,
+            ..Summary::default()
+        };
+        let all = Measured {
+            hdr: true,
+            bitrate_kbps: Some(38_000),
+            latency_us: Some(6_200),
+        };
+        assert_eq!(Measured::from(&s), all);
+    }
 }

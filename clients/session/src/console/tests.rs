@@ -213,6 +213,41 @@ fn presence_comes_from_the_sweep_and_waking_needs_a_mac() {
     assert_eq!((r[0].online, r[0].can_wake), (true, false));
 }
 
+/// A host is neither up nor asleep until a sweep asked it, its pinned card with it. One that is only
+/// ever joined, or is this device's own, waits for no answer.
+#[test]
+fn a_host_that_no_sweep_asked_is_not_said_to_sleep() {
+    let row = |key: String| HostRow {
+        key,
+        addr: "10.0.0.2".into(),
+        can_wake: true,
+        ..HostRow::default()
+    };
+    let mut joined = row(fp('c'));
+    joined.invite_ended = Some(false);
+    let mut own = row(fp('d'));
+    own.local = true;
+    let mut rows = [
+        row(fp('a')),
+        row(format!("{}\0couch", fp('a'))),
+        joined,
+        own,
+    ];
+    let looks = |rows: &[HostRow]| {
+        rows.iter()
+            .map(|r| (r.unasked, r.can_wake))
+            .collect::<Vec<_>>()
+    };
+    let mut swept = trust::Presence::default();
+    mark_unasked(&mut rows, &swept);
+    let (unknown, known) = ((true, false), (false, true));
+    assert_eq!(looks(&rows), [unknown, unknown, known, known]);
+    swept.note(CardKey::parse(&fp('a')), false);
+    rows.iter_mut().for_each(|r| r.can_wake = true);
+    mark_unasked(&mut rows, &swept);
+    assert_eq!(looks(&rows), [known; 4]);
+}
+
 /// The host that answered at loopback as itself is this device's own: its row says so, saved
 /// or only advertised, and a sleeping one is never offered a wake from here.
 #[test]
@@ -504,6 +539,7 @@ fn service_of(consoles: Vec<ConsoleHandles>) -> ServiceState {
         pairing: None,
         discovered: discovery::Adverts::default(),
         swept: Arc::default(),
+        heard: Arc::default(),
         probe_inflight: Arc::default(),
         power_asked: Arc::default(),
         power_inflight: Arc::default(),
@@ -537,6 +573,7 @@ fn open_shelf(library: &LibraryShared, req: &RequestKey) {
         art: Default::default(),
         age_ratings: Vec::new(),
         stats: None,
+        first_seen_unix_ms: None,
         running: false,
         endable: false,
         resumable: false,

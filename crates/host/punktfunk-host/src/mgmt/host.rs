@@ -52,6 +52,16 @@ pub(crate) struct HostInfo {
     /// Codecs this host can encode (`Resolved::wire_caps`, not the compile-time list). Empty
     /// on a door.
     codecs: Vec<ApiCodec>,
+    /// Name of the GPU: the one a running session encodes on, else the one the next opens on.
+    /// Absent on a door and on a box with none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = String, required = false)]
+    gpu: Option<String>,
+    /// The encoder of the running session, else of the last one since the host started, such as
+    /// `nvenc`, `vaapi-native` or `software`. Absent before the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = String, required = false)]
+    encoder: Option<String>,
     /// GameStream/Moonlight-compat planes are running (`--gamestream`). `false` is the default (native only).
     gamestream: bool,
     /// This host is the door (Linux, **Reachable without logging in**): a system service that
@@ -754,6 +764,16 @@ fn probe_door<T: Clone>(last: &DoorProbe<T>, probe: impl FnOnce() -> Option<T>) 
     answer
 }
 
+/// The GPU's name and the encoder for [`HostInfo`], from the live-session record.
+fn encoding_facts() -> (Option<String>, Option<String>) {
+    let record = pf_gpu::active();
+    let gpu = match &record {
+        Some((gpu, sessions)) if *sessions > 0 => Some(gpu.name.clone()),
+        _ => pf_gpu::selected_gpu().map(|sel| sel.info.name),
+    };
+    (gpu, record.map(|(gpu, _)| gpu.backend.to_string()))
+}
+
 /// Host identity and capabilities
 #[utoipa::path(
     get,
@@ -800,6 +820,14 @@ pub(crate) async fn get_host_info(
             .unwrap_or_default()
     };
     let gs = st.gamestream_enabled || owner_gamestream(&st, lane).await;
+    // Naming the GPU can ask the driver: off the async workers. A door encodes nothing.
+    let (gpu, encoder) = if pf_paths::seat::role().is_door() {
+        (None, None)
+    } else {
+        tokio::task::spawn_blocking(encoding_facts)
+            .await
+            .unwrap_or_default()
+    };
     Json(HostInfo {
         hostname: h.hostname.clone(),
         uniqueid: h.uniqueid.clone(),
@@ -823,6 +851,8 @@ pub(crate) async fn get_host_info(
             .map(|(_, codec)| codec)
             .collect()
         },
+        gpu,
+        encoder,
         gamestream: gs,
         door: pf_paths::seat::role().is_door(),
         door_unavailable_code: door_unavailable.as_ref().and_then(|e| e.code.clone()),

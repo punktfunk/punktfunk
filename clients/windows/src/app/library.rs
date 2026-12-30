@@ -1981,6 +1981,7 @@ mod tests {
             age_ratings: Vec::new(),
             role: None,
             icon: None,
+            first_seen_unix_ms: None,
             stats: None,
         }
     }

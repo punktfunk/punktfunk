@@ -390,6 +390,7 @@ mod tests {
                 last_run_ms: 0,
                 launch_count: 1,
             }),
+            first_seen_unix_ms: None,
         }
     }
 

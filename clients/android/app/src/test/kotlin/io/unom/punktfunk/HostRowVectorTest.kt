@@ -145,6 +145,17 @@ class HostRowVectorTest {
         assertEquals("second", rows.getJSONObject(1).getJSONObject("pin").getString("host_screen"))
     }
 
+    /** A host no sweep has asked says so, and is not called asleep. */
+    @Test
+    fun aHostNotYetAskedSaysUnasked() {
+        val desk = KnownHost("10.0.0.2", 9777, "Desk", "ab12", paired = true, mac = listOf("aa:bb:cc:dd:ee:ff"))
+        val row = JSONArray(
+            ConsoleJson.hostRows(listOf(desk), emptyList(), emptySet(), emptyList(), true, asked = emptySet()),
+        ).getJSONObject(0)
+        assertEquals(true, row.getBoolean("unasked"))
+        assertEquals(false, row.getBoolean("can_wake"))
+    }
+
     /** The game this device left running rides the host's row and its pinned card's. */
     @Test
     fun aRowNamesTheGameThisDeviceCanResume() {

@@ -605,6 +605,11 @@ impl StatsSnapshot {
         self.bytes as f64 * 8.0 / 1e6 / self.secs()
     }
 
+    /// The headline latency, the median. `None` while no stage up to a picture is measured.
+    pub fn latency_us(&self) -> Option<u32> {
+        headline(self).map(|(p50, _, _)| p50)
+    }
+
     /// `lost / (received + lost)`, percent.
     pub fn lost_pct(&self) -> f64 {
         pct(self.lost, self.received.saturating_add(self.lost))

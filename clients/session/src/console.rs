@@ -35,6 +35,7 @@ use pf_console_ui::{
 };
 use pf_presenter::overlay::OverlayAction;
 use pf_presenter::ActionOutcome;
+use pictures::Pictures;
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -553,6 +554,7 @@ impl Service {
                     pairing,
                     discovered: discovery::Adverts::default(),
                     swept: Arc::default(),
+                    heard: Arc::default(),
                     probe_inflight: Arc::new(AtomicBool::new(false)),
                     power_asked: Arc::default(),
                     power_inflight: Arc::default(),
@@ -648,9 +650,11 @@ struct ServiceState {
     /// Bluetooth, where this session pairs controllers.
     pairing: Option<crate::pairing::Pairing>,
     discovered: discovery::Adverts,
-    /// The last sweep's answers, and the `--browse` seed's key when it answered at its address.
-    /// Written by the sweep's thread.
-    swept: Arc<Mutex<(trust::Presence, Option<CardKey>)>>,
+    /// The hosts' last answers, the `--browse` seed's among them. Written by the sweep's threads,
+    /// each host's as it answers.
+    swept: Arc<Mutex<trust::Presence>>,
+    /// A sweep heard something new: the rows are due.
+    heard: Arc<AtomicBool>,
     probe_inflight: Arc<AtomicBool>,
     /// The system is asked what the device's power may do. Not the sweep's thread: a system that
     /// doesn't answer holds up no host's presence.
@@ -827,6 +831,7 @@ impl ServiceState {
             if let Some(said) = self.pairing.as_mut().and_then(|p| p.publish(asker)) {
                 asker.set_notice(said);
             }
+            dirty |= self.heard.swap(false, Ordering::SeqCst);
             let streaming = self.hosts_asleep();
             self.updater.tick(self.any_streams());
             let probe_due = !streaming && self.to_probe().is_zero();
@@ -943,7 +948,8 @@ impl ServiceState {
                 mgmt,
                 fp_hex,
                 req,
-            } => self.fetch_library(to, addr, port, mgmt, fp_hex, req),
+                profile,
+            } => self.fetch_library(to, addr, port, mgmt, (fp_hex, profile), req),
             ConsoleCmd::RefreshRunning { addr, mgmt, fp_hex } => {
                 self.refresh_running(to, addr, mgmt, fp_hex);
             }
@@ -984,9 +990,10 @@ impl ServiceState {
                 port,
                 fp_hex,
                 host_name,
+                profile,
             } => {
                 let side = self.consoles[at].side;
-                self.pad_session(to, side, req, addr, port, fp_hex, host_name);
+                self.pad_session(to, side, req, addr, port, (fp_hex, profile), host_name);
             }
             // The pad session's worker ends it when it sees its takeover gone.
             ConsoleCmd::LeavePadSession { .. } => {}
@@ -1203,24 +1210,22 @@ impl ServiceState {
         addr: String,
         port: u16,
         mgmt: u16,
-        fp_hex: String,
+        (fp_hex, profile): (String, Option<String>),
         req: RequestKey,
     ) {
         // Opening a library is the earliest signal that somebody intends to play, so the box
         // is woken HERE, not at connect time, with the MACs of the record the pin names, else
         // of the placeholder at `addr:port`. Empty with auto-wake off or no MAC on record: the
-        // fetch then asks once instead of retrying across a boot.
+        // fetch then asks once instead of retrying across a boot. So it does for a host that no
+        // sweep has asked: Home fetches at start, and that is no wish to play.
         let known = trust::KnownHosts::load();
         let host = known.resolve(Some(&fp_hex), &addr, port);
+        let asked = |h: &&trust::KnownHost| self.swept.lock().unwrap().asked(&h.card_key());
         let macs = host
+            .filter(asked)
             .filter(|_| trust::Settings::load().auto_wake)
             .map(|h| h.mac.clone())
             .unwrap_or_default();
-        // The console plays as a remembered pick only, so its shelf is that profile's.
-        let profile = host
-            .and_then(|h| h.profile.as_ref())
-            .filter(|p| p.remember)
-            .map(|p| p.id.clone());
         spawn_fetch(
             to.library.clone(),
             addr,
@@ -1439,7 +1444,7 @@ impl ServiceState {
     /// The controllers of `side` play on a host with no picture, until the console drops the
     /// takeover of `req` or the host ends the session. A worker like the speed test's: the
     /// shell raised the takeover, and this advances it and holds the session. A refusal is a
-    /// notice. The dial follows the profile this device remembers for the host. The card's
+    /// notice. The dial is as `profile`, whom that side plays as on the host. The card's
     /// switch for the host's sound shows once the host turns out to send it.
     #[allow(clippy::too_many_arguments)]
     fn pad_session(
@@ -1449,7 +1454,7 @@ impl ServiceState {
         req: RequestKey,
         addr: String,
         port: u16,
-        fp_hex: String,
+        (fp_hex, profile): (String, Option<String>),
         host_name: String,
     ) {
         use pf_client_core::pad_session::{connect, HostSound, PadDial};
@@ -1476,9 +1481,6 @@ impl ServiceState {
             let (settings, _) = trust::effective_settings(Some(&fp_hex), &addr, port, None, None);
             let (kind, leave) = pad_session_setup(&gamepad, side, &settings);
             let sound = pf_client_core::pad_session::PadSound::of(&settings);
-            let remembered = saved
-                .and_then(|h| h.profile.as_ref())
-                .filter(|p| p.remember);
             let dial = PadDial {
                 host: addr,
                 port,
@@ -1486,7 +1488,7 @@ impl ServiceState {
                 // Only a paired card offers this, so the host has a record.
                 advert_pq: None,
                 identity,
-                profile: remembered.map(|p| p.id.clone()),
+                profile,
                 gamepad: kind,
                 sound,
                 join,
@@ -2109,16 +2111,28 @@ impl ServiceState {
     }
 
     /// One reachability sweep, at most one in flight: [`trust::sweep`], then the `--browse` seed
-    /// while it is listed, which is neither saved nor advertised, asked at its address. Each
-    /// answer replaces the last sweep's.
+    /// while it is listed, which is neither saved nor advertised, asked at its address. A paired
+    /// host's answer is taken as it comes, and the sweep's as a whole replaces the last one's.
     fn sweep(&self, rows: &[HostRow]) {
         let seed = (self.seed.clone()).filter(|s| rows.iter().any(|r| r.key == s.key));
         let (known, adverts) = (trust::KnownHosts::load(), self.discovered.clone());
-        let swept = self.swept.clone();
+        let (swept, heard) = (self.swept.clone(), self.heard.clone());
+        let bus = self.consoles[0].handles.bus.clone();
         InFlight::run(&self.probe_inflight, "punktfunk-probe", move || {
-            swept.lock().unwrap().0 = trust::sweep(&known, &adverts);
-            let up = seed.filter(|s| trust::probe_one(&s.addr, s.port, "", trust::PROBE_TIMEOUT));
-            swept.lock().unwrap().1 = up.map(|s| CardKey::parse(&s.key));
+            let tell = |key, up| {
+                if swept.lock().unwrap().note(key, up) {
+                    heard.store(true, Ordering::SeqCst);
+                    bus.nudge();
+                }
+            };
+            let mut all = trust::sweep_each(&known, &adverts, &tell);
+            if let Some(s) = seed {
+                let up = trust::probe_one(&s.addr, s.port, "", trust::PROBE_TIMEOUT);
+                all.note(CardKey::parse(&s.key), up);
+            }
+            *swept.lock().unwrap() = all;
+            heard.store(true, Ordering::SeqCst);
+            bus.nudge();
         });
     }
 
@@ -2181,16 +2195,27 @@ impl ServiceState {
     fn rows(&mut self) -> Vec<HostRow> {
         self.learn_due |= self.stores.refresh();
         let swept = self.swept.lock().unwrap();
-        let (presence, seed_up) = &*swept;
-        build_rows(
+        let mut rows = build_rows(
             &self.stores.known,
             &self.stores.catalog,
             &self.discovered,
-            |key| presence.online(key) || seed_up.as_ref() == Some(key),
+            |key| swept.online(key),
             self.seed.as_ref(),
             trust::local::is_this_device,
             self.stores.settings.auto_wake,
-        )
+        );
+        mark_unasked(&mut rows, &swept);
+        rows
+    }
+}
+
+/// Says of each row whether its host has yet to be asked ([`HostRow::unasked`]). One with an invite
+/// or no address never is, and this device's own needs no answer.
+fn mark_unasked(rows: &mut [HostRow], swept: &trust::Presence) {
+    for r in rows {
+        let asks = r.invite_ended.is_none() && !r.addr.is_empty() && !r.local;
+        r.unasked = asks && !r.online && !swept.asked(&CardKey::parse(r.host_key()));
+        r.can_wake &= !r.unasked;
     }
 }
 
@@ -2370,7 +2395,8 @@ fn stream_port(fp_hex: &str) -> u16 {
 /// host and keep it asked across its boot. A cached shelf outranks a failure: the titles stay,
 /// marked offline, and a launch wakes and dials the host on its own. A live shelf is then
 /// watched ([`library::watch_shelf`]) until a newer fetch owns the model: each change replaces
-/// the titles in place and fetches posters for the new ones.
+/// the titles in place and fetches posters for the new ones. The other pictures are fetched as
+/// pages ask for them ([`Pictures`]), from the first titles on.
 fn spawn_fetch(
     shared: LibraryShared,
     addr: String,
@@ -2394,6 +2420,7 @@ fn spawn_fetch(
             let mut host = HostTarget::typed(String::new(), addr.clone(), port).dialing(&fp_hex);
             (host.mgmt_port, host.mac) = (Some(mgmt), macs);
             let wake = !host.mac.is_empty();
+            let pictures = Pictures::new(&shared, req.epoch, host.api(&identity));
             // The titles the covers are for: the host's, else the cached ones a silent host left.
             let mut shelf = Vec::new();
             let seq = library::open_shelf(&host, profile.as_deref(), &identity, wake, |step| {
@@ -2402,11 +2429,13 @@ fn spawn_fetch(
                 }
                 match step {
                     ShelfStep::Cached(games) => {
+                        pictures.show(games);
                         shared.set_games_cached(&req, to_model(games));
                         shelf = games.to_vec();
                     }
                     ShelfStep::Waking => shared.set_stale(pf_console_ui::Stale::Waking),
                     ShelfStep::Live(games) => {
+                        pictures.show(games);
                         shared.set_games(&req, to_model(games));
                         shelf = games.to_vec();
                     }
@@ -2440,6 +2469,7 @@ fn spawn_fetch(
             let mut shown: HashSet<String> = shelf.into_iter().map(|g| g.id).collect();
             let profile = profile.as_deref();
             library::watch_shelf(&host, profile, &identity, since, mine, |games| {
+                pictures.show(games);
                 shared.set_games(&req, to_model(games));
                 let new: Vec<_> = (games.iter())
                     .filter(|g| !shown.contains(&g.id))
@@ -2478,41 +2508,8 @@ fn push_posters(
     mine()
 }
 
-/// The wire catalog in the shell's own terms.
-///
-/// One conversion, because there are four callers (a live fetch, a cached one, the hidden
-/// shelf and the dev hook) and one that quietly dropped a field would be a shelf missing its
-/// launcher grouping or its platform line on one path only.
-///
-/// `running` is deliberately NOT derived here: it is host state that arrives from `/status`,
-/// separately and later, and the catalog this reads from is the same shape that gets written to
-/// the disk cache. Seeding it from a catalog would be how a cached shelf comes back claiming a
-/// game is up because it was up the last time anybody looked.
 fn to_model(games: &[library::GameEntry]) -> Vec<LibraryGame> {
-    games
-        .iter()
-        .map(|g| LibraryGame {
-            id: g.id.clone(),
-            title: g.title.clone(),
-            store: g.store.clone(),
-            launcher: g.is_launcher(),
-            icon: g.icon_token().unwrap_or_default().to_string(),
-            platform: g.platform.clone(),
-            developer: g.developer.clone(),
-            year: g.release_year,
-            genres: g.genres.clone(),
-            description: g.description.clone(),
-            players: g.players,
-            art: g.art.clone(),
-            age_ratings: g.age_ratings.clone(),
-            stats: g.stats,
-            running: false,
-            endable: false,
-            resumable: false,
-            install: g.install.clone().map(Into::into),
-            overrides: g.overrides.clone(),
-        })
-        .collect()
+    games.iter().map(LibraryGame::from).collect()
 }
 
 /// The input test of each console that runs one: its side, the controller it names, and the
@@ -2578,6 +2575,7 @@ fn load_fake(shared: &LibraryShared, req: &RequestKey, path: &str) {
     shared.set_games(req, to_model(&games));
 }
 
+mod pictures;
 mod power;
 mod update;
 

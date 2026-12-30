@@ -102,8 +102,16 @@ pub fn layer_flags(canvas: &Canvas) -> skia_safe::canvas::SaveLayerFlags {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many [`save_layer_alpha`] has begun.
+    pub(crate) static LAYERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `Canvas::save_layer_alpha_f` with [`layer_flags`].
 pub fn save_layer_alpha(canvas: &Canvas, bounds: impl Into<Option<Rect>>, alpha: f32) -> usize {
+    #[cfg(test)]
+    LAYERS.set(LAYERS.get() + 1);
     let mut paint = layer();
     paint.set_alpha_f(alpha);
     let bounds = bounds.into();

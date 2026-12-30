@@ -481,8 +481,8 @@ class Sc2Capture(
     }
 
     /**
-     * UI mode: edge-detect the parsed state into navigation key transitions. Buttons map to
-     * their Android keycodes (press AND release, so the focus system sees real holds); the left
+     * UI mode: edge-detect the parsed state into navigation key transitions. Buttons and triggers
+     * map to their Android keycodes (press AND release, so the focus system sees real holds); the left
      * stick synthesizes ONE D-pad step per push past half deflection — the same single-move
      * behavior MainActivity gives ordinary pads' sticks.
      */
@@ -494,6 +494,13 @@ class Sc2Capture(
             if (state.buttons and UI_KEY_MAP[i] != 0) held.add(UI_KEY_MAP[i + 1])
             i += 2
         }
+        // A trigger is a key past half its travel, and stays one until it is back at 0.3.
+        fun pull(travel: Int, key: Int) {
+            val floor = if (key in uiHeld) 76 else 127
+            if (travel > floor) held.add(key)
+        }
+        pull(state.lt, android.view.KeyEvent.KEYCODE_BUTTON_L2)
+        pull(state.rt, android.view.KeyEvent.KEYCODE_BUTTON_R2)
         for (key in held) if (key !in uiHeld) sink(key, true)
         for (key in uiHeld) if (key !in held) sink(key, false)
         uiHeld = held

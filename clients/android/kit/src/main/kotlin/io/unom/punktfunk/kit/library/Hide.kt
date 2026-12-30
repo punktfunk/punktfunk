@@ -38,7 +38,7 @@ object Hide {
      * cached.
      */
     internal fun hiddenList(profile: String, base: String, get: (path: String) -> Pair<Int, String>): LibraryResult {
-        val walked = LibraryClient.walkPages(base, keep = { it.optBoolean("hidden") }) { cursor ->
+        val walked = LibraryClient.walkPages(base, profile, keep = { it.optBoolean("hidden") }) { cursor ->
             val page = "/api/v1/library/page?limit=${LibraryClient.PAGE_LIMIT}&hidden=true" +
                 (cursor?.let { "&cursor=" + query(it) } ?: "")
             get("$page&as=${query(profile)}")

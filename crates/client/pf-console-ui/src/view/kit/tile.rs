@@ -1,5 +1,5 @@
 //! A tile: one thing a sheet offers, large enough to press without reading a list. It has an icon
-//! in a chip, a label, and what it is set to.
+//! in a chip, a label, and what it is set to, or why it is off.
 //!
 //! A screen writes `Tile { icon, label, value, onpick }` in rows [`space::TILE_GAP`] apart. Each
 //! takes an even share of its row, and every tile on a sheet has one size: tall, or `flat` where
@@ -8,12 +8,13 @@
 //!
 //! [`space::TILE_GAP`]: crate::theme::space::TILE_GAP
 
-use super::rows::{coming, faded, fitted, mark};
+use super::rows::{broken, coming, faded, fitted, mark};
 use crate::anim::springs;
 use crate::icons::Icon;
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{corner, fill, size, space, surface, wash, Fonts, Frame, Tone, Type};
+use crate::theme::{corner, fill, size, space, surface, wash, Fonts, Frame, Styled, Tone, Type};
 use crate::view::prelude::*;
+use crate::widgets::framed::LEADING;
 use skia_safe::{Canvas, Color4f, RRect, Rect};
 
 /// A tile's sides to what it holds, design units.
@@ -22,9 +23,13 @@ const PAD: f64 = 14.0;
 const ICON: f64 = 20.0;
 /// Two lines of a label, from one middle to the next, and from the label's last to the value's.
 const LINE: f64 = 17.5;
+/// How small a label gets for a long word, a share of its size.
+const LEAST_LABEL: f64 = 0.75;
 const VALUE: f64 = 20.0;
-/// The most lines a label takes.
-const LINES: usize = 2;
+/// The lines of a tile, the label's and the value's: a tile of either size has room for no more.
+const LINES: usize = 3;
+/// The most lines that a name takes in [`TileWords`], and that its facts do.
+const WORDS_LINES: usize = 2;
 
 #[component]
 pub(crate) fn Tile(
@@ -58,6 +63,7 @@ pub(crate) fn Tile(
             flush: true,
             autofocus,
             enter,
+            crossfades: true,
             label: spoken,
             number: To(f64::from(u8::from(on)), springs::FOCUS.kc()),
             painter: Painted::new(Face { icon, label, value, flat, on, ending, opened, off, loading }),
@@ -162,8 +168,25 @@ impl Face {
     ) {
         let ink = |tone| ui.ink(if self.off { Tone::OFF } else { tone });
         let (label, value) = (fonts.at(Type::STRONG, k), fonts.at(Type::NOTE, k));
-        let lines = lines(&self.label, room as f32, |t| label.measure(t));
-        let under = self.value.as_ref().map_or(0.0, |_| VALUE * k);
+        // A word that is wider than the tile makes its label smaller. Else it would break in the middle.
+        let words = self.label.split_whitespace();
+        let widest = words.map(|w| label.measure(w)).fold(0.0, f32::max);
+        let share = match f64::from(widest) <= room {
+            true => 1.0,
+            // A size is not exactly a share of another's width.
+            false => ((room - k) / f64::from(widest)).max(LEAST_LABEL),
+        };
+        let label = fonts.at(Type::STRONG, k * share);
+        let most = LINES - usize::from(self.value.is_some());
+        let lines = wrapped(&self.label, most, room as f32, |t| label.measure(t));
+        let values = self.value.as_ref().map_or_else(Vec::new, |text| {
+            let most = LINES - lines.len();
+            wrapped(text, most, room as f32, |t| value.measure(t))
+        });
+        let under = match values.len() {
+            0 => 0.0,
+            n => (VALUE + (n - 1) as f64 * LINE) * k,
+        };
         // The middle of the last line of the label.
         let last = match self.flat {
             true => {
@@ -176,25 +199,110 @@ impl Face {
             let cy = last - i as f64 * LINE * k;
             fitted(canvas, &label, line, x, cy, ink(Tone::FULL), room);
         }
-        if let Some(text) = &self.value {
-            fitted(
-                canvas,
-                &value,
-                text,
-                x,
-                last + under,
-                ink(Tone::SECOND),
-                room,
-            );
+        for (i, line) in values.iter().enumerate() {
+            let cy = last + (VALUE + i as f64 * LINE) * k;
+            fitted(canvas, &value, line, x, cy, ink(Tone::SECOND), room);
         }
     }
 }
 
-/// `label` in the lines it takes, [`LINES`] at most: what is left goes on in the last, which is cut.
-fn lines(label: &str, room: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
-    let mut lines = crate::screens::licenses::wrap(label, room, measure);
-    if lines.len() > LINES {
-        let rest = lines.split_off(LINES - 1).join(" ");
+/// The words of a tile that stands beside covers, in the middle of it: its name, and under that its
+/// facts, where it has any. The name takes a second line where the two hold all of it. A longer one is
+/// cut on one line, and the facts are on the second of theirs.
+#[component]
+pub(crate) fn TileWords(name: String, facts: Vec<String>) -> Element {
+    rsx! {
+        paint { fill: true, painter: Painted::new(Middle { name, facts }) }
+    }
+}
+
+#[derive(PartialEq)]
+struct Middle {
+    name: String,
+    facts: Vec<String>,
+}
+
+/// A line of a [`Middle`], with what it keeps free over it.
+struct Line {
+    words: String,
+    style: Type,
+    tone: Tone,
+    air: f64,
+}
+
+/// What the words have of a tile `width` wide, both in px.
+fn words_room(width: f64, k: f64) -> f64 {
+    width - 2.0 * space::COVER_NAME * k
+}
+
+impl Middle {
+    fn lines(&self, fonts: &Fonts, room: f64, k: f64) -> Vec<Line> {
+        let [large, small] = [Type::TILE, Type::FINE].map(|style| fonts.at(style, k));
+        let fits = |font: &Styled, words: &str| f64::from(font.measure(words)) <= room;
+        let mut name = broken(&large, &self.name, room, WORDS_LINES);
+        if !name.iter().all(|line| fits(&large, line)) {
+            name = vec![self.name.clone()];
+        }
+        let joined = self.facts.join(" \u{b7} ");
+        let facts = match &self.facts[..] {
+            [] => Vec::new(),
+            // On one line, or the dot between the two would end the first.
+            [_, _] if !fits(&small, &joined) => self.facts.clone(),
+            _ => broken(&small, &joined, room, WORDS_LINES),
+        };
+        let line = |words, style, tone, air| Line {
+            words,
+            style,
+            tone,
+            air,
+        };
+        let name = name.into_iter();
+        let name = name.map(|words| line(words, Type::TILE, Tone::FULL, 0.0));
+        let facts = facts.into_iter();
+        let facts = facts.map(|words| line(words, Type::FINE, Tone::THIRD, space::LINE_GAP));
+        name.chain(facts).collect()
+    }
+}
+
+impl Painter for Middle {
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
+        let width = width.unwrap_or_default();
+        let lines = self.lines(fonts, words_room(f64::from(width) * k, k), k);
+        let high = lines.iter().map(|l| l.air + l.style.size * LEADING);
+        (width, high.sum::<f64>() as f32)
+    }
+
+    fn fades(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let faded = look.faded(ui);
+        let ui = faded.as_ref().unwrap_or(ui);
+        let room = words_room(look.room.width().into(), k);
+        let mut top = f64::from(rect.top);
+        for Line {
+            words,
+            style,
+            tone,
+            air,
+        } in self.lines(fonts, room, k)
+        {
+            let (font, high) = (fonts.at(style, k), style.size * LEADING * k);
+            let left =
+                f64::from(look.room.center_x()) - f64::from(font.measure(&words)).min(room) / 2.0;
+            let cy = top + air * k + high / 2.0;
+            fitted(canvas, &font, &words, left, cy, ui.ink(tone), room);
+            top += air * k + high;
+        }
+    }
+}
+
+/// `text` in the lines it takes, `most` of them: what is left goes on in the last, which is cut.
+fn wrapped(text: &str, most: usize, room: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
+    let mut lines = crate::screens::licenses::wrap(text, room, measure);
+    if lines.len() > most {
+        let rest = lines.split_off(most - 1).join(" ");
         lines.push(rest);
     }
     if lines.is_empty() {
@@ -205,15 +313,67 @@ fn lines(label: &str, room: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::lines;
+    use super::*;
+
+    /// A long word stays whole on a narrow tile, and a short one keeps its size.
+    #[test]
+    fn a_long_word_makes_its_label_smaller() {
+        let fonts = crate::theme::test_fonts(&[]);
+        let rect = Rect::from_wh(150.0, 118.0);
+        let said = |label: &str| {
+            let face = Face {
+                icon: crate::icons::PLUS,
+                label: label.to_owned(),
+                value: None,
+                flat: false,
+                on: false,
+                ending: false,
+                opened: false,
+                off: false,
+                loading: false,
+            };
+            let canvas = skia_safe::utils::new_null_canvas();
+            crate::textprobe::begin();
+            let at = (PAD, 122.0);
+            face.words(&canvas, &Frame::default(), &fonts, rect, at, 1.0);
+            crate::textprobe::end()
+        };
+        let long = said("Schnellzugriffsmenü");
+        let texts: Vec<_> = long.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["Schnellzugriffsmenü"]);
+        assert!(long[0].x1 <= 136.0, "{:?}", long[0]);
+        let high = |label| said(label).iter().map(|r| r.y1 - r.y0).fold(0.0, f32::max);
+        assert!(high("Schnell") > high("Schnellzugriffsmenü"));
+    }
+
+    /// Beside a cover a name is whole on two lines or cut on one, and two facts do not share a line that
+    /// is too short for both.
+    #[test]
+    fn a_name_is_whole_on_two_lines_or_cut_on_one() {
+        let fonts = crate::theme::test_fonts(&[]);
+        let lines = |name: &str, facts: &[&str]| -> Vec<String> {
+            let facts = facts.iter().map(|f| (*f).to_owned()).collect();
+            let name = name.to_owned();
+            let lines = Middle { name, facts }.lines(&fonts, 132.0, 1.0);
+            lines.into_iter().map(|l| l.words).collect()
+        };
+        assert_eq!(lines("Desktop", &[]), ["Desktop"]);
+        assert_eq!(lines("Área de trabalho", &[]), ["Área de", "trabalho"]);
+        let long = "Bedroom projector at 4K with HDR and 5.1";
+        assert_eq!(lines(long, &[]), [long]);
+        let short = ["Left side", "Sofa TV"];
+        assert_eq!(lines("4K", &short)[1..], ["Left side \u{b7} Sofa TV"]);
+        let facts = ["Left side", "Streams Bedroom TV"];
+        assert_eq!(lines("4K", &facts)[1..], facts);
+    }
 
     /// A long label takes two lines, and the second keeps every word that is left.
     #[test]
     fn a_label_takes_two_lines_at_most() {
-        let wide = |t: &str| t.chars().count() as f32;
-        assert_eq!(lines("Leave", 10.0, wide), ["Leave"]);
-        assert_eq!(lines("Any text here", 8.0, wide), ["Any text", "here"]);
-        let long = lines("one two three four five six", 9.0, wide);
+        let lines = |t, room| wrapped(t, 2, room, |t| t.chars().count() as f32);
+        assert_eq!(lines("Leave", 10.0), ["Leave"]);
+        assert_eq!(lines("Any text here", 8.0), ["Any text", "here"]);
+        let long = lines("one two three four five six", 9.0);
         assert_eq!(long.len(), 2);
         assert_eq!(long.join(" "), "one two three four five six");
     }

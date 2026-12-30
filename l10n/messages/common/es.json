@@ -26,7 +26,6 @@
 	"common_mbits": "{value} Mbit/s",
 	"common_gbits": "{value} Gbit/s",
 	"common_unit_mbits": "Mbit/s",
-	"common_adjust": "Ajustar",
 	"common_create": "Crear",
 	"common_duplicate": "Duplicar",
 	"common_rename": "Cambiar nombre",

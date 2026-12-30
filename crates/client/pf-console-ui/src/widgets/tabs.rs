@@ -1,4 +1,4 @@
-//! What a strip of section tabs measures, the tab's label, and the console's button: a control pill.
+//! What a strip of section tabs measures, and the console's button: a control pill.
 
 use super::{Look, Pill, Size};
 use crate::theme::{corner, size, Fonts, Frame, Type};
@@ -32,18 +32,4 @@ pub(crate) fn button(canvas: &Canvas, ui: &Frame, fonts: &Fonts, label: &str, r:
 /// A button's width for `label`, device px.
 pub(crate) fn button_w(fonts: &Fonts, label: &str, k: f64) -> f64 {
     Pill::new(Size::Control, Look::Quiet, label).measure(fonts, k)
-}
-
-/// A root tab's label, Bold at `size` px, centred in `r`.
-pub(crate) fn text_tab(
-    canvas: &Canvas,
-    fonts: &Fonts,
-    label: &str,
-    r: Rect,
-    size: f64,
-    ink: skia_safe::Color4f,
-) {
-    let (cx, cy) = (f64::from(r.center_x()), f64::from(r.center_y()));
-    let bold = Type { size, ..Type::TAB };
-    fonts.at(bold, 1.0).mid_centered(canvas, label, cx, cy, ink);
 }

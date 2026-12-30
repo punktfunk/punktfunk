@@ -17164,6 +17164,12 @@
                   "type": "string"
                 }
               },
+              "first_seen_unix_ms": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Unix ms this host first listed the title, kept when it leaves and returns. 0 for one\nlisted before the host kept the time. Absent on the Game Mode tile.",
+                "minimum": 0
+              },
               "icon": {
                 "type": [
                   "string",
@@ -18211,6 +18217,10 @@
             ],
             "description": "Whether hooks and prep steps marked `elevated` run as administrator: `true` once an\nadministrator ran `punktfunk-host hooks elevated on` here. `null` where commands can't\nelevate (every OS but Windows), and for every lane but the admin one."
           },
+          "encoder": {
+            "type": "string",
+            "description": "The encoder of the running session, else of the last one since the host started, such as\n`nvenc`, `vaapi-native` or `software`. Absent before the first."
+          },
           "fingerprint": {
             "type": [
               "string",
@@ -18226,6 +18236,10 @@
           "gfe_version": {
             "type": "string",
             "description": "GFE version advertised to Moonlight clients."
+          },
+          "gpu": {
+            "type": "string",
+            "description": "Name of the GPU: the one a running session encodes on, else the one the next opens on.\nAbsent on a door and on a box with none."
           },
           "hostname": {
             "type": "string"

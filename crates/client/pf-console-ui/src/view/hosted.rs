@@ -12,13 +12,13 @@ use crate::pointer::{Pointer, PointerKind};
 use crate::render::{Fire, ScopeKey, Tree};
 use crate::screens::{Ctx, EditField, Focus, Outbox, Raw, ScreenState, ScreenView};
 use crate::theme::Fonts;
-use crate::widgets::Tag;
+use crate::view::shell::Title;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 #[cfg(test)]
 use skia_safe::Canvas;
 use skia_safe::Rect;
 use std::borrow::Cow;
-use std::cell::{Ref, RefMut};
+use std::cell::RefMut;
 use std::ops::Deref;
 
 /// How a [`ScreenState`] looks: its component, and what that shows.
@@ -121,12 +121,7 @@ impl<S: Drawn> Hosted<S> {
         &mut self.state
     }
 
-    /// How far the shell's trays are to reach in over the screen, px ([`Tree::trays`]).
-    pub(crate) fn trays(&self) -> (f32, f32) {
-        self.host.trays()
-    }
-
-    /// The screen on its own, in one go.
+    /// The screen on its own, in one go, with what stands over the shell's trays.
     #[cfg(test)]
     pub(crate) fn render(
         &mut self,
@@ -139,20 +134,8 @@ impl<S: Drawn> Hosted<S> {
     ) {
         self.lay(rect, k, dt, fonts, ctx);
         self.tree().paint(canvas, ctx.ui, fonts, k, dt);
-        self.rested(ctx);
-    }
-
-    /// Draws what stands over the shell's trays, over [`Self::render`].
-    #[cfg(test)]
-    pub(crate) fn render_over(
-        &mut self,
-        canvas: &Canvas,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &Ctx,
-    ) {
         self.tree().draw_over(canvas, ctx.ui, fonts, k, dt);
+        self.rested(ctx);
     }
 
     /// The tree, for where something in it stands.
@@ -161,7 +144,8 @@ impl<S: Drawn> Hosted<S> {
     }
 
     /// [`Self::tree`], for one who changes nothing.
-    pub(crate) fn peek(&self) -> Ref<'_, Tree> {
+    #[cfg(test)]
+    pub(crate) fn peek(&self) -> std::cell::Ref<'_, Tree> {
         self.host.peek()
     }
 }
@@ -240,6 +224,10 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         self.asked = asked;
     }
 
+    fn trays(&self) -> (f32, f32) {
+        self.host.trays()
+    }
+
     fn rested(&mut self, ctx: &mut Ctx) {
         let mut asked = std::mem::take(&mut self.asked);
         for msg in self.host.rested(ctx.ui) {
@@ -254,6 +242,10 @@ impl<S: Drawn> ScreenView for Hosted<S> {
 
     fn moves(&self) -> bool {
         self.host.restless()
+    }
+
+    fn has_sheet(&self) -> bool {
+        self.host.has_modal()
     }
 
     fn press(&mut self) {
@@ -274,16 +266,13 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         self.state.announcement(ctx).or_else(label)
     }
 
+    #[cfg(test)]
     fn title(&self) -> String {
         self.state.title()
     }
 
-    fn title_tag(&self, ctx: &Ctx) -> Option<Tag> {
-        self.state.title_tag(ctx)
-    }
-
-    fn title_line(&self, ctx: &Ctx) -> Option<String> {
-        self.state.title_line(ctx)
+    fn titled(&self, ctx: &Ctx) -> Title {
+        self.state.titled(ctx)
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {

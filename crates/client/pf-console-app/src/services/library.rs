@@ -1,7 +1,7 @@
 //! The console's side of a host's management API, whose requests are `pf_client_core::library`'s:
 //! the terms a console calls a host on, the sentence it shows for each failure, the thread that
 //! loads the game library, and the fetch of a cover on a public address.
-use pf_client_core::library::{agent_within, fetch_host_art, HostApi};
+use pf_client_core::library::{agent_within, fetch_host_art, GameEnd, HostApi};
 
 use crate::services::budget;
 
@@ -50,6 +50,20 @@ pub fn host_api(addr: &str, mgmt_port: u16, identity: &(String, String), pin: [u
     }
 }
 
+/// Asks a paired host to end the title `app_id` that this console streams, as `profile` where the
+/// stream is one's. `identity` and `pin` are [`host_api`]'s. Blocks until the host answers.
+pub fn end_game(
+    (addr, mgmt_port): (&str, u16),
+    (identity, pin): (&(String, String), [u8; 32]),
+    app_id: &str,
+    profile: Option<&str>,
+) -> GameEnd {
+    let api = host_api(addr, mgmt_port, identity, pin);
+    agent_within(identity, pin, budget::limits(budget::REQUEST))
+        .and_then(|https| api.end_game(&https, app_id, profile))
+        .unwrap_or_else(|e| GameEnd::Failed(phrase(&sentence(&e))))
+}
+
 /// One host's library as [`load_games_async`] read it, with what its covers are fetched by.
 pub struct GamesLoaded {
     pub host: String,
@@ -62,14 +76,15 @@ pub struct GamesLoaded {
     pub result: Result<Vec<GameEntry>, LibraryError>,
 }
 
-/// Reads the host's library on a thread of its own, each request within `whole`. Dropping the
-/// receiver drops the answer.
+/// Reads the host's library as `profile` plays it, or the box's, on a thread of its own, each
+/// request within `whole`. Dropping the receiver drops the answer.
 pub fn load_games_async(
     host: String,
     port: u16,
     mgmt_port: u16,
     identity: (String, String),
     pin: [u8; 32],
+    profile: Option<String>,
     whole: std::time::Duration,
 ) -> std::sync::mpsc::Receiver<GamesLoaded> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -78,7 +93,7 @@ pub fn load_games_async(
         .spawn(move || {
             let api = host_api(&host, mgmt_port, &identity, pin);
             let result = agent_within(&identity, pin, budget::limits(whole))
-                .and_then(|https| api.fetch_catalog(&https, None))
+                .and_then(|https| api.fetch_catalog(&https, profile.as_deref()))
                 .map(|(games, ..)| games);
             let _ = tx.send(GamesLoaded {
                 host,
@@ -207,7 +222,7 @@ mod tests {
         let me = generate_identity().expect("this device's identity");
         let host = TestHost::start(answer);
         let (addr, port) = ("127.0.0.1".into(), host.stream_port);
-        let rx = load_games_async(addr, port, host.port, me, host.pin, budget::REQUEST);
+        let rx = load_games_async(addr, port, host.port, me, host.pin, None, budget::REQUEST);
         (rx.recv().expect("an answer").result, host.lines())
     }
 

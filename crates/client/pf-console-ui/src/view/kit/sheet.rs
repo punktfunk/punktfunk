@@ -6,7 +6,8 @@
 //! foot of a picture ([`Place`]). On a narrow screen one that hangs, starts at a point or has
 //! [`tiles`](SheetProps::tiles) stands at the foot too. Rows go in [`Shape::Rows`] and tiles in
 //! [`Shape::Tiles`], as wide as that leaves them. Without a `height` the card is as high as what it
-//! holds.
+//! holds. A list that is longer than its place scrolls behind the title and the hints, which then
+//! stand on trays ([`crate::widgets::end_trays`]).
 //!
 //! It is the last thing its screen draws, for as long as it is asked for: it fades in as it comes and
 //! out as it leaves, and at the foot of a picture it rises. One that is
@@ -21,14 +22,16 @@ use crate::glyphs::{GlyphStyle, Hint, HintKey};
 use crate::icons::Icon;
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{is_short, size, space, surface, Fonts, Frame, Width};
+use crate::theme::{is_short, size, space, surface, Fonts, Frame, Width, EDGE_INSET};
 use crate::view::prelude::*;
 use crate::widgets::picker::{self, PICKER_W};
 use crate::widgets::sheet::{self, Shape, MODAL_SHARE, SCRIM_REACH};
 use crate::widgets::sheet::{VIDEO_FOOT, VIDEO_RISE, VIDEO_SHARE, WIDTH_SHARE};
-use crate::widgets::{RowSpec, Tag, HEADER_H};
+use crate::widgets::{RowSpec, Tag, HEADER_H, TRAY_LEAD};
 use pf_client_core::overlay_actions::CatalogueGroup;
 use skia_safe::{Canvas, Rect};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// A card as wide as its title may come out of the layout's sums a hair narrower than that, px.
 const HAIR: f64 = 0.5;
@@ -52,7 +55,6 @@ pub(crate) struct TileSpec {
     pub(crate) loading: bool,
 }
 
-#[allow(dead_code)] // No screen draws one yet.
 impl TileSpec {
     pub(crate) fn new(icon: Icon, label: impl Into<String>) -> TileSpec {
         TileSpec {
@@ -85,11 +87,9 @@ pub(crate) enum Place {
     #[default]
     Middle,
     /// At the right margin, right under the band that [`SheetProps::clear`] keeps in sight.
-    #[allow(dead_code)] // No screen hangs one yet, nor puts one at a point.
     Hung,
     /// With its top left corner at this point of the screen, design units. Where it does not fit
-    /// there it moves left, or up.
-    #[allow(dead_code)]
+    /// there it moves left, to the page's margin, or up.
     At(f64, f64),
     /// At the foot, where it covers little of a picture and rises into its place.
     Foot,
@@ -138,6 +138,9 @@ pub(crate) fn Sheet(
     /// Under the children, as many in a row as the screen has room for.
     #[props(default)]
     tiles: Vec<TileSpec>,
+    /// Which tiles these are, where others can take their place, as those of a tab: they arrive then.
+    #[props(default)]
+    list: usize,
     /// OK, a click or a tap on one of them.
     ontile: Option<EventHandler<usize>>,
     children: Element,
@@ -154,7 +157,10 @@ pub(crate) fn Sheet(
         _ => clear,
     };
     let (across, flat) = tiles_across(room);
-    let tiles = rows_of(tiles, across, flat, ontile);
+    let first = use_hook(|| Rc::new(Cell::new(Some(list))));
+    first.set(first.get().filter(|first| *first == list));
+    let anew = first.get().is_none();
+    let tiles = rows_of(tiles, across, flat, (list, anew), ontile);
     let children = rsx! {
         {children}
         {tiles}
@@ -185,8 +191,8 @@ pub(crate) fn Sheet(
         glyphs,
         shape,
     };
-    // How high the screen, the card and the content are. A card that is cut short still says how high
-    // it wants to be: what is over and under its content does not change with that.
+    // How high the screen, the card and the content are. With a `height` a card that is cut short still
+    // says how high it wants to be: what is over and under its content does not change with that.
     let mut high = use_signal(|| [0.0; 3]);
     let mut hear = move |i: usize, e: Event<(f64, f64)>| {
         if clear > 0.0 {
@@ -194,7 +200,13 @@ pub(crate) fn Sheet(
         }
     };
     let [screen, whole, inner] = high();
-    let wants = height.map_or(whole, |height| whole - inner + height);
+    // Without one, a card as high as it may be under the band is cut there and wants more. Taken at that
+    // height it would fit over the band again, and each frame would undo the last one's place.
+    let below = (screen - clear) * f64::from(share);
+    let cut = height.is_none() && (whole - below).abs() < 1.0;
+    let wants = height.map_or(if cut { screen } else { whole }, |height| {
+        whole - inner + height
+    });
     let wants = wants.min(screen * f64::from(share));
     let middle = place == Place::Middle;
     let hung = place == Place::Hung && !low;
@@ -232,7 +244,8 @@ pub(crate) fn Sheet(
                             column { pin: over(0.0), {children} }
                         }
                     } else {
-                        column { grow: true, least: 0.0, {children} }
+                        // Words in it break: they are no reason for a wider card.
+                        column { width: 0.0, grow: true, {children} }
                     }
                     column { width: inset }
                 }
@@ -283,6 +296,9 @@ pub(crate) fn Sheet(
                 if !hung {
                     column { grow: true }
                 }
+                if x.is_some() {
+                    column { width: EDGE_INSET }
+                }
             }
             if low {
                 column { height: LOW_AIR }
@@ -295,11 +311,14 @@ pub(crate) fn Sheet(
     }
 }
 
-/// `tiles` in rows of `across`, all of one width. They scroll where the sheet has no room for them.
+/// `tiles` in rows of `across`, all of one width. They scroll where the sheet has no room for them,
+/// and the one in focus rests clear of the trays. Those of another `list` that come `anew` arrive from
+/// the first one on.
 fn rows_of(
     tiles: Vec<TileSpec>,
     across: usize,
     flat: bool,
+    (list, anew): (usize, bool),
     ontile: Option<EventHandler<usize>>,
 ) -> Option<Element> {
     if tiles.is_empty() {
@@ -323,6 +342,7 @@ fn rows_of(
                         opened: tile.opened,
                         off: tile.off,
                         loading: tile.loading,
+                        enter: anew.then_some(Enter::Anew(r + i)),
                         onpick: move |()| ontile.iter().for_each(|f| f.call(r * across + i)),
                     }
                 }
@@ -334,8 +354,14 @@ fn rows_of(
         }
     };
     Some(rsx! {
-        scroll { least: 0.0, gap: space::TILE_GAP, follow: Follow::Shown(0.0),
-            {tiles.chunks(across).enumerate().map(row)}
+        for list in [list] {
+            scroll {
+                key: "{list}",
+                least: 0.0,
+                gap: space::TILE_GAP,
+                follow: Follow::Shown(TRAY_LEAD as f32),
+                {tiles.chunks(across).enumerate().map(row)}
+            }
         }
     })
 }
@@ -416,6 +442,9 @@ impl Painter for Plate {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, _: &Look) {
+        // It covers the text of what it stands over.
+        #[cfg(test)]
+        crate::textprobe::layer();
         let (reach, corner) = (surface::SHEET_REACH * k as f32, self.shape.corner());
         let card = rect.with_inset((reach, reach));
         match self.video {
@@ -461,7 +490,10 @@ impl Painter for Head {
     fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
         let wide = width.map_or(f64::INFINITY, f64::from);
         let lines = self.lines(fonts, wide * k, k);
-        (0.0, sheet::top(self.shape, lines.len()) as f32)
+        (
+            0.0,
+            sheet::top(self.shape, lines.len(), self.tag.is_some()) as f32,
+        )
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {

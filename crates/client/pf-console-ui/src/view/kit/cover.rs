@@ -7,7 +7,7 @@
 use crate::anim::{springs, Spring};
 use crate::art::pictures::Wide;
 use crate::art::Shown;
-use crate::render::{Align, Look, Numbers, Painted, Painter, Pin, Speed};
+use crate::render::{Align, Enter, Look, Numbers, Painted, Painter, Pin, Speed};
 use crate::theme::{corner, fade, Fonts, Frame, Tone};
 use crate::view::prelude::*;
 use crate::widgets::framed::{
@@ -24,8 +24,10 @@ pub(crate) struct Title {
     /// The line under the name, part by part.
     pub(crate) facts: Vec<String>,
     /// A cover of it exists ([`Covers::pictured`](crate::art::Covers::pictured)): its frame is empty
-    /// until that is here. A title without one shows its name.
+    /// until that is here. A title without one shows its name, and one with a mark that in either case.
     pub(crate) pictured: bool,
+    /// [`Framed::mark`].
+    pub(crate) mark: Option<String>,
     pub(crate) badge: Option<Badge>,
     pub(crate) off: bool,
 }
@@ -70,8 +72,10 @@ pub(crate) fn Cover(
     large: bool,
     #[props(default)] words: Words,
     /// The name that this picture has on every page that shows it: from one page to the next it then
-    /// goes as one picture. A page has a name once.
+    /// goes as one picture. A page has a name once. A drawn face stays with its tile.
     flies_as: Option<String>,
+    /// How it arrives with its page.
+    enter: Option<Enter>,
     /// It has focus, as the screen has it. A press on it is then a pick, and one on any other cover only
     /// brings focus there.
     #[props(default)]
@@ -89,6 +93,7 @@ pub(crate) fn Cover(
         name: title.name,
         facts: title.facts,
         front,
+        mark: title.mark,
         wide,
         open,
         large,
@@ -101,6 +106,7 @@ pub(crate) fn Cover(
         y: Align::Fill,
         air: 0.0,
     };
+    let flies_as = flies_as.filter(|_| !framed.drawn());
     let goals = framed.goals();
     let picture = Flown(framed.picture(), goals.clone());
     let numbers = Numbers(goals, Speed::Eased(fade::APPEAR));
@@ -113,6 +119,7 @@ pub(crate) fn Cover(
         column {
             id,
             label,
+            enter,
             width: width.unwrap_or(height * shape),
             height,
             focusable: onpick.map(|_| round),
@@ -125,16 +132,21 @@ pub(crate) fn Cover(
                 }
             },
             onactivate: call(onpick),
-            paint { pin: all, numbers: numbers.clone(), painter: Painted::new(Under(framed.clone())) }
+            paint {
+                pin: all,
+                numbers: numbers.clone(),
+                painter: Painted::new(Under(framed.clone())),
+                lands_with: flies_as.clone(),
+            }
             // This node draws the picture and nothing else, so it can fly by itself.
             paint {
                 pin: all,
                 cut: round,
-                flies_as,
+                flies_as: flies_as.clone(),
                 numbers: numbers.clone(),
                 painter: Painted::new(picture),
             }
-            paint { pin: all, numbers, painter: Painted::new(Over(framed)) }
+            paint { pin: all, numbers, painter: Painted::new(Over(framed)), lands_with: flies_as }
         }
     }
 }
@@ -147,6 +159,10 @@ pub(super) struct Flown(pub(super) Picture, pub(super) Vec<f64>);
 impl Painter for Flown {
     fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
         self.0.measure(fonts, k, width)
+    }
+
+    fn fades(&self) -> bool {
+        self.0.fades()
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {

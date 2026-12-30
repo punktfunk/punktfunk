@@ -695,6 +695,7 @@ object SkiaConsole {
             ConsoleJson.hostRows(
                 services.store.all(), services.discovered, services.reachable, presetStore.all(),
                 state.now { settings.autoWakeEnabled }, services.hostActions, services.nowPlaying, appContext?.resources, services.screens,
+                asked = services.asked,
             ),
         )
     }

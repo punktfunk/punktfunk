@@ -3,7 +3,9 @@
 //! Search, modelled on the tvOS focus engine: of the targets ahead in the direction, one
 //! that overlaps the current target across the axis wins, then the nearest, then the most
 //! centred. A [`Group`] is searched before the rest of the tree along its axis;
-//! a group with an id hands focus back to the child it last had.
+//! a group with an id hands focus back to the child it last had, but for a row that a step goes along.
+//! Up and down look in the list around the target first, and stop at each row on their way, also where
+//! that is empty.
 //!
 //! [`Plate`] is one sprung rounded rect that morphs from target to target behind the
 //! focused node. Its leading edge runs ahead and its trailing edge overshoots into it, so
@@ -11,10 +13,11 @@
 //! out. Under Reduce Motion it jumps and fades.
 
 use super::places::Id;
+use crate::anim::springs::{LEAD, TRAIL};
 use crate::anim::{Spring, SpringSpec};
 use crate::theme::{fade, shaded, shaded_stroke, soft_shadow, Frame};
 use pf_client_core::menu_nav::MenuDir;
-use skia_safe::{gradient, Canvas, ClipOp, Color4f, Point, RRect, Rect, Shader, TileMode};
+use skia_safe::{gradient, Canvas, ClipOp, Color4f, Point, RRect, Rect, Shader, TileMode, M44};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -101,18 +104,6 @@ pub(crate) fn score(from: Rect, to: Rect, dir: MenuDir) -> Option<(u8, f32, f32)
 
 /// The plate's travel: the focus spring. The size it morphs through rides it too.
 const TRAVEL: SpringSpec = crate::anim::springs::FOCUS;
-/// The leading edge, quicker than [`TRAVEL`]: it covers most of the hop first.
-const LEAD: SpringSpec = SpringSpec {
-    response: 0.18,
-    damping: 0.85,
-};
-/// The trailing edge, softer: it lags, then runs a little past its target into the front.
-/// One motion stretches the plate on the way and squashes it on arrival: on a one-card hop
-/// about 1.35× at 50 ms, 0.92× at 220 ms, settled by 0.55 s.
-const TRAIL: SpringSpec = SpringSpec {
-    response: 0.36,
-    damping: 0.62,
-};
 /// An axis leads and trails only when the hop's unit direction moves along it this much.
 const AXIS_MIN: f64 = 0.3;
 /// How far a free plate stands past its target where that names no outset, and at most, design
@@ -165,6 +156,11 @@ pub(crate) struct Plate {
     /// Came in from another scope or scroll this hop. Its viewport would cut it on the way
     /// in, so it draws unclipped until it lands.
     arriving: bool,
+    /// The space it came in from.
+    from: Option<Id>,
+    /// Some of it lies on a surface drawn later, which draws that part: from the plate to the
+    /// screen, this frame.
+    part: Option<M44>,
     /// Where the edges are springing to: the last target's rect and corner.
     goal: [f64; 5],
     /// Target the plate is travelling to or resting on.
@@ -372,7 +368,8 @@ impl Plate {
         for (goal, by) in self.goal.iter_mut().zip([by.0, by.1].repeat(2)) {
             *goal += f64::from(by);
         }
-        (self.space, self.shift, self.arriving) = (space, shift, true);
+        self.from = std::mem::replace(&mut self.space, space);
+        (self.shift, self.arriving) = (shift, true);
         (self.held_before, self.before) = (self.holds, Spring::rest(1.0));
         self.passed = true;
     }
@@ -446,6 +443,11 @@ impl Plate {
     /// In from another scope or scroll and not landed yet: its viewport must not clip it.
     pub(crate) fn arriving(&self) -> bool {
         self.arriving
+    }
+
+    /// Where it came in from, until it lands.
+    pub(crate) fn from(&self) -> Option<Id> {
+        self.from.filter(|_| self.arriving)
     }
 
     /// Gone at once.
@@ -589,28 +591,137 @@ impl Plate {
         ))
     }
 
-    /// A lifted plate of neutral glass with a brighter rim, drawn inside `clip`, its scroll's viewport.
-    /// The rim glows as the plate squashes on arrival, and its bulge stops at the clip: at once in
-    /// the scroll it is in, over a few frames in one it passed to on its way. The shadow falls past
-    /// the clip on each side the plate stands whole ([`shadow_clip`]). In a [`Form::Outlined`] the glass
-    /// and the shadow give way to one bright rim. `k` scales the outset; `cheap` skips the blurred
-    /// shadow, which falls only outside the plate. Under test, each draw is recorded for
-    /// [`cut_plates`].
+    /// Draws the plate inside `clip`, its scroll's viewport, but for what of it lies on `later`, a
+    /// surface that is drawn after it: [`Self::draw_part`] draws that. A squash's bulge stops at the
+    /// clip: at once in the scroll it is in, over a few frames in one it passed to on its way. `k`
+    /// scales the outset; `cheap` skips the blurred shadow, which falls only outside the plate. Under
+    /// test, each draw is recorded for [`cut_plates`].
     pub(crate) fn draw(
         &mut self,
         canvas: &Canvas,
         clip: Option<Rect>,
+        later: Option<RRect>,
         k: f32,
         cheap: bool,
         ui: &Frame,
     ) {
+        self.part = later.map(|_| canvas.local_to_device());
         #[cfg(test)]
         if self.id == 0 {
             self.id = NEXT_PLATE.fetch_add(1, Ordering::Relaxed);
         }
-        let Some((r, corner, bulge)) = self.shaped().filter(|_| self.visible()) else {
+        let Some((r, _, bulge)) = self.shaped().filter(|_| self.visible()) else {
             #[cfg(test)]
             record(self.id, None);
+            return;
+        };
+        canvas.save();
+        if let Some(c) = clip {
+            canvas.clip_rect(c, None, true);
+        }
+        let (out, rim, _) = self.lines(k);
+        let (hold, before) = (held(canvas, r, bulge, out + rim / 2.0), self.before.pos);
+        self.holds = std::array::from_fn(|i| {
+            let was = self.held_before[i].min([bulge.0, bulge.1][i % 2]);
+            hold[i] + (was - hold[i]) * before as f32
+        });
+        #[cfg(test)]
+        {
+            let corner = self.shaped().map_or(0.0, |s| s.1);
+            let (rr, half) = (self.glass(r, corner, out), rim / 2.0);
+            let whole = rr.rect().with_outset((half, half));
+            let drawn = PlateDrawn::of(
+                canvas,
+                (self.id, self.shown as f32 * ui.opacity, self.arriving),
+                (rr.rect().with_inset((out, out)), corner),
+                (whole, (corner + out).max(0.0) + half),
+            );
+            record(self.id, Some(drawn));
+        }
+        canvas.restore();
+        canvas.save();
+        if let Some(later) = later {
+            canvas.clip_rrect(later, ClipOp::Difference, true);
+        }
+        self.paint(canvas, clip, k, cheap, ui);
+        canvas.restore();
+    }
+
+    /// Draws what of the plate lies outside `clip`, where that cut it off, but for what lies on `later`.
+    pub(crate) fn draw_past(
+        &mut self,
+        canvas: &Canvas,
+        clip: Rect,
+        later: Option<RRect>,
+        k: f32,
+        ui: &Frame,
+    ) {
+        let out = self.lines(k).0 + SHADOW_REACH * k;
+        let reaches = self.rect().map(|(r, _)| r.with_outset((out, out)));
+        if reaches.is_none_or(|r| Rect::join2(r, clip) == clip) {
+            return;
+        }
+        #[cfg(test)]
+        DRAWN.with_borrow_mut(|all| {
+            for (_, d) in all.iter_mut().filter(|e| e.0 == self.id) {
+                let on = canvas.device_clip_bounds();
+                d.clip = on.map_or_else(Rect::new_empty, Rect::from_irect);
+            }
+        });
+        canvas.save();
+        canvas.clip_rect(clip, ClipOp::Difference, true);
+        if let Some(later) = later {
+            canvas.clip_rrect(later, ClipOp::Difference, true);
+        }
+        self.paint(canvas, None, k, ui.reduced_ui, ui);
+        canvas.restore();
+    }
+
+    /// Draws what of the plate lies on `card`, the surface it left, where [`Self::draw`] kept that out.
+    pub(crate) fn draw_part(
+        &mut self,
+        canvas: &Canvas,
+        card: RRect,
+        k: f32,
+        cheap: bool,
+        ui: &Frame,
+    ) {
+        let Some(place) = self.part.take() else {
+            return;
+        };
+        canvas.save();
+        canvas.clip_rrect(card, None, true);
+        canvas.set_matrix(&place);
+        self.paint(canvas, None, k, cheap, ui);
+        canvas.restore();
+    }
+
+    /// How far the plate stands past `on`, how wide its rim is, px, and how much of it is a line.
+    fn lines(&self, k: f32) -> (f32, f32, f32) {
+        let [out, line] = self.formed.map(|s| s.pos as f32);
+        let line = line.clamp(0.0, 1.0);
+        let out = out.clamp(-LINE / 2.0, OUTSET) * k;
+        (out, (RIM + (LINE - RIM) * line) * k, line)
+    }
+
+    /// The plate `out` px past the target at `r`, without what the last draw held back.
+    fn glass(&self, r: Rect, corner: f32, out: f32) -> RRect {
+        let [left, top, right, bottom] = self.holds;
+        let r = Rect::from_ltrb(
+            r.left + left,
+            r.top + top,
+            r.right - right,
+            r.bottom - bottom,
+        );
+        let round = (corner + out).max(0.0);
+        RRect::new_rect_xy(r.with_outset((out, out)), round, round)
+    }
+
+    /// A lifted plate of neutral glass with a brighter rim, which glows as the plate squashes on
+    /// arrival. The shadow falls past `clip` on each side the plate stands whole ([`shadow_clip`]). In
+    /// a [`Form::Outlined`] the glass and the shadow give way to one bright rim.
+    fn paint(&self, canvas: &Canvas, clip: Option<Rect>, k: f32, cheap: bool, ui: &Frame) {
+        let Some((r, corner, _)) = self.shaped().filter(|_| self.visible()) else {
             return;
         };
         let under = |clip: Option<Rect>| {
@@ -620,39 +731,10 @@ impl Plate {
             }
         };
         under(clip);
+        let (out, rim, line) = self.lines(k);
         let alpha = self.shown as f32;
-        let [out, line] = self.formed.map(|s| s.pos as f32);
-        let line = line.clamp(0.0, 1.0);
         let glass = alpha * (1.0 - line);
-        let out = out.clamp(-LINE / 2.0, OUTSET) * k;
-        let rim = (RIM + (LINE - RIM) * line) * k;
-        let (hold, before) = (held(canvas, r, bulge, out + rim / 2.0), self.before.pos);
-        self.holds = std::array::from_fn(|i| {
-            let was = self.held_before[i].min([bulge.0, bulge.1][i % 2]);
-            hold[i] + (was - hold[i]) * before as f32
-        });
-        let [left, top, right, bottom] = self.holds;
-        let r = Rect::from_ltrb(
-            r.left + left,
-            r.top + top,
-            r.right - right,
-            r.bottom - bottom,
-        );
-        let round = (corner + out).max(0.0);
-        let rr = RRect::new_rect_xy(r.with_outset((out, out)), round, round);
-        #[cfg(test)]
-        record(
-            self.id,
-            Some(PlateDrawn::of(
-                canvas,
-                (self.id, alpha * ui.opacity),
-                (r, corner),
-                (
-                    rr.rect().with_outset((rim / 2.0, rim / 2.0)),
-                    round + rim / 2.0,
-                ),
-            )),
-        );
+        let rr = self.glass(r, corner, out);
         if !cheap && glass > 0.0 {
             canvas.restore();
             under(clip.map(|c| shadow_clip(c, *rr.rect(), k)));
@@ -732,6 +814,8 @@ pub(crate) struct PlateDrawn {
     /// The plate's name ([`Plate::id`]) and its opacity.
     pub id: u64,
     pub shown: f32,
+    /// It is on its way in from another scope or scroll.
+    pub arriving: bool,
     pub rect: Rect,
     pub corner: f32,
     pub plate: Rect,
@@ -745,7 +829,7 @@ impl PlateDrawn {
     /// `rect` with its `corner`, and `plate` with its own, local to `canvas`, as they draw now.
     fn of(
         canvas: &Canvas,
-        (id, shown): (u64, f32),
+        (id, shown, arriving): (u64, f32, bool),
         (rect, corner): (Rect, f32),
         (plate, round): (Rect, f32),
     ) -> PlateDrawn {
@@ -754,6 +838,7 @@ impl PlateDrawn {
         PlateDrawn {
             id,
             shown,
+            arriving,
             rect: m.map_rect(rect).0,
             corner: corner * m.scale_x(),
             plate: m.map_rect(plate).0,
@@ -767,11 +852,24 @@ impl PlateDrawn {
 
     /// Some of the plate lies outside its clip or the canvas. Half a pixel is rounding.
     pub(crate) fn cut(&self) -> bool {
+        self.past(self.clip).contains(&true) || self.past(self.canvas).contains(&true)
+    }
+
+    /// Something other than the end of the canvas cuts the plate on its way in.
+    pub(crate) fn cut_on_its_way(&self) -> bool {
+        let sides = self.past(self.clip).into_iter().zip(self.past(self.canvas));
+        self.arriving && sides.into_iter().any(|(clip, canvas)| clip && !canvas)
+    }
+
+    /// The sides on which some of the plate lies outside `of`.
+    fn past(&self, of: Rect) -> [bool; 4] {
         let p = self.plate.with_inset((0.5, 0.5));
-        let inside = |o: Rect| {
-            p.left >= o.left && p.top >= o.top && p.right <= o.right && p.bottom <= o.bottom
-        };
-        !(inside(self.clip) && inside(self.canvas))
+        [
+            p.left < of.left,
+            p.top < of.top,
+            p.right > of.right,
+            p.bottom > of.bottom,
+        ]
     }
 }
 
@@ -805,6 +903,7 @@ pub(crate) fn cut_plates() -> Vec<PlateDrawn> {
 /// A window frame begins: the plates drawn before it are forgotten.
 #[cfg(test)]
 pub(crate) fn frame_begins() {
+    crate::blur::frame_begins();
     DRAWN.with_borrow_mut(Vec::clear);
 }
 

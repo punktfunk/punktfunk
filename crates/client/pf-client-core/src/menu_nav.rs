@@ -1,8 +1,8 @@
 //! Controller menu vocabulary and synthesizer: [`MenuEvent`], [`MenuNav`], [`PadInfo`].
 //!
 //! [`MenuNav`] maps a [`MenuSample`] to rising-edge buttons, snapshot-on-entry,
-//! and stick/D-pad moves with initial-delay auto-repeat. Cadence, dead zone, and
-//! hysteresis live here so desktop SDL and Android JNI share one feel.
+//! and stick/D-pad moves and trigger pulls with initial-delay auto-repeat. Cadence,
+//! dead zone, and hysteresis live here so desktop SDL and Android JNI share one feel.
 //!
 //! Dead zone and repeat timing match Apple `GamepadMenuInput`. Tests in this file pin the cadence.
 
@@ -15,7 +15,7 @@ pub const MENU_DEADZONE: u16 = 16384;
 pub const MENU_REPEAT_DELAY: Duration = Duration::from_millis(380);
 /// Apple `GamepadMenuInput`: 160 ms between repeats.
 pub const MENU_REPEAT_INTERVAL: Duration = Duration::from_millis(160);
-/// 0.3 of full scale. An engaged direction holds until its own axis drops here,
+/// 0.3 of full scale. An engaged direction or trigger holds until its own axis drops here,
 /// so a diagonal flick does not fire two moves and a wobble does not jitter.
 pub const MENU_RELEASE: u16 = 9830;
 // Release must sit below engage; crossing them would drop hysteresis silently.
@@ -29,8 +29,8 @@ pub enum MenuDir {
     Right,
 }
 
-/// One pad action for the launcher UI. Buttons are rising-edge; `Move` auto-repeats
-/// after [`MENU_REPEAT_DELAY`] / [`MENU_REPEAT_INTERVAL`].
+/// One pad action for the launcher UI. Buttons are rising-edge; `Move` and the triggers
+/// auto-repeat after [`MENU_REPEAT_DELAY`] / [`MENU_REPEAT_INTERVAL`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuEvent {
     Move(MenuDir),
@@ -44,6 +44,12 @@ pub enum MenuEvent {
     JumpForward,
     /// ☰, the Menu or Start button.
     Menu,
+    /// ⧉, the button across from ☰: View, Back, Select, Share, Create or −, by brand.
+    View,
+    /// L2, pulled past [`MENU_DEADZONE`].
+    PageBack,
+    /// R2, the same.
+    PageForward,
 }
 
 /// A menu cue: what happened, for a controller or a phone to play as haptics.
@@ -122,7 +128,7 @@ impl MenuPulse {
 }
 
 /// The event each of [`MenuSample::buttons`] makes when pressed, in the same order.
-pub const BUTTON_EVENTS: [MenuEvent; 7] = [
+pub const BUTTON_EVENTS: [MenuEvent; 8] = [
     MenuEvent::Confirm,
     MenuEvent::Back,
     MenuEvent::Tertiary,
@@ -130,12 +136,18 @@ pub const BUTTON_EVENTS: [MenuEvent; 7] = [
     MenuEvent::JumpBack,
     MenuEvent::JumpForward,
     MenuEvent::Menu,
+    MenuEvent::View,
 ];
+
+/// The event each of [`MenuSample::triggers`] makes when pulled, in the same order.
+pub const TRIGGER_EVENTS: [MenuEvent; 2] = [MenuEvent::PageBack, MenuEvent::PageForward];
 
 #[derive(Clone, Copy, Default)]
 pub struct MenuSample {
-    /// a, b, x, y, l1, r1, ☰ — the order [`MenuNav::poll`] maps to events.
-    pub buttons: [bool; 7],
+    /// a, b, x, y, l1, r1, ☰, ⧉ — the order [`MenuNav::poll`] maps to events.
+    pub buttons: [bool; 8],
+    /// l2, r2, from 0 at rest to `i16::MAX`. One that is only a button is at either end.
+    pub triggers: [i16; 2],
     /// Left stick, SDL convention (+y = down).
     pub lx: i16,
     pub ly: i16,
@@ -143,16 +155,66 @@ pub struct MenuSample {
     pub dpad: [bool; 4],
 }
 
-/// Snapshot-on-reset: the poll after [`reset`](Self::reset) adopts held buttons
+impl MenuSample {
+    /// Whether it holds the button or the trigger that makes `event`. A trigger on its way back
+    /// counts down to [`MENU_RELEASE`], as far as [`MenuNav`] repeats it.
+    pub fn holds(&self, event: MenuEvent) -> bool {
+        let mut buttons = BUTTON_EVENTS.iter().zip(self.buttons);
+        let mut triggers = TRIGGER_EVENTS.iter().zip(self.triggers);
+        buttons.any(|(e, down)| *e == event && down)
+            || triggers.any(|(e, travel)| *e == event && pulled(travel, true))
+    }
+}
+
+/// Whether a trigger this far down is pulled: past [`MENU_DEADZONE`], and one that `was` until
+/// it is back at [`MENU_RELEASE`].
+fn pulled(travel: i16, was: bool) -> bool {
+    let floor = if was { MENU_RELEASE } else { MENU_DEADZONE };
+    travel > floor as i16
+}
+
+/// An input that fires as it engages, and again while it is held.
+struct Repeat<T> {
+    on: Option<T>,
+    /// Instant `on` engaged; start of [`MENU_REPEAT_DELAY`].
+    since: Instant,
+    last: Instant,
+}
+
+impl<T: Copy + PartialEq> Repeat<T> {
+    /// It holds `on` without firing it.
+    fn adopt(on: Option<T>, now: Instant) -> Self {
+        Repeat {
+            on,
+            since: now,
+            last: now,
+        }
+    }
+
+    /// What it fires at `now`, with `on` held.
+    fn poll(&mut self, on: Option<T>, now: Instant) -> Option<T> {
+        if on != self.on {
+            *self = Self::adopt(on, now);
+            return on;
+        }
+        let due = now.duration_since(self.since) >= MENU_REPEAT_DELAY
+            && now.duration_since(self.last) >= MENU_REPEAT_INTERVAL;
+        if due {
+            self.last = now;
+        }
+        on.filter(|_| due)
+    }
+}
+
+/// Snapshot-on-reset: the poll after [`reset`](Self::reset) adopts held buttons, triggers
 /// and direction without firing; buttons fire on the rising edge only.
 pub struct MenuNav {
     /// Next poll adopts held state without firing (mode entry, stream detach, pad change).
     snapshot_pending: bool,
-    was: [bool; 7],
-    dir: Option<MenuDir>,
-    /// Instant `dir` engaged; start of [`MENU_REPEAT_DELAY`].
-    dir_since: Instant,
-    last_repeat: Instant,
+    was: [bool; 8],
+    dir: Repeat<MenuDir>,
+    /// The event of each trigger, while it is pulled.
+    triggers: [Repeat<MenuEvent>; 2],
     sector: Option<u8>,
     /// True once a sector event went out. A snapshot-adopted sector never did,
     /// so its release stays silent.
@@ -198,12 +260,12 @@ impl Default for MenuNav {
 
 impl MenuNav {
     pub fn new() -> MenuNav {
+        let now = Instant::now();
         MenuNav {
             snapshot_pending: true,
-            was: [false; 7],
-            dir: None,
-            dir_since: Instant::now(),
-            last_repeat: Instant::now(),
+            was: [false; 8],
+            dir: Repeat::adopt(None, now),
+            triggers: [(); 2].map(|()| Repeat::adopt(None, now)),
             sector: None,
             sector_announced: false,
         }
@@ -212,7 +274,10 @@ impl MenuNav {
     /// Next poll adopts held state without firing.
     pub fn reset(&mut self) {
         self.snapshot_pending = true;
-        self.dir = None;
+        self.dir.on = None;
+        for t in &mut self.triggers {
+            t.on = None;
+        }
         self.sector = None;
         self.sector_announced = false;
     }
@@ -259,7 +324,7 @@ impl MenuNav {
     }
 
     fn resolve_engaged(&self, s: &MenuSample) -> Option<MenuDir> {
-        match self.dir {
+        match self.dir.on {
             Some(d) if Self::stick_holds(s, d) => Some(d),
             _ => Self::resolve_dir(s),
         }
@@ -267,13 +332,15 @@ impl MenuNav {
 
     pub fn poll(&mut self, s: &MenuSample, now: Instant, out: &mut Vec<MenuEvent>) {
         let dir = self.resolve_engaged(s);
+        let trigger = |i: usize, was: bool| pulled(s.triggers[i], was).then_some(TRIGGER_EVENTS[i]);
         let sector = ring_sector(s.lx, s.ly, self.sector);
         if self.snapshot_pending {
             self.snapshot_pending = false;
             self.was = s.buttons;
-            self.dir = dir;
-            self.dir_since = now;
-            self.last_repeat = now;
+            self.dir = Repeat::adopt(dir, now);
+            for (i, t) in self.triggers.iter_mut().enumerate() {
+                *t = Repeat::adopt(trigger(i, false), now);
+            }
             self.sector = sector;
             self.sector_announced = false;
             return;
@@ -293,21 +360,10 @@ impl MenuNav {
             }
             self.was[i] = s.buttons[i];
         }
-        if dir != self.dir {
-            self.dir = dir;
-            self.dir_since = now;
-            self.last_repeat = now;
-            if let Some(d) = dir {
-                out.push(MenuEvent::Move(d));
-            }
-        } else if let Some(d) = dir {
-            if now.duration_since(self.dir_since) >= MENU_REPEAT_DELAY
-                && now.duration_since(self.last_repeat) >= MENU_REPEAT_INTERVAL
-            {
-                self.last_repeat = now;
-                out.push(MenuEvent::Move(d));
-            }
+        for (i, t) in self.triggers.iter_mut().enumerate() {
+            out.extend(t.poll(trigger(i, t.on.is_some()), now));
         }
+        out.extend(self.dir.poll(dir, now).map(MenuEvent::Move));
     }
 }
 
@@ -726,7 +782,7 @@ mod menu_nav_tests {
         let t = Instant::now();
         events(&mut nav, &sample(), t);
         let mut s = sample();
-        s.buttons = [false, false, true, true, true, true, true]; // x, y, l1, r1, ☰
+        s.buttons = [false, false, true, true, true, true, true, true]; // x, y, l1, r1, ☰, ⧉
         assert_eq!(
             events(&mut nav, &s, t + Duration::from_millis(10)),
             vec![
@@ -735,7 +791,82 @@ mod menu_nav_tests {
                 MenuEvent::JumpBack,
                 MenuEvent::JumpForward,
                 MenuEvent::Menu,
+                MenuEvent::View,
             ]
         );
+    }
+
+    fn pull(l2: i16, r2: i16) -> MenuSample {
+        MenuSample {
+            triggers: [l2, r2],
+            ..sample()
+        }
+    }
+
+    #[test]
+    fn a_slow_pull_is_one_press() {
+        let mut nav = MenuNav::new();
+        let t = Instant::now();
+        events(&mut nav, &sample(), t);
+        // Down to the stop in 320 ms with a finger that trembles about the point where it engages.
+        let travel = [
+            4_000, 12_000, 16_500, 16_200, 16_500, 15_000, 24_000, 32_767,
+        ];
+        let mut out = Vec::new();
+        for (i, r2) in travel.into_iter().enumerate() {
+            nav.poll(
+                &pull(0, r2),
+                t + Duration::from_millis(40 * i as u64),
+                &mut out,
+            );
+        }
+        assert_eq!(out, [MenuEvent::PageForward]);
+        out.clear();
+        for (i, r2) in [20_000, 10_000, 9_000, 12_000, 16_000]
+            .into_iter()
+            .enumerate()
+        {
+            nav.poll(
+                &pull(0, r2),
+                t + Duration::from_millis(330 + i as u64),
+                &mut out,
+            );
+        }
+        assert!(out.is_empty(), "let go, and not pulled again: {out:?}");
+        nav.poll(&pull(0, 17_000), t + Duration::from_millis(340), &mut out);
+        assert_eq!(out, [MenuEvent::PageForward], "a second pull");
+    }
+
+    #[test]
+    fn a_held_trigger_repeats_as_a_direction_does() {
+        let run = |held: MenuSample| {
+            let mut nav = MenuNav::new();
+            let t = Instant::now();
+            events(&mut nav, &sample(), t);
+            (0..200)
+                .filter(|i| !events(&mut nav, &held, t + Duration::from_millis(i * 10)).is_empty())
+                .collect::<Vec<u64>>()
+        };
+        let right = MenuSample {
+            dpad: [false, false, false, true],
+            ..sample()
+        };
+        let at = run(pull(i16::MAX, 0));
+        assert_eq!(at, run(right));
+        assert_eq!(at[..3], [0, 38, 54]);
+    }
+
+    #[test]
+    fn a_trigger_held_over_a_reset_fires_only_after_it_is_let_go() {
+        let mut nav = MenuNav::new();
+        let t = Instant::now();
+        let held = pull(i16::MAX, 0);
+        assert!(events(&mut nav, &held, t).is_empty());
+        assert!(events(&mut nav, &sample(), t).is_empty());
+        assert_eq!(events(&mut nav, &held, t), [MenuEvent::PageBack]);
+        nav.reset();
+        assert!(events(&mut nav, &held, t).is_empty());
+        let both = pull(i16::MAX, i16::MAX);
+        assert_eq!(events(&mut nav, &both, t), [MenuEvent::PageForward]);
     }
 }

@@ -14,7 +14,7 @@ fn bed(draft: ShortcutDraft) -> Bed {
     let mut editor = KeyComboEditorScreen::new(None, Scope::Global);
     editor.draft = draft;
     let mut bed = Testbed::new(Hosted::of(editor), &[]);
-    bed.frames(1);
+    bed.frames(2);
     bed
 }
 
@@ -157,31 +157,31 @@ fn side((w, h): (i32, i32), k: f64) -> Bed {
     bed
 }
 
-/// With the key tray up the Key row stays in view over it, at the console's own size and at a
-/// side's: a half, and a quarter at the side floor. Where the tray leaves less than two rows the
-/// form rides up in place of the preview; where it leaves more, nothing moves.
+/// With the key tray up the Key row stands in view over it, at the console's own size and at a
+/// side's: a half, and a quarter at the side floor. The form under them stays where it is.
 #[test]
 fn the_key_row_stays_over_the_key_tray() {
     let floor = crate::theme::SIDE_FLOOR;
-    for (size, k, rides) in [
-        ((1280, 800), 1.0, false),
-        ((710, 800), 1.0, false),
-        ((960, 540), floor, true),
-    ] {
+    for (size, k) in [((1280, 800), 1.0), ((710, 800), 1.0), ((960, 540), floor)] {
         let mut bed = side(size, k);
+        bed.settle();
+        let form = |bed: &mut Bed| {
+            let all = bed.screen.tree().stand();
+            all.into_iter().find(|n| n.1 == "Name").unwrap().2
+        };
+        let stood = form(&mut bed);
         ok(&mut bed);
         bed.settle();
         // The tray alone takes input now: the row is only drawn.
         let drawn = bed.screen.tree().stand();
-        let key = drawn.iter().find(|n| n.1 == "Key").unwrap().2;
+        let key = drawn.iter().find(|n| n.1 == "lifted").unwrap().2;
         let tray = bed.screen.tree().modal_rect().unwrap();
         assert!(
             key.top >= bed.rect.top - 0.5 && key.bottom <= tray.top + 0.5,
             "{size:?}: the Key row {key:?} lies between {} and {tray:?}",
             bed.rect.top
         );
-        let under_preview = bed.rect.top + 122.0 * k as f32;
-        assert_eq!(key.top < under_preview, rides, "{size:?}: {key:?}");
+        assert_eq!(form(&mut bed), stood, "{size:?}");
     }
 }
 

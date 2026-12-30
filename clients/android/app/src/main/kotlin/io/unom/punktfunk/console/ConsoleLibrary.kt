@@ -147,7 +147,8 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
         if (cached != null) state.launch { if (gen == fetchGen.get()) NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_CACHED, ConsoleJson.libraryGames(req, cached)) }
         val result = LibraryClient.fetchAcrossWake(
             addr, mgmt, id, pins(fp),
-            macs = kh?.mac.orEmpty(),
+            // No wake for a host no sweep has asked: Home fetches at start, and that is no wish to play.
+            macs = kh?.takeIf { it.id in services.asked }?.mac.orEmpty(),
             autoWake = autoWake,
             profile = profile,
             streamPort = port,

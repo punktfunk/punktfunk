@@ -2,7 +2,7 @@
 //! Holds the ink, the reduced-motion and reduced-interface flags and the safe area's inset.
 //! Holds no drawing: what paints under content is in `surface.rs`.
 
-use super::ink::{Ink, DARK_INK};
+use super::ink::{Ink, DARK_INK, ONLINE_GREEN};
 use super::tokens::{Tone, EDGE_AIR, EDGE_INSET};
 use skia_safe::{Color4f, Rect};
 use std::cell::Cell;
@@ -31,14 +31,24 @@ pub struct Frame {
     /// The shell is painting a screen into a transition layer. A copy of the surface cannot
     /// see that layer, so a band drawn inside it would blur the field behind.
     pub(crate) in_layer: Cell<bool>,
+    /// How strong a blur is here, 0–1. No point carries more than two, so what lies under a sheet gives
+    /// way to the blurs of that ([`crate::blur`]).
+    pub(crate) blurs: Cell<f32>,
     /// An input method's text in progress. The field being typed into draws it at its caret,
     /// underlined; it is not in the field's value until the input method commits it.
     pub(crate) preedit: String,
     /// The field being typed into as this frame drew it, device px, and its caret's offset
     /// from the field's left. The input method's candidate window opens there.
     pub(crate) caret: Cell<Option<(Rect, f32)>>,
+    /// How far the screen goes on past the left, the top, the right and the foot of the page that is
+    /// laid out now, design units: under the bar, the legend and a notch. A picture behind the page
+    /// fills that too ([`Room`](crate::view::kit::Room)).
+    pub(crate) past: Cell<[f64; 4]>,
+    /// How far down that page the tray at the top of the screen has to reach, and how far up the one at
+    /// its foot, for their blur to be whole under all that the shell writes there, design units.
+    pub(crate) trays: Cell<[f64; 2]>,
     /// How much of what stands at the foot of the screen shows, 0–1: the hint bar, or on a remote
-    /// the screen's own [`Foot`](crate::widgets::Foot). It leaves for a toast.
+    /// the line at the screen's foot ([`foot_line`](crate::widgets::foot_line)). It leaves for a toast.
     pub(crate) foot: f32,
     /// The part of the surface this console draws in, device px, as the host clipped the
     /// canvas. A band's copy of the surface stays inside it. `None` is the whole surface.
@@ -74,8 +84,11 @@ impl Frame {
             side_inset,
             opacity: 1.0,
             in_layer: Cell::new(false),
+            blurs: Cell::new(1.0),
             preedit: String::new(),
             caret: Cell::new(None),
+            past: Cell::default(),
+            trays: Cell::default(),
             foot: 1.0,
             part: None,
         }
@@ -158,6 +171,17 @@ impl Frame {
         }
     }
 
+    /// The green of a mark, as the dot of a host that answers: bright under white ink, deep under dark
+    /// ink, where the bright one is as pale as the background.
+    pub(crate) fn online(&self) -> Color4f {
+        if self.ink.scrim.r > 0.5 {
+            self.live()
+        } else {
+            let a = self.opacity;
+            Color4f { a, ..ONLINE_GREEN }
+        }
+    }
+
     /// This frame for a card at rest or held: each colour it gives keeps `by` of its opacity.
     /// A state is the ink dimmed, never a layer.
     pub fn dim(&self, by: f32) -> Frame {
@@ -165,6 +189,7 @@ impl Frame {
             glyphs: self.glyphs,
             opacity: self.opacity * by,
             in_layer: Cell::new(self.in_layer.get()),
+            blurs: self.blurs.clone(),
             foot: self.foot,
             ..Frame::new(
                 self.ink,

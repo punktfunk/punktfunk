@@ -1,4 +1,4 @@
-//! Change order (design §3.4), raised from a controller's menu: every controller presses a
+//! Change order (design §3.4), raised from a controller's row on Controllers: every controller presses a
 //! button in turn, and the order they press in becomes the player numbers. The pad worker runs
 //! it and publishes the number it waits on ([`PadInfo::waits_on`]); this screen draws that and
 //! never sees a controller's first press, which the worker keeps from the menu.
@@ -39,7 +39,7 @@ fn players(pads: &[PadInfo]) -> Vec<&PadInfo> {
     out
 }
 
-/// The title and the line: the number it waits on, or that everyone has one.
+/// What a screen reader says: the number it waits on and what to do, or that everyone has one.
 fn copy(pads: &[PadInfo]) -> (String, &'static str) {
     use pf_l10n::console as c;
     let waits = waits_on(pads);
@@ -64,7 +64,7 @@ impl ScreenState for ChangeOrderScreen {
     }
 
     fn title(&self) -> String {
-        String::new()
+        pf_l10n::console::console_pad_row_change_order().into()
     }
 
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
@@ -106,10 +106,10 @@ mod tests {
         }
     }
 
-    /// The title names the number it waits on, Player 1 before the worker answers, and says
+    /// It names the number it waits on, Player 1 before the worker answers, and says
     /// everyone has one once each controller pressed.
     #[test]
-    fn the_title_follows_the_wait() {
+    fn what_is_said_follows_the_wait() {
         let pads = |waits| [player("A", 1, waits), player("B", 2, waits)];
         let prompt = pf_l10n::console::console_change_order_prompt();
         assert_eq!(copy(&pads(None)).0, "Player 1");

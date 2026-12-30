@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::fmt::Write;
 use taffy::{NodeId, TraversePartialTree};
 
+mod crossfade;
 mod drawn;
 mod flight;
 mod headed;
@@ -15,6 +16,7 @@ mod keys;
 mod modal;
 mod moving;
 mod page;
+mod reduced;
 mod scopes;
 mod sheet;
 mod trays;
@@ -139,6 +141,14 @@ impl Tree {
         Some((id, self.on_screen(on)))
     }
 
+    /// Where the last frame drew the node that has focus, all of it, and the part of that which nothing
+    /// lies over, neither the end of its scroll nor what stands on that.
+    pub(crate) fn focused_shown(&self) -> Option<(Rect, Rect)> {
+        let on = tree::id(self.focus?);
+        let at = self.places.placed.iter().find(|p| p.id == on)?;
+        Some((at.rect, at.visible))
+    }
+
     /// The node that has focus shows it, so that a plate is on it or on its way there. A key of a
     /// tray of names shows it by itself.
     pub(crate) fn has_plate(&self) -> bool {
@@ -158,6 +168,18 @@ impl Tree {
     /// Where the modal node on top stands.
     pub(crate) fn modal_rect(&self) -> Option<Rect> {
         self.modal().map(|m| self.on_screen(m))
+    }
+
+    /// The corner that the modal node on top cuts what it holds to, design units.
+    pub(crate) fn modal_corner(&self) -> Option<f64> {
+        let on = self.find(self.modal()?, &|n| n.cut.is_some())?;
+        self.node(on).cut
+    }
+
+    /// Where the last frame drew each target that focus can go to, px.
+    pub(crate) fn reached(&self) -> Vec<Rect> {
+        let on = |n: &NodeId| self.places.rect(tree::id(*n));
+        self.reach().iter().filter_map(on).collect()
     }
 
     /// Each part that a painter tells apart ([`Painter::parts`]), px, as the last frame drew it.
@@ -1250,6 +1272,8 @@ impl Look<'_> {
             on: self.on,
             pressed: self.pressed,
             arrived: self.arrived,
+            line: None,
+            strength: self.strength,
             recoil: self.recoil,
             number: self.number,
             numbers: &[],
@@ -1425,7 +1449,7 @@ fn a_node_with_a_place_arrives() {
     for _ in 0..60 {
         frame(&mut tree);
     }
-    assert!(tree.entrance.is_none());
+    assert!(tree.entrance[0].is_none());
     assert_eq!(card(&tree, 5), motion::Moved::STILL);
 
     let [row, late] = [Enter::Row(6), Enter::Card(7)].map(|enter| {
@@ -1544,6 +1568,139 @@ fn page(count: usize, follow: Follow) -> (Tree, [NodeId; 2], Vec<NodeId>) {
         row
     });
     (tree, rows, all)
+}
+
+/// Beside a list stands the label of what it shows, lower than the last of its few rows. Down from there
+/// stays out of the label, which is a step aside. What stands under the list is still a step down.
+#[test]
+fn a_step_down_a_list_does_not_go_to_what_stands_beside_it() {
+    use MenuDir::{Down, Left};
+    let mut tree = Tree::default();
+    let target = |tree: &mut Tree, name: &str, high: f32, into: NodeId| {
+        let node = block(tree, high);
+        tree.set(node, Attr::Width(Some(100.0)));
+        tree.set(node, Attr::Id(Some(name.into())));
+        tree.append(into, node);
+    };
+    let beside = tree.create(Kind::Row);
+    tree.append(tree.root(), beside);
+    let labels = tree.create(Kind::Column);
+    tree.append(beside, labels);
+    let above = tree.create(Kind::Column);
+    tree.set(above, Attr::Height(Some(120.0)));
+    tree.append(labels, above);
+    target(&mut tree, "label", 30.0, labels);
+    let list = tree.create(Kind::Scroll(Default::default()));
+    tree.set(list, Attr::Height(Some(200.0)));
+    tree.append(beside, list);
+    target(&mut tree, "first", 40.0, list);
+    target(&mut tree, "last", 40.0, list);
+    let go = |tree: &mut Tree, from: &str, dir| {
+        assert!(tree.focus_on(from, &mut |_, _| false));
+        frame(tree);
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        let on = tree.focus.unwrap();
+        tree.node(on).id.clone().unwrap()
+    };
+    frame(&mut tree);
+    assert_eq!(go(&mut tree, "last", Down), "last");
+    assert_eq!(go(&mut tree, "last", Left), "label");
+    let under = tree.create(Kind::Row);
+    tree.append(tree.root(), under);
+    target(&mut tree, "aside", 30.0, under);
+    target(&mut tree, "under", 30.0, under);
+    frame(&mut tree);
+    assert_eq!(go(&mut tree, "last", Down), "under");
+}
+
+/// A row of pills that scrolls, between a field and a button, over cards. A step from its last pill goes
+/// on to the button and one from its first to the field, also while it still scrolls. The cards that lie
+/// under its line are not beside it, and a row with nothing beside it refuses the step.
+#[test]
+fn a_step_past_the_end_of_a_row_goes_to_what_stands_beside_it() {
+    use MenuDir::{Down, Left, Right};
+    let mut tree = Tree::default();
+    let target = |tree: &mut Tree, name: &str, into: NodeId| {
+        let node = block(tree, 30.0);
+        tree.set(node, Attr::Width(Some(90.0)));
+        tree.set(node, Attr::Id(Some(name.into())));
+        tree.append(into, node);
+    };
+    let pills = |tree: &mut Tree, into: NodeId, name: &str| {
+        let row = tree.create(Kind::Scroll(Default::default()));
+        tree.set(row, Attr::Sideways(true));
+        tree.set(row, Attr::Grow(true));
+        tree.set(row, Attr::Least(Some(0.0)));
+        tree.append(into, row);
+        (0..6).for_each(|i| target(tree, &format!("{name}{i}"), row));
+    };
+    let line = tree.create(Kind::Row);
+    tree.set(line, Attr::Fill(true));
+    tree.append(tree.root(), line);
+    target(&mut tree, "field", line);
+    pills(&mut tree, line, "pill");
+    target(&mut tree, "button", line);
+    let cards = tree.create(Kind::Column);
+    tree.append(tree.root(), cards);
+    pills(&mut tree, cards, "card");
+    frame(&mut tree);
+    let mut go = |from: &str, dir, frames: usize| {
+        assert!(tree.focus_on(from, &mut |_, _| false));
+        (0..frames).for_each(|_| frame(&mut tree));
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        let on = tree.focus.unwrap();
+        tree.node(on).id.clone().unwrap()
+    };
+    for frames in [0, 1, 90] {
+        assert_eq!(go("pill5", Right, frames), "button");
+        assert_eq!(go("pill0", Left, frames), "field");
+        assert_eq!(go("pill2", Right, frames), "pill3");
+        assert_eq!(go("card5", Right, frames), "card5");
+        assert_eq!(go("card0", Left, frames), "card0");
+    }
+    assert!(go("pill0", Down, 90).starts_with("card"));
+}
+
+/// A row of two pills that scrolls, as wide as its screen, between a button at the right and a card under
+/// that. A step up from the card and one down from the button both stop at the row, though no pill stands
+/// over the card, and the next one goes on.
+#[test]
+fn a_step_up_or_down_does_not_pass_over_a_row() {
+    use MenuDir::{Down, Up};
+    let mut tree = Tree::default();
+    let target = |tree: &mut Tree, name: &str, into: NodeId| {
+        let node = block(tree, 30.0);
+        tree.set(node, Attr::Width(Some(60.0)));
+        tree.set(node, Attr::Id(Some(name.into())));
+        tree.append(into, node);
+    };
+    let line = |tree: &mut Tree, kind| {
+        let row = tree.create(kind);
+        tree.set(row, Attr::Fill(true));
+        tree.append(tree.root(), row);
+        row
+    };
+    let at_right = |tree: &mut Tree, name: &str| {
+        let row = line(tree, Kind::Row);
+        let space = tree.create(Kind::Column);
+        tree.set(space, Attr::Grow(true));
+        tree.append(row, space);
+        target(tree, name, row);
+    };
+    at_right(&mut tree, "button");
+    let pills = line(&mut tree, Kind::Scroll(Default::default()));
+    tree.set(pills, Attr::Sideways(true));
+    target(&mut tree, "first", pills);
+    target(&mut tree, "last", pills);
+    at_right(&mut tree, "card");
+    frame(&mut tree);
+    assert!(tree.focus_on("card", &mut |_, _| false));
+    for (dir, to) in [(Up, "last"), (Up, "button"), (Down, "last"), (Down, "card")] {
+        frame(&mut tree);
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        let on = tree.focus.unwrap();
+        assert_eq!(tree.node(on).id.as_deref(), Some(to), "{dir:?}");
+    }
 }
 
 fn rest_after(tree: &mut Tree, dirs: &[MenuDir]) {
@@ -2224,6 +2381,35 @@ fn a_wheel_stays_in_the_list() {
         "not over the list"
     );
     assert_eq!(wheel(&mut tree, 200.0, false), Some(blocks[1]));
+}
+
+/// A card of rows that all fit has nothing for a wheel to scroll, which goes on along the page around it
+/// into the next card. A card that scrolls keeps the wheel.
+#[test]
+fn a_wheel_passes_over_a_list_that_fits() {
+    let last = |high: Option<f32>| {
+        let (mut tree, page, _) = list(0);
+        let mut rows = Vec::new();
+        for _ in 0..2 {
+            let card = tree.create(Kind::Scroll(Default::default()));
+            tree.set(card, Attr::Height(high));
+            tree.append(page, card);
+            for _ in 0..4 {
+                let row = block(&mut tree, 50.0);
+                tree.append(card, row);
+                rows.push(row);
+            }
+        }
+        tree.set(rows[0], Attr::Autofocus(true));
+        for _ in 0..rows.len() {
+            frame(&mut tree);
+            let turn = at(200.0, 60.0, PointerKind::Scroll { up: false });
+            tree.pointer(turn, &mut |_, _| false);
+        }
+        rows.iter().position(|row| tree.focus == Some(*row))
+    };
+    assert_eq!(last(None), Some(7), "into the next card, to its end");
+    assert_eq!(last(Some(100.0)), Some(3), "to the end of its own");
 }
 
 /// A carousel that a finger lets go of lands with a card at its start, which has focus from the lift
@@ -3487,7 +3673,7 @@ impl Painter for Looked {
 
 type Seeing = Rc<Cell<Option<Look<'static>>>>;
 
-/// Two cells, the second four steps after the first.
+/// Two cells, one under the other.
 fn cells() -> (Tree, [NodeId; 2], [Seeing; 2]) {
     let mut tree = Tree::default();
     let looks = [Seeing::default(), Seeing::default()];
@@ -3505,23 +3691,24 @@ fn cells() -> (Tree, [NodeId; 2], [Seeing; 2]) {
 
 #[test]
 fn the_cells_of_a_grid_arrive_a_step_after_each_other() {
-    let (mut tree, nodes, looks) = cells();
-    let travel = |i: usize| looks[i].get().unwrap().arrived.travel;
+    let (mut tree, nodes, _) = cells();
+    let there = |tree: &Tree, i: usize| tree.node(nodes[i]).moved.opacity;
     frame(&mut tree);
-    assert_eq!(travel(1), 1.0, "nothing says that it arrives");
+    assert_eq!(there(&tree, 1), 1.0, "nothing says that it arrives");
     for (i, n) in nodes.into_iter().enumerate() {
         tree.set(n, Attr::Enter(Some(Enter::Cell(4 * i))));
     }
     frame(&mut tree);
-    assert!(travel(0) < 1e-9 && travel(1) < 1e-9);
+    assert_eq!([0, 1].map(|i| there(&tree, i)), [0.0; 2]);
     for _ in 0..8 {
         frame(&mut tree);
     }
-    assert!(travel(0) > travel(1), "{} {}", travel(0), travel(1));
+    let (first, second) = (there(&tree, 0), there(&tree, 1));
+    assert!(first > second, "{first} {second}");
     for _ in 0..90 {
         frame(&mut tree);
     }
-    assert_eq!((travel(0), travel(1)), (1.0, 1.0));
+    assert_eq!([0, 1].map(|i| there(&tree, i)), [1.0; 2]);
 }
 
 #[test]

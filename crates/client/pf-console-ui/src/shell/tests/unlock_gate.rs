@@ -93,6 +93,7 @@ fn launched(s: &mut Shell) -> Option<Option<String>> {
 /// Type `pw` into the prompt's field and press Done.
 pub(super) fn sign_in(s: &mut Shell, pw: &str) {
     finish_motion(s);
+    super::bar::settle(s);
     s.handle_menu(MenuEvent::Confirm);
     s.text_input(pw);
     s.handle_menu(MenuEvent::Secondary);
@@ -241,6 +242,7 @@ fn a_pin_profile_prompts_for_its_pin() {
         let p = prompt(&s).expect("the prompt is back");
         assert_eq!(p.error(), Some("That isn't this profile's PIN."));
         finish_motion(&mut s);
+        super::bar::settle(&mut s);
         s.handle_menu(MenuEvent::Confirm);
         let field = prompt(&s)
             .and_then(|p| p.edit_field())

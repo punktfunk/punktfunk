@@ -100,6 +100,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     var artTask: Task<Void, Never>?
     /// Titles the current list fetch already has a poster for.
     var artShown = Set<String>()
+    /// Where the open shelf's picture asks are fetched from, and each title's art by its id.
+    var shelfArt: (loader: LibraryArtLoader, titles: [String: Artwork])?
     /// The titles the last hidden list held: a title shown again joins the cached catalog as
     /// that list had it.
     var hiddenSeen: [GameEntry] = []
@@ -274,6 +276,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     func consoleDidDrawFrame() {
         while let raw = bridge.nextEvent() { handle(event: raw) }
         drainCommands()
+        answerPictureAsks()
         report(holding: bridge.holdsLaunch)
         followMap()
     }
@@ -288,17 +291,14 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     }
 
     /// What the map asked, carried out on the window's sides. An open map hears only who it is
-    /// open for: one controller, or none for the keyboard.
+    /// open for: one controller, or for the keyboard any controller's Back and no other press.
     private func followMap() {
         guard let sides, let shared = sides.bridge else { return }
         if let board = bridge.takeMap(shared) { sides.apply(board) }
-        let only: Set<Int32>? =
-            switch bridge.mapWho {
-            case .none: nil
-            case .keyboard: []
-            case .pad(let pad): [pad]
-            }
+        let who = bridge.mapWho
+        let only: Set<Int32>? = if case .pad(let pad) = who { [pad] } else { nil }
         if pads.only != only { pads.only = only }
+        pads.backAlone = who == .keyboard
     }
 
     private func report(holding now: Bool) {
@@ -432,7 +432,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
             ConsoleJSON.hostRows(
                 saved: store.hosts, discovered: discovery.hosts, online: store.probedOnline,
                 presets: presets.presets, autoWake: autoWake, actions: actions, running: running,
-                resume: resume, screens: offered))
+                resume: resume, screens: offered, asked: store.probedAsked))
     }
 
     private func pushPresets() { bridge.push(.presets, ConsoleJSON.presets(presets.presets)) }
@@ -549,6 +549,10 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         pads.onShoulder = { [weak self] forward in
             self?.fromPad(forward ? .jumpForward : .jumpBack)
         }
+        pads.onView = { [weak self] in self?.fromPad(.view) }
+        pads.onTrigger = { [weak self] forward in
+            self?.fromPad(forward ? .pageForward : .pageBack)
+        }
         // In a window with sides ☰ opens their map for that controller.
         pads.onMenu = { [weak self] pad in
             guard let self else { return }
@@ -565,7 +569,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     /// of the controller it is open for, and another's only once that one left (`MapWho.ignores`).
     func nav(_ press: RingNav, pad: UInt32) {
         let who = bridge.mapWho
-        guard !who.ignores(press: pad, on: GamepadManager.shared.board), let event = press.mapEvent,
+        guard let event = press.mapEvent,
+            !who.ignores(press: pad, on: GamepadManager.shared.board, back: event == .back),
             who != .none || event == .confirm || event == .back
         else { return }
         fromPad(event)

@@ -202,6 +202,25 @@ every host's file to where the door reads it, within 2 seconds of a change:
   when that profile plays on that seat. A file that doesn't parse adds nothing.
 - Removing a seat removes its copy.
 
+### First-seen times
+
+Clients sort **Recently added** by the time a host first listed each title. Each host keeps those
+times in `title-first-seen.json` in its own config directory, where `0` stands for a title that was
+there before the file.
+
+On a box with a door, the door lists the library and the owner's host holds the times from before
+the door. So the daemon copies the owner's file to `library/title-first-seen.json`, with the checks
+and the cap of the owner's play stats. Only the door gets the copy.
+
+- The door takes the copy's times into its own file and never writes the copy. When both have a time
+  for a title, the earlier one counts, and any time counts over `0`.
+- A title in neither file gets the time that the door first lists it. A title that only a seat has is
+  one of those.
+- A copy that is missing or doesn't parse changes no time and holds no title back.
+
+On Windows the console host lists the library before and after seats are turned on, so nothing is
+copied.
+
 ## Games
 
 This section and the next three are about made seats. The owner's row and a person's row use the

@@ -998,7 +998,7 @@ impl Shell {
     }
 
     /// Each controller's menu events go to its own side: an open map hears only its opener,
-    /// and ☰ on a console opens it ([`Shell::map_menu`]). Then to the ring while it is up, else
+    /// and ☰ on a console or OK on its chip opens it ([`Shell::map_menu`]). Then to the ring while it is up, else
     /// to the console while no stream is engaged there (a connect in flight included, so B can
     /// cancel the dial), whose detent goes back to that side's pads. `ring_first`: the ring's
     /// pass, where a side with both hears the ring. A side with neither drops the event. A
@@ -1024,8 +1024,14 @@ impl Shell {
                     o.handle_menu(id, ev.event);
                 }
                 Some(MenuTaker::Console) => {
-                    if let Some(feel) = o.handle_menu(id, ev.event) {
+                    let feel = o.handle_menu(id, ev.event);
+                    // The console knows who acts from its last frame: this press may be another's.
+                    let asked = o.map_asked(id).is_some();
+                    if let Some(feel) = feel {
                         self.gamepad.feel(id, feel);
+                    }
+                    if asked {
+                        self.open_map(id, Who::Pad(ev.pad));
                     }
                 }
                 None => {}

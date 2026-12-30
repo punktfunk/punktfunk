@@ -1,6 +1,7 @@
 use super::*;
 use crate::input::Key;
 use crate::model::HostRow;
+use crate::screens::card_menu::tests::typing_leads_out;
 use crate::screens::{Device, Nav, ScreenView};
 use crate::testbed::Testbed;
 use crate::view::{Drawn, Hosted};
@@ -27,7 +28,7 @@ fn kid() -> ConnectIntent {
 fn form(pin: bool) -> Bed {
     let unlock = Unlock::new(kid(), ("Kid".into(), "Den".into()), pin, None);
     let mut bed = Testbed::new(Hosted::of(unlock), &[]);
-    bed.frames(1);
+    bed.settle();
     bed
 }
 
@@ -245,6 +246,25 @@ fn the_pin_form_takes_digits_and_sends_them() {
         (UNLOCK_PASSWORD, &b"24681357"[..])
     );
     assert!(bed.screen.password.is_empty() && fx.connect.is_some());
+}
+
+#[test]
+fn every_stop_shows_the_plate_and_leads_out() {
+    for pin in [true, false] {
+        typing_leads_out(|| form(pin), &[FIELD, "stay", "sign in"]);
+    }
+}
+
+/// Return on a hardware keyboard closes the field, and the next one signs in.
+#[test]
+fn a_second_return_signs_in() {
+    let mut bed = prompt();
+    press(&mut bed, MenuEvent::Confirm);
+    bed.text("pw");
+    bed.key(Key::Return);
+    assert!(bed.screen.open.is_none() && bed.fx.unlock.is_none());
+    bed.frames(1);
+    assert_eq!(bed.focus().as_deref(), Some("sign in"));
 }
 
 /// A PIN short of four digits stays in the field with the line that says why.

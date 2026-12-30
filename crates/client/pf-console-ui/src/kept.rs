@@ -1,6 +1,9 @@
 //! Pictures the drawing thread keeps where the CPU draws: a cover sampled afresh costs it many
 //! times what a copy does, and most of a screen's covers are the same from frame to frame.
+//!
+//! Where the GPU draws, it keeps them itself, and [`upload`] has it take in a large one ahead of time.
 
+use crate::theme::{art_sampling, shaded};
 use skia_safe::{AlphaType, BlendMode, Canvas, IRect, Image, ImageInfo, Pixmap, Rect};
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -20,6 +23,28 @@ struct Picture {
 thread_local! {
     /// The last [`KEPT`] pictures drawn, the newest at the end.
     static PICTURES: RefCell<Vec<Picture>> = const { RefCell::new(Vec::new()) };
+    /// What the next [`upload`] takes.
+    static FRESH: RefCell<Vec<Image>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The next frame has the GPU take in `images`, which nothing has drawn yet.
+pub(crate) fn upload_soon(images: impl Iterator<Item = Image>) {
+    FRESH.with_borrow_mut(|fresh| fresh.extend(images));
+}
+
+/// Has the GPU take in the pictures that came since the last frame. Skia sends one there at its first
+/// draw, which for a picture as large as the screen would be the frame in which its page opens. So each
+/// is drawn in one pixel, and the console's own field, which is opaque, goes over that.
+pub(crate) fn upload(canvas: &Canvas) {
+    let fresh = FRESH.take();
+    let Some(clip) = canvas.local_clip_bounds() else {
+        return;
+    };
+    // A draw outside of the clip sends nothing. The bounds reach a pixel past it, their middle does not.
+    let at = Rect::from_xywh(clip.center_x(), clip.center_y(), 1.0, 1.0);
+    for image in fresh {
+        canvas.draw_image_rect_with_sampling_options(image, None, at, art_sampling(), &shaded());
+    }
 }
 
 /// Draws what `paint` draws inside `area`, from the picture kept under `key` where there is

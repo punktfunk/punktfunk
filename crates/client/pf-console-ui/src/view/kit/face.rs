@@ -35,6 +35,7 @@ pub(crate) fn Face(
             width: size,
             height: size,
             opacity: strength(off),
+            crossfades: true,
             focusable: onpick.filter(|_| !off).map(|_| size / 2.0),
             outset: crate::theme::space::CHIP_OUTSET,
             autofocus: on,

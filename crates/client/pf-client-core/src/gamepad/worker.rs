@@ -324,7 +324,9 @@ fn menu_sample(pad: &sdl3::gamepad::Gamepad) -> MenuSample {
             pad.button(Button::LeftShoulder),
             pad.button(Button::RightShoulder),
             pad.button(Button::Start),
+            pad.button(Button::Back),
         ],
+        triggers: [pad.axis(Axis::TriggerLeft), pad.axis(Axis::TriggerRight)],
         lx: pad.axis(Axis::LeftX),
         ly: pad.axis(Axis::LeftY),
         dpad: [
@@ -337,7 +339,7 @@ fn menu_sample(pad: &sdl3::gamepad::Gamepad) -> MenuSample {
 }
 
 /// A press for the player numbers: a button going down, or a stick or trigger past
-/// [`MENU_DEADZONE`], half its travel. The menu sample is no help: it reads ten inputs.
+/// [`MENU_DEADZONE`], half its travel. The menu sample is no help: it reads some inputs only.
 fn is_press(event: &sdl3::event::Event) -> bool {
     use sdl3::event::Event;
     match *event {
@@ -2916,7 +2918,7 @@ mod menu_merge_tests {
     fn either_pad_drives_the_menu() {
         let idle = MenuSample::default();
         let pressing = MenuSample {
-            buttons: [true, false, false, false, false, false, false],
+            buttons: [true, false, false, false, false, false, false, false],
             ..MenuSample::default()
         };
         // Player 2's A must survive the fold: polling only one pad would leave a second

@@ -1,10 +1,10 @@
 //! A sentence names a button as the pad in hand engraves it, or as the hint bar draws the key.
 
+use super::*;
 use crate::glyphs::GlyphStyle;
 use crate::screens::Ctx;
 use crate::theme::{Fonts, Frame};
 use crate::view::Hosted;
-use pf_client_core::menu_nav::PadInfo;
 use pf_l10n::console as c;
 use punktfunk_core::config::GamepadPref;
 use skia_safe::{Canvas, Rect};
@@ -40,18 +40,20 @@ fn drawn(glyphs: GlyphStyle, draw: impl FnOnce(&Canvas, Rect, &Fonts, &mut Ctx))
 /// The test ends on the wire's B: a Switch Pro pad engraves it A, a DualSense draws a circle.
 #[test]
 fn the_input_test_names_the_button_it_ends_on() {
+    use crate::screens::ScreenState;
     for (pref, name) in [
         (GamepadPref::SwitchPro, "A"),
         (GamepadPref::DualSense, "Circle"),
         (GamepadPref::XboxOne, "B"),
     ] {
         // The pad under test decides, whatever drives the legend.
-        let text = drawn(GlyphStyle::Keyboard, |canvas, page, fonts, ctx| {
-            let test = crate::screens::input_test::InputTestScreen::new("7", pref);
-            crate::view::Hosted::of(test).render(canvas, page, 1.0, 0.0, fonts, ctx);
-        });
+        let test = crate::screens::input_test::InputTestScreen::new("7", pref);
+        let said = with_legend(GlyphStyle::Keyboard, |ctx| test.title_line(ctx));
         let line = c::console_pad_test_finish_hold(name);
-        assert!(text.iter().any(|t| t.contains(&line)), "{pref:?}: {text:?}");
+        assert!(
+            said.as_ref().is_some_and(|t| t.contains(&line)),
+            "{pref:?}: {said:?}"
+        );
     }
 }
 
@@ -79,23 +81,6 @@ fn the_input_test_names_the_last_pressed_button_as_engraved() {
         let line = c::console_pad_test_last_pressed(name);
         assert!(text.contains(&line), "{pref:?} {pressed}: {text:?}");
     }
-}
-
-/// A pad's menu names that pad's own back button for the test it opens.
-#[test]
-fn a_pads_menu_names_its_own_back_button() {
-    let pad = PadInfo {
-        name: "Pad".into(),
-        key: "pad".into(),
-        pref: GamepadPref::SwitchPro,
-        forwarded: true,
-        ..Default::default()
-    };
-    let rows = vec![crate::screens::pad_menu::Row::Test];
-    let menu = crate::screens::pad_menu::PadMenuScreen::new(&pad, rows);
-    let note = with_legend(GlyphStyle::Letters, |ctx| menu.note(ctx));
-    let line = c::console_pad_test_finish_hold("A");
-    assert!(note.contains(&line), "{note}");
 }
 
 /// A settings hint names the confirm button as the hint bar draws it.
@@ -137,4 +122,26 @@ fn the_ring_editor_names_its_buttons_in_the_legend() {
         let empty = c::console_ring_slot_empty_edit(confirm);
         assert!(text.contains(&empty), "{glyphs:?}: {text:?}");
     }
+}
+
+/// A page ends over the legend. A phone has no Back button, so Back stands there to tap, and a remote's
+/// legend is empty and leaves its room to the page.
+#[test]
+fn a_page_ends_over_back_on_a_phone() {
+    let foot = |tv: bool| {
+        let d = Dump::blind((1280, 800), Some(1.0));
+        let mut surface = d.surface();
+        let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+        s.device.platform = crate::platform::Platform::Apple;
+        s.device.tv = tv;
+        let fonts = crate::theme::test_fonts(&[]);
+        for _ in 0..3 {
+            s.render_in(surface.canvas(), &d.viewport(), &fonts, None, None, &[]);
+        }
+        assert_eq!(s.glyphs, GlyphStyle::Remote);
+        let page = s.stack[0].view().scope();
+        800.0 - f64::from(s.picture.room(page).expect("Home stands").bottom)
+    };
+    assert_eq!(foot(false), BOTTOM_BAND);
+    assert_eq!(foot(true), crate::theme::EDGE_INSET);
 }

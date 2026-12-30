@@ -1,6 +1,6 @@
 //! In-stream quick-action ring (`design/touch-client-overlay.md`).
 //!
-//! Six slots plus a centre "More" that opens the sheet. A twist (`RingInput::Turn`)
+//! Six slots plus a centre "More" that opens the stream's menu. A twist (`RingInput::Turn`)
 //! drives the opening; an `Action::Ring` shortcut (`RingInput::Toggle`) opens it at the
 //! window centre. A slot shows its icon, a pad type its pad mark, a shortcut its keycap
 //! chord; a slot with none of these shows a short text label.
@@ -18,17 +18,21 @@ mod state;
 pub(crate) mod tests;
 mod view;
 
+use crate::art::Pic;
+use crate::glyphs::GlyphStyle;
 use crate::input::Key;
 use crate::model::ConsoleCmd;
 use crate::pointer::{Pointer, PointerKind};
+use crate::screens::map::Plays;
 use crate::screens::Outbox;
 use crate::theme::{Fonts, Frame};
+use crate::view::kit::Place;
 use crate::view::Host;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
 use skia_safe::{Canvas, IRect, Rect};
 pub(crate) use spec::Slots;
-use state::{Msg, Stage, State, CENTRE};
+use state::{Item, Msg, Stage, State, Tab, CENTRE};
 use std::cell::Ref;
 use std::time::Instant;
 pub(crate) use view::{opens, Dial, Discs, Edit, LABEL_H};
@@ -38,8 +42,13 @@ pub(crate) use view::{opens, Dial, Discs, Edit, LABEL_H};
 pub struct Ring {
     state: State,
     host: Host<view::ViewProps>,
-    /// Of the last frame: the window's size, px, its scale, and whether motion is reduced.
+    /// What plays here, where the host knows more of it than the facts say, and its picture.
+    plays: Option<Plays>,
+    picture: Option<Pic>,
+    /// Of the last frame: the window's size, px, its scale, and whether motion is reduced. Then how
+    /// the keys at the foot of the menu are drawn.
     room: ((f32, f32), f32, bool),
+    glyphs: GlyphStyle,
 }
 
 impl Default for Ring {
@@ -51,12 +60,15 @@ impl Default for Ring {
 impl Ring {
     pub(crate) fn new() -> Ring {
         let mut host = Host::new(view::View);
-        // Nothing around the ring has a focus plate that its sheet's could come from.
+        // Nothing around the ring has a focus plate that its menu's could come from.
         host.tree().land_in_place();
         Ring {
             state: State::new(),
             host,
+            plays: None,
+            picture: None,
             room: ((0.0, 0.0), 1.0, false),
+            glyphs: GlyphStyle::Letters,
         }
     }
 
@@ -76,12 +88,26 @@ impl Ring {
         self.state.hear(facts);
     }
 
+    /// What the stream plays, for the top of the menu. Without it that has what the facts name.
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
+    pub(crate) fn set_plays(&mut self, plays: Option<&Plays>, picture: Option<Pic>) {
+        if self.plays.as_ref() != plays {
+            self.plays = plays.cloned();
+        }
+        self.picture = picture;
+    }
+
     pub fn input(&mut self, input: RingInput) {
         self.tell(Msg::Input(input));
     }
 
     fn tell(&mut self, msg: Msg) -> Option<MenuPulse> {
-        self.state.step(msg)
+        let pulse = self.state.step(msg);
+        self.land();
+        pulse
     }
 
     /// Closes the ring when it was idle for long, and takes back what it said. Once per frame, at its
@@ -90,7 +116,7 @@ impl Ring {
         self.state.step(Msg::Time(now));
     }
 
-    /// Whether the stream plays on a side of the console's screen, so the sheet offers Split
+    /// Whether the stream plays on a side of the console's screen, so the menu offers Split
     /// screen. A stream started outside the console has no split.
     pub fn offer_split(&mut self, on: bool) {
         self.state.split = on;
@@ -116,10 +142,6 @@ impl Ring {
             Stage::Turning(far) => Some(f64::from(far)),
             _ => None,
         };
-        let rows = match s.open() && s.sheet {
-            true => s.sheet_rows(),
-            false => Vec::new(),
-        };
         let lit = |i| f64::from(u8::from(s.highlight == Some(i)));
         view::ViewProps {
             open: s.open(),
@@ -136,11 +158,65 @@ impl Ring {
             k: f64::from(scale),
             label: s.label(),
             sheet: s.sheet,
-            rows: rows
-                .into_iter()
-                .map(|row| (row.clone(), s.sheet_row_spec(&row)))
-                .collect(),
+            menu: (s.open() && s.sheet).then(|| self.menu_shown()),
         }
+    }
+
+    fn menu_shown(&self) -> view::Menu {
+        let (s, ((w, h), scale, _)) = (&self.state, self.room);
+        let k = f64::from(scale);
+        let tabs: Vec<Tab> = s.tabs().into_iter().map(|(tab, _)| tab).collect();
+        let tab = tabs.iter().position(|tab| *tab == s.tab()).unwrap_or(0);
+        let tiles = s.items().into_iter();
+        view::Menu {
+            screen: (f64::from(w) / k, f64::from(h) / k),
+            glyphs: self.glyphs,
+            head: self.head(),
+            facts: s.picture(),
+            tabs,
+            tab,
+            tiles: tiles.map(|item| (item.clone(), s.tile(&item))).collect(),
+            list: s.opened.as_ref().map(|of| (self.beside(of), s.choices())),
+        }
+    }
+
+    /// The game over its host. A stream of the desktop has the host's name alone.
+    fn head(&self) -> view::Head {
+        let facts = self.state.slots.facts();
+        let game = facts.streamed_game.as_ref().map(|(_, title)| title);
+        let game = game.or(self.plays.as_ref().and_then(|p| p.game.as_ref()));
+        let host = self.plays.as_ref().map_or(&facts.host_name, |p| &p.host);
+        let (name, host) = match game {
+            Some(game) => (game.clone(), host.clone()),
+            None => (host.clone(), String::new()),
+        };
+        view::Head {
+            picture: self.picture.clone(),
+            name,
+            host,
+        }
+    }
+
+    /// Where the choices of the tile `of` stand: over the tile after it, from the same line on.
+    fn beside(&self, of: &Item) -> Place {
+        let items = self.state.items();
+        let next = items.iter().skip_while(|item| *item != of).nth(1);
+        let at = next.and_then(|item| self.host.peek().room_from(&item.id()));
+        let k = f64::from(self.room.1);
+        at.map_or(Place::Middle, |at| {
+            Place::At(f64::from(at.left) / k, f64::from(at.top) / k)
+        })
+    }
+
+    /// Sends focus where the last message asked for.
+    fn land(&mut self) {
+        let Some(id) = self.state.lands.take() else {
+            return;
+        };
+        let (props, state) = (self.props(), &mut self.state);
+        self.host.show(props);
+        let step = |msg, _: &mut Outbox| state.step(msg);
+        self.host.focus(&id, &mut Outbox::default(), step);
     }
 
     /// Consumed while open (the scrim), bar the pan and long-press offers it declines: a drag falls
@@ -155,12 +231,13 @@ impl Ring {
             | PointerKind::Fling { .. }
             | PointerKind::LongPress => return false,
             PointerKind::Back => drop(self.tell(Msg::Menu(MenuEvent::Back))),
-            // A mouse that only crosses the sheet chooses no row.
+            // A mouse that only crosses the menu chooses no tile.
             PointerKind::Move if self.state.sheet => {}
             _ => {
                 let (props, state) = (self.props(), &mut self.state);
                 let step = |msg, _: &mut Outbox| state.step(msg);
                 self.host.pointer(props, p, &mut Outbox::default(), step);
+                self.land();
             }
         }
         true
@@ -176,7 +253,9 @@ impl Ring {
         if !self.open() {
             return false;
         }
-        if repeat && matches!(key, Key::Escape | Key::Return | Key::Space | Key::Y) {
+        let turns = matches!(key, Key::Tab | Key::PageUp | Key::PageDown);
+        let acts = matches!(key, Key::Escape | Key::Return | Key::Space | Key::Y);
+        if repeat && (acts || turns && self.state.sheet) {
             return true;
         }
         if key == Key::Tab && !self.state.sheet {
@@ -190,8 +269,9 @@ impl Ring {
             Key::Down => MenuEvent::Move(MenuDir::Down),
             Key::Left => MenuEvent::Move(MenuDir::Left),
             Key::Right => MenuEvent::Move(MenuDir::Right),
-            // In the sheet it is the list's next row; the ring arm above took it otherwise.
-            Key::Tab => MenuEvent::Move(MenuDir::Down),
+            // In the menu, as on every page with tabs; on the ring the arm above took it.
+            Key::Tab | Key::PageDown => MenuEvent::JumpForward,
+            Key::PageUp => MenuEvent::JumpBack,
             Key::Y => MenuEvent::Secondary,
             _ => return true,
         };
@@ -199,18 +279,24 @@ impl Ring {
         true
     }
 
-    /// Pad while open: on the discs as [`State::step`] has it. In the sheet the list takes moves;
-    /// Left/Right adjust a resolution row.
+    /// Pad while open: on the discs as [`State::step`] has it. In the menu its tiles take the moves,
+    /// and L1 and R1 turn its tabs.
     pub fn menu(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
         if !self.open() {
             return None;
         }
-        if !self.state.sheet {
-            return self.tell(Msg::Menu(ev));
+        // The tabs turn wherever focus is in the menu.
+        match ev {
+            _ if !self.state.sheet => return self.tell(Msg::Menu(ev)),
+            MenuEvent::JumpBack => return self.tell(Msg::Turn(-1)),
+            MenuEvent::JumpForward => return self.tell(Msg::Turn(1)),
+            _ => {}
         }
         let (props, state) = (self.props(), &mut self.state);
         let step = |msg, _: &mut Outbox| state.step(msg);
-        self.host.menu(props, ev, &mut Outbox::default(), step)
+        let pulse = self.host.menu(props, ev, &mut Outbox::default(), step);
+        self.land();
+        pulse
     }
 
     /// Brings the picture to the state, for a window of `size` px. Answers whether
@@ -227,6 +313,7 @@ impl Ring {
         }
         let rect = Rect::from_wh(width as f32, height as f32);
         self.room = ((rect.right, rect.bottom), scale, ui.reduce_motion);
+        self.glyphs = ui.glyphs;
         self.host.show(self.props());
         (self.host.tree()).needs_frame(ui, fonts, rect, f64::from(scale))
     }
@@ -253,6 +340,7 @@ impl Ring {
         }
         let rect = Rect::from_wh(width as f32, height as f32);
         self.room = ((rect.right, rect.bottom), scale, ui.reduce_motion);
+        self.glyphs = ui.glyphs;
         let (props, k) = (self.props(), f64::from(scale));
         let step = |ring: &mut Ring, msg| {
             ring.state.step(msg);

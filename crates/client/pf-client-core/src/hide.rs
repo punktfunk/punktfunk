@@ -8,7 +8,7 @@
 //! fetched when asked for and never cached. `clients/shared/hide-for-me-vectors.json` pins this
 //! here, in Swift and in Kotlin.
 
-use crate::library::{query_value, walk_pages, GameEntry, LibraryError, Reply, PAGE_LIMIT};
+use crate::library::{query_value, walk_pages, GameEntry, LibraryError, Own, Reply, PAGE_LIMIT};
 use crate::profiles::ListedProfile;
 
 /// The row of the profile this device plays as when it may hide titles there: `listed` is what
@@ -80,7 +80,7 @@ pub fn fetch_hidden(
     profile: &str,
     mut get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
 ) -> Result<Vec<GameEntry>, LibraryError> {
-    let rows: Vec<Listed> = walk_pages(
+    let rows: Vec<Own<Listed>> = walk_pages(
         |cursor| {
             let mut path = format!("/api/v1/library/page?limit={PAGE_LIMIT}&hidden=true");
             if let Some(c) = cursor {
@@ -97,8 +97,8 @@ pub fn fetch_hidden(
     )?;
     Ok(rows
         .into_iter()
-        .filter(|r| r.hidden)
-        .map(|r| r.entry)
+        .filter(|Own(r)| r.hidden)
+        .map(|Own(r)| r.entry)
         .collect())
 }
 

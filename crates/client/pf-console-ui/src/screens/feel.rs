@@ -27,6 +27,10 @@ impl ScreenState for FeelScreen {
         "Feel".into()
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("activity")
+    }
+
     fn hints(&self, _: &Ctx) -> Vec<Hint> {
         vec![
             Hint::new(HintKey::Confirm, pf_l10n::common::common_play()),
@@ -47,6 +51,7 @@ mod tests {
     #[test]
     fn every_row_plays_its_own_cue() {
         let mut bed = Testbed::new(Hosted::of(FeelScreen), &[]);
+        bed.frames(2);
         for cue in MenuPulse::ALL {
             for ev in [
                 MenuEvent::Confirm,

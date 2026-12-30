@@ -673,6 +673,7 @@ mod tests {
             detect: DetectSpec::default(),
             on_window: OnWindow::default(),
             stats: None,
+            first_seen_unix_ms: None,
             overrides: None,
             ids: BTreeMap::new(),
             filled: BTreeMap::new(),

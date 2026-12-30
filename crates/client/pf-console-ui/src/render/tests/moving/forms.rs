@@ -233,3 +233,49 @@ fn a_row_and_a_column_say_how_the_plate_stands() {
         assert_eq!(plate, on.with_outset((past, past)), "{id}");
     }
 }
+
+/// A plate that comes into a scroll inside a scroll is cut by neither until it is there: from over both
+/// of them, and back out.
+#[test]
+fn a_plate_is_whole_on_its_way_into_a_nested_scroll() {
+    let mut tree = Tree::default();
+    let target = |tree: &mut Tree, name: &str, wide: f32| {
+        let node = tree.create(Kind::Paint(None));
+        tree.set(node, Attr::Width(Some(wide)));
+        tree.set(node, Attr::Height(Some(40.0)));
+        tree.set(node, Attr::Focusable(Some(CORNER)));
+        tree.set(node, Attr::Id(Some(name.into())));
+        node
+    };
+    let column = tree.create(Kind::Column);
+    tree.set(column, Attr::Padding(Some(40.0)));
+    tree.set(column, Attr::Gap(Some(60.0)));
+    tree.append(tree.root(), column);
+    let over = target(&mut tree, "over", 120.0);
+    tree.append(column, over);
+    let outer = tree.create(Kind::Scroll(Default::default()));
+    tree.set(outer, Attr::Height(Some(150.0)));
+    tree.append(column, outer);
+    for row in 0..5 {
+        let inner = tree.create(Kind::Scroll(Default::default()));
+        tree.set(inner, Attr::Sideways(true));
+        tree.append(outer, inner);
+        for i in 0..5 {
+            let node = target(&mut tree, &format!("{row} {i}"), 120.0);
+            tree.append(inner, node);
+        }
+    }
+    settle(&mut tree);
+    for to in ["0 0", "over", "0 1", "over"] {
+        assert!(tree.focus_on(to, &mut |_, _| false));
+        for ms in 0..700 {
+            crate::render::frame_begins();
+            frame_at(&mut tree, (400.0, 400.0), 1.0);
+            let drawn = crate::render::drawn();
+            assert!(
+                !drawn.iter().any(|p| p.cut_on_its_way()),
+                "{to}, {ms}: {drawn:?}"
+            );
+        }
+    }
+}

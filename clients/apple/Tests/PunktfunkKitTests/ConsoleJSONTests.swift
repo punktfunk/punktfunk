@@ -170,6 +170,16 @@ final class ConsoleJSONTests: XCTestCase {
         XCTAssertEqual(row["can_wake"] as? Bool, true)
     }
 
+    /// A host no probe has answered for says so, and is not called asleep.
+    func testAHostNotYetProbedSaysUnasked() throws {
+        let saved = host(name: "Attic")
+        let row = try XCTUnwrap(
+            rows(ConsoleJSON.hostRows(
+                saved: [saved], discovered: [], online: [], presets: [], asked: [])).first)
+        XCTAssertEqual(row["unasked"] as? Bool, true)
+        XCTAssertEqual(row["can_wake"] as? Bool, false)
+    }
+
     /// The pads push in `bridge::PadsJson`'s shape: the legend names the active pad, battery
     /// is a percentage or null.
     func testPadsCarryTheCardsFields() throws {
