@@ -2,7 +2,8 @@
 // One axis of the host's reframe (`punktfunk_core::video_fit::Reframe`): x from the crop of
 // the captured picture into an intermediate, then y into the encoder's picture. Lanczos-3
 // widened by the downscale ratio, the kernel the clients use; a 1:1 axis copies. Taps clamp
-// inside the crop, so nothing that was cut off bleeds in.
+// inside the crop, so nothing that was cut off bleeds in. The host computes the weights once
+// for each framing (`vk_reframe.rs`); this shader only sums.
 //
 // An SDR picture is filtered on its codes, and [0, 1] stops the ringing. A PQ picture is
 // filtered as light: the x pass decodes its taps, the intermediate holds nits and the y pass
@@ -20,12 +21,13 @@ layout(binding = 2) uniform sampler2D cursorTex;
 layout(std430, binding = 3) readonly buffer Lin { uint linWords[]; }; // a LINEAR source's bytes
 // Light by code, for every code of a depth (`vk_csc.rs::light_tables`).
 layout(std430, binding = 4) readonly buffer Light { float pqNits[1024]; };
+// A row for each output pixel of an axis: its first and last texel from the crop's edge, then
+// TAPS weights as float bits. A row with fewer taps ends in zeros.
+layout(std430, binding = 5) readonly buffer Kernel { uint kernel[]; };
 
 layout(push_constant) uniform Push {
     ivec2 origin;    // source texel at the crop's top-left
     ivec2 extent;    // crop size in source texels
-    float step;      // source texels per output pixel on the filtered axis
-    int axis;        // 0 = filter x, 1 = filter y
     ivec2 curOrigin; // cursor top-left in source pixels
     ivec2 curSize;   // x <= 0 disables the blend
     uvec3 lin;       // x != 0: read the source from `linWords`
@@ -35,6 +37,10 @@ layout(push_constant) uniform Push {
 layout(constant_id = 0) const bool PQ = false;
 // The picture between the passes holds nits: a PQ source that is scaled on either axis.
 layout(constant_id = 1) const bool NITS = false;
+layout(constant_id = 2) const int AXIS = 0; // 0 = filter x, 1 = filter y
+// Taps of each output pixel, 0 for a 1:1 axis. A constant, so the compiler unrolls the loop.
+layout(constant_id = 3) const int TAPS = 0;
+layout(constant_id = 4) const int ROWS = 0; // the axis's first word in `kernel`
 
 // A LINEAR dmabuf read as words at the producer's own stride (`lin.x` != 0), in place of the
 // sampled image: a driver may read a LINEAR image at a row pitch it rounds. `lin` is the
@@ -49,18 +55,6 @@ vec3 srcTexel(ivec2 p) {
     return vec3(float(w & 0x3FFu), float((w >> 10) & 0x3FFu), float((w >> 20) & 0x3FFu)) / 1023.0;
 }
 
-// Footprint cap: a 10x downscale still fits the tap loop.
-const float MAX_STRETCH = 10.0;
-const int MAX_TAPS = 64;
-
-float lanczos3(float x) {
-    x = abs(x);
-    if (x < 1e-5) return 1.0;
-    if (x >= 3.0) return 0.0;
-    float px = 3.14159265358979 * x;
-    return 3.0 * sin(px) * sin(px / 3.0) / (px * px);
-}
-
 // PQ (ST 2084) signal in 0..1 to light in nits, and back.
 vec3 pqToNits(vec3 e) {
     vec3 p = pow(max(e, vec3(0.0)), vec3(1.0 / 78.84375));
@@ -71,7 +65,9 @@ vec3 nitsToPq(vec3 n) {
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));
 }
 
-vec3 tap(ivec2 p) {
+// A source texel with the pointer over it. `plain` promises a sampled source and no pointer here.
+vec3 tap(ivec2 p, bool plain) {
+    if (plain) return texelFetch(src, p, 0).rgb;
     vec3 c = srcTexel(p);
     if (pc.curSize.x <= 0) return c;
     ivec2 cp = p - pc.curOrigin;
@@ -86,53 +82,57 @@ vec3 tap(ivec2 p) {
 // A tap as the kernel weighs it: the x pass turns PQ into nits when the intermediate holds nits,
 // from the host's table, which costs less than `pow`. A pixel the pointer partly covers takes the
 // nearest code.
-vec3 source(ivec2 p) {
-    vec3 c = tap(p);
-    if (!NITS || pc.axis != 0) return c;
+vec3 source(ivec2 p, bool plain) {
+    vec3 c = tap(p, plain);
+    if (!NITS || AXIS != 0) return c;
     ivec3 code = min(ivec3(c * 1023.0 + 0.5), ivec3(1023));
     return vec3(pqNits[code.r], pqNits[code.g], pqNits[code.b]);
+}
+
+// The kernel over the texels `first`..`last` of the filtered axis, its weights at `weights`. A
+// row with fewer taps repeats its last texel at weight 0, which moves neither sum nor clamp.
+vec3 filtered(ivec2 p, int first, int last, int weights, bool plain) {
+    vec3 acc = vec3(0.0);
+    vec3 least = vec3(10000.0);
+    vec3 most = vec3(0.0);
+    for (int i = 0; i < TAPS; i++) {
+        p[AXIS] = clamp(first + i, pc.origin[AXIS], last);
+        vec3 c = source(p, plain);
+        acc += uintBitsToFloat(kernel[weights + i]) * c;
+        if (NITS) {
+            least = min(least, c);
+            most = max(most, c);
+        }
+    }
+    return NITS ? clamp(acc, least, most) : acc;
 }
 
 void main() {
     ivec2 o = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = imageSize(dst);
     if (o.x >= size.x || o.y >= size.y) return;
-    int a = pc.axis;
-    int b = 1 - a;
-    ivec2 p;
-    p[b] = pc.origin[b] + o[b];
-    int lo = pc.origin[a];
-    int hi = pc.origin[a] + pc.extent[a] - 1;
-    // Source coordinate of this output pixel's centre; texel i covers [i, i+1).
-    float s = float(pc.origin[a]) + (float(o[a]) + 0.5) * pc.step;
+    ivec2 p = pc.origin + o;
+    int lo = pc.origin[AXIS];
+    int hi = lo + pc.extent[AXIS] - 1;
     vec3 acc;
-    if (pc.step == 1.0) {
-        p[a] = clamp(int(floor(s)), lo, hi);
-        acc = source(p);
+    if (TAPS == 0) {
+        p[AXIS] = min(p[AXIS], hi);
+        acc = source(p, AXIS == 1);
     } else {
-        float stretch = clamp(pc.step, 1.0, MAX_STRETCH);
-        float support = 3.0 * stretch;
-        int first = int(floor(s - support - 0.5)) + 1;
-        int last = min(int(ceil(s + support - 0.5)) - 1, first + MAX_TAPS - 1);
-        acc = vec3(0.0);
-        float total = 0.0;
-        vec3 least = vec3(10000.0);
-        vec3 most = vec3(0.0);
-        for (int i = first; i <= last; i++) {
-            float w = lanczos3((float(i) + 0.5 - s) / stretch);
-            p[a] = clamp(i, lo, hi);
-            vec3 c = source(p);
-            acc += w * c;
-            total += w;
-            if (NITS) {
-                least = min(least, c);
-                most = max(most, c);
-            }
+        int row = ROWS + o[AXIS] * (TAPS + 2);
+        ivec2 from = p, to = p;
+        from[AXIS] = lo + int(kernel[row]);
+        to[AXIS] = min(lo + int(kernel[row + 1]), hi);
+        // Two loops: a pixel away from the pointer does not test for it at each tap.
+        bool pointer = pc.curSize.x > 0 && all(greaterThanEqual(to, pc.curOrigin)) &&
+                       all(lessThan(from, pc.curOrigin + pc.curSize));
+        if (AXIS == 0 && (pointer || pc.lin.x != 0u)) {
+            acc = filtered(p, from[AXIS], to[AXIS], row + 2, false);
+        } else {
+            acc = filtered(p, from[AXIS], to[AXIS], row + 2, true);
         }
-        acc /= total;
-        if (NITS) acc = clamp(acc, least, most);
     }
     if (!NITS) acc = clamp(acc, 0.0, 1.0);
-    else if (pc.axis == 1) acc = nitsToPq(acc);
+    else if (AXIS == 1) acc = nitsToPq(acc);
     imageStore(dst, o, vec4(acc, 1.0));
 }
