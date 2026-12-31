@@ -26,6 +26,8 @@ pub(crate) struct Dump {
     pub(crate) h: i32,
     /// `None` leaves the scale to the shell's rule on the height.
     pub(crate) scale: Option<f64>,
+    /// How far in the safe area starts on each side, px. A test sets it.
+    pub(crate) insets: Insets,
     /// `PF_DUMP_GROUND`: the palette that the frames stand on.
     ground: Option<&'static str>,
     /// The surface keeps no pixels: a walk that reads only plates and text.
@@ -69,6 +71,7 @@ impl Dump {
             w,
             h,
             scale,
+            insets: Insets::default(),
             ground: look(),
             blind: false,
         }
@@ -81,6 +84,7 @@ impl Dump {
             w: size.0,
             h: size.1,
             scale,
+            insets: Insets::default(),
             ground: None,
             blind: false,
         }
@@ -111,6 +115,7 @@ impl Dump {
             w: size.0,
             h: size.1,
             scale: None,
+            insets: Insets::default(),
             ground: look(),
             blind: false,
         }
@@ -130,12 +135,12 @@ impl Dump {
         }
     }
 
-    /// The viewport a shell draws in: no insets, the set scale or else the shell's own.
+    /// The viewport a shell draws in: the set scale or else the shell's own.
     pub(crate) fn viewport(&self) -> Viewport {
         Viewport {
             width: self.w as u32,
             height: self.h as u32,
-            insets: Insets::default(),
+            insets: self.insets,
             scale: self.scale,
         }
     }
