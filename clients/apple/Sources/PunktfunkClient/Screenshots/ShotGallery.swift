@@ -96,13 +96,14 @@ extension ShotMock {
     /// A poster in each state the touch grid draws.
     static var libraryTileVariants: [GalleryVariant] {
         let byID = Dictionary(
-            (games + tileExtras).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            (DemoMode.games + games + tileExtras).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
         func tile(
             _ id: String, running: Bool = false, selected: Bool = false, caption: String? = nil
         ) -> AnyView {
             guard let game = byID[id] else { return AnyView(EmptyView()) }
             return AnyView(GameCard(
-                game: game, artLoader: ShotPosterArt.source, selected: selected,
+                game: game, artLoader: ShotMock.art, selected: selected,
                 isRunning: running, caption: caption))
         }
         func desktop(_ title: String) -> AnyView {
@@ -343,7 +344,7 @@ struct ShotLibrarySections: View {
                 store: store, onLaunch: { _, _ in }, onConnectShelf: { _ in },
                 onConnectHost: { _ in }, showHosts: {},
                 shotPhase: .catalog(ShotMock.games, running: ["steam:starfall"]),
-                shotLayout: "", shotFavorites: ["custom:aurora", "gog:ember"])
+                shotLayout: "", shotFavorites: ShotMock.favorites)
         }
     }
 }
@@ -354,7 +355,7 @@ struct ShotTitleDetails: View {
     var body: some View {
         TitleDetailSheet(
             game: ShotMock.games.first { $0.id == "steam:starfall" } ?? ShotMock.games[0],
-            artLoader: ShotPosterArt.source, playLabel: "Resume", isFavorite: true,
+            artLoader: ShotMock.art, playLabel: "Resume", isFavorite: true,
             onPlay: {}, onCopyLink: LinkClipboard.isAvailable ? {} : nil,
             host: ShotMock.pageStore.hosts[0])
     }
@@ -376,12 +377,18 @@ struct ShotLibraryTouch: View {
 /// The Library with its host filter over the mock hosts, on the mock catalog, in the app's own
 /// frame: the Mac shell's Library row, the iOS Library tab.
 struct ShotLibraryFilter: View {
+    /// The titles the host has up. The store's capture has none: one title makes a row of one tile.
+    var running = ["steam:starfall"]
+    /// The touch library's sections, as Customize stores them. Nil is the default order.
+    var layout: String?
+
     var body: some View {
         #if os(macOS)
         MacShellView(
             store: ShotMock.pageStore, selection: .constant(.library), hosts: EmptyView(),
             onLaunch: { _, _ in }, onConnectShelf: { _ in }, onConnectHost: { _ in },
-            libraryShotPhase: .catalog(ShotMock.games, running: ["steam:starfall"]))
+            libraryShotPhase: .catalog(ShotMock.games, running: running),
+            libraryShotFavorites: ShotMock.favorites)
         #elseif os(iOS) || os(visionOS)
         ShotTouchTabs(selection: .library) { Color.clear } library: { library }
         #else
@@ -393,7 +400,8 @@ struct ShotLibraryFilter: View {
         LibraryTabView(
             store: ShotMock.pageStore, onLaunch: { _, _ in }, onConnectShelf: { _ in },
             onConnectHost: { _ in }, showHosts: {},
-            shotPhase: .catalog(ShotMock.games, running: ["steam:starfall"]))
+            shotPhase: .catalog(ShotMock.games, running: running),
+            shotLayout: layout, shotFavorites: ShotMock.favorites)
     }
 }
 

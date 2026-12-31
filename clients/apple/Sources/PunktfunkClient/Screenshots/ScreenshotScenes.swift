@@ -27,11 +27,21 @@ enum ShotScenes {
                       macFullScreen: true) {
                 AnyView(ShotStreamHero())
             },
+            // The store's stream: the picture alone. The statistics panel covers a game's own HUD.
+            ShotScene(name: "01s-stream-clean", orientation: .landscape, colorScheme: .dark,
+                      macFullScreen: true) {
+                AnyView(ShotStreamHero(stats: false))
+            },
             ShotScene(name: "02-hosts", orientation: .natural, colorScheme: .dark) {
                 AnyView(ShotHome())
             },
             ShotScene(name: "03-pair", orientation: .natural, colorScheme: .dark) {
                 AnyView(ShotPair())
+            },
+            // The store's pairing: the sheet at its full height over the number pad, where it is
+            // opaque. At half height the host list shows through the glass.
+            ShotScene(name: "03s-pair-store", orientation: .natural, colorScheme: .dark) {
+                AnyView(ShotPair(full: true))
             },
             // A locked profile's PIN prompt, with the line a wrong shape leaves.
             ShotScene(name: "03b-unlock-pin", orientation: .natural, colorScheme: .dark) {
@@ -91,6 +101,19 @@ enum ShotScenes {
             // the store set's other shelves.
             ShotScene(name: "15f-library-filter", orientation: .landscape, colorScheme: .dark) {
                 AnyView(ShotLibraryFilter())
+            },
+            // The store's library: that frame upright with nothing running. The default sections
+            // end on a heading the bottom edge cuts: a phone's capture ends in the grid, an
+            // iPad's on the Favorites row.
+            ShotScene(name: "15s-library-store", orientation: .natural, colorScheme: .dark) {
+                #if os(iOS)
+                let layout = UIDevice.current.userInterfaceIdiom == .phone
+                    ? "desktops,recent,games,-favorites,-launchers"
+                    : "desktops,recent,favorites,-games,-launchers"
+                #else
+                let layout: String? = nil
+                #endif
+                return AnyView(ShotLibraryFilter(running: [], layout: layout))
             },
             // The host page as sections beside a sidebar: the iPad's sheet, the Mac's window.
             ShotScene(name: "16f-host-sections", orientation: .natural, colorScheme: .dark) {
@@ -173,6 +196,10 @@ enum ShotScenes {
         })
         scenes.append(ShotScene(name: "20b-tv-library-tab", orientation: .natural, colorScheme: .dark) {
             AnyView(ShotTVTabs(tab: .library))
+        })
+        // The store's Library tab: nothing running.
+        scenes.append(ShotScene(name: "20s-tv-library-store", orientation: .natural, colorScheme: .dark) {
+            AnyView(ShotTVTabs(tab: .library, running: []))
         })
         // The settings sidebar on General and on Display.
         scenes.append(ShotScene(name: "21-tv-settings-general", orientation: .natural, colorScheme: .dark) {
@@ -272,7 +299,7 @@ enum ShotScenes {
         scenes.append(ShotScene(name: "15i-library-hidden", orientation: .natural, colorScheme: .dark) {
             AnyView(NavigationStack {
                 HiddenTitlesView(
-                    host: ShotMock.host, profile: ShotHideForMe.kid, artLoader: ShotPosterArt.source,
+                    host: ShotMock.host, profile: ShotHideForMe.kid, artLoader: ShotMock.art,
                     onShown: { _ in }, shotHidden: Array(ShotMock.games.prefix(3)))
             })
         })
@@ -282,6 +309,91 @@ enum ShotScenes {
 }
 
 // MARK: - Mock data
+
+/// The shelf behind `ShotMock.games`, outside the main actor: the console's command queue
+/// reads it too.
+enum ShotShelf {
+    private struct Title: Decodable {
+        let id, title, developer: String
+        let year: Int
+        let genres: [String]
+    }
+
+    /// The controller interface's store titles, in its order: cover `i` belongs to title `i`.
+    private static let titles: [Title] = {
+        let json = """
+        [
+          {"id": "steam:aurora", "title": "Aurora Drift", "developer": "Lumen Forge",
+           "year": 2025, "genres": ["Racing", "Arcade"]},
+          {"id": "steam:starfall", "title": "Starfall Vale", "developer": "Hollowpine",
+           "year": 2024, "genres": ["Adventure", "Exploration"]},
+          {"id": "heroic:neon", "title": "Neon Circuit", "developer": "Relay Nine",
+           "year": 2025, "genres": ["Action", "Cyberpunk"]},
+          {"id": "gog:ember", "title": "Ember Keep", "developer": "Emberlight",
+           "year": 2023, "genres": ["Strategy", "Fantasy"]},
+          {"id": "steam:tide", "title": "Tidebound", "developer": "Tidewater Games",
+           "year": 2024, "genres": ["Sailing", "Open world"]},
+          {"id": "steam:glacier", "title": "Glacier Run", "developer": "Northwind",
+           "year": 2022, "genres": ["Platformer", "Speedrun"]},
+          {"id": "steam:echo", "title": "Echo Station", "developer": "Signal Hill",
+           "year": 2025, "genres": ["Puzzle", "Sci-fi"]},
+          {"id": "steam:velvet", "title": "Velvet Engine", "developer": "Relay Nine",
+           "year": 2024, "genres": ["Racing", "Sci-fi"]},
+          {"id": "gog:lamplighter", "title": "The Lamplighter", "developer": "Hollowpine",
+           "year": 2023, "genres": ["Adventure", "Mystery"]},
+          {"id": "steam:ferry", "title": "Night Ferry", "developer": "Tidewater Games",
+           "year": 2025, "genres": ["Adventure", "Story"]},
+          {"id": "heroic:salt", "title": "Salt Road", "developer": "Emberlight",
+           "year": 2022, "genres": ["Strategy", "Trading"]},
+          {"id": "steam:tin", "title": "Tin Astronaut", "developer": "Signal Hill",
+           "year": 2024, "genres": ["Platformer", "Sci-fi"]},
+          {"id": "steam:orchard", "title": "Glass Orchard", "developer": "Northwind",
+           "year": 2023, "genres": ["Puzzle", "Cozy"]},
+          {"id": "custom:moss", "title": "Moss & Iron", "developer": "Hollowpine",
+           "year": 2025, "genres": ["Action", "Fantasy"]},
+          {"id": "steam:rivers", "title": "Quiet Rivers", "developer": "Lumen Forge",
+           "year": 2024, "genres": ["Exploration", "Cozy"]}
+        ]
+        """
+        return (try? JSONDecoder().decode([Title].self, from: Data(json.utf8))) ?? []
+    }()
+
+    /// Minutes since each of the first ten titles was played, and the hours played.
+    private static let played: [(ago: UInt64, hours: UInt64)] = [
+        (180, 41), (20, 14), (22 * 60, 18), (50 * 60, 31), (75 * 60, 63), (120 * 60, 9),
+        (170 * 60, 6), (220 * 60, 22), (290 * 60, 4), (340 * 60, 12),
+    ]
+
+    /// Decoded because `GameEntry`'s memberwise init is internal to the kit.
+    static let games: [GameEntry] = {
+        // Relative to now, so Recently Played reads the same every run.
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        let hour: UInt64 = 3_600_000
+        var rows = titles.enumerated().map { i, t in
+            let stats = i < played.count
+                ? """
+                , "stats": {"last_played_unix_ms": \(now - played[i].ago * 60_000),
+                 "play_time_ms": \(played[i].hours * hour), "last_run_ms": \(hour), "launch_count": 12}
+                """
+                : ""
+            return """
+            {"id": "\(t.id)", "store": "\(t.id.prefix { $0 != ":" })", "title": "\(t.title)",
+             "platform": "PC", "release_year": \(t.year), "developer": "\(t.developer)",
+             "genres": \(t.genres.debugDescription), "art": {"portrait": "shot://art/\(i)"}\(stats)}
+            """
+        }
+        rows.append(
+            #"{"id": "steam:launcher", "store": "steam", "title": "Steam", "art": {},"#
+                + #" "role": "launcher", "icon": "steam"}"#)
+        let json = "[" + rows.joined(separator: ",") + "]"
+        let games = (try? JSONDecoder().decode([GameEntry].self, from: Data(json.utf8))) ?? []
+        // By title, as a host lists them: the grid then opens on other covers than Recently Played.
+        return games.sorted { $0.title < $1.title }
+    }()
+
+    static let art = ShotArtSource(
+        fixtures: ShotPosterArt.source.fixtures.merging(ShotPosterArt.shelf(titles.map(\.title))) { $1 })
+}
 
 @MainActor
 enum ShotMock {
@@ -405,15 +517,18 @@ enum ShotMock {
         #endif
     }
 
-    /// A believable shelf for the library: the demo host's titles (`DemoMode.games`)
-    /// plus the Steam launcher, which stays artless by design and renders its brand mark.
-    static let games: [GameEntry] = DemoMode.games + {
-        let json = """
-        [{"id": "steam:launcher", "store": "steam", "title": "Steam", "art": {},
-          "role": "launcher", "icon": "steam"}]
-        """
-        return (try? JSONDecoder().decode([GameEntry].self, from: Data(json.utf8))) ?? []
-    }()
+    /// The library's shelf: the fifteen titles the controller interface's captures show, plus
+    /// the Steam launcher, which stays artless by design and renders its brand mark.
+    static let games: [GameEntry] = ShotShelf.games
+
+    /// The covers of `games`, and the demo host's four under their own keys.
+    static let art: ShotArtSource = ShotShelf.art
+
+    /// The titles the store's library scenes mark as favorites.
+    static let favorites = [
+        "heroic:neon", "steam:tide", "steam:velvet", "gog:lamplighter", "steam:ferry", "heroic:salt",
+        "steam:tin", "steam:orchard", "custom:moss", "steam:rivers",
+    ]
 
     /// A plausible-looking 32-byte SHA-256 for the trust card / pin lock glyphs.
     static let fingerprint = hostFingerprint(0)
@@ -505,6 +620,7 @@ struct ShotTouchTabs<Hosts: View, Library: View>: View {
 /// The TV's tab bar as the app draws it, over the mock hosts and catalog.
 private struct ShotTVTabs: View {
     let tab: TouchTab
+    var running = ["steam:starfall"]
     var category: SettingsCategory = .general
     var scope: SettingsScope = .defaults
     var editing = false
@@ -515,7 +631,7 @@ private struct ShotTVTabs: View {
             ShotHome()
                 .tabItem { TouchTab.hostsLabel }
                 .tag(TouchTab.hosts)
-            ShotLibraryFilter()
+            ShotLibraryFilter(running: running)
                 .tabItem { Label(L10n.hostsTabLibrary, systemImage: "square.grid.2x2") }
                 .tag(TouchTab.library)
             NavigationStack { settings }
@@ -555,7 +671,7 @@ private struct ShotTVCards: View {
             ForEach(Array(ShotMock.games.prefix(4))) { game in
                 Button {} label: {
                     GameCard(
-                        game: game, artLoader: ShotPosterArt.source, caption: "2 hr ago")
+                        game: game, artLoader: ShotMock.art, caption: "2 hr ago")
                 }
                 .buttonStyle(TVCardButtonStyle())
                 .frame(width: 220)
@@ -635,7 +751,7 @@ private struct ShotLaunchHold: View {
                 LaunchHoldView(
                     entry: launched, host: nil, connecting: true,
                     sourceRect: TileFrames.rect(launched.id),
-                    artOverride: ShotPosterArt.source,
+                    artOverride: ShotMock.art,
                     onShow: {})
                     .id(cycle)
                     .transition(.asymmetric(insertion: .identity, removal: .opacity))
@@ -844,12 +960,14 @@ private struct ShotMacSettingsWindow: View {
 // MARK: - Pair (PIN ceremony)
 
 private struct ShotPair: View {
+    var full = false
+
     /// The PIN as the host's web console shows it, and a device name that doesn't depend on what
     /// the capture simulator happens to be called.
     private var sheet: some View {
         PairSheet(
             host: ShotMock.host, shotPIN: "418 306",
-            shotClientName: ShotMock.clientDeviceName, onPaired: { _ in })
+            shotClientName: ShotMock.clientDeviceName, shotFocus: full, onPaired: { _ in })
     }
 
     var body: some View {
@@ -863,7 +981,7 @@ private struct ShotPair: View {
                 // Pinned to one detent. The sheet ships `[.medium, .large]` so it can grow over
                 // the keyboard, and the resting height leaves a wide empty band between the form
                 // and the button row; a capture wants the snug version.
-                sheet.presentationDetents([.fraction(0.52)])
+                sheet.presentationDetents([full ? .large : .fraction(0.52)])
             }
         #elseif os(tvOS)
         // tvOS pushes the ceremony as a full screen (HomeView's `navigationDestination`).
@@ -961,6 +1079,7 @@ private struct ShotTrust: View {
 /// indicator hide, as they do for a live session. visionOS hangs the stream window's ornament
 /// above it.
 private struct ShotStreamHero: View {
+    var stats = true
     #if os(macOS)
     /// The App Store canvas's scale: a 1× monitor still shoots the 2× Mac.
     private let scale = ShotDevice.mac.scale
@@ -976,6 +1095,7 @@ private struct ShotStreamHero: View {
                 width: Int(((geo.size.width + insets.leading + insets.trailing) * scale).rounded()),
                 height: Int(((geo.size.height + insets.top + insets.bottom) * scale).rounded()))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .opacity(stats ? 1 : 0)
         }
         .background { ShotDesktopFrame() }
         .background(Color.black.ignoresSafeArea())

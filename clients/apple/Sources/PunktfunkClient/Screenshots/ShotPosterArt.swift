@@ -30,6 +30,20 @@ enum ShotPosterArt {
         "shot://art/ember": poster("EMBER PEAKS", draw: drawEmber),
     ])
 
+    /// Covers for a shelf of `titles`, keyed `shot://art/<index>`. `PUNKTFUNK_SHOT_ART` names a
+    /// folder that holds them as `<index>.png`. A title with no file there gets one of the four
+    /// drawn designs.
+    static func shelf(_ titles: [String]) -> [String: Data] {
+        let dir = ProcessInfo.processInfo.environment["PUNKTFUNK_SHOT_ART"]
+        let designs = [drawAurora, drawStarfall, drawNeon, drawEmber]
+        var covers: [String: Data] = [:]
+        for (i, title) in titles.enumerated() {
+            let file = dir.flatMap { try? Data(contentsOf: URL(fileURLWithPath: "\($0)/\(i).png")) }
+            covers["shot://art/\(i)"] = file ?? poster(title.uppercased(), draw: designs[i % 4])
+        }
+        return covers
+    }
+
     private static let W = 600
     private static let H = 900
 

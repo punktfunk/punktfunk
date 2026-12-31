@@ -338,14 +338,21 @@ extension ConsoleModel {
         let builtIn = DemoMode.isDemo(host)
         #endif
         if builtIn {
+            #if DEBUG
+            let shot = ScreenshotMode.isActive
+            let games = shot ? ShotShelf.games : DemoMode.games
+            let art: any LibraryArtSource = shot ? ShotShelf.art : DemoMode.art
+            #else
+            let games = DemoMode.games
+            let art = DemoMode.art
+            #endif
             bridge.push(.libraryRunning, ConsoleJSON.runningGames([]))
             if refreshOnly { return }
             artShown = []
             bridge.push(.libraryBegin, "{}")
-            bridge.push(.libraryGames, ConsoleJSON.libraryGames(req, DemoMode.games))
+            bridge.push(.libraryGames, ConsoleJSON.libraryGames(req, games))
             bridge.push(.libraryPhase, ConsoleJSON.libraryPhase(req, "Ready"))
-            let art = DemoMode.art
-            pushArt(DemoMode.games) { try? await art.data(for: $0) }
+            pushArt(games) { try? await art.data(for: $0) }
             return
         }
         guard let target = MgmtTarget.make(host: host, port: mgmt).target(orSay: { why in
