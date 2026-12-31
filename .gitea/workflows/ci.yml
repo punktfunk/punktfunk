@@ -213,8 +213,12 @@ jobs:
       - name: Prebuilt Skia (no-op once the image bakes it)
         run: sh ci/skia-binaries.sh x86_64-unknown-linux-gnu wasm32-unknown-emscripten
 
+      # A version bump renames every artifact, and cargo builds the new set beside the old one.
+      # With the version in the restore prefix, a bump starts from an empty target/.
       - name: Cache keys
-        run: echo "rustc=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_ENV"
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "target_key=cargo-target-debug-v4-$(rustc --version | cut -d' ' -f2)-$version" >> "$GITHUB_ENV"
       # Restore only: the save steps at the end of the job run on a push to main, so a pull
       # request never uploads a multi-GB cache.
       - name: Restore cargo home
@@ -236,8 +240,8 @@ jobs:
           # `-debug-` keeps this apart from deb.yml's release tree: a job that hits a shared key
           # exactly never saves its own. A corrupt entry needs no prefix bump: the next step drops
           # its debris and a push replaces it.
-          key: cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-target-debug-v4-${{ env.rustc }}-
+          key: ${{ env.target_key }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ env.target_key }}-
       # actions/cache drops a download after five silent seconds and never asks again. The cache
       # server's disk stalls that long under load, and a cold build costs 35 GB and half an hour.
       - name: Restore target, second try
@@ -246,11 +250,11 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-target-debug-v4-${{ env.rustc }}-
+          key: ${{ env.target_key }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ env.target_key }}-
       # One full build is 19 GB, two are 33 or more.
       - name: Drop a partial or doubled target restore
-        run: sh scripts/ci/drop-partial-target.sh "${{ steps.target.outputs.cache-hit || steps.target2.outputs.cache-hit }}" "cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}" 25000
+        run: sh scripts/ci/drop-partial-target.sh "${{ steps.target.outputs.cache-hit || steps.target2.outputs.cache-hit }}" "${{ env.target_key }}-${{ hashFiles('Cargo.lock') }}" 25000
 
       # Cargo judges path crates by mtime, and this checkout is new. Every job that saves this
       # target cache must run this first: scripts/ci/src-mtimes.rs.
@@ -541,7 +545,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}
+          key: ${{ env.target_key }}-${{ hashFiles('Cargo.lock') }}
 
   # The client stack cross-checked for aarch64. NOT an artifact job — deb.yml ships those —
   # this exists so a portability defect fails here instead of surfacing in a release build or
