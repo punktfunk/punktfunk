@@ -572,7 +572,7 @@ fn audio_step(
     tally.packets = tally.packets.wrapping_add(1);
     // ~15 s, matching the video heartbeat (packets are 5 ms each).
     if tally.packets % 3_000 == 0 {
-        tracing::debug!("audio: {}, {}", feed.sink_name(), feed.status());
+        tracing::info!("audio: {}, {}", feed.sink_name(), feed.status());
     }
     true
 }
