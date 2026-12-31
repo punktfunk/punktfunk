@@ -65,6 +65,8 @@ pub struct AppModel {
     flights: connect::Flights,
     /// Controllers attached at the last poll — the edge Controller-optimized UI opens on.
     pads: usize,
+    /// The link this process was started with has not been routed yet.
+    link_due: bool,
     /// Fullscreen Always put the window there, so turning it off may take it back out.
     fullscreen_by_setting: bool,
     /// "Streaming from …" on both pages, with Disconnect.
@@ -454,6 +456,7 @@ impl SimpleComponent for AppModel {
             views,
             flights: connect::Flights::default(),
             pads: 0,
+            link_due: crate::cli::deep_link_arg().is_some(),
             streaming,
             sound,
             awake: Default::default(),
@@ -554,7 +557,10 @@ impl SimpleComponent for AppModel {
 
     fn update(&mut self, msg: AppMsg, sender: ComponentSender<Self>) {
         match msg {
-            AppMsg::DeepLink(LinkUrl(url)) => self.open_deep_link(&url, &sender),
+            AppMsg::DeepLink(LinkUrl(url)) => {
+                self.link_due = false;
+                self.open_deep_link(&url, &sender)
+            }
             AppMsg::Connect(req) => self.connect(req, false, &sender),
             AppMsg::WakeConnect(req) => self.connect(req, true, &sender),
             AppMsg::Play { req, asleep } => self.play(req, asleep, &sender),
@@ -674,7 +680,12 @@ impl SimpleComponent for AppModel {
             AppMsg::OpenConsole => self.open_console(&sender, false),
             AppMsg::Pads(n) => {
                 let prev = std::mem::replace(&mut self.pads, n);
+                // The console covers the window, so a link's question or a pairing keeps it out.
+                let asks =
+                    (self.window.visible_dialog()).is_some_and(|d| d.is::<adw::AlertDialog>());
                 if !self.flights.any()
+                    && !self.link_due
+                    && !asks
                     && orchestrate::console_opens(self.store.settings().gamepad_ui(), prev, n)
                 {
                     self.open_console(&sender, true);
