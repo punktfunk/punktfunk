@@ -52,7 +52,7 @@ pub(crate) fn KeyTray(
     };
     rsx! {
         if let Some(row) = row {
-            Lifted { row: RowSpec { header: None, ..row } }
+            Lifted { row, width: NAMES_W }
         }
         column { fill: true, height: height + SLOT_GAP, least: 0.0,
             column { height, pin: Pin { x: Align::Fill, y: Align::End, air: 0.0 },

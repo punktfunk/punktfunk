@@ -982,11 +982,12 @@ impl<'a> Walk<'a> {
         if lifts.is_some() {
             look.focus = own.lit;
         }
-        // A press dips the focused node with its plate.
-        let dip = match self.focus {
-            Some((on, _)) if on == node => self.plate.press_scale(),
-            _ => 1.0,
+        // A press dips the focused node with its plate, and a field that opens while that fades out.
+        let dips = match self.focus {
+            Some((on, _)) => on == node,
+            None => self.plate.visible() && self.plate.goes_to(id(node)),
         };
+        let dip = if dips { self.plate.press_scale() } else { 1.0 };
         if dip < 1.0 {
             self.canvas.save();
             let mid = (rect.center_x(), rect.center_y());
@@ -1023,8 +1024,24 @@ impl<'a> Walk<'a> {
             Kind::Paint(Some(p)) if shown && !lifted && !flies => {
                 *self.clock_shows |= ticks && self.seen(visible, view);
                 self.leave_blurs(MOST_BLURS);
-                match n.motion.as_ref().and_then(|m| m.former.as_ref()) {
-                    Some(former) => self.crossfade(former, p, rect, &look),
+                // What lifts a node turns from what that one showed until now, as it sets out.
+                let turns = Some(own).filter(|_| lifts.is_none() || !self.leaves);
+                let former = turns.and_then(|n| n.motion.as_ref()?.former.as_ref());
+                if let Some(former) = former {
+                    let mut was = look;
+                    was.focus = look.focus.max(1.0 - former.left);
+                    let under = &former.painter.painter;
+                    under.ground(self.canvas, self.ui, rect, self.k, &was);
+                }
+                (p.painter).ground(self.canvas, self.ui, rect, self.k, &look);
+                match former {
+                    Some(former) => {
+                        let size = match lifts {
+                            Some(_) => (rect.width(), rect.height()),
+                            None => former.size,
+                        };
+                        self.crossfade(former, size, p, rect, &look);
+                    }
                     None => {
                         (p.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look)
                     }
@@ -1065,10 +1082,16 @@ impl<'a> Walk<'a> {
         self.pushed = was;
     }
 
-    /// Draws `now` at `rect` and what is left of the painter before it. Where the two draw the same it
-    /// stays as strong as it is, so that only the difference fades.
-    fn crossfade(&self, former: &Former, now: &Painted, rect: Rect, look: &Look<'a>) {
-        let (w, h) = former.size;
+    /// Draws `now` at `rect` and what is left of the painter before it, `w` by `h` px large. Where the two
+    /// draw the same it stays as strong as it is, so that only the difference fades.
+    fn crossfade(
+        &self,
+        former: &Former,
+        (w, h): (f32, f32),
+        now: &Painted,
+        rect: Rect,
+        look: &Look<'a>,
+    ) {
         let was = Rect::from_xywh(rect.left, rect.top, w, h);
         let mut before = *look;
         before.room.right = before.room.left + w;
@@ -1494,6 +1517,8 @@ impl<'a> Walk<'a> {
     fn step_plate(&mut self, view: &View) -> Option<(Option<Rect>, f32)> {
         let on = self.focus.filter(|_| !self.rests);
         let on = on.map(|(on, _)| on).filter(|on| !self.get(*on).bare);
+        // What is lifted has a plate of its own with it.
+        let on = on.filter(|on| self.lifted.iter().all(|l| l.0 != *on));
         let (canvas, ui, k) = (self.canvas, self.pass.ui, self.k as f32);
         let space = view.ground.map(id);
         if space != on.map_or(self.lost, |on| self.ground(on).map(id)) {

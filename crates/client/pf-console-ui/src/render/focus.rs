@@ -172,6 +172,8 @@ pub(crate) struct Plate {
     t: f64,
     /// Unit direction of the last hop: which edges lead and which trail.
     axis: (f64, f64),
+    /// It stays hidden for the next step ([`Self::stay_behind`]).
+    waits: bool,
     /// Travelling: to a new target, or after one that moved under it. Cleared on landing.
     armed: bool,
     /// Opacity 0..1, easing toward `fade_to`.
@@ -242,6 +244,10 @@ impl Plate {
         shift: (f32, f32),
         ui: &Frame,
     ) {
+        if std::mem::take(&mut self.waits) {
+            self.armed = true;
+            return;
+        }
         // A new scroll: carry the plate over where it stands on screen.
         if let Some(e) = self.edges.as_mut().filter(|_| space != self.space) {
             let (dx, dy) = (
@@ -454,6 +460,18 @@ impl Plate {
     pub(crate) fn hide(&mut self) {
         self.shown = 0.0;
         self.fade_to = 0.0;
+    }
+
+    /// What it is on goes away with a plate of its own. This one is gone at once, and fades in on its next
+    /// target from the next frame on.
+    pub(crate) fn stay_behind(&mut self) {
+        self.hide();
+        (self.to, self.waits) = (None, true);
+    }
+
+    /// The next target has it at once and whole, wherever it was: that one came with a plate of its own.
+    pub(crate) fn start_over(&mut self) {
+        self.edges = None;
     }
 
     /// What the plate lives in has this name for whoever gets it next.
@@ -764,6 +782,24 @@ impl Plate {
         canvas.draw_rrect(rr, &paint);
         canvas.restore();
     }
+}
+
+/// Draws the plate at rest on `rect`, `strength` strong, for a row that shows it while focus is on a key.
+pub(crate) fn plate_on(
+    canvas: &Canvas,
+    ui: &Frame,
+    rect: Rect,
+    corner: f64,
+    strength: f64,
+    k: f64,
+) {
+    let mut plate = Plate {
+        form: Form::Flush,
+        shown: strength,
+        ..Plate::default()
+    };
+    plate.rest_on(goal(rect, (corner * k) as f32));
+    plate.paint(canvas, None, k as f32, ui.reduced_ui, ui);
 }
 
 /// Left, top, right, bottom and corner, as the edges spring to them.
