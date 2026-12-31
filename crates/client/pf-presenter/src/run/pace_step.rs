@@ -241,7 +241,7 @@ pub(crate) fn waits_for_gpu(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::present_pace::FrameStore;
+    use crate::present_pace::{pull_in, FrameStore};
 
     const US: u64 = 1_000;
     /// A 100 Hz grid anchored at 0, as `LatchClock::next_slot_after` reckons it.
@@ -838,6 +838,66 @@ mod tests {
             _ => panic!("the overdue frame goes out"),
         }
         assert_eq!(sides.map(|s| s.frame), [Some((0, 0)), None]);
+    }
+
+    /// 60 fps on a 60 Hz grid. For a second and a half the frames land only in batches
+    /// 130 ms apart, and their due times run out past every store's depth. In the second
+    /// after, most refreshes still get a frame at every depth and arrival phase. A store
+    /// that only drops its oldest frame shows none.
+    #[test]
+    fn after_late_batches_every_store_keeps_the_picture_moving() {
+        const P60: u64 = 16_666_667;
+        const BATCH: u64 = 130_000 * US;
+        let slot_after = |t: u64| (t / P60 + 1) * P60;
+        let late = 2_000_000 * US..3_500_000 * US;
+        let lands = |k: u32, phase: u64| {
+            let on_beat = u64::from(k) * P60 + phase + u64::from(k * 7 % 5) * 1_000 * US;
+            match late.contains(&on_beat) {
+                true => (on_beat / BATCH + 1) * BATCH,
+                false => on_beat,
+            }
+        };
+        for (capacity, phase) in (0..=3).flat_map(|c| (0..16).map(move |ms| (c, ms * 1_000 * US))) {
+            let smoothing = capacity > 0;
+            let mut pacer = SourcePacer::new(true, true);
+            pacer.follow(Cadence::Fixed, true, smoothing);
+            let mut store: FrameStore<Frame> = FrameStore::new(capacity);
+            store.set_paced(pacer.paces_latency());
+            let mut slots = SlotPick::default();
+            let (mut k, mut now, mut aims) = (0u32, 0, Vec::<u64>::new());
+            while now < 4_700_000 * US {
+                while lands(k, phase) <= now {
+                    let pts = u64::from(k) * P60;
+                    let due = pacer.due_ns(smoothing, pts, lands(k, phase), P60 as i64);
+                    store.submit_paced((k, due.unwrap()), |f| {
+                        pull_in(&mut f.1, now as i64, P60 as i64)
+                    });
+                    k += 1;
+                }
+                // An ideal panel: a present is on glass at its aim.
+                let departure = match smoothing {
+                    true => Departure::AtLead,
+                    false => Departure::Early {
+                        in_flight: aims.iter().filter(|&&aim| aim > now).count(),
+                        source_period_ns: P60,
+                    },
+                };
+                let front = store.front().map(|f| f.1.max(0) as u64);
+                let take = taker(&mut store, !smoothing, now);
+                if let Pick::Vend(_) = slots.pick(now, P60, front, departure, slot_after, take) {
+                    aims.push(slots.last_target_ns());
+                }
+                now += 250 * US;
+            }
+            // A frame that took over its predecessor's latch shows in its place.
+            aims.dedup();
+            let after = late.end + 100_000 * US..late.end + 1_100_000 * US;
+            let shown = aims.iter().filter(|aim| after.contains(aim)).count();
+            assert!(
+                shown > 30,
+                "buffer {capacity}, phase {phase}: {shown} of 60"
+            );
+        }
     }
 
     /// Two sides at 60 and 40 fps on a fixed 60 Hz grid, under either intent. Every refresh
