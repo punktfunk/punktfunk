@@ -2,7 +2,12 @@
 // update gets a button, and which only gets the command. Run by `pnpm test`.
 import assert from "node:assert/strict";
 import type { UpdateInfo } from "../src/backend.ts";
-import { clientUpdateIsManualOnly, clientUpdateIsOneTap, hasUpdate } from "../src/update/model.ts";
+import {
+  clientUpdateIsManualOnly,
+  clientUpdateIsOneTap,
+  hasUpdate,
+  switchTarget,
+} from "../src/update/model.ts";
 
 const info = (o: Partial<UpdateInfo>): UpdateInfo => ({
   current: "0.30.0",
@@ -18,6 +23,7 @@ const info = (o: Partial<UpdateInfo>): UpdateInfo => ({
   client_applier: "none",
   client_command: "",
   client_opt_in: "",
+  client_channel: "",
   ...o,
 });
 
@@ -48,4 +54,13 @@ for (const [applier, pending, oneTap, manual] of cases) {
 // A pending plugin update never makes the client one-tap.
 assert.equal(clientUpdateIsOneTap(info({ update_available: true, client_applier: "flatpak" })), false);
 
-console.log(`update: ${cases.length + 6} cases pass`);
+// About offers the other channel, and nothing on a build from no channel.
+assert.equal(switchTarget(info({ channel: "latest" })), "canary");
+assert.equal(switchTarget(info({ channel: "canary", client_channel: "canary" })), "latest");
+assert.equal(switchTarget(info({ channel: "" })), null, "dev build");
+assert.equal(switchTarget(null), null);
+// A flatpak app left behind is brought to the plugin's channel before anything else.
+assert.equal(switchTarget(info({ channel: "canary", client_channel: "latest" })), "canary");
+assert.equal(switchTarget(info({ channel: "latest", client_channel: "canary" })), "latest");
+
+console.log(`update: ${cases.length + 12} cases pass`);
