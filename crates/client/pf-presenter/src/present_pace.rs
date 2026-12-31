@@ -19,10 +19,18 @@ use std::collections::VecDeque;
 /// 100 ms: an occluded or wedged present is lost; the gate force-opens.
 const STALE_REOPEN_NS: u64 = 100_000_000;
 
-/// Newest-wins (`capacity == 0`: `submit` replaces, `take` clears) or smoothing FIFO
+/// Frames a store holds at most: the three `pf_bitstream::slots::HOLD_HEADROOM` counts for it.
+const HELD_MAX: usize = 3;
+
+/// Newest-wins (`capacity == 0`: `submit_paced` replaces, `take` clears) or smoothing FIFO
 /// (`capacity 1..=3`: held until due, drop-oldest overflow). The due time's cushion is
 /// the headroom, so an empty store is the steady state and starvation reads as
 /// `CadenceHealth::late`.
+///
+/// A frame still held when the store overflows would be pushed out before its time, and with
+/// a hold longer than the store is deep no frame would ever show. A store that fills up
+/// therefore makes its front frame due at once. Capacity 1 and 2 are full one frame over
+/// their depth; capacity 3 and the paced latency intent at [`HELD_MAX`].
 pub(crate) struct FrameStore<T> {
     capacity: usize,
     frames: VecDeque<T>,
@@ -55,28 +63,46 @@ impl<T> FrameStore<T> {
         self.paced = paced;
     }
 
-    pub(crate) fn submit(&mut self, f: T) {
-        if self.capacity == 0 && self.paced {
-            // A held frame is never overwritten: its successor queues behind it and
-            // `take` releases the older one at once. Three deep bounds frames not yet due.
-            self.frames.push_back(f);
-            while self.frames.len() > 3 {
-                self.frames.pop_front();
-                self.replaced += 1;
-            }
-        } else if self.capacity == 0 {
+    /// Admit a frame. In a full store `on_time` makes the front frame due now and answers
+    /// whether it was still on time ([`pull_in`]). A late front is dropped where the store is
+    /// over its depth.
+    pub(crate) fn submit_paced(&mut self, f: T, on_time: impl Fn(&mut T) -> bool) {
+        if self.capacity == 0 && !self.paced {
             if self.frames.pop_front().is_some() {
                 self.replaced += 1;
             }
             self.frames.push_back(f);
-        } else {
-            self.frames.push_back(f);
-            // Drop-oldest bounds latency; also trims a put_back that left capacity+1.
-            while self.frames.len() > self.capacity {
-                self.frames.pop_front();
-                self.overflow_drops += 1;
-            }
+            return;
         }
+        self.frames.push_back(f);
+        // The paced latency intent never overwrites a held frame: its successor queues behind.
+        let depth = match self.capacity {
+            0 => HELD_MAX,
+            n => n,
+        };
+        let full = (depth + 1).min(HELD_MAX);
+        while self.frames.len() > full {
+            self.drop_oldest();
+        }
+        if self.frames.len() == full && !on_time(&mut self.frames[0]) && full > depth {
+            self.drop_oldest();
+        }
+    }
+
+    /// Drop-oldest bounds latency. Newest-wins counts it as a displacement, not a fault.
+    fn drop_oldest(&mut self) {
+        self.frames.pop_front();
+        if self.capacity == 0 {
+            self.replaced += 1;
+        } else {
+            self.overflow_drops += 1;
+        }
+    }
+
+    /// [`Self::submit_paced`] with every front frame late.
+    #[cfg(test)]
+    pub(crate) fn submit(&mut self, f: T) {
+        self.submit_paced(f, |_| false);
     }
 
     /// FIFO: vend the front once `due` is true. Paced newest-wins: the newest frame past
@@ -158,6 +184,17 @@ impl<T> FrameStore<T> {
         self.overflow_drops = 0;
         c
     }
+}
+
+/// For [`FrameStore::submit_paced`]: make a frame due at `due_ns` due by `now_ns`, unless it
+/// is late. A frame past its due time still waits for its latch slot, so it is late only one
+/// frame interval of the stream past its due time. `false`: late, and its due time stays.
+pub(crate) fn pull_in(due_ns: &mut i64, now_ns: i64, interval_ns: i64) -> bool {
+    let on_time = *due_ns > now_ns - interval_ns;
+    if on_time {
+        *due_ns = now_ns.min(*due_ns);
+    }
+    on_time
 }
 
 /// Panel latch grid: last on-glass instant plus the learned period, for slot targeting.
@@ -807,6 +844,41 @@ mod tests {
         assert_eq!(s.take(|&v| v <= 10), None, "20 is not due yet either");
         assert_eq!(s.take(|_| true), Some(20));
         assert_eq!(s.take_counters(), (0, 0), "a hold drops nothing");
+    }
+
+    /// Frames due long after they land: a full store's front goes out at once, and no store
+    /// holds more than three.
+    #[test]
+    fn a_full_store_makes_its_front_due() {
+        const I: i64 = 10;
+        for (capacity, waits) in [(0, 2), (1, 1), (2, 2), (3, 2)] {
+            let mut s: FrameStore<(i64, i64)> = FrameStore::new(capacity);
+            s.set_paced(true);
+            for k in 0..20 {
+                let now = k * I;
+                s.submit_paced((k, now + 5 * I), |f| pull_in(&mut f.1, now, I));
+                let due = |f: &(i64, i64)| f.1 <= now;
+                let out = match capacity {
+                    0 => s.take_newest_due(due),
+                    _ => s.take(due),
+                };
+                assert_eq!(out.map(|f| f.0), (k >= waits).then_some(k - waits));
+            }
+            assert_eq!(s.take_counters(), (0, 0), "{capacity}");
+            for k in 20..30 {
+                s.submit_paced((k, i64::MAX), |f| pull_in(&mut f.1, k * I, I));
+                assert!(s.frames.len() <= 3, "{capacity}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_is_late_one_interval_past_its_due_time() {
+        for (due, on_time, then) in [(130, true, 100), (91, true, 91), (90, false, 90)] {
+            let mut due_ns = due;
+            assert_eq!(pull_in(&mut due_ns, 100, 10), on_time, "due {due}");
+            assert_eq!(due_ns, then, "due {due}");
+        }
     }
 
     /// Newest-wins never consults `due`, so a caller-supplied cadence clock cannot

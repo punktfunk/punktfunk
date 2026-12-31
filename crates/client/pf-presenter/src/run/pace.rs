@@ -3,7 +3,7 @@
 
 use super::pace_step::{waits_for_gpu, PaceAction, PaceFacts, PaceState, SideFacts, SideStep};
 use super::*;
-use crate::present_pace::{CadenceProbe, LatchClock, PresentGate};
+use crate::present_pace::{pull_in, CadenceProbe, LatchClock, PresentGate};
 use crate::slot_pick::SlotPick;
 use crate::vk::PresentedSample;
 use std::collections::VecDeque;
@@ -566,7 +566,10 @@ impl StreamState {
                 hold_us = (due_ns - f.decoded_ns as i64) / 1000 * i64::from(due_ns != 0),
                 "frame in"
             );
-            self.store.submit(Paced { frame: f, due_ns });
+            let (now_ns, interval_ns) = (session::now_ns() as i64, self.source_interval_ns.max(0));
+            self.store.submit_paced(Paced { frame: f, due_ns }, |p| {
+                pull_in(&mut p.due_ns, now_ns, interval_ns)
+            });
         }
         if let Some((turn, frame)) = &self.newest_turn {
             turn.begin(*frame);
