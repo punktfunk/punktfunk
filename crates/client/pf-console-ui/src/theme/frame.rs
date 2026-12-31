@@ -45,7 +45,8 @@ pub struct Frame {
     /// fills that too ([`Room`](crate::view::kit::Room)).
     pub(crate) past: Cell<[f64; 4]>,
     /// How far down that page the tray at the top of the screen has to reach, and how far up the one at
-    /// its foot, for their blur to be whole under all that the shell writes there, design units.
+    /// its foot, for their blur to be whole under all that the shell writes there, design units. What has
+    /// focus stays clear of the legend by as much where no tray stands at the foot.
     pub(crate) trays: Cell<[f64; 2]>,
     /// How much of what stands at the foot of the screen shows, 0–1: the hint bar, or on a remote
     /// the line at the screen's foot ([`foot_line`](crate::widgets::foot_line)). It leaves for a toast.

@@ -2281,7 +2281,12 @@ impl Tree {
     /// shrinks with what is left to scroll, so that a list is sharp at its start and at its end.
     pub(crate) fn trays(&self) -> (f32, f32) {
         let RunsOn { over, past, leads } = self.runs_on();
-        (over[0] + leads[0] * past[0], over[1] + leads[1] * past[1])
+        // A modal node has the bottom to itself.
+        let free = 1.0 - self.covered() as f32;
+        (
+            over[0] + leads[0] * past[0],
+            over[1] * free + leads[1] * past[1],
+        )
     }
 
     /// How far the shell's trays reach in at the most over the two ends of `list`, past what stands over
@@ -2318,7 +2323,7 @@ impl Tree {
         deep
     }
 
-    /// What of the tree runs on under the shell's trays. A modal node has the bottom to itself.
+    /// What of the tree runs on under the shell's trays.
     pub(crate) fn runs_on(&self) -> RunsOn {
         let list = self
             .scrolls()
@@ -2333,9 +2338,8 @@ impl Tree {
         let free = 1.0 - self.covered() as f32;
         let run_up = under * self.scale() as f32;
         let past = |left: f32| (left / run_up.max(1.0)).clamp(0.0, 1.0) * free;
-        let [above, below] = self.over(*list);
         RunsOn {
-            over: [above, below * free],
+            over: self.over(*list),
             past: [past(offset), past(max - offset)],
             leads: self.leads(*list),
         }
