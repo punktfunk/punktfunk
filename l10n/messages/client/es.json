@@ -399,6 +399,7 @@
 	"lib_host_override_hdr_off": "HDR desactivado",
 	"lib_group_other": "Otros",
 	"lib_sort": "Ordenar",
+	"lib_sort_chip": "Ordenar",
 	"lib_view": "Vista",
 	"lib_group": "Agrupar",
 	"lib_sort_group": "Ordenar y agrupar",
