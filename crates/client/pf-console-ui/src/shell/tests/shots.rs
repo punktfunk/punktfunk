@@ -1049,10 +1049,16 @@ impl Rig {
         library.set_games(&library.req(), store_games());
     }
 
-    /// Home on Battlestation, the title that runs in focus and its cover open.
+    /// Home on Battlestation, the title that runs in focus and its cover open. On a wide screen
+    /// Not played yet is its last row: the bottom edge cuts the heading of a third.
     fn home(&self) -> Shell {
+        use pf_client_core::library_layout::{stored_home_rows, HomeRow};
         let stack = vec![Screen::Home(HomeScreen::new())];
         let mut s = self.shell(stack, LibraryShared::default());
+        if self.viewport.width * 3 > self.viewport.height * 4 {
+            let rows = HomeRow::ALL.map(|row| (row, row == HomeRow::NotPlayed));
+            s.settings.library_sections = stored_home_rows("", &rows);
+        }
         self.frames(&mut s, 2);
         assert_eq!(s.library.req().host, store_hosts()[2].fp_hex);
         self.answer(&s.library);
@@ -1315,6 +1321,22 @@ fn quest_shots() {
         s.handle_menu(MenuEvent::Confirm);
         rig.save(rig.frames(&mut s, 120), "quest-console-launch");
     });
+}
+
+/// The store titles' pictures as files, for the captures of the apps that draw their own
+/// library: `<dir>/art/<i>.png` is title `i`'s poster, `<i>-wide.png` its wide picture.
+/// `PF_CONSOLE_STORE=<dir> cargo test -p pf-console-ui --lib -- --ignored store_art_files`.
+#[test]
+#[ignore]
+fn store_art_files() {
+    let dir = std::env::var("PF_CONSOLE_STORE").expect("set PF_CONSOLE_STORE to an output dir");
+    let fonts = crate::theme::build_fonts().unwrap();
+    std::fs::create_dir_all(format!("{dir}/art")).unwrap();
+    for (i, (title, ..)) in STORE_TITLES.iter().enumerate() {
+        let poster = store_poster(i, title, &fonts);
+        std::fs::write(format!("{dir}/art/{i}.png"), poster).unwrap();
+        std::fs::write(format!("{dir}/art/{i}-wide.png"), store_art(i, 1600, None)).unwrap();
+    }
 }
 
 /// Battlestation sits third so the focused tile has neighbours on both sides.

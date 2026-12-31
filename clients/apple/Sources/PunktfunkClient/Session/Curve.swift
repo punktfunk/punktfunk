@@ -327,12 +327,12 @@ private struct CurveScreen: View {
             }
     }
 
-    /// A pinch on the picture goes to the host, unless the ring is open: then it closes the ring,
-    /// as the window's scrim does, and none of it reaches the host.
+    /// A pinch on the picture goes to the host, unless the ring is open: then it steps back out of
+    /// the ring, as the window's scrim does, and none of it reaches the host.
     private func send(_ value: EntityTargetValue<DragGesture.Value>, phase: CurvePointerPhase) {
         guard let shape = state.shape, value.entity.components.has(ModelComponent.self) else { return }
         if phase == .began, ring.visible {
-            if ring.sheet { ring.sheet = false } else { ring.close() }
+            ring.back()
             state.swallowing = true
         }
         if state.swallowing {

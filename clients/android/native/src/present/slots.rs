@@ -50,8 +50,9 @@ const PERIOD_SWITCH_RATIO: i64 = 20;
 /// the observed slots adapt.
 pub(crate) struct Slots {
     clock: SlotClock,
-    /// The source's frame interval: the latency cadence's step, in panel periods.
-    frame_interval_ns: i64,
+    /// The source's frame interval: the latency cadence's step, in panel periods. A mode switch
+    /// moves it.
+    pub(crate) frame_interval_ns: i64,
     /// The last slot assigned or observed; a held frame never shares it.
     last_slot: Option<i64>,
     /// Slots a frame may be held beyond the first reachable one: 0 under latency (1 with
@@ -623,6 +624,29 @@ mod tests {
                 assert!(i.n2 >= 59, "{i:?}");
             }
         }
+    }
+
+    /// A mode switch raises a 60 Hz stream to 120 under one codec: a frame on every vsync, where
+    /// the 60 Hz step puts two on every second one.
+    #[test]
+    fn a_stream_raised_to_the_panel_rate_takes_every_vsync() {
+        let run = |raised: bool, phase: i64| {
+            let (mut s, mut c) = phased_at(60, PresentPriority::Latency, false);
+            if raised {
+                s.frame_interval_ns = frame_interval_ns(120_000);
+            }
+            for k in 0..60 {
+                let slot = aim(&mut s, &mut c, T0 + k * P + phase);
+                land(&mut s, &mut c, slot, slot);
+            }
+            c.intervals
+        };
+        for phase in [P / 10, P / 2, 9 * P / 10] {
+            let i = run(true, phase);
+            assert!((i.n0, i.n3p) == (0, 0) && i.n2 <= 1, "phase {phase}: {i:?}");
+        }
+        let stale = run(false, P / 2);
+        assert!(stale.n0 > 20 && stale.n2 > 20, "{stale:?}");
     }
 
     #[test]

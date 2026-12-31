@@ -87,6 +87,9 @@ final class Sc2RingGateTests: XCTestCase {
         XCTAssertEqual(step(g, Sc2Device.btnDpadDown | Sc2Device.btnA, at: 20).events, [.nav(.confirm)])
         // X reaches the map of the sides, which closes a side with it; the ring ignores it.
         XCTAssertEqual(step(g, Sc2Device.btnX, at: 25).events, [.nav(.tertiary)])
+        // The shoulders turn the menu's tabs.
+        XCTAssertEqual(step(g, Sc2Device.btnLB, at: 26).events, [.nav(.previousTab)])
+        XCTAssertEqual(step(g, Sc2Device.btnRB, at: 27).events, [.nav(.nextTab)])
         // The stick aims by sector and reaches the game as neutral: a hard right rounds to 2.
         let aimed = step(g, 0, at: 30, lsX: 32767)
         XCTAssertEqual(aimed.events, [.nav(.sector(2))])

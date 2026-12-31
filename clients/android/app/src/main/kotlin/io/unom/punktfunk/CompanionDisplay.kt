@@ -217,9 +217,9 @@ internal fun CompanionOnDisplay(
     val refused by rememberUpdatedState(onRefused)
     // The picture's window, while one is up. Any window with the flag keeps the whole device
     // awake, so this one follows the stream's own window ([StreamWindow.holdAwake]).
-    var pictureWindow by remember { mutableStateOf<Window?>(null) }
-    LaunchedEffect(pictureWindow, lit) {
-        pictureWindow?.let { w ->
+    var picture by remember { mutableStateOf<Pair<Window, View>?>(null) }
+    LaunchedEffect(picture, lit) {
+        picture?.let { (w, _) ->
             if (lit) {
                 w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             } else {
@@ -227,9 +227,13 @@ internal fun CompanionOnDisplay(
             }
         }
     }
+    // A mode switch moves the window that is up to the new rate. Another window would blink.
+    LaunchedEffect(picture, pictureHz) {
+        picture?.let { (w, view) -> holdPicture(w, view, display, pictureHz ?: 0) }
+    }
     // A Presentation cancels itself when its display's metrics change; the next one takes the new ones.
     var generation by remember { mutableIntStateOf(0) }
-    DisposableEffect(activity, display.displayId, generation, pictureHz) {
+    DisposableEffect(activity, display.displayId, generation, pictureHz != null) {
         val p = object : Presentation(activity, display) {
             override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
                 if (pictureHz != null) window?.decorView?.unbufferGesture(ev)
@@ -246,7 +250,7 @@ internal fun CompanionOnDisplay(
         }
         if (pictureHz != null) p.window?.let {
             holdPicture(it, view, display, pictureHz)
-            pictureWindow = it
+            picture = it to view
         }
         p.setContentView(view)
         var disposed = false
@@ -265,7 +269,7 @@ internal fun CompanionOnDisplay(
         activity.lifecycle.addObserver(observer)
         onDispose {
             disposed = true
-            pictureWindow = null
+            picture = null
             activity.lifecycle.removeObserver(observer)
             p.dismiss()
         }

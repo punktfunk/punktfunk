@@ -52,7 +52,7 @@ final class HostPowerStore: ObservableObject {
         }
     }
 
-    /// Forget what this host said — call it right after invoking an action, because whatever it
+    /// Forget what this host said — call it once the host took an action, because whatever it
     /// said is about to be wrong. Without this, a menu goes on offering "Sleep Host" for a
     /// machine that is already asleep until the TTL lapses.
     func invalidate(_ host: StoredHost) {
@@ -67,8 +67,8 @@ final class HostPowerStore: ObservableObject {
     func invoke(_ action: HostAction, on host: StoredHost) async -> (ok: Bool, message: String) {
         do {
             let target = try MgmtTarget.make(host: host).get()
-            invalidate(host)
             try await LibraryClient.invokeAction(id: action.id, on: target)
+            invalidate(host)
             log.info("host action \(action.id, privacy: .public) accepted by \(host.displayName, privacy: .public)")
             return (
                 true, L10n.hostcardActionSentBody(host: host.displayName, action: action.label))

@@ -37,6 +37,8 @@ struct PairSheet: View {
     @State private var editing: EditField?
     #else
     @FocusState private var pinFocused: Bool
+    /// A capture's seeded PIN keeps the keyboard up, as a typed one does.
+    var shotFocus = false
     #endif
 
     var body: some View {
@@ -105,7 +107,7 @@ struct PairSheet: View {
                         .keyboardType(.numberPad)
                         #endif
                         .focused($pinFocused)
-                        .onAppear { pinFocused = pin.isEmpty }
+                        .onAppear { pinFocused = pin.isEmpty || shotFocus }
                     TextField(
                         String(localized: L10n.pairDeviceName), text: $clientName,
                         prompt: Text(L10n.pairDeviceNamePlaceholder))
@@ -211,12 +213,15 @@ extension PairSheet {
     /// An extension so `PairSheet` keeps its memberwise initialiser, and THIS file so it can reach
     /// the private state.
     init(
-        host: StoredHost, shotPIN: String, shotClientName: String,
+        host: StoredHost, shotPIN: String, shotClientName: String, shotFocus: Bool = false,
         onPaired: @escaping (PairedHost) -> Void
     ) {
         self.init(host: host, onPaired: onPaired)
         _pin = State(initialValue: shotPIN)
         _clientName = State(initialValue: shotClientName)
+        #if !os(tvOS)
+        self.shotFocus = shotFocus
+        #endif
     }
 }
 #endif

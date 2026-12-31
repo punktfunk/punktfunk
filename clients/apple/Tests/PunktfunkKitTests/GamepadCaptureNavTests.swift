@@ -96,6 +96,16 @@ final class GamepadCaptureNavTests: XCTestCase {
         }
     }
 
+    /// The shoulders turn the menu's tabs.
+    func testTheShouldersTurnTheTabs() throws {
+        try underTheHold(numbered: true, held: false) { pad, _, heard in
+            set(pad, pad.leftShoulder, true)
+            set(pad, pad.leftShoulder, false)
+            set(pad, pad.rightShoulder, true)
+            XCTAssertEqual(heard(), [.previousTab, .nextTab])
+        }
+    }
+
     /// A is down as the capture's window comes back to the front: it is no press there either.
     func testAPressHeldAsTheWindowComesBackIsNoPress() throws {
         try underTheHold(numbered: true, held: false) { pad, capture, heard in

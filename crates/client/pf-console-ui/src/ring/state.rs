@@ -165,6 +165,10 @@ pub(super) struct State {
     on: Tab,
     /// The tile whose choices are open beside it.
     pub(super) opened: Option<Item>,
+    /// The tile whose choice went to the host, the mode asked, and the host's refusals then.
+    asked: Option<(Item, Mode, u32)>,
+    /// The tile whose choice the host turned down. It says so until the next press.
+    refused: Option<Item>,
     /// Focus goes to the tile with this id, once the menu shows it.
     pub(super) lands: Option<String>,
     /// The slot whose next press acts.
@@ -199,6 +203,8 @@ impl State {
             sheet: false,
             on: Tab::Stream,
             opened: None,
+            asked: None,
+            refused: None,
             lands: None,
             armed: None,
             hint: None,
@@ -231,12 +237,17 @@ impl State {
                 }
             }
             Msg::Press(None) => self.close(),
-            Msg::Pick(item) => return self.pick(item),
+            Msg::Pick(item) => {
+                self.refused = None;
+                return self.pick(item);
+            }
             Msg::Choose(mode) => {
-                self.opened = None;
+                let item = self.opened.take();
                 let (width, height, refresh_hz) = mode;
+                let facts = self.slots.facts();
                 // The host builds its picture anew for each request.
-                if mode != self.slots.facts().mode {
+                if mode != facts.mode {
+                    self.asked = item.map(|item| (item, mode, facts.mode_refusals));
                     self.pending.push_back(RingCommand::RequestMode {
                         width,
                         height,
@@ -272,9 +283,16 @@ impl State {
         self.stage != Stage::Shut
     }
 
-    /// Takes what the stream says of itself.
+    /// Takes what the stream says of itself. A mode the host turned down shows on its tile.
     pub(super) fn hear(&mut self, facts: &RingFacts) {
         let news = self.slots.set(facts);
+        if let Some((item, mode, before)) = self.asked.take() {
+            if facts.mode_refusals != before {
+                self.refused = Some(item);
+            } else if facts.mode != mode {
+                self.asked = Some((item, mode, before));
+            }
+        }
         if let Some(slot) = self.toggled.clone().filter(|_| news && self.hint.is_some()) {
             self.hint = Some(self.toggle_hint(&slot));
         }
@@ -331,6 +349,7 @@ impl State {
     fn close(&mut self) {
         self.stage = Stage::Shut;
         self.opened = None;
+        self.refused = None;
         self.armed = None;
         self.hint = None;
         self.highlight = None;
@@ -602,10 +621,15 @@ impl State {
             }
             Item::Slot(slot) => self.slot_tile(slot),
         };
+        let refused = self.refused.as_ref() == Some(item);
         TileSpec {
             id: Some(item.id()),
             off: !self.enabled(item),
             opened: self.opened.as_ref() == Some(item),
+            value: match refused {
+                true => Some(c::ring_mode_refused().into()),
+                false => tile.value.clone(),
+            },
             ..tile
         }
     }

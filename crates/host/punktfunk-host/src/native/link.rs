@@ -291,12 +291,20 @@ impl SessionLink {
         }
     }
 
-    /// Largest datagram this path will carry. Lower on the browser plane — HTTP/3 framing comes
-    /// out of the same budget — which is why callers must ask rather than assume 1500-MTU maths.
+    /// Largest datagram [`Self::send_datagram`] will take. Lower on the browser plane — HTTP/3
+    /// framing comes out of the same budget — which is why callers must ask rather than assume
+    /// 1500-MTU maths.
     pub(crate) fn max_datagram_size(&self) -> Option<usize> {
+        use punktfunk_core::config::{DATAGRAM_QUEUE_OVERHEAD, DATAGRAM_SEND_BUFFER};
+        // quinn reports what the path carries, yet refuses a datagram its send buffer cannot
+        // hold. On a jumbo path the buffer is the smaller of the two.
+        const BUFFER: usize = DATAGRAM_SEND_BUFFER - DATAGRAM_QUEUE_OVERHEAD;
         match self {
             // The kind byte comes out of the same budget.
-            SessionLink::QuicV2(c, _) => c.max_datagram_size().map(|n| n.saturating_sub(1)),
+            SessionLink::QuicV2(c, _) => {
+                let path = c.max_datagram_size()?;
+                Some(path.min(BUFFER).saturating_sub(1))
+            }
             SessionLink::Web(c, ..) => c.max_datagram_size().map(|n| n.saturating_sub(1)),
         }
     }

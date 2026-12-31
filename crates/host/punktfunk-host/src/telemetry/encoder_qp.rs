@@ -37,16 +37,17 @@ pub(crate) struct QpSummary {
 impl QpCounters {
     /// Record one frame's `qp` produced under `codec_bit`. Switching codecs mid-minute clears
     /// earlier buckets so 0–51 and 0–255 scales never mix. A value with the sign bit set counts
-    /// as 0, not as [`QP_MAX`].
-    pub(crate) fn add(&self, codec_bit: u8, qp: u32) {
+    /// as 0, not as [`QP_MAX`]. Returns what it counted as.
+    pub(crate) fn add(&self, codec_bit: u8, qp: u32) -> u8 {
         let prev = self.codec.swap(codec_bit, Ordering::Relaxed);
         if prev != 0 && prev != codec_bit {
             for c in &self.counts {
                 c.store(0, Ordering::Relaxed);
             }
         }
-        let q = (qp as i32).clamp(0, QP_MAX as i32) as usize;
-        self.counts[q].fetch_add(1, Ordering::Relaxed);
+        let q = (qp as i32).clamp(0, QP_MAX as i32) as u8;
+        self.counts[usize::from(q)].fetch_add(1, Ordering::Relaxed);
+        q
     }
 
     /// Clear all buckets and the codec tag.
@@ -136,13 +137,13 @@ mod tests {
             ))
         );
         assert_eq!(w.take(), None);
-        w.add(Codec::Av1.bit(), 300);
+        assert_eq!(w.add(Codec::Av1.bit(), 300), 255);
         assert_eq!(
             w.take().map(|(bit, q)| (bit, q.max)),
             Some((Codec::Av1.bit(), 255)),
             "positive overflow clamps to the top of the scale"
         );
-        w.add(Codec::H265.bit(), (-6_i32) as u32);
+        assert_eq!(w.add(Codec::H265.bit(), (-6_i32) as u32), 0);
         assert_eq!(
             w.take().map(|(bit, q)| (bit, q.mean, q.max)),
             Some((Codec::H265.bit(), 0, 0)),

@@ -54,7 +54,8 @@ pub(super) struct AscTarget {
     done: [vk::Semaphore; FRAMES],
     ev_tx: mpsc::Sender<DecodeEvent>,
     ev_rx: mpsc::Receiver<DecodeEvent>,
-    frame_rate: f32,
+    /// The stream's rate in hertz, which the layer votes on its next present.
+    pub(super) frame_rate: f32,
 }
 
 /// The slot a draw goes to: its framebuffer, and the release fence to wait on first.

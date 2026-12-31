@@ -114,6 +114,18 @@ public struct StatsPanel: Sendable, Equatable {
 
     /// The most points a chart draws, one a second.
     public static let span = 60
+
+    /// The bitrate, Mbit/s, and the latency of the whole way, ms, in a Detailed panel of the
+    /// Advanced words: there each stage's row names its series, and the whole's names none.
+    /// Nil where the window measured none.
+    public var headline: (mbits: Double?, latencyMs: Double?) {
+        guard case .grid(let grid) = layout else { return (nil, nil) }
+        let sections = grid.columns.joined()
+        let rate = sections.lazy.flatMap(\.rows).first { $0.key == .bitrate }
+        let whole = sections.first { $0.chart?.kind == .stack }?.rows.first { $0.key == nil }
+        return (rate.flatMap { Double($0.value) }.flatMap { $0 > 0 ? $0 : nil },
+                whole.flatMap { Double($0.value) })
+    }
 }
 
 extension StatsPanel {

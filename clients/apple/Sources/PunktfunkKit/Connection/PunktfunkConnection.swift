@@ -513,6 +513,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
     private let accessUnitLenders = AccessUnitLenders()
     /// The capability sequence `noteCaps` last saw. Under `pumpLock`.
     private var seenCapsSeq: UInt32 = 0
+    /// The live mode, to the millihertz, and the refusal count `noteMode` last saw. Under `pumpLock`.
+    private var seenMode = SIMD4<UInt32>()
     /// Same role for the audio drain thread (its own plane in the core).
     private let audioLock = NSLock()
     /// Same role for the feedback drain thread (rumble + HID-output — two core planes,
@@ -1326,11 +1328,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
 
     /// This device's own mute (`setAudioMuted`). The host operator's mute is a separate bit: the
     /// host stops encoding, so nothing arrives to silence.
-    public var audioMuted: Bool {
-        withLiveHandle(or: false) { h in
+    public var audioMuted: Bool { audioMute.device }
+
+    /// Who keeps this session silent: this device, the host's operator, both or neither.
+    public var audioMute: (device: Bool, host: Bool) {
+        withLiveHandle(or: (false, false)) { h in
             var mask: UInt8 = 0
-            let local = UInt8(PUNKTFUNK_AUDIO_MUTE_LOCAL)
-            return punktfunk_connection_audio_mute(h, &mask) == statusOK && mask & local != 0
+            guard punktfunk_connection_audio_mute(h, &mask) == statusOK else { return (false, false) }
+            return (mask & UInt8(PUNKTFUNK_AUDIO_MUTE_LOCAL) != 0,
+                    mask & UInt8(PUNKTFUNK_AUDIO_MUTE_HOST) != 0)
         }
     }
 
@@ -2227,6 +2233,31 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// Mode switches the host refused this session, counted: one more since a `requestMode`
+    /// means the stream keeps its mode.
+    public var modeRefusals: UInt32 {
+        withLiveHandle(or: 0) { h in
+            var refusals: UInt32 = 0
+            _ = punktfunk_connection_mode_refusals(h, &refusals)
+            return refusals
+        }
+    }
+
+    /// Posts `.punktfunkModeChanged` on main when the live mode moved, or the host refused a
+    /// switch, since the last look. The pump thread's, under `pumpLock`.
+    private func noteMode(_ h: OpaquePointer) {
+        var w: UInt32 = 0, high: UInt32 = 0, mhz: UInt32 = 0, refusals: UInt32 = 0
+        _ = punktfunk_connection_mode(h, &w, &high, nil)
+        _ = punktfunk_connection_refresh_mhz(h, &mhz)
+        _ = punktfunk_connection_mode_refusals(h, &refusals)
+        let now = SIMD4(w, high, mhz, refusals)
+        guard now != seenMode else { return }
+        seenMode = now
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .punktfunkModeChanged, object: self)
+        }
+    }
+
     /// Posts `.punktfunkCapsChanged` on main when the capability sequence moved since the last
     /// look. The pump thread's, under `pumpLock`.
     private func noteCaps(_ h: OpaquePointer) {
@@ -2253,13 +2284,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
     }
 
     /// Pull the next access unit; nil on timeout, throws `.closed` once the session ended.
-    /// Call from a single pump thread. Each pull also looks for a change of ``capsSeq``, so a
-    /// session follows its host within a frame, or within `timeoutMs` while the picture is still.
+    /// Call from a single pump thread. Each pull also looks for a change of ``capsSeq`` and of the
+    /// mode, so a session follows its host within a frame, or within `timeoutMs` while the picture
+    /// is still.
     public func nextAU(timeoutMs: UInt32 = 100) throws -> AccessUnit? {
         var frame = PunktfunkFrame()
         return try poll(pumpLock) { h in
             let rc = punktfunk_connection_next_au(h, &frame, timeoutMs)
             noteCaps(h)
+            noteMode(h)
             return rc
         } decode: {
             guard let base = frame.data, frame.len > 0 else { return nil }
@@ -3790,4 +3823,7 @@ extension Notification.Name {
     /// The host changed what the connection (`object`) may do, so its compositor and its live
     /// capability getters may read differently (`capsSeq`). Posted on main.
     public static let punktfunkCapsChanged = Notification.Name("io.unom.punktfunk.caps-changed")
+    /// Posted on main with the `PunktfunkConnection` when its live mode moved, or its host refused
+    /// a switch (`modeRefusals`).
+    public static let punktfunkModeChanged = Notification.Name("io.unom.punktfunk.mode-changed")
 }

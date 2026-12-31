@@ -22,8 +22,10 @@ public enum SlotId: Equatable, Sendable {
     case padMouse
     /// Step the controller type the host emulates, live, for this stream.
     case padType
-    /// Another client's picks this one does not offer: kept so a rewrite keeps them, drawn disabled.
-    case streamMute, swapScreens
+    /// Silence this stream on this device.
+    case streamMute
+    /// Another client's pick this one does not offer: kept so a rewrite keeps it, drawn disabled.
+    case swapScreens
     /// Release the captured mouse and keyboard, or capture them again.
     case releaseInput
     /// Switch the mouse between capture (relative) and desktop (absolute) mode.
@@ -253,6 +255,23 @@ public struct PadConfig: Equatable, Sendable {
 /// tvOS is `tv`, which leaves out the touch, keyboard and microphone slots a TV cannot run.
 public enum RingPlatform: Sendable {
     case touch, desktop, tv
+}
+
+/// The kind of device the ring runs on, by what it can do: an iPhone and an iPad are `phone`.
+public enum RingDevice: CaseIterable, Sendable {
+    case phone, vision, tv, mac
+
+    public static var current: RingDevice {
+        #if os(macOS)
+        .mac
+        #elseif os(tvOS)
+        .tv
+        #elseif os(visionOS)
+        .vision
+        #else
+        .phone
+        #endif
+    }
 }
 
 public struct OverlayConfig: Equatable, Sendable {

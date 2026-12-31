@@ -539,6 +539,7 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
                     wait_us: 0,
                     service_us: Some((500_000 / fps).max(1)),
                     held: false,
+                    qp: None,
                     repeat: shot == Shot::Repeat,
                     was_measured: true,
                     driver: None,

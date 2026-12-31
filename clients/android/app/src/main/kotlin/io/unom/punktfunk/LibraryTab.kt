@@ -141,9 +141,13 @@ internal fun LibraryTab(
     }
 }
 
-/** The host filter: one chip per shelf with its OS mark, the current one selected. */
+/**
+ * The host filter: one chip per shelf with its OS mark, the current one selected.
+ *
+ * Internal (not private): the screenshot harness draws it over its mock shelf.
+ */
 @Composable
-private fun ShelfChips(shelves: List<Shelf>, current: String, onPick: (Shelf) -> Unit) {
+internal fun ShelfChips(shelves: List<Shelf>, current: String, onPick: (Shelf) -> Unit) {
     Strip {
         items(shelves, key = { it.id }) { shelf ->
             FilterChip(

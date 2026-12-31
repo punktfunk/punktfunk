@@ -444,15 +444,12 @@ internal fun rememberStreamedGame(handle: Long, host: KnownHost?, ringOpen: Bool
 /**
  * The stream in one line for the keep-alive's notification: size, rate, codec. The size is
  * [decoded], [rememberDecodedSize]'s, once a picture arrives: a host that scales sends less than
- * its mode.
+ * the mode it runs at, [live].
  */
 @Composable
-internal fun rememberModeLine(handle: Long, decoded: IntArray?): String = remember(handle, decoded) {
-    val mode = NativeBridge.nativeVideoSize(handle)
-    val size = decoded ?: mode
-    val w = size?.getOrNull(0) ?: 0
-    val h = size?.getOrNull(1) ?: 0
-    val hz = mode?.getOrNull(2) ?: 0
+internal fun rememberModeLine(handle: Long, live: IntArray, decoded: IntArray?): String = remember(handle, live, decoded) {
+    val (w, h) = decoded ?: live
+    val hz = live[2]
     listOfNotNull(
         if (w > 0 && h > 0) "$w×$h" else null,
         if (hz > 0) "$hz Hz" else null,

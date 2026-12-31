@@ -100,14 +100,15 @@ final class Sc2RingGate {
         state.rt = 0
     }
 
-    /// One report's worth of ring navigation: the D-pad and face buttons step the highlight on
-    /// their press edges, the left stick aims it by sector.
+    /// One report's worth of ring navigation: the D-pad, the face buttons and the shoulders on
+    /// their press edges, and the left stick by sector.
     private func nav(_ state: Sc2Device.State, pressed: UInt32) -> [Event] {
         let map: [(UInt32, RingNav)] = [
             (GamepadWire.dpadUp, .up), (GamepadWire.dpadDown, .down),
             (GamepadWire.dpadLeft, .left), (GamepadWire.dpadRight, .right),
             (GamepadWire.a, .confirm), (GamepadWire.b, .back), (GamepadWire.y, .centre),
             (GamepadWire.x, .tertiary),
+            (GamepadWire.leftShoulder, .previousTab), (GamepadWire.rightShoulder, .nextTab),
         ]
         var events = map.filter { pressed & $0.0 != 0 }.map { Event.nav($0.1) }
         // The stick AIMS, the D-pad steps: the sector is the slot, so the dial follows the thumb

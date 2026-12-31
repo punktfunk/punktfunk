@@ -313,8 +313,10 @@ pub(crate) struct Layer {
     /// The frame-rate vote may switch the panel non-seamlessly
     /// ([`super::DecodeOptions::force_rate_switch`]).
     force_switch: bool,
-    /// `true` once the first transaction has made the layer visible + set its z-order + frame rate.
+    /// `true` once a transaction has made the layer visible and set its z-order.
     configured: bool,
+    /// The frame rate this layer has voted since it was last shown; 0 = none.
+    voted_hz: f32,
 }
 
 impl Layer {
@@ -362,6 +364,7 @@ impl Layer {
             fallback_h,
             force_switch,
             configured: false,
+            voted_hz: 0.0,
         })
     }
 
@@ -377,9 +380,10 @@ impl Layer {
             .unwrap_or((self.fallback_w, self.fallback_h))
     }
 
-    /// Put `buffer` on this layer in `txn`: the crop, the destination, the colour, and on the
-    /// first stage after a show the visibility, z-order and frame-rate vote. `fence_fd` is the
-    /// acquire fence `setBuffer` takes ownership of (`-1` = none).
+    /// Put `buffer` on this layer in `txn`: the crop, the destination, the colour, on the first
+    /// stage after a show the visibility and z-order, and the frame-rate vote whenever
+    /// `frame_rate` is not the voted one. `fence_fd` is the acquire fence `setBuffer` takes
+    /// ownership of (`-1` = none).
     ///
     /// # Safety
     /// `txn` is a live transaction this call's caller applies or deletes exactly once.
@@ -431,19 +435,20 @@ impl Layer {
             if !self.configured {
                 (self.api.txn_set_visibility)(txn, sc, VISIBILITY_SHOW);
                 (self.api.txn_set_z_order)(txn, sc, 0);
-                // Fixed-rate video at the source rate (compatibility 1 = FIXED_SOURCE; strategy
-                // 1 = ALWAYS). An LTPO governor may still run it below its own floor.
-                if frame_rate > 0.0 {
-                    match (
-                        self.api.txn_set_frame_rate_strategy,
-                        self.api.txn_set_frame_rate,
-                    ) {
-                        (Some(f), _) if self.force_switch => f(txn, sc, frame_rate, 1, 1),
-                        (_, Some(f)) => f(txn, sc, frame_rate, 1),
-                        _ => {}
-                    }
-                }
                 self.configured = true;
+            }
+            // Fixed-rate video at the source rate (compatibility 1 = FIXED_SOURCE; strategy
+            // 1 = ALWAYS). An LTPO governor may still run it below its own floor.
+            if frame_rate > 0.0 && frame_rate != self.voted_hz {
+                match (
+                    self.api.txn_set_frame_rate_strategy,
+                    self.api.txn_set_frame_rate,
+                ) {
+                    (Some(f), _) if self.force_switch => f(txn, sc, frame_rate, 1, 1),
+                    (_, Some(f)) => f(txn, sc, frame_rate, 1),
+                    _ => {}
+                }
+                self.voted_hz = frame_rate;
             }
         }
     }
@@ -463,6 +468,7 @@ impl Layer {
             (self.api.txn_delete)(txn);
         }
         self.configured = false;
+        self.voted_hz = 0.0;
     }
 }
 

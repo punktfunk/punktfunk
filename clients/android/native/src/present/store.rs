@@ -34,8 +34,9 @@ pub(crate) struct Store<F> {
     frames: VecDeque<Held<F>>,
     /// The source-cadence loop.
     cadence: CadenceClock,
-    /// The source's frame interval, the loop's cushion ceiling ([`super::frame_interval_ns`]).
-    frame_interval_ns: i64,
+    /// The source's frame interval, the loop's cushion ceiling ([`super::frame_interval_ns`]). A
+    /// mode switch moves it.
+    pub(crate) frame_interval_ns: i64,
     /// Latency: a frame due for a taken slot shares it ([`Store::take_sharer`]).
     shares: bool,
 }

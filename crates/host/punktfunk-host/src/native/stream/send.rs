@@ -35,6 +35,8 @@ pub(super) struct AuMeta {
     pub(super) service_us: Option<u32>,
     /// The encoder still had the frame before when it took this one.
     pub(super) held: bool,
+    /// The AU's average quantizer, on its last chunk ([`Sent::qp`]).
+    pub(super) qp: Option<u8>,
     pub(super) repeat: bool,
     /// Trust this, not a re-read of `is_armed()`: a capture that arms mid-flight must not fold
     /// zeroed splits into the first window's percentiles.
@@ -847,6 +849,7 @@ impl SendLoop {
             encode_us,
             encode_stay_us,
             encode_wait_us,
+            qp: m.qp,
             ..Sent::default()
         };
         record.sent(&stat.hand_off, sent);
@@ -1257,6 +1260,7 @@ mod tests {
                 wait_us: 0,
                 service_us: None,
                 held: false,
+                qp: None,
                 repeat: false,
                 was_measured: false,
                 driver: None,
@@ -1355,6 +1359,7 @@ mod tests {
                 encode_us: 2_900,
                 service_us: Some(900),
                 held: true,
+                qp: Some(14),
                 queue_us: 30,
                 ..f.meta
             },
@@ -1377,7 +1382,11 @@ mod tests {
                 data: data.clone(),
                 first,
                 last: !first,
-                meta: meta(6, 0, 0),
+                // Known once the encoder is done with the frame.
+                meta: AuMeta {
+                    qp: (!first).then_some(14),
+                    ..meta(6, 0, 0)
+                },
             };
             frame_tx.send(SendMsg::Chunk(chunk)).unwrap();
             std::thread::sleep(Duration::from_millis(60));
@@ -1403,6 +1412,7 @@ mod tests {
         assert!(sent.iter().all(|s| s.encode_us == Some(900)
             && s.encode_stay_us == Some(2_900)
             && s.encode_wait_us == Some(30)
+            && s.qp == Some(14)
             && s.refused == 0
             && s.parity_pct == 25
             && s.target_kbps == 20_000
@@ -1657,6 +1667,7 @@ mod tests {
             wait_us: 400,
             service_us: None,
             held: false,
+            qp: None,
             repeat: false,
             was_measured: true,
             driver: None,

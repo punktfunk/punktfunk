@@ -1154,6 +1154,30 @@ final class SessionModel: ObservableObject {
         if !muted { onMicOpened?() }
     }
 
+    /// Silence this stream on this device, or let it sound again. Muting says so for a moment: the
+    /// ring is not up for a shortcut.
+    func toggleStreamMute() {
+        guard let conn = connection else { return }
+        let muted = !conn.audioMuted
+        guard conn.setAudioMuted(muted), muted else { return }
+        flash(\.launch, String(localized: L10n.noticeAudioMutedDevice))
+    }
+
+    /// Run `action` on the host. The ring stays up for the answer and closes when the host takes
+    /// it. A refusal is the ring's hint, or a notice over the stream when the ring is gone.
+    func runHostAction(_ action: HostAction, ring: RingState) {
+        guard let host = activeHost else { return }
+        Task {
+            let answer = await HostPowerStore.shared.invoke(action, on: host)
+            guard phase == .streaming else { return }
+            if ring.committed {
+                answer.ok ? ring.close() : ring.refuse(answer.message)
+            } else if !answer.ok {
+                flash(\.launch, answer.message, for: SessionNotices.launchSeconds)
+            }
+        }
+    }
+
     /// Lean this session's stereo sound toward its side of a split window: the left and right
     /// gains (`SideSound.leanGains`). (1, 1) plays it untouched.
     func lean(left: Float, right: Float) {
@@ -2069,6 +2093,13 @@ final class SessionModel: ObservableObject {
         let advanced = UserDefaults.standard.bool(forKey: DefaultsKey.advancedStats)
         let panel = connection?.hudPanel(tier: statsVerbosity, advanced: advanced, facts: hudFacts())
         if panel != statsPanel { statsPanel = panel } // an unchanged overlay must not re-render
+    }
+
+    /// What the last second measured of the picture, for the menu's head.
+    var measured: (hdr: Bool, mbits: Double?, latencyMs: Double?) {
+        let panel = connection?.hudPanel(tier: .detailed, advanced: true, facts: hudFacts())
+        let now = panel?.headline
+        return (connection?.isHDR == true, now?.mbits, now?.latencyMs)
     }
 
     /// What only the app knows: the floor policy, this app's audio ring, the decoded picture's

@@ -36,6 +36,7 @@
 #   OUT=~/Desktop/shots tools/screenshots.sh all
 #   PUNKTFUNK_SHOT_HERO=~/frame.png tools/screenshots.sh ios   # real captured frame for the hero
 #   PUNKTFUNK_SHOT_FPS=120 tools/screenshots.sh ios ipad       # HUD refresh; Simulators report 60
+#   PUNKTFUNK_SHOT_ART=~/art tools/screenshots.sh ios          # the library's covers, <index>.png
 #   PF_SHOT_LANG=de OUT=~/shots/de tools/screenshots.sh ios    # one language per run; default en
 #
 # Keep SCENES in sync with ShotScenes.all.
@@ -189,8 +190,12 @@ shoot_sim() {
   plutil -replace AppleLocale -string "$SHOT_LOCALE" "$gprefs"
   xcrun simctl boot "$udid" 2>/dev/null || true
   xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 || true
-  # One clock on every capture. tvOS and visionOS have no status bar to override.
-  xcrun simctl status_bar "$udid" override --time "9:41" --batteryState charged --batteryLevel 100 \
+  # One clock and one date on every capture: an iPad's status bar shows the day too. The
+  # override sets the date only from an instant in UTC with milliseconds. tvOS and visionOS
+  # have no status bar to override.
+  local clock
+  clock="$(TZ=UTC date -j -r "$(date -j -f '%Y-%m-%d %H:%M:%S' '2027-01-09 09:41:00' +%s)" +%Y-%m-%dT%H:%M:%S.000Z)"
+  xcrun simctl status_bar "$udid" override --time "$clock" --batteryState charged --batteryLevel 100 \
     --wifiBars 3 >/dev/null 2>&1 || true
   # Every scene is a dark-mode scene. The in-app `.environment(\.colorScheme, .dark)` override
   # does NOT cross a presentation boundary — a `.sheet` gets its own environment and follows the
@@ -236,6 +241,8 @@ shoot_sim() {
       && envs+=("SIMCTL_CHILD_PUNKTFUNK_SHOT_HERO=$PUNKTFUNK_SHOT_HERO")
     [ -n "${PUNKTFUNK_SHOT_FPS:-}" ] \
       && envs+=("SIMCTL_CHILD_PUNKTFUNK_SHOT_FPS=$PUNKTFUNK_SHOT_FPS")
+    [ -n "${PUNKTFUNK_SHOT_ART:-}" ] \
+      && envs+=("SIMCTL_CHILD_PUNKTFUNK_SHOT_ART=$PUNKTFUNK_SHOT_ART")
     # In OUT, not mktemp: the simulator writes nothing to a file under /var/folders.
     local applog="$OUT/.$prefix-$scene.log"
     rm -f "$applog"

@@ -147,21 +147,21 @@ internal fun streamModeOf(
 /**
  * A TV stream's mode pin, and the player's own mode and [MatchContentRate] it decides from. A
  * session that starts while the TV still sits in the last session's pin decides from the mode
- * before that pin. The choice is read once per session, so the presenter's seed agrees with the pin.
+ * before that pin. The choice is read with each pin, so the presenter's seed agrees with it.
  */
 internal class TvModePin {
     /** The mode id the player runs the TV at; 0 before the first TV stream. */
     var playerMode = 0
         private set
 
-    /** The player's [MatchContentRate] at the last session's start. */
+    /** The player's [MatchContentRate] at the last pin. */
     var match = MatchContentRate.SEAMLESS
         private set
     private var lastPin = 0
 
     /**
-     * The pin for a session that starts at mode [live] under [match]. [pinFor] maps the player's
-     * mode to a pin, 0 = none.
+     * The pin under [match] for a session that starts at mode [live], or for a mode switch inside one,
+     * where [live] is [playerMode]. [pinFor] maps the player's mode to a pin, 0 = none.
      */
     fun next(live: Int, match: MatchContentRate, pinFor: (Int) -> Int): Int {
         this.match = match
@@ -284,9 +284,9 @@ internal class SessionWifiLocks(context: Context) {
  * way in, and [detach] is the only thing that ever restores one. Held in [StreamScreen]'s session
  * `DisposableEffect`, whose lifetime it shares exactly.
  *
- * Two entry points rather than one because the order is load-bearing: [attach] runs before the
- * session's input peripherals are built, [pinDisplay] after. Nothing here reads Compose state or
- * writes any, which is what lets it be a plain class.
+ * The order is load-bearing: [attach] runs before the session's input peripherals are built,
+ * [takeInput] after, and [pinDisplay] then and at each new rate or size of the stream. Nothing here
+ * reads Compose state or writes any, which is what lets it be a plain class.
  */
 internal class StreamWindow(
     private val activity: MainActivity?,
@@ -295,10 +295,6 @@ internal class StreamWindow(
     private val composeView: View,
     private val lowLatencyMode: Boolean,
     private val isTv: Boolean,
-    /** The stream's exact rate in hertz, 59.94 where the host delivers that; 0 = unknown. */
-    private val streamHz: Float,
-    /** The negotiated stream size, landscape; null when unknown. */
-    private val streamSize: Pair<Int, Int>?,
 ) {
     private val window = activity?.window
     private val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
@@ -423,23 +419,8 @@ internal class StreamWindow(
         }
     }
 
-    /**
-     * Pin the panel to the stream's refresh (exact / multiple) for the session, and to the panel's
-     * own size when the stream is that size ([pickStreamMode]). [detach] and leaving the foreground
-     * drop the pin. The decoder's own `ANativeWindow_setFrameRate` hint still aligns vsync, but it is
-     * advisory — some OEM refresh governors ignore it outright and would leave a 120 Hz session on a
-     * 60/90 Hz panel. A TV's HDMI mode follows the native frame-rate vote, and is pinned only in
-     * low-latency mode where that vote can't reach the mode ([MainActivity.setTvStreamMode]).
-     *
-     * Also takes pointer events off the vsync batch and votes the app's render rate up, both of
-     * which the stream pays a frame of latency for otherwise.
-     */
-    fun pinDisplay() {
-        if (isTv) {
-            if (lowLatencyMode) activity?.setTvStreamMode(streamHz, streamSize)
-        } else {
-            activity?.setStreamDisplayMode(streamHz, streamSize)
-        }
+    /** Pointer events off the vsync batch, and the panel, display and sound lines of the bundle. */
+    fun takeInput() {
         // Moves are vsync-batched by default — up to a frame of input latency the stream
         // shouldn't pay. Unbuffered dispatch delivers them the moment the kernel does. A focus
         // change below this view recomputes its request, so [KeyCaptureView] holds one too.
@@ -447,21 +428,43 @@ internal class StreamWindow(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             composeView.requestUnbufferedDispatch(STREAM_UNBUFFERED_SOURCES)
         }
-        // Vote the app's RENDER rate up to the stream's (API 35+). The mode pin above governs the
-        // panel, but the platform separately down-rates a quiet app's choreographer stream
-        // (frame-rate categories: a non-animating UI reads as "normal" = 60) — 16.6 ms vsync
-        // callbacks on a 120 Hz panel would pace the presenter at half rate. The native side
-        // also subdivides onto the panel grid, so this vote is the belt to that braces. Reset to
-        // no-preference on the way out.
-        if (Build.VERSION.SDK_INT >= 35 && streamHz > 0f) {
-            composeView.requestedFrameRate = streamHz
-        }
         displayManager?.registerDisplayListener(displayListener, null)
-        logPanel("pinned")
         logDisplays("at start")
         context.getSystemService(AudioManager::class.java)?.let { am ->
             runCatching { NativeBridge.nativeLogDisplay("sound outputs at start: ${describeSoundOutputs(am)}") }
         }
+    }
+
+    /** Whether [pinDisplay] ran: a later call follows a mode switch inside the session. */
+    private var pinned = false
+
+    /**
+     * Pin the panel to the stream's refresh [hz] (exact / multiple), and to the panel's own size
+     * when the stream's [size] is that ([pickStreamMode]). [hz] is exact, 59.94 where the host
+     * delivers that, 0 = unknown; [size] is landscape, null when unknown. [detach] and leaving the
+     * foreground drop the pin. The decoder's own `ANativeWindow_setFrameRate` hint still aligns
+     * vsync, but it is advisory — some OEM refresh governors ignore it outright and would leave a
+     * 120 Hz session on a 60/90 Hz panel. A TV's HDMI mode follows the native frame-rate vote, and
+     * is pinned only in low-latency mode where that vote can't reach the mode
+     * ([MainActivity.setTvStreamMode]).
+     *
+     * Also votes the app's render rate up, which the stream pays a frame of latency for otherwise.
+     */
+    fun pinDisplay(hz: Float, size: Pair<Int, Int>?) {
+        if (isTv) {
+            if (lowLatencyMode) activity?.setTvStreamMode(hz, size, again = pinned)
+        } else {
+            activity?.setStreamDisplayMode(hz, size)
+        }
+        pinned = true
+        // Vote the app's RENDER rate up to the stream's (API 35+). The mode pin above governs the
+        // panel, but the platform separately down-rates a quiet app's choreographer stream
+        // (a non-animating UI reads as "normal" = 60), and 16.6 ms vsync callbacks on a 120 Hz
+        // panel would pace the presenter at half rate. [detach] resets it.
+        if (Build.VERSION.SDK_INT >= 35 && hz > 0f) {
+            composeView.requestedFrameRate = hz
+        }
+        logPanel("pinned")
     }
 
     /** Put every prior value back, in the order the stream took them. */

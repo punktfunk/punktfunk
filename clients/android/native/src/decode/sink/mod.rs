@@ -84,6 +84,9 @@ pub(super) trait Sink {
     /// The re-anchor gate armed: the cadence loop re-anchors on the next frame.
     fn reset_cadence(&mut self);
 
+    /// The stream now runs at `source_mhz`: a mode switch changes the rate under one codec.
+    fn follow_rate(&mut self, source_mhz: u32);
+
     /// Return every held buffer and image. The teardown calls it BEFORE `codec.stop()`.
     fn release_all(&mut self, codec: &MediaCodec);
 
@@ -157,7 +160,10 @@ pub(super) fn select(
 /// The down-rated panel rule ([`downrated`]) as a sink follows it, pump by pump, logged on entry
 /// and on exit.
 struct Downrate {
-    /// The mode-table rate Kotlin asked for, as a period; 0 keeps the rule off.
+    /// The mode-table rate Kotlin asked for when the video started, as a period; 0 keeps the
+    /// rule off.
+    seed_period_ns: i64,
+    /// The period the panel is measured against: the seed, or a slower stream's own interval.
     asked_period_ns: i64,
     on: bool,
 }
@@ -165,13 +171,23 @@ struct Downrate {
 impl Downrate {
     /// `panel_hz`: [`DecodeOptions::panel_hz`], 0 = unknown.
     fn new(panel_hz: i32) -> Downrate {
+        let seed_period_ns = if panel_hz > 0 {
+            1_000_000_000 / i64::from(panel_hz)
+        } else {
+            0
+        };
         Downrate {
-            asked_period_ns: if panel_hz > 0 {
-                1_000_000_000 / i64::from(panel_hz)
-            } else {
-                0
-            },
+            seed_period_ns,
+            asked_period_ns: seed_period_ns,
             on: false,
+        }
+    }
+
+    /// Kotlin moves the panel with the stream's rate: a 60 Hz stream may take a 120 Hz panel to
+    /// 60, which is the rate it asked for and no down-rate.
+    fn follow_rate(&mut self, frame_interval_ns: i64) {
+        if self.seed_period_ns > 0 {
+            self.asked_period_ns = self.seed_period_ns.max(frame_interval_ns);
         }
     }
 

@@ -41,7 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 /** What a pad does to the quick-action ring while it owns the pad (design/touch-client-overlay.md
  *  §2.6): the D-pad steps the highlight, the left stick aims it, A fires, B backs out, Y returns
- *  it to the centre. */
+ *  it to the centre, and the shoulders turn the open sheet's tabs. */
 sealed interface RingNav {
     data object Up : RingNav
     data object Down : RingNav
@@ -50,6 +50,8 @@ sealed interface RingNav {
     data object Confirm : RingNav
     data object Back : RingNav
     data object Centre : RingNav
+    data object PrevTab : RingNav
+    data object NextTab : RingNav
 
     /** The left stick's 60° sector: slot [slot] clockwise from 12 o'clock, null back at neutral.
      *  A dial follows the thumb — stepping one disc per push is the thing it must not do. */
@@ -354,6 +356,8 @@ class GamepadRouter(
         Gamepad.BTN_A -> RingNav.Confirm
         Gamepad.BTN_B -> RingNav.Back
         Gamepad.BTN_Y -> RingNav.Centre
+        Gamepad.BTN_LB -> RingNav.PrevTab
+        Gamepad.BTN_RB -> RingNav.NextTab
         else -> null
     }
 
