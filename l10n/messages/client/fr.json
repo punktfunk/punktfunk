@@ -399,6 +399,7 @@
 	"lib_host_override_hdr_off": "HDR désactivé",
 	"lib_group_other": "Autres",
 	"lib_sort": "Trier par",
+	"lib_sort_chip": "Tri",
 	"lib_view": "Affichage",
 	"lib_group": "Regrouper par",
 	"lib_sort_group": "Trier et regrouper",

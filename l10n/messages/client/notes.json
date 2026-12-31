@@ -289,6 +289,7 @@
 	"lib_host_override_hdr_off": "One value in the lib_host_override line and a settings note: the host turns HDR off for this game.",
 	"lib_group_other": "Group heading for titles with neither a platform nor a known store.",
 	"lib_sort": "Label of the sort choices on the library.",
+	"lib_sort_chip": "Label of a chip on Games, set before the order that applies, as in 'Sort Default'. A label that needs no object after it.",
 	"lib_view": "Screen-reader group name of the shelf/grid choice.",
 	"lib_group": "Label of the grouping choices on the library.",
 	"lib_sort_group": "Button or tooltip that opens the sort and group menu.",

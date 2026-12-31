@@ -169,7 +169,7 @@ fn Titles(
     let options = finds.then(|| {
         rsx! {
             for set in options {
-                Opens { key: "{set.of.name()}", of: set.of, label: set.of.label(), to: set.to, on: on.clone() }
+                Opens { key: "{set.of.name()}", of: set.of, label: set.of.pill(), to: set.to, on: on.clone() }
             }
         }
     });

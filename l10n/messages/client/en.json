@@ -424,6 +424,7 @@
 	"lib_host_override_hdr_off": "HDR off",
 	"lib_group_other": "Other",
 	"lib_sort": "Sort",
+	"lib_sort_chip": "Sort",
 	"lib_view": "View",
 	"lib_group": "Group",
 	"lib_sort_group": "Sort and group",
