@@ -6,7 +6,7 @@ use crate::glyphs::draw_keycap_disc;
 use crate::render::{Look, Painted, Painter};
 use crate::screens::Ctx;
 use crate::theme::{Fonts, Frame, Tone, Type, W};
-use crate::view::kit::{named, AtFoot, KeyTray, Keyboard, ListPage, RowCards, Typing};
+use crate::view::kit::{named, KeyTray, Keyboard, ListPage, RowCards, Typing};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
 use pf_client_core::overlay_actions::{chord_chip, key_legend, CHORD_MODIFIERS, KEY_GRID};
@@ -22,12 +22,26 @@ pub(crate) fn View(
     keys: Option<Vec<&'static str>>,
 ) -> Element {
     let at = chord.is_empty().then_some(1);
+    let trays = rsx! {
+        if let Some(chosen) = keys {
+            KeyTray {
+                keys: named(&KEY_GRID, key_legend),
+                at: chosen.first().map(|key| key.to_string()),
+                chosen,
+                row: rows.iter().find(|row| row.id == Some(Field::Key.id())).cloned(),
+                onpick: |key| send(Msg::Key(key)),
+                onclose: |()| send(Msg::Close),
+            }
+        }
+        Keyboard { rows: rows.clone(), typing, ontyped: |typed| send(Msg::Typed(typed)) }
+    };
     rsx! {
         ListPage {
+            keys: trays,
             text { style: Type::BODY, tone: Tone::SECOND, {c::ring_shortcut_modifiers_hint()} }
             paint { fill: true, painter: Painted::new(Preview { chord }) }
             RowCards {
-                rows: rows.clone(),
+                rows,
                 at,
                 typing,
                 onpick: |i: usize| send(Msg::Choose(FIELDS[i])),
@@ -35,19 +49,6 @@ pub(crate) fn View(
                 onfocus: |i: usize| send(Msg::On(FIELDS[i])),
                 ontyped: |typed| send(Msg::Typed(typed)),
             }
-        }
-        AtFoot {
-            if let Some(chosen) = keys {
-                KeyTray {
-                    keys: named(&KEY_GRID, key_legend),
-                    at: chosen.first().map(|key| key.to_string()),
-                    chosen,
-                    row: rows.iter().find(|row| row.id == Some(Field::Key.id())).cloned(),
-                    onpick: |key| send(Msg::Key(key)),
-                    onclose: |()| send(Msg::Close),
-                }
-            }
-            Keyboard { rows, typing, ontyped: |typed| send(Msg::Typed(typed)) }
         }
     }
 }

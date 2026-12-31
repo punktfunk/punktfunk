@@ -981,6 +981,10 @@ impl<'a> Walk<'a> {
         let flies = (n.flies_as.as_ref()).is_some_and(|key| air.iter().any(|f| f.replaces(key)));
         if lifts.is_some() {
             look.focus = own.lit;
+            look.to_sheet = self.sheets.first().map(|sheet| {
+                let [row, sheet] = [node, *sheet].map(|n| stands(self.nodes, n, None).0);
+                sheet.top - row.bottom
+            });
         }
         // A press dips the focused node with its plate, and a field that opens while that fades out.
         let dips = match self.focus {

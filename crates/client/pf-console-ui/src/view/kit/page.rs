@@ -32,7 +32,7 @@ use crate::view::prelude::*;
 #[cfg(test)]
 use crate::widgets::framed::LOGOS;
 use crate::widgets::framed::{Front, Words as Under, TALL};
-use crate::widgets::TRAY_LEAD;
+use crate::widgets::{NAMES_W, TRAY_LEAD, TRAY_SIDE};
 use pf_client_core::library::ArtKind;
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Rect};
@@ -406,6 +406,8 @@ pub(crate) fn SectionsPage(
     /// This section holds pictures or facts, which take all the width there is.
     #[props(default)]
     whole: bool,
+    /// The keys that type into one of the rows, at the page's foot ([`AtFoot`]).
+    keys: Option<Element>,
     children: Element,
 ) -> Element {
     let mut area = use_signal(Area::default);
@@ -416,6 +418,12 @@ pub(crate) fn SectionsPage(
     };
     let across = step.is_none();
     let sections = rsx! { Sections { id, labels, at, across, ontab, onpick, onfocus } };
+    let lead = match step {
+        Some(step) => EDGE_INSET - HANG + SECTIONS_W[step] + SECTIONS_GAP[step],
+        None => EDGE_INSET_NARROW,
+    };
+    let beside = explains.is_some().then_some((EXPLAINS_GAP, EXPLAINS_W));
+    let columns = Columns::of(area(), lead, whole, beside);
     let foot = over_legend(explains.clone(), area());
     rsx! {
         column { fill: true, grow: true, least: 0.0, onroom: move |e| take(&mut area, &e),
@@ -433,21 +441,16 @@ pub(crate) fn SectionsPage(
                 }
                 // The rows' scroll starts at the page's side, under the sections: what cuts its rows
                 // would cut the focus plate on its way from a section to a row.
-                Rows {
-                    room: area().w,
-                    lead: EDGE_INSET - HANG + SECTIONS_W[step] + SECTIONS_GAP[step],
-                    edge: EDGE_INSET,
-                    wide: step == 0,
-                    whole,
-                    explains,
-                    {children}
-                }
+                Rows { columns, explains, {children} }
             } else {
                 column { fill: true, over: true, {sections} }
                 column { height: STRIP_FOOT }
-                Rows { room: area().w, lead: EDGE_INSET_NARROW, edge: EDGE_INSET_NARROW, {children} }
+                Rows { columns, {children} }
             }
             {foot}
+            if let Some(keys) = keys.filter(|_| area().known()) {
+                AtFoot { off: columns.off(area().w), {keys} }
+            }
         }
     }
 }
@@ -462,53 +465,88 @@ pub(crate) fn ListPage(
     explains: Option<ExplainerProps>,
     /// What stands there in place of an explainer.
     aside: Option<Element>,
+    /// What a [`SectionsPage`] takes.
+    keys: Option<Element>,
     children: Element,
 ) -> Element {
     let mut area = use_signal(Area::default);
-    let edge = area().edge();
-    let wide = area().width() == Width::Wide;
+    let beside = match (&explains, &aside) {
+        (Some(_), _) => Some((EXPLAINS_GAP, EXPLAINS_W)),
+        (None, Some(_)) => Some((ASIDE_GAP, ASIDE_W)),
+        (None, None) => None,
+    };
+    let columns = Columns::of(area(), area().edge(), false, beside);
     let foot = over_legend(explains.clone(), area());
     rsx! {
         column { fill: true, grow: true, least: 0.0, onroom: move |e| take(&mut area, &e),
             if area().known() {
-                Rows { room: area().w, lead: edge, edge, wide, explains, aside, {children} }
+                Rows { columns, explains, aside, {children} }
                 {foot}
+                if let Some(keys) = keys {
+                    AtFoot { off: columns.off(area().w), {keys} }
+                }
             }
         }
     }
 }
 
-/// A scroll with rows in `room`, `lead` from its left, and what stands beside them on a `wide` screen.
-/// Without anything there the rows are no wider than next to it, unless they are to have the `whole`
-/// room.
+/// The columns of a page of rows, design units: from its left to the rows, how wide those are, the space
+/// after them, and how wide what stands beside them is.
+#[derive(Clone, Copy, PartialEq)]
+struct Columns {
+    lead: f64,
+    rows: f64,
+    trail: f64,
+    side: Option<f64>,
+}
+
+impl Columns {
+    /// Those in `area`, with something `beside` the rows on a wide screen: the space before it and its
+    /// widest. Without that the rows are no wider than next to it, unless they are to have the `whole`
+    /// room.
+    fn of(area: Area, lead: f64, whole: bool, beside: Option<(f64, f64)>) -> Columns {
+        let (edge, wide) = (area.edge(), area.width() == Width::Wide);
+        let free = area.w - lead - edge;
+        // The two share what is there as they do at their widest.
+        let (rows, trail, side) = match beside.filter(|_| wide) {
+            Some((gap, most)) => {
+                let by = ((free - gap) / (ROWS_W + most)).min(1.0);
+                (ROWS_W * by, gap, Some(most * by))
+            }
+            None if wide && !whole => (free.min(ROWS_W), edge, None),
+            None => (free, edge, None),
+        };
+        Columns {
+            lead,
+            rows,
+            trail,
+            side,
+        }
+    }
+
+    /// How far right of the middle of a page `room` wide that of its rows is, as far as the widest tray
+    /// of keys can go there and stay on the screen.
+    fn off(self, room: f64) -> f64 {
+        let most = ((room - NAMES_W) / 2.0 - TRAY_SIDE).max(0.0);
+        (self.lead + (self.rows - room) / 2.0).clamp(-most, most)
+    }
+}
+
+/// A scroll with rows, and what stands beside them.
 /// The scroll reaches over the space at both sides, so that it does not cut the focus plate there.
 #[component]
 fn Rows(
-    room: f64,
-    lead: f64,
-    edge: f64,
-    #[props(default)] wide: bool,
-    #[props(default)] whole: bool,
+    columns: Columns,
     explains: Option<ExplainerProps>,
     aside: Option<Element>,
     children: Element,
 ) -> Element {
-    let free = room - lead - edge;
-    let beside = match (wide, &explains, &aside) {
-        (false, ..) | (true, None, None) => None,
-        (true, Some(_), _) => Some((EXPLAINS_GAP, EXPLAINS_W)),
-        (true, None, Some(_)) => Some((ASIDE_GAP, ASIDE_W)),
-    };
-    // The two share what is there as they do at their widest.
-    let (rows, side) = match beside {
-        Some((gap, most)) => {
-            let by = ((free - gap) / (ROWS_W + most)).min(1.0);
-            (ROWS_W * by, most * by)
-        }
-        None if wide && !whole => (free.min(ROWS_W), 0.0),
-        None => (free, 0.0),
-    };
-    let trail = beside.map_or(edge, |(gap, _)| gap);
+    let Columns {
+        lead,
+        rows,
+        trail,
+        side,
+    } = columns;
     rsx! {
         row { fill: true, grow: true, least: 0.0,
                 scroll { width: lead + rows + trail, follow: KEEPS, under: UNDER,
@@ -517,7 +555,7 @@ fn Rows(
                         column { width: rows, gap: space::CARD_GAP, moves_children: true, {children} }
                     }
                 }
-                if beside.is_some() {
+                if let Some(side) = side {
                     // On the title's tray, under which the rows go up.
                     column { width: side, over: true,
                         column { height: BESIDE_DOWN }
@@ -1170,11 +1208,24 @@ impl Painter for Said {
 /// What stands at the foot of a page for a while, as a keyboard. It lies over the page, which keeps its
 /// size: so nothing on it moves aside, and nothing cuts the focus plate on its way to it or back.
 #[component]
-pub(crate) fn AtFoot(children: Element) -> Element {
+pub(crate) fn AtFoot(
+    /// How far right of the page's middle it has its own, design units.
+    #[props(default)]
+    off: f64,
+    children: Element,
+) -> Element {
+    // Space at one side moves the middle of the rest by half of it.
+    let [left, right] = [off, -off].map(|off| (2.0 * off).max(0.0));
     rsx! {
         column { pin: OVER,
-            column { grow: true }
-            {children}
+            row { fill: true, grow: true, least: 0.0,
+                column { width: left }
+                column { grow: true, least: 0.0,
+                    column { grow: true }
+                    {children}
+                }
+                column { width: right }
+            }
         }
     }
 }
