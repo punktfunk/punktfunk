@@ -397,6 +397,11 @@ mod presenter {
         }
 
         #[cfg(target_os = "linux")]
+        pub(crate) fn compositor_variable(&self) -> Option<bool> {
+            each!(self, p => p.compositor_variable())
+        }
+
+        #[cfg(target_os = "linux")]
         pub(crate) fn take_native_zero_copy(&mut self) -> (u32, u32) {
             each!(self, p => p.take_native_zero_copy())
         }

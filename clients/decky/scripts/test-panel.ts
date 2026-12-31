@@ -145,6 +145,7 @@ const info = (o: Partial<UpdateInfo>): UpdateInfo => ({
   client_applier: "none",
   client_command: "",
   client_opt_in: "",
+  client_channel: "",
   ...o,
 });
 

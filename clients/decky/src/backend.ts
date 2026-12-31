@@ -185,6 +185,7 @@ export interface UpdateInfo {
   client_applier: string;
   client_command: string; // one copy-pastable line that updates this install by hand
   client_opt_in: string; // set when one-tap WOULD work after `usermod -aG punktfunk-update`
+  client_channel: string; // a flatpak client's channel, "latest" | "canary"; "" otherwise
   // The client check couldn't complete — NEVER rendered as "up to date". "client-outdated" |
   // "client-unavailable" | "no-origin" | "fetch-failed" (flatpak: the remote was unreachable).
   client_error?: string;
@@ -402,6 +403,13 @@ export const hostAction = callable<[action: string], { ok: boolean; error?: stri
 // `outcome` is `ended`, `not_running`, `unsupported`, `expired` or `failed`.
 export const endGame = callable<[ref: string, gameId: string], CliResult & Said>("end_game");
 export const checkUpdate = callable<[force: boolean], UpdateInfo>("check_update");
+// Move this Deck to the other release channel. The backend moves a flatpak client to that
+// channel's branch and names the channel's plugin build, for Decky's install RPC. `error` is
+// "fetch-failed" (offline), "switch-failed" (the flatpak step) or "update-channel-unknown".
+export const switchChannel = callable<
+  [channel: "latest" | "canary"],
+  { ok: boolean; version?: string; artifact?: string; hash?: string; error?: string }
+>("switch_channel");
 // Update the client by whichever route its install supports: `flatpak update` in its scope for
 // the flatpak, `punktfunk-client --apply-update` (the packaged root helper) for a one-tap-capable
 // native install. Everything else comes back `ok: false, error: "manual"` with `command` — the

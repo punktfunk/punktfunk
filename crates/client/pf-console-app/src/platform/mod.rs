@@ -314,6 +314,13 @@ pub trait AudioPort: Send {
     fn queued_frames(&self) -> usize {
         0
     }
+
+    /// How much louder than the host sends it a stream plays now; 1.0 is unchanged. Read before
+    /// every grain, so a console that docks mid-stream answers for the output it moved to. The
+    /// menu's own sounds play without it.
+    fn stream_gain(&self) -> f32 {
+        1.0
+    }
 }
 
 /// Pads a platform reports at once: each [`PadSample::slot`] is below this.

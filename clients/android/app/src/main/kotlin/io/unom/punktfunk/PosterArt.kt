@@ -71,6 +71,10 @@ fun posterLoader(context: Context, id: ClientIdentity, address: String, pins: Ho
  * Poster bytes by URL, one cache for the process: two must not share a directory. It sits above
  * the transport because a poster the stream port served never passes OkHttp's own cache. The
  * first open deletes `art-http`, the old HTTP cache, and Coil's `image_cache`.
+ *
+ * 1 GiB, the desktop art cache's budget: it has to hold a whole library. A shelf walks its
+ * covers in list order, so a cache smaller than the shelf drops each cover before the next walk
+ * reads it. A cover's URL carries its version, so a kept one is never an old one.
  */
 private object PosterCache {
     private var cache: DiskCache? = null
@@ -80,7 +84,7 @@ private object PosterCache {
         File(context.cacheDir, "image_cache").deleteRecursively()
         File(context.cacheDir, "art-http").deleteRecursively()
         DiskCache.Builder().directory(File(context.cacheDir, "posters").toOkioPath())
-            .maxSizeBytes(64L shl 20).build().also { cache = it }
+            .maxSizeBytes(1L shl 30).build().also { cache = it }
     }
 }
 

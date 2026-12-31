@@ -307,6 +307,68 @@ async def update_client() -> dict:
     return {"ok": True, "updated": updated}
 
 
+# The plugin's channel, as CI names its alias, and the flatpak branch the client follows on it.
+_CHANNEL_BRANCH = {"latest": "stable", "canary": "canary"}
+
+
+async def _switch_flatpak(branch: str) -> bool:
+    """Move the flatpak client to ``branch``: install it from the remote the client tracks, then
+    remove the branch it was on. Both are one app id, so the client's data stays. The old branch
+    goes last and only after the new one is in: with both installed the launch picks ``stable``.
+    False when a step fails."""
+    ref = client._flatpak_ref()
+    if ref and ref["app_id"] != client.APP_ID:
+        await update_client()  # the rebase onto APP_ID moves the client's data with it
+        ref = client._flatpak_ref()
+    if not ref:
+        return False
+    if ref["branch"] == branch:
+        return True
+    scope, old = ref["scope"], ref["ref"]
+    _, info = await _flatpak_capture(["info", scope, old], timeout=10.0)
+    steps = (
+        (["install", scope, "-y", "--or-update", _field_from(info, "Origin"),
+          f"{ref['app_id']}//{branch}"], 600.0),
+        (["uninstall", scope, "-y", old], 120.0),
+    )
+    for args, timeout in steps:
+        rc, out = await _flatpak_capture(args, timeout=timeout)
+        if rc != 0:
+            decky.logger.warning("flatpak %s failed (rc=%s): %s", " ".join(args), rc, out[-400:])
+            return False
+    decky.logger.info("flatpak client switched: %s -> %s", old, branch)
+    return True
+
+
+async def switch_channel(channel: str) -> dict:
+    """Move this Deck to ``channel`` (``latest`` or ``canary``): ``{ok, version, artifact, hash,
+    error?}``. The flatpak client moves here. The result names that channel's plugin build, which
+    the frontend hands to Decky's install RPC as it does an update. A native client follows its
+    package source and stays. The manifest is read first, so an offline Deck changes nothing."""
+    branch = _CHANNEL_BRANCH.get(channel)
+    manifest_url = str(_update_config().get("manifest", ""))
+    if not branch or not manifest_url:
+        return {"ok": False, "error": "update-channel-unknown"}
+    # CI publishes each channel's manifest under its alias: <base>/<channel>/manifest.json.
+    url = f"{manifest_url.rsplit('/', 2)[0]}/{channel}/manifest.json"
+    try:
+        manifest = await asyncio.get_running_loop().run_in_executor(None, _fetch_json, url)
+    except Exception as exc:  # noqa: BLE001
+        decky.logger.warning("channel manifest fetch failed: %s", exc)
+        return {"ok": False, "error": "fetch-failed"}
+    if not manifest.get("artifact"):
+        return {"ok": False, "error": "fetch-failed"}
+    if client._client_is_flatpak() and not await _switch_flatpak(branch):
+        return {"ok": False, "error": "switch-failed"}
+    _update_cache["data"] = None  # the cached check describes the channel just left
+    return {
+        "ok": True,
+        "version": str(manifest.get("version", "")),
+        "artifact": str(manifest["artifact"]),
+        "hash": str(manifest.get("sha256", "")),
+    }
+
+
 async def check_update(force: bool) -> dict:
     """Pending updates for the plugin and the client, cached for :data:`_UPDATE_TTL_S` unless
     ``force``. Non-fatal: a client check that could not run sets ``client_error``; a failed
@@ -330,6 +392,8 @@ async def check_update(force: bool) -> dict:
         "client_applier": "",
         "client_command": "",
         "client_opt_in": "",
+        # The channel a flatpak client is on, in the plugin's names; "" for any other install.
+        "client_channel": "",
     }
 
     now = time.monotonic()
@@ -347,6 +411,9 @@ async def check_update(force: bool) -> dict:
             result["client_latest"] = (cu["remote"] or "")[:10]
             result["client_install"] = "flatpak"
             result["client_applier"] = "flatpak"
+            result["client_channel"] = next(
+                (c for c, b in _CHANNEL_BRANCH.items() if ref and b == ref["branch"]), ""
+            )
             # The line a user can paste: the same scope and full ref this module updates.
             result["client_command"] = (
                 f"flatpak update {ref['scope']} -y {ref['ref']}" if ref else ""

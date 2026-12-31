@@ -648,10 +648,14 @@ impl Pass<'_> {
                 walk.still(scope.root, all, &view, Look::STILL);
             }
             true => {
+                let top = scope.order.as_ref().and_then(|o| Some(o.modal.as_ref()?.0));
                 for (node, held) in apart {
                     let n = walk.get(*node);
                     if !n.gone() {
-                        (walk.targets, walk.leaves) = (held.start, modal || n.leaves());
+                        // A modal node takes the input of all but the part that it stands in.
+                        let holds = std::iter::successors(top, |up| nodes.parent(*up));
+                        let under = modal && !{ holds }.any(|up| up == *node);
+                        (walk.targets, walk.leaves) = (held.start, under || n.leaves());
                         walk.node(*node, &view, Look::STILL);
                     }
                 }

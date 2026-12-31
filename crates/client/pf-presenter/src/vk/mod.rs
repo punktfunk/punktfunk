@@ -1214,6 +1214,11 @@ impl Presenter {
         self.glass.take_scanout()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn compositor_variable(&self) -> Option<bool> {
+        self.glass.compositor_variable()
+    }
+
     /// (zero-copy, presented) the native lane counted since the last call.
     #[cfg(target_os = "linux")]
     pub(crate) fn take_native_zero_copy(&mut self) -> (u32, u32) {

@@ -17,8 +17,8 @@ hosts.
   device, in the host's [**Screen**](/docs/client-settings#screen) section, if the device's
   [access](/docs/access-levels#individual-grants) includes **Choose its screen**.
 
-The choice applies from the next connection. A device's own choice overrides the one for
-every device.
+A device that is streaming a monitor moves to the monitor you pick at once. Any other change applies
+from the next connection. A device's own choice overrides the one for every device.
 
 ## What to expect
 
@@ -35,6 +35,9 @@ every device.
 desktop behind a prompt, while your input goes to the prompt. To answer a prompt or sign in, connect
 again: a device that connects while the PC is locked, signed out or showing a prompt gets a virtual
 display, which shows it. The next connection after that streams the monitor again.
+
+Also on Windows, a device stays on its monitor when the one you pick is connected to another graphics
+card. It streams that monitor from the next connection.
 
 **On Linux**, this works on KDE Plasma, GNOME, Sway, Hyprland, niri, Umbriel, mango, Aqueous and in
 Steam's Game Mode, and no window asks you which screen to share. A gamescope that shows on no monitor, such as one

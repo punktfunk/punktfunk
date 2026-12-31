@@ -1,7 +1,7 @@
 // Self-update: the check behind the panel's update row, and the install for the plugin and the
 // client, which version independently.
 import { useCallback, useEffect, useState } from "react";
-import { checkUpdate, updateClient, type UpdateInfo } from "../backend";
+import { checkUpdate, switchChannel, updateClient, type UpdateInfo } from "../backend";
 import { t } from "../i18n";
 import { diag } from "../lib/diag";
 import { toast } from "../lib/toast";
@@ -116,6 +116,60 @@ function clientUpdateResultBody(
   return clientUpdateFailed(command);
 }
 
+/** Hand a plugin zip to Decky's root loader, which shows its own confirm prompt, then reinstalls
+ *  and reloads this plugin. Never awaited: the reload tears this panel down before a result
+ *  could arrive. False when the loader has no install RPC. Decky's installer asks the plugin
+ *  store first, which can hang on some networks, so the caller's toast names the wait. */
+function installPlugin(artifact: string, version: string, hash: string): boolean {
+  try {
+    const backend = window.DeckyBackend;
+    if (!backend?.callable) return false;
+    void backend.callable("utilities/install_plugin")(
+      artifact,
+      // Decky finds the folder to replace by plugin.json "name": the brand-cased one, not the
+      // lowercase on-disk dir.
+      "Punktfunk",
+      version,
+      hash,
+      INSTALL_TYPE_UPDATE,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Move this Deck to `channel`: the backend moves a flatpak client, then Decky installs that
+ *  channel's plugin build over this one. A failed step leaves the plugin where it is, so the
+ *  same tap retries. A plugin already on `channel` stays, and `check` refreshes the panel. */
+export async function switchToChannel(
+  info: UpdateInfo,
+  channel: "latest" | "canary",
+  check: (force: boolean) => Promise<UpdateInfo | null>,
+): Promise<void> {
+  toast(t("decky_channel_switching"));
+  const r = await switchChannel(channel).catch(() => null);
+  if (!r?.ok || !r.artifact) {
+    toast(
+      r?.error === "fetch-failed"
+        ? t("decky_update_server_unreachable")
+        : t("decky_channel_switch_failed"),
+    );
+    return;
+  }
+  if (channel === info.channel) {
+    toast(t("decky_channel_switched"));
+    void check(true);
+    return;
+  }
+  const version = r.version ?? "";
+  toast(
+    installPlugin(r.artifact, version, r.hash ?? "")
+      ? t("decky_plugin_updating", { version })
+      : t("decky_plugin_update_manual"),
+  );
+}
+
 /**
  * Apply whichever updates are pending.
  *
@@ -162,30 +216,11 @@ export async function applyUpdate(
     // now, past the backend's cache, so the hash is the one beside the zip Decky fetches.
     const fresh = await checkUpdate(true).catch(() => null);
     const plugin = fresh?.update_available ? fresh : info;
-    try {
-      const backend = window.DeckyBackend;
-      if (backend?.callable) {
-        // Fire-and-forget: the loader reinstalls + reloads THIS plugin, tearing the panel down
-        // before any result could arrive — so never await it. Decky shows its own confirm prompt.
-        void backend.callable("utilities/install_plugin")(
-          plugin.artifact,
-          // The name Decky uninstalls before extracting the new zip — it locates the folder by
-          // matching plugin.json "name", so this must equal THIS build's plugin.json name (the
-          // brand-cased one), not the lowercase on-disk dir.
-          "Punktfunk",
-          plugin.latest,
-          plugin.hash,
-          INSTALL_TYPE_UPDATE,
-        );
-        // Decky's installer also phones the plugin store first, which can hang on some
-        // networks before the actual install proceeds — set expectations.
-        toast(t("decky_plugin_updating", { version: plugin.latest }));
-        return;
-      }
-    } catch {
-      // fall through to the manual path
-    }
-    toast(t("decky_plugin_update_manual"));
+    toast(
+      installPlugin(plugin.artifact, plugin.latest, plugin.hash)
+        ? t("decky_plugin_updating", { version: plugin.latest })
+        : t("decky_plugin_update_manual"),
+    );
     return;
   }
 
