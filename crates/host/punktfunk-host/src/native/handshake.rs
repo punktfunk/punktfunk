@@ -2674,8 +2674,8 @@ async fn negotiate_audio_plane(
     Ok((AudioPlane { layout, ..plane }, audio_channels))
 }
 
-/// Whether this session may send a PCM frame as `0xD5` parts: the client joins them, and
-/// the carrier reports its datagram buffer space, which the browser plane does not.
+/// Whether this session may send a PCM frame as `0xD5` parts: native plane only (the browser
+/// plane leaves `datagram_space` as `None`) and the client joins them.
 fn pcm_parts(n: &Negotiation<'_>) -> bool {
     !n.conn.is_web()
         && n.first
