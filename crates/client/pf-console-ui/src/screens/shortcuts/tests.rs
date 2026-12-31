@@ -580,6 +580,8 @@ fn the_row_that_opened_a_tray_stands_over_it() {
             row.top >= bed.rect.top && row.bottom <= tray.top,
             "{high}: {row:?}"
         );
+        assert_eq!((row.left, row.right), (40.0, 680.0), "as its list");
+        assert_eq!((tray.left, tray.right), (40.0, 680.0), "as its list");
     }
 }
 

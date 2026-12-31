@@ -75,13 +75,62 @@ fn an_open_row_covers_the_words_under_it() {
         let runs = textprobe::end();
         let under = |r: &&textprobe::Run| r.text == "Automatic" && row.contains(r.on);
         let on = runs.iter().find(under).expect("a value of the list").on;
-        let wide = on.width() as usize;
+        // The row's own value stands on the end of it.
+        let own = runs
+            .iter()
+            .find(|r| r.text == "Width")
+            .expect("its value")
+            .on;
+        let wide = (own.left - on.left) as usize - 2;
+        assert!(wide > 40, "{own:?} {on:?}");
         let map = part(
             &mut surface,
             Rect::from_xywh(on.left.round(), on.center_y(), wide as f32, 1.0),
         );
         let edge = map.windows(2).map(|w| (w[0] - w[1]).abs()).max();
         assert!(edge.unwrap() <= 6, "{palette} {reduced}: {map:?}");
+    }
+}
+
+/// The keys stand in the middle of the list that they type into, and its row goes straight up or down to
+/// them.
+#[test]
+fn the_keys_stand_under_the_list_they_are_for() {
+    for (size, scale) in [
+        ((1280, 800), None),
+        ((1920, 1080), None),
+        ((900, 800), Some(1.0)),
+    ] {
+        let d = Dump::probe(size, scale).unseen();
+        let (mut s, _console) = on_size(&d, false);
+        let middle = place(&s, ROW).unwrap().center_x();
+        s.handle_menu(MenuEvent::Confirm);
+        for i in 0..40 {
+            draw(&mut s, &d, &mut d.surface(), 1);
+            let [row, first, last] =
+                ["lifted", "key 0 0", "key 0 9"].map(|id| place(&s, id).unwrap());
+            for on in [row.center_x(), (first.left + last.right) / 2.0] {
+                assert!((on - middle).abs() <= 1.0, "{size:?} {i}: {on} {middle}");
+            }
+        }
+    }
+}
+
+/// On a narrow screen they have all of its width but the air at both sides, and on one that is little
+/// wider they go no further aside than to that.
+#[test]
+fn the_keys_stay_on_a_screen_with_no_room_beside_them() {
+    for wide in [390, 599, 620, 700, 800] {
+        let d = Dump::probe((wide, 800), Some(1.0)).unseen();
+        let (mut s, _console) = on_size(&d, false);
+        s.handle_menu(MenuEvent::Confirm);
+        draw(&mut s, &d, &mut d.surface(), 60);
+        let row = place(&s, "lifted").unwrap();
+        let wide = wide as f32;
+        assert!(row.left >= 16.0 && row.right <= wide - 16.0, "{row:?}");
+        if wide < 600.0 {
+            assert_eq!((row.left, row.right), (16.0, wide - 16.0));
+        }
     }
 }
 
