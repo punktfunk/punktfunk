@@ -335,7 +335,8 @@ fn hand_on(seat: &pf_seats::Seat, ev: &HostEvent) {
     let Some(token) = hold else {
         return;
     };
-    let call = super::hosts::Forwarded {
+    use super::hosts::{Answer, Forwarded};
+    let call = Forwarded {
         method: "POST".into(),
         target: format!("game/holds/{token}/release"),
         content_type: None,
@@ -346,8 +347,17 @@ fn hand_on(seat: &pf_seats::Seat, ev: &HostEvent) {
         stream: false,
         start: false,
     };
-    if super::forward(seat, call).is_none() {
-        tracing::debug!(seat = %seat.name, "seat's launch hold not released");
+    match super::forward(seat, call) {
+        Some(Answer::Reply(204, ..)) => {}
+        Some(Answer::Reply(404, ..)) => {
+            tracing::debug!(seat = %seat.name, "seat's launch hold already gone");
+        }
+        Some(Answer::Reply(status, ..)) => {
+            tracing::warn!(seat = %seat.name, status, "seat did not release its launch hold");
+        }
+        _ => {
+            tracing::debug!(seat = %seat.name, "seat's launch hold not released");
+        }
     }
 }
 

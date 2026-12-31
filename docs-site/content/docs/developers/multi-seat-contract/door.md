@@ -130,8 +130,8 @@ From the door to the owner's host:
 
 No kind of event goes both ways, so none can come back to the host that sent it.
 
-A plugin can hold a launch until it has finished its own work. A seat runs none of the box's plugins,
-so its launch waits while the owner's host runs them:
+A plugin can hold a launch until it has finished its own work. A made seat runs none of the box's
+plugins, so its launch waits while the owner's host runs them:
 
 ```mermaid A seat's held launch
 sequenceDiagram
@@ -146,7 +146,9 @@ sequenceDiagram
 
 The seat waits up to 130 seconds for `POST /game/holds/{token}/release`, and then starts the game
 anyway. The door sends that call once the owner's host has run the plugins, whatever they answered.
-When the owner's host isn't running, the door sends it at once.
+When the owner's host isn't running, the door sends it at once. A seat on a person's own Linux
+account runs its own plugins and refuses that route, so its `game.launching` carries no hold token
+and the launch waits for those plugins only.
 
 A launch can also need a title that isn't installed. The seat's host then says `downloads.changed`
 with the state `wanted` and the library id, and shows the launch as waiting:

@@ -708,9 +708,11 @@ pub(crate) struct LaunchGameResult {
 
 /// Release a seat's held launch
 ///
-/// A seat host runs no plugins, so its `game.launching` carries a `hold` token and the launch
-/// waits, up to the longest plugin hold plus 10 s, for the host with the plugins to call this
-/// once they are done. Admin lane only: the door, or the Windows box host, holds the token.
+/// A made seat (or any Windows seat) relays launch holds to the box's plugins, so its
+/// `game.launching` carries a `hold` token and the launch waits, up to the longest plugin hold
+/// plus 10 s, for the host with the plugins to call this once they are done. A seat on a person's
+/// own Linux account runs its own plugins and emits no hold token. Admin lane only: the door, or
+/// the Windows box host, holds the token.
 #[utoipa::path(
     post,
     path = "/game/holds/{token}/release",

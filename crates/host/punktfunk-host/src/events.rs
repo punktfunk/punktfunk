@@ -397,8 +397,9 @@ pub enum EventKind {
     #[serde(rename = "game.launching")]
     GameLaunching {
         game: GameRefPayload,
-        /// On a seat host, which runs no plugins: the launch also waits for the host with the
-        /// plugins to `POST /game/holds/{hold}/release`. Absent everywhere else.
+        /// On a made seat, or on a Windows seat, whose launches wait for the box's plugins: the
+        /// launch also waits for the host with the plugins to `POST /game/holds/{hold}/release`.
+        /// Absent everywhere else, including a seat on a person's own Linux account.
         #[schema(value_type = String, required = false)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hold: Option<String>,

@@ -5,9 +5,11 @@
 //! channel) and each hook with `hold` set. Each runs to its own deadline. The stage is
 //! fail-open: a late, failed or refused participant is logged and the launch goes ahead.
 //!
-//! A seat host runs no plugins. Its event carries a `hold` token, and the launch also waits, up
-//! to [`RELAYED_HOLD`], for the host with the plugins to run them ([`plugins`]) and call
-//! `POST /game/holds/{token}/release` ([`release`]).
+//! A made seat (and on Windows, an adopted account) runs none of the box's plugins. Its event
+//! carries a `hold` token, and the launch also waits, up to [`RELAYED_HOLD`], for the host with
+//! the plugins to run them ([`plugins`]) and call `POST /game/holds/{token}/release`
+//! ([`release`]). A seat on a person's own Linux account runs its own plugins and refuses that
+//! route, so its launches wait for those only.
 
 use crate::events::{EventKind, GameRefPayload, HostEvent};
 use std::collections::BTreeMap;
@@ -19,12 +21,25 @@ use std::time::{Duration, Instant};
 pub const RELAYED_HOLD: Duration =
     Duration::from_millis(crate::plugin_host::registry::HOLD_MAX_MS as u64 + 10_000);
 
+/// Whether this host relays a launch hold to the box's host and waits for its release: a made
+/// seat, or any Windows seat, reading the box's library. A seat on a person's own Linux account
+/// runs its own plugins and refuses `POST /game/holds/{token}/release`.
+fn relays_hold() -> bool {
+    relays_hold_for(
+        pf_paths::seat::made_seat(),
+        pf_paths::seat::box_library_dir().is_some(),
+        cfg!(windows),
+    )
+}
+
+fn relays_hold_for(made_seat: bool, has_box_library: bool, windows: bool) -> bool {
+    (made_seat || windows) && has_box_library
+}
+
 /// Emit `game.launching` and block until every participant answered or ran out of time.
 /// Call on a blocking thread, only when this session spawns the game.
 pub fn launching(game: GameRefPayload) {
-    let relayed = pf_paths::seat::box_library_dir()
-        .is_some()
-        .then(Relayed::new);
+    let relayed = relays_hold().then(Relayed::new);
     let hold = relayed.as_ref().map(|r| r.token.clone());
     let ev = crate::events::bus().emit(EventKind::GameLaunching { game, hold });
     let plugins = crate::plugin_host::registry::holders("game.launching");
@@ -303,5 +318,214 @@ mod tests {
             "{req}"
         );
         assert!(req.contains(r#""kind":"game.launching""#), "{req}");
+    }
+
+    /// Runs `test` in a clean child of this test binary configured as a seat with
+    /// `PUNKTFUNK_LIBRARY_DIR`, and `PUNKTFUNK_SEAT_OWN_ACCOUNT=1` when `own_account` is true.
+    /// Bounds the wait so a regression that triggers `RELAYED_HOLD` (130 s) fails fast.
+    fn run_seat_child(test: &str, marker: &str, own_account: bool) {
+        let config = crate::test_support::tempdir().unwrap();
+        let library = crate::test_support::tempdir().unwrap();
+        let log = config.path().join("child.log");
+        let file = std::fs::File::create(&log).expect("child log");
+        let module = module_path!().split_once("::").expect("crate::module").1;
+        let full = format!("{module}::{test}");
+        let mut cmd =
+            std::process::Command::new(std::env::current_exe().expect("this test binary"));
+        cmd.args(["--exact", &full, "--nocapture"]);
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("PUNKTFUNK_")
+            {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.env(marker, "1")
+            .env("PUNKTFUNK_CONFIG_DIR", config.path())
+            .env("PUNKTFUNK_LIBRARY_DIR", library.path())
+            .env("PUNKTFUNK_SEAT_SESSION", "1")
+            .env("PUNKTFUNK_SEAT_ID", "0123456789abcdef0123456789abcdef")
+            .stdout(file.try_clone().expect("child log"))
+            .stderr(file);
+        if own_account {
+            cmd.env("PUNKTFUNK_SEAT_OWN_ACCOUNT", "1");
+        }
+        let mut child = cmd.spawn().expect("spawn seat child");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("poll seat child") {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                let output = std::fs::read_to_string(&log).unwrap_or_default();
+                panic!("seat child {test} timed out after 15s:\n{output}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let output = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(status.success(), "{output}");
+        assert!(
+            output.contains("1 passed"),
+            "the child ran no test: {output}"
+        );
+    }
+
+    fn sample_game() -> GameRefPayload {
+        GameRefPayload {
+            app: Some("own:0123456789ab".into()),
+            title: "Example".into(),
+            store: Some("steam".into()),
+            client: "deck".into(),
+            fingerprint: Some("ab12".into()),
+            plane: crate::events::Plane::Native,
+            preset: None,
+            profile: None,
+        }
+    }
+
+    /// Both platforms' relay policy: made seats relay whenever a box library is configured;
+    /// adopted/own-account seats relay on Windows (where the box's plugins handle saves and
+    /// `POST /game/holds/{token}/release` is permitted) and do not relay on Linux.
+    #[test]
+    fn relays_hold_policy_covers_linux_and_windows_seats() {
+        // Without a box library directory, no seat relays a hold.
+        assert!(!relays_hold_for(true, false, false));
+        assert!(!relays_hold_for(true, false, true));
+        assert!(!relays_hold_for(false, false, false));
+        assert!(!relays_hold_for(false, false, true));
+
+        // Linux: only a made seat relays. A person's own account waits for its own plugins.
+        assert!(relays_hold_for(true, true, false));
+        assert!(!relays_hold_for(false, true, false));
+
+        // Windows: both made seats and adopted accounts relay.
+        assert!(relays_hold_for(true, true, true));
+        assert!(relays_hold_for(false, true, true));
+    }
+
+    /// A seat on a person's own account: on Linux it refuses `POST /game/holds/{token}/release`
+    /// under ADR 0003, so `launching` must emit `hold: None` and return without waiting; on
+    /// Windows the release route is allowed so it relays and waits for `release`.
+    #[test]
+    fn a_person_s_own_account_follows_its_platform_hold_policy() {
+        const MARKER: &str = "PF_HOLDS_OWN_ACCOUNT_CHILD";
+        if std::env::var_os(MARKER).is_none() {
+            run_seat_child(
+                "a_person_s_own_account_follows_its_platform_hold_policy",
+                MARKER,
+                true,
+            );
+            return;
+        }
+        assert!(pf_paths::seat::box_library_dir().is_some());
+        assert!(pf_paths::seat::own_account());
+
+        if cfg!(windows) {
+            assert!(relays_hold());
+            let mut rx = crate::events::bus().subscribe_live();
+            let releaser = std::thread::spawn(move || loop {
+                match rx.blocking_recv() {
+                    Ok(HostEvent {
+                        kind: EventKind::GameLaunching { hold, .. },
+                        ..
+                    }) => {
+                        let token = hold.expect("Windows adopted account emits a hold token");
+                        std::thread::sleep(Duration::from_millis(100));
+                        return release(&token);
+                    }
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return false,
+                }
+            });
+            let started = Instant::now();
+            launching(sample_game());
+            let elapsed = started.elapsed();
+            assert!(elapsed >= Duration::from_millis(80), "{elapsed:?}");
+            assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+            assert!(releaser.join().unwrap(), "release matched the waiting hold");
+        } else {
+            assert!(!relays_hold());
+            let mut rx = crate::events::bus().subscribe_live();
+            let started = Instant::now();
+            launching(sample_game());
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "launching blocked for {:?}",
+                started.elapsed()
+            );
+            let ev = rx.try_recv().expect("game.launching emitted");
+            match ev.kind {
+                EventKind::GameLaunching { hold, .. } => {
+                    assert_eq!(
+                        hold, None,
+                        "Linux own-account seat must not emit a relayed hold"
+                    );
+                }
+                other => panic!("expected game.launching, got {other:?}"),
+            }
+        }
+    }
+
+    /// A made seat (no `PUNKTFUNK_SEAT_OWN_ACCOUNT`) still emits a relayed hold token and waits
+    /// until `release` is called for it.
+    #[test]
+    fn a_made_seat_emits_and_waits_for_a_relayed_hold() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        const MARKER: &str = "PF_HOLDS_MADE_SEAT_CHILD";
+        if std::env::var_os(MARKER).is_none() {
+            run_seat_child(
+                "a_made_seat_emits_and_waits_for_a_relayed_hold",
+                MARKER,
+                false,
+            );
+            return;
+        }
+        assert!(pf_paths::seat::box_library_dir().is_some());
+        assert!(pf_paths::seat::made_seat());
+        assert!(relays_hold());
+
+        let released = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&released);
+        let mut rx = crate::events::bus().subscribe_live();
+        let releaser = std::thread::spawn(move || loop {
+            match rx.blocking_recv() {
+                Ok(HostEvent {
+                    kind: EventKind::GameLaunching { hold, .. },
+                    ..
+                }) => {
+                    let token = hold.expect("made seat emits a hold token");
+                    std::thread::sleep(Duration::from_millis(100));
+                    flag.store(true, Ordering::Release);
+                    return release(&token);
+                }
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return false,
+            }
+        });
+
+        let started = Instant::now();
+        launching(sample_game());
+        let elapsed = started.elapsed();
+        assert!(
+            released.load(Ordering::Acquire),
+            "launching returned before release ran"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(80),
+            "launching did not wait for release: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "launching blocked for {elapsed:?}"
+        );
+        assert!(releaser.join().unwrap(), "release matched the waiting hold");
     }
 }

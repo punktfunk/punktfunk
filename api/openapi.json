@@ -3139,7 +3139,7 @@
           "session"
         ],
         "summary": "Release a seat's held launch",
-        "description": "A seat host runs no plugins, so its `game.launching` carries a `hold` token and the launch\nwaits, up to the longest plugin hold plus 10 s, for the host with the plugins to call this\nonce they are done. Admin lane only: the door, or the Windows box host, holds the token.",
+        "description": "A made seat (or any Windows seat) relays launch holds to the box's plugins, so its\n`game.launching` carries a `hold` token and the launch waits, up to the longest plugin hold\nplus 10 s, for the host with the plugins to call this once they are done. A seat on a person's\nown Linux account runs its own plugins and emits no hold token. Admin lane only: the door, or\nthe Windows box host, holds the token.",
         "operationId": "releaseGameHold",
         "parameters": [
           {
@@ -16417,7 +16417,7 @@
               },
               "hold": {
                 "type": "string",
-                "description": "On a seat host, which runs no plugins: the launch also waits for the host with the\nplugins to `POST /game/holds/{hold}/release`. Absent everywhere else."
+                "description": "On a made seat, or on a Windows seat, whose launches wait for the box's plugins: the\nlaunch also waits for the host with the plugins to `POST /game/holds/{hold}/release`.\nAbsent everywhere else, including a seat on a person's own Linux account."
               },
               "kind": {
                 "type": "string",

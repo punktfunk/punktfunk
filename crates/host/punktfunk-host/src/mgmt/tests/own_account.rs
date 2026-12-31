@@ -233,7 +233,28 @@ async fn every_lane_keeps_its_refusals_on_a_person_s_own_account() {
             ),
             (Method::POST, "/api/v1/emulators/rpcs3/install", json!({})),
             (Method::POST, "/api/v1/emulators/rpcs3/prepare", json!({})),
+            (
+                Method::POST,
+                "/api/v1/game/holds/no-such-hold/release",
+                json!({}),
+            ),
         ]);
+    }
+    if cfg!(windows) {
+        let (status, body) = send(
+            &app,
+            json_req(
+                Method::POST,
+                "/api/v1/game/holds/no-such-hold/release",
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "Windows adopted account must let hold release reach the handler: {body}"
+        );
     }
     for (method, path, body) in writes {
         let req = || json_req(method.clone(), path, body.clone());
@@ -541,8 +562,11 @@ fn the_table_refuses_what_the_groups_did_and_the_rest_of_what_runs_code() {
         }
     }
     changed.sort();
+    // On Windows the box's host releases an adopted account's launch, so that route stays open.
+    let release = "/api/v1/game/holds/{token}/release";
     let want: Vec<(String, String)> = NEWLY_REFUSED
         .iter()
+        .filter(|(_, p)| !(cfg!(windows) && *p == release))
         .map(|(m, p)| (m.to_string(), p.to_string()))
         .collect();
     assert_eq!(changed, want);
