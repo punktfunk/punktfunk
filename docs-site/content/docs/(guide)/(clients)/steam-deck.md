@@ -141,6 +141,10 @@ stay in Game Mode. To check right away, tap **Check for updates** under **About*
 If you installed the app another way than the Flatpak above, the panel can show a command instead. Run
 it in Desktop Mode.
 
+To move between [stable and canary](/docs/channels), tap **Switch to canary** or **Switch to stable**
+under **About**. The plugin and the Flatpak app both switch. A Flatpak app on another channel than the
+plugin moves to the plugin's channel first. An app installed another way stays on its channel.
+
 The plugin follows the [channel](/docs/channels) you installed it from. If the button never appears,
 install the plugin from the same URL again. Decky replaces the old one.
 

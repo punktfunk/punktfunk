@@ -71,7 +71,8 @@ curl -fsSLO https://punktfunk.unom.io/install.sh
 sh install.sh --channel canary    # or: --channel stable
 ```
 
-Without `--channel` it stays on the channel the host already has. By hand:
+Without `--channel` it stays on the channel the host already has. On a Steam Deck, the plugin
+switches itself and the Flatpak app ([Updating](/docs/steam-deck#updating)). By hand:
 
 ```sh
 # apt

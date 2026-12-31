@@ -114,6 +114,9 @@ class Plugin:
     async def check_update(self, force: bool = False) -> dict:
         return await update.check_update(force)
 
+    async def switch_channel(self, channel: str) -> dict:
+        return await update.switch_channel(channel)
+
     # Decky lifecycle.
 
     async def _main(self):
