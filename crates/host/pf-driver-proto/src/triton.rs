@@ -135,10 +135,10 @@ const WIRED_PRODUCT: u32 = 0x1302;
 
 /// Firmware build time (unix epoch) as attribute tag `4` (`ATTRIB_FIRMWARE_BUILD_TIME`) in
 /// the `0x83` reply, mirrored at bytes 4..8 of the `0xF2` firmware-info reply — the two must
-/// agree. `0x6A6D_3700` = 2026-08-01T00:00:00Z. A stale epoch makes Steam offer to "update"
-/// the virtual pad, forwarding SET_REPORTs toward a real controller.
-/// Bump when Steam learns a newer shipping firmware and starts prompting again.
-pub const FW_BUILD_TIME: u32 = 0x6A6D_3700;
+/// agree. A pad whose client sent no identity answers with it. Steam offers to "update" a pad
+/// older than the firmware it ships, and that flash would go toward the real controller, so
+/// this is a date no shipped firmware has reached: 2030-01-01T00:00:00Z.
+pub const FW_BUILD_TIME: u32 = 0x70DB_D880;
 
 /// Bit 31 of an out-ring slot's `len` marks a FEATURE set (vs interrupt/output). Only the Triton
 /// and 2015 Steam Controller identities set it; other devtypes write plain lengths, so the bit is

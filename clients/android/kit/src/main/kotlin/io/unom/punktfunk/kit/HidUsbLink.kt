@@ -542,15 +542,18 @@ class HidUsbLink(
 
     /**
      * One feature query: SET [request] zero-padded to [len], then GET its reply, retried for up
-     * to a second — a Puck holds the GET while it relays the query over the radio. Blocks the
-     * caller; never on the report path.
+     * to a second — a Puck holds the GET while it relays the query over the radio. A reply that
+     * does not echo the query's command (a keep-alive slipped in) asks again. Blocks the caller;
+     * never on the report path.
      */
     fun exchange(request: ByteArray, len: Int = 64, iface: Int = ANY_IFACE): ByteArray? {
-        if (request.isEmpty()) return null
+        if (request.size < 2) return null
         val frame = request.copyOf(len)
         if (!setReport(REPORT_TYPE_FEATURE, frame, iface)) return null
         repeat(50) {
-            getReport(REPORT_TYPE_FEATURE, frame[0].toInt() and 0xFF, len, iface)?.let { return it }
+            val reply = getReport(REPORT_TYPE_FEATURE, frame[0].toInt() and 0xFF, len, iface)
+            if (reply != null && reply.size > 1 && reply[1] == request[1]) return reply
+            if (reply != null) setReport(REPORT_TYPE_FEATURE, frame, iface)
             Thread.sleep(20)
         }
         return null
