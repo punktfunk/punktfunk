@@ -6,13 +6,12 @@
 # runner). The report-only benchmarks live in bench.yml (nightly + dispatch) so they do not
 # occupy a fleet slot on every push.
 name: ci
-# One pending run per workflow+ref: a newer push supersedes the queued/running one and cancels
-# it (a canary only needs the latest commit; each release tag is its own ref so tag runs never
-# cancel each other). Keeps a busy push cadence from piling ~10 queued runs per commit onto the
-# runner fleet. Gitea applies it to push and pull_request runs alike.
+# One run per ref, plus the newest one waiting. A new commit on a pull request cancels the run
+# before it. A run on main finishes: a cancelled one saves no cache for the pull requests, and
+# leaves main without a result.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 
 on:
