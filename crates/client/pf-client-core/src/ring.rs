@@ -216,6 +216,8 @@ pub struct RingFacts {
     /// Live `(w, h, hz)`. `native_mode` is the Welcome native.
     pub mode: (u32, u32, u32),
     pub native_mode: (u32, u32, u32),
+    /// How many mode requests the host has turned down in this session.
+    pub mode_refusals: u32,
     pub measured: Measured,
     /// Host identity for pre-fetched actions; `fp_hex` is the pinned fingerprint.
     pub addr: String,

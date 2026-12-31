@@ -458,6 +458,49 @@ fn the_foot_names_the_keys_that_act() {
     assert!(r.state.opened.is_some());
 }
 
+/// A mode the host turns down shows on the tile that asked, until the next press. A mode the host
+/// took leaves the tile to later refusals of somebody else's request.
+#[test]
+fn a_refused_mode_says_so_on_its_tile() {
+    let value = |r: &Ring, item| r.state.tile(&item).value;
+    let ask = || {
+        let mut r = menu(&all(), SCREENS[0]);
+        r.menu(MenuEvent::JumpForward);
+        rests(&mut r, SCREENS[0]);
+        r.menu(MenuEvent::Confirm);
+        rests(&mut r, SCREENS[0]);
+        r.menu(MenuEvent::Move(MenuDir::Down));
+        r.menu(MenuEvent::Confirm);
+        assert!(r.take_command().is_some(), "the request goes out");
+        r
+    };
+    let refused = RingFacts {
+        mode_refusals: 1,
+        ..all()
+    };
+
+    let mut r = ask();
+    let (size, rate) = (value(&r, Item::Resolution), value(&r, Item::Refresh));
+    r.set_facts(&refused);
+    let said = value(&r, Item::Resolution);
+    assert_eq!(said.as_deref(), Some("The host didn't change the picture"));
+    assert_eq!(value(&r, Item::Refresh), rate, "only the tile that asked");
+    r.menu(MenuEvent::Confirm);
+    assert_eq!(value(&r, Item::Resolution), size, "a press takes it back");
+
+    let mut r = ask();
+    let taken = RingFacts {
+        mode: (2560, 1440, 120),
+        ..all()
+    };
+    r.set_facts(&taken);
+    r.set_facts(&RingFacts {
+        mode_refusals: 1,
+        ..taken
+    });
+    assert_eq!(value(&r, Item::Resolution).as_deref(), Some("1440p"));
+}
+
 /// A tile that acts at once says so in place, one that ends something asks again, and one that opens
 /// has its choices beside it with the current one in focus.
 #[test]

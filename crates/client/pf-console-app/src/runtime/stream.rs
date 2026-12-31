@@ -21,6 +21,7 @@ use pf_console_ui::widgets::KeyMsg;
 use pf_console_ui::{StreamFacts, StreamUi};
 use punktfunk_core::audio::pad_mix::set_speaker_volume;
 use punktfunk_core::client::{NativeClient, PunktfunkEndReason, Redial};
+use punktfunk_core::config::Mode;
 use punktfunk_core::hud::StatsVerbosity;
 use punktfunk_core::input::{InputEvent, InputKind, PadMouseMode};
 use punktfunk_core::quic::v2::hello::{ScreenEcho, ScreenWish};
@@ -715,6 +716,7 @@ fn stream(
             (width, height) = app.display.ui_size();
             scale = chrome_scale(height, size);
             let _ = input.to.send(ToInput::Output(fitted));
+            facts.native_mode = (fitted.0, fitted.1, app.display.refresh().hz());
             follow_output(app, connected, settings, target);
         }
         let fired = take_routed(&input, &mut ui, &mut opener, connected, (width, height));
@@ -738,6 +740,7 @@ fn stream(
             to_input: &input.to,
             own_pads: app.title.own_pads,
             system_keyboard: app.lifecycle.has_keyboard(),
+            native: super::menu::native_mode(app),
             target,
             ending: &mut ending,
         };
@@ -802,7 +805,6 @@ fn stream(
             (snap, connected.client().hud().history())
         });
         if let Some((snap, _)) = &window {
-            facts.mode = (snap.width, snap.height, snap.refresh_hz);
             facts.measured = snap.into();
         }
         if let Some(core) = window.and_then(|(snap, minute)| stats.take(snap, minute)) {
@@ -1043,6 +1045,8 @@ struct Commands<'a> {
     own_pads: &'a [GamepadType],
     /// The platform shows a system keyboard; without one the one over the stream types.
     system_keyboard: bool,
+    /// The screen's own mode, whose rate may be a fraction of a hertz.
+    native: Mode,
     target: &'a ConnectTarget,
     /// The answer for a game that is to end.
     ending: &'a mut Option<Receiver<Option<String>>>,
@@ -1089,10 +1093,30 @@ impl Commands<'_> {
                 let pad = self.opener;
                 let _ = self.to_input.send(ToInput::Tap { pad, bit });
             }
+            RingCommand::RequestMode {
+                width,
+                height,
+                refresh_hz,
+            } => {
+                let mode = picked_mode(self.native, (width, height, refresh_hz));
+                if let Err(e) = client.request_mode(mode) {
+                    tracing::warn!("dial: the mode request did not go out: {e:#}");
+                }
+            }
             other => tracing::info!("dial: {other:?} does nothing on this console"),
         }
         None
     }
+}
+
+/// The mode a pick on the dial asks the host for. The rate of the screen, `native`, goes out with
+/// its fraction of a hertz. Every other rate the dial offers is whole hertz.
+fn picked_mode(native: Mode, (width, height, hz): (u32, u32, u32)) -> Mode {
+    let mhz = match hz == native.refresh_hz {
+        true => native.millihz(),
+        false => hz.saturating_mul(1000),
+    };
+    Mode::exact(width, height, mhz)
 }
 
 /// The dial's Controller type step: Automatic, then `own`, the kinds this console's pads are,
@@ -1167,9 +1191,11 @@ fn type_text(app: &mut App, client: &NativeClient, input: &InputThread) {
 }
 
 /// What the dial shows of the session: the pointer grant, the controller mouse of the pads it
-/// acts on, the mute and the scroll direction.
+/// acts on, the mute, the scroll direction, the mode and how often the host turned one down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SessionFacts {
+    mode: (u32, u32, u32),
+    mode_refusals: u32,
     pointer_granted: bool,
     pad_mouse_target: u16,
     pad_mouse: PadMouseMode,
@@ -1180,7 +1206,10 @@ struct SessionFacts {
 impl SessionFacts {
     /// The session as it is now, with the controller mouse of the pads in `target`.
     fn read(client: &NativeClient, target: u16) -> Self {
+        let mode = client.mode();
         Self {
+            mode: (mode.width, mode.height, mode.refresh_hz),
+            mode_refusals: client.mode_refusals(),
             pointer_granted: client.access_grants() & punktfunk_core::quic::GRANT_POINTER != 0,
             pad_mouse_target: target,
             pad_mouse: client.pad_mouse_mode(target),
@@ -1192,6 +1221,8 @@ impl SessionFacts {
     /// Writes these into `facts`; whether anything changed.
     fn onto(self, facts: &mut RingFacts) -> bool {
         let shown = Self {
+            mode: facts.mode,
+            mode_refusals: facts.mode_refusals,
             pointer_granted: facts.pointer_granted,
             pad_mouse_target: facts.pad_mouse_target,
             pad_mouse: facts.pad_mouse,
@@ -1201,6 +1232,8 @@ impl SessionFacts {
         if shown == self {
             return false;
         }
+        facts.mode = self.mode;
+        facts.mode_refusals = self.mode_refusals;
         facts.pointer_granted = self.pointer_granted;
         facts.pad_mouse_target = self.pad_mouse_target;
         facts.pad_mouse = self.pad_mouse;
@@ -1375,6 +1408,8 @@ mod tests {
     fn the_dial_shows_the_sessions_mute_and_scroll_direction() {
         let mut facts = RingFacts::default();
         let live = SessionFacts {
+            mode: (1920, 1080, 60),
+            mode_refusals: 0,
             pointer_granted: true,
             pad_mouse_target: 0b1,
             pad_mouse: PadMouseMode::Off,
@@ -1391,6 +1426,26 @@ mod tests {
         };
         assert!(unmuted.onto(&mut facts));
         assert_eq!(facts.audio_mute, 0);
+        let refused = SessionFacts {
+            mode_refusals: 1,
+            ..unmuted
+        };
+        assert!(
+            refused.onto(&mut facts),
+            "a mode the host turned down is news"
+        );
+        assert_eq!((facts.mode, facts.mode_refusals), ((1920, 1080, 60), 1));
+    }
+
+    /// A pick at the screen's own rate asks for that rate to the millihertz, and any other for
+    /// whole hertz.
+    #[test]
+    fn a_picked_mode_keeps_the_screens_own_rate() {
+        let native = Mode::exact(1280, 800, 59_940);
+        assert_eq!(picked_mode(native, (1920, 1080, 60)).millihz(), 59_940);
+        assert_eq!(picked_mode(native, (1280, 800, 120)).millihz(), 120_000);
+        let size = picked_mode(native, (1920, 1080, 60));
+        assert_eq!((size.width, size.height), (1920, 1080));
     }
 
     /// A pad in hand reads its own chords when a stream starts. Without one the keyboard's are
