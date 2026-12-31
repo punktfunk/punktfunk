@@ -241,7 +241,7 @@ public final class SiriRemotePointer {
 
     /// Every `swipeStep` of travel from the anchor aims the ring at the slot in the swipe's
     /// direction, the stick's sector rule. The anchor moves with each step, so a long swipe in
-    /// the sheet keeps walking rows.
+    /// the menu keeps walking tiles.
     private func ringSwipe(x: Float, y: Float) {
         guard let a = swipeAnchor else {
             swipeAnchor = (x, y)
@@ -252,7 +252,7 @@ public final class SiriRemotePointer {
         let travel = hypot(dx, dy)
         guard travel >= Self.swipeStep else { return }
         swipeAnchor = (x, y)
-        onRingNav?(.sector(GamepadCapture.ringSector(dx / travel, dy / travel, nil)))
+        onRingNav?(.swipe(GamepadCapture.ringSector(dx / travel, dy / travel, nil)))
     }
 
     /// Surface click: the left button — or, with the ring up, its confirm. A release after the

@@ -459,7 +459,7 @@ extension RingNav {
         case .back: .back
         // X arms the focused side's close, and the next X closes it, as on the console.
         case .tertiary: .tertiary
-        case .centre, .sector: nil
+        case .centre, .sector, .swipe, .previousTab, .nextTab: nil
         }
     }
 }
