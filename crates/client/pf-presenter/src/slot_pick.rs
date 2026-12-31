@@ -9,6 +9,8 @@
 //! as the presents before it allow: at its due time once they are on glass, else once
 //! the latch the newest is aimed at has passed, and never with two still unshown. Two
 //! presents inside one refresh reach the compositor as one, the newer replacing the older.
+//! A lead over one refresh aims past the next latch: a frame then goes out at the latest a
+//! refresh after the one before it. A frame held back by two unshown keeps its slot.
 //!
 //! Latency has two exceptions. A frame due more than a lead before the latch its
 //! predecessor is still headed for takes that latch: the stream is a frame ahead of the
@@ -30,6 +32,10 @@ pub(crate) struct SlotPick {
     margin_ns: u64,
     /// The latch slot the last vended frame was aimed at.
     last_slot_ns: u64,
+    /// When the last vended frame went out.
+    sent_ns: u64,
+    /// The pick before this one waited for one of two unshown presents.
+    held: bool,
 }
 
 /// What a pick did with the store's front frame.
@@ -117,7 +123,13 @@ impl SlotPick {
         } else if ahead {
             (last, due_ns)
         } else {
-            (own, due_ns.max(last.min(own.saturating_sub(lead))))
+            let mut free_ns = last.min(own.saturating_sub(lead));
+            // With a lead over one refresh, a wait for `own - lead` can pass a whole refresh
+            // in which nothing goes out. It ends a refresh after the frame before left.
+            if lead > period_ns {
+                free_ns = free_ns.min(self.sent_ns + period_ns);
+            }
+            (own, due_ns.max(free_ns))
         };
         let successor_in_time = source_period_ns > 0 && due_ns + source_period_ns + slack <= target;
         if successor_in_time {
@@ -144,20 +156,25 @@ impl SlotPick {
         };
         let (target, at) = self.plan(now_ns, period_ns, due, departure, &slot_after);
         if now_ns < at {
+            self.held = matches!(departure, Departure::Early { in_flight, .. }
+                if in_flight >= IN_FLIGHT_MAX);
             return Pick::At(at);
         }
         match take() {
             Some(frame) => {
                 let lead = self.lead_ns(period_ns);
                 // Latency, out later than a lead before its aim: booked at the latch it can
-                // still make, so a late frame is no evidence against the lead.
-                let late = matches!(departure, Departure::Early { .. })
+                // still make, so a late frame is no evidence against the lead. A held frame
+                // keeps its aim: booked further, it leaves a refresh with no present.
+                let late = !std::mem::take(&mut self.held)
+                    && matches!(departure, Departure::Early { .. })
                     && now_ns + lead > target + period_ns / 8;
                 self.last_slot_ns = if late {
                     slot_after(now_ns + lead - 1)
                 } else {
                     target
                 };
+                self.sent_ns = now_ns;
                 Pick::Vend(frame)
             }
             None => Pick::Empty,
@@ -560,5 +577,69 @@ mod tests {
             Some(15 * MS),
             "rewound, the frame still goes out at 15"
         );
+    }
+
+    /// Refreshes with a new frame out of 120, on a 120 Hz panel under a 120 fps stream whose
+    /// frames are due `phase_ns` past a latch. A present shows at the first latch `need_ns`
+    /// after it left, and its stamp comes 0.2 ms past that latch.
+    fn shown_of_120(margin_ns: u64, phase_ns: u64, need_ns: u64) -> usize {
+        const P: u64 = 8_333_333;
+        const STAMP: u64 = 200_000;
+        let grid = |t: u64| (t / P + 1) * P;
+        let mut s = SlotPick {
+            margin_ns,
+            ..SlotPick::default()
+        };
+        let (mut now, mut due) = (P, P + phase_ns);
+        let (mut store, mut in_flight) = (VecDeque::new(), VecDeque::new());
+        let mut latches = Vec::new();
+        while now < 260 * P {
+            if in_flight.front().is_some_and(|&l| l + STAMP <= now) {
+                in_flight.pop_front();
+            }
+            if due <= now {
+                store.push_back(due);
+                due += P;
+            }
+            let departure = Departure::Early {
+                in_flight: in_flight.len(),
+                source_period_ns: P,
+            };
+            let front = store.front().copied();
+            let picked = s.pick(now, P, front, departure, grid, || {
+                store.drain(..).next_back()
+            });
+            let mut wake = due;
+            match picked {
+                Pick::Vend(_) => {
+                    let latch = grid(now + need_ns - 1);
+                    in_flight.push_back(latch);
+                    latches.push(latch / P);
+                }
+                Pick::At(at) => wake = wake.min(at),
+                Pick::Empty => {}
+            }
+            let stamp = in_flight.front().map_or(u64::MAX, |&l| l + STAMP);
+            now = wake.min(stamp).max(now + 1);
+        }
+        latches.dedup();
+        latches.iter().filter(|l| (121..=240).contains(*l)).count()
+    }
+
+    /// A compositor that needs longer than one refresh misses every aim until the lead gets
+    /// there. No margin on the way costs a frame, with the in-flight limit in force.
+    #[test]
+    fn no_margin_costs_a_frame_where_a_present_takes_over_a_refresh() {
+        for need_ns in [12_500_000, 14 * MS] {
+            for margin_ns in (0..=MARGIN_MAX_NS).step_by(MARGIN_STEP_NS as usize) {
+                for phase_ns in (0..8).map(|ms| ms * MS) {
+                    let shown = shown_of_120(margin_ns, phase_ns, need_ns);
+                    assert_eq!(
+                        shown, 120,
+                        "margin {margin_ns}, due {phase_ns} past a latch, needs {need_ns}"
+                    );
+                }
+            }
+        }
     }
 }
