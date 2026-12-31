@@ -1698,6 +1698,41 @@ fn software_stream_answers_keyframe_and_rfi_asks() {
     host.join().unwrap().unwrap();
 }
 
+/// The software source (`PUNKTFUNK_SOURCE=software`) offers H.264 alone even when the client
+/// advertises AV1/HEVC/H.264, and stamps Unix-epoch timestamps rather than 0-based synthetic
+/// frame counters.
+#[cfg(target_os = "linux")]
+#[test]
+fn software_stream_negotiates_h264() {
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (client, host) = synthetic_session(19825, Punktfunk1Source::Software, |p| {
+        punktfunk_core::client::ConnectParams {
+            mode: punktfunk_core::Mode {
+                width: 640,
+                height: 360,
+                ..p.mode
+            },
+            video_codecs: punktfunk_core::quic::CODEC_AV1
+                | punktfunk_core::quic::CODEC_HEVC
+                | punktfunk_core::quic::CODEC_H264,
+            ..p
+        }
+    });
+
+    assert_eq!(client.welcome().codec, punktfunk_core::quic::Codec::H264);
+    let first = client
+        .next_frame(std::time::Duration::from_secs(2))
+        .expect("opening frame");
+    assert!(
+        first.pts_ns > 1_000_000_000_000_000_000,
+        "software stream must stamp Unix-epoch pts_ns, got {}",
+        first.pts_ns
+    );
+
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
 /// What [`decided_session`]'s link carries.
 const LINK_KBPS: u32 = 12_000;
 
