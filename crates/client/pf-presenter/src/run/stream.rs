@@ -37,6 +37,60 @@ impl StreamState {
             handle.frames.clone(),
             std::task::Waker::from(Arc::new(FrameWaker(wake))),
         );
+        StreamState::from_parts(
+            handle,
+            frames,
+            retry_params,
+            force_software,
+            priority,
+            knobs,
+            chosen,
+            preset,
+            source_interval_ns,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_handle_for_test(
+        handle: SessionHandle,
+        params: SessionParams,
+        force_software: Arc<AtomicBool>,
+    ) -> StreamState {
+        let preset = params.hud_preset();
+        let frames = FrameQueue::new(handle.frames.clone(), std::task::Waker::noop().clone());
+        let knobs = crate::knobs::read();
+        StreamState::from_parts(
+            handle,
+            frames,
+            params,
+            force_software,
+            PresentPriority::resolve("", 0),
+            &knobs,
+            Chosen {
+                video_fit: VideoFit::default(),
+                stats: StatsVerbosity::from_index(0),
+                touch_mode: TouchMode::from_name(""),
+                mouse_mode: MouseMode::from_name(""),
+                invert_scroll: false,
+            },
+            preset,
+            16_666_666,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_parts(
+        handle: SessionHandle,
+        frames: FrameQueue,
+        params: SessionParams,
+        force_software: Arc<AtomicBool>,
+        priority: PresentPriority,
+        knobs: &crate::knobs::Knobs,
+        chosen: Chosen,
+        preset: Option<String>,
+        source_interval_ns: i64,
+    ) -> StreamState {
+        let retry_params = params;
         StreamState {
             handle,
             frames,
@@ -55,6 +109,7 @@ impl StreamState {
             cursor: crate::cursor_model::CursorModel::new(Instant::now()),
             force_software,
             canceled: false,
+            user_stopping: false,
             redial: Redial::default(),
             ready_announced: false,
             hdr_meta: None,
@@ -132,6 +187,7 @@ impl StreamState {
     /// User exit: release capture, close with QUIT_CLOSE_CODE so the host tears down
     /// instead of lingering, stop the pump. The pump then emits `Ended(None)`.
     pub(super) fn request_quit(&mut self) {
+        self.user_stopping = true;
         if let Some(cap) = &mut self.capture {
             cap.release(true);
         }
@@ -659,7 +715,7 @@ impl Shell {
         &mut self,
         side: &mut Side,
         others: bool,
-    ) -> ControlFlow<Outcome> {
+    ) -> Result<ControlFlow<Outcome>> {
         let id = side.id;
         while let Some(st) = side.stream.as_mut() {
             let Ok(ev) = st.handle.events.try_recv() else {
@@ -673,6 +729,9 @@ impl Shell {
                 break;
             }
             match ev {
+                SessionEvent::DeviceLost(msg) => {
+                    return Err(anyhow::Error::new(ash::vk::Result::ERROR_DEVICE_LOST).context(msg));
+                }
                 // The host parked the dial for its operator: the parent shell and the console
                 // both show the approval wait.
                 SessionEvent::AwaitingApproval(code) => {
@@ -712,10 +771,10 @@ impl Shell {
                     msg,
                     trust_rejected,
                     refused,
-                } => return self.on_failed(side, others, msg, trust_rejected, refused),
+                } => return Ok(self.on_failed(side, others, msg, trust_rejected, refused)),
                 SessionEvent::JoinFailed { msg, why } => {
                     if aim::on_end(self.browse, others) == aim::End::Exit {
-                        return ControlFlow::Break(Outcome::JoinFailed { msg, why });
+                        return Ok(ControlFlow::Break(Outcome::JoinFailed { msg, why }));
                     }
                     let end = match st.canceled {
                         true => ConnectOutcome::Cancelled,
@@ -732,7 +791,7 @@ impl Shell {
                     }
                     self.release_stream(id, st);
                     if aim::on_end(self.browse, others) == aim::End::Exit {
-                        return ControlFlow::Break(Outcome::Ended(reason));
+                        return Ok(ControlFlow::Break(Outcome::Ended(reason)));
                     }
                     self.window.set_title(&self.opts.window_title).ok();
                     let end = match st.canceled {
@@ -752,7 +811,7 @@ impl Shell {
                 }
             }
         }
-        ControlFlow::Continue(())
+        Ok(ControlFlow::Continue(()))
     }
 
     /// Dial the stream's host again as `r` says, on a clone of its params in the HDR `r` names
@@ -1161,7 +1220,7 @@ impl Shell {
     }
 
     /// Hand back what the stream of `side` held: that side's pads, then its capture.
-    fn release_stream(&mut self, side: SideId, st: &mut StreamState) {
+    pub(super) fn release_stream(&mut self, side: SideId, st: &mut StreamState) {
         self.gamepad.detach(side);
         if let Some(cap) = &mut st.capture {
             cap.release(true);
@@ -1570,6 +1629,7 @@ impl Shell {
             }
             RingCommand::DisconnectLinger => {
                 // Leave without the quit close code: the host lingers for a reconnect.
+                st.user_stopping = true;
                 if let Some(cap) = &mut st.capture {
                     cap.release(true);
                 }

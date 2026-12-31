@@ -174,6 +174,7 @@ impl ScreenWindow {
         opts: &SessionOpts,
         knobs: &crate::knobs::Knobs,
         backend: crate::backend::Backend,
+        disable_vulkan_decode: bool,
         wake: &std::task::Waker,
     ) -> Result<ScreenWindow> {
         let b = display
@@ -212,6 +213,7 @@ impl ScreenWindow {
                 ..Default::default()
             },
             knobs,
+            disable_vulkan_decode,
         )?;
         presenter.set_video_fit(SideId::FIRST, opts.video_fit);
         presenter.present(&window, &mut [SidePicture::whole(FrameInput::Redraw)], None)?;
@@ -443,11 +445,23 @@ impl ScreenWindows {
     }
 
     /// A window event of screen `screen`'s window.
-    pub(super) fn on_window_event(&mut self, screen: u8, event: WindowEvent) {
+    pub(super) fn on_window_event(
+        &mut self,
+        screen: u8,
+        event: WindowEvent,
+        recover_device_lost: bool,
+    ) -> Result<()> {
         if let Some(w) = self.windows.iter_mut().find(|w| w.index == screen) {
             let done = w.on_window_event(event);
+            if let Err(e) = &done
+                && recover_device_lost
+                && super::pace::device_lost(e)
+            {
+                return done.context("GPU device lost");
+            }
             w.note(done);
         }
+        Ok(())
     }
 
     /// Window position `(x, y)` over screen `screen`'s window as a point of its picture.
@@ -476,8 +490,11 @@ impl ScreenWindows {
         opts: &SessionOpts,
         knobs: &crate::knobs::Knobs,
         backend: crate::backend::Backend,
+        disable_vulkan_decode: bool,
+        recover_decode: bool,
+        recover_present: bool,
         wake: &std::task::Waker,
-    ) {
+    ) -> std::result::Result<(), super::StepError> {
         let (newest, layout) = connector.screen_layout();
         if self.follow(newest) {
             self.windows
@@ -489,7 +506,17 @@ impl ScreenWindows {
                     continue;
                 };
                 match ScreenWindow::open(
-                    video, owner, display, s.index, connector, decoder, opts, knobs, backend, wake,
+                    video,
+                    owner,
+                    display,
+                    s.index,
+                    connector,
+                    decoder,
+                    opts,
+                    knobs,
+                    backend,
+                    disable_vulkan_decode,
+                    wake,
                 ) {
                     Ok(w) => self.windows.push(w),
                     Err(e) => tracing::warn!(
@@ -501,9 +528,33 @@ impl ScreenWindows {
             }
         }
         for w in &mut self.windows {
+            if w.decode
+                .device_lost
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                let err = anyhow::Error::new(ash::vk::Result::ERROR_DEVICE_LOST)
+                    .context("screen Vulkan Video decode device lost");
+                if recover_decode {
+                    return Err(super::StepError::from_vk_decode(err));
+                }
+                w.decode
+                    .device_lost
+                    .store(false, std::sync::atomic::Ordering::Release);
+                w.note(Err(err));
+                continue;
+            }
             let done = w.present();
+            if let Err(e) = &done
+                && recover_present
+                && super::pace::device_lost(e)
+            {
+                return Err(super::StepError::from(
+                    done.unwrap_err().context("GPU device lost"),
+                ));
+            }
             w.note(done);
         }
+        Ok(())
     }
 }
 
@@ -511,9 +562,14 @@ impl Shell {
     /// Per pass: the further screens' windows, the capture's keyboard grab on each window of
     /// the stream, and the local cursor hidden over them while the host's pointer is drawn
     /// into their pictures.
-    pub(super) fn screens_tick(&mut self, st: &mut StreamState) {
+    pub(super) fn screens_tick(
+        &mut self,
+        st: &mut StreamState,
+        recover_decode: bool,
+        recover_present: bool,
+    ) -> std::result::Result<(), super::StepError> {
         let Some(connector) = st.connector.clone() else {
-            return;
+            return Ok(());
         };
         st.screens.tick(
             &self.sdl_video,
@@ -523,8 +579,11 @@ impl Shell {
             &self.opts,
             &self.knobs,
             self.backend,
+            self.vulkan_decode_disabled,
+            recover_decode,
+            recover_present,
             st.frames.waker(),
-        );
+        )?;
         // A further window that took focus also took the grab from the main window.
         let grab = st.capture.as_ref().is_some_and(|cap| {
             crate::route::keyboard_grab(
@@ -544,6 +603,7 @@ impl Shell {
         if desktop && self.over_screen(st) && self.mouse.is_cursor_showing() {
             self.mouse.show_cursor(false);
         }
+        Ok(())
     }
 
     /// Desktop-model motion over a further screen's window: an absolute move on that screen.

@@ -139,8 +139,9 @@ pub struct SurfaceFeedback {
     globals: Option<GlobalList>,
     surface: wl_surface::WlSurface,
     presentation: wp_presentation::WpPresentation,
-    /// The window's content tag. Never destroyed here: dropping the handle sends nothing.
-    _content_type: Option<ct::WpContentTypeV1>,
+    /// The window's content tag, destroyed on drop so a presenter rebuild on the same SDL
+    /// `wl_surface` can re-attach `wp_content_type_v1` without a compositor protocol error.
+    content_type: Option<ct::WpContentTypeV1>,
     dead: bool,
     // SAFETY: field drop order keeps SDL's display alive past every borrowed proxy and queue.
     _window: Arc<WindowContext>,
@@ -161,25 +162,47 @@ impl SurfaceFeedback {
             return Ok(None);
         };
         let (conn, globals, mut queue) = sdl.connect::<State>("surface feedback registry")?;
+        let mut globals = Some(globals);
         let qh = queue.handle();
-        let presentation: wp_presentation::WpPresentation = match globals.bind(&qh, 1..=1, ()) {
-            Ok(p) => p,
-            Err(_) => return Ok(None),
+        let presentation: wp_presentation::WpPresentation =
+            match globals.as_ref().unwrap().bind(&qh, 1..=1, ()) {
+                Ok(p) => p,
+                Err(_) => {
+                    release_registry(&mut globals, &conn);
+                    return Ok(None);
+                }
+            };
+        let surface = match sdl.surface_proxy(&conn) {
+            Ok(s) => s,
+            Err(e) => {
+                presentation.destroy();
+                release_registry(&mut globals, &conn);
+                return Err(e);
+            }
         };
-        let surface = sdl.surface_proxy(&conn)?;
         // Tag the surface as a game for the compositors that act on it: Hyprland's
         // fullscreen-game refresh mode, KWin's content-type hint to the display.
-        let manager: Option<ctm::WpContentTypeManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+        let manager: Option<ctm::WpContentTypeManagerV1> =
+            globals.as_ref().unwrap().bind(&qh, 1..=1, ()).ok();
         let content_type = manager.map(|m| {
             let t = m.get_surface_content_type(&surface, &qh, ());
             t.set_content_type(ct::Type::Game);
+            m.destroy();
             t
         });
         let mut state = State::default();
         for _ in 0..4 {
-            queue
+            if let Err(e) = queue
                 .roundtrip(&mut state)
-                .context("surface feedback clock")?;
+                .context("surface feedback clock")
+            {
+                if let Some(t) = content_type {
+                    t.destroy();
+                }
+                presentation.destroy();
+                release_registry(&mut globals, &conn);
+                return Err(e);
+            }
             if state.clock_id.is_some() {
                 break;
             }
@@ -189,6 +212,11 @@ impl SurfaceFeedback {
                 clock = ?state.clock_id,
                 "surface feedback: presentation clock is not CLOCK_MONOTONIC — off"
             );
+            if let Some(t) = content_type {
+                t.destroy();
+            }
+            presentation.destroy();
+            release_registry(&mut globals, &conn);
             return Ok(None);
         }
         tracing::info!(
@@ -200,10 +228,10 @@ impl SurfaceFeedback {
             queue,
             qh,
             state,
-            globals: Some(globals),
+            globals,
             surface,
             presentation,
-            _content_type: content_type,
+            content_type,
             dead: false,
             _window: window.context(),
         }))
@@ -243,6 +271,9 @@ impl Drop for SurfaceFeedback {
     fn drop(&mut self) {
         // A feedback object has no destructor: the compositor retires it with its answer.
         self.state.pending.clear();
+        if let Some(ct) = self.content_type.take() {
+            ct.destroy();
+        }
         self.presentation.destroy();
         release_registry(&mut self.globals, &self.conn);
     }

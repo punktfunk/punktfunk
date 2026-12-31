@@ -78,6 +78,8 @@ pub enum Outcome {
     Dropped,
     /// Not this lane's frame (or not yet): the caller draws it through Vulkan.
     Declined(DmabufFrame),
+    /// The shared Vulkan device is lost (`VK_ERROR_DEVICE_LOST`) and must be rebuilt.
+    DeviceLost(anyhow::Error),
 }
 
 /// Where a keyed buffer stands with the compositor.

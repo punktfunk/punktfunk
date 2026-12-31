@@ -579,6 +579,11 @@ impl Presenter {
         let point = match self.vaapi_point(key) {
             Ok(p) => p,
             Err(e) => {
+                if e.chain()
+                    .any(|c| c.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST))
+                {
+                    return Outcome::DeviceLost(e);
+                }
                 tracing::warn!(error = %format!("{e:#}"), "native scanout: acquire point");
                 return Outcome::Dropped;
             }

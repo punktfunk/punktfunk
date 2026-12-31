@@ -1,10 +1,13 @@
 //! Why a stream is dialled again without the player. The pump ends a stream with one terminal
-//! [`SessionEvent`]; four dial the same host again: a lost link on the stream's [`Redial`],
-//! a woken host that isn't ready yet inside its settle window, a codec out of decode rungs
-//! with that codec excluded, and an HDR change the host can't make live. Every dial connects
-//! in the HDR the stream was last asked for ([`SessionHandle::ask_hdr`]). [`restart_for`]
-//! decides from the event and [`RestartFacts`]; `Shell::restart` in `stream.rs` performs it.
-//! `None` ends the stream as the event says. The table test pins every branch.
+//! [`SessionEvent`]; four dial the same host again via [`restart_for`]: a lost link on the
+//! stream's [`Redial`], a woken host that isn't ready yet inside its settle window, a codec out
+//! of decode rungs with that codec excluded, and an HDR change the host can't make live. A fifth
+//! case — `VK_ERROR_DEVICE_LOST` (`SessionEvent::DeviceLost` or a dead presenter device) — is
+//! decided by [`vulkan_device_lost_action`] and handled by rebuilding the presenter without
+//! Vulkan Video decode (`Shell::recover_vulkan_device_lost`). Every dial connects in the HDR the
+//! stream was last asked for ([`SessionHandle::ask_hdr`]). [`restart_for`] decides from the event
+//! and [`RestartFacts`]; `Shell::restart` in `stream.rs` performs it. `None` ends the stream as
+//! the event says. The table test pins every branch.
 //!
 //! [`SessionHandle::ask_hdr`]: pf_client_core::session::SessionHandle::ask_hdr
 
@@ -142,6 +145,80 @@ pub(crate) fn restart_for<'a>(ev: &'a SessionEvent, f: &RestartFacts) -> Option<
     }
 }
 
+/// Per-stream facts for [`vulkan_device_lost_action`].
+pub(super) struct VulkanRecoveryStream<'a> {
+    /// Decoder preference allows falling back off Vulkan Video.
+    pub allows_fallback: bool,
+    /// Decoder preference explicitly pins Vulkan Video (`"vulkan"` / `"native-vulkan"`).
+    pub pinned_vulkan: bool,
+    /// Active decoder tag (`""` until the first decoded frame reports `DecodeFacts`).
+    pub active_decoder: &'a str,
+    /// User already asked to stop or cancel this stream (`st.canceled || st.user_stopping`).
+    /// Must NOT include the pump setting `handle.stop` itself before emitting `DeviceLost`.
+    pub stopping: bool,
+}
+
+/// Facts deciding how the shell handles `VK_ERROR_DEVICE_LOST`.
+pub(super) struct VulkanRecoveryFacts<'a> {
+    /// Already rebuilt without Vulkan Video in this shell.
+    pub already_disabled: bool,
+    /// The presenter's `VkDevice` had Vulkan Video decode enabled.
+    pub vk_video_enabled: bool,
+    /// The fault came directly from `pf_vkdecode` (`SessionEvent::DeviceLost` or secondary screen
+    /// decode).
+    pub from_vk_decode: bool,
+    /// Browse/console mode (true) vs single-session window (false).
+    pub browse: bool,
+    /// All streams on this shell, including streams the user asked to stop during a hang.
+    pub streams: &'a [VulkanRecoveryStream<'a>],
+}
+
+/// What the shell should do on `VK_ERROR_DEVICE_LOST`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VulkanDeviceLostAction {
+    /// Tear down the dead presenter, rebuild without Vulkan Video decode, and redial any live
+    /// non-stopping streams (or return to the console with nothing to redial).
+    Recover,
+    /// User already ended every stream during the Vulkan hang in single-session mode: exit
+    /// cleanly without surfacing a GPU error.
+    CleanExit,
+    /// Cannot or should not recover: propagate the error.
+    Propagate,
+}
+
+/// Decide how `VK_ERROR_DEVICE_LOST` is handled. Bounded to once per shell; never overrides
+/// explicit Vulkan pins on any live side; skips streams that already confirmed a non-Vulkan
+/// decoder unless the fault came from Vulkan Video decode itself. If the user ended every stream
+/// during a Vulkan Video hang, a single session exits cleanly and the console rebuilds empty.
+pub(super) fn vulkan_device_lost_action(f: &VulkanRecoveryFacts<'_>) -> VulkanDeviceLostAction {
+    if f.already_disabled || !f.vk_video_enabled || f.streams.is_empty() {
+        return VulkanDeviceLostAction::Propagate;
+    }
+    let may_be_vk = |s: &VulkanRecoveryStream<'_>| {
+        f.from_vk_decode || s.active_decoder.is_empty() || s.active_decoder == "native-vulkan"
+    };
+    let live: Vec<&VulkanRecoveryStream<'_>> = f.streams.iter().filter(|s| !s.stopping).collect();
+    if live.is_empty() {
+        return if f.streams.iter().any(may_be_vk) {
+            if f.browse {
+                VulkanDeviceLostAction::Recover
+            } else {
+                VulkanDeviceLostAction::CleanExit
+            }
+        } else {
+            VulkanDeviceLostAction::Propagate
+        };
+    }
+    if live.iter().any(|s| s.pinned_vulkan) {
+        return VulkanDeviceLostAction::Propagate;
+    }
+    if live.iter().any(|s| s.allows_fallback && may_be_vk(s)) {
+        VulkanDeviceLostAction::Recover
+    } else {
+        VulkanDeviceLostAction::Propagate
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,6 +294,7 @@ mod tests {
 
         let lost = SessionEvent::Lost(Some("The connection dropped".into()));
         let ended = SessionEvent::Ended(None);
+        let device_lost = SessionEvent::DeviceLost("GPU device lost".into());
         let dial_failed = failed(false, None);
         let trust = failed(true, None);
         let refused = failed(false, Some(RejectReason::ProfileUnknown));
@@ -273,6 +351,12 @@ mod tests {
                 None,
             ),
             ("a trust-rejected redial ends", &trust, at(1), None),
+            (
+                "device lost goes to presenter recovery, never stream restart",
+                &device_lost,
+                at(0),
+                None,
+            ),
             ("a refused redial ends", &refused, at(1), None),
             ("a host away at the first join ends", &away, at(0), None),
             (
@@ -377,5 +461,188 @@ mod tests {
         assert_eq!(wake.wait(), Duration::ZERO, "a wake re-dial after a redial");
         let fallback = Dial::Fallback { exclude: 0b010 };
         assert_eq!(fallback.wait(), Duration::ZERO, "a fallback after a redial");
+    }
+
+    #[test]
+    fn vulkan_device_lost_recovery_policy() {
+        use VulkanDeviceLostAction::{CleanExit, Propagate, Recover};
+        let s = |allows_fallback, pinned_vulkan, active_decoder| VulkanRecoveryStream {
+            allows_fallback,
+            pinned_vulkan,
+            active_decoder,
+            stopping: false,
+        };
+        let stopping = |allows_fallback, pinned_vulkan, active_decoder| VulkanRecoveryStream {
+            allows_fallback,
+            pinned_vulkan,
+            active_decoder,
+            stopping: true,
+        };
+        let action = |already_disabled,
+                      vk_video_enabled,
+                      from_vk_decode,
+                      browse,
+                      streams: &[VulkanRecoveryStream<'_>]| {
+            vulkan_device_lost_action(&VulkanRecoveryFacts {
+                already_disabled,
+                vk_video_enabled,
+                from_vk_decode,
+                browse,
+                streams,
+            })
+        };
+        assert_eq!(
+            action(
+                false,
+                true,
+                false,
+                false,
+                &[s(true, false, "native-vulkan")]
+            ),
+            Recover
+        );
+        assert_eq!(
+            action(false, true, false, false, &[s(true, false, "")]),
+            Recover
+        );
+        assert_eq!(
+            action(false, true, true, false, &[s(true, false, "native-vaapi")]),
+            Recover
+        );
+        assert_eq!(
+            action(false, true, false, false, &[s(true, false, "native-vaapi")]),
+            Propagate
+        );
+        assert_eq!(
+            action(
+                false,
+                true,
+                false,
+                false,
+                &[s(true, false, "native-d3d11va")]
+            ),
+            Propagate
+        );
+        assert_eq!(
+            action(false, true, false, false, &[s(true, false, "software")]),
+            Propagate
+        );
+        assert_eq!(
+            action(true, true, true, false, &[s(true, false, "native-vulkan")]),
+            Propagate
+        );
+        assert_eq!(
+            action(
+                false,
+                false,
+                true,
+                false,
+                &[s(true, false, "native-vulkan")]
+            ),
+            Propagate
+        );
+        assert_eq!(action(false, true, true, false, &[]), Propagate);
+        assert_eq!(
+            action(false, true, true, false, &[s(false, true, "native-vulkan")]),
+            Propagate
+        );
+        assert_eq!(
+            action(false, true, true, false, &[s(false, true, "")]),
+            Propagate
+        );
+        assert_eq!(
+            action(false, true, true, false, &[s(false, false, "software")]),
+            Propagate
+        );
+        // Split-screen: never strip Vulkan Video from a side pinned to Vulkan.
+        assert_eq!(
+            action(
+                false,
+                true,
+                false,
+                true,
+                &[
+                    s(false, true, "native-vulkan"),
+                    s(true, false, "native-vulkan")
+                ]
+            ),
+            Propagate
+        );
+        assert_eq!(
+            action(
+                false,
+                true,
+                true,
+                true,
+                &[
+                    s(false, true, "native-vulkan"),
+                    s(true, false, "native-vulkan")
+                ]
+            ),
+            Propagate
+        );
+        // Split-screen: a non-Vulkan pin (e.g. software) does not block recovery for an auto Vulkan side.
+        assert_eq!(
+            action(
+                false,
+                true,
+                false,
+                true,
+                &[s(false, false, "software"), s(true, false, "native-vulkan")]
+            ),
+            Recover
+        );
+        // Split-screen cross-product: a non-Vulkan pin paired with an auto VAAPI stream must NOT
+        // trigger presenter-side recovery when the fault was not from Vulkan decode.
+        assert_eq!(
+            action(
+                false,
+                true,
+                false,
+                true,
+                &[
+                    s(false, false, "native-vaapi"),
+                    s(true, false, "native-vaapi")
+                ]
+            ),
+            Propagate
+        );
+        // User ended the stream during a Vulkan hang: clean exit in single-session mode, empty
+        // presenter rebuild in console mode.
+        assert_eq!(
+            action(
+                false,
+                true,
+                true,
+                false,
+                &[stopping(true, false, "native-vulkan")]
+            ),
+            CleanExit
+        );
+        assert_eq!(
+            action(false, true, false, false, &[stopping(true, false, "")]),
+            CleanExit
+        );
+        assert_eq!(
+            action(
+                false,
+                true,
+                true,
+                true,
+                &[stopping(true, false, "native-vulkan")]
+            ),
+            Recover
+        );
+        // User ended a software stream and presenter lost device unrelated to Vulkan Video.
+        assert_eq!(
+            action(
+                false,
+                true,
+                false,
+                false,
+                &[stopping(true, false, "software")]
+            ),
+            Propagate
+        );
     }
 }

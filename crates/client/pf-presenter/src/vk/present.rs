@@ -2123,7 +2123,7 @@ mod tests {
         let exts = window.vulkan_instance_extensions().expect("extensions");
         let knobs = crate::knobs::read();
         let pref = super::super::PresentPref::default();
-        let mut p = Presenter::new(&window, &exts, pref, &knobs).expect("presenter");
+        let mut p = Presenter::new(&window, &exts, pref, &knobs, false).expect("presenter");
         // A headless surface offers no HDR10 colour space. The presenter's HDR mode takes its
         // formats from here, so it runs whole on the surface's own.
         p.hdr10_format = Some(p.targets.format);

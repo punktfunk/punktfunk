@@ -182,6 +182,10 @@ pub fn leave_line(shortcuts: &Shortcuts, device: Device) -> Option<String> {
 pub trait Overlay {
     fn init(&mut self, shared: &SharedDevice) -> anyhow::Result<()>;
 
+    /// Drop Vulkan resources bound to the presenter's `SharedDevice` while preserving UI state,
+    /// before the presenter tears down and rebuilds on a new device.
+    fn release_gpu(&mut self) {}
+
     /// A side opened: its console starts at home.
     fn open_side(&mut self, _side: SideId) {}
 

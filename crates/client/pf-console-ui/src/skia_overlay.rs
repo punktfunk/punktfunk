@@ -500,14 +500,25 @@ impl Side {
 }
 
 impl Drop for SkiaOverlay {
-    /// The run loop quiesces the queue before drop. Views + Skia surfaces (which
-    /// free their VkImages) can then go. The loop takes the slots here, so their surfaces
-    /// drop before `gpu` (declared first) drops the DirectContext.
     fn drop(&mut self) {
+        self.release_gpu();
+    }
+}
+
+impl Overlay for SkiaOverlay {
+    fn release_gpu(&mut self) {
+        // Drop backdrop offscreen surfaces/images before flushing and dropping `DirectContext`
+        // so no GPU-backed Skia objects outlive the presenter's `VkDevice`.
+        for side in &mut self.sides {
+            if let Some(shell) = &mut side.shell {
+                shell.release_gpu();
+            }
+            side.drew = None;
+        }
         if let Some(gpu) = &mut self.gpu {
             for slot in self.slots.iter_mut().flat_map(Option::take) {
-                // SAFETY: the view belongs to this slot and the overlay is being dropped, so no
-                // further recording can reference it; the flush/submit + queue guard below is what
+                // SAFETY: the view belongs to this slot and GPU resources are being released, so
+                // no further recording can reference it; the flush/submit + queue guard below
                 // retires any work that still could.
                 unsafe { gpu.device.destroy_image_view(slot.view, None) };
                 drop(slot.surface);
@@ -515,10 +526,11 @@ impl Drop for SkiaOverlay {
             let _q = gpu.queue_lock.guard(); // queue external sync vs FFmpeg's pump
             let _ = gpu.context.flush_and_submit();
         }
+        self.gpu = None;
+        self.current = 0;
+        self.compact_drew = false;
     }
-}
 
-impl Overlay for SkiaOverlay {
     fn init(&mut self, shared: &SharedDevice) -> Result<()> {
         // Skia resolves Vulkan entry points through us (same ash dispatch). The
         // DirectContext bakes the table in `make_vulkan`; this closure dies with `init`.
@@ -1014,7 +1026,7 @@ impl SkiaOverlay {
             skia_safe::AlphaType::Premul,
             None,
         );
-        let mut surface = gpu::surfaces::render_target(
+        let mut surface = match gpu::surfaces::render_target(
             &mut gpu.context,
             gpu::Budgeted::No,
             &info,
@@ -1023,8 +1035,14 @@ impl SkiaOverlay {
             None,
             false,
             None,
-        )
-        .context("Skia render-target surface")?;
+        ) {
+            Some(s) => s,
+            None if gpu.context.abandoned() => {
+                return Err(anyhow::Error::new(avk::Result::ERROR_DEVICE_LOST)
+                    .context("Skia render-target surface"));
+            }
+            None => anyhow::bail!("Skia render-target surface"),
+        };
         let texture = gpu::surfaces::get_backend_texture(
             &mut surface,
             skia_safe::surface::BackendHandleAccess::FlushRead,
