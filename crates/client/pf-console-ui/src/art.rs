@@ -8,6 +8,7 @@ use skia_safe::{Data, Image};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+#[cfg(not(target_family = "wasm"))]
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
@@ -132,6 +133,7 @@ pub(crate) const DECODE_QUEUE: usize = 16;
 
 /// One thread that runs `run` on each job sent to it, in order: started with the first job and
 /// stopped with its owner.
+#[cfg(not(target_family = "wasm"))]
 struct Worker<J, D> {
     run: fn(J) -> D,
     #[cfg_attr(test, allow(dead_code))]
@@ -141,6 +143,7 @@ struct Worker<J, D> {
     ready: Vec<D>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl<J: Send + 'static, D: Send + 'static> Worker<J, D> {
     fn new(run: fn(J) -> D) -> Self {
         Worker {
@@ -182,6 +185,37 @@ impl<J: Send + 'static, D: Send + 'static> Worker<J, D> {
         #[cfg(not(test))]
         let out = (self.ends.as_ref()).map_or_else(Vec::new, |(_, rx)| rx.try_iter().collect());
         out
+    }
+}
+
+#[cfg(target_family = "wasm")]
+use Unthreaded as Worker;
+
+/// The worker of a browser page, which has no thread to start: a job waits until a call of
+/// [`Self::done`] runs it, in the order they were sent. Those that still wait go with the owner.
+#[cfg(any(test, target_family = "wasm"))]
+struct Unthreaded<J, D> {
+    run: fn(J) -> D,
+    waits: VecDeque<J>,
+}
+
+#[cfg(any(test, target_family = "wasm"))]
+impl<J, D> Unthreaded<J, D> {
+    fn new(run: fn(J) -> D) -> Self {
+        let waits = VecDeque::new();
+        Unthreaded { run, waits }
+    }
+
+    fn send(&mut self, job: J) {
+        self.waits.push_back(job);
+    }
+
+    /// Runs the job that has waited longest. Its owner calls this once a frame.
+    fn done(&mut self) -> Vec<D> {
+        // One decode a frame on the page's only thread is the limit: a large picture drops frames.
+        // To lift it, let the browser decode off that thread and hand over the pixels, as
+        // `LibraryShared::push_decoded` takes a cover's.
+        self.waits.pop_front().map(self.run).into_iter().collect()
     }
 }
 
@@ -598,4 +632,34 @@ pub(crate) fn art_to_evict(
         .take(live.len() - held)
         .map(|(_, id)| id.clone())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// A browser page has no threads: each call runs one job, the one sent first, and the jobs that
+    /// wait go with their owner.
+    #[test]
+    fn a_worker_without_a_thread_runs_one_job_a_call() {
+        let ran = Rc::new(Cell::new(0));
+        let mut worker = Unthreaded::new(|(job, ran): (u32, Rc<Cell<u32>>)| {
+            ran.set(ran.get() + 1);
+            job
+        });
+        for job in 1..=3 {
+            worker.send((job, ran.clone()));
+        }
+        assert_eq!(ran.get(), 0, "a job waits for its call");
+        for job in 1..=3 {
+            assert_eq!(worker.done(), [job]);
+            assert_eq!(ran.get(), job, "one job a call");
+        }
+        assert!(worker.done().is_empty());
+
+        worker.send((4, ran.clone()));
+        drop(worker);
+        assert_eq!((ran.get(), Rc::strong_count(&ran)), (3, 1));
+    }
 }
