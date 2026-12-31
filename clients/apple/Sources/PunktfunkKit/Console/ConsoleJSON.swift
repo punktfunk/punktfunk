@@ -572,8 +572,8 @@ public enum ConsoleJSON {
 
     /// One `LibraryGame` — the desktop service's `to_model` mapping. Without `stats` the Recent
     /// and Most played sorts fall back to host order. `overrides` only when the host set some, and
-    /// `age_ratings` only when the title has one. `art` only when the host names a wide picture,
-    /// header or logo: a page asks for one of those by it.
+    /// `age_ratings` only when the title has one. `art` holds each picture the host names, and is
+    /// left out when it names none: the shell shows such a title by its name.
     private static func libraryGame(_ g: GameEntry) -> [String: Any] {
         var row: [String: Any] = [
             "id": g.id, "title": g.title, "store": g.store,
@@ -602,13 +602,11 @@ public enum ConsoleJSON {
             row["age_ratings"] = ratings.map(\.name)
         }
         var art: [String: String] = [:]
+        art["portrait"] = g.art.portrait
         art["hero"] = g.art.hero
         art["header"] = g.art.header
         art["logo"] = g.art.logo
-        if !art.isEmpty {
-            art["portrait"] = g.art.portrait
-            row["art"] = art
-        }
+        if !art.isEmpty { row["art"] = art }
         return row
     }
 

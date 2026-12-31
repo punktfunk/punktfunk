@@ -527,6 +527,19 @@ final class ConsoleJSONTests: XCTestCase {
                            "gamepad": "dualsense"}}
             """#.utf8))
         try check("GamesPush", 1, ConsoleJSON.libraryGames(fetch, [cyberpunk]))
+        let portal = try JSONDecoder().decode(GameEntry.self, from: Data(#"""
+            {"id": "steam:620", "store": "steam", "title": "Portal 2",
+             "art": {"portrait": "https://10.0.0.2:47990/p.jpg",
+                     "hero": "https://10.0.0.2:47990/h.jpg",
+                     "header": "https://cdn.example/w.jpg", "logo": "https://cdn.example/l.png"}}
+            """#.utf8))
+        try check("GamesPush", 2, ConsoleJSON.libraryGames(fetch, [portal]))
+        // A cover alone is written too. `dota` above has no picture, and its row no `art`.
+        let doom = try JSONDecoder().decode(GameEntry.self, from: Data(#"""
+            {"id": "custom:doom", "store": "custom", "title": "Doom",
+             "art": {"portrait": "https://10.0.0.2:47990/doom.jpg"}}
+            """#.utf8))
+        try check("GamesPush", 3, ConsoleJSON.libraryGames(fetch, [doom]))
         let downloads = [
             HostDownload(
                 appID: "steam:570", state: "downloading", doneBytes: 1_048_576,

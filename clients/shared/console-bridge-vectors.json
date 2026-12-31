@@ -97,6 +97,9 @@
       ]},
       {"req": {"host": "ab12", "epoch": 3}, "games": [
         {"id": "steam:620", "title": "Portal 2", "store": "steam", "launcher": false, "icon": "", "platform": null, "developer": null, "year": null, "genres": [], "stats": null, "running": false, "install": null, "art": {"portrait": "https://10.0.0.2:47990/p.jpg", "hero": "https://10.0.0.2:47990/h.jpg", "header": "https://cdn.example/w.jpg", "logo": "https://cdn.example/l.png"}}
+      ]},
+      {"req": {"host": "ab12", "epoch": 3}, "games": [
+        {"id": "custom:doom", "title": "Doom", "store": "custom", "launcher": false, "icon": "", "platform": null, "developer": null, "year": null, "genres": [], "stats": null, "running": false, "install": null, "art": {"portrait": "https://10.0.0.2:47990/doom.jpg"}}
       ]}
     ],
     "DownloadsPush": [

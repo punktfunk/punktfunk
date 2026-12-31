@@ -164,6 +164,8 @@ class ConsoleBridgeVectorTest {
             ),
         )
         assertWrites("GamesPush", 2, ConsoleJson.libraryGames(fetch, listOf(portal)))
+        val doom = GameEntry("custom:doom", "custom", "Doom", Artwork("https://10.0.0.2:47990/doom.jpg", null, null))
+        assertWrites("GamesPush", 3, ConsoleJson.libraryGames(fetch, listOf(doom)))
         val downloads = listOf(
             Download(
                 "steam:570", "downloading", doneBytes = 1_048_576, totalBytes = 4_194_304,
