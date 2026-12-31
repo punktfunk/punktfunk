@@ -641,6 +641,7 @@
 	"launch_nothing_to_run": "Impossibile avviare {title} — questo host non aveva nulla da eseguire",
 	"launch_seat_steam_missing": "Impossibile avviare {title} — questo desktop non ha ancora la sua copia di Steam",
 	"launch_shared_screen": "Impossibile avviare quel gioco — questo schermo è condiviso e il gioco lo sceglie il primo dispositivo che si connette",
+	"launch_steam_game_running": "Impossibile avviare {title} — su questo schermo è ancora in esecuzione un gioco di Steam. Chiudilo, poi avvia di nuovo questo gioco.",
 	"launch_title_age_limit": "Impossibile avviare il gioco: il limite di età di questo profilo non lo consente",
 	"launch_title_not_in_library": "Impossibile avviare quel gioco — non è più nella libreria di questo host",
 	"launch_title_not_on_desktop": "Impossibile avviare quel gioco — su questo desktop mancano il suo emulatore, il launcher o i file di gioco",

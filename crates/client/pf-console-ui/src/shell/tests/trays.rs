@@ -245,13 +245,13 @@ fn the_words_over_the_legend_stand_on_the_tray_of_every_page() {
     }
 }
 
-/// What scrolls on under the legend is fully blurred from the top edge of the legend's capsule down, on a
-/// wide screen and on a phone with a bar of its own at the foot. Over the capsule the blur sets in where
-/// the tray does, with nothing.
+/// Where a page has words over the legend, what scrolls on under both is fully blurred from the top edge
+/// of the legend's capsule down, also on a phone with a bar of its own at the foot. Over the capsule the
+/// blur sets in where the tray does, with nothing.
 #[test]
-fn the_legend_lies_on_the_full_blur() {
+fn words_over_the_legend_lie_on_the_full_blur() {
     let fonts = crate::theme::build_fonts().unwrap();
-    for ((w, h), foot) in [((1280, 800), 0.0), ((390, 844), 0.0), ((390, 844), 34.0)] {
+    for ((w, h), foot) in [((710, 800), 0.0), ((390, 844), 0.0), ((390, 844), 34.0)] {
         let viewport = crate::console::Viewport {
             width: w,
             height: h,
@@ -289,6 +289,122 @@ fn the_legend_lies_on_the_full_blur() {
         assert!(at(starts + 1.0) < 1.0 && at(starts - 1.0) == 0.0);
         assert!(at((starts + top) / 2.0) < 0.6 * full, "it grows on the way");
     }
+}
+
+/// Of two pages that both have words over the legend, one takes the place of the other on a blur that stays.
+/// It goes with a page that has none, and comes back with one that has.
+#[test]
+fn the_blur_at_the_foot_stays_between_pages_with_words() {
+    let d = Dump::blind((780, 1688), Some(2.0));
+    let mut surface = d.surface();
+    let mut s = settings("violet");
+    draw(&mut s, &d, &mut surface, 60);
+    let mut walk = |s: &mut Shell| -> Vec<f32> {
+        let frame = |_| {
+            draw(s, &d, &mut surface, 1);
+            s.blur.get().words
+        };
+        (0..90).map(frame).collect()
+    };
+    s.push_screen(preset());
+    assert_eq!(walk(&mut s), [1.0; 90]);
+    s.push_screen(licences());
+    let goes = walk(&mut s);
+    assert!(
+        goes.is_sorted_by(|a, b| a >= b) && goes[89] == 0.0,
+        "{goes:?}"
+    );
+    s.handle_menu(MenuEvent::Back);
+    let comes = walk(&mut s);
+    assert!(comes.is_sorted() && comes[89] == 1.0, "{comes:?}");
+}
+
+/// The legend alone asks for no blur: covers that run on under it are sharp down to the edge of the screen,
+/// over the capsule and beside it. The line that a page has at its foot brings the blur, which goes with it.
+#[test]
+fn covers_run_on_sharp_under_the_legend() {
+    use super::games::{games, tell};
+    use crate::screens::library::Msg;
+    let d = Dump::probe(SIZE, None);
+    let (mut s, _console) = games(&d, 300, "grid");
+    let (blind, mut surface) = (d.unseen(), d.surface());
+    let mut frame = |s: &mut Shell| {
+        draw(s, &blind, &mut blind.surface(), 90);
+        crate::render::frame_begins();
+        draw(s, &d, &mut surface, 1);
+        surface.image_snapshot()
+    };
+    let below = |s: &Shell| {
+        let from = (SIZE.1 as f64 - 2.5 * BOTTOM_BAND * s.last_k) as i32;
+        let blur = (from..SIZE.1).map(|y| crate::blur::sigma_at((SIZE.0 / 2, y)));
+        blur.fold(0.0, f32::max)
+    };
+    frame(&mut s);
+    tell(&mut s, Msg::Letter(3));
+    let shot = frame(&mut s);
+    assert_eq!(below(&s), 0.0);
+    let Some(Screen::Library(page)) = s.stack.last() else {
+        panic!("Games is up")
+    };
+    let legend = s.picture.place("legend").expect("it stands");
+    let map = shot.peek_pixels().unwrap();
+    // How much of the light changes from one pixel to the next at the side of a cover.
+    let step = |x: f32, y: f32| {
+        let light = |x: i32| f32::from(map.get_color((x, y as i32)).g());
+        let all: Vec<f32> = (-6..6).map(|i| light(x as i32 + i)).collect();
+        all.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    };
+    let covers = (0..60).filter_map(|i| page.peek().stands(&format!("more:{i}")));
+    let low = covers.filter(|c| c.top < legend.top - 20.0 && c.bottom > legend.bottom);
+    let mut met = [0, 0];
+    for cover in low {
+        let beside = cover.right > legend.right + 20.0;
+        for y in [legend.top - 4.0, legend.center_y()] {
+            if y < legend.top || beside {
+                met[usize::from(y > legend.top)] += 1;
+                assert!(step(cover.right, y) > 12.0, "{cover:?} at {y}");
+            }
+        }
+    }
+    assert!(met[0] > 0 && met[1] > 0, "{met:?}");
+
+    let list = s.library.snapshot().games.to_vec();
+    s.library.set_games_cached(&s.library.req(), list.clone());
+    frame(&mut s);
+    assert!(below(&s) > 13.9, "{}", below(&s));
+    s.library.set_games(&s.library.req(), list);
+    frame(&mut s);
+    assert_eq!(below(&s), 0.0);
+}
+
+/// Home on a phone on its side, inside its safe area: no blur is on the facts under the title in focus, nor
+/// on the heading of the next row.
+#[test]
+fn homes_facts_are_sharp_on_a_phone_on_its_side() {
+    let size = (2868, 1320);
+    let d = Dump::blind(size, Some(2.25));
+    let (mut s, _console) = super::home::with_titles(&d, &[]);
+    let sides = crate::console::Insets {
+        left: 186.0,
+        right: 186.0,
+        bottom: 60.0,
+        ..Default::default()
+    };
+    let viewport = crate::console::Viewport {
+        insets: sides,
+        ..d.viewport()
+    };
+    let fonts = crate::theme::test_fonts(&[]);
+    let mut surface = d.surface();
+    for _ in 0..60 {
+        crate::render::frame_begins();
+        let pref = Some(GamepadPref::Xbox360);
+        s.render_in(surface.canvas(), &viewport, &fonts, Some("Pad"), pref, &[]);
+    }
+    let blur = (size.1 / 2..size.1).map(|y| crate::blur::sigma_at((size.0 / 2, y)));
+    assert_eq!(blur.fold(0.0, f32::max), 0.0);
 }
 
 /// The five sizes that the console is judged at, with their scales.

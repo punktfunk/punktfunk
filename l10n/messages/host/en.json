@@ -704,6 +704,7 @@
 	"launch_nothing_to_run": "Couldn't start {title} — this host had nothing to run for it",
 	"launch_seat_steam_missing": "Couldn't start {title} — this desktop doesn't have its own copy of Steam yet",
 	"launch_shared_screen": "Couldn't start that game — this screen is shared, and the first device to connect picks the game",
+	"launch_steam_game_running": "Couldn't start {title} — a Steam game is still running on this screen. Quit the Steam game, then start this one again.",
 	"launch_title_age_limit": "Couldn't start that game — it's outside this profile's age limit",
 	"launch_title_not_in_library": "Couldn't start that game — it isn't in this host's library anymore",
 	"launch_title_not_on_desktop": "Couldn't start that game — this desktop doesn't have its emulator, launcher or game files",

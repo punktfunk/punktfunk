@@ -532,7 +532,8 @@ impl Shell {
         let surface = Rect::from_xywh(-insets[0], -insets[1], safe.full.0, safe.full.1);
         // What a screen says of itself can change as it is laid out, and is right in the same frame.
         let mut over_foot = Vec::new();
-        // The blur is whole from the top edge of the legend down, where the page has one.
+        // From the top edge of the legend down a tray at the foot is whole. The row in focus stays as
+        // far from the foot where there is none.
         let legend = match bare {
             true => 0.0,
             false => legend_top(w / k) + TRAY_RAMP - legends.band,
@@ -568,7 +569,7 @@ impl Shell {
                 screen.view_mut().lay(room, k, dt, fonts, &mut ctx);
             }
         }
-        let asks = on.iter().zip(over_foot).map(|((key, screen), over)| {
+        let asks = on.iter().zip(&over_foot).map(|((key, screen), over)| {
             let (top, foot) = screen.trays();
             ((top, foot + over), picture.strength(*key))
         });
@@ -580,21 +581,35 @@ impl Shell {
             picture.covered()
         };
         let (mut on_picture, mut scrolled) = (0.0_f32, 0.0_f32);
-        for (key, stands) in &on {
+        let (mut all, mut words) = (0.0_f32, 0.0_f32);
+        for ((key, stands), over) in on.iter().zip(&over_foot) {
             let there = picture.strength(*key);
             if stands.on_picture() {
                 on_picture = on_picture.max(there);
             }
             let (screen, own) = picture.runs_on(*key);
             scrolled = scrolled.max(screen.past[0] * there);
+            all += there;
+            if *over > 0.0 || screen.over[1] > 0.0 {
+                words += there;
+            }
             covered = covered.max(own * f64::from(there));
         }
-        // It goes with the picture, which fades in and out on a page that stays.
-        let was = f64::from(self.blur.get().picture);
+        // It goes with the picture, which fades in and out on a page that stays, as its words do.
+        let was = self.blur.get();
+        let eased = |was: f32, to: f32, tau| {
+            let now = approach(was.into(), to.into(), dt, tau) as f32;
+            if (now - to).abs() < 0.001 {
+                to
+            } else {
+                now
+            }
+        };
         self.blur.set(TrayBlur {
             strength: 1.0 - covered as f32,
-            picture: approach(was, on_picture.into(), dt, fade::FIELD) as f32,
+            picture: eased(was.picture, on_picture, fade::FIELD),
             scrolled,
+            words: eased(was.words, words / all.max(f32::MIN_POSITIVE), fade::STATE),
         });
         canvas.save();
         canvas.translate((insets[0], insets[1]));

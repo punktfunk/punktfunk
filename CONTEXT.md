@@ -578,7 +578,8 @@ clear the ones before it: it stands beside them, or under them where it would co
 
 **Shell tray**: a band at the top or the bottom of the screen that blurs what a list runs on to there,
 so that words over it can be read. The shell draws it. It is the page, blurred, and has no colour of its
-own on any background. The keys of a keyboard stand on a tray of their own.
+own on any background. At the bottom one stands only where a page has words over its list: the legend can
+be read on its own ground. The keys of a keyboard stand on a tray of their own.
 
 **Sheet tray**: a shell tray's band inside a sheet, at the top or the bottom of its card. A list with
 more rows than its sheet has room for runs on to the edges of the card, and its rows are blurred behind

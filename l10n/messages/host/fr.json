@@ -641,6 +641,7 @@
 	"launch_nothing_to_run": "Impossible de lancer {title} — cet hôte n’avait rien à exécuter pour ce jeu",
 	"launch_seat_steam_missing": "Impossible de lancer {title} — ce bureau n’a pas encore sa propre copie de Steam",
 	"launch_shared_screen": "Impossible de lancer ce jeu — cet écran est partagé, et c’est le premier appareil connecté qui choisit le jeu",
+	"launch_steam_game_running": "Impossible de lancer {title} — un jeu Steam est encore en cours sur cet écran. Quittez-le, puis relancez ce jeu.",
 	"launch_title_age_limit": "Impossible de lancer ce jeu — la limite d’âge de ce profil ne l’autorise pas",
 	"launch_title_not_in_library": "Impossible de lancer ce jeu — il ne figure plus dans la bibliothèque de cet hôte",
 	"launch_title_not_on_desktop": "Impossible de lancer ce jeu — ce bureau n’a pas son émulateur, son lanceur ni ses fichiers de jeu",
