@@ -641,6 +641,7 @@
 	"launch_nothing_to_run": "No se pudo iniciar {title}: este host no tenía nada que ejecutar",
 	"launch_seat_steam_missing": "No se pudo iniciar {title}: este escritorio aún no tiene su propia copia de Steam",
 	"launch_shared_screen": "No se pudo iniciar ese juego — esta pantalla es compartida y el primer dispositivo que se conectó elige el juego",
+	"launch_steam_game_running": "No se pudo iniciar {title}: en esta pantalla todavía hay un juego de Steam en marcha. Ciérralo y vuelve a iniciar este juego.",
 	"launch_title_age_limit": "No se pudo iniciar ese juego: supera el límite de edad de este perfil",
 	"launch_title_not_in_library": "No se pudo iniciar ese juego: ya no está en la biblioteca de este host",
 	"launch_title_not_on_desktop": "No se pudo iniciar ese juego: este escritorio no tiene su emulador, su lanzador ni los archivos del juego",
