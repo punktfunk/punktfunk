@@ -7,6 +7,7 @@ use super::title::on_home;
 use super::*;
 use crate::screens::settings::rows::{RowId, Section};
 use crate::textprobe;
+use crate::theme::corner;
 use skia_safe::{Contains, RoundOut, Surface};
 
 const ROW: &str = "CustomSize";
@@ -89,6 +90,80 @@ fn an_open_row_covers_the_words_under_it() {
         );
         let edge = map.windows(2).map(|w| (w[0] - w[1]).abs()).max();
         assert!(edge.unwrap() <= 6, "{palette} {reduced}: {map:?}");
+    }
+}
+
+/// The editor of a key combination, which starts on the row that asks for its key.
+fn on_key(d: &Dump) -> (Shell, ConsoleShared) {
+    let editor = crate::screens::key_combo_editor::KeyComboEditorScreen::new;
+    let (mut s, console) = on_home(d, &[], false);
+    s.push_screen(Screen::KeyComboEditor(crate::view::Hosted::of(editor(
+        None,
+        Default::default(),
+    ))));
+    draw(&mut s, d, &mut d.surface(), 60);
+    (s, console)
+}
+
+/// The blur of the list runs on from the row to the keys: it grows as the two come to each other and goes
+/// as they part. While they stand no line has an edge that shows between them or beside the round corners
+/// of the keys.
+#[test]
+fn nothing_of_the_list_is_sharp_between_a_row_and_its_keys() {
+    for (size, first, names) in [
+        ((1280, 800), "key 0 0", false),
+        ((1920, 1080), "key 0 0", false),
+        ((1920, 1080), "key escape", true),
+    ] {
+        let d = Dump::probe(size, None);
+        let (mut s, _console) = match names {
+            true => on_key(&d.unseen()),
+            false => on_size(&d, false),
+        };
+        s.handle_menu(MenuEvent::Confirm);
+        let k = d.k() as f32;
+        // The keys start so far over the first of them.
+        let stand = |s: &Shell| {
+            let [row, key] = ["lifted", first].map(|id| place(s, id).unwrap());
+            (row, key.top - 8.0 * k)
+        };
+        // How the list blurs in the middle between the two.
+        let between = |s: &mut Shell| {
+            crate::blur::frame_begins();
+            draw(s, &d.unseen(), &mut d.unseen().surface(), 1);
+            let (row, keys) = stand(s);
+            let y = (row.bottom + keys) / 2.0;
+            crate::blur::sigma_at((row.center_x() as i32, y as i32))
+        };
+        let mut was = 0.0;
+        for i in 0..60 {
+            let now = between(&mut s);
+            assert!(now >= was - k, "{size:?} {i}: {was} {now}");
+            was = now;
+        }
+        assert!(was > 25.0 * k, "{size:?}: {was}");
+        let mut surface = d.surface();
+        draw(&mut s, &d, &mut surface, 1);
+        let (row, keys) = stand(&s);
+        let mut smooth = |from: f32, to: f32, y: f32| {
+            let line = Rect::new(from.ceil(), y.ceil(), to.floor(), y.ceil() + 1.0);
+            let line = part(&mut surface, line);
+            let edge = line.windows(2).map(|w| (w[0] - w[1]).abs()).max();
+            assert!(edge.unwrap() <= 6, "{size:?} {y}: {line:?}");
+        };
+        for y in 2..(keys - row.bottom) as i32 - 1 {
+            let round = corner::BLOCK as f32 * k;
+            let y = row.bottom + y as f32;
+            smooth(row.left + round, row.right - round, y);
+        }
+        for y in [3.0, 5.0] {
+            let round = 6.0 * k;
+            smooth(row.left + 1.0, row.left + round, keys + y * k);
+            smooth(row.right - round, row.right - 1.0, keys + y * k);
+        }
+        s.handle_menu(MenuEvent::Back);
+        let now = between(&mut s);
+        assert!(now > was / 2.0, "{size:?}: {was} {now} as it leaves");
     }
 }
 

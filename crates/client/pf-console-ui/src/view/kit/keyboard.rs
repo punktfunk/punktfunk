@@ -69,6 +69,10 @@ impl Keyed {
 /// and a notch under its page, and until its shadow has left too.
 const UNDER: f64 = 240.0;
 
+/// How near a row and its keys come to each other, design units, before the list between them blurs. The
+/// blur is whole where they stand.
+const NEAR: f64 = 160.0;
+
 /// The row that keys are for, lifted out of its list to stand over them, as wide as their tray. It goes
 /// back there as they leave.
 #[component]
@@ -99,7 +103,7 @@ pub(super) fn Lifted(row: RowSpec, width: f64, #[props(default)] dots: bool) -> 
 }
 
 /// A row of a list on its way to the keys and over them: as it is in the list in focus, and on a blur
-/// of what it passes.
+/// of what it passes. The blur runs on under the space to the keys and under their round corners.
 #[derive(PartialEq)]
 struct Aloft(Line);
 
@@ -112,11 +116,18 @@ impl Painter for Aloft {
         self.0.reads_clock(reduced)
     }
 
-    fn ground(&self, canvas: &Canvas, ui: &Frame, rect: Rect, k: f64, _: &Look) {
+    fn ground(&self, canvas: &Canvas, ui: &Frame, rect: Rect, k: f64, look: &Look) {
+        if let Some(far) = look.to_sheet {
+            let share = 1.0 - (f64::from(far) / k - SLOT_GAP) / NEAR;
+            let [row, keys] = [corner::BLOCK, corner::CARD].map(|round| (round * k) as f32);
+            let (top, foot) = (rect.bottom - row, rect.bottom + far + keys);
+            let gap = Rect::new(rect.left, top, rect.right, foot);
+            surface::under_row(canvas, ui, gap, 0.0, share.clamp(0.0, 1.0), k);
+        }
         // The blur covers the words that lie there.
         #[cfg(test)]
         crate::textprobe::layer();
-        surface::under_row(canvas, ui, rect, corner::BLOCK, k);
+        surface::under_row(canvas, ui, rect, corner::BLOCK, 1.0, k);
         plate_on(canvas, ui, rect, corner::BLOCK, 1.0, k);
     }
 

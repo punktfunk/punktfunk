@@ -219,6 +219,9 @@ pub(crate) struct Look<'a> {
     /// What of it is on its way from page to page, so that it leaves that out ([`Lends`]).
     pub(crate) lent: [bool; 3],
     pub(crate) swap: Option<Swap<'a>>,
+    /// How far under it the next sheet starts, px, for what is lifted out of its place to stand over
+    /// that ([`Attr::Lifts`]).
+    pub(crate) to_sheet: Option<f32>,
     /// The time, seconds ([`Tree::clock`]), and how long the node has been there: 0 in its first
     /// frame. Both stay 0 for a painter that does not say it reads them ([`Painter::reads_clock`]).
     pub(crate) t: f64,
@@ -251,6 +254,7 @@ impl Look<'_> {
         numbers: &[],
         lent: [false; 3],
         swap: None,
+        to_sheet: None,
         t: 0.0,
         age: 0.0,
     };
