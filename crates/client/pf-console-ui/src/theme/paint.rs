@@ -2,7 +2,7 @@
 //! gradient and blur paints built on them. Skia's `Paint::new` leaves anti-aliasing off, so
 //! every paint in the crate comes from here. Holds no ink and no frame state.
 
-use skia_safe::{gradient, Canvas, Color4f, MaskFilter, Paint, Point, Rect, TileMode};
+use skia_safe::{gradient, BlendMode, Canvas, Color4f, MaskFilter, Paint, Point, Rect, TileMode};
 
 /// Anti-aliased fill. Skia's `Paint::new` defaults `fAntiAlias` off, so a
 /// bare constructor hard-steps every round-rect and glyph.
@@ -110,10 +110,20 @@ thread_local! {
 
 /// `Canvas::save_layer_alpha_f` with [`layer_flags`].
 pub fn save_layer_alpha(canvas: &Canvas, bounds: impl Into<Option<Rect>>, alpha: f32) -> usize {
+    save_layer_as(canvas, bounds, alpha, BlendMode::SrcOver)
+}
+
+/// [`save_layer_alpha`] that goes onto what is there by `mode`.
+pub fn save_layer_as(
+    canvas: &Canvas,
+    bounds: impl Into<Option<Rect>>,
+    alpha: f32,
+    mode: BlendMode,
+) -> usize {
     #[cfg(test)]
     LAYERS.set(LAYERS.get() + 1);
     let mut paint = layer();
-    paint.set_alpha_f(alpha);
+    paint.set_alpha_f(alpha).set_blend_mode(mode);
     let bounds = bounds.into();
     let mut rec = skia_safe::canvas::SaveLayerRec::default()
         .paint(&paint)

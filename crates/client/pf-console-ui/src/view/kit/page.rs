@@ -26,7 +26,7 @@ use crate::glyphs::{GlyphStyle, HintKey};
 use crate::render::{Look, Page, Painted, Painter};
 use crate::theme::{
     art_sampling, fill, is_short, pitch, shaded, size, space, surface, Fonts, Frame, Tone, Type,
-    Width, EDGE_INSET, EDGE_INSET_NARROW,
+    Width, EDGE_INSET, EDGE_INSET_NARROW, W,
 };
 use crate::view::prelude::*;
 #[cfg(test)]
@@ -911,8 +911,8 @@ impl Painter for Logo {
         true
     }
 
-    fn says(&self, _: f64) -> Option<String> {
-        Some(format!("logo {}", self.0 .0.unique_id()))
+    fn says(&self, _: f64) -> Option<(String, Option<W>)> {
+        Some((format!("logo {}", self.0 .0.unique_id()), None))
     }
 
     fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {

@@ -56,6 +56,15 @@ pub(crate) fn bare() -> bool {
     BARE.with(Cell::get)
 }
 
+/// What was recorded up to here, while words are laid that nobody sees. [`resume`] takes it back.
+pub(crate) fn pause() -> Option<Vec<Run>> {
+    RUNS.take()
+}
+
+pub(crate) fn resume(runs: Option<Vec<Run>>) {
+    RUNS.set(runs);
+}
+
 /// Starts recording on this thread.
 pub(crate) fn begin() {
     LAYER.with(|l| l.set(0));

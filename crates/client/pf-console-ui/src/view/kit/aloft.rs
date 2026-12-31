@@ -10,7 +10,7 @@ use super::page::Logo;
 use super::statement::Fitting;
 use crate::art::pictures::Named;
 use crate::render::{Align, Lends, Look, Painted, Painter, Pin};
-use crate::theme::{pitch, space, Fonts, Frame, Tone, Type, HALF_CAP};
+use crate::theme::{pitch, space, Fonts, Frame, Tone, Type, HALF_CAP, W};
 use crate::view::prelude::*;
 use crate::widgets::framed::{logo_room, Framed, Words, LEADING};
 use skia_safe::{Canvas, Rect};
@@ -137,7 +137,7 @@ impl<P: Painter> Painter for Silent<P> {
         self.0.is_words()
     }
 
-    fn says(&self, high: f64) -> Option<String> {
+    fn says(&self, high: f64) -> Option<(String, Option<W>)> {
         self.0.says(high)
     }
 
@@ -174,8 +174,8 @@ impl Painter for Name {
         true
     }
 
-    fn says(&self, _: f64) -> Option<String> {
-        Some(self.words.clone())
+    fn says(&self, _: f64) -> Option<(String, Option<W>)> {
+        Some((self.words.clone(), Some(self.style.weight)))
     }
 
     fn measure(&self, fonts: &Fonts, k: f64, _: Option<f32>) -> (f32, f32) {

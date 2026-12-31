@@ -23,8 +23,8 @@ use super::motion::{stands, Moved};
 use super::tree::{Kind, Scope, Tree};
 use super::{Axis, Look, Mounted, Painted, ScopeKey};
 use crate::anim::{springs, Spring, TRAY_C, TRAY_K};
-use crate::theme::{save_layer_alpha, Fonts, Frame};
-use skia_safe::{Canvas, Picture, PictureRecorder, RRect, Rect};
+use crate::theme::{save_layer_as, Fonts, Frame, W};
+use skia_safe::{BlendMode, Canvas, Picture, PictureRecorder, RRect, Rect};
 use std::cell::OnceCell;
 use taffy::{NodeId, TraversePartialTree};
 
@@ -86,7 +86,7 @@ struct Drawing {
     look: Look<'static>,
     /// How large its node is in its page, px, and what it says there ([`super::Painter::says`]).
     own: (f32, f32),
-    says: Option<String>,
+    says: Option<(String, Option<W>)>,
     /// Its node stands on what is dark on every palette ([`super::Attr::Dark`]).
     dark: bool,
     /// It is the ground of its page ([`Tree::is_ground`]).
@@ -121,15 +121,24 @@ impl Flight {
     }
 
     /// How strong drawing `i` is, 0–1. A picture goes over into the next one. Of two lines of words the one
-    /// is gone before the other shows: nobody can read both in one place.
+    /// is gone before the other shows: nobody can read both in one place. The same words in two weights turn
+    /// from the one into the other all the way, and the two add up to 1.
     fn shown(&self, i: usize) -> f64 {
-        let there = self.drawings[i].there.pos;
-        if !self.drawings[i].painted.painter.is_words() {
+        let (d, there) = (&self.drawings[i], self.drawings[i].there.pos);
+        if !d.painted.painter.is_words() {
             return there;
         }
-        let over = self.drawings[i + 1..].iter().map(|d| d.there.pos);
-        let over = over.fold(0.0, f64::max);
-        (2.0 * there - 1.0).max(0.0) * (1.0 - 2.0 * over).max(0.0)
+        let text = |d: &Drawing| d.says.as_ref().map(|says| says.0.clone());
+        let turns = |other: &Drawing| text(d).is_some_and(|t| Some(t) == text(other));
+        let comes = match self.drawings[..i].iter().any(turns) {
+            true => there,
+            false => (2.0 * there - 1.0).max(0.0),
+        };
+        let over = self.drawings[i + 1..].iter().map(|o| match turns(o) {
+            true => 1.0 - o.there.pos,
+            false => (1.0 - 2.0 * o.there.pos).max(0.0),
+        });
+        comes * over.product::<f64>()
     }
 
     /// Where it is drawn in this frame. The spring of a side runs past its goal, and nothing is
@@ -232,6 +241,29 @@ impl Flight {
         }
     }
 
+    /// Where the letters stand of words that turn from one weight into another: between the places that each
+    /// drawing has `noted`, by how strong it is. A page sets its letters closer than a cover, and heavy ones
+    /// are wider, so at their own places each would show twice. `None` where the drawings do not have the same
+    /// number of letters, as where one is cut short: then each keeps its own.
+    fn letters(&self, noted: impl Fn(&Drawing) -> Vec<f32>) -> Option<Vec<f32>> {
+        let mut all: Option<Vec<f32>> = None;
+        for (i, d) in self.drawings.iter().enumerate() {
+            let shown = self.shown(i) as f32;
+            if shown <= 0.0 {
+                continue;
+            }
+            let places = noted(d).into_iter().map(|x| x * shown);
+            all = Some(match all {
+                None => places.collect(),
+                Some(all) if all.len() == places.len() => {
+                    all.iter().zip(places).map(|(a, b)| a + b).collect()
+                }
+                Some(_) => return None,
+            });
+        }
+        all
+    }
+
     /// Draws it in a tree that fills `view` and has the time `t`.
     pub(super) fn draw(&self, canvas: &Canvas, with: With, k: f64, t: f64, view: Rect) {
         let picture = self.drawn.get_or_init(|| {
@@ -254,20 +286,24 @@ impl Flight {
             return;
         }
         let (rect, corner) = (self.rect(), self.now[4].pos as f32);
-        let layer = |strength: f64| {
-            let fades = strength < 0.999;
+        // Words that show in two weights at once are added up in a layer of their own: the one over the other
+        // would let the page show through both.
+        let words = self.to().painted.painter.is_words();
+        let show = (0..self.drawings.len()).filter(|i| self.shown(*i) > 0.0);
+        let adds = words && show.count() > 1;
+        let mode = match adds {
+            true => BlendMode::Plus,
+            false => BlendMode::SrcOver,
+        };
+        let layer = |strength: f64, mode: BlendMode| {
+            let fades = strength < 0.999 || adds;
             if fades {
-                save_layer_alpha(canvas, rect, strength.max(0.0) as f32);
+                save_layer_as(canvas, rect, strength.max(0.0) as f32, mode);
                 fonts.in_layer(true);
             }
             fades
         };
-        canvas.save();
-        if corner > 0.0 {
-            canvas.clip_rrect(RRect::new_rect_xy(rect, corner, corner), None, true);
-        }
-        let fades = layer(self.strength.pos);
-        for (i, d) in self.drawings.iter().enumerate() {
+        let draw = |d: &Drawing| {
             let painter = &d.painted.painter;
             let (t, age) = match painter.reads_clock(false) {
                 true => (t, d.look.age),
@@ -280,9 +316,21 @@ impl Flight {
                 age,
                 ..d.look
             };
-            let over = layer(self.shown(i));
             let ui = uis[usize::from(d.dark)];
             painter.paint_aloft(canvas, ui, fonts, rect, d.own, k, &look);
+        };
+        canvas.save();
+        if corner > 0.0 {
+            canvas.clip_rrect(RRect::new_rect_xy(rect, corner, corner), None, true);
+        }
+        let fades = layer(self.strength.pos, BlendMode::SrcOver);
+        let letters = adds.then(|| self.letters(|d| fonts.note_letters(|| draw(d))));
+        for (i, d) in self.drawings.iter().enumerate() {
+            let over = layer(self.shown(i), mode);
+            match letters.clone().flatten() {
+                Some(places) => fonts.letters_at(places, || draw(d)),
+                None => draw(d),
+            }
             if over {
                 canvas.restore();
                 fonts.in_layer(fades);

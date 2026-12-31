@@ -321,7 +321,7 @@ fn a_cover_flies_to_its_wait_and_back() {
 }
 
 /// What one frame has of the title in focus: each place of its wide picture, and each of its name, in type
-/// or as a logo.
+/// or as a logo. A name that turns into another weight is drawn in both, one on the other: the new one counts.
 fn pictured(s: &mut Shell, d: &Dump, title: &str) -> [Vec<Rect>; 2] {
     DREW.take();
     LOGOS.take();
@@ -329,7 +329,12 @@ fn pictured(s: &mut Shell, d: &Dump, title: &str) -> [Vec<Rect>; 2] {
     draw(s, d, &mut d.surface(), 1);
     let typed = textprobe::end().into_iter();
     let typed = typed.filter(|r| r.text == title).map(|r| (r.on, r.ink));
-    let names = typed.chain(LOGOS.take().into_iter().map(|l| (l.1, l.2)));
+    let mut typed: Vec<_> = typed.rev().collect();
+    typed.dedup_by(|old, new| (old.0.left - new.0.left).abs() < 1.0 && old.0.intersects(new.0));
+    let names = typed
+        .into_iter()
+        .rev()
+        .chain(LOGOS.take().into_iter().map(|l| (l.1, l.2)));
     let names = names.filter(|n| n.1 > 0.02).map(|n| n.0);
     let wide = DREW.take().into_iter();
     let wide = wide.filter(|p| p.0.width > p.0.height).map(|p| p.1);
@@ -698,6 +703,52 @@ fn a_name_goes_to_its_page_and_back_as_one() {
                 let (from, to) = (was[0].0, copies(&s, "name")[0].0);
                 assert!((from.top - to.top).abs() > 20.0, "{from:?} {to:?}");
             }
+        }
+    }
+}
+
+/// Titles with a wide picture and no logo, so that a page has their name in type.
+fn without_logos(s: &mut Shell, d: &Dump) {
+    let mut games = gallery::games(&[]);
+    games.iter_mut().for_each(|game| game.art.logo = None);
+    s.library.set_games(&s.library.req(), games);
+    settle(s, d, &mut Pictures::default());
+}
+
+/// A cover and the title's page can have its name in two weights. In the air the one turns into the other as
+/// the name goes: neither is ever there at once, and the two are always one whole name in one place.
+#[test]
+fn a_name_changes_its_weight_all_the_way() {
+    let desk = Dump::blind((1280, 800), None);
+    let phone = Dump::blind((780, 1688), Some(2.0));
+    for (d, (mut s, _console)) in [
+        (&desk, on_games(&desk, &[], false)),
+        (&phone, on_home(&phone, &[], false)),
+    ] {
+        without_logos(&mut s, d);
+        for ev in [MenuEvent::Tertiary, MenuEvent::Back] {
+            s.handle_menu(ev);
+            // How strong the new weight is, in each frame.
+            let mut new = vec![0.0];
+            while in_flight(&s) > 0 || new.len() < 3 {
+                draw(&mut s, d, &mut d.surface(), 1);
+                let all = copies(&s, "name");
+                if in_flight(&s) == 0 {
+                    break;
+                }
+                let sum: f32 = all.iter().map(|c| c.1).sum();
+                assert!((sum - 1.0).abs() < 0.01, "{ev:?}: {all:?}");
+                assert!(all.iter().all(|c| c.0 == all[0].0), "{ev:?}: {all:?}");
+                new.push(all.last().unwrap().1);
+            }
+            let steps = new.windows(2).map(|w| w[1] - w[0]);
+            let most = steps.fold(0.0, f32::max);
+            assert!(most < 0.2, "{ev:?}: a step of {most} in {new:?}");
+            for (frame, least, most) in [(1, 0.0, 0.2), (4, 0.3, 0.7), (12, 0.9, 1.0)] {
+                let there = new[frame];
+                assert!((least..=most).contains(&there), "{ev:?}, {frame}: {new:?}");
+            }
+            settle(&mut s, d, &mut Pictures::default());
         }
     }
 }
