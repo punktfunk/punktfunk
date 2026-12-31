@@ -171,6 +171,10 @@ mod clock {
         /// sets the bit, so until then a zero means nothing.
         #[cfg(target_os = "linux")]
         scanout_reported: bool,
+        /// The newest shown frame came with a refresh of zero: the compositor runs the
+        /// output at a variable rate. `None` before the first answer.
+        #[cfg(target_os = "linux")]
+        compositor_variable: Option<bool>,
         /// Compositor stamps by present id, waiting for the driver's sample of that present.
         #[cfg(target_os = "linux")]
         compositor_stamps: std::collections::HashMap<u64, u64>,
@@ -210,6 +214,8 @@ mod clock {
                 scanout: (0, 0),
                 #[cfg(target_os = "linux")]
                 scanout_reported: false,
+                #[cfg(target_os = "linux")]
+                compositor_variable: None,
                 #[cfg(target_os = "linux")]
                 compositor_stamps: std::collections::HashMap::new(),
                 #[cfg(target_os = "linux")]
@@ -483,6 +489,13 @@ mod clock {
             self.scanout_reported.then_some(out)
         }
 
+        /// Variable refresh by the compositor's presentation feedback; `None` where it has
+        /// given none.
+        #[cfg(target_os = "linux")]
+        pub(crate) fn compositor_variable(&self) -> Option<bool> {
+            self.compositor_variable
+        }
+
         /// The waiters' samples, then `lane`'s, each driver sample joined with the
         /// compositor's stamp for the same present id.
         pub(crate) fn take_samples(
@@ -534,6 +547,7 @@ mod clock {
                         self.scanout_reported = true;
                     }
                     self.compositor_stamps.insert(s.present_id, t);
+                    self.compositor_variable = Some(s.refresh_ns == 0);
                 }
                 tracing::trace!(
                     target: "pf_glass",

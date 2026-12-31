@@ -59,8 +59,14 @@ impl Shell {
                 && hdr_shown
                 && (st.store.front()).is_some_and(|p| !is_pq(&p.frame.image));
         }
+        // gamescope's root window where there is one: its presentation feedback never sends
+        // the zero. Elsewhere the compositor's feedback, while fullscreen only: Mutter 48 to
+        // 51 sends the zero for a window too, with variable refresh merely switched on.
         #[cfg(target_os = "linux")]
-        let compositor_vrr = self.overlay_focus.as_ref().map(|of| of.vrr());
+        let compositor_vrr = match &self.overlay_focus {
+            Some(of) => Some(of.vrr()),
+            None => (self.presenter.compositor_variable()).map(|on| on && self.fullscreen),
+        };
         #[cfg(not(target_os = "linux"))]
         let compositor_vrr = None;
         self.clock.note_refresh(&self.presenter, compositor_vrr);

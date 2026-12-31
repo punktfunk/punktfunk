@@ -10,6 +10,10 @@
 //! them from a private queue, as the native lane does. Times arrive on CLOCK_MONOTONIC and
 //! move onto the session clock as they land. The `zero_copy` kind bit is the only word a
 //! client gets on whether the compositor scans its buffer out; the stats line shows it.
+//!
+//! The protocol is bound at version 1 on purpose. There a refresh of zero says the output
+//! has no constant rate, which is the compositor's own word on variable refresh. Version 2
+//! sends the fastest rate instead and says nothing.
 
 use crate::wl_side::{monotonic_to_realtime, release_registry, SdlWayland};
 use anyhow::{Context as _, Result};
@@ -35,7 +39,8 @@ pub struct Sample {
     pub displayed_ns: Option<u64>,
     /// The compositor flipped the buffer itself, no copy.
     pub zero_copy: bool,
-    /// The refresh the compositor reported with the frame, ns; 0 for none.
+    /// The refresh the compositor reported with the frame, ns. 0 on an output running
+    /// variable refresh, and for a discard.
     pub refresh_ns: u32,
 }
 
@@ -157,7 +162,7 @@ impl SurfaceFeedback {
         };
         let (conn, globals, mut queue) = sdl.connect::<State>("surface feedback registry")?;
         let qh = queue.handle();
-        let presentation: wp_presentation::WpPresentation = match globals.bind(&qh, 1..=2, ()) {
+        let presentation: wp_presentation::WpPresentation = match globals.bind(&qh, 1..=1, ()) {
             Ok(p) => p,
             Err(_) => return Ok(None),
         };
