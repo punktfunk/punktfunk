@@ -5,7 +5,7 @@
 //! a host that sleeps. While the page waits for something, `loading` puts a spinner before the line.
 
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{pitch, size, space, spinner, Fonts, Frame, Styled, Tone, Type};
+use crate::theme::{pitch, size, space, spinner, Fonts, Frame, Styled, Tone, Type, W};
 use crate::view::prelude::*;
 use crate::widgets::framed::HAIR;
 use skia_safe::{Canvas, Rect};
@@ -139,7 +139,7 @@ impl<P: Painter> Painter for Fitting<P> {
         true
     }
 
-    fn says(&self, high: f64) -> Option<String> {
+    fn says(&self, high: f64) -> Option<(String, Option<W>)> {
         match &self.0[..] {
             [one] => one.says(high),
             _ => None,
@@ -184,8 +184,9 @@ impl Painter for Paragraph {
         true
     }
 
-    fn says(&self, high: f64) -> Option<String> {
-        (high < 1.5 * self.style.size * self.pitch).then(|| self.words.clone())
+    fn says(&self, high: f64) -> Option<(String, Option<W>)> {
+        let one = high < 1.5 * self.style.size * self.pitch;
+        one.then(|| (self.words.clone(), Some(self.style.weight)))
     }
 
     fn paint_aloft(

@@ -321,7 +321,7 @@ fn a_cover_flies_to_its_wait_and_back() {
 }
 
 /// What one frame has of the title in focus: each place of its wide picture, and each of its name, in type
-/// or as a logo.
+/// or as a logo. A name that turns into another weight is drawn in both, one on the other: the new one counts.
 fn pictured(s: &mut Shell, d: &Dump, title: &str) -> [Vec<Rect>; 2] {
     DREW.take();
     LOGOS.take();
@@ -329,7 +329,12 @@ fn pictured(s: &mut Shell, d: &Dump, title: &str) -> [Vec<Rect>; 2] {
     draw(s, d, &mut d.surface(), 1);
     let typed = textprobe::end().into_iter();
     let typed = typed.filter(|r| r.text == title).map(|r| (r.on, r.ink));
-    let names = typed.chain(LOGOS.take().into_iter().map(|l| (l.1, l.2)));
+    let mut typed: Vec<_> = typed.rev().collect();
+    typed.dedup_by(|old, new| (old.0.left - new.0.left).abs() < 1.0 && old.0.intersects(new.0));
+    let names = typed
+        .into_iter()
+        .rev()
+        .chain(LOGOS.take().into_iter().map(|l| (l.1, l.2)));
     let names = names.filter(|n| n.1 > 0.02).map(|n| n.0);
     let wide = DREW.take().into_iter();
     let wide = wide.filter(|p| p.0.width > p.0.height).map(|p| p.1);
@@ -697,6 +702,123 @@ fn a_name_goes_to_its_page_and_back_as_one() {
                 }
                 let (from, to) = (was[0].0, copies(&s, "name")[0].0);
                 assert!((from.top - to.top).abs() > 20.0, "{from:?} {to:?}");
+            }
+        }
+    }
+}
+
+/// Titles with a wide picture and no logo, so that a page has their name in type.
+fn without_logos(s: &mut Shell, d: &Dump) {
+    let mut games = gallery::games(&[]);
+    games.iter_mut().for_each(|game| game.art.logo = None);
+    s.library.set_games(&s.library.req(), games);
+    settle(s, d, &mut Pictures::default());
+}
+
+/// A cover and the title's page can have its name in two weights. In the air the one turns into the other as
+/// the name goes: neither is ever there at once, and the two are always one whole name in one place.
+#[test]
+fn a_name_changes_its_weight_all_the_way() {
+    let desk = Dump::blind((1280, 800), None);
+    let phone = Dump::blind((780, 1688), Some(2.0));
+    for (d, (mut s, _console)) in [
+        (&desk, on_games(&desk, &[], false)),
+        (&phone, on_home(&phone, &[], false)),
+    ] {
+        without_logos(&mut s, d);
+        for ev in [MenuEvent::Tertiary, MenuEvent::Back] {
+            s.handle_menu(ev);
+            // How strong the new weight is, in each frame.
+            let mut new = vec![0.0];
+            while in_flight(&s) > 0 || new.len() < 3 {
+                draw(&mut s, d, &mut d.surface(), 1);
+                let all = copies(&s, "name");
+                if in_flight(&s) == 0 {
+                    break;
+                }
+                let sum: f32 = all.iter().map(|c| c.1).sum();
+                assert!((sum - 1.0).abs() < 0.01, "{ev:?}: {all:?}");
+                assert!(all.iter().all(|c| c.0 == all[0].0), "{ev:?}: {all:?}");
+                new.push(all.last().unwrap().1);
+            }
+            let steps = new.windows(2).map(|w| w[1] - w[0]);
+            let most = steps.fold(0.0, f32::max);
+            assert!(most < 0.2, "{ev:?}: a step of {most} in {new:?}");
+            for (frame, least, most) in [(1, 0.0, 0.2), (4, 0.3, 0.7), (12, 0.9, 1.0)] {
+                let there = new[frame];
+                assert!((least..=most).contains(&there), "{ev:?}, {frame}: {new:?}");
+            }
+            settle(&mut s, d, &mut Pictures::default());
+        }
+    }
+}
+
+/// Each button of a title's page that shows: where, and how strong.
+fn buttons(s: &Shell) -> Vec<Rect> {
+    let mut tree = s.picture.tree().borrow_mut();
+    let (around, mut all) = (tree.entered(), Vec::new());
+    for key in s.picture.standing() {
+        let page = tree.enter(*key);
+        let shows = |n: &(u64, String, Rect, f32)| n.3 * page.strength() > 0.01;
+        let named = |of: &str| ["Play", "Favorite", "BindPreset", "CopyLink"].contains(&of);
+        let own = page.stand().into_iter().filter(|n| named(&n.1) && shows(n));
+        all.extend(own.map(|n| n.2));
+    }
+    tree.enter(around);
+    all
+}
+
+/// From a cover low on Home the way to the title's page leads over its buttons, and so does the way back. The
+/// name and the line do not take it: they go out together under the cover and come together on the page. No
+/// frame has one of them without the other, in two places, or on a button. Where the page still waits for the
+/// logo that is the name, the line does not set out alone.
+#[test]
+fn words_do_not_fly_over_the_buttons_of_a_page() {
+    for (size, k) in [((1280, 800), 1.0), ((780, 1688), 2.0)] {
+        for (bare, waits) in [(&[][..], false), (&ALL, false), (&[], true)] {
+            let d = Dump::blind(size, Some(k));
+            let (mut s, _console) = on_home(&d, bare, false);
+            for _ in 0..if waits { 0 } else { 14 } {
+                s.handle_menu(MenuEvent::Move(MenuDir::Down));
+                draw(&mut s, &d, &mut d.surface(), 40);
+            }
+            settle(&mut s, &d, &mut Pictures::default());
+            for ev in [MenuEvent::Tertiary, MenuEvent::Back] {
+                let name = format!("{size:?}, {} bare, waits {waits}, {ev:?}", bare.len());
+                match waits && ev == MenuEvent::Tertiary {
+                    true => hurry(&mut s, &d),
+                    false => _ = s.handle_menu(ev),
+                }
+                let mut places: Vec<Rect> = Vec::new();
+                for i in 0..40 {
+                    draw(&mut s, &d, &mut d.surface(), 1);
+                    let there = |of| {
+                        let all = copies(&s, of).into_iter().filter(|c| c.1 > 0.01);
+                        all.collect::<Vec<_>>()
+                    };
+                    let (named, line) = (there("name"), there("line"));
+                    assert!(line.len() < 2, "{name}, {i}: {line:?}");
+                    for (at, _) in named.iter().chain(&line) {
+                        let on = buttons(&s).into_iter().find(|b| b.intersects(*at));
+                        assert!(on.is_none(), "{name}, {i}: {at:?} is on {on:?}");
+                    }
+                    if !waits {
+                        let pair = named.iter().map(|c| c.1).eq(line.iter().map(|c| c.1));
+                        assert!(pair, "{name}, {i}: {named:?} and {line:?}");
+                    }
+                    // Together the two can be anywhere on the way.
+                    let alone = line.first().filter(|_| named.is_empty() || !waits);
+                    places.extend(alone.map(|c| c.0));
+                }
+                // The page itself settles by some pixels.
+                let ends = [places.first(), places.last()].into_iter().flatten();
+                let ends: Vec<f32> = ends.map(|at| at.top).collect();
+                let near = |at: &Rect| {
+                    ends.iter()
+                        .any(|end| (end - at.top).abs() < 14.0 * k as f32)
+                };
+                assert!(places.iter().all(near), "{name}: {places:?}");
+                settle(&mut s, &d, &mut Pictures::default());
             }
         }
     }

@@ -58,6 +58,8 @@ pub struct Fonts {
     frame: Cell<u64>,
     /// What is drawn now goes into a layer ([`Fonts::in_layer`]).
     layer: Cell<bool>,
+    /// Where the letters of that go. `Own` but for a name that turns into another weight.
+    letters: RefCell<Letters>,
 }
 
 /// Faces found for chars Geist lacks, under one UI language: the language picks among the
@@ -118,6 +120,18 @@ fn sized(face: &Typeface, size: f64) -> Font {
     f.set_subpixel(true);
     f.set_linear_metrics(true);
     f
+}
+
+/// What becomes of the letters that go into a layer.
+#[derive(Default)]
+enum Letters {
+    /// Each is drawn where its words have it.
+    #[default]
+    Own,
+    /// None is drawn: where each would be is noted, px across the device.
+    Noted(Vec<f32>),
+    /// Each is drawn at the next one of these.
+    At(Vec<f32>),
 }
 
 /// Draws the `glyphs` of a run from `at`, each where it stands on `canvas` outside of any layer.
@@ -308,6 +322,7 @@ fn build(fallback: &[&[u8]], mgr: FontMgr, system: FontMgr) -> Result<Fonts> {
         digits: Default::default(),
         frame: Cell::new(0),
         layer: Cell::new(false),
+        letters: RefCell::default(),
     };
     fonts.add_fallback(fallback)?;
     Ok(fonts)
@@ -455,6 +470,57 @@ impl Fonts {
         self.layer.set(on);
     }
 
+    /// Where `draw` has each letter of its words in a layer, px across the device. It draws nothing.
+    pub(crate) fn note_letters(&self, draw: impl FnOnce()) -> Vec<f32> {
+        #[cfg(test)]
+        let runs = crate::textprobe::pause();
+        let layer = self.layer.replace(true);
+        self.letters.replace(Letters::Noted(Vec::new()));
+        draw();
+        self.layer.set(layer);
+        #[cfg(test)]
+        crate::textprobe::resume(runs);
+        match self.letters.take() {
+            Letters::Noted(places) => places,
+            _ => Vec::new(),
+        }
+    }
+
+    /// Has `draw` put the letters of its words at `places`, as [`Self::note_letters`] has them.
+    pub(crate) fn letters_at(&self, places: Vec<f32>, draw: impl FnOnce()) {
+        self.letters.replace(Letters::At(places));
+        draw();
+        self.letters.take();
+    }
+
+    /// Draws the `glyphs` of a run into a layer ([`draw_steady`]), or does with them as [`Letters`] says.
+    fn in_layer_from(
+        &self,
+        canvas: &Canvas,
+        glyphs: &[GlyphId],
+        offsets: &[Point],
+        at: Point,
+        font: &Font,
+        paint: &Paint,
+    ) {
+        let m = canvas.local_to_device_as_3x3();
+        match &mut *self.letters.borrow_mut() {
+            Letters::Own => draw_steady(canvas, glyphs, offsets, at, font, paint),
+            Letters::Noted(places) => {
+                let across = |o: &Point| (at.x + o.x) * m.scale_x() + m.translate_x();
+                places.extend(offsets.iter().map(across));
+            }
+            Letters::At(places) => {
+                let own = places.drain(..glyphs.len().min(places.len()));
+                let across = own.map(|x| (x - m.translate_x()) / m.scale_x() - at.x);
+                let put = |(o, x): (&Point, f32)| Point::new(x, o.y);
+                let offsets: Vec<Point> = offsets.iter().zip(across).map(put).collect();
+                let glyphs = &glyphs[..offsets.len()];
+                canvas.draw_glyphs_at(glyphs, &offsets[..], at, font, paint);
+            }
+        }
+    }
+
     /// One face's run of [`Self::put`].
     fn run(&self, canvas: &Canvas, text: &str, at: Point, font: &Font, paint: &Paint) {
         if !self.layer.get() {
@@ -464,7 +530,7 @@ impl Fonts {
         let glyphs = font.str_to_glyphs_vec(text);
         let mut offsets = vec![Point::default(); glyphs.len()];
         font.get_pos(&glyphs, &mut offsets, None);
-        draw_steady(canvas, &glyphs, &offsets, at, font, paint);
+        self.in_layer_from(canvas, &glyphs, &offsets, at, font, paint);
     }
 
     /// The glyphs that [`Self::figures`] draws 0 to 9 with. Geist has digits of one width under
@@ -692,7 +758,8 @@ impl Fonts {
                 entry.para.visit(|_, run| {
                     if let Some(run) = run {
                         let (at, font) = (at + run.origin(), run.font());
-                        draw_steady(canvas, run.glyphs(), run.positions(), at, font, &paint);
+                        let (glyphs, places) = (run.glyphs(), run.positions());
+                        self.in_layer_from(canvas, glyphs, places, at, font, &paint);
                     }
                 });
             } else {
@@ -1041,6 +1108,29 @@ impl Styled<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Words that are drawn at the places noted for others have each letter where those have it.
+    #[test]
+    fn letters_go_to_the_places_that_were_noted() {
+        let fonts = build_fonts().unwrap();
+        let shot = |draw: &dyn Fn(&Canvas)| {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((300, 40)).unwrap();
+            fonts.in_layer(true);
+            draw(surface.canvas());
+            fonts.in_layer(false);
+            let map = surface.image_snapshot();
+            map.peek_pixels().unwrap().bytes().unwrap().to_vec()
+        };
+        let ink = Color4f::new(1.0, 1.0, 1.0, 1.0);
+        let at = |c: &Canvas, x: f64| fonts.draw(c, "Harbour Lights", x, 30.0, W::Bold, 24.0, ink);
+        let there = shot(&|c| at(c, 40.0));
+        assert!(there != shot(&|c| at(c, 10.0)));
+        let moved = shot(&|c| {
+            let places = fonts.note_letters(|| at(c, 40.0));
+            fonts.letters_at(places, || at(c, 10.0));
+        });
+        assert!(there == moved);
+    }
 
     /// A bad embedded face takes out every console screen at init.
     #[test]

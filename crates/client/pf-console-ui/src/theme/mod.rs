@@ -27,7 +27,7 @@ pub use ink::{Ink, ERROR, ONLINE_GREEN};
 pub(crate) use paint::LAYERS;
 pub use paint::{
     art_sampling, fill, glow_ring, layer, layer_flags, rim_light, ring_scrim, save_layer_alpha,
-    shaded, shaded_stroke, soft_shadow, stroke,
+    save_layer_as, shaded, shaded_stroke, soft_shadow, stroke,
 };
 #[cfg(test)]
 pub(crate) use surface::shapes;

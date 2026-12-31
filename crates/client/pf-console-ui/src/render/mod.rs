@@ -52,7 +52,7 @@ pub(crate) use window::Span;
 use crate::anim::{Entrance, EntranceAt, Spring};
 use crate::input::Key;
 use crate::pointer::PointerKind;
-use crate::theme::{Fonts, Frame};
+use crate::theme::{Fonts, Frame, W};
 use pf_client_core::menu_nav::MenuDir;
 use punktfunk_core::quic::v2::msg::Zeroizing;
 use skia_safe::{Canvas, Rect};
@@ -290,9 +290,10 @@ pub(crate) trait Painter {
         false
     }
 
-    /// What such words or such a logo say in a place `high` design units high, where that is one line:
-    /// what says the same on both pages goes as one drawing, whatever its size on each.
-    fn says(&self, _high: f64) -> Option<String> {
+    /// What such words or such a logo say in a place `high` design units high, where that is one line, and
+    /// how heavy the words are set: what is the same on both pages goes as one drawing, whatever its size on
+    /// each. The same words in another weight turn into that all the way.
+    fn says(&self, _high: f64) -> Option<(String, Option<W>)> {
         None
     }
 
