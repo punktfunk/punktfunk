@@ -14,7 +14,7 @@ use crate::icons::Icon;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{corner, fill, size, space, surface, wash, Fonts, Frame, Styled, Tone, Type};
 use crate::view::prelude::*;
-use crate::widgets::framed::LEADING;
+use crate::widgets::framed::{leading, HAIR, LEADING};
 use skia_safe::{Canvas, Color4f, RRect, Rect};
 
 /// A tile's sides to what it holds, design units.
@@ -207,8 +207,8 @@ impl Face {
 }
 
 /// The words of a tile that stands beside covers, in the middle of it: its name, and under that its
-/// facts, where it has any. The name takes a second line where the two hold all of it. A longer one is
-/// cut on one line, and the facts are on the second of theirs.
+/// facts, where it has any. The name takes a second line where the two hold all of it, and a longer one is
+/// cut on one line. The facts have two lines as well: the leading ones that these hold, each as a whole.
 #[component]
 pub(crate) fn TileWords(name: String, facts: Vec<String>) -> Element {
     rsx! {
@@ -238,18 +238,22 @@ fn words_room(width: f64, k: f64) -> f64 {
 impl Middle {
     fn lines(&self, fonts: &Fonts, room: f64, k: f64) -> Vec<Line> {
         let [large, small] = [Type::TILE, Type::FINE].map(|style| fonts.at(style, k));
-        let fits = |font: &Styled, words: &str| f64::from(font.measure(words)) <= room;
+        let fits = |font: &Styled, words: &str| f64::from(font.measure(words)) <= room + HAIR;
         let mut name = broken(&large, &self.name, room, WORDS_LINES);
         if !name.iter().all(|line| fits(&large, line)) {
             name = vec![self.name.clone()];
         }
-        let joined = self.facts.join(" \u{b7} ");
-        let facts = match &self.facts[..] {
-            [] => Vec::new(),
-            // On one line, or the dot between the two would end the first.
-            [_, _] if !fits(&small, &joined) => self.facts.clone(),
-            _ => broken(&small, &joined, room, WORDS_LINES),
+        let set = |facts: &[String]| {
+            let joined = facts.join(" \u{b7} ");
+            match facts {
+                [] => Vec::new(),
+                // On one line, or the dot between the two would end the first.
+                [_, _] if !fits(&small, &joined) => facts.to_vec(),
+                _ => broken(&small, &joined, room, WORDS_LINES),
+            }
         };
+        let whole = |facts: &[String]| set(facts).iter().all(|line| fits(&small, line));
+        let facts = set(leading(&self.facts, whole));
         let line = |words, style, tone, air| Line {
             words,
             style,
@@ -346,8 +350,8 @@ mod tests {
         assert!(high("Schnell") > high("Schnellzugriffsmenü"));
     }
 
-    /// Beside a cover a name is whole on two lines or cut on one, and two facts do not share a line that
-    /// is too short for both.
+    /// Beside a cover a name is whole on two lines or cut on one. Two facts do not share a line that is too
+    /// short for both, and one that is too long for its own is left out.
     #[test]
     fn a_name_is_whole_on_two_lines_or_cut_on_one() {
         let fonts = crate::theme::test_fonts(&[]);
@@ -365,6 +369,9 @@ mod tests {
         assert_eq!(lines("4K", &short)[1..], ["Left side \u{b7} Sofa TV"]);
         let facts = ["Left side", "Streams Bedroom TV"];
         assert_eq!(lines("4K", &facts)[1..], facts);
+        let long = "Streams the television in the bedroom upstairs";
+        assert_eq!(lines("4K", &["Left side", long])[1..], ["Left side"]);
+        assert_eq!(lines("4K", &[&long.repeat(2), "Left side"]), ["4K"]);
     }
 
     /// A long label takes two lines, and the second keeps every word that is left.

@@ -7,6 +7,7 @@
 use super::cover::wide_key;
 use super::facts::Line;
 use super::page::Logo;
+use super::statement::Fitting;
 use crate::art::pictures::Named;
 use crate::render::{Align, Lends, Look, Painted, Painter, Pin};
 use crate::theme::{pitch, space, Fonts, Frame, Tone, Type, HALF_CAP};
@@ -93,9 +94,15 @@ pub(super) fn OnCover(framed: Rc<Framed>, height: f64, keys: Lends) -> Element {
     }
 }
 
-/// `words` in the first line of a paragraph in the middle of a page, where that shows them.
+/// `words`, or the first of the `shorter` ones with room, in the first line of a paragraph in the middle of
+/// a page, where that shows them.
 #[component]
-pub(super) fn InMiddle(words: String, style: Type, flies_as: String) -> Element {
+pub(super) fn InMiddle(
+    words: String,
+    shorter: Vec<String>,
+    style: Type,
+    flies_as: String,
+) -> Element {
     let pin = Pin {
         x: Align::Middle,
         y: Align::Start,
@@ -106,7 +113,11 @@ pub(super) fn InMiddle(words: String, style: Type, flies_as: String) -> Element 
             column { height: (style.size * pitch::BODY - name_high(style)) / 2.0 }
             paint {
                 flies_as,
-                painter: Painted::new(Silent(Name { words, style, dark: false })),
+                painter: Painted::new(Silent(Fitting::new(words, shorter, |words| Name {
+                    words,
+                    style,
+                    dark: false,
+                }))),
             }
         }
     }

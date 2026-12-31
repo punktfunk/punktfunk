@@ -7,6 +7,7 @@
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{pitch, size, space, spinner, Fonts, Frame, Styled, Tone, Type};
 use crate::view::prelude::*;
+use crate::widgets::framed::HAIR;
 use skia_safe::{Canvas, Rect};
 
 /// Between the mark, the sentence, the line and the buttons, design units.
@@ -82,6 +83,9 @@ pub(crate) fn Statement(
 #[component]
 pub(crate) fn Words(
     words: String,
+    /// What stands there instead where `words` do not fit on one line, the longest first.
+    #[props(default)]
+    shorter: Vec<String>,
     style: Type,
     #[props(default = Tone::SECOND)] tone: Tone,
     /// From one line to the next, a share of the style's size.
@@ -100,8 +104,69 @@ pub(crate) fn Words(
             least: 0.0,
             flies_as,
             lands_with,
-            painter: Painted::new(Paragraph { words, style, tone, pitch, middle }),
+            painter: Painted::new(Fitting::new(words, shorter, |words| Paragraph {
+                words,
+                style,
+                tone,
+                pitch,
+                middle,
+            })),
         }
+    }
+}
+
+/// The first of these words that its room holds in one line, or the last. Only a painter knows its room, so
+/// each of them is there before.
+#[derive(PartialEq)]
+pub(super) struct Fitting<P>(Vec<P>);
+
+impl<P: Painter> Fitting<P> {
+    pub(super) fn new(words: String, shorter: Vec<String>, of: impl Fn(String) -> P) -> Self {
+        Fitting(std::iter::once(words).chain(shorter).map(of).collect())
+    }
+
+    /// The one for `room`, design units.
+    fn first(&self, fonts: &Fonts, k: f64, room: Option<f32>) -> &P {
+        let (last, longer) = self.0.split_last().expect("words");
+        let most = f64::from(room.unwrap_or(f32::INFINITY)) + HAIR / k;
+        let fits = |p: &&P| f64::from(p.measure(fonts, k, None).0) <= most;
+        longer.iter().find(fits).unwrap_or(last)
+    }
+}
+
+impl<P: Painter> Painter for Fitting<P> {
+    fn is_words(&self) -> bool {
+        true
+    }
+
+    fn says(&self, high: f64) -> Option<String> {
+        match &self.0[..] {
+            [one] => one.says(high),
+            _ => None,
+        }
+    }
+
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
+        self.first(fonts, k, width).measure(fonts, k, width)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let words = self.first(fonts, k, Some(look.room.width() / k as f32));
+        words.paint(canvas, ui, fonts, rect, k, look);
+    }
+
+    fn paint_aloft(
+        &self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        rect: Rect,
+        own: (f32, f32),
+        k: f64,
+        look: &Look,
+    ) {
+        let words = self.first(fonts, k, Some(own.0 / k as f32));
+        words.paint_aloft(canvas, ui, fonts, rect, own, k, look);
     }
 }
 

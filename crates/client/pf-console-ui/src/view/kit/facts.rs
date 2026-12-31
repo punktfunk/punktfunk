@@ -5,11 +5,9 @@ use super::rows::{broken, fitted};
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{size, Fonts, Frame, Styled, Tone, Type, W};
 use crate::view::prelude::*;
-use crate::widgets::framed::{draw_facts, facts_width, LEADING};
+use crate::widgets::framed::{draw_facts, drawn_facts, facts_width, HAIR, LEADING};
 use skia_safe::{Canvas, Rect};
 
-/// The layout may give a line a hair less than it asked for, px.
-const HAIR: f64 = 0.5;
 /// A line of a pair, and the space to the next pair, design units.
 const PAIR_H: f64 = 18.0;
 const PAIR_GAP: f64 = 9.0;
@@ -23,8 +21,9 @@ const FACT: Type = Type {
     weight: W::Medium,
 };
 
-/// One line of facts, as wide as they are. In less room the last ones go first, each as a whole. One that
-/// flies to another page has all of its room, which each page's own facts then have on the way.
+/// One line of facts, as wide as they are. In less room the last ones go first, each as a whole, and where
+/// not even the first has room there is no line. One that flies to another page has all of its room, which
+/// each page's own facts then have on the way.
 #[component]
 pub(crate) fn Facts(
     facts: Vec<String>,
@@ -56,9 +55,16 @@ impl Painter for Line {
         true
     }
 
-    fn measure(&self, fonts: &Fonts, k: f64, _: Option<f32>) -> (f32, f32) {
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
         let wide = facts_width(fonts, &self.facts, self.style, k) / k;
-        (wide as f32, (self.style.size * LEADING) as f32)
+        let room = width.map_or(f64::INFINITY, |w| f64::from(w) * k);
+        // One that is given no facts keeps the place of those that come.
+        let none = drawn_facts(fonts, &self.facts, self.style, room, k).is_empty();
+        let high = match none && !self.facts.is_empty() {
+            true => 0.0,
+            false => self.style.size * LEADING,
+        };
+        (wide as f32, high as f32)
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {

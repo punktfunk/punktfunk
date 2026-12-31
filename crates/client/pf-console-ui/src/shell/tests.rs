@@ -44,6 +44,7 @@ mod dial_end;
 mod dump_sides_board;
 mod dump_sides_map;
 mod dump_sides_window;
+mod facts;
 mod feel;
 mod flights;
 mod games;

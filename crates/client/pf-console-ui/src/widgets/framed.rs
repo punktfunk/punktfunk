@@ -644,10 +644,30 @@ fn edge(ui: &Frame) -> [f32; 2] {
 }
 
 /// The layout may give a line a hair less than it asked for, px.
-const HAIR: f64 = 0.5;
+pub(crate) const HAIR: f64 = 0.5;
 
-/// `facts` in one line from `at`, its left end and its middle, with a dot between each two. In less
-/// `room`, px, the last ones go first, each as a whole, and the first one is cut.
+/// The leading `facts` that `fit` together, each as a whole and in their order. A line of facts has those
+/// and leaves out the rest: a fact is never cut.
+pub(crate) fn leading(facts: &[String], fit: impl Fn(&[String]) -> bool) -> &[String] {
+    let most = (1..=facts.len()).rev().find(|n| fit(&facts[..*n]));
+    &facts[..most.unwrap_or(0)]
+}
+
+/// The [`leading`] ones that [`draw_facts`] has in `room` px.
+pub(crate) fn drawn_facts<'f>(
+    fonts: &Fonts,
+    facts: &'f [String],
+    style: Type,
+    room: f64,
+    k: f64,
+) -> &'f [String] {
+    leading(facts, |some| {
+        facts_width(fonts, some, style, k) <= room + HAIR
+    })
+}
+
+/// `facts` in one line from `at`, its left end and its middle, with a dot between each two: the
+/// [`leading`] ones that `room` px hold.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_facts(
     canvas: &Canvas,
@@ -659,26 +679,22 @@ pub(crate) fn draw_facts(
     room: f64,
     k: f64,
 ) {
+    let facts = drawn_facts(fonts, facts, style, room, k);
     let style = fonts.at(style, k);
     let (gap, dot) = (space::FACT_GAP * k, size::FACT_DOT * k);
     let base = at.1 + style.size() * HALF_CAP;
-    let end = at.0 + room;
     let mut x = at.0;
     for (i, fact) in facts.iter().enumerate() {
         if i > 0 {
-            let next = x + 2.0 * gap + dot;
-            if next + f64::from(style.measure(fact)) > end + HAIR {
-                return;
-            }
             let mark = Color4f {
                 a: ink.a * DOT,
                 ..ink
             };
             let mid = ((x + gap + dot / 2.0) as f32, at.1 as f32);
             canvas.draw_circle(mid, (dot / 2.0) as f32, &fill(mark));
-            x = next;
+            x += 2.0 * gap + dot;
         }
-        style.draw_clipped(canvas, fact, x, base, ink, end + HAIR - x);
+        style.draw(canvas, fact, x, base, ink);
         x += f64::from(style.measure(fact));
     }
 }

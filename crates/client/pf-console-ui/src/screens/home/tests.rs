@@ -826,8 +826,8 @@ fn a_tile_says_only_what_the_page_does_not() {
     }
 }
 
-/// A name that two lines do not hold is cut on one, and the line under it on its second, both with air to
-/// the tile's sides, on a phone too. The picture layout has the name alone.
+/// A name that two lines do not hold is cut on one, with air to the tile's sides, on a phone too. A fact
+/// that two lines do not hold is left out. The picture layout has the name alone.
 #[test]
 fn a_tile_cuts_words_that_are_too_long() {
     use pf_client_core::display_targets::{DisplayTarget, Target, Targets};
@@ -842,11 +842,7 @@ fn a_tile_cuts_words_that_are_too_long() {
         }],
         ..Targets::default()
     });
-    for (layout, width, cuts) in [
-        ("rows", 1280.0, &[true, false, true][..]),
-        ("rows", 390.0, &[true, false, true]),
-        ("picture", 1280.0, &[true]),
-    ] {
+    for (layout, width) in [("rows", 1280.0), ("rows", 390.0), ("picture", 1280.0)] {
         let mut bed = full();
         bed.rect = Rect::from_wh(width, 800.0);
         laid_out(&mut bed, layout);
@@ -856,7 +852,7 @@ fn a_tile_cuts_words_that_are_too_long() {
         bed.settle();
         let (said, tile) = on_tile(&mut bed, "aa\0p1");
         let cut: Vec<_> = said.iter().map(|r| r.cut).collect();
-        assert_eq!(cut, cuts, "{said:?}");
+        assert_eq!(cut, [true], "{said:?}");
         let inner = tile.with_inset((space::COVER_NAME as f32 - 0.5, 0.0));
         for r in &said {
             assert!(r.x0 >= inner.left && r.x1 <= inner.right, "{r:?} {tile:?}");
