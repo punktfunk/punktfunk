@@ -247,9 +247,10 @@ impl Join {
     pub fn connect(&self, params: ConnectParams) -> Result<NativeClient, PunktfunkError> {
         let invite = self.lock().clone();
         let params = invite.dial(crate::trust::pq_identity()?, params);
+        let look = || crate::discovery::discover_for(std::time::Duration::from_secs(2));
         let connected = NativeClient::connect(params).map_err(|e| match e {
             PunktfunkError::Invite(InviteError::Gone)
-                if trust::answers_without(&trust::KnownHosts::read(), &invite) =>
+                if trust::answers_without(&trust::KnownHosts::read(), &invite, look) =>
             {
                 PunktfunkError::Invite(InviteError::Ended)
             }

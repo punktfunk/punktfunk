@@ -6,7 +6,7 @@ use crate::connect::CardKey;
 use crate::host_list::{same_host, Adverts};
 use anyhow::Result;
 use punktfunk_core::client::NativeClient;
-#[cfg(any(fetch, test))]
+#[cfg(any(desktop, fetch, test))]
 use punktfunk_core::discovery::DiscoveredHost;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -235,14 +235,30 @@ fn probe_each(
 }
 
 /// Whether the host of `known` that holds `invite` answers as itself at an address this device
-/// paired with it at. Blocks for up to two probes; a host only ever joined costs none.
+/// paired with it at, or else where `look` finds it on this network. Blocks for up to two rounds
+/// of probes and one look; a host only ever joined costs none.
 #[cfg(desktop)]
-pub(crate) fn answers_without(known: &KnownHosts, invite: &super::HostInvite) -> bool {
+pub(crate) fn answers_without(
+    known: &KnownHosts,
+    invite: &super::HostInvite,
+    look: impl FnOnce() -> Vec<DiscoveredHost>,
+) -> bool {
     let asked: Vec<_> = (known.hosts.iter())
         .filter_map(|h| h.without(invite))
         .collect();
-    let found = ask_known(&asked, &|_| None, PROBE_TIMEOUT, &|_, _| ());
-    found.iter().any(|f| f.at.is_some())
+    let answers = |advert_of: &(dyn Fn(&KnownHost) -> Option<(String, u16)> + Sync)| {
+        let found = ask_known(&asked, advert_of, PROBE_TIMEOUT, &|_, _| ());
+        found.iter().any(|f| f.at.is_some())
+    };
+    if asked.is_empty() || answers(&|_| None) {
+        return !asked.is_empty();
+    }
+    let adverts = look();
+    let advert = |h: &KnownHost| {
+        let a = adverts.iter().find(|a| same_host(h, a))?;
+        Some((a.addr.clone(), a.port))
+    };
+    asked.iter().any(|h| advert(h).is_some()) && answers(&advert)
 }
 
 /// Ask every host of `hosts` where it could be, in parallel, each for up to `timeout` a
@@ -524,10 +540,24 @@ mod tests {
                 ..Default::default()
             }],
         };
-        assert!(answers_without(&holds(fp_hex.clone()), &invite(1)));
-        assert!(!answers_without(&holds(fp_hex), &invite(2)));
-        assert!(!answers_without(&holds("b".repeat(64)), &invite(1)));
-        assert!(!answers_without(&holds(invite(1).key()), &invite(1)));
+        let none = Vec::new;
+        assert!(answers_without(&holds(fp_hex.clone()), &invite(1), none));
+        assert!(!answers_without(&holds(fp_hex.clone()), &invite(2), none));
+        assert!(!answers_without(&holds("b".repeat(64)), &invite(1), none));
+        assert!(!answers_without(&holds(invite(1).key()), &invite(1), none));
+
+        // The host has another address now, and says so on this network.
+        let mut moved = holds(fp_hex.clone());
+        moved.hosts[0].port = 1;
+        let seen = |fp_hex: &str| {
+            let mut advert = crate::host_list::tests::host("k", "k.local", &answers.0);
+            (advert.port, advert.fp_hex) = (answers.1, fp_hex.into());
+            vec![advert]
+        };
+        assert!(answers_without(&moved, &invite(1), || seen(&fp_hex)));
+        assert!(!answers_without(&moved, &invite(1), || seen(
+            &"b".repeat(64)
+        )));
     }
 
     /// A dial is left only when its address is silent and the host answers elsewhere, and only
