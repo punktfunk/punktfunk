@@ -389,6 +389,8 @@ pub(crate) struct Shell {
     /// The screens that nothing leads back to, until they have left the picture.
     parting: Vec<Screen>,
     glyphs: GlyphStyle,
+    /// The family of the pad in hand, as the host last named it.
+    pub(crate) pad_kind: Option<punktfunk_core::config::GamepadPref>,
     /// Last input device (pad or keys), noted at [`Shell::note_input_source`]
     /// and [`Shell::key`]. `None` until anything drives: then the connected
     /// pad, or the platform's key device.
@@ -526,6 +528,7 @@ impl Shell {
             blur: Rc::default(),
             parting: Vec::new(),
             glyphs: GlyphStyle::Keyboard,
+            pad_kind: None,
             input_source: None,
             hands: None,
             stepped: f64::NEG_INFINITY,
@@ -2113,6 +2116,20 @@ impl Shell {
         };
         self.apply(fx);
         taken
+    }
+
+    /// A pad's event as the pad's letters mean it. A pad whose A is east sends Back for its A
+    /// and Tertiary for its X, so each pair trades places.
+    pub(crate) fn by_letters(&self, ev: MenuEvent) -> MenuEvent {
+        let kind = self.pad_kind;
+        let east = kind.is_some_and(|kind| GlyphStyle::from_pref(Some(kind)).a_is_east());
+        match ev {
+            MenuEvent::Confirm if east => MenuEvent::Back,
+            MenuEvent::Back if east => MenuEvent::Confirm,
+            MenuEvent::Secondary if east => MenuEvent::Tertiary,
+            MenuEvent::Tertiary if east => MenuEvent::Secondary,
+            ev => ev,
+        }
     }
 
     /// Record what is producing menu events. The hint legend follows it.

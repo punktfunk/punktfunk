@@ -219,6 +219,18 @@ impl Console {
         self.fonts.take_missing()
     }
 
+    /// A pad's event as the pad's letters mean it, for a host that takes a pad's event
+    /// before the console does. [`Self::menu`] reads its own.
+    pub fn by_letters(&self, event: MenuEvent) -> MenuEvent {
+        self.shell.by_letters(event)
+    }
+
+    /// The family of the pad in hand, from a host that learns it between two frames: the
+    /// pad's next press is read by its own letters. [`Self::frame`] names it every frame.
+    pub fn pad_kind(&mut self, kind: Option<GamepadPref>) {
+        self.shell.pad_kind = kind;
+    }
+
     /// `pad` is the chip label; `None` means no controller.
     pub fn frame(
         &mut self,
@@ -250,10 +262,15 @@ impl Console {
             .warm_up(canvas, viewport, &self.fonts, &mut frame_done);
     }
 
-    /// One menu event from `source`, and the cue it raised for the pad that sent it. ☰ moves
-    /// nothing, not even the glyph legend; on a device that plays one stream it opens the map
-    /// that says so, with no call from the host.
+    /// One menu event from `source`, and the cue it raised for the pad that sent it. A pad
+    /// sends its buttons by their place, and the console reads them by the pad's letters. ☰
+    /// moves nothing, not even the glyph legend; on a device that plays one stream it opens
+    /// the map that says so, with no call from the host.
     pub fn menu(&mut self, event: MenuEvent, source: InputSource) -> Option<Feel> {
+        let event = match source {
+            InputSource::Pad => self.shell.by_letters(event),
+            InputSource::Keys => event,
+        };
         if event == MenuEvent::Menu {
             self.shell.one_stream_map(source == InputSource::Pad);
             return None;

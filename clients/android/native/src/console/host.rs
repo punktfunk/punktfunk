@@ -34,7 +34,8 @@ pub(super) enum Cmd {
     Ok(bool),
     /// The raw pad, whenever it changes; the thread feeds `MenuNav` with the LAST sample every
     /// frame (repeats need a clock) and once on arrival (a press must not wait for a frame).
-    PadSample(MenuSample),
+    /// With it the family of the pad that pressed last, where Kotlin knows it.
+    PadSample(MenuSample, Option<GamepadPref>),
     Pointer(PointerInput),
     Key {
         key: Key,
@@ -529,8 +530,13 @@ impl Ui {
                     shared.emit(HostEvent::Console(Event::Feel(p)));
                 }
             }
-            Cmd::PadSample(s) => {
+            Cmd::PadSample(s, kind) => {
                 self.sample = s;
+                // The pad list names a new pad's family a frame or more after its first press.
+                if kind.is_some() {
+                    self.pad_pref = kind;
+                    console.pad_kind(kind);
+                }
                 *poll_now = true;
             }
             Cmd::Pointer(p) => {

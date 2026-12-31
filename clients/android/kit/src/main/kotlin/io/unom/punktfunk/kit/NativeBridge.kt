@@ -1406,7 +1406,8 @@ object NativeBridge {
      * The raw pad, whenever it changes: [buttons] bit i = a, b, x, y, l1, r1, ☰, ⧉ held; [lx]/[ly] the
      * left stick in wire units (±32767, +y down); [dpad] bit i = up, down, left, right held; [lt]/[rt]
      * how far down L2 and R2 are, 0..32767. Native runs the shared menu synthesizer over it (dead
-     * zone, repeat, hysteresis).
+     * zone, repeat, hysteresis). [kind] is the family of the pad that pressed last, by whose
+     * letters the console reads the buttons; -1 while unknown.
      */
     external fun nativeConsolePadSample(
         handle: Long,
@@ -1416,6 +1417,7 @@ object NativeBridge {
         dpad: Int,
         lt: Int,
         rt: Int,
+        kind: Int,
     )
 
     /**
