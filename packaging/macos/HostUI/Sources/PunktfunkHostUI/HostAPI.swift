@@ -16,6 +16,7 @@ struct LocalSummary: Decodable, Equatable, Sendable {
     var clientName: String?
     var pinPending: Bool
     var pendingApprovals: Int
+    var inviteKnocks: Int?
     var keptDisplays: Int?
 }
 
