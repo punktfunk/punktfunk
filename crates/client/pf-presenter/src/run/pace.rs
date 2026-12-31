@@ -59,7 +59,11 @@ impl Shell {
                 && hdr_shown
                 && (st.store.front()).is_some_and(|p| !is_pq(&p.frame.image));
         }
-        self.clock.note_refresh(&self.presenter);
+        #[cfg(target_os = "linux")]
+        let compositor_vrr = self.overlay_focus.as_ref().map(|of| of.vrr());
+        #[cfg(not(target_os = "linux"))]
+        let compositor_vrr = None;
+        self.clock.note_refresh(&self.presenter, compositor_vrr);
         let now_ns = session::now_ns();
         let facts = (self.clock).facts(&self.presenter, self.pacing_active, now_ns, streams.len());
         let side_facts: Vec<SideFacts> = (streams.iter_mut())
@@ -871,6 +875,17 @@ impl PresentWindow {
     }
 }
 
+/// Variable refresh as the engine or the compositor states it; `None` where neither speaks.
+/// The compositor counts only off the vblank-locked modes. There the probe's stamps are no
+/// evidence, while in the FIFO family they are, and a variable verdict drops the glass gate:
+/// a compositor that limits the frame rate queues presents with variable refresh on.
+fn stated_vrr(engine: Option<bool>, compositor: Option<bool>, vblank_locked: bool) -> Option<bool> {
+    match (engine, compositor) {
+        (None, None) => None,
+        (e, c) => Some(e == Some(true) || (c == Some(true) && !vblank_locked)),
+    }
+}
+
 /// Display time against the frame's host capture stamp, in the host clock. `None` for a
 /// non-positive or implausible (10 s or more) figure, which the audio plane must not chase.
 fn e2e_ns(clock_offset_ns: i64, displayed_ns: u64, pts_ns: u64) -> Option<u64> {
@@ -1379,18 +1394,23 @@ impl WindowClock {
     /// probe trusts only where presents wait for vblank, and the engine's own refresh. Its
     /// cycle is the grid presents quantize to, where the display mode's rate is a rounded
     /// claim, and an unbounded interval is variable refresh by the engine's word.
-    fn note_refresh(&mut self, presenter: &Presenter) {
+    /// `compositor_vrr`: the compositor's own word on variable refresh, where it gives one.
+    fn note_refresh(&mut self, presenter: &Presenter, compositor_vrr: Option<bool>) {
         if let Some(refresh_ns) = presenter.measured_refresh_ns() {
             if presenter.vblank_locked() {
                 self.cadence.note_refresh(refresh_ns, self.mode_period_ns);
             }
         }
-        if let Some((cycle_ns, interval_ns)) = presenter.engine_refresh() {
+        let engine = presenter.engine_refresh();
+        if let Some((cycle_ns, _)) = engine {
             // 1 to 100 ms: 1000 Hz down to 10 Hz.
             if (1_000_000..=100_000_000).contains(&cycle_ns) {
                 self.mode_period_ns = cycle_ns;
             }
-            self.cadence.note_engine_variable(interval_ns == u64::MAX);
+        }
+        let engine_vrr = engine.map(|(_, interval_ns)| interval_ns == u64::MAX);
+        if let Some(on) = stated_vrr(engine_vrr, compositor_vrr, presenter.vblank_locked()) {
+            self.cadence.note_engine_variable(on);
         }
     }
 
@@ -2075,6 +2095,30 @@ mod tests {
             [(left, 30, 31, 4_005, 0, 0)]
         );
         assert!(claim(&mut w, stamp(30, 31, 4_005), None).is_empty());
+    }
+
+    /// Either word turns variable refresh on, and the compositor's is dropped under FIFO.
+    /// An engine between swapchains says nothing, which leaves the last word standing.
+    #[test]
+    fn the_engine_or_the_compositor_states_variable_refresh() {
+        let (yes, no) = (Some(true), Some(false));
+        // (engine, compositor, vblank locked) → stated
+        for (engine, compositor, locked, want) in [
+            (None, None, false, None),
+            (None, yes, false, yes),
+            (None, no, false, no),
+            (None, yes, true, no),
+            (yes, None, true, yes),
+            (yes, no, false, yes),
+            (no, yes, false, yes),
+            (no, yes, true, no),
+        ] {
+            assert_eq!(
+                stated_vrr(engine, compositor, locked),
+                want,
+                "engine {engine:?}, compositor {compositor:?}, locked {locked}"
+            );
+        }
     }
 
     /// With more than one side a variable panel is paced as a fixed one; the probe still

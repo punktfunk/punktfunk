@@ -9,6 +9,9 @@
 //! Steam's keyboard is the one overlay that keeps the keys on this client's display
 //! (`GAMESCOPE_KEYBOARD_FOCUS_DISPLAY`); its menus move them to Steam's.
 //!
+//! The same root says whether the screen runs variable refresh now
+//! (`GAMESCOPE_VRR_FEEDBACK`), which the presenter's pacing follows.
+//!
 //! Gaming Mode runs two Xwaylands: the atoms live on the first, `$DISPLAY` is the
 //! second. Candidates are `$DISPLAY`, the sockets in `/tmp/.X11-unix` and the abstract
 //! `@/tmp/.X11-unix/X<n>` ones in `/proc/net/unix`, the only way out of a flatpak's
@@ -38,11 +41,15 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(3);
 /// A local X server accepts in microseconds. 250 ms bounds one dead listener.
 const DIAL_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// Overlay-owns-input and Steam-keyboard flags from the watcher thread. Relaxed
-/// loads: the presenter polls each frame and acts on an edge.
-pub struct OverlayFocus {
-    open: Arc<AtomicBool>,
-    keyboard: Arc<AtomicBool>,
+/// What gamescope's root window says, from the watcher thread. Relaxed loads: the
+/// presenter polls each frame and acts on an edge.
+pub struct OverlayFocus(Arc<Flags>);
+
+#[derive(Default)]
+struct Flags {
+    open: AtomicBool,
+    keyboard: AtomicBool,
+    vrr: AtomicBool,
 }
 
 impl OverlayFocus {
@@ -57,26 +64,28 @@ impl OverlayFocus {
         if !crate::gamescope::under_gamescope() {
             return None;
         }
-        let focus = OverlayFocus {
-            open: Arc::new(AtomicBool::new(false)),
-            keyboard: Arc::new(AtomicBool::new(false)),
-        };
-        let flags = (focus.open.clone(), focus.keyboard.clone());
+        let flags = Arc::new(Flags::default());
+        let watched = flags.clone();
         std::thread::Builder::new()
             .name("punktfunk-overlay-focus".into())
-            .spawn(move || watch(&flags.0, &flags.1))
+            .spawn(move || watch(&watched))
             .map_err(|e| tracing::warn!(error = %e, "overlay focus watcher start failed"))
             .ok()?;
-        Some(focus)
+        Some(OverlayFocus(flags))
     }
 
     pub fn is_open(&self) -> bool {
-        self.open.load(Ordering::Relaxed)
+        self.0.open.load(Ordering::Relaxed)
     }
 
     /// Steam's on-screen keyboard is up and types into this client.
     pub fn steam_keyboard(&self) -> bool {
-        self.keyboard.load(Ordering::Relaxed)
+        self.0.keyboard.load(Ordering::Relaxed)
+    }
+
+    /// The screen runs variable refresh now. `false` also where gamescope never says.
+    pub fn vrr(&self) -> bool {
+        self.0.vrr.load(Ordering::Relaxed)
     }
 }
 
@@ -167,9 +176,10 @@ fn gamescope_atoms(conn: &RustConnection) -> Option<(Atom, Atom)> {
     (app != 0 && gfx != 0).then_some((app, gfx))
 }
 
-/// gamescope writes length 0 when the appid is 0 (`focusedAppId != 0 ? 1 : 0`).
-/// Empty must be `None`, not `Some(0)` — that would differ from every real id.
-fn read_appid(conn: &RustConnection, root: Window, atom: Atom) -> Option<u32> {
+/// The property's first CARDINAL. gamescope writes length 0 when an app id is 0
+/// (`focusedAppId != 0 ? 1 : 0`). Empty must be `None`, not `Some(0)` — that would differ
+/// from every real id.
+fn read_cardinal(conn: &RustConnection, root: Window, atom: Atom) -> Option<u32> {
     let reply = conn
         .get_property(false, root, atom, AtomEnum::CARDINAL, 0, 1)
         .ok()?
@@ -231,34 +241,41 @@ struct Root {
     gfx: Atom,
     /// `GAMESCOPE_KEYBOARD_FOCUS_DISPLAY`; `0` where gamescope does not publish it.
     keys: Atom,
+    /// `GAMESCOPE_VRR_FEEDBACK`; `0` where gamescope does not publish it.
+    vrr: Atom,
     /// The root ctx's display, which is Steam's.
     dpy: String,
 }
 
-/// What the root says now: the overlay holds input, and Steam's keyboard is up.
-fn read_focus(r: &Root, own: &mut OwnApp, ours: Option<&str>) -> (bool, bool) {
+/// What the root says at one moment.
+struct Seen {
+    /// The overlay holds input.
+    open: bool,
+    /// Steam's keyboard is up.
+    keyboard: bool,
+    vrr: bool,
+}
+
+fn read_root(r: &Root, own: &mut OwnApp, ours: Option<&str>) -> Seen {
     let open = own.masked(
-        read_appid(&r.conn, r.window, r.app),
-        read_appid(&r.conn, r.window, r.gfx),
+        read_cardinal(&r.conn, r.window, r.app),
+        read_cardinal(&r.conn, r.window, r.gfx),
     );
-    let keys = (r.keys != 0)
-        .then(|| read_display(&r.conn, r.window, r.keys))
-        .flatten();
-    (open, keyboard_up(open, keys.as_deref(), ours, &r.dpy))
+    let named = |atom| {
+        (atom != 0)
+            .then(|| read_cardinal(&r.conn, r.window, atom))
+            .flatten()
+    };
+    let keys = named(r.keys).map(display_name);
+    Seen {
+        open,
+        keyboard: keyboard_up(open, keys.as_deref(), ours, &r.dpy),
+        vrr: named(r.vrr) == Some(1),
+    }
 }
 
 /// gamescope stores a display name's bytes as CARDINALs; the first holds the first four,
 /// little-endian (`:1` reads 12602), which covers every `:N` it names.
-fn read_display(conn: &RustConnection, root: Window, atom: Atom) -> Option<String> {
-    let reply = conn
-        .get_property(false, root, atom, AtomEnum::CARDINAL, 0, 1)
-        .ok()?
-        .reply()
-        .ok()?;
-    let word = reply.value32()?.next()?;
-    Some(display_name(word))
-}
-
 fn display_name(word: u32) -> String {
     word.to_le_bytes()
         .into_iter()
@@ -282,24 +299,28 @@ fn keyboard_up(open: bool, keys_on: Option<&str>, ours: Option<&str>, steam: &st
     open && ours != screenless(steam) && keys_on.map(screenless) == Some(ours)
 }
 
-/// Store what [`read_focus`] saw and log each edge.
-fn publish(open: &AtomicBool, keyboard: &AtomicBool, (o, k): (bool, bool), own: &OwnApp) {
-    if open.swap(o, Ordering::Relaxed) != o {
+/// Store what [`read_root`] saw and log each edge.
+fn publish(flags: &Flags, seen: Seen, own: &OwnApp) {
+    let edge = |flag: &AtomicBool, now| flag.swap(now, Ordering::Relaxed) != now;
+    if edge(&flags.open, seen.open) {
         tracing::info!(
-            open = o,
+            open = seen.open,
             launch = ?own.launch,
             own = ?own.focused,
             "gamescope overlay focus changed"
         );
     }
-    if keyboard.swap(k, Ordering::Relaxed) != k {
-        tracing::info!(up = k, "Steam's keyboard over this client");
+    if edge(&flags.keyboard, seen.keyboard) {
+        tracing::info!(up = seen.keyboard, "Steam's keyboard over this client");
+    }
+    if edge(&flags.vrr, seen.vrr) {
+        tracing::info!(on = seen.vrr, "gamescope variable refresh changed");
     }
 }
 
-/// Block on PropertyNotify for the focus atoms. Any X error returns so the
+/// Block on PropertyNotify for the atoms. Any X error returns so the
 /// outer loop can rebuild after a session restart.
-fn watch(open: &AtomicBool, keyboard: &AtomicBool) {
+fn watch(flags: &Flags) {
     let mut own = OwnApp::from_env();
     let ours = std::env::var("DISPLAY").ok().filter(|d| !d.is_empty());
     let mut warned = false;
@@ -313,15 +334,13 @@ fn watch(open: &AtomicBool, keyboard: &AtomicBool) {
         };
         warned = false;
         // Seed before the first event: the overlay may already be up.
-        let now = read_focus(&r, &mut own, ours.as_deref());
-        publish(open, keyboard, now, &own);
+        let now = read_root(&r, &mut own, ours.as_deref());
+        publish(flags, now, &own);
         loop {
             match r.conn.wait_for_event() {
-                Ok(Event::PropertyNotify(e))
-                    if e.atom == r.app || e.atom == r.gfx || (r.keys != 0 && e.atom == r.keys) =>
-                {
-                    let now = read_focus(&r, &mut own, ours.as_deref());
-                    publish(open, keyboard, now, &own);
+                Ok(Event::PropertyNotify(e)) if [r.app, r.gfx, r.keys, r.vrr].contains(&e.atom) => {
+                    let now = read_root(&r, &mut own, ours.as_deref());
+                    publish(flags, now, &own);
                 }
                 Ok(_) => {}
                 Err(e) => {
@@ -331,8 +350,9 @@ fn watch(open: &AtomicBool, keyboard: &AtomicBool) {
             }
         }
         // Unmask: a restart mid-overlay would otherwise leave the pad dead.
-        open.store(false, Ordering::Relaxed);
-        keyboard.store(false, Ordering::Relaxed);
+        flags.open.store(false, Ordering::Relaxed);
+        flags.keyboard.store(false, Ordering::Relaxed);
+        flags.vrr.store(false, Ordering::Relaxed);
         std::thread::sleep(RECONNECT_DELAY);
     }
 }
@@ -350,7 +370,7 @@ fn connect() -> Option<Root> {
         let root = conn.setup().roots[screen_num].root;
         // Interned names are not enough: a second gamescope Xwayland knows the
         // strings; only the root ctx publishes values.
-        if read_appid(&conn, root, gfx).is_none() {
+        if read_cardinal(&conn, root, gfx).is_none() {
             continue;
         }
         // Check the event mask applied. A silent fail would block forever on a
@@ -365,11 +385,12 @@ fn connect() -> Option<Root> {
         if !selected {
             continue;
         }
-        let keys = conn
-            .intern_atom(true, b"GAMESCOPE_KEYBOARD_FOCUS_DISPLAY")
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map_or(0, |r| r.atom);
+        let optional = |name: &[u8]| {
+            let cookie = conn.intern_atom(true, name).ok();
+            cookie.and_then(|c| c.reply().ok()).map_or(0, |r| r.atom)
+        };
+        let keys = optional(b"GAMESCOPE_KEYBOARD_FOCUS_DISPLAY");
+        let vrr = optional(b"GAMESCOPE_VRR_FEEDBACK");
         tracing::info!(dpy, "watching gamescope focus for overlay input masking");
         return Some(Root {
             conn,
@@ -377,6 +398,7 @@ fn connect() -> Option<Root> {
             app,
             gfx,
             keys,
+            vrr,
             dpy,
         });
     }

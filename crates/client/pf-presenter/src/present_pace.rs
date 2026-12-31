@@ -329,7 +329,8 @@ pub(crate) struct CadenceProbe {
     /// The output's own vblank spacing reads off the mode period, or on it; `None` where no
     /// waiter measures it. It outranks the stamps ([`CadenceProbe::note_refresh`]).
     refresh_variable: Option<bool>,
-    /// The presentation engine says it runs variable refresh. It outranks everything.
+    /// The presentation engine or the compositor says variable refresh runs. It outranks
+    /// everything.
     engine_variable: bool,
     /// The stream's own spacing, smoothed, from every shown frame's source stamp.
     src_spacing_ns: u64,
@@ -438,7 +439,7 @@ impl CadenceProbe {
         };
     }
 
-    /// The engine's own word on variable refresh, where it gives one.
+    /// The engine's or the compositor's own word on variable refresh, where one gives it.
     pub(crate) fn note_engine_variable(&mut self, variable: bool) {
         self.engine_variable = variable;
     }
@@ -568,15 +569,16 @@ pub(crate) struct SourcePacer {
     /// The latency intent paces on a measured VRR panel and on a fixed grid; `false`
     /// keeps it arrival-driven everywhere.
     vrr_pace: bool,
-    /// Off the grid the hold also covers the late tail. On a grid the lead is that slack:
-    /// a tail that jumps the due times by a frame moves every aim a slot, and each jump
-    /// and its decay cost a hole or a dropped frame.
+    /// Smoothness off the grid: the hold also covers the late tail. On a grid the lead is
+    /// that slack: a tail that jumps the due times by a frame moves every aim a slot, and
+    /// each jump and its decay cost a hole or a dropped frame. The latency intent never
+    /// carries it: every frame would wait for the few that come late.
     tail_cushion: bool,
 }
 
 impl SourcePacer {
-    /// `tail_cushion`: the hold covers the late tail as well as the MAD where frames go out
-    /// at their due time, else the MAD alone. `vrr_pace`: the latency intent paces where
+    /// `tail_cushion`: smoothness off the grid holds for the late tail as well as the MAD,
+    /// else the MAD alone. `vrr_pace`: the latency intent paces where
     /// the panel is measured. Both are knobs.
     pub(crate) fn new(tail_cushion: bool, vrr_pace: bool) -> SourcePacer {
         SourcePacer {
@@ -631,8 +633,8 @@ impl SourcePacer {
                 PaceMode::Free => CadenceTuning::free_running(),
                 PaceMode::VrrLatency | PaceMode::GridLatency => CadenceTuning::vrr_latency(),
             });
-            let at_due = matches!(mode, PaceMode::Free | PaceMode::VrrLatency);
-            self.clock.set_tail_cushion(self.tail_cushion && at_due);
+            self.clock
+                .set_tail_cushion(self.tail_cushion && mode == PaceMode::Free);
         }
     }
 
@@ -1536,21 +1538,29 @@ mod tests {
         }
     }
 
-    /// The tail policy reaches the clock where frames go out at their due time: a late
-    /// frame widens the hold. On a grid the lead is the slack and the tail stays out.
+    /// The tail policy reaches the clock where smoothness runs off the grid: a late frame
+    /// widens the hold. On a grid the lead is the slack, and the latency intent does not
+    /// wait for late frames; the tail stays out of both.
     #[test]
     fn the_tail_policy_widens_the_hold_after_a_late_frame() {
         let mut tail = SourcePacer::new(true, true);
         let mut plain = SourcePacer::new(false, true);
         let mut locked = SourcePacer::new(true, true);
+        let mut latency = SourcePacer::new(true, true);
         tail.follow(Cadence::Variable, true, true);
         plain.follow(Cadence::Variable, true, true);
         locked.follow(Cadence::Fixed, true, true);
-        for p in [&mut tail, &mut plain, &mut locked] {
-            fold(p, true, 200);
+        latency.follow(Cadence::Variable, true, false);
+        for (p, smoothing) in [
+            (&mut tail, true),
+            (&mut plain, true),
+            (&mut locked, true),
+            (&mut latency, false),
+        ] {
+            fold(p, smoothing, 200);
             let k = 200u64;
             p.due_ns(
-                true,
+                smoothing,
                 SRC_PTS0 + k * SRC_P as u64,
                 SRC_READY0 + k * SRC_P as u64 + 5_000_000,
                 SRC_P,
@@ -1567,6 +1577,11 @@ mod tests {
             "locked {} must not carry the tail {}",
             locked.health().cushion_ns,
             tail.health().cushion_ns
+        );
+        assert!(
+            latency.health().cushion_ns < 1_000_000,
+            "latency under VRR {} must not carry the tail",
+            latency.health().cushion_ns
         );
     }
 
