@@ -16,11 +16,11 @@ short; the version-bump commit retitles it. Older sections stay as they are.
 
 ## v1.0.0
 
-3,586 commits since v0.49.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 117**. The
+3,627 commits since v0.49.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 117**. The
 break of #2664: a host refuses every P-256 device credential and an app offers none, so both ends
 need 0.49.0 or later. New on the wire: friend invites, sessions that carry only controllers, file
 transfer and drag, VR, a pause for the video, taking over a profile, and a bitrate the host decides.
-gamescope moves to `+pfhdr59`.
+gamescope moves to `+pfhdr60`.
 Deep dive: `git log v0.49.0..v1.0.0`
 
 ### Versions
@@ -36,7 +36,7 @@ Deep dive: `git log v0.49.0..v1.0.0`
 | Plugin index schema | 1 | **1** | unchanged |
 | Host event schema | 1 | **1** | unchanged |
 | `api/openapi.json` | 0.49.0 | **1.0.0** | New: `/invites` with its path, delete and knock routes, `/library/accounts`, `/library/provider/{provider}/accounts`, `/library/age-limit`, `/library/allowed/{id}`, `GET /diagnostics/export`. A plugin install is queued: job states `starting` and `started`, 409 only at 64 unfinished jobs. An emulator install or removal that takes over five seconds answers 202, and the row carries `change`, `install_error`, `remove_error` and `purgeable`. End game takes `as=`. New fields: `pq_fingerprint` in `GET /host`, `in_use` on a profile, `bluetooth` on a lent controller, `device` in an unlock challenge, `gpu` and `encoder` of the host, `first_seen_unix_ms` of a title. Event `access.refused`. No route is gone |
-| gamescope patch level (`+pfhdrN`) | 45 | **59** | 51 moves to upstream 3.17.3. 46 the limiter holds a game before its frame; 52 window size on the server; 53 high GPU priority on NVIDIA; 54 the overlay adds no frames; 55 a larger game is filtered; 56 focus stays on a client's own menu; 57 a capture that attaches again gets a frame; 58 scrolling goes on after the cursor hides; 59 P010 chroma averages light, a BT.709 grey is neutral. No new capability |
+| gamescope patch level (`+pfhdrN`) | 45 | **60** | 51 moves to upstream 3.17.3. 46 the limiter holds a game before its frame; 52 window size on the server; 53 high GPU priority on NVIDIA; 54 the overlay adds no frames; 55 a larger game is filtered; 56 focus stays on a client's own menu; 57 a capture that attaches again gets a frame; 58 scrolling goes on after the cursor hides; 59 P010 chroma averages light, a BT.709 grey is neutral; 60 a limited game's frames leave at even intervals. No new capability |
 | `@punktfunk/host` (SDK) | 0.8.0 | **0.8.0** | unchanged |
 | `@punktfunk/plugin-kit` | 0.17.0 | **0.19.1** | 0.18.0 age-rating names; 0.19.0 launcher accounts; 0.19.1 Legacy Steam Runtime is no game |
 
