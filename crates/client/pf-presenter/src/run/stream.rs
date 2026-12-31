@@ -672,6 +672,7 @@ pub(super) fn ring_facts(
         pad_type,
         mode: (m.width, m.height, m.refresh_hz),
         native_mode: st.native_mode,
+        mode_refusals: c.mode_refusals(),
         measured: st.last_snap.as_ref().map(Into::into).unwrap_or_default(),
         addr: st.params.host.clone(),
         mgmt_port: c.mgmt_port(),

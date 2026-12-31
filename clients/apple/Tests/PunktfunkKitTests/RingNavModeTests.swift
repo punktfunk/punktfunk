@@ -61,6 +61,13 @@ final class RingNavModeTests: XCTestCase {
         XCTAssertEqual(RingNav.nextRefresh(mode: second, native: uhd, dir: 1), res(2560, 1440, 120))
     }
 
+    /// An ask is refused once the host refused one more switch than it had when it was asked.
+    func testAnAskIsRefusedByTheNextRefusal() {
+        let ask = RingNav.ModeAsk(from: uhd, to: res(2560, 1440), refusals: 2)
+        XCTAssertFalse(ask.refused(by: 2))
+        XCTAssertTrue(ask.refused(by: 3))
+    }
+
     /// Refresh walks Native's rate, then 120 and 60 Hz, skipping one equal to Native's; the size
     /// stays.
     func testRefreshCyclesNativeThenThePresets() {

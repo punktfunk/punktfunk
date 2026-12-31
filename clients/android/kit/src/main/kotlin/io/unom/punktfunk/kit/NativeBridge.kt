@@ -503,9 +503,15 @@ object NativeBridge {
      * Resolved at the handshake, so it is known before the first frame — the stream view sizes
      * itself to THIS aspect rather than stretching the picture to the panel's, and pins the
      * panel's display mode to the stream refresh. Follows an accepted [nativeRequestMode] switch
-     * once the host's ack lands. Cheap; UI-safe.
+     * at its first frame, or at an older host's ack. Cheap; UI-safe.
      */
     external fun nativeVideoSize(handle: Long): IntArray?
+
+    /**
+     * How many mode asks of this session the host has refused. A refusal leaves [nativeVideoSize]
+     * as it was, so this count is its only sign. One atomic load; UI-safe.
+     */
+    external fun nativeModeRefusals(handle: Long): Int
 
     /**
      * A short human label for the codec the host resolved (`"H.264"` / `"HEVC"` / `"AV1"` /

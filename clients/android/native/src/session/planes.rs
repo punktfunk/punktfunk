@@ -643,6 +643,22 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoSize<'
     .resolve::<LogErrorAndDefault>()
 }
 
+/// `NativeBridge.nativeModeRefusals(handle): Int` — how many mode asks of this session the host
+/// has refused. A refusal leaves [`Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoSize`] as it
+/// was, so this count is its only sign. `0` on a `0` handle. One atomic load; safe on the UI thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeModeRefusals(
+    _env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+) -> jint {
+    jni_guard(0, || {
+        SESSIONS
+            .get(handle)
+            .map_or(0, |h| h.client.mode_refusals() as jint)
+    })
+}
+
 /// `NativeBridge.nativeVideoDecodedSize(handle): IntArray?` — the decoder's picture size as
 /// `[width, height]`, or `null` before the first output format (or on a `0` handle). Differs from
 /// [`Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoSize`] when the host frames the picture

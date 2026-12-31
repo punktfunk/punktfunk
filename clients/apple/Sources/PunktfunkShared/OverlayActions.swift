@@ -22,8 +22,10 @@ public enum SlotId: Equatable, Sendable {
     case padMouse
     /// Step the controller type the host emulates, live, for this stream.
     case padType
-    /// Another client's picks this one does not offer: kept so a rewrite keeps them, drawn disabled.
-    case streamMute, swapScreens
+    /// Silence this stream on this device.
+    case streamMute
+    /// Another client's pick this one does not offer: kept so a rewrite keeps it, drawn disabled.
+    case swapScreens
     /// Release the captured mouse and keyboard, or capture them again.
     case releaseInput
     /// Switch the mouse between capture (relative) and desktop (absolute) mode.

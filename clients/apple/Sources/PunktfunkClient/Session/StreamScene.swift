@@ -456,11 +456,10 @@ extension SessionModel {
             micAvailable: { self.micAvailable },
             micMuted: { self.micMuted },
             toggleMic: { self.toggleMicMute() },
+            streamMute: { conn.audioMute },
+            toggleStreamMute: { [weak self] in self?.toggleStreamMute() },
             hostActions: { self.activeHost.map { HostPowerStore.shared.actions(for: $0) } ?? [] },
-            invokeHost: { action in
-                guard let host = self.activeHost else { return }
-                Task { _ = await HostPowerStore.shared.invoke(action, on: host) }
-            },
+            invokeHost: { [weak self, ring] action in self?.runHostAction(action, ring: ring) },
             sendShortcut: { keys in
                 let vks = keys.compactMap(keyVk)
                 guard vks.count == keys.count, !vks.isEmpty else { return }
@@ -479,6 +478,7 @@ extension SessionModel {
                 let m = conn.currentMode()
                 return (m.width, m.height, m.refreshHz)
             },
+            modeRefusals: { conn.modeRefusals },
             requestMode: { w, h, hz in conn.requestMode(width: w, height: h, refreshHz: hz) },
             scrollInverted: { self.settings.invertScroll },
             toggleScrollInversion: { self.setInvertScroll(!self.settings.invertScroll) },

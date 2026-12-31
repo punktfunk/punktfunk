@@ -58,7 +58,7 @@ final class RingState: ObservableObject {
     /// Native. Nil in the editor, which takes the live mode.
     var native: RingNav.Mode?
     /// The sheet's last mode request, which the next one steps on from until the host switches.
-    /// Kept until the ring closes.
+    /// Kept until the host refuses it or the ring closes.
     var asked: RingNav.ModeAsk?
     /// The wire pad whose `Select+A` opened the ring; `nil` for any other open.
     var opener: UInt32?
@@ -191,6 +191,22 @@ final class RingState: ObservableObject {
 
     func touch() { lastTouch = Date() }
 
+    /// Say why a press did not take: `why` is the hint.
+    func refuse(_ why: String) {
+        refuseTick &+= 1
+        touch()
+        hint = why
+    }
+
+    /// The live mode moved, or the host refused a switch, `refusals` in all: draw it, and say so
+    /// where the sheet's own request was refused.
+    func modeMoved(refusals: UInt32) {
+        frame.objectWillChange.send()
+        guard asked?.refused(by: refusals) == true else { return }
+        asked = nil
+        refuse(String(localized: L10n.ringModeRefused))
+    }
+
     /// The pad's part of this state, as `RingNav.step` reads and leaves it.
     var navState: RingNav.State {
         get { RingNav.State(highlight: highlight, sheet: sheet, cursor: sheetCursor, armed: armed) }
@@ -215,6 +231,9 @@ struct RingActions {
     var micAvailable: () -> Bool
     var micMuted: () -> Bool
     var toggleMic: () -> Void
+    /// Who keeps this stream silent, this device or the host's operator, and this device's switch.
+    var streamMute: () -> (device: Bool, host: Bool) = { (false, false) }
+    var toggleStreamMute: () -> Void = {}
     var hostActions: () -> [HostAction]
     var invokeHost: (HostAction) -> Void
     var sendShortcut: ([String]) -> Void
@@ -232,6 +251,8 @@ struct RingActions {
     var padMouseMode: () -> PunktfunkConnection.PadMouseMode
     var cyclePadMouse: () -> Void
     var currentMode: () -> (w: UInt32, h: UInt32, hz: UInt32)
+    /// Mode switches the host refused this session, counted.
+    var modeRefusals: () -> UInt32 = { 0 }
     var requestMode: (UInt32, UInt32, UInt32) -> Void
     var scrollInverted: () -> Bool = { false }
     var toggleScrollInversion: () -> Void = {}
@@ -315,6 +336,16 @@ func padMouseState(_ mode: PunktfunkConnection.PadMouseMode) -> String {
     }
 }
 
+/// The Mute slot's state: whose mute it is, or that nothing is muted.
+private func streamMuteState(_ mute: (device: Bool, host: Bool)) -> String {
+    switch mute {
+    case (true, true): return String(localized: L10n.noticeAudioMutedHostAndDevice)
+    case (false, true): return String(localized: L10n.noticeAudioMutedHost)
+    case (true, false): return String(localized: L10n.noticeAudioMutedDevice)
+    case (false, false): return String(localized: L10n.ringStreamMuteOff)
+    }
+}
+
 /// The Touch mode slot's state word.
 private func touchModeState(_ mode: TouchInputMode) -> String {
     switch mode {
@@ -359,6 +390,10 @@ func spec(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions) -> SlotSpec {
         // opened nothing would read as a broken button rather than as a platform that has one.
         return SlotSpec(id: "keyboard", label: String(localized: L10n.ringKeyboard), icon: "keyboard",
                         enabled: false, reason: String(localized: L10n.appleRingKeyboardMac))
+        #elseif os(tvOS)
+        // tvOS shows its keyboard for a text field alone, so a stream has none to raise.
+        return SlotSpec(id: "keyboard", label: String(localized: L10n.ringKeyboard), icon: "keyboard",
+                        enabled: false, reason: String(localized: L10n.appleRingNoteKeyboardTv))
         #else
         return SlotSpec(id: "keyboard", label: String(localized: L10n.ringKeyboard), icon: "keyboard")
         #endif
@@ -408,9 +443,10 @@ func spec(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions) -> SlotSpec {
                         enabled: a.padTypeAvailable(), reason: String(localized: L10n.ringNoController),
                         toggle: true, state: type.ringLabel)
     case .streamMute:
+        let mute = a.streamMute()
         return SlotSpec(id: "stream_mute", label: String(localized: L10n.ringStreamMute),
-                        icon: "speaker.wave.2",
-                        enabled: false, reason: String(localized: L10n.shortcutsNotOnDevice))
+                        icon: mute.device ? "speaker.slash" : "speaker.wave.2",
+                        toggle: true, state: streamMuteState(mute))
     case .swapScreens:
         return SlotSpec(id: "swap_screens", label: String(localized: L10n.ringSwapScreens),
                         icon: "arrow.up.arrow.down",
@@ -458,8 +494,8 @@ func spec(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions) -> SlotSpec {
 }
 
 /// What a slot does once it may fire: the dial's press and a shortcut share it. The ring closes
-/// first wherever the action takes the screen, the pointer or the stream. `pad` is the wire pad
-/// that asked; `nil` falls back to the dial's opener.
+/// first wherever the action takes the screen, the pointer or the stream; a host action closes it
+/// once the host takes it. `pad` is the wire pad that asked; `nil` falls back to the dial's opener.
 @MainActor
 func perform(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions, _ ring: RingState, pad: UInt32? = nil) {
     switch slot {
@@ -472,7 +508,8 @@ func perform(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions, _ ring: Rin
     case .mic: a.toggleMic()
     case .pad: a.togglePad()
     case .sendText: ring.close(); a.sendText()
-    case .streamMute, .swapScreens: break
+    case .streamMute: a.toggleStreamMute()
+    case .swapScreens: break
     // The host's own overlay is taking the screen: close first, like End stream.
     case .guide, .qam:
         let target = pad ?? ring.opener
@@ -486,10 +523,7 @@ func perform(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions, _ ring: Rin
     case .minimize: ring.close(); a.minimize()
     case .clipboard: a.toggleClipboard()
     case .host(let id):
-        if let act = a.hostActions().first(where: { $0.id == id }) {
-            ring.close()
-            a.invokeHost(act)
-        }
+        if let act = a.hostActions().first(where: { $0.id == id }) { a.invokeHost(act) }
     case .shortcut(let id):
         if let sc = cfg.shortcut(id) {
             ring.close()
@@ -669,24 +703,23 @@ struct RingOverlay: View {
                 .position(x: cx, y: cy)
                 .allowsHitTesting(cq > 0 && editing == nil)
                 .animation(discAnimation(6), value: phase)
-                // The label under the ring: a hint, else the highlighted slot's name.
+                // The label under the ring: a hint, else the highlighted slot's name. The sheet
+                // covers that place and carries the hint over its top edge.
                 let label: String? = state.hint ?? state.highlight.flatMap { h in
                     h == 6 ? String(localized: L10n.ringMore) : cfg.ring[h].map { spec($0, cfg, actions).label }
                 }
-                if let hint = label {
-                    Text(hint)
-                        .font(.geist(13, .medium, relativeTo: .caption))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .glassBackground(Capsule())
-                        .position(x: cx, y: cy + ringRadius + slotSize)
+                if let hint = label, !state.sheet {
+                    hintLabel(hint).position(x: cx, y: cy + ringRadius + slotSize)
                 }
                 if state.sheet {
-                    RingSheet(state: state, frame: state.frame, rows: sheetRows())
-                        .frame(maxHeight: geo.size.height * 0.6)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                        .padding(.bottom, 16)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    VStack(spacing: 12) {
+                        if let hint = state.hint { hintLabel(hint) }
+                        RingSheet(state: state, frame: state.frame, rows: sheetRows())
+                            .frame(maxHeight: geo.size.height * 0.6)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .environment(\.colorScheme, .dark) // reads over any frame
@@ -706,10 +739,16 @@ struct RingOverlay: View {
             try? await Task.sleep(for: .seconds(8))
             if !Task.isCancelled { state.close() }
         }
-        // An armed slot and a hint both time out.
+        // The live mode moved or the host refused one: the actions read this session's own.
+        .onReceive(NotificationCenter.default.publisher(for: .punktfunkModeChanged)) { _ in
+            state.modeMoved(refusals: actions.modeRefusals())
+        }
+        // An armed slot and a hint both time out. A sentence of the host's stays long enough to
+        // read, at 15 characters a second.
         .task(id: "\(state.armed ?? "")-\(state.hint ?? "")-\(state.lastTouch.timeIntervalSinceReferenceDate)") {
             guard state.armed != nil || state.hint != nil else { return }
-            try? await Task.sleep(for: .seconds(2))
+            let reading = state.armed == nil ? Double(state.hint?.count ?? 0) / 15 : 0
+            try? await Task.sleep(for: .seconds(max(2, reading)))
             if !Task.isCancelled {
                 state.armed = nil
                 state.hint = nil
@@ -727,6 +766,16 @@ struct RingOverlay: View {
         .sensoryFeedback(.impact(flexibility: .rigid, intensity: 0.7), trigger: state.refuseTick)
         .sensoryFeedback(.warning, trigger: state.warnTick)
         #endif
+    }
+
+    /// One line over the stream, on glass.
+    private func hintLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.geist(13, .medium, relativeTo: .caption))
+            .foregroundStyle(.white.opacity(0.9))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .glassBackground(Capsule())
     }
 
     /// A pad or remote press (design §2.6), decided by `RingNav.step` over the discs, or the
@@ -949,7 +998,7 @@ extension RingOverlay {
         }()
         func request(_ next: (RingNav.Mode) -> RingNav.Mode) {
             let target = next(RingNav.origin(live: mode, asked: state.asked))
-            state.asked = RingNav.ModeAsk(from: mode, to: target)
+            state.asked = RingNav.ModeAsk(from: mode, to: target, refusals: a.modeRefusals())
             a.requestMode(target.width, target.height, target.hz)
         }
         func adjustRes(_ dir: Int) { request { RingNav.nextMode(mode: $0, native: native, dir: dir) } }
@@ -1040,6 +1089,8 @@ extension RingOverlay {
         rows.append(SheetRowSpec(header: String(localized: L10n.ringGroupAudio), label: mic.label,
                                  value: mic.enabled ? mic.state : mic.reason,
                                  enabled: mic.enabled) { if mic.enabled { a.toggleMic() } })
+        let mute = spec(.streamMute, cfg, a)
+        rows.append(SheetRowSpec(label: mute.label, value: mute.state) { a.toggleStreamMute() })
         for (i, act) in a.hostActions().enumerated() {
             let id = "host:\(act.id)"
             let value = !act.available ? (act.unavailableReason ?? "") : (state.armed == id ? againHint : "")
@@ -1047,7 +1098,7 @@ extension RingOverlay {
                                      label: act.label, value: value,
                                      enabled: act.available) { [state] in
                 guard act.available else { state.refuseTick &+= 1; return }
-                if act.danger, state.armed != id { state.warnTick &+= 1; state.armed = id } else { state.close(); a.invokeHost(act) }
+                if act.danger, state.armed != id { state.warnTick &+= 1; state.armed = id } else { state.armed = nil; a.invokeHost(act) }
             })
         }
         for (i, sc) in cfg.shortcuts.enumerated() {

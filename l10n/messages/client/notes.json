@@ -512,6 +512,7 @@
 	"ring_sheet_native": "Value of the Resolution row when the stream runs at the display's own size. {width} and {height} are pixels.",
 	"ring_sheet_invert_scroll": "Row in the quick actions sheet: flips the scroll direction live.",
 	"ring_press_again": "Value of an armed row in the quick actions sheet: a second press runs the action.",
+	"ring_mode_refused": "Said in the stream's menu when the host turns down a new resolution or refresh rate.",
 	"ring_armed_a11y": "Screen reader state of an armed ring button: a second press runs it.",
 	"ring_end_stream_confirm": "Shown under the ring after the first press on End stream.",
 	"ring_host_sleep_confirm": "Shown under the ring after the first press on Sleep host.",

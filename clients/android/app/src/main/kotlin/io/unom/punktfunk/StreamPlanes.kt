@@ -31,9 +31,9 @@ internal class StreamPlanes(
     private val ui: StreamUi,
     private val isTv: Boolean,
     private val isChromeOs: Boolean,
-    /** The stream's exact rate in hertz, 59.94 where the host delivers that; 0 = unknown. */
-    private val streamHz: Float,
-    private val streamSize: Pair<Int, Int>?,
+    /** The stream's exact rate in hertz now, 59.94 where the host delivers that; 0 = unknown. */
+    private val streamHz: () -> Float,
+    private val streamSize: () -> Pair<Int, Int>?,
 ) {
     private val handle = session.handle
     private val settings = session.settings
@@ -96,7 +96,7 @@ internal class StreamPlanes(
             // The panel's refresh from the mode TABLE: display.refreshRate reports a per-uid
             // override, not the panel. A TV in low-latency mode reads it from the mode its pin
             // decided from ([MainActivity.setTvStreamMode]). Fallback: the live rate.
-            view.display?.streamPanelFps(streamHz, streamSize, tvPlayerMode(), tvMatch())
+            view.display?.streamPanelFps(streamHz(), streamSize(), tvPlayerMode(), tvMatch())
                 ?.takeIf { it > 0 }
                 ?: (view.display?.refreshRate ?: 0f).roundToInt(),
             view.display?.appVsyncOffsetNanos ?: 0L,
@@ -143,13 +143,21 @@ internal class StreamPlanes(
         // layer left on the start-up rect paints the picture small, top-left. The view's own
         // size, not the buffer geometry: the layer composites in the view's space.
         NativeBridge.nativeVideoSurfaceSize(handle, view.width, view.height)
-        // Re-assert the frame-rate vote on every geometry change, so a build that drops it with
-        // the geometry keeps the stream's rate. ALWAYS lets a phone leave the 60 Hz Android 15+
-        // holds a game at; a TV forces its HDMI switch only in low-latency mode. Same rule as
-        // the native `force_rate_switch`.
-        if (streamHz > 0f) runCatching {
+        // On every geometry change, so a build that drops the vote with the geometry keeps the
+        // stream's rate.
+        voteRate(holder)
+    }
+
+    /**
+     * Votes the stream's rate on the video window. ALWAYS lets a phone leave the 60 Hz Android 15+
+     * holds a game at; a TV forces its HDMI switch only in low-latency mode. Same rule as the
+     * native `force_rate_switch`. No-op without a surface.
+     */
+    fun voteRate(holder: SurfaceHolder) {
+        val hz = streamHz()
+        if (hz > 0f) runCatching {
             holder.surface.setFrameRate(
-                streamHz,
+                hz,
                 Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
                 if (!isTv || lowLatencyMode) {
                     Surface.CHANGE_FRAME_RATE_ALWAYS
