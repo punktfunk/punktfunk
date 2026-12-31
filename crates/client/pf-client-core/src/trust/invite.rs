@@ -114,7 +114,7 @@ impl HostInvite {
     }
 
     /// Whether both are one invite: one server and one code there.
-    pub(crate) fn same_invite(&self, other: &HostInvite) -> bool {
+    pub fn same_invite(&self, other: &HostInvite) -> bool {
         (&self.server, self.code) == (&other.server, other.code)
     }
 
