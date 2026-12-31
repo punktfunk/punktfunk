@@ -1278,8 +1278,9 @@ impl<'a> Walk<'a> {
     /// one of words ([`super::Tight`]). A list that runs on under the shell's trays
     /// ([`super::Attr::Under`]) is cut where the canvas ends, and one on a dark card where the card
     /// does, under trays of its own ([`end_trays`]). At the tree's own side a page and a
-    /// sideways one are not cut in view: a push shows the whole screen smaller than it is. A sideways
-    /// one cuts nothing above or below it: a plate's shadow falls there. Answers with what it was cut to.
+    /// sideways one are not cut in view: a push shows the whole screen smaller than it is. Whatever comes
+    /// to that side goes on to where the canvas ends: the side is that of the safe area. A sideways one
+    /// cuts nothing above or below it: a plate's shadow falls there. Answers with what it was cut to.
     fn scroll(
         &mut self,
         node: NodeId,
@@ -1298,9 +1299,9 @@ impl<'a> Walk<'a> {
         let tree = self.get(self.root).rect.with_offset(view.at);
         let more = |at_side: bool| if at_side { tree.width() * BESIDE } else { 0.0 };
         let (left, right) = (rect.left <= tree.left, rect.right >= tree.right);
+        let all = self.canvas.local_clip_bounds().unwrap_or(rect);
         let mut clip = match s.axis {
             Axis::Vertical if s.page.is_some() => {
-                let all = self.canvas.local_clip_bounds().unwrap_or(rect);
                 let top = match blurs {
                     true => rect.top.min(all.top),
                     false => rect.top,
@@ -1309,15 +1310,12 @@ impl<'a> Walk<'a> {
                 let (left, right) = (air.max(more(left)), air.max(more(right)));
                 Rect::from_ltrb(rect.left - left, top, rect.right + right, bottom)
             }
-            Axis::Vertical if runs_on => {
-                let all = self.canvas.local_clip_bounds().unwrap_or(rect);
-                Rect::from_ltrb(
-                    rect.left - air,
-                    all.top.min(rect.top - air),
-                    rect.right + air,
-                    all.bottom.max(rect.bottom + air),
-                )
-            }
+            Axis::Vertical if runs_on => Rect::from_ltrb(
+                rect.left - air,
+                all.top.min(rect.top - air),
+                rect.right + air,
+                all.bottom.max(rect.bottom + air),
+            ),
             Axis::Vertical => Rect::from_ltrb(
                 rect.left - air,
                 rect.top - past(offset),
@@ -1335,6 +1333,13 @@ impl<'a> Walk<'a> {
                 rect.bottom + air,
             ),
         };
+        // Each side is on a whole pixel by itself, so two that meet can be 1 px apart.
+        if clip.left <= tree.left + 1.0 {
+            clip.left = clip.left.min(all.left);
+        }
+        if clip.right >= tree.right - 1.0 {
+            clip.right = clip.right.max(all.right);
+        }
         clip = view.within(clip);
         let sides = clip;
         let card = view.round.filter(|_| self.list == Some(node));
