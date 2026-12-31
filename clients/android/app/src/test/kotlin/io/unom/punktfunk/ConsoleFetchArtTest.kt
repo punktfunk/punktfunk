@@ -1,5 +1,6 @@
 package io.unom.punktfunk
 
+import io.unom.punktfunk.console.cover
 import io.unom.punktfunk.console.fetchArt
 import io.unom.punktfunk.console.fetchPicture
 import io.unom.punktfunk.kit.library.Artwork
@@ -13,8 +14,9 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * A malformed cover URL costs that cover, never the console's art thread. Each picture a page asks
- * for is answered, with no bytes where there is none.
+ * A malformed cover URL costs that cover, never the console's art thread. A cover the disk gave
+ * is not asked of the host again. Each picture a page asks for is answered, with no bytes where
+ * there is none.
  */
 class ConsoleFetchArtTest {
     private val poster = byteArrayOf(1, 2, 3)
@@ -33,6 +35,30 @@ class ConsoleFetchArtTest {
     @Test
     fun onlyMalformedUrlsIsNoCover() {
         assertNull(fetchArt(listOf("not a url", "ftp://art.example/p.png"), client, offline = true))
+    }
+
+    @Test
+    fun aCoverOnDiskIsNotFetchedAgain() {
+        // A cache over a host: a request for the cache alone misses with a 504, any other is counted.
+        val kept = setOf("https://art.example/a/portrait", "https://art.example/b/header")
+        var asked = 0
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val here = req.url.toString() in kept
+            if (!req.cacheControl.onlyIfCached) asked++
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("")
+                .code(if (here || !req.cacheControl.onlyIfCached) 200 else 504).body(poster.toResponseBody()).build()
+        }.build()
+        val posters = { id: String -> listOf("https://art.example/$id/portrait", "https://art.example/$id/header") }
+        val disk = HashMap<String, String>()
+        val fromDisk = listOf("a", "b", "c").map { cover(it, posters(it), http, offline = true, disk) != null }
+        assertEquals("b's header stands in, c has nothing on disk", listOf(true, true, false), fromDisk)
+        assertEquals("the disk pass asks no host", 0, asked)
+        assertNull("a's own poster came from disk", cover("a", posters("a"), http, offline = false, disk))
+        assertEquals(0, asked)
+        assertArrayEquals(poster, cover("b", posters("b"), http, offline = false, disk))
+        assertArrayEquals(poster, cover("c", posters("c"), http, offline = false, disk))
+        assertEquals(2, asked)
     }
 
     @Test

@@ -19,7 +19,9 @@ import io.unom.punktfunk.kit.pictureUrl
 import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.posterHttp
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import okhttp3.CacheControl
@@ -148,10 +150,14 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
     val autoWake = state.now { settings.autoWakeEnabled }
     ioPool.execute {
         val cached = cache.load(cacheKey, profile)?.games?.takeIf { it.isNotEmpty() }
-        if (cached != null) state.launch {
-            if (gen != fetchGen.get()) return@launch
-            shelfArt = ShelfArt(fp, id, addr, cached)
-            NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_CACHED, ConsoleJson.libraryGames(req, cached))
+        if (cached != null) {
+            state.launch {
+                if (gen != fetchGen.get()) return@launch
+                shelfArt = ShelfArt(fp, id, addr, cached)
+                NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_CACHED, ConsoleJson.libraryGames(req, cached))
+            }
+            // The covers the disk holds stand before the host is asked for its list.
+            pumpArt(cached, gen, id, addr, fp, offline = true)
         }
         val result = LibraryClient.fetchAcrossWake(
             addr, mgmt, id, pins(fp),
@@ -182,7 +188,6 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
                 watchShelf(ShelfWatch(req, gen, id, addr, mgmt, port, fp, profile, cache, cacheKey, since, known))
             }
             is LibraryResult.Unauthorized -> {
-                if (cached != null) pumpArt(cached, gen, id, addr, fp, offline = true)
                 state.launch {
                     if (gen != fetchGen.get()) return@launch
                     if (cached != null) NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_STALE, "2")
@@ -192,7 +197,6 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
                 }
             }
             is LibraryResult.Error -> {
-                if (cached != null) pumpArt(cached, gen, id, addr, fp, offline = true)
                 state.launch {
                     if (gen != fetchGen.get()) return@launch
                     if (cached != null) NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_STALE, "2")
@@ -325,13 +329,27 @@ internal fun SkiaConsole.fetchHidden(c: JSONObject) {
     }
 }
 
+/** The covers that fetch [gen] read from disk: each title's id and the URL its cover came from. */
+private class FromDisk(val gen: Long) {
+    val urls = ConcurrentHashMap<String, String>()
+}
+
+@Volatile private var fromDisk = FromDisk(0)
+
+/**
+ * The covers read and not yet with the console: six, two for each thread of [artPool]. A shelf
+ * on disk is read faster than the main thread hands it on, and a cover is up to 16 MiB.
+ */
+private val handingOver = Semaphore(6)
+
 /**
  * Every poster on this shelf, one job each, over the touch shelf's client and cache
  * ([posterHttp]). The console gets encoded bytes because Skia decodes them itself.
  *
- * Also runs when the host did not answer: the shelf is drawn from the library cache and
- * the covers for it are on disk too, so a lettered placeholder next to "last known
- * library" is a picture thrown away rather than one we never had.
+ * [offline] reads the disk alone, for the shelf drawn from the library cache: its covers are on
+ * disk too, and they stand before the host answers, or when it does not. The pass that follows
+ * under the same [gen] with the host's list skips a title whose first poster the disk gave, and
+ * fetches the rest.
  */
 private fun SkiaConsole.pumpArt(
     games: List<GameEntry>,
@@ -342,15 +360,39 @@ private fun SkiaConsole.pumpArt(
     offline: Boolean,
 ) {
     val http = artHttp(id, addr, fp) ?: return
+    val disk = if (offline) FromDisk(gen).also { fromDisk = it } else fromDisk.takeIf { it.gen == gen }
     for (g in games) {
         val candidates = g.art.posterCandidates
         if (candidates.isEmpty()) continue
         artPool.execute {
             if (gen != fetchGen.get()) return@execute
-            val bytes = fetchArt(candidates, http, offline) ?: return@execute
-            state.launch { if (gen == fetchGen.get() && handle != 0L) NativeBridge.nativeConsoleLibraryArt(handle, g.id, bytes) }
+            handingOver.acquire()
+            val sent = runCatching {
+                cover(g.id, candidates, http, offline, disk?.urls)?.let { bytes ->
+                    state.launch { if (gen == fetchGen.get() && handle != 0L) NativeBridge.nativeConsoleLibraryArt(handle, g.id, bytes) }
+                }
+            }.getOrNull()
+            if (sent == null) handingOver.release() else sent.invokeOnCompletion { handingOver.release() }
         }
     }
+}
+
+/**
+ * Title [id]'s cover for [pumpArt], null when there is none to push. [offline] reads the disk
+ * alone, and notes in [disk] a first poster found there. With the host, a title whose first
+ * poster [disk] names is skipped: the console has it.
+ */
+internal fun cover(
+    id: String,
+    candidates: List<String>,
+    client: OkHttpClient,
+    offline: Boolean,
+    disk: MutableMap<String, String>?,
+): ByteArray? {
+    val first = candidates.first()
+    if (!offline) return if (disk?.get(id) == first) null else fetchArt(candidates, client, offline = false)
+    return fetchArt(listOf(first), client, offline = true)?.also { disk?.put(id, first) }
+        ?: fetchArt(candidates.drop(1), client, offline = true)
 }
 
 /** [posterHttp] for the host [fp] at [addr], null when it can't be built. Call it off the main thread. */
