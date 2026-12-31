@@ -31,7 +31,8 @@ asks to join, and its menu has **Invite a friend**.
 
 1. They open the link. On an iPhone, iPad, Mac or Android device with the app, it opens the app.
    Anywhere else it opens a page: **Open in Punktfunk** starts the app, and **Install Punktfunk** is
-   for a friend without it. After installing, they open the link again.
+   for a friend without it. After installing, they open the link again. They can also paste the
+   link into the app, as the address under **Add host**.
 2. They choose **Join**. The app names your host first, and says that the invite server learns their
    device's internet address.
 3. They send you the code the app shows, with **Copy code** or **Share code**.

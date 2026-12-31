@@ -667,7 +667,7 @@ internal fun AddHostScene() {
         host = "192.168.1.42", onHostChange = {},
         port = "9777", onPortChange = {},
         connecting = false, modeLabel = "2992×1344@120",
-        onDismiss = {}, onConnect = { _, _, _ -> },
+        onDismiss = {}, onConnect = { _, _, _ -> }, onLink = {},
     )
 }
 

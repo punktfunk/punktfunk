@@ -127,6 +127,7 @@ class DeepLinkResolutionTest {
         assertEquals("fd00::9777" to 9800, DeepLinks.typedHost("fd00::9777", 9800))
         assertEquals("desk.lan" to 9800, DeepLinks.typedHost(" desk.lan:9800 ", 9777))
         assertEquals("192.168.1.9" to 9801, DeepLinks.typedHost("192.168.1.9", 9801))
+        for (address in listOf("", "desk.lan:9800", "[fd00::1]:9777")) assertNull(DeepLinks.typedLink(address))
         // What reads as no host stays as typed, for the form to refuse.
         assertEquals("[::1" to 9777, DeepLinks.typedHost("[::1", 9777))
     }

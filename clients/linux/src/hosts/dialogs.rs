@@ -14,7 +14,8 @@ impl HostsPage {
 
     /// "+": name (optional), address, port and Wake-on-LAN MACs. Add asks who answers at the
     /// address ([`trust::add_typed`]): a saved host's address joins that host's card. Anything
-    /// else, a sleeping machine too, is saved as a card whose first click runs the trust gate.
+    /// else, a sleeping machine too, is saved as a card whose first click runs the trust gate. A
+    /// link pasted as the address opens as a clicked one does.
     pub(super) fn add_host_dialog(&self, sender: &ComponentSender<Self>) {
         let list = gtk::ListBox::new();
         list.add_css_class("boxed-list");
@@ -27,7 +28,10 @@ impl HostsPage {
         connection.append_to(&list);
         list.set_size_request(320, -1);
 
-        let dialog = adw::AlertDialog::new(Some(client::hosts_add_title()), None);
+        let dialog = adw::AlertDialog::new(
+            Some(client::hosts_add_title()),
+            Some(client::hosts_add_invite_hint()),
+        );
         dialog.set_extra_child(Some(&connection.framed(&list)));
         dialog.add_responses(&[
             ("cancel", common::common_cancel()),
@@ -40,6 +44,10 @@ impl HostsPage {
         {
             let (sender, store) = (sender.clone(), self.store.clone());
             dialog.connect_response(Some("add"), move |_, _| {
+                if let Some(link) = connection.link() {
+                    let _ = sender.output(HostsOutput::Link(link));
+                    return;
+                }
                 let Some(edit) = connection.edit() else {
                     return;
                 };

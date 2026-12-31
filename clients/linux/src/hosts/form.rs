@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::trust::HostField;
+use pf_client_core::deeplink::typed_link;
 use pf_l10n::{client, desktop};
 
 /// Address, port and Wake-on-LAN MAC rows, checked as they are typed. A row the store would
@@ -57,6 +58,11 @@ impl ConnectionRows {
         frame
     }
 
+    /// The link pasted in place of an address, which stands alone: the other rows don't count.
+    pub(super) fn link(&self) -> Option<String> {
+        typed_link(&self.addr.text()).map(str::to_string)
+    }
+
     pub(super) fn edit(&self) -> Option<HostEdit> {
         HostEdit::parse(&self.addr.text(), &self.port.text(), &self.macs.text()).ok()
     }
@@ -73,7 +79,10 @@ impl ConnectionRows {
         let (problem, dialog) = (self.problem.downgrade(), dialog.downgrade());
         let check = Rc::new(move |typed: bool| {
             let text = |i: usize| rows[i].1.upgrade().map(|r| r.text()).unwrap_or_default();
-            let result = HostEdit::parse(&text(0), &text(1), &text(2));
+            let result = match typed_link(&text(0)) {
+                Some(_) => Ok(()),
+                None => HostEdit::parse(&text(0), &text(1), &text(2)).map(drop),
+            };
             for (field, row) in &rows {
                 if let Some(row) = row.upgrade() {
                     if typed && matches!(&result, Err(e) if e.field == *field) {

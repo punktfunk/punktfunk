@@ -1199,6 +1199,10 @@ fn add_host_slot(page: &HostsPage, props: &HostsProps, refuse: Callback<String>)
             d.mac.live.clone(),
         );
         Rc::new(move || {
+            if let Some(link) = pf_client_core::deeplink::typed_link(&addr.borrow()) {
+                sa.call(false);
+                return crate::deeplink::queue(link.to_string());
+            }
             let edit = match HostEdit::parse(&addr.borrow(), &port.borrow(), &mac.borrow()) {
                 Ok(edit) => HostEdit {
                     name: Some(name.borrow().trim().to_string()),
@@ -1257,6 +1261,9 @@ fn add_host_slot(page: &HostsPage, props: &HostsProps, refuse: Callback<String>)
     let mut body: Vec<View> = vec![
         sheet_title(client::hosts_add_title()),
         muted(pal, client::hosts_add_hint())
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+        muted(pal, client::hosts_add_invite_hint())
             .text_wrapping(TextWrapping::Wrap)
             .into(),
         Border::new()

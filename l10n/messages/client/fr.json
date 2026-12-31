@@ -50,6 +50,7 @@
 	"error_save_failed": "Impossible d’enregistrer la modification — {reason}",
 	"hosts_add_confirm": "Ajouter l’hôte",
 	"hosts_add_hint": "Les hôtes de ce réseau apparaissent automatiquement. Ajoutez les autres par leur adresse.",
+	"hosts_add_invite_hint": "Vous avez reçu une invitation ? Collez son lien à la place de l’adresse.",
 	"hosts_add_title": "Ajouter un hôte",
 	"hosts_address_joined": "Cette adresse appartient à {host} et lui a été ajoutée.",
 	"hosts_addresses_title": "Adresses",

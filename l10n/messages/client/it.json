@@ -50,6 +50,7 @@
 	"error_save_failed": "Impossibile salvare la modifica — {reason}",
 	"hosts_add_confirm": "Aggiungi host",
 	"hosts_add_hint": "Gli host di questa rete compaiono automaticamente. Aggiungi gli altri host tramite il loro indirizzo.",
+	"hosts_add_invite_hint": "Hai ricevuto un invito? Incolla il link al posto dell’indirizzo.",
 	"hosts_add_title": "Aggiungi host",
 	"hosts_address_joined": "Questo indirizzo appartiene a {host} ed è stato aggiunto a quell’host.",
 	"hosts_addresses_title": "Indirizzi",

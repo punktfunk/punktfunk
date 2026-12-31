@@ -390,6 +390,7 @@ impl SimpleComponent for AppModel {
                     danger,
                 },
                 HostsOutput::Toast(msg) => AppMsg::Toast(msg),
+                HostsOutput::Link(url) => AppMsg::DeepLink(LinkUrl(url)),
             });
 
         let library = LibraryPage::builder()
