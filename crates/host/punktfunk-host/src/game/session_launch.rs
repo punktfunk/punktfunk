@@ -588,8 +588,8 @@ impl SpawnAt<'static> {
 
 /// What the gamescope a disconnect left running for this session is lit in, `true` for HDR,
 /// while a game that outlives this session's launch runs in it. The session then takes that
-/// display as it runs: a gamescope lit otherwise, or one a Steam launch needs in place of it, is
-/// a new one, which ends every game in the old.
+/// display as it runs: a gamescope lit otherwise, or one the launch needs in place of it, is a
+/// new one, which ends every game in the old.
 /// `None` where none is kept for it, or no such game runs there. `starts` is the title the
 /// client `fingerprint` launches now. Blocking: reads `/proc` and the library.
 #[cfg(target_os = "linux")]

@@ -801,7 +801,7 @@ fn stream_config(
         || {
             super::colour_source(
                 app.and_then(|a| a.compositor),
-                app.is_some_and(super::apps::AppEntry::launches),
+                app.and_then(super::apps::AppEntry::launch_kind),
                 super::mirrored_by(device),
             )
         },
@@ -948,7 +948,7 @@ pub(super) fn kept_range(
     }
     let (compositor, route) = super::launch_route(
         app.and_then(|a| a.compositor),
-        app.is_some_and(super::apps::AppEntry::launches),
+        app.and_then(super::apps::AppEntry::launch_kind),
     )?;
     let mode = punktfunk_core::Mode {
         width: cfg.width,
@@ -1502,7 +1502,7 @@ mod tests {
                 let hdr = hdr_asked == "1" && advertised;
                 assert_eq!((cfg.hdr, samples.hdr), (hdr, hdr), "{row}");
                 let (on, route) =
-                    super::super::launch_source(entry.compositor, entry.launches()).unzip();
+                    super::super::launch_source(entry.compositor, entry.launch_kind()).unzip();
                 let route = route.flatten();
                 let sdr10 = hdr_asked == "1"
                     && crate::encode::offer_10bit(codec)

@@ -8,6 +8,7 @@
 //!   {"id":2,"title":"Steam","icon":"steam","compositor":"gamescope","cmd":"steam -gamepadui"} ]
 //! ```
 
+use crate::vdisplay::AppKind;
 use serde_json::Value;
 
 #[derive(Clone, Debug)]
@@ -29,12 +30,14 @@ pub struct AppEntry {
 }
 
 impl AppEntry {
-    /// Whether a launch runs a command, the bit the game-session policy routes on. Decides as
-    /// `stream::resolve_gs_app` does; a library id costs a library scan.
-    pub fn launches(&self) -> bool {
+    /// What a launch starts, which its session's route reads; `None` when it runs no command.
+    /// Decides as `stream::resolve_gs_app` does; a library id costs a library scan.
+    pub fn launch_kind(&self) -> Option<AppKind> {
         match self.library_id.as_deref() {
-            Some(id) => crate::library::launch_is_resolvable(id),
-            None => self.cmd.as_deref().is_some_and(|c| !c.trim().is_empty()),
+            Some(id) => crate::library::launch_kind(id),
+            None => (self.cmd.as_deref())
+                .filter(|c| !c.trim().is_empty())
+                .map(AppKind::of),
         }
     }
 
@@ -71,7 +74,7 @@ impl AppEntry {
     /// Whether opening this entry starts anything on the host, which takes `GRANT_LAUNCH`: a
     /// library title, a command or a prep step. Scans no library.
     pub(super) fn starts_something(&self) -> bool {
-        self.library_id.is_some() || self.launches() || !self.prep.is_empty()
+        self.library_id.is_some() || self.launch_kind().is_some() || !self.prep.is_empty()
     }
 
     /// What `overrides`, those of the library this plane launches from, set for the entry's game.
@@ -123,19 +126,22 @@ impl AppEntry {
 
 /// [`crate::gamestream::launch_hdr_capable`] for each of `apps`, launched by a device that mirrors
 /// the monitor `mirrored` ([`crate::gamestream::mirrored_by`]): one route resolution per
-/// distinct compositor pin, launch bit and HDR-off bit. The catalog lists a library id only with
-/// a recipe, so it counts as launching unscanned; the RTSP honor rechecks it.
+/// distinct compositor pin, launch kind and HDR-off bit. The catalog lists a library id only with
+/// a recipe, so it counts as a Steam launch unscanned; the RTSP honor rechecks it.
 pub(super) fn hdr_by_entry<'a>(
     apps: &'a [AppEntry],
     mirrored: Option<&'a str>,
     encoder: &'a crate::encode::Resolved,
 ) -> impl Iterator<Item = bool> + 'a {
-    type Key = (Option<crate::vdisplay::Compositor>, bool, bool);
+    type Key = (Option<crate::vdisplay::Compositor>, Option<AppKind>, bool);
     let mut seen: Vec<(Key, bool)> = Vec::new();
     let overrides = crate::library::Overrides::load(&crate::library::View::here());
     apps.iter().map(move |a| {
-        let launches = a.library_id.is_some() || a.launches();
-        let key = (a.compositor, launches, a.hdr_off(&overrides));
+        let launch = match a.library_id {
+            Some(_) => Some(AppKind::SteamMode),
+            None => a.launch_kind(),
+        };
+        let key = (a.compositor, launch, a.hdr_off(&overrides));
         if let Some(&(_, hdr)) = seen.iter().find(|(k, _)| *k == key) {
             return hdr;
         }

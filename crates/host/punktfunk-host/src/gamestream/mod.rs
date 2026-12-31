@@ -53,6 +53,7 @@ mod wide_count;
 
 #[cfg(feature = "gamestream")]
 use crate::inject::pad_kind::{resolve_gamepad, steam_forced};
+use crate::vdisplay::AppKind;
 #[cfg(feature = "gamestream")]
 use anyhow::Context;
 use anyhow::Result;
@@ -272,8 +273,8 @@ fn encoder_for(fp: Option<&str>) -> std::sync::Arc<crate::encode::Resolved> {
 const HDR_ADVERT_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether a GameStream launch can deliver HDR (10-bit BT.2020 PQ). `pin` is the entry's
-/// own compositor; `launches` is whether it runs a command, which the game-session policy
-/// routes on; `hdr_off` is whether this host switches HDR off for its game
+/// own compositor; `launch` is what it starts, `None` for no command, which its gamescope
+/// route reads; `hdr_off` is whether this host switches HDR off for its game
 /// ([`apps::AppEntry::hdr_off`]); `mirrored` is the connector of the monitor it streams, `None`
 /// for a screen of its own. Gates the entry's `IsHdrSupported`. The ANNOUNCE asks the same rule
 /// ([`crate::session_plan::colour`]) again, for the codec the client chose.
@@ -284,12 +285,12 @@ const HDR_ADVERT_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// needs that monitor in HDR.
 pub fn launch_hdr_capable(
     pin: Option<crate::vdisplay::Compositor>,
-    launches: bool,
+    launch: Option<AppKind>,
     hdr_off: bool,
     mirrored: Option<&str>,
     encoder: &crate::encode::Resolved,
 ) -> bool {
-    let source = || colour_source(pin, launches, mirrored.map(str::to_owned));
+    let source = || colour_source(pin, launch, mirrored.map(str::to_owned));
     crate::session_plan::colour(&colour_facts(true, hdr_off), source, None, encoder).hdr
 }
 
@@ -331,7 +332,7 @@ fn pyrowave_444(
         size,
         ..colour_facts(false, false)
     };
-    let source = || colour_source(None, false, None);
+    let source = || colour_source(None, None, None);
     let codec = Some(crate::encode::Codec::PyroWave);
     crate::session_plan::colour(&facts, source, codec, encoder)
 }
@@ -380,15 +381,15 @@ fn source_kind() -> crate::session_plan::SourceKind {
     }
 }
 
-/// What a launch captures, with `pin` and `launches` as [`launch_hdr_capable`] takes them.
+/// What a launch captures, with `pin` and `launch` as [`launch_hdr_capable`] takes them.
 fn colour_source(
     pin: Option<crate::vdisplay::Compositor>,
-    launches: bool,
+    launch: Option<AppKind>,
     mirrored: Option<String>,
 ) -> crate::session_plan::ColourSource {
     let kind = source_kind();
     let (compositor, gamescope_route) = (kind == crate::session_plan::SourceKind::Display)
-        .then(|| launch_source(pin, launches))
+        .then(|| launch_source(pin, launch))
         .flatten()
         .unzip();
     crate::session_plan::ColourSource {
@@ -399,45 +400,48 @@ fn colour_source(
     }
 }
 
-/// The compositor and gamescope route a launch opens its display on, with `pin` and `launches`
-/// as [`launch_hdr_capable`] takes them.
+/// The compositor and gamescope route a launch opens its display on, with `pin` and `launch`
+/// as [`launch_hdr_capable`] takes them. The route `stream::gs_route` opens.
 #[cfg(target_os = "linux")]
 pub(crate) fn launch_route(
     pin: Option<crate::vdisplay::Compositor>,
-    launches: bool,
+    launch: Option<AppKind>,
 ) -> Option<(
     crate::vdisplay::Compositor,
     Option<crate::vdisplay::GamescopeRoute>,
 )> {
+    let operator_pin = pf_host_config::config().compositor.is_some();
     let (c, dedicated) = launch_compositor(
         pin,
-        pf_host_config::config().compositor.is_some(),
+        operator_pin,
         // Host policy only, as `stream::open_gs_virtual_source` asks it.
-        || crate::vdisplay::wants_dedicated_game_session(launches, None, false),
+        || crate::vdisplay::wants_dedicated_game_session(launch.is_some(), None, false),
         || crate::vdisplay::detect().ok(),
     )?;
-    Some((c, crate::vdisplay::resolve_gamescope_route(c, dedicated)))
+    let own = crate::vdisplay::OwnGamescope::of(dedicated, launch);
+    let own = crate::compositor_route::own_granted(own, operator_pin, true);
+    Some((c, crate::vdisplay::resolve_gamescope_route(c, own)))
 }
 
 /// The compositor of [`launch_route`], and the gamescope route the launch's capture reads there.
 /// Windows and macOS have one display backend each, which [`crate::vdisplay::to_probe`] names.
 fn launch_source(
     pin: Option<crate::vdisplay::Compositor>,
-    launches: bool,
+    launch: Option<AppKind>,
 ) -> Option<(
     crate::vdisplay::Compositor,
     Option<crate::vdisplay::GamescopeRoute>,
 )> {
     #[cfg(target_os = "linux")]
     {
-        let (c, route) = launch_route(pin, launches)?;
+        let (c, route) = launch_route(pin, launch)?;
         let mirrors = crate::vdisplay::mirrors_pinned();
         let captured = crate::vdisplay::GamescopeRoute::captured(route.as_ref(), mirrors);
         Some((c, captured))
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (pin, launches);
+        let _ = (pin, launch);
         Some((crate::vdisplay::to_probe().ok()?, None))
     }
 }
@@ -1494,8 +1498,9 @@ mod route_tests {
         if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
             return;
         }
-        let of_its_own = launch_route(Some(Gamescope), true);
-        assert_eq!(launch_source(Some(Gamescope), true), of_its_own);
+        let steam = Some(crate::vdisplay::AppKind::SteamMode);
+        let of_its_own = launch_route(Some(Gamescope), steam);
+        assert_eq!(launch_source(Some(Gamescope), steam), of_its_own);
         let displays = policy::DisplayPolicy {
             screen: Some(policy::DisplayTarget::Monitor("DP-1".into())),
             ..Default::default()
@@ -1504,7 +1509,7 @@ mod route_tests {
         let runs = GamescopeRoute::Attach {
             node: "auto".into(),
         };
-        let judged = launch_source(Some(Gamescope), true);
+        let judged = launch_source(Some(Gamescope), steam);
         assert_eq!(judged, Some((Gamescope, Some(runs))));
     }
 }

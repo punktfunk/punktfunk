@@ -369,7 +369,8 @@ impl StreamState {
         }
         match plan.display.filter(|_| prep.refused.is_none()) {
             Some(DisplayChange::Switch(to)) => {
-                let route = crate::vdisplay::resolve_gamescope_route(to, false);
+                let own = crate::vdisplay::OwnGamescope::Never;
+                let route = crate::vdisplay::resolve_gamescope_route(to, own);
                 if to.settles_env() {
                     crate::vdisplay::settle_desktop_portal(to);
                 }
@@ -1238,7 +1239,8 @@ impl StreamState {
             return;
         };
         crate::vdisplay::apply_session_env(&active);
-        let rebuilt_route = crate::vdisplay::resolve_gamescope_route(c, false);
+        let rebuilt_route =
+            crate::vdisplay::resolve_gamescope_route(c, crate::vdisplay::OwnGamescope::Never);
         let mut reopened = false;
         if c != self.display.compositor {
             if c.settles_env() {

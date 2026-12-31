@@ -113,10 +113,10 @@ pub(crate) struct Script {
     pub(crate) hdr: bool,
     /// `ends_with_app`.
     pub(crate) ends_with_app: bool,
-    /// `needs_steam_mode`: what the next acquire asks for.
-    pub(crate) needs_steam_mode: Option<bool>,
-    /// `steam_mode`.
-    pub(crate) steam_mode: Option<bool>,
+    /// `launches`: what the next acquire starts.
+    pub(crate) launches: Option<crate::AppKind>,
+    /// `made_for`.
+    pub(crate) made_for: crate::AppKind,
     /// `kept_display_alive`.
     pub(crate) alive: bool,
     /// `can_resize_kept`.
@@ -226,8 +226,8 @@ impl FakeDisplay {
                     sole_instance: false,
                     hdr: false,
                     ends_with_app: false,
-                    needs_steam_mode: None,
-                    steam_mode: None,
+                    launches: None,
+                    made_for: crate::AppKind::Other,
                     alive: true,
                     can_resize: false,
                     resizes: false,
@@ -451,12 +451,12 @@ impl VirtualDisplay for FakeDisplay {
         self.log(Call::SetGameKept(on));
     }
 
-    fn needs_steam_mode(&self) -> Option<bool> {
-        self.answer(|s| s.needs_steam_mode)
+    fn launches(&self) -> Option<crate::AppKind> {
+        self.answer(|s| s.launches)
     }
 
-    fn steam_mode(&self) -> Option<bool> {
-        self.answer(|s| s.steam_mode)
+    fn made_for(&self) -> crate::AppKind {
+        self.answer(|s| s.made_for)
     }
 
     fn set_hw_cursor(&mut self, on: bool) {

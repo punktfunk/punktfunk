@@ -42,6 +42,29 @@ impl GamescopeRoute {
     }
 }
 
+/// When a session's launch gets a gamescope of its own, not the one the box shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnGamescope {
+    /// Nothing starts, or Steam starts it: the box's gamescope shows it.
+    Never,
+    /// An app that Steam doesn't start: a gamescope that runs Steam never shows it.
+    NotWithSteam,
+    /// A dedicated game session ([`wants_dedicated_game_session`]).
+    Always,
+}
+
+impl OwnGamescope {
+    /// For a session that starts `launch`, `None` for nothing. `dedicated` is
+    /// [`wants_dedicated_game_session`]'s answer.
+    pub fn of(dedicated: bool, launch: Option<AppKind>) -> OwnGamescope {
+        match launch {
+            _ if dedicated => OwnGamescope::Always,
+            Some(AppKind::Other) => OwnGamescope::NotWithSteam,
+            _ => OwnGamescope::Never,
+        }
+    }
+}
+
 /// Ladder verdict before the [`GamescopeRoute`] payload is attached.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,29 +79,33 @@ pub enum GamescopeMode {
 ///
 /// Managed only when session-plus/SteamOS is actually on the box — an
 /// unconditional managed default kills the session on a plain distro.
-/// Dedicated spawn is a body rung, below the operator MANAGED/ATTACH/NODE
-/// overrides.
+/// The launch's `own` gamescope is a body rung, below the operator
+/// MANAGED/ATTACH/NODE overrides. A managed session counts as running Steam. A
+/// foreign gamescope counts as running it when `steam_runs` in this home.
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments, reason = "one input per rung")]
 fn pick_gamescope_mode(
-    dedicated_launch: bool,
+    own: OwnGamescope,
     force_managed: bool,
     attach_env: bool,
     node_env: bool,
     session_env: bool,
     managed_infra: bool,
     foreign_gamescope: bool,
+    steam_runs: bool,
 ) -> GamescopeMode {
+    let unless_steam = own == OwnGamescope::NotWithSteam;
     if force_managed {
         GamescopeMode::Managed
     } else if attach_env || node_env {
         GamescopeMode::Attach
-    } else if dedicated_launch {
+    } else if own == OwnGamescope::Always {
         // Dedicated spawn outranks managed-infra / foreign-attach, not the
         // operator MANAGED/ATTACH/NODE overrides above (debug/CI).
         GamescopeMode::Spawn
-    } else if session_env || managed_infra {
+    } else if (session_env || managed_infra) && !unless_steam {
         GamescopeMode::Managed
-    } else if foreign_gamescope {
+    } else if foreign_gamescope && !(unless_steam && steam_runs) {
         GamescopeMode::Attach
     } else {
         GamescopeMode::Spawn
@@ -99,8 +126,8 @@ fn managed_infra_usable(
 
 /// The env-only gamescope knobs (`_ATTACH`, `_NODE`, `_SESSION`), sampled once at first use.
 ///
-/// `node_env` sits above `dedicated_launch` in [`pick_gamescope_mode`]. A live
-/// re-read of a published `_NODE=auto` would latch Attach for the host's life
+/// `node_env` sits above the launch's own gamescope in [`pick_gamescope_mode`]. A
+/// live re-read of a published `_NODE=auto` would latch Attach for the host's life
 /// and override `game_session=dedicated`. Sampling once means "the operator
 /// set this before we ran". The console's Force managed switch is not latched:
 /// nothing in the host writes it, and its row promises the next session.
@@ -203,6 +230,7 @@ pub fn input_backend_id(chosen: Compositor) -> &'static str {
 }
 
 /// Resolve the gamescope route when `chosen` is a compositor the host starts: gamescope.
+/// `own` says when the launch gets one of its own.
 ///
 /// Return value, not an env write: two sessions connecting at once would
 /// otherwise clobber each other. Caller must put it on the backend via
@@ -217,10 +245,7 @@ pub fn input_backend_id(chosen: Compositor) -> &'static str {
 /// whatever the box runs or the operator set.
 #[cfg(target_os = "linux")]
 #[must_use = "the resolved gamescope route must reach the backend instance (set_gamescope_route)"]
-pub fn resolve_gamescope_route(
-    chosen: Compositor,
-    dedicated_launch: bool,
-) -> Option<GamescopeRoute> {
+pub fn resolve_gamescope_route(chosen: Compositor, own: OwnGamescope) -> Option<GamescopeRoute> {
     if !matches!(chosen.session(), crate::compositor::Session::Nested(_)) {
         return None;
     }
@@ -257,16 +282,20 @@ pub fn resolve_gamescope_route(
                  gamescope-session-plus is not installed on this box"
             );
         }
+        // Read only for a launch it can move.
+        let steam_runs = own == OwnGamescope::NotWithSteam
+            && std::env::var_os("HOME").is_some_and(|h| home_steam_pid(h.as_ref()).is_some());
         let mode = pick_gamescope_mode(
-            dedicated_launch,
+            own,
             ov.managed && installed,
             ov.attach,
             ov.node.is_some(),
             ov.session.is_some() && installed,
             managed_infra,
             gamescope::foreign_gamescope_running(),
+            steam_runs,
         );
-        tracing::info!(?mode, "gamescope sub-mode");
+        tracing::info!(?mode, ?own, "gamescope sub-mode");
         // Operator knobs stay inputs. Publishing `_NODE=auto` here latches Attach
         // on the next sample (`node_env` outranks dedicated).
         Some(match mode {
@@ -282,10 +311,7 @@ pub fn resolve_gamescope_route(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn resolve_gamescope_route(
-    _chosen: Compositor,
-    _dedicated_launch: bool,
-) -> Option<GamescopeRoute> {
+pub fn resolve_gamescope_route(_chosen: Compositor, _own: OwnGamescope) -> Option<GamescopeRoute> {
     None
 }
 
@@ -297,7 +323,7 @@ pub fn resolve_gamescope_route(
 /// a launch and dedicated policy for this `client` (its overlay
 /// over the host's; `None` is the host policy). Either way gamescope must be available, else
 /// it degrades to `auto`. Handshake value, threaded into [`resolve_gamescope_route`] /
-/// [`resolve_compositor`]; no new env knob.
+/// [`resolve_compositor`] as [`OwnGamescope::Always`]; no new env knob.
 pub fn wants_dedicated_game_session(
     has_launch: bool,
     client: Option<[u8; 32]>,
@@ -1078,8 +1104,11 @@ mod tests {
     #[test]
     fn gamescope_mode_ladder() {
         use GamescopeMode::*;
-        let pick = pick_gamescope_mode;
-        // (dedicated_launch, force_managed, attach_env, node_env, session_env, managed_infra, foreign_gamescope)
+        let pick = |dedicated, force, attach, node, session, infra, foreign| {
+            let own = OwnGamescope::of(dedicated, None);
+            pick_gamescope_mode(own, force, attach, node, session, infra, foreign, true)
+        };
+        // (dedicated, force_managed, attach_env, node_env, session_env, managed_infra, foreign_gamescope)
         // Plain distro, nothing running: bare spawn — the path that nests the launch command.
         assert_eq!(pick(false, false, false, false, false, false, false), Spawn);
         // Session infra present: managed.
@@ -1108,6 +1137,73 @@ mod tests {
         assert_eq!(pick(true, false, false, true, false, false, false), Attach);
     }
 
+    /// On the automatic policy, an app that Steam doesn't start gets a gamescope of its own
+    /// wherever the box's one runs Steam. It shares one that runs none, and it goes where an
+    /// operator knob points. What Steam starts, and a session that starts nothing, take the
+    /// box's gamescope.
+    #[test]
+    fn an_app_steam_does_not_start_never_shares_a_gamescope_with_steam() {
+        use GamescopeMode::*;
+        /// (force_managed, attach_env, node_env, session_env, managed_infra, foreign_gamescope,
+        /// steam_runs)
+        type Row = [bool; 7];
+        let row = |on: &[usize]| -> Row { std::array::from_fn(|i| on.contains(&i)) };
+        const FORCE: usize = 0;
+        const ATTACH: usize = 1;
+        const NODE: usize = 2;
+        const SESSION: usize = 3;
+        const INFRA: usize = 4;
+        const FOREIGN: usize = 5;
+        const STEAM: usize = 6;
+        for (case, on, other, shared) in [
+            ("nothing runs", row(&[]), Spawn, Spawn),
+            ("managed Game Mode", row(&[INFRA]), Spawn, Managed),
+            (
+                "managed, on the TV",
+                row(&[INFRA, FOREIGN, STEAM]),
+                Spawn,
+                Managed,
+            ),
+            (
+                "session flavour set",
+                row(&[SESSION, STEAM]),
+                Spawn,
+                Managed,
+            ),
+            ("another Game Mode", row(&[FOREIGN, STEAM]), Spawn, Attach),
+            ("a gamescope without Steam", row(&[FOREIGN]), Attach, Attach),
+            ("Steam on a desktop", row(&[STEAM]), Spawn, Spawn),
+            (
+                "forced managed",
+                row(&[FORCE, INFRA, STEAM]),
+                Managed,
+                Managed,
+            ),
+            (
+                "forced attach",
+                row(&[ATTACH, INFRA, STEAM]),
+                Attach,
+                Attach,
+            ),
+            (
+                "a pinned node",
+                row(&[NODE, FOREIGN, STEAM]),
+                Attach,
+                Attach,
+            ),
+        ] {
+            let pick = |launch| {
+                let [force, attach, node, session, infra, foreign, steam] = on;
+                let own = OwnGamescope::of(false, launch);
+                pick_gamescope_mode(own, force, attach, node, session, infra, foreign, steam)
+            };
+            assert_eq!(pick(Some(AppKind::Other)), other, "{case}");
+            for launch in [None, Some(AppKind::SteamMode), Some(AppKind::SteamWindow)] {
+                assert_eq!(pick(launch), shared, "{case}, {launch:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_live_desktop_bars_the_steamos_takeover_off_steamos() {
         // (installed, target_restart, desktop_active, steamos)
@@ -1116,7 +1212,16 @@ mod tests {
         assert!(!usable(true, true, true, false));
         let infra = usable(true, true, true, false);
         assert_eq!(
-            pick_gamescope_mode(false, false, false, false, false, infra, false),
+            pick_gamescope_mode(
+                OwnGamescope::Never,
+                false,
+                false,
+                false,
+                false,
+                infra,
+                false,
+                true
+            ),
             GamescopeMode::Spawn
         );
         // Real SteamOS, no desktop, and session-plus's own unit stay managed.
@@ -1290,7 +1395,7 @@ mod tests {
     }
 
     /// Sample must not move when `PUNKTFUNK_GAMESCOPE_NODE` reads differently afterwards.
-    /// `node_env` outranks `dedicated_launch`; a live re-read of a published
+    /// `node_env` outranks the launch's own gamescope; a live re-read of a published
     /// `=auto` would latch Attach for the host's life.
     #[test]
     #[cfg(target_os = "linux")]

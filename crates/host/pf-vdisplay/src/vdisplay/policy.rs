@@ -170,7 +170,8 @@ pub struct Layout {
 #[serde(rename_all = "snake_case")]
 pub enum GameSession {
     /// Launch rides the box's current session (managed Steam, bare spawn,
-    /// or the live desktop on KWin/Mutter/wlroots).
+    /// or the live desktop on KWin/Mutter/wlroots). An app that Steam does
+    /// not start never shares a gamescope with Steam ([`crate::OwnGamescope`]).
     Auto,
     /// Own headless gamescope at the client's mode, game only. Degrades to
     /// `auto` when gamescope is missing. The default: KWin 6.8 and Mutter 51 virtual

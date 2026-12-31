@@ -13,6 +13,7 @@ use crate::native::stream::vr::{
     HANDED_OVER, HDR_OPENS, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN, RETURN_WITHIN,
     SETUP_WITHIN, START_WITHIN, TERM_WITHIN,
 };
+use crate::vdisplay::OwnGamescope;
 use pf_vr::proto::VERSION;
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::hello::ServerHello;
@@ -4572,7 +4573,7 @@ fn a_vr_connect_aims_input_at_the_live_session() {
     let _driver = driver(0, 0);
     let flat = || {
         let auto = punktfunk_core::config::CompositorPref::Auto;
-        crate::compositor_route::resolve_compositor(auto, false, false, true)
+        crate::compositor_route::resolve_compositor(auto, OwnGamescope::Never, false, true)
     };
     for (kind, want) in [
         (Gaming, Backend::GamescopeEi),
@@ -4838,7 +4839,8 @@ fn a_rebuild_releases_no_game_mode_left_behind() {
     crate::vdisplay::restore_takeover_on_startup();
     let resolve = |revive| {
         let auto = punktfunk_core::config::CompositorPref::Auto;
-        crate::compositor_route::resolve_compositor(auto, false, false, revive).expect("a desktop")
+        crate::compositor_route::resolve_compositor(auto, OwnGamescope::Never, false, revive)
+            .expect("a desktop")
     };
     resolve(false);
     assert_eq!(hand_back_planned(), Some(false), "still held");
@@ -4926,7 +4928,8 @@ fn a_late_aim_leaves_the_next_session_alone() {
     // The next session's connect, with a display, and what it stores.
     goes_live(ActiveKind::Gaming);
     let auto = punktfunk_core::config::CompositorPref::Auto;
-    crate::compositor_route::resolve_compositor(auto, false, false, true).expect("game mode");
+    crate::compositor_route::resolve_compositor(auto, OwnGamescope::Never, false, true)
+        .expect("game mode");
     assert_eq!(default_backend(), Backend::GamescopeEi);
     let mut env = (*pf_host_config::session::get().expect("stored")).clone();
     env.xdg_current_desktop = Some("the next session".into());
@@ -4977,7 +4980,7 @@ fn an_aim_writes_nothing_once_its_session_has_ended() {
         // The next session is on a desktop, so the Game Mode the aim finds is a new instance.
         goes_live(ActiveKind::DesktopKde);
         let auto = punktfunk_core::config::CompositorPref::Auto;
-        resolve_compositor(auto, false, false, true).expect("a desktop");
+        resolve_compositor(auto, OwnGamescope::Never, false, true).expect("a desktop");
         assert_eq!(default_backend(), Backend::KwinFakeInput);
         let mut env = (*pf_host_config::session::get().expect("stored")).clone();
         env.xdg_current_desktop = Some("the next session".into());

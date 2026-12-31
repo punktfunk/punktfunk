@@ -41,8 +41,8 @@ pub(super) fn launch_target(entry: GameEntry, game: GameRef) -> Option<LaunchTar
 
 /// The async handshake never resolves a Windows launch ahead of time: `launch_title` does
 /// it on the stream thread, and a miss there is an ordinary "not launched".
-pub fn launch_is_resolvable(_id: &str) -> bool {
-    false
+pub fn launch_kind(_id: &str) -> Option<crate::vdisplay::AppKind> {
+    None
 }
 
 /// Can this box open a known `launcher_ui` value now? Yes once its exe or package is found.
