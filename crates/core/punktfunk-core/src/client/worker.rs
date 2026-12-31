@@ -398,6 +398,20 @@ impl ClientShared {
         self.send_feedback(&ask);
     }
 
+    /// Tell recovery which frames the all-intra drain skipped, before the embedder reports
+    /// the frame it was handed. They arrived: the embedder still hears of the gap, and the
+    /// host is not asked for them.
+    pub(crate) fn note_drained(&self) {
+        let drained = self.frames.take_drained();
+        if drained.is_empty() {
+            return;
+        }
+        let mut recovery = self.recovery.lock().unwrap();
+        for index in drained {
+            recovery.skipped(index);
+        }
+    }
+
     /// The decoder took frame `index`. A whole AU decoded clean is acknowledged, unless the
     /// freeze is up; an anchor ends its gap without an ask.
     pub(crate) fn decoder_took(&self, index: u32, flags: u32, whole: bool) {
@@ -540,6 +554,71 @@ pub(crate) fn sanitize_reason(bytes: &[u8]) -> String {
         cut -= 1;
     }
     text[..cut].to_string()
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use super::super::frame_channel::FramePop;
+    use super::super::recovery::{FrameOrder, RecoveryAsk};
+    use super::ClientShared;
+    use crate::session::Frame;
+    use std::time::{Duration, Instant};
+
+    fn frame(i: u32) -> Frame {
+        Frame {
+            data: Vec::new().into(),
+            frame_index: i,
+            pts_ns: 0,
+            flags: 0,
+            epoch: 0,
+            stream: 0,
+            complete: true,
+            part: None,
+            received_ns: 0,
+            new_format: None,
+        }
+    }
+
+    /// The newest of `waiting` after a frame 1 the decoder took, with the drain's skips noted.
+    fn drained_to_newest(waiting: &[u32]) -> (ClientShared, u32) {
+        let shared = ClientShared::new(crate::config::Mode::default());
+        shared.frames.set_all_intra(true);
+        shared.recovery.lock().unwrap().set_all_intra(true);
+        shared.recovery.lock().unwrap().observe(1, Instant::now());
+        for &i in waiting {
+            shared.frames.push(frame(i));
+        }
+        let FramePop::Frame(f) = shared.frames.pop(Duration::ZERO) else {
+            panic!("frames wait");
+        };
+        shared.note_drained();
+        (shared, f.frame_index)
+    }
+
+    /// The drain skips two frames that arrived. The decoder hears of the gap, since it never
+    /// takes them, and the host is asked for nothing.
+    #[test]
+    fn a_frame_the_drain_skipped_is_not_asked_of_the_host() {
+        let (shared, newest) = drained_to_newest(&[2, 3, 4]);
+        let seen = shared
+            .recovery
+            .lock()
+            .unwrap()
+            .observe(newest, Instant::now());
+        assert_eq!(seen, (FrameOrder::Gap(2), RecoveryAsk::None));
+    }
+
+    /// Frame 2 never arrived and frame 3 was skipped: only frame 2 is asked for.
+    #[test]
+    fn a_frame_lost_ahead_of_a_skipped_one_is_still_asked() {
+        let (shared, newest) = drained_to_newest(&[3, 4]);
+        let seen = shared
+            .recovery
+            .lock()
+            .unwrap()
+            .observe(newest, Instant::now());
+        assert_eq!(seen, (FrameOrder::Gap(2), RecoveryAsk::Rfi(2, 2)));
+    }
 }
 
 #[cfg(test)]

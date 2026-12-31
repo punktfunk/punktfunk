@@ -30,7 +30,8 @@ pub(crate) struct RfiRecovery {
     /// `observe`, `tail_short` or `flush` after the window opens. Otherwise a second gap
     /// inside the window (a lost recovery anchor) asks nothing until the 500 ms backstop.
     pending: Option<(u32, u32)>,
-    /// Frames an ask at a tail already named, newest last.
+    /// Frames that need no ask, newest last: an ask at a tail named them, or they arrived
+    /// and an all-intra drain skipped them.
     asked: std::collections::VecDeque<u32>,
     /// The newest anchor the decoder took. It references only frames this client holds, so
     /// the gap it ends asks nothing.
@@ -145,6 +146,15 @@ impl RfiRecovery {
             self.widen((first, frame_index));
         }
         self.flush(now)
+    }
+
+    /// The AU at `frame_index` arrived and the decoder never takes it: an all-intra drain
+    /// skipped it. The gap it leaves still shows, and asks nothing for this frame.
+    pub(crate) fn skipped(&mut self, frame_index: u32) {
+        if self.asked.len() == ASKED_TAILS {
+            self.asked.pop_front();
+        }
+        self.asked.push_back(frame_index);
     }
 
     /// `[first, last]` less the frames asked for at their tail at either end; `None`
@@ -595,6 +605,12 @@ impl RecoveryDriver {
     /// side alone.
     pub fn observe(&mut self, index: u32, now: Instant) -> (FrameOrder, RecoveryAsk) {
         self.rfi.observe(index, now)
+    }
+
+    /// The AU at `index` arrived and an all-intra drain skipped it. Say it before the
+    /// [`RecoveryEvent::Arrived`] of the AU handed out in its place.
+    pub fn skipped(&mut self, index: u32) {
+        self.rfi.skipped(index);
     }
 
     /// The AU at `index`, a recovery anchor, goes to the decoder. Say it before that AU's
