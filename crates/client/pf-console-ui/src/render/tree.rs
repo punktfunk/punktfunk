@@ -1200,11 +1200,16 @@ impl Tree {
     }
 
     /// Removes `node` and all it holds. What in it has a way out ([`Attr::Exit`]) and is in view
-    /// leaves first, in the place where it was, and the rest of the tree closes up at once.
+    /// leaves first, in the place where it was, and the rest of the tree closes up at once. A focus plate
+    /// in it goes with it where neither is in view, as on a tray that has not risen yet.
     pub(crate) fn remove(&mut self, node: NodeId) {
         self.note_around(node);
         self.work.edits += 1;
         self.touched();
+        let plate = (self.under_plate()).filter(|on| self.up(*on).any(|n| n == node));
+        if plate.is_some_and(|on| !self.in_view(on)) {
+            self.plate.hide();
+        }
         if self.up(node).any(|n| self.node(n).gone()) || !self.see_out(node) {
             return self.forget(node);
         }

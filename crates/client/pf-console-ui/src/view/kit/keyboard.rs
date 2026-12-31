@@ -64,6 +64,10 @@ impl Keyed {
     }
 }
 
+/// How much further than its own height a tray goes to leave the screen, design units: past the legend
+/// and a notch under its page, and until its shadow has left too.
+const UNDER: f64 = 240.0;
+
 /// The row that keys are for, lifted out of its list to stand over them. It goes back there as they
 /// leave.
 #[component]
@@ -241,7 +245,7 @@ pub(super) fn Tray(
     let under = match page {
         true => Absent::FADED,
         false => Absent {
-            y: height,
+            y: height + UNDER,
             opacity: 1.0,
             ..Absent::FADED
         },
