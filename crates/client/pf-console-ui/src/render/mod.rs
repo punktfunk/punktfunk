@@ -35,7 +35,9 @@ pub(crate) use field::{Field, Input};
 pub(crate) use flight::Lends;
 #[cfg(test)]
 pub(crate) use focus::{cut_plates, drawn, frame_begins};
-pub(crate) use focus::{score, OUTSET as PLATE_OUTSET, SHADOW_REACH as PLATE_SHADOW_REACH};
+pub(crate) use focus::{
+    plate_on, score, OUTSET as PLATE_OUTSET, SHADOW_REACH as PLATE_SHADOW_REACH,
+};
 pub(crate) use focus::{Form, Group, Plate};
 #[allow(unused_imports)] // As above.
 pub(crate) use motion::{Absent, Enter, Moves, Numbers, Recoil, Speed, To};
@@ -326,6 +328,11 @@ pub(crate) trait Painter {
     fn lies(&self, rect: Rect, _k: f64, _look: &Look) -> Rect {
         rect
     }
+
+    /// Draws what it stands on, before [`Self::paint`]: glass of its own, or a blur of what lies there. As
+    /// one painter makes way for the next, only what the two paint fades in layers, which a blur cannot
+    /// see through.
+    fn ground(&self, _: &Canvas, _: &Frame, _rect: Rect, _k: f64, _: &Look) {}
 
     /// Draws it in `rect`, device pixels.
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look);

@@ -8,7 +8,7 @@
 //! it in the node ([`Moved`]). The drawing, the rectangles a pointer hits and the focus plate all
 //! read that.
 
-use super::tree::{Follow, Kind, Node, Tree};
+use super::tree::{id, Follow, Kind, Node, Tree};
 use super::{Axis, Event, Fire, Painted, Swap};
 use crate::anim::{approach, entrances, Entrance, EntranceAt, Spring};
 use crate::anim::{springs, BUMP_V, ENTER_RISE, ENTER_SCALE, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
@@ -1062,16 +1062,17 @@ impl Tree {
     }
 
     /// Has each node that lifts another one ([`super::Attr::Lifts`]) as far on the way to that one's
-    /// place as it is from being there.
+    /// place and size as it is from being there. One that goes back shows what it showed there, and the
+    /// node itself then turns from that into what it shows now. It has the focus plate as it is back.
     pub(super) fn lift(&mut self) {
-        self.lifted.clear();
+        let were = std::mem::take(&mut self.lifted);
         for i in 0..self.moving().len() {
             let node = self.moving()[i];
             let motion = self.node(node).motion.as_deref().expect("listed as moving");
-            let Some(id) = motion.lifts.as_ref() else {
+            let Some(name) = motion.lifts.as_ref() else {
                 continue;
             };
-            let called = |n: &Node| n.id.as_ref() == Some(id);
+            let called = |n: &Node| n.id.as_ref() == Some(name);
             let (off, leaves) = (motion.off.pos as f32, motion.leaves);
             let Some(from) = self.find(self.root(), &called) else {
                 continue;
@@ -1082,10 +1083,23 @@ impl Tree {
                 continue;
             }
             self.lifted.push((from, node));
-            let [from, to] = [from, node].map(|n| stands(&self.nodes, n, None).0);
-            let by = &mut self.node_mut(node).moved.by;
-            by.0 += (from.left - to.left) * off;
-            by.1 += (from.top - to.top) * off;
+            let [at, to] = [from, node].map(|n| stands(&self.nodes, n, None).0);
+            let moved = &mut self.node_mut(node).moved;
+            moved.by.0 += (at.left - to.left) * off;
+            moved.by.1 += (at.top - to.top) * off;
+            moved.grown.0 += (at.width() - to.width()) * off;
+            moved.grown.1 += (at.height() - to.height()) * off;
+            let former = self.node_mut(from).motion.as_mut();
+            if let Some(former) = former.and_then(|m| m.former.as_mut()).filter(|_| leaves) {
+                former.left = 1.0;
+            }
+        }
+        if self.lifted.iter().any(|l| self.plate.goes_to(id(l.0))) {
+            self.plate.stay_behind();
+        }
+        let is = |all: &[(NodeId, NodeId)]| all.iter().any(|l| Some(l.0) == self.focus);
+        if is(&were) && !is(&self.lifted) {
+            self.plate.start_over();
         }
     }
 }

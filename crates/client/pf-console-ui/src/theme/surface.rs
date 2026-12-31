@@ -272,12 +272,22 @@ fn cast(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, shadow: Shadow, k:
     canvas.restore();
 }
 
+/// The blur under glass that also covers by its fill, which is all of it in the reduced interface.
+fn frost(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, sigma: f64, k: f64) {
+    if !ui.reduced_ui {
+        blurred(canvas, ui, rect, corner, sigma, k);
+    }
+}
+
+/// The list under a row that is out of its place, blurred as under a sheet: the row's words stand on
+/// that, and what it passes does not show through.
+pub(crate) fn under_row(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, k: f64) {
+    blurred(canvas, ui, rect, corner, SHEET_BLUR, k);
+}
+
 /// Blurs what the canvas holds under a rounded rectangle, everywhere alike. The band's ramp is
 /// laid so far past the foot that all of the rectangle is on its full part.
-fn frost(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, sigma: f64, k: f64) {
-    if ui.reduced_ui {
-        return;
-    }
+fn blurred(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, sigma: f64, k: f64) {
     let c = (corner * k) as f32;
     canvas.save();
     canvas.clip_rrect(RRect::new_rect_xy(rect, c, c), None, true);

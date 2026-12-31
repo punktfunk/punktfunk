@@ -9,14 +9,15 @@
 //! The key that had focus last, the layer and Shift are the keyboard's own. It keeps them for as long
 //! as its screen stands, and the next field to open there finds them so.
 
-use super::row::Row;
+use super::cards::drawing;
+use super::rows::Line;
 use super::typing::{Typed, Typing};
 use crate::pointer::PointerKind;
-use crate::render::{Look, Painted, Painter};
+use crate::render::{plate_on, Look, Painted, Painter};
 use crate::theme::{corner, surface, Fonts, Frame};
 use crate::view::prelude::*;
-use crate::widgets::{across, dot_gutter, draw_key, key_rows};
-use crate::widgets::{Key, Layer, RowSpec, FIT_FLOOR, ROW_MAX_W, TRAY_PAD, TRAY_SIDE};
+use crate::widgets::{across, draw_key, key_rows};
+use crate::widgets::{Key, Layer, RowSpec, FIT_FLOOR, TRAY_PAD, TRAY_SIDE};
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Rect};
 
@@ -64,28 +65,63 @@ impl Keyed {
     }
 }
 
-/// The row that keys are for, lifted out of its list to stand over them. It goes back there as they
-/// leave.
+/// How much further than its own height a tray goes to leave the screen, design units: past the legend
+/// and a notch under its page, and until its shadow has left too.
+const UNDER: f64 = 240.0;
+
+/// The row that keys are for, lifted out of its list to stand over them, as wide as their tray. It goes
+/// back there as they leave.
 #[component]
-pub(super) fn Lifted(row: RowSpec, #[props(default)] dots: f64) -> Element {
+pub(super) fn Lifted(row: RowSpec, width: f64, #[props(default)] dots: bool) -> Element {
     let there = Absent {
         opacity: 1.0,
         ..Absent::FADED
     };
     rsx! {
         column { height: SLOT_GAP }
-        column { fill: true, edge: true, center: true,
-            paint {
-                id: "lifted",
-                fill: true,
-                max_width: ROW_MAX_W,
-                lifts: row.id.clone(),
-                painter: Painted::new(Row { spec: row, dots, card: false }),
-                enter: Enter::From(there),
-                exit: there,
+        row { fill: true, gap: TRAY_SIDE,
+            column {}
+            column { grow: true, least: 0.0, center: true,
+                paint {
+                    id: "lifted",
+                    fill: true,
+                    max_width: width,
+                    lifts: row.id.clone(),
+                    painter: Painted::new(Aloft(drawing(row, dots))),
+                    enter: Enter::From(there),
+                    exit: there,
+                }
             }
+            column {}
         }
         column { height: SLOT_GAP }
+    }
+}
+
+/// A row of a list on its way to the keys and over them: as it is in the list in focus, and on a blur
+/// of what it passes.
+#[derive(PartialEq)]
+struct Aloft(Line);
+
+impl Painter for Aloft {
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
+        self.0.measure(fonts, k, width)
+    }
+
+    fn reads_clock(&self, reduced: bool) -> bool {
+        self.0.reads_clock(reduced)
+    }
+
+    fn ground(&self, canvas: &Canvas, ui: &Frame, rect: Rect, k: f64, _: &Look) {
+        // The blur covers the words that lie there.
+        #[cfg(test)]
+        crate::textprobe::layer();
+        surface::under_row(canvas, ui, rect, corner::BLOCK, k);
+        plate_on(canvas, ui, rect, corner::BLOCK, 1.0, k);
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        self.0.paint(canvas, ui, fonts, rect, k, look);
     }
 }
 
@@ -108,12 +144,8 @@ pub(crate) fn Keyboard(
 ) -> Element {
     let mut last = use_signal(|| None);
     let mut keyed = use_signal(Keyed::default);
-    let dots = dot_gutter(&rows, 1.0);
+    let dots = rows.iter().any(|row| row.dot);
     let row = rows.into_iter().find(|r| r.caret);
-    let row = row.map(|row| RowSpec {
-        header: None,
-        ..row
-    });
     let Some(typing) = typing.filter(|t| !t.system) else {
         return rsx! {};
     };
@@ -143,7 +175,7 @@ pub(crate) fn Keyboard(
     };
     rsx! {
         if let Some(row) = row {
-            Lifted { row, dots }
+            Lifted { row, width, dots }
         }
         Tray {
             height: high(key_h),
@@ -241,7 +273,7 @@ pub(super) fn Tray(
     let under = match page {
         true => Absent::FADED,
         false => Absent {
-            y: height,
+            y: height + UNDER,
             opacity: 1.0,
             ..Absent::FADED
         },

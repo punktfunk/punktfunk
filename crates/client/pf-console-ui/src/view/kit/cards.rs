@@ -20,6 +20,8 @@ use crate::theme::corner;
 use crate::view::prelude::*;
 use crate::widgets::{Control, RowSpec};
 use pf_client_core::menu_nav::MenuDir;
+use std::cell::Cell;
+use std::rc::Rc;
 
 #[component]
 pub(crate) fn RowCards(
@@ -99,6 +101,37 @@ pub(crate) fn RowCards(
     }
 }
 
+/// What a page draws for `row`. `dots`: a row of its list has a dot, and each leaves the room for one.
+pub(super) fn drawing(row: RowSpec, dots: bool) -> Drawing {
+    let end = match row.control {
+        Control::Toggle(on) if !row.adjustable => End::Switch(on),
+        _ if row.adjustable => End::Steps,
+        _ => End::None,
+    };
+    let track = match row.control {
+        Control::Slider(share) => Some(share),
+        _ => None,
+    };
+    let (value, hint) = match row.value_dim {
+        true => (None, row.value),
+        false => (row.value, None),
+    };
+    Drawing {
+        label: row.label,
+        icon: row.icon.and_then(icons::by_name),
+        value,
+        hint,
+        note: row.note,
+        end,
+        danger: row.danger,
+        off: !row.enabled,
+        track,
+        dot: dots.then_some(row.dot),
+        caret: row.caret,
+        ..Drawing::default()
+    }
+}
+
 /// One row, which runs again only when something of its own changed.
 #[component]
 fn Line(
@@ -127,42 +160,18 @@ fn Line(
     let label: Vec<&str> = label.into_iter().flatten().map(String::as_str).collect();
     let label = label.join(", ");
     let steps = onadjust.filter(|_| row.adjustable);
-    let (end, knob) = match row.control {
-        Control::Toggle(on) if !row.adjustable => {
-            let knob = To(f64::from(u8::from(on)), springs::FOCUS.kc());
-            (End::Switch(on), Some(knob))
-        }
-        _ if row.adjustable => (End::Steps, None),
-        _ => (End::None, None),
-    };
-    let track = match row.control {
-        Control::Slider(share) => Some(share),
+    let stepped = (row.value.clone()).filter(|_| row.adjustable && !row.caret);
+    let drawing = drawing(row, dots);
+    let knob = match drawing.end {
+        End::Switch(on) => Some(To(f64::from(u8::from(on)), springs::FOCUS.kc())),
         _ => None,
     };
-    let seeks = onseek.filter(|_| track.is_some());
-    // What is typed or dragged is there at once.
-    let crossfades = track.is_none() && !row.caret;
-    let stepped = row.value.clone().filter(|_| row.adjustable);
-    let (value, hint) = match row.value_dim {
-        true => (None, row.value),
-        false => (row.value, None),
-    };
-    let icon = row.icon.and_then(icons::by_name);
-    let marked = icon.is_some();
-    let drawing = Drawing {
-        label: row.label,
-        icon,
-        value,
-        hint,
-        note: row.note,
-        end,
-        danger: row.danger,
-        off: !row.enabled,
-        track,
-        dot: dots.then_some(row.dot),
-        caret: row.caret,
-        ..Drawing::default()
-    };
+    let seeks = onseek.filter(|_| drawing.track.is_some());
+    let marked = drawing.icon.is_some();
+    // What is typed or dragged is there at once. A field fades as it opens and as it closes.
+    let open = use_hook(|| Rc::new(Cell::new(drawing.caret)));
+    let turns = open.replace(drawing.caret) != drawing.caret;
+    let crossfades = turns || drawing.track.is_none() && !drawing.caret;
     rsx! {
         paint {
             id,

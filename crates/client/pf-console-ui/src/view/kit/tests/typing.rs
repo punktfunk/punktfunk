@@ -416,8 +416,8 @@ fn the_shell_learns_what_is_open_and_where() {
     let (row, caret) = place(&mut bed);
     assert_eq!(
         row,
-        Rect::from_xywh(330.0, 468.0, 620.0, 50.0),
-        "over the keys"
+        Rect::from_xywh(339.0, 468.0, 602.0, 50.0),
+        "over the keys, as wide as their tray"
     );
     let plain = Shot::of(&mut bed);
     bed.ui.preedit = "k".into();

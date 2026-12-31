@@ -150,9 +150,11 @@ impl Tree {
     }
 
     /// The node that has focus shows it, so that a plate is on it or on its way there. A key of a
-    /// tray of names shows it by itself.
+    /// tray of names shows it by itself, and so does a row that is lifted out of its list.
     pub(crate) fn has_plate(&self) -> bool {
-        self.shows_focus().is_some_and(|on| !self.node(on).bare)
+        let lifted = |on: NodeId| self.lifted.iter().any(|l| l.0 == on);
+        self.shows_focus()
+            .is_some_and(|on| !self.node(on).bare && !lifted(on))
     }
 
     /// The plate still travels, fades or dips.

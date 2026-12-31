@@ -413,9 +413,10 @@ pub(crate) enum Attr {
     /// A gesture has it this far in, 0–1, for as long as it lasts: it neither comes nor leaves by
     /// itself. After that it goes on from there, in, or out where it is not [`Attr::Shown`] any more.
     Held(Option<f64>),
-    /// It is the node with this [`Attr::Id`], lifted out of its place, and as large as that one. As it
-    /// comes it sets out from where that one stands, as it leaves it goes back there, and until it is
-    /// gone that one is not drawn. How it comes and leaves ([`Enter::From`]) says how fast.
+    /// It is the node with this [`Attr::Id`], lifted out of its place. As it comes it sets out from where
+    /// that one stands and as large as that, as it leaves it goes back there, and until it is gone that
+    /// one is not drawn. How it comes and leaves ([`Enter::From`]) says how fast. The focus plate does not
+    /// follow it: it draws its own ([`super::Painter::ground`]).
     Lifts(Option<String>),
     Recoil(Option<Recoil>),
     /// What it holds goes along as one row. A value given to it or to what it holds is on its way
@@ -1200,11 +1201,16 @@ impl Tree {
     }
 
     /// Removes `node` and all it holds. What in it has a way out ([`Attr::Exit`]) and is in view
-    /// leaves first, in the place where it was, and the rest of the tree closes up at once.
+    /// leaves first, in the place where it was, and the rest of the tree closes up at once. A focus plate
+    /// in it goes with it where neither is in view, as on a tray that has not risen yet.
     pub(crate) fn remove(&mut self, node: NodeId) {
         self.note_around(node);
         self.work.edits += 1;
         self.touched();
+        let plate = (self.under_plate()).filter(|on| self.up(*on).any(|n| n == node));
+        if plate.is_some_and(|on| !self.in_view(on)) {
+            self.plate.hide();
+        }
         if self.up(node).any(|n| self.node(n).gone()) || !self.see_out(node) {
             return self.forget(node);
         }
