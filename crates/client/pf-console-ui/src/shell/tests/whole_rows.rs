@@ -151,6 +151,8 @@ fn on_games(d: &Dump, n: usize) -> Opened {
 fn of_games(d: &Dump, n: usize, choice: Choice) -> Opened {
     let (mut s, console) = on_games(d, n);
     tell(&mut s, Msg::Sheet(choice));
+    // A press has the page show at once what comes of it. A message of a test waits for a frame.
+    rest(&mut s, d);
     (s, console)
 }
 
