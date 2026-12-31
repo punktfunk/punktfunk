@@ -9,6 +9,8 @@
 # Usage, from the repo root with GITHUB_SHA set: sh scripts/ci/mac-xcframework.sh
 set -eu
 sha=${GITHUB_SHA:?GITHUB_SHA is unset}
+# main's copy of the same commit holds objects from the shared compile cache; a tag builds its own.
+case "${GITHUB_REF:-}" in refs/tags/*) sha="$sha-tag" ;; esac
 store="$HOME/ci/xcframework"
 bundle=clients/apple/PunktfunkCore.xcframework
 mkdir -p "$store"

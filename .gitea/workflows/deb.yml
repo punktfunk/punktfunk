@@ -238,6 +238,7 @@ jobs:
       - name: Cache keys
         run: echo "rustc=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_ENV"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: |
             /usr/local/cargo/registry
@@ -246,6 +247,7 @@ jobs:
           restore-keys: cargo-home-
       - id: target
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: target
           # `-release-`, never ci.yml's debug key: a job that hits a shared key exactly skips its
@@ -292,6 +294,7 @@ jobs:
       - name: Cache the built web console
         id: webconsole
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: web/.output
           key: web-console-linux-bun${{ env.bunver }}-${{ hashFiles('web/**', 'sdk/**', 'l10n/messages/**') }}
@@ -447,6 +450,7 @@ jobs:
       - name: Cache keys
         run: echo "rustc=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_ENV"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: |
             /usr/local/cargo/registry
@@ -455,6 +459,7 @@ jobs:
           restore-keys: cargo-home-
       - id: target
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: target
           # Own key: this target dir is built against 24.04's glibc/toolchain and must NOT share
@@ -598,6 +603,7 @@ jobs:
       # normal push restores a binary instead of spending ~10 minutes on someone else's tree.
       # Keyed `-trixie-`, so a binary built on another distro is never restored here.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         id: gamescope
         with:
           path: gs-cache
@@ -706,6 +712,7 @@ jobs:
       - name: Cache keys
         run: echo "rustc=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_ENV"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: |
             /usr/local/cargo/registry
@@ -714,6 +721,7 @@ jobs:
           restore-keys: cargo-home-
       - id: target
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: target
           # Its OWN key: aarch64 artifacts never share the amd64 target cache, and `-release-`

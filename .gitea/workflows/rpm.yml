@@ -246,6 +246,7 @@ jobs:
       # Windows is compiled here. The key family is deb.yml's: for one Cargo.lock both lanes
       # hold the same downloads, so one entry serves both.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: |
             /usr/local/cargo/registry
@@ -286,6 +287,7 @@ jobs:
       - name: Cache the built web console
         id: webconsole
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: web/.output
           key: web-console-linux-bun${{ env.bunver }}-${{ hashFiles('web/**', 'sdk/**', 'l10n/messages/**') }}
@@ -415,7 +417,7 @@ jobs:
       # building one. Per-Fedora-major, because the binary is soname-coupled to its base exactly
       # like the RPM is — an f43 build does not start on f44.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: matrix.fedver
+        if: matrix.fedver && !startsWith(github.ref, 'refs/tags/')
         id: gamescope
         with:
           path: gs-cache

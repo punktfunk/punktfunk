@@ -67,6 +67,7 @@ jobs:
       # (1.5 GB), though this builds one crate. Restore only: ci.yml's push run saves the key.
       - name: Restore cargo home
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: |
             /usr/local/cargo/registry

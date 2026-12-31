@@ -16,11 +16,11 @@ short; the version-bump commit retitles it. Older sections stay as they are.
 
 ## v1.0.0
 
-3,586 commits since v0.49.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 117**. The
+3,672 commits since v0.49.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 118**. The
 break of #2664: a host refuses every P-256 device credential and an app offers none, so both ends
 need 0.49.0 or later. New on the wire: friend invites, sessions that carry only controllers, file
 transfer and drag, VR, a pause for the video, taking over a profile, and a bitrate the host decides.
-gamescope moves to `+pfhdr59`.
+gamescope moves to `+pfhdr60`.
 Deep dive: `git log v0.49.0..v1.0.0`
 
 ### Versions
@@ -28,7 +28,7 @@ Deep dive: `git log v0.49.0..v1.0.0`
 | | v0.49.0 | v1.0.0 | Notes |
 |---|---|---|---|
 | Wire protocol | punktfunk/2 | **punktfunk/2** | ALPN unchanged. ClientHello 40 monitor size in millimetres, 41 the headset, 42 frame reports, 43 the ask to take a profile over; ServerHello 33 the VR answer. Reconfigure 6 monitor size, 7 HDR ask; Reconfigured 5. Messages `PAD_HELLO` 0x09, `HOST_LOAD` 0x2A, `START_STATUS` 0x3C, `SESSION_CAPS` 0x3D, `RATE_LINE` 0x3E, `AUDIO_WANTED` 0x3F, `FILE_*` and `DRAG_*` 0x45 to 0x4C, `VIDEO_PAUSE` 0x60. Features 61 video pause, 62 taken-over close, 63 device code. Close 0x77 is taken over. `ROLLOVER` is no longer read. Pad arrival flag bit 10 is a placed pad. A refusal reaches a native client on a one-way stream. Invite packets share the host's QUIC socket. Each is behind a feature bit; an older peer never sees it |
-| C ABI | 85 | **117** | 86 monitor size; 87 `punktfunk_redial_*`, `punktfunk_end_class`; 88 refusal texts; 89 `PUNKTFUNK_COMPOSITOR_MANGO`; 90 `PUNKTFUNK_TAP_RELEASE` and start status; 92 prefixed names; 93 placed pads; 94 VR and the Sense controllers; 95 `punktfunk_connection_host_offers_vr`; 96 `set_input_masked`; 98 PS VR2 hands and the Razer Kishi kinds; 100 `punktfunk_connection_caps_seq`; 101 `PUNKTFUNK_KEY_BY_CHARACTER`; 102 `report_picture_out` and hands without a file; 104 `next_pad_pcm`; 105 invites and the PyroWave-only 4:4:4 bit; 106 gaze time; 108 picture shape; 109 `hud_panel`, `hud_battery` and pad sessions; 110 file sending; 111 `clipboard_files*`, `request_audio`; 113 `drag_ask`, `drag_end`; 114 `punktfunk_connection_set_video_paused`; 115 `take_over` in the connect options, `PUNKTFUNK_STATUS_REJECTED_TAKEN_OVER`; 116 the device code in `on_pending`, no P-256-only pairing; 117 `PUNKTFUNK_COMPOSITOR_AQUEOUS` |
+| C ABI | 85 | **118** | 86 monitor size; 87 `punktfunk_redial_*`, `punktfunk_end_class`; 88 refusal texts; 89 `PUNKTFUNK_COMPOSITOR_MANGO`; 90 `PUNKTFUNK_TAP_RELEASE` and start status; 92 prefixed names; 93 placed pads; 94 VR and the Sense controllers; 95 `punktfunk_connection_host_offers_vr`; 96 `set_input_masked`; 98 PS VR2 hands and the Razer Kishi kinds; 100 `punktfunk_connection_caps_seq`; 101 `PUNKTFUNK_KEY_BY_CHARACTER`; 102 `report_picture_out` and hands without a file; 104 `next_pad_pcm`; 105 invites and the PyroWave-only 4:4:4 bit; 106 gaze time; 108 picture shape; 109 `hud_panel`, `hud_battery` and pad sessions; 110 file sending; 111 `clipboard_files*`, `request_audio`; 113 `drag_ask`, `drag_end`; 114 `punktfunk_connection_set_video_paused`; 115 `take_over` in the connect options, `PUNKTFUNK_STATUS_REJECTED_TAKEN_OVER`; 116 the device code in `on_pending`, no P-256-only pairing; 117 `PUNKTFUNK_COMPOSITOR_AQUEOUS`; 118 `punktfunk_connection_mode_refusals` |
 | Rust edition / MSRV | 2024 / 1.85 | **2024 / 1.85** | unchanged |
 | Workspace crate dirs | 47 | **60** | `pf-vr`, `pf-vr-proto`, `pf-psvr2`, `pf-invite`, `pf-filemount`, `pf-bluetooth`, `pf-console-app`, `pf-amcodec`, `pf-video-codec`, `pf-installer-fetch` and vendored crates |
 | Virtual-display driver protocol | 11 | **11** | unchanged, floor stays 9 |
@@ -36,7 +36,7 @@ Deep dive: `git log v0.49.0..v1.0.0`
 | Plugin index schema | 1 | **1** | unchanged |
 | Host event schema | 1 | **1** | unchanged |
 | `api/openapi.json` | 0.49.0 | **1.0.0** | New: `/invites` with its path, delete and knock routes, `/library/accounts`, `/library/provider/{provider}/accounts`, `/library/age-limit`, `/library/allowed/{id}`, `GET /diagnostics/export`. A plugin install is queued: job states `starting` and `started`, 409 only at 64 unfinished jobs. An emulator install or removal that takes over five seconds answers 202, and the row carries `change`, `install_error`, `remove_error` and `purgeable`. End game takes `as=`. New fields: `pq_fingerprint` in `GET /host`, `in_use` on a profile, `bluetooth` on a lent controller, `device` in an unlock challenge, `gpu` and `encoder` of the host, `first_seen_unix_ms` of a title. Event `access.refused`. No route is gone |
-| gamescope patch level (`+pfhdrN`) | 45 | **59** | 51 moves to upstream 3.17.3. 46 the limiter holds a game before its frame; 52 window size on the server; 53 high GPU priority on NVIDIA; 54 the overlay adds no frames; 55 a larger game is filtered; 56 focus stays on a client's own menu; 57 a capture that attaches again gets a frame; 58 scrolling goes on after the cursor hides; 59 P010 chroma averages light, a BT.709 grey is neutral. No new capability |
+| gamescope patch level (`+pfhdrN`) | 45 | **60** | 51 moves to upstream 3.17.3. 46 the limiter holds a game before its frame; 52 window size on the server; 53 high GPU priority on NVIDIA; 54 the overlay adds no frames; 55 a larger game is filtered; 56 focus stays on a client's own menu; 57 a capture that attaches again gets a frame; 58 scrolling goes on after the cursor hides; 59 P010 chroma averages light, a BT.709 grey is neutral; 60 a limited game's frames leave at even intervals. No new capability |
 | `@punktfunk/host` (SDK) | 0.8.0 | **0.8.0** | unchanged |
 | `@punktfunk/plugin-kit` | 0.17.0 | **0.19.1** | 0.18.0 age-rating names; 0.19.0 launcher accounts; 0.19.1 Legacy Steam Runtime is no game |
 
@@ -45,7 +45,7 @@ Deep dive: `git log v0.49.0..v1.0.0`
 - **P-256 device credentials.** A 1.0.0 host closes an app that offers one with
   `WireVersionMismatch`, and management calls answer `client_update_required`. A browser whose
   device key is P-256 pairs again. An embedder pairs and connects with the ML-DSA-87 identity.
-- **C ABI 117.** Re-pin and rebuild against the new header.
+- **C ABI 118.** Re-pin and rebuild against the new header.
 - **Pairing calls, ABI 116.** `punktfunk_pair` and `punktfunk_request_access` are gone. Call
   `punktfunk_pair_pq` and `punktfunk_request_access_pq` with both identities in a
   `PunktfunkPairIdentity`. `on_pending` takes the device code: show that one, never your own.

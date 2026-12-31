@@ -213,6 +213,7 @@ jobs:
       # them (windows-rs is huge) merely to resolve the workspace, even though nothing Windows
       # is ever compiled here. Cached, that cost is paid once per runner.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: |
             /usr/local/cargo/registry
@@ -267,6 +268,7 @@ jobs:
       - name: Cache the built web console
         id: webconsole
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: web/.output
           key: web-console-linux-bun${{ env.bunver }}-${{ hashFiles('web/**', 'sdk/**', 'l10n/messages/**') }}
@@ -289,6 +291,11 @@ jobs:
           grep -q 'Bun\.serve' web/.output/server/index.mjs || {
             echo "::error::web/.output is not a bun bundle (wrong nitro preset)"; exit 1; }
           echo "web console present: $(du -sh web/.output | cut -f1)"
+
+      # This job doesn't run scripts/ci/ensure-sccache.sh, which does this and says why.
+      - name: A tag compiles without the shared cache
+        if: startsWith(github.ref, 'refs/tags/')
+        run: echo "SCCACHE_NO_CACHE=1" >> "$GITHUB_ENV"
 
       # Built here, as root like the console, from the checkout makepkg packs, so the driver and
       # the host are one commit. A rebuild of a tag older than the script skips it.
@@ -367,6 +374,7 @@ jobs:
       # Arch is rolling, so the cache is invalidated by our own patch changes only — a stale binary
       # against newer system libs is the same risk the distro's own package carries between rebuilds.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         id: gamescope
         with:
           path: dist-gamescope

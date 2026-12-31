@@ -21,6 +21,12 @@ set -e
 # (sccache's cache keys are not versioned across incompatible releases).
 SCCACHE_VERSION="${SCCACHE_VERSION:-0.10.0}"
 
+# A tag's packages compile everything themselves: an object damaged before the store hashed it
+# passes every checksum. An empty SCCACHE_NO_CACHE counts as set, so only a tag may define it.
+case "${GITHUB_REF:-}" in
+    refs/tags/*) echo "SCCACHE_NO_CACHE=1" >> "${GITHUB_ENV:-/dev/null}" ;;
+esac
+
 # Fork PRs do not receive SCCACHE_* secrets. CMake stores the launcher name
 # `sccache` in the build dir (and in a restored target/ cache), so the name has
 # to keep resolving — shadow it with a passthrough shim earlier on PATH. Never
