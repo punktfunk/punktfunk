@@ -326,6 +326,18 @@ fn holding(
     streamed
 }
 
+/// The monitor the newest live mirror of the device `fp` (hex) streams, and the monitors that
+/// other devices keep from it ([`holding`]).
+pub(crate) fn streamed_by(fp: &str) -> (Option<String>, Vec<String>) {
+    let streamed = streamed_monitors();
+    let own = |by: &Option<String>| by.as_deref().is_some_and(|by| by.eq_ignore_ascii_case(fp));
+    let mirrored = streamed.iter().rev().find(|(_, by)| own(by));
+    let mirrored = mirrored.map(|(connector, _)| connector.clone());
+    let kept = holding(&policy::prefs().get(), Some(fp), streamed);
+    let anothers = kept.into_iter().filter(|(_, by)| by.is_some() && !own(by));
+    (mirrored, anothers.map(|(connector, _)| connector).collect())
+}
+
 /// What a device invited to share the screen gets if it connects now.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SharedScreen {
