@@ -13,13 +13,15 @@
 //! A flight keeps where it is and how fast it goes, and only its goal changes: so it goes on from
 //! there when it is sent back, or to a third page.
 //!
-//! A picture flies only between two places of one shape ([`one_shape`]): drawn in another one it would be
-//! cut anew in each frame. Two pages that have it in two shapes each draw their own. Words have no shape
-//! ([`super::Painter::is_words`]): a title's name and the line under it fly as its picture does.
+//! The key is the name of one image, not of the title that it is of: a cover and a wide picture have two.
+//! The places can be of two shapes. On the way the picture fills the rect that it has and is cut to that,
+//! as it is where it stands, so nothing of it is stretched. A title's name and the line under it fly as its
+//! picture does ([`super::Painter::is_words`]). A cover draws both itself, so each has a node there that
+//! only keeps its place, and the cover leaves out what is in the air ([`Lends`]).
 
 use super::motion::{stands, Moved};
 use super::tree::{Kind, Scope, Tree};
-use super::{Look, Mounted, Painted, ScopeKey};
+use super::{Axis, Look, Mounted, Painted, ScopeKey};
 use crate::anim::{springs, Spring, TRAY_C, TRAY_K};
 use crate::theme::{save_layer_alpha, Fonts, Frame};
 use skia_safe::{Canvas, Picture, PictureRecorder, RRect, Rect};
@@ -29,11 +31,14 @@ use taffy::{NodeId, TraversePartialTree};
 /// The left, top, right and bottom side of a picture on screen, and its corner, px.
 type Place = [f64; 5];
 
-/// Whether both places have one shape. The sides of a place are whole pixels, which is less than 2 % of any
-/// cover.
-fn one_shape(a: Place, b: Place) -> bool {
-    let [a, b] = [a, b].map(|p| (p[2] - p[0]) / (p[3] - p[1]));
-    (a / b - 1.0).abs() < 0.02
+/// The keys of a title's name, of the line under it and of its wide picture ([`super::Attr::Lends`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Lends(pub(crate) [String; 3]);
+
+/// Which of those are in the `air`.
+pub(super) fn lent(air: &[Flight], lends: Option<&Lends>) -> [bool; 3] {
+    let flies = |key: &String| air.iter().any(|f| f.key == *key);
+    lends.map_or([false; 3], |Lends(keys)| keys.each_ref().map(flies))
 }
 
 #[derive(Default)]
@@ -46,6 +51,9 @@ pub(super) struct Flights {
     comes: Option<ScopeKey>,
     pub(super) air: Vec<Flight>,
 }
+
+/// What it is drawn with: the frame, and the one for what stands on a dark plate.
+type With<'a> = ([&'a Frame; 2], &'a Fonts);
 
 /// A picture on its way.
 pub(super) struct Flight {
@@ -76,6 +84,11 @@ struct Drawing {
     node: NodeId,
     painted: Painted,
     look: Look<'static>,
+    /// How large its node is in its page, px, and what it says there ([`super::Painter::says`]).
+    own: (f32, f32),
+    says: Option<String>,
+    /// Its node stands on what is dark on every palette ([`super::Attr::Dark`]).
+    dark: bool,
     /// It is the ground of its page ([`Tree::is_ground`]).
     ground: bool,
     /// How much of it shows over the ones before, 0–1, and whether it goes to 1.
@@ -156,25 +169,22 @@ impl Flight {
         self.around.contains(&node)
     }
 
-    /// Whether it is drawn in place of `node`, which has `key`: that is a node it came from or goes to or
-    /// is drawn for, or one that `leaves`, by itself or with what it stands in.
-    pub(super) fn replaces(&self, node: NodeId, key: &str, leaves: bool) -> bool {
-        let has = self.drawings.iter().any(|d| d.node == node) || self.is_at(node);
-        has || (leaves && self.key == key)
-    }
-
-    /// Whether it can go to `goal` from the place it was sent to last.
-    fn fits(&self, goal: Place) -> bool {
-        self.to().painted.painter.is_words() || one_shape(self.goal, goal)
+    /// Whether it is drawn in place of each node that has `key`, on whichever page.
+    pub(super) fn replaces(&self, key: &str) -> bool {
+        self.key == key
     }
 
     /// Sends it to `goal`, where `new` is drawn. A drawing that it still has goes on from as strong as
     /// it is. So does a ground that looks the same on both pages, as a shade over itself is darker than
-    /// either page has it, and so do words, whose edges would be heavier.
+    /// either page has it, and so do words, whose edges would be heavier, also where they say the same in
+    /// another size.
     fn send(&mut self, goal: Place, new: Drawing) {
         (self.goal, self.lost) = (goal, false);
         let once = new.painted.painter.is_words();
-        let same = |d: &Drawing| (once || d.ground && new.ground) && d.painted == new.painted;
+        let same = |d: &Drawing| {
+            let says = once && d.says.is_some() && d.says == new.says;
+            says || (once || d.ground && new.ground) && d.painted == new.painted
+        };
         let has = |d: &Drawing| d.node == new.node || same(d);
         match self.drawings.iter().position(has) {
             Some(at) => {
@@ -192,7 +202,7 @@ impl Flight {
         for (now, goal) in self.now.iter_mut().zip(self.goal) {
             now.step_spec(goal, springs::ARRIVE, dt);
         }
-        // All of it lands at once: a side that did so by itself would change the picture's shape.
+        // All of it lands at once: a side that did so by itself would jolt the picture's cut.
         let near =
             |(now, goal): (&Spring, f64)| (now.pos - goal).abs() < 0.25 && now.vel.abs() < 4.0;
         if self.now.iter().zip(self.goal).all(near) {
@@ -223,7 +233,7 @@ impl Flight {
     }
 
     /// Draws it in a tree that fills `view` and has the time `t`.
-    pub(super) fn draw(&self, canvas: &Canvas, with: (&Frame, &Fonts), k: f64, t: f64, view: Rect) {
+    pub(super) fn draw(&self, canvas: &Canvas, with: With, k: f64, t: f64, view: Rect) {
         let picture = self.drawn.get_or_init(|| {
             let (rect, mut recorder) = (self.rect(), PictureRecorder::new());
             // A shadow falls past it. A shade takes the canvas for the screen.
@@ -239,7 +249,7 @@ impl Flight {
         canvas.draw_picture(picture, None, None);
     }
 
-    fn record(&self, canvas: &Canvas, (ui, fonts): (&Frame, &Fonts), k: f64, t: f64, view: Rect) {
+    fn record(&self, canvas: &Canvas, (uis, fonts): With, k: f64, t: f64, view: Rect) {
         if self.strength.pos <= 0.0 {
             return;
         }
@@ -271,7 +281,8 @@ impl Flight {
                 ..d.look
             };
             let over = layer(self.shown(i));
-            painter.paint(canvas, ui, fonts, rect, k, &look);
+            let ui = uis[usize::from(d.dark)];
+            painter.paint_aloft(canvas, ui, fonts, rect, d.own, k, &look);
             if over {
                 canvas.restore();
                 fonts.in_layer(fades);
@@ -286,10 +297,13 @@ impl Flight {
 }
 
 /// How far the picture `key` is there where it would stand at `place` on screen: all of it where it is not
-/// in the `air` ([`super::Attr::LandsWith`]).
+/// in the `air` ([`super::Attr::LandsWith`]). Words are there once they have landed, or both would show.
 pub(super) fn landed(air: &[Flight], key: Option<&String>, place: Rect) -> f32 {
     let flight = key.and_then(|key| air.iter().find(|f| f.key == *key));
-    flight.map_or(1.0, |f| f.there(place))
+    flight.map_or(1.0, |f| match f.to().painted.painter.is_words() {
+        true => 0.0,
+        false => f.there(place),
+    })
 }
 
 /// Steps `strength` to 1 or to 0, where it rests once it first gets there: one that swings about its
@@ -341,7 +355,7 @@ impl Tree {
             let Some((key, painted)) = self.picture(node) else {
                 continue;
             };
-            let drawing = self.drawing(node, painted, scope, page);
+            let drawing = self.drawing((node, painted), scope, page, k);
             let mut at = self.place_of(node, page, None, k);
             // A press dips what has focus. One since the last frame has not shown yet.
             let on = page.focus.filter(|_| drawing.look.on && page.flash < 1.0);
@@ -372,18 +386,20 @@ impl Tree {
             self.send_pictures(&mut flights, noted, page, k);
         }
         flights.air.retain_mut(|f| {
-            if !self.keep_up(f, k) {
-                return false;
-            }
+            let flies = self.keep_up(f, k);
             f.step(dt);
-            // The page that it goes to can still be on its way, and one that leaves has its own copy.
-            !(f.rests() && self.pages_rest())
+            flies
         });
+        // All of it lands at once: a picture that is still in the air lies over the words of its page. That
+        // page can still be on its way too, and one that leaves has its own copy.
+        if flights.air.iter().all(Flight::rests) && self.pages_rest() {
+            flights.air.clear();
+        }
         self.flights = flights;
     }
 
     /// Sends each picture in the air, and each that was `noted`, to where `page` has it: of several with
-    /// one key the first. One in the air that `page` does not show in its shape is lost.
+    /// one key the first. One in the air that `page` does not show is lost.
     fn send_pictures(
         &self,
         flights: &mut Flights,
@@ -397,10 +413,8 @@ impl Tree {
         for (key, at, drawing) in noted {
             let flies = flights.air.iter().any(|f| f.key == key);
             let to = has(&key).filter(|to| !flies && !self.stays(*to, page, at, k));
-            let goal = to.and_then(|to| self.goal(to, page, k));
-            let flight = Flight::new(key, at, drawing);
-            if goal.is_some_and(|goal| flight.fits(goal)) {
-                flights.air.push(flight);
+            if to.is_some() {
+                flights.air.push(Flight::new(key, at, drawing));
             }
         }
         let over = self.whole().next_back();
@@ -422,22 +436,15 @@ impl Tree {
         })
     }
 
-    /// Where `page` has its picture `to` once it stands.
-    fn goal(&self, to: NodeId, page: ScopeKey, k: f64) -> Option<Place> {
-        let on = self.scope(page)?;
-        Some(self.place_of(to, on, Some(on.root), k))
-    }
-
     /// Sends `f` to the node `to` of `page`, or has it lost.
     fn send(&self, f: &mut Flight, to: Option<NodeId>, page: ScopeKey, k: f64) {
         f.lost = true;
         let Some((to, on)) = to.zip(self.scope(page)) else {
             return;
         };
-        let goal = self.goal(to, page, k);
-        let goal = goal.filter(|goal| f.fits(*goal));
-        if let Some((goal, (_, painted))) = goal.zip(self.picture(to)) {
-            f.send(goal, self.drawing(to, painted, page, on));
+        if let Some((_, painted)) = self.picture(to) {
+            let goal = self.place_of(to, on, Some(on.root), k);
+            f.send(goal, self.drawing((to, painted), page, on, k));
         }
     }
 
@@ -447,7 +454,14 @@ impl Tree {
         for d in &mut f.drawings {
             let own = self.picture(d.node).filter(|(key, _)| *key == f.key);
             if let Some(((_, painted), page)) = own.zip(self.scope(d.page)) {
-                (d.painted, d.look) = (painted.clone(), self.look_of(d.node, page));
+                let now = self.drawing((d.node, painted), d.page, page, k);
+                let (ground, there, stays) = (d.ground, d.there, d.stays);
+                *d = Drawing {
+                    ground,
+                    there,
+                    stays,
+                    ..now
+                };
             }
         }
         let Drawing { page, node, .. } = *f.to();
@@ -563,12 +577,19 @@ impl Tree {
         all
     }
 
-    /// Whether any of `node` is in view in its page, and in each scroll around it.
+    /// Whether any of `node` is in view in its page, and in each scroll around it. A sideways one cuts
+    /// nothing above or below it: the words of a shelf stand there.
     fn in_sight(&self, node: NodeId, page: &Scope) -> bool {
         let at = stands(&self.nodes, node, None).0;
         let cuts = |n: &NodeId| *n == page.root || matches!(self.node(*n).kind, Kind::Scroll(_));
         let mut around = self.up(node).skip(1).filter(cuts);
-        around.all(|n| stands(&self.nodes, n, None).0.intersects(at))
+        around.all(|n| {
+            let mut cut = stands(&self.nodes, n, None).0;
+            if matches!(&self.node(n).kind, Kind::Scroll(s) if s.axis == Axis::Horizontal) {
+                (cut.top, cut.bottom) = (at.top, at.bottom);
+            }
+            cut.intersects(at)
+        })
     }
 
     /// Where `node` of `page` stands on screen: as [`stands`] has it `within` a node around it. Its
@@ -581,8 +602,18 @@ impl Tree {
         [left, top, right, bottom, corner * k * f64::from(scale)]
     }
 
-    fn drawing(&self, node: NodeId, painted: &Painted, page: ScopeKey, on: &Scope) -> Drawing {
+    fn drawing(
+        &self,
+        (node, painted): (NodeId, &Painted),
+        page: ScopeKey,
+        on: &Scope,
+        k: f64,
+    ) -> Drawing {
+        let own = self.node(node).exact(self.node(node).rect);
         Drawing {
+            own: (own.width(), own.height()),
+            says: painted.painter.says(f64::from(own.height()) / k),
+            dark: self.up(node).any(|n| self.node(n).dark),
             page,
             node,
             painted: painted.clone(),

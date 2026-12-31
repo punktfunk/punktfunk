@@ -90,6 +90,8 @@ pub(crate) fn Words(
     #[props(default)] middle: bool,
     /// What they are called on every page that shows them, as a picture is.
     flies_as: Option<String>,
+    /// Of words whose place another node keeps for the way: what they are called there.
+    lands_with: Option<String>,
 ) -> Element {
     rsx! {
         paint {
@@ -97,6 +99,7 @@ pub(crate) fn Words(
             grow: true,
             least: 0.0,
             flies_as,
+            lands_with,
             painter: Painted::new(Paragraph { words, style, tone, pitch, middle }),
         }
     }
@@ -114,6 +117,38 @@ struct Paragraph {
 impl Painter for Paragraph {
     fn is_words(&self) -> bool {
         true
+    }
+
+    fn says(&self, high: f64) -> Option<String> {
+        (high < 1.5 * self.style.size * self.pitch).then(|| self.words.clone())
+    }
+
+    fn paint_aloft(
+        &self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        rect: Rect,
+        (wide, high): (f32, f32),
+        k: f64,
+        look: &Look,
+    ) {
+        let by = rect.height() / high.max(1.0);
+        let (font, room) = (fonts.at(self.style, k), f64::from(rect.width() / by));
+        canvas.save();
+        canvas.translate((rect.left, rect.top));
+        canvas.scale((by, by));
+        // One line shows as much as has room by now. More of them keep the breaks that they have on the page.
+        let one = self.says(f64::from(high) / k).is_some();
+        if one && f64::from(font.measure(&self.words)) > room {
+            let ink = ui.ink(self.tone);
+            (font.pitch(self.pitch)).one_line(canvas, &self.words, ink, room);
+        } else {
+            let own = Rect::from_wh(wide, high);
+            let look = Look { room: own, ..*look };
+            self.paint(canvas, ui, fonts, own, k, &look);
+        }
+        canvas.restore();
     }
 
     fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {

@@ -16,6 +16,7 @@ use crate::view::Host;
 use crate::widgets::avatar::{adopt_pictures, offer_picture, picture_known};
 use crate::widgets::framed::{Badge, Front, Words, WIDE};
 use crate::widgets::Tag;
+use pf_client_core::library::ArtKind;
 use pf_client_core::menu_nav::PadBattery;
 use punktfunk_core::config::GamepadPref;
 use skia_safe::{Canvas, Color4f, Rect};
@@ -658,7 +659,7 @@ fn dump_pictures() {
     }
     let fonts = test_fonts(&[]);
     let sharp = picture(2, (1422, 600));
-    let behind = Behind::Picture(sharp.clone(), Some(blurred(&sharp)));
+    let behind = Behind::Picture(sharp.clone(), Some(blurred(&sharp)), ArtKind::Wide);
     let page = |behind: &Behind, grid| TitlesProps {
         behind: behind.clone(),
         grid,
@@ -667,7 +668,7 @@ fn dump_pictures() {
     };
     let (none, wide) = (Behind::Nothing, (1422.0, 800.0));
     let cover = picture(2, (390, 585));
-    let tall = Behind::Picture(cover.clone(), Some(blurred(&cover)));
+    let tall = Behind::Picture(cover.clone(), Some(blurred(&cover)), ArtKind::Cover);
     let phone = TitlesProps {
         narrow: true,
         ..page(&tall, false)

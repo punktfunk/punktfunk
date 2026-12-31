@@ -6,7 +6,7 @@
 //! to a page that has them too, so that the picture is never without its shade on the way. The console's
 //! own background still shows where a title has no picture.
 
-use super::cover::Flown;
+use super::cover::{wide_key, Flown};
 use crate::anim::springs;
 use crate::art::pictures::Behind;
 use crate::art::Pic;
@@ -15,6 +15,7 @@ use crate::theme::{art_sampling, fade, shaded, Fonts, Frame};
 use crate::view::prelude::*;
 use crate::widgets::cover::crop;
 use crate::widgets::framed::{ramp, Picture};
+use pf_client_core::library::ArtKind;
 use skia_safe::{shaders, BlendMode, Canvas, Color4f, Matrix, Point, Rect, Shader, TileMode};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -59,7 +60,7 @@ pub(crate) fn Room(
     /// How far the screen goes on past the left, the top, the right and the foot of the page, design
     /// units: under a bar, a legend, a notch. The picture begins at the screen's own corner.
     past: [f64; 4],
-    /// [`Cover`](super::Cover)'s, for the sharp picture.
+    /// [`Cover`](super::Cover)'s, for the sharp picture: the room has a title's cover, or its wide picture.
     flies_as: Option<String>,
 ) -> Element {
     // The picture it shows, which stays while the next one is on its way, and whether the one before
@@ -71,12 +72,15 @@ pub(crate) fn Room(
     let held = held.get_or_insert_with(Held::default);
     if behind != Behind::Waits && behind != held.shows {
         held.over = first || held.shows != Behind::Nothing;
+        held.flies_as = match &behind {
+            Behind::Picture(_, _, ArtKind::Cover) => flies_as,
+            _ => flies_as.map(|key| wide_key(&key)),
+        };
         held.shows = behind;
-        held.flies_as = flies_as;
     }
     let flies_as = &held.flies_as;
     let (picture, blurred) = match &held.shows {
-        Behind::Picture(picture, blurred) => (Some(picture.clone()), blurred.clone()),
+        Behind::Picture(picture, blurred, _) => (Some(picture.clone()), blurred.clone()),
         Behind::Blurred(blurred) => (None, Some(blurred.clone())),
         Behind::Nothing | Behind::Waits => (None, None),
     };

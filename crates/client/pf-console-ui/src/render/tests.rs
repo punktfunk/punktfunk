@@ -1277,6 +1277,7 @@ impl Look<'_> {
             recoil: self.recoil,
             number: self.number,
             numbers: &[],
+            lent: self.lent,
             swap: None,
             t: self.t,
             age: self.age,

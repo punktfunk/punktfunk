@@ -11,6 +11,8 @@ use crate::anim::LOGO_WAITS;
 use crate::library::{DecodedPoster, LibraryGame, LibraryPhase, LibraryShared, Stale};
 use crate::model::RequestKey;
 use crate::theme::{art_sampling, fill, shaded};
+use crate::widgets::cover::crop;
+use crate::widgets::framed::{TALL, WIDE};
 use pf_client_core::library::ArtKind;
 use skia_safe::canvas::SrcRectConstraint;
 use skia_safe::{image_filters, surfaces, Color, Color4f, Data, Image, ImageInfo, Rect, TileMode};
@@ -74,7 +76,8 @@ pub(crate) fn stands(place: Place, can: impl Fn(ArtKind) -> bool) -> Stands {
 /// A picture, decoded for its place.
 #[derive(Clone, Debug)]
 pub(crate) struct Picture {
-    /// In the place's shape and never larger than the place, mips baked. A logo keeps its own shape.
+    /// What its place shows of it, and what more of it shows on its way to its other place ([`cut`]). Never
+    /// larger than that takes, mips baked. A logo is whole.
     pub(crate) image: Image,
     /// `image` in small, blurred and darkened, to fill the same rect under words and covers. Drawn
     /// with a linear filter it is one image and no blur. A logo has none.
@@ -175,8 +178,8 @@ pub(crate) enum Behind {
     Nothing,
     /// A picture is on its way. What was there stays until it has come.
     Waits,
-    /// This picture, running out into its blurred copy.
-    Picture(Pic, Option<Pic>),
+    /// This picture, running out into its blurred copy, and which of the title's it is.
+    Picture(Pic, Option<Pic>, ArtKind),
     /// A blurred copy alone, of a picture that is not made for a page.
     Blurred(Pic),
 }
@@ -185,7 +188,8 @@ type Px = (i32, i32);
 /// A title's id, which of its pictures, and the place that it is cut to. A logo is cut to none, and has
 /// [`Place::Wide`].
 type Key = (String, ArtKind, Place);
-type Job = (Key, Arc<[u8]>, Px);
+/// What the worker gets: the picture's bytes, its place, px, and the shape of its other place ([`cut`]).
+type Job = (Key, Arc<[u8]>, Px, Option<f32>);
 /// A picture and its blurred copy, on their way from the worker.
 type Made = (DecodedPoster, Option<DecodedPoster>);
 type Done = (Key, Px, Option<Made>);
@@ -233,8 +237,8 @@ pub(crate) struct TitleArt {
     titles: Vec<(String, Vec<Slot>)>,
     /// What the pages wanted since the last [`Self::sync`].
     wanted: Vec<(Key, Px)>,
-    /// [`Self::is_tall`]
-    tall: bool,
+    /// The last place behind a page, px.
+    page: Px,
     /// The fetch these pictures are from.
     req: RequestKey,
     /// The host itself answered that fetch: its titles are not the cached ones.
@@ -249,11 +253,11 @@ impl Default for TitleArt {
         TitleArt {
             titles: Vec::new(),
             wanted: Vec::new(),
-            tall: false,
+            page: (0, 0),
             req: RequestKey::default(),
             live: false,
-            worker: Worker::new(|(key, bytes, size)| {
-                let made = decode(&bytes, key.1, size);
+            worker: Worker::new(|(key, bytes, size, other)| {
+                let made = decode(&bytes, key.1, size, other);
                 (key, size, made)
             }),
             decoding: HashSet::new(),
@@ -283,6 +287,14 @@ impl TitleArt {
     fn get_in(&self, place: Place, id: &str, kind: ArtKind) -> Option<&Picture> {
         let mut own = self.slots(id, kind).filter(|s| s.place == place);
         own.find_map(|s| s.picture.as_ref())
+    }
+
+    /// The place behind a page is `size` px large. A cover that opens is told so before a page is: its
+    /// picture goes there.
+    pub(crate) fn on_page(&mut self, size: Px) {
+        if size.0 > 0 && size.1 > 0 {
+            self.page = size;
+        }
     }
 
     /// Whether `game` has a picture of `kind`, for [`stands`]: its host names one, and it has not
@@ -328,10 +340,8 @@ impl TitleArt {
     /// A page that has no size yet comes over one that has: with a `size` of 0 it is given what that one
     /// would show, and wants nothing.
     pub(crate) fn behind(&mut self, game: &LibraryGame, size: Px) -> Behind {
-        if size.0 > 0 && size.1 > 0 {
-            self.tall = size.1 > size.0;
-        }
-        let tall = self.tall;
+        self.on_page(size);
+        let tall = self.is_tall();
         let kinds = match tall {
             true => [ArtKind::Cover, ArtKind::Wide],
             false => [ArtKind::Wide, ArtKind::Cover],
@@ -346,13 +356,13 @@ impl TitleArt {
         let blurred = p.blurred.clone().map(Pic);
         match (kind, tall, blurred) {
             (ArtKind::Cover, false, Some(blurred)) => Behind::Blurred(blurred),
-            (_, _, blurred) => Behind::Picture(Pic(p.image.clone()), blurred),
+            (_, _, blurred) => Behind::Picture(Pic(p.image.clone()), blurred, kind),
         }
     }
 
     /// The last place behind a page was taller than it is wide.
     pub(crate) fn is_tall(&self) -> bool {
-        self.tall
+        self.page.1 > self.page.0
     }
 
     /// What is held of title `id`'s picture of `kind`, for each place that wanted it.
@@ -394,6 +404,7 @@ impl TitleArt {
             self.titles.insert(0, title);
         }
         self.titles.truncate(budget.wide);
+        let page = self.page;
         let mut lacks = Vec::new();
         for (id, slots) in &mut self.titles {
             for slot in slots.iter_mut().filter(|s| s.lacks()) {
@@ -405,7 +416,8 @@ impl TitleArt {
                 match room.then(|| shared.take_picture(id, slot.kind)).flatten() {
                     Some(Some(bytes)) => {
                         self.decoding.insert(key.clone());
-                        self.worker.send((key, bytes, slot.size));
+                        let other = other_shape(page, slot.kind, slot.place);
+                        self.worker.send((key, bytes, slot.size, other));
                     }
                     // The ask went out before the shelf turned live, so the answer may be old.
                     Some(None) if slot.again && slot.answered.is_none() => {
@@ -456,13 +468,27 @@ impl TitleArt {
     }
 }
 
-/// How a picture of `src` px meets a place of `size`: the part of it that shows, and the px that part
-/// is kept at, no more than it has. A `whole` one fits in the place. Any other fills it, cut
-/// evenly on both sides.
-fn cut(src: Px, size: Px, whole: bool) -> (Rect, Px) {
+/// The shape of the other place that a picture of `kind` in `place` flies to and comes from: a `page` for
+/// one in an open cover, and a cover for one behind a page.
+fn other_shape(page: Px, kind: ArtKind, place: Place) -> Option<f32> {
+    match (place, kind) {
+        (Place::Opened, ArtKind::Wide) if page.1 > 0 => Some(page.0 as f32 / page.1 as f32),
+        (Place::Wide, ArtKind::Wide) => Some(WIDE as f32),
+        (Place::Wide, ArtKind::Cover) if page.1 > page.0 => Some(TALL as f32),
+        _ => None,
+    }
+}
+
+/// How a picture of `src` px meets a place of `size`: the part of it that is kept, and at which px, no
+/// more than it has. A `whole` one fits in the place. Any other fills it, cut evenly on both sides. It
+/// keeps what a place of the `other` shape shows too: the picture is cut to each shape between the two on
+/// its way, from the copies of both places, which then lie on each other.
+fn cut(src: Px, size: Px, other: Option<f32>, whole: bool) -> (Rect, Px) {
     let (iw, ih) = (src.0 as f32, src.1 as f32);
     let s = scale(src, size, whole);
-    let (w, h) = ((size.0 as f32 / s).min(iw), (size.1 as f32 / s).min(ih));
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let (w, h) = other.map_or((w, h), |shape| (w.max(h * shape), h.max(w / shape)));
+    let (w, h) = ((w / s).min(iw), (h / s).min(ih));
     let part = Rect::from_xywh((iw - w) / 2.0, (ih - h) / 2.0, w, h);
     let px = |v: f32| (v * s.min(1.0)).round().max(1.0) as i32;
     (part, (px(w), px(h)))
@@ -480,7 +506,7 @@ fn scale(src: Px, size: Px, whole: bool) -> f32 {
 }
 
 /// Runs on the worker: a stored picture can take a television some hundred ms.
-fn decode(bytes: &[u8], kind: ArtKind, size: Px) -> Option<Made> {
+fn decode(bytes: &[u8], kind: ArtKind, size: Px, other: Option<f32>) -> Option<Made> {
     let started = std::time::Instant::now();
     let whole = kind == ArtKind::Logo;
     let data = Data::new_copy(bytes);
@@ -496,9 +522,10 @@ fn decode(bytes: &[u8], kind: ArtKind, size: Px) -> Option<Made> {
         let fit = pixels <= MOST_PIXELS;
         fit.then(|| img.make_raster_image(None, None)).flatten()
     })?;
-    let (part, kept) = cut((stored.width(), stored.height()), size, whole);
+    let (part, kept) = cut((stored.width(), stored.height()), size, other, whole);
     let image = draw(&stored, part, kept)?;
-    let blurred = (!whole).then(|| blurred(&image)).flatten();
+    let own = crop(&image, Rect::from_wh(size.0 as f32, size.1 as f32));
+    let blurred = (!whole).then(|| blurred(&image, own)).flatten();
     let ms = started.elapsed().as_millis() as u64;
     tracing::debug!(?kind, ms, w = kept.0, h = kept.1, "picture decoded");
     let image = image.with_default_mipmaps().unwrap_or(image);
@@ -521,11 +548,12 @@ fn draw(img: &Image, part: Rect, size: Px) -> Option<Image> {
     Some(surface.image_snapshot())
 }
 
-/// `image` as its [`Picture::blurred`]: opaque, whatever the picture is.
-fn blurred(image: &Image) -> Option<Image> {
-    let w = BLURRED_W.min(image.width());
-    let h = (w * image.height() / image.width()).max(1);
-    let small = image.make_scaled(&ImageInfo::new_n32_premul((w, h), None), art_sampling())?;
+/// The `part` of `image` that its place shows as its [`Picture::blurred`]: opaque, whatever the picture is.
+fn blurred(image: &Image, part: Rect) -> Option<Image> {
+    let own = part.round();
+    let w = BLURRED_W.min(own.width());
+    let h = (w * own.height() / own.width()).max(1);
+    let small = draw(image, part, (w, h))?;
     let mut surface = surfaces::raster(&ImageInfo::new_n32_premul((w, h), None), None, None)?;
     let canvas = surface.canvas();
     canvas.clear(Color::BLACK);
@@ -664,8 +692,8 @@ mod tests {
         assert!(art.wanted.is_empty() && art.opened(&bare).is_none());
     }
 
-    /// A page and an opened cover are of two shapes, and each has the picture in its own. The one that the
-    /// page asks for later changes nothing on the cover.
+    /// A page and an opened cover are of two shapes, and each has the picture at its own size, with what the
+    /// other shows more of it. The one that the page asks for later changes nothing on the cover.
     #[test]
     fn each_place_has_the_picture_in_its_own_shape() {
         let (mut art, shared) = (TitleArt::default(), LibraryShared::default());
@@ -682,7 +710,7 @@ mod tests {
             }
             let size = |p: &Pic| (p.0.width(), p.0.height());
             let page = match art.behind(&game, (1280, 600)) {
-                Behind::Picture(p, _) => Some(size(&p)),
+                Behind::Picture(p, ..) => Some(size(&p)),
                 _ => None,
             };
             (art.opened(&game).map(|w| w.picture), page)
@@ -691,7 +719,44 @@ mod tests {
         assert_eq!(none, None, "the page has no other place's picture");
         let there = |p: &Pic| (p.0.width(), p.0.height());
         assert_eq!(cover.as_ref().map(there), Some((426, 240)));
-        assert_eq!(run(true), (cover, Some((1280, 600))));
+        assert_eq!(run(true), (cover, Some((1280, 720))));
+    }
+
+    /// On its way from an open cover to a page the picture is drawn from both decoded copies, cut to each
+    /// shape between the two. Both then show the same part of it, whatever its own shape is, so nothing
+    /// steps where the one gives way to the other.
+    #[test]
+    fn both_copies_show_the_same_part_on_the_way() {
+        let (cover, wide) = ((426, 240), WIDE as f32);
+        for page in [(1280, 600), (1422, 600), (900, 600)] {
+            let shape = page.0 as f32 / page.1 as f32;
+            for src in [(1920, 1080), (1920, 620), (1500, 1000), (2000, 1000)] {
+                let kept = |size: Px, other: f32| {
+                    let (part, px) = cut(src, size, Some(other), false);
+                    (
+                        part,
+                        surfaces::raster_n32_premul(px).unwrap().image_snapshot(),
+                    )
+                };
+                let copies = [kept(cover, shape), kept(page, wide)];
+                for i in 0..=4 {
+                    let at = wide + (shape - wide) * i as f32 / 4.0;
+                    let [a, b] = copies.each_ref().map(|(part, copy)| {
+                        let shown = crop(copy, Rect::from_wh(at, 1.0));
+                        let of = |v: f32, px: i32, all: f32| v / px as f32 * all;
+                        [
+                            part.left + of(shown.left, copy.width(), part.width()),
+                            part.top + of(shown.top, copy.height(), part.height()),
+                            of(shown.width(), copy.width(), part.width()),
+                            of(shown.height(), copy.height(), part.height()),
+                        ]
+                    });
+                    let off = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+                    let off = off.fold(0.0, f32::max) / src.0 as f32;
+                    assert!(off < 0.004, "{page:?} {src:?} {at}: {a:?} {b:?}");
+                }
+            }
+        }
     }
 
     /// A picture is drawn once in the frame after it came, in one pixel of what shows, and its blurred
@@ -753,7 +818,7 @@ mod tests {
             }
             art.behind(&game, size)
         };
-        let whole = |b: &Behind| matches!(b, Behind::Picture(_, Some(_)));
+        let whole = |b: &Behind| matches!(b, Behind::Picture(_, Some(_), _));
         assert!(whole(&run(&[Cover, Wide], (160, 90))));
         assert!(matches!(run(&[Cover], (160, 90)), Behind::Blurred(_)));
         assert!(whole(&run(&[Cover, Wide], (90, 160))));
@@ -813,7 +878,7 @@ mod tests {
     fn a_picture_is_kept_at_the_size_of_its_place() {
         let kept = |src: Px, kind, size| {
             let bytes = png(src, &[Color::RED, Color::GREEN, Color::BLUE]);
-            let (image, blurred) = decode(&bytes, kind, size).expect("decodes");
+            let (image, blurred) = decode(&bytes, kind, size, None).expect("decodes");
             let image = image.into_image();
             assert!(image.has_mipmaps() && !image.is_lazy_generated());
             assert_eq!(pixel(&image, (image.width() / 2, 1)), Color::GREEN);
@@ -829,7 +894,7 @@ mod tests {
         assert_eq!(kept((90, 30), Logo, size), ((90, 30), None));
 
         let stripes = png((300, 100), &[Color::RED, Color::GREEN, Color::BLUE]);
-        let (cut, _) = decode(&stripes, Wide, (98, 98)).unwrap();
+        let (cut, _) = decode(&stripes, Wide, (98, 98), None).unwrap();
         let cut = cut.into_image();
         assert_eq!(pixel(&cut, (0, 50)), Color::GREEN, "cut on both sides");
         assert_eq!(pixel(&cut, (97, 50)), Color::GREEN);
@@ -840,7 +905,7 @@ mod tests {
     #[test]
     fn a_blurred_copy_is_dark_and_soft() {
         let of = |colors: &[Color]| {
-            let (_, blurred) = decode(&png((640, 360), colors), Wide, (640, 360)).unwrap();
+            let (_, blurred) = decode(&png((640, 360), colors), Wide, (640, 360), None).unwrap();
             blurred.expect("a wide picture has one").into_image()
         };
         let white = of(&[Color::WHITE]);

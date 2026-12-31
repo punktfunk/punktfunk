@@ -32,6 +32,7 @@ mod window;
 
 #[allow(unused_imports)] // A component names what it needs.
 pub(crate) use field::{Field, Input};
+pub(crate) use flight::Lends;
 #[cfg(test)]
 pub(crate) use focus::{cut_plates, drawn, frame_begins};
 pub(crate) use focus::{score, OUTSET as PLATE_OUTSET, SHADOW_REACH as PLATE_SHADOW_REACH};
@@ -213,6 +214,8 @@ pub(crate) struct Look<'a> {
     pub(crate) number: Option<f64>,
     /// Its own numbers, in the order of their goals ([`Numbers`]).
     pub(crate) numbers: &'a [Spring],
+    /// What of it is on its way from page to page, so that it leaves that out ([`Lends`]).
+    pub(crate) lent: [bool; 3],
     pub(crate) swap: Option<Swap<'a>>,
     /// The time, seconds ([`Tree::clock`]), and how long the node has been there: 0 in its first
     /// frame. Both stay 0 for a painter that does not say it reads them ([`Painter::reads_clock`]).
@@ -244,6 +247,7 @@ impl Look<'_> {
         recoil: 0.0,
         number: None,
         numbers: &[],
+        lent: [false; 3],
         swap: None,
         t: 0.0,
         age: 0.0,
@@ -281,10 +285,31 @@ pub(crate) trait Painter {
     }
 
     /// It is words, or a logo in their place: it draws the same wherever it has room. So on its way from
-    /// page to page ([`Attr::FliesAs`]) it goes to a place of any shape, and what both pages have alike is
-    /// drawn once.
+    /// page to page ([`Attr::FliesAs`]) what both pages have alike is drawn once.
     fn is_words(&self) -> bool {
         false
+    }
+
+    /// What such words or such a logo say in a place `high` design units high, where that is one line:
+    /// what says the same on both pages goes as one drawing, whatever its size on each.
+    fn says(&self, _high: f64) -> Option<String> {
+        None
+    }
+
+    /// Draws it in `rect` on its way from page to page. In its page it is `own` large, px: words whose
+    /// size differs on the two pages grow or shrink with `rect`.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_aloft(
+        &self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        rect: Rect,
+        _own: (f32, f32),
+        k: f64,
+        look: &Look,
+    ) {
+        self.paint(canvas, ui, fonts, rect, k, look);
     }
 
     /// What a press on it tells apart, as the keys in a row of hints: a rectangle each, design units

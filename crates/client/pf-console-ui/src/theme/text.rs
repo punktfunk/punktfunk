@@ -1004,6 +1004,12 @@ impl Styled<'_> {
             .1
     }
 
+    /// [`leading`](Self::leading) in one line, which an ellipsis ends where `max_w` does.
+    pub(crate) fn one_line(&self, canvas: &Canvas, text: &str, color: Color4f, max_w: f64) {
+        let at = Point::default();
+        self.paragraph(Some(canvas), text, Para::Heading, color, max_w, at);
+    }
+
     /// The height [`leading`](Self::leading) draws at `max_w` in `color`, without drawing it.
     /// Same cache entry, so measuring before drawing shapes once.
     pub fn leading_height(&self, text: &str, color: Color4f, max_w: f64) -> f64 {

@@ -29,8 +29,11 @@ use crate::theme::{
     Width, EDGE_INSET, EDGE_INSET_NARROW,
 };
 use crate::view::prelude::*;
-use crate::widgets::framed::{Front, TALL};
+#[cfg(test)]
+use crate::widgets::framed::LOGOS;
+use crate::widgets::framed::{Front, Words as Under, TALL};
 use crate::widgets::TRAY_LEAD;
+use pf_client_core::library::ArtKind;
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Rect};
 use std::rc::Rc;
@@ -696,8 +699,8 @@ pub(crate) fn PicturePage(
     /// [`Room`]'s, with `past`.
     behind: Behind,
     past: [f64; 4],
-    /// What the title's cover is called on every page that shows it. The room and the title's name are
-    /// called after it: they fly too.
+    /// What the title's cover is called on every page that shows it. Its wide picture and its name are called
+    /// after it: they fly too.
     flies_as: Option<String>,
     /// Nothing while the logo is on its way.
     name: String,
@@ -730,7 +733,9 @@ pub(crate) fn PicturePage(
     // How far under the page the rows start.
     let under = if narrow { -PEEK } else { past[3] };
     let cover = cover.filter(|_| !narrow);
-    let in_room = flies_as.as_ref().map(|key| format!("{key}, wide"));
+    // A tall page can have the cover as its room and once more on it. The room is the one that flies.
+    let sharp = matches!(behind, Behind::Picture(_, _, ArtKind::Cover));
+    let on_cover = flies_as.clone().filter(|_| !sharp);
     let named = flies_as.as_ref().map(|key| format!("{key}, name"));
     let low = actions.is_none() && children.is_some();
     let empty = logo.is_none() && name.is_empty();
@@ -766,7 +771,8 @@ pub(crate) fn PicturePage(
                     // On a low screen it ends over the legend, as the words do.
                     height: (COVER_W / TALL).min(area().h - foot),
                     large: true,
-                    flies_as,
+                    words: Under::Never,
+                    flies_as: on_cover,
                 }
                 column { width: COVER_GAP }
             }
@@ -821,7 +827,7 @@ pub(crate) fn PicturePage(
     };
     rsx! {
         column { fill: true, grow: true, least: 0.0, dark, onroom: move |e| take(&mut area, &e),
-            Room { behind, past, flies_as: in_room }
+            Room { behind, past, flies_as }
             if rows.is_some() && dark {
                 paint {
                     pin: all,
@@ -885,11 +891,15 @@ impl Painter for Dim {
 
 /// A title's logo, as large as it fits the room.
 #[derive(PartialEq)]
-struct Logo(Pic, (f64, f64));
+pub(super) struct Logo(pub(super) Pic, pub(super) (f64, f64));
 
 impl Painter for Logo {
     fn is_words(&self) -> bool {
         true
+    }
+
+    fn says(&self, _: f64) -> Option<String> {
+        Some(format!("logo {}", self.0 .0.unique_id()))
     }
 
     fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
@@ -903,6 +913,11 @@ impl Painter for Logo {
         paint.set_alpha_f(ui.opacity);
         let sampling = art_sampling();
         canvas.draw_image_rect_with_sampling_options(&self.0 .0, None, rect, sampling, &paint);
+        #[cfg(test)]
+        {
+            let on = canvas.local_to_device_as_3x3().map_rect(rect).0;
+            LOGOS.with_borrow_mut(|all| all.push((String::new(), on, ui.opacity)));
+        }
     }
 }
 

@@ -58,15 +58,15 @@ fn on(s: &Shell) -> Option<String> {
 }
 
 /// X on a cover opens the title's page, and Back leaves a person on the cover. What both pages show flies
-/// there and back again: the cover of a title without a wide picture, and the wide picture with the shade
-/// on it where Home has those behind it, with the name and the line under that. Under Reduce Motion
-/// nothing flies.
+/// there and back again: the cover of a title without a wide picture, or the wide picture that an open cover
+/// has, or that with the shade on it where Home has those behind it, each with the name and the line. Under
+/// Reduce Motion nothing flies.
 #[test]
 fn a_cover_opens_the_page_and_back() {
     let d = Dump::blind((1280, 800), None);
     for (bare, picture, reduced, flying) in [
-        (&[][..], false, false, 0),
-        (&[0], false, false, 1),
+        (&[][..], false, false, 3),
+        (&[0], false, false, 3),
         (&[], true, false, 4),
         (&[0], true, false, 3),
         (&[0], false, true, 0),
@@ -102,8 +102,8 @@ fn stands(s: &Shell, of: ScopeKey) -> (f32, f32) {
     stands
 }
 
-/// A page whose wide picture is there comes with it: it fades in within a tenth of a second, a little
-/// larger than it is, and settles. It never shows an edge. Back takes it away the same way, also from
+/// A page whose wide picture is there comes with it, from the cover that has it: the page fades in within a
+/// tenth of a second, a little larger than it is, and settles. It never shows an edge. Back takes it away the same way, also from
 /// half-way in, and focus is on the cover again. Under Reduce Motion it only fades.
 #[test]
 fn a_page_settles_and_goes_back_the_same_way() {
@@ -128,7 +128,7 @@ fn a_page_settles_and_goes_back_the_same_way() {
                 for _ in 0..count {
                     DREW.take();
                     frames(s, &d, 1);
-                    let wide = |p: &(skia_safe::ISize, Rect)| p.1.width() > 1200.0;
+                    let wide = |p: &(skia_safe::ISize, Rect)| p.0.width > p.0.height;
                     // The page has joined the console's tree by its first frame.
                     let of = *of.get_or_insert_with(|| s.stack.last().unwrap().view().scope());
                     way.push((stands(s, of), DREW.take().iter().any(wide)));

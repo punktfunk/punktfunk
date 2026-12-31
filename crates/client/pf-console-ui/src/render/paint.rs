@@ -10,7 +10,7 @@
 //! What stands over the shell's trays ([`super::Attr::Over`]) is walked apart, once the shell has
 //! drawn those over the rest.
 
-use super::flight::{landed, Flight};
+use super::flight::{landed, lent, Flight};
 use super::motion::{laid_out, stands, Former, Recoil};
 use super::places::{GroupBox, Placed};
 use super::scope::{FadesAs, Mounted, ScopeKey};
@@ -565,7 +565,7 @@ impl Pass<'_> {
             let held = self.air.iter().filter(|f| !over && f.is_in(scope.root));
             for f in held {
                 let t = scope.time.unwrap_or(scope.age);
-                f.draw(canvas, (self.ui, self.fonts), k, t, all);
+                f.draw(canvas, ([self.ui, self.dark], self.fonts), k, t, all);
             }
             save_layer_alpha(canvas, None, root.moved.opacity);
         } else {
@@ -892,6 +892,7 @@ impl<'a> Walk<'a> {
         look.strength = view.strength;
         look.number = n.moved.number.or(look.number);
         look.numbers = n.motion.as_ref().map_or(&[], |m| m.numbers());
+        look.lent = lent(self.pass.air, n.lends.as_ref());
         let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
         look.swap = setting.and_then(|s| s.swap());
         look.arrived = n.moved.arrived.unwrap_or(look.arrived);
@@ -976,12 +977,8 @@ impl<'a> Walk<'a> {
         let lifted = self.lifted.iter().any(|l| l.0 == node);
         let lifts = self.lifted.iter().find(|l| l.1 == node);
         let own = lifts.map_or(n, |l| self.get(l.0));
-        let flies = n.flies_as.as_ref().is_some_and(|key| {
-            let mut up = std::iter::successors(Some(node), |n| self.nodes.parent(*n));
-            let leaves = up.any(|n| self.get(n).leaves());
-            let mut air = self.pass.air.iter();
-            air.any(|f| f.replaces(node, key, leaves))
-        });
+        let air = self.pass.air;
+        let flies = (n.flies_as.as_ref()).is_some_and(|key| air.iter().any(|f| f.replaces(key)));
         if lifts.is_some() {
             look.focus = own.lit;
         }
@@ -1150,7 +1147,7 @@ impl<'a> Walk<'a> {
 
     /// Draws a picture on its way, on a canvas that no node around it has moved.
     fn fly(&mut self, f: &Flight) {
-        let with = (self.pass.ui, self.fonts);
+        let with = ([self.pass.ui, self.pass.dark], self.fonts);
         f.draw(self.canvas, with, self.k, self.time, self.all);
         self.drew(f.rect());
     }
