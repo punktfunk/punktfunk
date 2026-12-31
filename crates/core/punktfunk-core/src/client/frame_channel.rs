@@ -440,6 +440,9 @@ struct FrameQueue {
     skipped_total: u64,
     /// The same skips over the whole session.
     skipped_ever: u64,
+    /// Indexes of the AUs the drain skipped, in receive order, since the last
+    /// [`FrameChannel::take_drained`].
+    drained: Vec<u32>,
     /// A NACK in flight: frames after this one wait until it completes or `until`.
     hold: Option<Hold>,
     /// Holds released by their frame completing, since the last [`FrameChannel::take_filled`].
@@ -473,6 +476,7 @@ impl FrameChannel {
                 all_intra: false,
                 skipped_total: 0,
                 skipped_ever: 0,
+                drained: Vec::new(),
                 hold: None,
                 filled: 0,
                 kicked: false,
@@ -531,6 +535,12 @@ impl FrameChannel {
     /// All-intra skips this session. Monotonic.
     pub(crate) fn skipped_ever(&self) -> u64 {
         self.inner.lock().unwrap().skipped_ever
+    }
+
+    /// Indexes of the AUs the all-intra drain skipped since the last call, in receive order.
+    /// They arrived: loss recovery leaves them out of what it asks the host for.
+    pub(crate) fn take_drained(&self) -> Vec<u32> {
+        std::mem::take(&mut self.inner.lock().unwrap().drained)
     }
 
     /// Hold every frame after `frame` until it arrives, whole or partial, or `until` passes: a
@@ -665,7 +675,8 @@ impl FrameChannel {
             st.skipped_total += (st.q.len() - 1) as u64;
             st.skipped_ever += (st.q.len() - 1) as u64;
             let newest = st.q.pop_back().expect("len > 1");
-            st.q.clear();
+            let st = &mut *st;
+            st.drained.extend(st.q.drain(..).map(|f| f.frame_index));
             return FramePop::Frame(newest);
         }
         if let Some(f) = st.q.pop_front() {
@@ -846,6 +857,8 @@ mod frame_channel_tests {
         assert_eq!(ch.depth(), 0);
         assert_eq!(ch.take_skipped(), 2);
         assert_eq!(ch.take_skipped(), 0);
+        assert_eq!(ch.take_drained(), [1, 2]);
+        assert!(ch.take_drained().is_empty());
         ch.push(frame(4));
         assert_eq!(popped(&ch), Some(4));
         assert_eq!(ch.take_skipped(), 0);

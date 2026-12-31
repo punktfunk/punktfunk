@@ -1910,6 +1910,7 @@ impl NativeClient {
     pub fn next_frame(&self, timeout: Duration) -> Result<Frame> {
         match self.shared.frames.pop(timeout) {
             FramePop::Frame(mut f) => {
+                self.shared.note_drained();
                 if !self.shared.streamed.load(Ordering::Relaxed) {
                     self.shared.streamed.store(true, Ordering::Relaxed);
                 }
