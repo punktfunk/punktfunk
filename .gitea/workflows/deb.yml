@@ -537,7 +537,7 @@ jobs:
         env:
           TOKEN: ${{ secrets.REGISTRY_TOKEN }}
         run: |
-          for DEB in dist/*.deb; do
+          for DEB in $(sh scripts/ci/publish-order.sh dist/*.deb); do
             NAME=$(dpkg-deb -f "$DEB" Package)
             VER=$(dpkg-deb -f "$DEB" Version)
             ARCH=$(dpkg-deb -f "$DEB" Architecture)

@@ -469,7 +469,7 @@ jobs:
         run: |
           # The gamescope companion rides the same loop (same repo, same channel).
           cp -f dist-gamescope/*.pkg.tar.zst dist/ 2>/dev/null || true
-          for pkg in dist/*.pkg.tar.zst; do
+          for pkg in $(sh scripts/ci/publish-order.sh dist/*.pkg.tar.zst); do
             NAME=$(bsdtar -xOf "$pkg" .PKGINFO | sed -n 's/^pkgname = //p')
             VER=$(bsdtar -xOf "$pkg" .PKGINFO | sed -n 's/^pkgver = //p')
             ARCH=$(bsdtar -xOf "$pkg" .PKGINFO | sed -n 's/^arch = //p')

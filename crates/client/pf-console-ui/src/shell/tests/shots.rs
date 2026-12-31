@@ -1481,7 +1481,8 @@ fn store_games() -> Vec<crate::library::LibraryGame> {
 
 /// Answers the fetch `s` sends for its focused host with the store's titles and a poster each,
 /// as a host would. A focus on another online host asks again, and needs this again. The
-/// posters are drawn once per process.
+/// posters are drawn once per process. No title has a play time or a wide picture: the least
+/// side has no room for the line on when one was last played.
 pub(super) fn answered(s: &mut Shell, library: &LibraryShared) {
     static ART: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
     let art = ART.get_or_init(|| {
@@ -1494,7 +1495,11 @@ pub(super) fn answered(s: &mut Shell, library: &LibraryShared) {
     for (i, poster) in art.iter().enumerate() {
         library.push_art(format!("steam:{i}"), poster.clone());
     }
-    library.set_games(&library.req(), store_games());
+    let mut games = store_games();
+    for game in &mut games {
+        (game.art, game.stats) = Default::default();
+    }
+    library.set_games(&library.req(), games);
 }
 
 /// 600×900 poster in the Apple harness's style (`ShotPosterArt.swift`): dark sky, glowing

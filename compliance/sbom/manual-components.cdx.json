@@ -6,7 +6,7 @@
     {
       "type": "library",
       "name": "pyrowave",
-      "version": "c0b997f84ced7bd827ca737aa5145f4ec811de8d",
+      "version": "a32b05e03d70826b19d4d11ff74fe166ed74371b",
       "description": "GPU wavelet codec, vendored at crates/codec/pyrowave-sys/vendor/pyrowave (pruned tree) with local patches from crates/codec/pyrowave-sys/patches/; commits recorded in vendor/pyrowave/PUNKTFUNK-VENDOR.txt",
       "licenses": [
         {
@@ -25,7 +25,7 @@
     {
       "type": "library",
       "name": "Granite",
-      "version": "1b2d1801d2910fb09ebcded2f0bb3a3a781103b5",
+      "version": "53090429539bf3404250d18fe58db971f0907c04",
       "description": "Vulkan backend subset vendored inside the pyrowave tree",
       "licenses": [
         {
@@ -268,6 +268,25 @@
     },
     {
       "type": "library",
+      "name": "fidelityfx-fsr",
+      "version": "1.0 (commit a21ffb8f6c13233ba336352bdff293894c706575)",
+      "description": "FidelityFX Super Resolution 1.0, two unmodified headers in crates/client/pf-client-video/shaders/vendor/fsr1, compiled into the clients' upscale shaders",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/GPUOpen-Effects/FidelityFX-FSR"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "openvr",
       "version": "2.15.6",
       "description": "OpenVR SDK driver header openvr_driver.h, copied into drivers/steamvr/openvr for the SteamVR driver's C++ shim",
@@ -390,7 +409,7 @@
     {
       "type": "application",
       "name": "Bun",
-      "version": "1.4.2 (pinned in .gitea/workflows/windows-host.yml)",
+      "version": "1.5.0 (pinned in .gitea/workflows/windows-host.yml)",
       "description": "Portable JavaScript runtime bundled in the Windows host installer to run the web console (.output) and the plugin/script runner. Embeds JavaScriptCore (LGPL-2.1).",
       "licenses": [
         {
