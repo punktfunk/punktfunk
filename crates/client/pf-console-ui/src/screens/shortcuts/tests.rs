@@ -576,10 +576,8 @@ fn the_row_that_opened_a_tray_stands_over_it() {
             .into_iter()
             .find(|r| r.1 == "lifted");
         let row = row.unwrap().2;
-        assert!(
-            row.top >= bed.rect.top && row.bottom <= tray.top,
-            "{high}: {row:?}"
-        );
+        assert!(row.top >= bed.rect.top, "{high}: {row:?}");
+        assert_eq!(tray.top - row.bottom, 12.0, "{high}: {row:?}");
         assert_eq!((row.left, row.right), (40.0, 680.0), "as its list");
         assert_eq!((tray.left, tray.right), (40.0, 680.0), "as its list");
     }
