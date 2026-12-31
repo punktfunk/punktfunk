@@ -929,6 +929,26 @@ async fn provider_reconcile_validation() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
+/// A plugin's whole set passes the body limit up to `PLUGIN_SET_MAX`, and one byte more doesn't.
+/// The bodies are blank, so neither is a set to store.
+#[tokio::test]
+async fn a_plugins_whole_set_is_at_most_64_mib() {
+    let app = test_app(test_state(), None);
+    let max = crate::mgmt::library::PLUGIN_SET_MAX;
+    for path in ["provider", "metadata"] {
+        for (len, want) in [
+            (max, StatusCode::BAD_REQUEST),
+            (max + 1, StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let put = axum::http::Request::put(format!("/api/v1/library/{path}/romm"))
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(Body::from(vec![b' '; len]))
+                .unwrap();
+            assert_eq!(send(&app, put).await.0, want, "{path}, {len} bytes");
+        }
+    }
+}
+
 /// The plugin runner starts every store at once, so their first syncs land together.
 #[test]
 fn concurrent_provider_syncs_keep_every_row() {

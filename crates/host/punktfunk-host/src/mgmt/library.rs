@@ -24,6 +24,10 @@ use punktfunk_core::age_rating::AgeRating;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+/// The most bytes of a plugin's whole set in one request, its library or its metadata: tens of
+/// thousands of titles with their descriptions, at one or two KiB each.
+pub(super) const PLUGIN_SET_MAX: usize = 64 * 1024 * 1024;
+
 /// A seat host reading the box's library ([`pf_paths::seat::box_library_dir`], `box_library`)
 /// changes none of it: every write under `/api/v1/library` answers 409, but the custom-entry
 /// writes, which land in its own titles ([`crate::library::keeps_own_titles`]), and its own

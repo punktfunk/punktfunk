@@ -737,8 +737,9 @@ fn prepare(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A catalog with descriptions runs to tens of megabytes; past this it isn't the box's.
-const MAX_CATALOG_BYTES: u64 = 64 * 1024 * 1024;
+/// Twice what one plugin may send the box's host in a sync: the host writes the catalog
+/// indented, and every plugin's titles share the file. Past this it isn't the box's.
+const MAX_CATALOG_BYTES: u64 = 128 * 1024 * 1024;
 /// A `shortcuts.vdf`, a piece of grid art or the box's shortcut list; past this it isn't one.
 const MAX_STEAM_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
