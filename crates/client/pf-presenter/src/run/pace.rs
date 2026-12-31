@@ -876,9 +876,9 @@ impl PresentWindow {
 }
 
 /// Variable refresh as the engine or the compositor states it; `None` where neither speaks.
-/// The compositor counts only off the vblank-locked modes. There the probe's stamps are no
-/// evidence, while in the FIFO family they are, and a variable verdict drops the glass gate:
-/// a compositor that limits the frame rate queues presents with variable refresh on.
+/// The compositor's word counts off the FIFO family only. Under FIFO the stamps are evidence,
+/// and a variable verdict there turns the glass gate off while gamescope's frame limiter
+/// still queues FIFO presents.
 fn stated_vrr(engine: Option<bool>, compositor: Option<bool>, vblank_locked: bool) -> Option<bool> {
     match (engine, compositor) {
         (None, None) => None,

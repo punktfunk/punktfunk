@@ -3,14 +3,14 @@
 //! keyboard types into this client. SDL's focus events can't: gamescope focuses per
 //! Xwayland ctx, Steam lives in the root ctx, and the client sits alone in its own.
 //!
-//! Signals on the root ctx's root window (`gamescope -e` only). Pads forward while
+//! Focus signals on the root ctx's root window (`gamescope -e` only). Pads forward while
 //! `GAMESCOPE_FOCUSED_APP` (input) is this client's app id, or, until that id is known,
 //! equals `GAMESCOPE_FOCUSED_APP_GFX` (base layer), which misses Steam's own pages.
 //! Steam's keyboard is the one overlay that keeps the keys on this client's display
 //! (`GAMESCOPE_KEYBOARD_FOCUS_DISPLAY`); its menus move them to Steam's.
 //!
 //! The same root says whether the screen runs variable refresh now
-//! (`GAMESCOPE_VRR_FEEDBACK`), which the presenter's pacing follows.
+//! (`GAMESCOPE_VRR_FEEDBACK`, on every gamescope), which the presenter's pacing follows.
 //!
 //! Gaming Mode runs two Xwaylands: the atoms live on the first, `$DISPLAY` is the
 //! second. Candidates are `$DISPLAY`, the sockets in `/tmp/.X11-unix` and the abstract
@@ -43,7 +43,11 @@ const DIAL_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// What gamescope's root window says, from the watcher thread. Relaxed loads: the
 /// presenter polls each frame and acts on an edge.
-pub struct OverlayFocus(Arc<Flags>);
+pub struct OverlayFocus {
+    flags: Arc<Flags>,
+    /// `PUNKTFUNK_OVERLAY_MASK=0` clears it: the overlay then never masks input.
+    masks: bool,
+}
 
 #[derive(Default)]
 struct Flags {
@@ -53,16 +57,15 @@ struct Flags {
 }
 
 impl OverlayFocus {
-    /// `None` when not under gamescope, or when `PUNKTFUNK_OVERLAY_MASK=0`. The caller
-    /// then keeps its window-focus path, which is the right signal everywhere the
-    /// compositor actually moves focus.
+    /// `None` when not under gamescope. The caller then keeps its window-focus path, which
+    /// is the right signal everywhere the compositor actually moves focus.
     pub fn start() -> Option<OverlayFocus> {
-        if crate::env_on("PUNKTFUNK_OVERLAY_MASK") == Some(false) {
-            tracing::info!("overlay input mask disabled by PUNKTFUNK_OVERLAY_MASK");
-            return None;
-        }
         if !crate::gamescope::under_gamescope() {
             return None;
+        }
+        let masks = crate::env_on("PUNKTFUNK_OVERLAY_MASK") != Some(false);
+        if !masks {
+            tracing::info!("overlay input mask disabled by PUNKTFUNK_OVERLAY_MASK");
         }
         let flags = Arc::new(Flags::default());
         let watched = flags.clone();
@@ -71,21 +74,21 @@ impl OverlayFocus {
             .spawn(move || watch(&watched))
             .map_err(|e| tracing::warn!(error = %e, "overlay focus watcher start failed"))
             .ok()?;
-        Some(OverlayFocus(flags))
+        Some(OverlayFocus { flags, masks })
     }
 
     pub fn is_open(&self) -> bool {
-        self.0.open.load(Ordering::Relaxed)
+        self.masks && self.flags.open.load(Ordering::Relaxed)
     }
 
     /// Steam's on-screen keyboard is up and types into this client.
     pub fn steam_keyboard(&self) -> bool {
-        self.0.keyboard.load(Ordering::Relaxed)
+        self.masks && self.flags.keyboard.load(Ordering::Relaxed)
     }
 
     /// The screen runs variable refresh now. `false` also where gamescope never says.
     pub fn vrr(&self) -> bool {
-        self.0.vrr.load(Ordering::Relaxed)
+        self.flags.vrr.load(Ordering::Relaxed)
     }
 }
 
@@ -368,9 +371,17 @@ fn connect() -> Option<Root> {
             continue;
         };
         let root = conn.setup().roots[screen_num].root;
-        // Interned names are not enough: a second gamescope Xwayland knows the
-        // strings; only the root ctx publishes values.
-        if read_cardinal(&conn, root, gfx).is_none() {
+        let optional = |name: &[u8]| {
+            let cookie = conn.intern_atom(true, name).ok();
+            cookie.and_then(|c| c.reply().ok()).map_or(0, |r| r.atom)
+        };
+        let keys = optional(b"GAMESCOPE_KEYBOARD_FOCUS_DISPLAY");
+        let vrr = optional(b"GAMESCOPE_VRR_FEEDBACK");
+        // Interned names are not enough: a second gamescope Xwayland knows the strings,
+        // only the root ctx publishes values. Outside Steam's session the root ctx
+        // publishes the refresh state and no focus.
+        let speaks = |atom| atom != 0 && read_cardinal(&conn, root, atom).is_some();
+        if !speaks(gfx) && !speaks(vrr) {
             continue;
         }
         // Check the event mask applied. A silent fail would block forever on a
@@ -385,13 +396,7 @@ fn connect() -> Option<Root> {
         if !selected {
             continue;
         }
-        let optional = |name: &[u8]| {
-            let cookie = conn.intern_atom(true, name).ok();
-            cookie.and_then(|c| c.reply().ok()).map_or(0, |r| r.atom)
-        };
-        let keys = optional(b"GAMESCOPE_KEYBOARD_FOCUS_DISPLAY");
-        let vrr = optional(b"GAMESCOPE_VRR_FEEDBACK");
-        tracing::info!(dpy, "watching gamescope focus for overlay input masking");
+        tracing::info!(dpy, vrr = vrr != 0, "watching gamescope's root window");
         return Some(Root {
             conn,
             window: root,
