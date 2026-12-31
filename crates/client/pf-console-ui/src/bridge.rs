@@ -1342,7 +1342,8 @@ mod tests {
         use ArtKind::{Header, Logo, Wide};
         let library = LibraryShared::default();
         assert_eq!(picture_asks(&library), None, "no page yet");
-        let lacks = [Wide, Header, Logo].map(|kind| ("a".to_string(), kind));
+        let size = (1920.0, 1080.0);
+        let lacks = [Wide, Header, Logo].map(|kind| ("a".to_string(), kind, [size; 2]));
         library.ask_pictures(lacks.to_vec());
         let asks: serde_json::Value =
             serde_json::from_str(&picture_asks(&library).unwrap()).unwrap();
@@ -1354,11 +1355,11 @@ mod tests {
         push_picture(&library, "a", "logo", Vec::new());
         push_picture(&library, "a", "portrait", b"cover".to_vec());
         push_picture(&library, "b", "hero", b"unasked".to_vec());
-        let bytes = |kind| library.take_picture("a", kind);
+        let bytes = |kind| library.take_picture("a", kind, size);
         assert_eq!(bytes(Wide).flatten().as_deref(), Some(&b"wide"[..]));
         assert_eq!(bytes(Logo), Some(None), "the host has none");
         assert_eq!(bytes(Header), None, "still out");
-        assert_eq!(library.take_picture("b", Wide), None);
+        assert_eq!(library.take_picture("b", Wide, size), None);
     }
 
     /// A failed dial reads as core's outcome: a known refusal by its reason, a token this build

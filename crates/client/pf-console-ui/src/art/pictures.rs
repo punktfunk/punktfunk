@@ -415,20 +415,23 @@ impl TitleArt {
                 if self.decoding.contains(&key) {
                     continue;
                 }
+                let other = other_shape(page, slot.kind, slot.place);
+                let size = (slot.size.0 as f32, slot.size.1 as f32);
+                let takes = [size, keeps(size, other)];
                 let room = self.decoding.len() < DECODES;
-                match room.then(|| shared.take_picture(id, slot.kind)).flatten() {
+                let take = || shared.take_picture(id, slot.kind, size);
+                match room.then(take).flatten() {
                     Some(Some(bytes)) => {
                         self.decoding.insert(key.clone());
-                        let other = other_shape(page, slot.kind, slot.place);
                         self.worker.send((key, bytes, slot.size, other));
                     }
                     // The ask went out before the shelf turned live, so the answer may be old.
                     Some(None) if slot.again && slot.answered.is_none() => {
                         slot.again = false;
-                        lacks.push((key.0, key.1));
+                        lacks.push((key.0, key.1, takes));
                     }
                     Some(None) => slot.answer(slot.size, None, t),
-                    None => lacks.push((key.0, key.1)),
+                    None => lacks.push((key.0, key.1, takes)),
                 }
             }
         }
@@ -489,12 +492,16 @@ fn other_shape(page: Px, kind: ArtKind, place: Place) -> Option<f32> {
 fn cut(src: Px, size: Px, other: Option<f32>, whole: bool) -> (Rect, Px) {
     let (iw, ih) = (src.0 as f32, src.1 as f32);
     let s = scale(src, size, whole);
-    let (w, h) = (size.0 as f32, size.1 as f32);
-    let (w, h) = other.map_or((w, h), |shape| (w.max(h * shape), h.max(w / shape)));
+    let (w, h) = keeps((size.0 as f32, size.1 as f32), other);
     let (w, h) = ((w / s).min(iw), (h / s).min(ih));
     let part = Rect::from_xywh((iw - w) / 2.0, (ih - h) / 2.0, w, h);
     let px = |v: f32| (v * s.min(1.0)).round().max(1.0) as i32;
     (part, (px(w), px(h)))
+}
+
+/// What a place of `size` px keeps of a picture that fills it: what a place of the `other` shape shows too.
+fn keeps((w, h): (f32, f32), other: Option<f32>) -> (f32, f32) {
+    other.map_or((w, h), |shape| (w.max(h * shape), h.max(w / shape)))
 }
 
 /// What a picture of `src` px is scaled by to fill `size`, or to fit in it `whole`.
@@ -740,6 +747,60 @@ mod tests {
         let there = |p: &Pic| (p.0.width(), p.0.height());
         assert_eq!(cover.as_ref().map(there), Some((426, 240)));
         assert_eq!(run(true), (cover, Some((1280, 720))));
+    }
+
+    /// An ask says what the place that takes its answer shows of the picture, and an answer of that size is
+    /// kept px for px. A second place that waits is told of once the first has taken its own.
+    #[test]
+    fn an_ask_says_how_large_its_picture_is_drawn() {
+        let (mut art, shared) = (TitleArt::default(), LibraryShared::default());
+        let game = title("a", &[Cover, Wide]);
+        let mut said = Vec::new();
+        for _ in 0..6 {
+            art.want_opened(&game, (426, 240), (190, 100));
+            art.behind(&game, (1280, 540));
+            art.sync(&shared, TV, 0.0);
+            if let Some([_, keeps]) = shared.picture_size("a", Wide) {
+                let px = (keeps.0 as i32, keeps.1 as i32);
+                said.push(px);
+                serve(&shared, Some(&png(px, &[Color::RED, Color::BLUE])));
+            }
+        }
+        assert_eq!(said, [(1280, 720), (568, 240)]);
+        let px = |place| {
+            art.get_in(place, "a", Wide)
+                .map(|p| (p.image.width(), p.image.height()))
+        };
+        assert_eq!(
+            [px(Place::Wide), px(Place::Opened)],
+            [Some((1280, 720)), Some((568, 240))]
+        );
+    }
+
+    /// A picture that was made for a smaller place is not shown soft: a place that grew meanwhile asks for
+    /// its own. A shell that read no size sent all there is, and is asked no more.
+    #[test]
+    fn a_picture_made_for_a_smaller_place_is_asked_for_again() {
+        let run = |reads: bool| {
+            let (mut art, shared) = (TitleArt::default(), LibraryShared::default());
+            // The shell answers at once, and the place has grown when the console takes the answer.
+            [(320, 180), (640, 360), (640, 360), (640, 360)].map(|size| {
+                for _ in 0..2 {
+                    art.want("a", Wide, size);
+                    art.sync(&shared, TV, 0.0);
+                }
+                let asks = shared.take_picture_asks().len();
+                if asks > 0 {
+                    let read = reads.then(|| shared.picture_size("a", Wide)).flatten();
+                    let px = read.map_or((320, 180), |[(w, h), _]| (w as i32, h as i32));
+                    shared.push_picture("a", Wide, Some(png(px, &[Color::RED])));
+                }
+                (asks, art.get("a", Wide).map(|p| p.image.width()))
+            })
+        };
+        let (small, own) = ((0, Some(320)), (0, Some(640)));
+        assert_eq!(run(true), [(1, None), (1, None), own, own]);
+        assert_eq!(run(false), [(1, None), small, small, small]);
     }
 
     /// On its way from an open cover to a page the picture is drawn from both decoded copies, cut to each
@@ -1155,5 +1216,66 @@ mod tests {
         };
         assert_eq!(page(5.0), Some(5.0));
         assert_eq!(page(6.0), None, "a second screen on this host");
+    }
+
+    /// A shell that hands on the host's own bytes and reads no [`LibraryShared::picture_size`]. Every
+    /// place that waits has one ask of its own, the most wanted first, and one decode. An empty answer
+    /// is asked for no more, and an answer for the host before is nobody's.
+    #[test]
+    fn a_shell_that_reads_no_size_is_asked_once_for_each_place() {
+        let game = title("a", &[Cover, Wide, Logo]);
+        let bytes = png((1920, 1080), &[Color::RED, Color::BLUE]);
+        // Each letter is a frame, and an answer comes one frame after its ask. The title has an open
+        // `c`over, a `p`age or `b`oth. `g` is both on a larger page, `n` both on a new host.
+        let run = |frames: &str, has: bool| {
+            let (mut art, shared) = (TitleArt::default(), LibraryShared::default());
+            shared.begin(&RequestKey::new("one"));
+            let (mut asks, mut made) = (shared.take_picture_asks(), HashSet::new());
+            let said = frames.chars().map(|at| {
+                if at == 'n' {
+                    shared.begin(&RequestKey::new("two"));
+                }
+                for (id, kind) in asks.drain(..) {
+                    shared.push_picture(&id, kind, has.then(|| bytes.clone()));
+                }
+                if at != 'p' {
+                    art.want_opened(&game, (426, 240), (190, 100));
+                }
+                if at != 'c' {
+                    let grown = if at == 'g' { (1920, 810) } else { (1280, 540) };
+                    art.behind(&game, grown);
+                }
+                art.sync(&shared, TV, 0.0);
+                let held = art.titles.iter().flat_map(|(_, slots)| slots);
+                made.extend(held.filter_map(|s| Some(s.picture.as_ref()?.image.unique_id())));
+                asks = shared.take_picture_asks();
+                match asks[..] {
+                    [] => "-".to_owned(),
+                    _ => asks.iter().map(|(_, kind)| format!("{kind:?}")).collect(),
+                }
+            });
+            (said.collect::<Vec<_>>().join(" "), made.len())
+        };
+        let table = [
+            ("ppppp", true, "Wide - - - -", 1),
+            ("bbbbb", true, "WideLogo Wide - - -", 3),
+            ("cbbbb", true, "LogoWide Wide - - -", 3),
+            ("cccbbbb", true, "LogoWide - - Wide - - -", 3),
+            ("pbbbb", true, "Wide LogoWide - - -", 3),
+            ("pppbbbb", true, "Wide - - LogoWide - - -", 3),
+            ("bnbbbb", true, "WideLogo WideLogo Wide - - -", 3),
+            (
+                "bbbbbnbbbb",
+                true,
+                "WideLogo Wide - - - WideLogo Wide - - -",
+                6,
+            ),
+            ("bbbbbggg", true, "WideLogo Wide - - - Wide - -", 4),
+            ("bgggg", true, "WideLogo Wide - - -", 3),
+            ("bbbbb", false, "WideLogo Wide - - -", 0),
+        ];
+        for (frames, has, asks, decodes) in table {
+            assert_eq!(run(frames, has), (asks.into(), decodes), "{frames} {has}");
+        }
     }
 }

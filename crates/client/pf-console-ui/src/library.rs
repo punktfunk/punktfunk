@@ -308,16 +308,33 @@ impl Stale {
 struct PictureAsk {
     id: String,
     kind: ArtKind,
+    takes: Takes,
     state: Asked,
 }
+
+/// What a place shows of a picture, px: [`LibraryShared::picture_size`].
+pub(crate) type Takes = [(f32, f32); 2];
+
+/// The size of a place that a shell read, to make its answer for.
+type MadeFor = Option<(f32, f32)>;
 
 enum Asked {
     /// No producer has seen it.
     Waits,
     /// A producer fetches it.
-    Out,
+    Out(MadeFor),
     /// `None`: the host has no such picture.
-    Answered(Option<Arc<[u8]>>),
+    Answered(Option<(Arc<[u8]>, MadeFor)>),
+}
+
+impl Asked {
+    /// Its answer was made for a smaller place than one of `size`, which would show it soft.
+    fn is_small(&self, size: (f32, f32)) -> bool {
+        match self {
+            Asked::Answered(Some((_, Some(made)))) => made.0 < size.0 || made.1 < size.1,
+            _ => false,
+        }
+    }
 }
 
 /// Asks kept, past which the one wanted longest ago goes. A console waits for two pictures of each
@@ -732,10 +749,28 @@ impl LibraryShared {
         let waits = (s.asks.iter_mut()).filter(|a| matches!(a.state, Asked::Waits));
         waits
             .map(|a| {
-                a.state = Asked::Out;
+                a.state = Asked::Out(None);
                 (a.id.clone(), a.kind)
             })
             .collect()
+    }
+
+    /// What the place that waits for the picture of `kind` of title `id` shows of it, px: the picture
+    /// fills the first, or a logo fits in it, and what lies past the second, about its middle, is cut
+    /// off. `None`: nothing is asked for.
+    ///
+    /// For a shell that scales pictures itself, once it has the ask: the console only copies one of that
+    /// size. Its answer counts as made for the size it read last, and a place that is larger by then
+    /// asks again. A shell that sends the host's own bytes reads no size.
+    #[must_use]
+    pub fn picture_size(&self, id: &str, kind: ArtKind) -> Option<[(f32, f32); 2]> {
+        let mut s = self.0.lock().unwrap();
+        let mut asks = s.asks.iter_mut();
+        let ask = asks.find(|a| a.id == id && a.kind == kind)?;
+        if let Asked::Out(made) = &mut ask.state {
+            *made = Some(ask.takes[0]);
+        }
+        Some(ask.takes)
     }
 
     /// The encoded picture of `kind` for title `id`, or `None` once the host answered that it has
@@ -744,43 +779,57 @@ impl LibraryShared {
     pub fn push_picture(&self, id: &str, kind: ArtKind, bytes: Option<Vec<u8>>) {
         let mut s = self.0.lock().unwrap();
         if let Some(a) = s.asks.iter_mut().find(|a| a.id == id && a.kind == kind) {
-            a.state = Asked::Answered(bytes.map(Into::into));
+            let made = match a.state {
+                Asked::Out(made) => made,
+                Asked::Waits | Asked::Answered(_) => None,
+            };
+            a.state = Asked::Answered(bytes.map(|bytes| (bytes.into(), made)));
         }
     }
 
     /// The pictures a page lacks this frame, the most wanted first. Each is asked for once, until
-    /// [`Self::take_picture`] has taken its answer.
-    pub(crate) fn ask_pictures(&self, lacks: Vec<(String, ArtKind)>) {
+    /// [`Self::take_picture`] has taken its answer, and again where that is too small for the first place
+    /// that lacks it.
+    pub(crate) fn ask_pictures(&self, lacks: Vec<(String, ArtKind, Takes)>) {
         let mut s = self.0.lock().unwrap();
-        for (id, kind) in lacks.into_iter().rev() {
+        for (id, kind, takes) in lacks.into_iter().rev() {
             // The shell fetches every cover unasked.
             if kind == ArtKind::Cover {
                 continue;
             }
             let at = s.asks.iter().position(|a| a.id == id && a.kind == kind);
-            let ask = at.and_then(|at| s.asks.remove(at)).unwrap_or(PictureAsk {
+            let had = at.and_then(|at| s.asks.remove(at)).map(|a| a.state);
+            let state = had.filter(|state| !state.is_small(takes[0]));
+            s.asks.push_front(PictureAsk {
                 id,
                 kind,
-                state: Asked::Waits,
+                takes,
+                state: state.unwrap_or(Asked::Waits),
             });
-            s.asks.push_front(ask);
         }
         s.asks.truncate(PICTURE_ASKS);
     }
 
-    /// Title `id`'s picture of `kind`, encoded, once it is here: `Some(None)` when there is none.
-    /// Its bytes are let go of here. A cover's stay, as [`Self::art_for`] says.
-    pub(crate) fn take_picture(&self, id: &str, kind: ArtKind) -> Option<Option<Arc<[u8]>>> {
+    /// Title `id`'s picture of `kind` for a place of `size` px, encoded, once it is here: `Some(None)`
+    /// when there is none. Its bytes are let go of here. A cover's stay, as [`Self::art_for`] says.
+    pub(crate) fn take_picture(
+        &self,
+        id: &str,
+        kind: ArtKind,
+        size: (f32, f32),
+    ) -> Option<Option<Arc<[u8]>>> {
         let mut s = self.0.lock().unwrap();
         if kind == ArtKind::Cover {
             return s.art.get(id).cloned().map(Some);
         }
-        let here =
-            |a: &PictureAsk| a.id == id && a.kind == kind && matches!(a.state, Asked::Answered(_));
+        let here = |a: &PictureAsk| {
+            let answered = matches!(a.state, Asked::Answered(_)) && !a.state.is_small(size);
+            a.id == id && a.kind == kind && answered
+        };
         let at = s.asks.iter().position(here)?;
         match s.asks.remove(at)?.state {
-            Asked::Answered(bytes) => Some(bytes),
-            Asked::Waits | Asked::Out => None,
+            Asked::Answered(sent) => Some(sent.map(|(bytes, _)| bytes)),
+            Asked::Waits | Asked::Out(_) => None,
         }
     }
 
@@ -995,14 +1044,17 @@ mod tests {
     #[test]
     fn a_picture_is_asked_for_once_and_taken_once() {
         const WIDE: ArtKind = ArtKind::Wide;
+        const SIZE: Takes = [(4.0, 3.0); 2];
         let shared = LibraryShared::default();
         let lack = |ids: &[&str]| {
-            shared.ask_pictures(ids.iter().map(|id| (id.to_string(), WIDE)).collect());
+            let lacks = ids.iter().map(|id| (id.to_string(), WIDE, SIZE));
+            shared.ask_pictures(lacks.collect());
             let asks = shared.take_picture_asks();
             asks.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
         };
+        let take = |id| shared.take_picture(id, WIDE, SIZE[0]);
         shared.push_picture("a", WIDE, Some(vec![0]));
-        assert!(shared.take_picture("a", WIDE).is_none(), "nobody had asked");
+        assert!(take("a").is_none(), "nobody had asked");
         assert_eq!(lack(&["a", "b"]), ["a", "b"]);
         assert_eq!(lack(&["b", "c", "a"]), ["c"], "each ask once");
 
@@ -1010,18 +1062,18 @@ mod tests {
         shared.push_picture("b", WIDE, None);
         let none: [&str; 0] = [];
         assert_eq!(lack(&["a", "b"]), none, "answered, not taken");
-        assert_eq!(shared.take_picture("a", WIDE), Some(Some([1].into())));
-        assert_eq!(shared.take_picture("b", WIDE), Some(None), "it has none");
-        assert_eq!(shared.take_picture("a", WIDE), None);
+        assert_eq!(take("a"), Some(Some([1].into())));
+        assert_eq!(take("b"), Some(None), "it has none");
+        assert_eq!(take("a"), None);
         assert_eq!(lack(&["a"]), ["a"], "taken, and wanted again");
 
-        shared.ask_pictures(vec![("cover".into(), ArtKind::Cover)]);
+        shared.ask_pictures(vec![("cover".into(), ArtKind::Cover, SIZE)]);
         let ids: Vec<String> = (0..PICTURE_ASKS + 3).map(|i| format!("g{i}")).collect();
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
         assert_eq!(lack(&ids), ids[..PICTURE_ASKS], "the least wanted go");
         shared.begin_fetch();
         shared.push_picture("g0", WIDE, Some(vec![2]));
-        assert_eq!(shared.take_picture("g0", WIDE), None, "of the last fetch");
+        assert_eq!(take("g0"), None, "of the last fetch");
     }
 
     /// Persisted view name is a file format. Unknown → grid.
