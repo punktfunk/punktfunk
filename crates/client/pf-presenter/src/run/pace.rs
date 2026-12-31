@@ -1,7 +1,7 @@
 //! Video pacing: frame intake, the window's clock, each side's share of its glass stamps,
 //! and the 1 Hz window.
 
-use super::pace_step::{PaceAction, PaceFacts, PaceState, SideFacts, SideStep};
+use super::pace_step::{waits_for_gpu, PaceAction, PaceFacts, PaceState, SideFacts, SideStep};
 use super::*;
 use crate::present_pace::{CadenceProbe, LatchClock, PresentGate};
 use crate::slot_pick::SlotPick;
@@ -10,8 +10,9 @@ use std::collections::VecDeque;
 
 impl Shell {
     /// This pass's video over every side with a stream: HDR metadata, the glass fold, intake,
-    /// one pace step over the sides and its action, and the 1 Hz window. `true` when a frame
-    /// reached the swapchain, carrying the overlay with it.
+    /// the wait for the GPU where it comes before the pick, one pace step over the sides and
+    /// its action, and the 1 Hz window. `true` when a frame reached the swapchain, carrying
+    /// the overlay with it.
     pub(super) fn video_tick(&mut self, sides: &mut [Side]) -> Result<bool> {
         let mut streams: Vec<(SideId, &mut StreamState)> = (sides.iter_mut())
             .filter_map(|side| Some((side.id, side.stream.as_mut()?)))
@@ -46,11 +47,19 @@ impl Shell {
         }
         for (_, st) in streams.iter_mut() {
             st.intake();
-            if let Some((turn, frame)) = &st.newest_turn {
-                turn.begin(*frame);
-            }
             st.win.ticks += 1;
         }
+        // The frames stay in their stores through the wait, and the pick below sees what
+        // landed in it. The present waiter stays off the swapchain until the present.
+        let (fifo, now_ns) = (self.presenter.needs_glass_gate(), session::now_ns());
+        let waits = |st: &StreamState| waits_for_gpu(fifo, &st.pacer, st.front_due_ns(), now_ns);
+        let _turn = if streams.iter().any(|(_, st)| waits(st)) {
+            let turn = self.presenter.wait_drawn();
+            streams.iter_mut().for_each(|(_, st)| st.intake());
+            turn
+        } else {
+            None
+        };
         // A side's first SDR picture waits while another side still shows HDR, so the screen
         // turns once.
         let hdr_shown = (streams.iter()).any(|(_, st)| st.ready_announced && st.hdr);
@@ -515,9 +524,9 @@ impl StreamState {
         }
     }
 
-    /// Intake into the intent store. PyroWave collapses smoothness to latency: its
-    /// plane-ring retirement assumes the newest-wins hand-off, and all-intra frames
-    /// make buffering moot.
+    /// Intake into the intent store, taking up the newest wavelet frame's present turn.
+    /// PyroWave collapses smoothness to latency: its plane-ring retirement assumes the
+    /// newest-wins hand-off, and all-intra frames make buffering moot.
     pub(super) fn intake(&mut self) {
         while let Some(f) = self.frames.try_recv() {
             let repeat = f.repeat;
@@ -558,6 +567,9 @@ impl StreamState {
                 "frame in"
             );
             self.store.submit(Paced { frame: f, due_ns });
+        }
+        if let Some((turn, frame)) = &self.newest_turn {
+            turn.begin(*frame);
         }
     }
 
