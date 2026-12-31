@@ -561,6 +561,13 @@ impl Shell {
         self.stack.last()
     }
 
+    /// Drop GPU-backed offscreen backdrop caches before the presenter's `DirectContext` is
+    /// destroyed during an in-place rebuild.
+    #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
+    pub(crate) fn release_gpu(&mut self) {
+        self.backdrop.borrow_mut().release_gpu();
+    }
+
     /// Push a screen the host asked for ([`crate::console::Console::prompt`]).
     pub(crate) fn push_screen(&mut self, screen: Screen) {
         self.apply_nav(Nav::Push(Box::new(screen)));

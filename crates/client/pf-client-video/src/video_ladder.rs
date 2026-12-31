@@ -38,7 +38,7 @@ impl Os {
     }
 
     /// The rungs a stored preference can pin here.
-    fn pins(self) -> &'static [NativeRung] {
+    pub(crate) fn pins(self) -> &'static [NativeRung] {
         match self {
             Os::Linux => &[NativeRung::Vulkan, NativeRung::Vaapi, NativeRung::V4l2],
             Os::Windows => &[NativeRung::Vulkan, NativeRung::D3d11va],

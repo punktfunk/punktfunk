@@ -169,7 +169,7 @@ impl Shell {
             let (fw, fh) = paced.frame.image.dimensions();
             st.resize_overlay.decoded(fw, fh);
             st.last_video = Some((fw, fh));
-            if let Some((laned, image)) = st.lane(&mut self.presenter, paced, lone) {
+            if let Some((laned, image)) = st.lane(&mut self.presenter, paced, lone)? {
                 lanes.push((i, laned, image));
             }
         }
@@ -607,7 +607,7 @@ impl StreamState {
         presenter: &mut Presenter,
         paced: Paced,
         lone: bool,
-    ) -> Option<(Laned, Option<DecodedImage>)> {
+    ) -> Result<Option<(Laned, Option<DecodedImage>)>> {
         let Paced {
             frame:
                 DecodedFrame {
@@ -675,6 +675,7 @@ impl StreamState {
                     Native::Shown => (native(laned, true), None),
                     Native::Dropped => (native(laned, false), None),
                     Native::Declined(d) => (laned, Some(DecodedImage::NativeDmabuf(d))),
+                    Native::DeviceLost(e) => return Err(e).context("GPU device lost"),
                 }
             }
             #[cfg(target_os = "linux")]
@@ -686,7 +687,7 @@ impl StreamState {
                     );
                     self.force_software.store(true, Ordering::Relaxed);
                 }
-                return None;
+                return Ok(None);
             }
             // D3D11VA: shared-texture import, same gate + failure-streak demotion
             // as dmabuf.
@@ -710,7 +711,7 @@ impl StreamState {
                     );
                     self.force_software.store(true, Ordering::Relaxed);
                 }
-                return None;
+                return Ok(None);
             }
             // Native Vulkan Video: decoded on the presenter's own device —
             // present is views + CSC, no import step. Same failure-streak demotion.
@@ -732,9 +733,9 @@ impl StreamState {
                     Native::Declined(v) => (laned, Some(DecodedImage::NativeVk(v))),
                 }
             }
-            DecodedImage::NativeVk(_) => return None, // demoted — drain until rebuild
+            DecodedImage::NativeVk(_) => return Ok(None), // demoted — drain until rebuild
         };
-        Some((laned, image))
+        Ok(Some((laned, image)))
     }
 
     /// What became of this stream's frame through `l`'s lane. `Ok(true)`: it reached the
@@ -1490,10 +1491,6 @@ pub(super) fn frame_interval_ns(refresh_mhz: u32, fallback_mhz: u32) -> i64 {
     punktfunk_core::config::millihz_period_ns(mhz) as i64
 }
 
-/// Whether a present error is `VK_ERROR_DEVICE_LOST` in its chain. A lost device is
-/// unrecoverable by spec — every object on it is dead, and demote-to-software would
-/// rebuild the decoder against that same dead device. Fail the session and let the
-/// shell relaunch.
 /// The frame carries PQ (HDR10) colour.
 fn is_pq(image: &DecodedImage) -> bool {
     match image {
@@ -1508,6 +1505,9 @@ fn is_pq(image: &DecodedImage) -> bool {
     }
 }
 
+/// Whether a present error is `VK_ERROR_DEVICE_LOST` in its chain. A lost device is dead —
+/// demote-to-software would rebuild the decoder against that same dead device — so the shell
+/// either rebuilds the presenter without Vulkan Video or ends the session.
 pub(super) fn device_lost(e: &anyhow::Error) -> bool {
     e.chain()
         .any(|c| c.downcast_ref::<ash::vk::Result>() == Some(&ash::vk::Result::ERROR_DEVICE_LOST))

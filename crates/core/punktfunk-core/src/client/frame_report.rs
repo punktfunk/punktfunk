@@ -4,11 +4,29 @@ use crate::quic::v2::report::{encode, Entry, REPEATS};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+/// Monotonic client timestamp in microseconds, on the same clock [`crate::session::Session`]
+/// stamps [`crate::quic::v2::report::Arrival::first_read_us`] with.
+pub fn now_us() -> u64 {
+    crate::stats::now_monotonic_ns() / 1_000
+}
+
+/// Convert a wall-clock decode completion timestamp (`decoded_ns`, same epoch as
+/// [`crate::quic::wall_clock_ns`]) to the client's monotonic frame-report clock, in microseconds.
+/// Returns `None` if the stamp is more than a second old.
+pub fn picture_out_us(decoded_ns: u64) -> Option<u64> {
+    let age_ns = crate::quic::wall_clock_ns().saturating_sub(decoded_ns);
+    if age_ns > 1_000_000_000 {
+        return None;
+    }
+    Some(crate::stats::now_monotonic_ns().saturating_sub(age_ns) / 1_000)
+}
+
 /// Longest an entry waits for the next frame's datagram to carry it: past one frame interval at
 /// 60 Hz, so only a stream that pauses sends a datagram of its own.
 const RIDE: Duration = Duration::from_millis(20);
 
 /// Sends one report datagram.
+#[cfg(feature = "quic")]
 pub(crate) type FrameReportTx = Box<dyn Fn(Vec<u8>) + Send + Sync>;
 
 /// Frames [`PtsIndex`] remembers: what a decoder and the queue in front of it hold at once.
@@ -18,10 +36,10 @@ const PTS_KEPT: usize = 64;
 /// gives back only the capture time with a picture. Times match to the microsecond, which is
 /// what the wire and a hardware codec's timestamp carry.
 #[derive(Default)]
-pub(crate) struct PtsIndex(VecDeque<(u64, u32)>);
+pub struct PtsIndex(VecDeque<(u64, u32)>);
 
 impl PtsIndex {
-    pub(crate) fn insert(&mut self, pts_ns: u64, index: u32) {
+    pub fn insert(&mut self, pts_ns: u64, index: u32) {
         if self.0.len() == PTS_KEPT {
             self.0.pop_front();
         }
@@ -29,7 +47,7 @@ impl PtsIndex {
     }
 
     /// The newest frame with this capture time, once.
-    pub(crate) fn take(&mut self, pts_ns: u64) -> Option<u32> {
+    pub fn take(&mut self, pts_ns: u64) -> Option<u32> {
         let at = self.0.iter().rposition(|&(us, _)| us == pts_ns / 1_000)?;
         self.0.remove(at).map(|(_, index)| index)
     }
@@ -38,7 +56,7 @@ impl PtsIndex {
 /// The newest [`REPEATS`] entries of each kind, all of which every datagram carries. The train's
 /// goes in [`REPEATS`] datagrams: nothing newer replaces it, so it would ride for the session.
 #[derive(Default)]
-pub(crate) struct FrameReport {
+pub struct FrameReport {
     newest: Vec<Entry>,
     /// Entries no datagram carried yet, and when the oldest of them came.
     unsent: usize,
@@ -51,7 +69,7 @@ impl FrameReport {
     /// Take `entry`; the datagram to send now, if one is due. A frame's arrival sends at once,
     /// and so does the train's: the host holds the first frame for it. Other entries ride the
     /// next arrival, unless one more would push one out unsent.
-    pub(crate) fn note(&mut self, entry: Entry, now: Instant) -> Option<Vec<u8>> {
+    pub fn note(&mut self, entry: Entry, now: Instant) -> Option<Vec<u8>> {
         let kind = std::mem::discriminant(&entry);
         let same = |e: &Entry| std::mem::discriminant(e) == kind;
         if self.newest.iter().filter(|e| same(e)).count() == REPEATS {
@@ -69,7 +87,7 @@ impl FrameReport {
     }
 
     /// The datagram for entries no frame came to carry, the train's repeats included.
-    pub(crate) fn overdue(&mut self, now: Instant) -> Option<Vec<u8>> {
+    pub fn overdue(&mut self, now: Instant) -> Option<Vec<u8>> {
         let due = self.since.is_some_and(|t| now.duration_since(t) >= RIDE);
         due.then(|| self.datagram(now))
     }

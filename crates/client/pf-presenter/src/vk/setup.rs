@@ -39,6 +39,31 @@ pub(crate) const VIDEO_CODECS: [&std::ffi::CStr; 3] = [
     c"VK_KHR_video_decode_av1",
 ];
 
+/// `VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR` (absent from ash 0.38 headers).
+const DECODE_AV1_BIT: vk::VideoCodecOperationFlagsKHR =
+    vk::VideoCodecOperationFlagsKHR::from_raw(0x0000_0004);
+
+/// Keep only the queue codec bits whose per-codec device extension is actually offered.
+/// Drivers like Mesa 26.3 on Intel without HuC firmware still list `DECODE_H265` on the decode
+/// queue while withholding `VK_KHR_video_decode_h265`; attempting to decode against an unoffered
+/// extension hangs the GPU into `VK_ERROR_DEVICE_LOST`.
+pub(crate) fn decode_caps_for_exts(
+    queue_caps: vk::VideoCodecOperationFlagsKHR,
+    codec_exts: &[&std::ffi::CStr],
+) -> vk::VideoCodecOperationFlagsKHR {
+    let mut offered = vk::VideoCodecOperationFlagsKHR::empty();
+    for &ext in codec_exts {
+        if ext == ash::khr::video_decode_h264::NAME {
+            offered |= vk::VideoCodecOperationFlagsKHR::DECODE_H264;
+        } else if ext == ash::khr::video_decode_h265::NAME {
+            offered |= vk::VideoCodecOperationFlagsKHR::DECODE_H265;
+        } else if ext == c"VK_KHR_video_decode_av1" {
+            offered |= DECODE_AV1_BIT;
+        }
+    }
+    queue_caps & offered
+}
+
 /// All five conjuncts of "this device can host Vulkan Video decode".
 /// [`DecodeProbe::usable`] is its only caller outside tests.
 pub(crate) fn video_decode_gate(
@@ -120,13 +145,19 @@ impl DecodeProbe {
         }
     }
 
+    fn decode_caps(&self) -> vk::VideoCodecOperationFlagsKHR {
+        self.family
+            .map(|(_, ops)| decode_caps_for_exts(ops, &self.codec_exts))
+            .unwrap_or_default()
+    }
+
     fn usable(&self) -> bool {
         video_decode_gate(
             self.api_1_3,
             self.features_ok,
             self.family.is_some(),
             self.base_missing.is_empty(),
-            !self.codec_exts.is_empty(),
+            !self.decode_caps().is_empty(),
         )
     }
 }
@@ -422,6 +453,7 @@ impl DeviceCaps {
         surface: vk::SurfaceKHR,
         caps2: Option<&ash::khr::get_surface_capabilities2::Instance>,
         knobs: &Knobs,
+        disable_vulkan_decode: bool,
     ) -> Result<DeviceCaps> {
         // SAFETY: read-only query on the live instance; `pdev` was enumerated from it.
         let available = unsafe { instance.enumerate_device_extension_properties(pdev) }?;
@@ -518,8 +550,14 @@ impl DeviceCaps {
             && have_f13.subgroup_size_control == vk::TRUE
             && have_f13.compute_full_subgroups == vk::TRUE
             && have_f13.synchronization2 == vk::TRUE;
-        let (decode_qf, decode_caps) = decode.family.unwrap_or((qfi, Default::default()));
-        let video_ext_names = video_ext_names(&decode, has, &dev_props, decode_caps, decode_qf);
+        let (video_ok, decode_qf, decode_caps, video_ext_names) = if disable_vulkan_decode {
+            (false, qfi, Default::default(), Vec::new())
+        } else {
+            let decode_qf = decode.family.map_or(qfi, |(qf, _)| qf);
+            let decode_caps = decode.decode_caps();
+            let video_ext_names = video_ext_names(&decode, has, &dev_props, decode_caps, decode_qf);
+            (decode.usable(), decode_qf, decode_caps, video_ext_names)
+        };
         Ok(DeviceCaps {
             dev_props,
             adapter_luid,
@@ -541,7 +579,7 @@ impl DeviceCaps {
             use_wait2,
             timing_stages,
             pyrowave_ok,
-            video_ok: decode.usable(),
+            video_ok,
             decode_qf,
             decode_caps,
             video_ext_names,
@@ -762,6 +800,7 @@ impl Presenter {
         instance_extensions: &[String],
         pref: PresentPref,
         knobs: &Knobs,
+        disable_vulkan_decode: bool,
     ) -> Result<Presenter> {
         // SAFETY: dlopens libvulkan; no instance exists yet.
         let entry = unsafe { ash::Entry::load() }.context("libvulkan not loadable")?;
@@ -807,7 +846,15 @@ impl Presenter {
 
         let caps2_i = has_caps2_ext
             .then(|| ash::khr::get_surface_capabilities2::Instance::new(&entry, &instance));
-        let caps = DeviceCaps::probe(&instance, pdev, qfi, surface, caps2_i.as_ref(), knobs)?;
+        let caps = DeviceCaps::probe(
+            &instance,
+            pdev,
+            qfi,
+            surface,
+            caps2_i.as_ref(),
+            knobs,
+            disable_vulkan_decode,
+        )?;
         // Exclusive fullscreen, opt-in and fullscreen sessions only.
         #[cfg(windows)]
         let caps = DeviceCaps {
@@ -2290,5 +2337,37 @@ mod tests {
             M::MAILBOX,
             "elsewhere MAILBOX waits for the vblank"
         );
+    }
+
+    #[test]
+    fn decode_caps_drops_codecs_whose_extension_is_absent() {
+        let queue_all = vk::VideoCodecOperationFlagsKHR::DECODE_H264
+            | vk::VideoCodecOperationFlagsKHR::DECODE_H265
+            | DECODE_AV1_BIT;
+        // Mesa 26.3 on Intel without HuC lists DECODE_H265 on the queue while withholding
+        // VK_KHR_video_decode_h265: only H.264 survives.
+        assert_eq!(
+            decode_caps_for_exts(queue_all, &[ash::khr::video_decode_h264::NAME]),
+            vk::VideoCodecOperationFlagsKHR::DECODE_H264
+        );
+        // Queue without H.265 stays H.264-only even if the extension is offered.
+        assert_eq!(
+            decode_caps_for_exts(
+                vk::VideoCodecOperationFlagsKHR::DECODE_H264,
+                &[
+                    ash::khr::video_decode_h264::NAME,
+                    ash::khr::video_decode_h265::NAME,
+                ]
+            ),
+            vk::VideoCodecOperationFlagsKHR::DECODE_H264
+        );
+        // Disjoint queue cap vs offered extension yields empty caps.
+        assert!(decode_caps_for_exts(
+            vk::VideoCodecOperationFlagsKHR::DECODE_H265,
+            &[ash::khr::video_decode_h264::NAME],
+        )
+        .is_empty());
+        // All three extensions offered keep all three bits.
+        assert_eq!(decode_caps_for_exts(queue_all, &VIDEO_CODECS), queue_all);
     }
 }

@@ -174,9 +174,11 @@ mod presenter {
             window: &Window,
             pref: PresentPref,
             knobs: &crate::knobs::Knobs,
+            disable_vulkan_decode: bool,
         ) -> Result<Presenter> {
             #[cfg(windows)]
             if backend == Backend::D3d {
+                let _ = disable_vulkan_decode;
                 let p =
                     crate::d3d::Presenter::new(window, pref, knobs).context("D3D11 presenter")?;
                 return Ok(Presenter::D3d(p));
@@ -185,7 +187,7 @@ mod presenter {
             let exts = window
                 .vulkan_instance_extensions()
                 .map_err(|e| anyhow::anyhow!("vulkan instance extensions: {e}"))?;
-            let p = crate::vk::Presenter::new(window, &exts, pref, knobs)
+            let p = crate::vk::Presenter::new(window, &exts, pref, knobs, disable_vulkan_decode)
                 .context("vulkan presenter")?;
             Ok(Presenter::Vk(p))
         }

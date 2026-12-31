@@ -91,6 +91,15 @@ impl Backdrop {
         })
     }
 
+    /// Drop GPU-backed offscreen caches (`Surface`/`Image`) before the presenter's
+    /// `DirectContext` / `VkDevice` is destroyed during an in-place rebuild.
+    #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
+    pub(super) fn release_gpu(&self) {
+        self.field.borrow_mut().take();
+        self.stills.borrow_mut().take();
+        self.ground.borrow_mut().take();
+    }
+
     /// Settings write palette/follow-OS; recompile here so the backdrop re-colours live. A
     /// rejected compile keeps the field that is drawing (never black) and still advances
     /// bookkeeping so a broken build warns once, not once per frame.

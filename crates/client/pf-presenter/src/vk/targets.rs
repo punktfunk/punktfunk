@@ -7,7 +7,7 @@
 
 use super::overlay_pipe::OverlayTargets;
 use super::OverlayPipe;
-use anyhow::{anyhow, Result};
+use anyhow::{Context as _, Result};
 use ash::vk;
 
 #[derive(Default)]
@@ -42,9 +42,9 @@ impl Targets {
     ) -> Result<Targets> {
         // SAFETY: CREATE — `device` and `info.surface` are live, `info` outlives the call; the
         // caller's contract makes retiring `info.old_swapchain` legal.
-        let swapchain = unsafe { swap_d.create_swapchain(info, None) }.map_err(|e| {
-            anyhow!(
-                "vkCreateSwapchainKHR: {e} ({}x{}, {:?} / {:?}, {:?}, {} images){}",
+        let swapchain = unsafe { swap_d.create_swapchain(info, None) }.with_context(|| {
+            format!(
+                "vkCreateSwapchainKHR ({}x{}, {:?} / {:?}, {:?}, {} images){}",
                 info.image_extent.width,
                 info.image_extent.height,
                 info.image_format,

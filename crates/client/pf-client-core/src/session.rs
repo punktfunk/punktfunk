@@ -458,6 +458,10 @@ pub struct DecodeFacts {
 }
 
 pub enum SessionEvent {
+    /// A fatal `VK_ERROR_DEVICE_LOST` from Vulkan Video decode on the shared presenter device.
+    /// The presenter tears down and rebuilds without Vulkan Video rather than demoting onto the
+    /// dead device.
+    DeviceLost(String),
     /// The host is asking its operator about this device; the dial waits for the answer. Its
     /// text is the code the operator sees beside the request.
     AwaitingApproval(String),
@@ -607,6 +611,25 @@ impl SessionHandle {
     /// [`SessionEvent::HdrRestart`].
     pub fn ask_hdr(&self, hdr: bool) {
         self.hdr.store(hdr, Ordering::Relaxed);
+    }
+
+    /// Construct a stopped handle with no pump thread, for shell unit tests exercising recovery
+    /// after `end_session` sets `stop` and emits `SessionEvent::DeviceLost`.
+    #[doc(hidden)]
+    pub fn stopped_for_test() -> (SessionHandle, async_channel::Sender<SessionEvent>) {
+        let (ev_tx, events) = async_channel::bounded(4);
+        let (_fr_tx, frames) = async_channel::bounded(1);
+        let handle = SessionHandle {
+            events,
+            frames,
+            stop: Arc::new(AtomicBool::new(true)),
+            mic: MicControl::default(),
+            thread: None,
+            hdr: Arc::new(AtomicBool::new(false)),
+            clipboard_here: Arc::new(AtomicBool::new(false)),
+            lean: Arc::new(AtomicU32::new(0)),
+        };
+        (handle, ev_tx)
     }
 
     /// The HDR asked last, or the connect's: a dial of this stream again connects with it.
@@ -1319,6 +1342,8 @@ fn hw_done_of(image: &DecodedImage) -> HwDone {
 /// join before the presenter's device goes, as for [`SessionHandle::thread`].
 pub struct ScreenDecode {
     pub frames: async_channel::Receiver<DecodedFrame>,
+    /// Set when Vulkan Video decode hit `VK_ERROR_DEVICE_LOST` on this screen's device.
+    pub device_lost: Arc<AtomicBool>,
     pub stop: Arc<AtomicBool>,
     pub thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -1351,6 +1376,8 @@ pub fn start_screen(
     let (frame_tx, frame_rx) = async_channel::bounded(2);
     let stop = Arc::new(AtomicBool::new(false));
     let stop_w = stop.clone();
+    let device_lost = Arc::new(AtomicBool::new(false));
+    let device_lost_w = device_lost.clone();
     let thread = std::thread::Builder::new()
         .name(format!("pf-screen-{screen}"))
         .spawn(move || {
@@ -1361,12 +1388,14 @@ pub fn start_screen(
                 vulkan.as_ref(),
                 &frame_tx,
                 &stop_w,
+                &device_lost_w,
             )
         })
         .map_err(|e| tracing::warn!(error = %e, screen, "screen decode thread did not start"))
         .ok();
     ScreenDecode {
         frames: frame_rx,
+        device_lost,
         stop,
         thread,
     }
@@ -1382,6 +1411,7 @@ fn screen_pump(
     vulkan: Option<&crate::video::VulkanDecodeDevice>,
     frame_tx: &async_channel::Sender<DecodedFrame>,
     stop: &AtomicBool,
+    device_lost: &AtomicBool,
 ) {
     crate::audio_rt::boost_and_log("screen-decode");
     let mut decoder: Option<Decoder> = None;
@@ -1411,11 +1441,22 @@ fn screen_pump(
                     .iter()
                     .find(|s| s.index == screen)
                     .map_or_else(|| connector.mode(), |s| s.mode);
-                decoder = open_decoder_for(&format, mode, pref, vulkan, connector)
-                    .map_err(|e| {
-                        tracing::warn!(error = %format!("{e:#}"), screen, "screen decoder did not open")
-                    })
-                    .ok();
+                decoder = match open_decoder_for(&format, mode, pref, vulkan, connector) {
+                    Ok(dec) => Some(dec),
+                    Err(e) if crate::video::is_vulkan_device_lost(&e) => {
+                        tracing::warn!(
+                            error = %format!("{e:#}"),
+                            screen,
+                            "screen Vulkan Video decode device lost"
+                        );
+                        device_lost.store(true, Ordering::Release);
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %format!("{e:#}"), screen, "screen decoder did not open");
+                        None
+                    }
+                };
             }
             current = decoder.as_ref().map(|_| format);
         }
@@ -1442,6 +1483,15 @@ fn screen_pump(
                 });
             }
             Ok(None) => {}
+            Err(e) if crate::video::is_vulkan_device_lost(&e) => {
+                tracing::warn!(
+                    error = %format!("{e:#}"),
+                    screen,
+                    "screen Vulkan Video decode device lost"
+                );
+                device_lost.store(true, Ordering::Release);
+                return;
+            }
             Err(e) => {
                 tracing::debug!(error = %e, screen, "screen decode error (asking for a keyframe)");
                 connector.request_screen_keyframe(screen);
@@ -1975,6 +2025,9 @@ impl Pump {
             // references with no reassembler drop. Three in a row ask for an IDR.
             Ok(None) => self.connector.recovery_on_no_output(),
             Err(e) => {
+                if crate::video::is_vulkan_device_lost(&e) {
+                    return self.fall_back(SessionEvent::DeviceLost(format!("{e:#}")));
+                }
                 // Last rung gone for this codec. Feeding more AUs would freeze the
                 // screen forever. End; the terminal event carries the retry.
                 let codec = self.connector.video_format().codec;
@@ -2274,7 +2327,9 @@ impl Pump {
         };
         // A decode failure ends with `end` empty: its words ride the event.
         let reason = match &last {
-            SessionEvent::CodecFallback { msg, .. } | SessionEvent::HostNotReady(msg) => Some(msg),
+            SessionEvent::CodecFallback { msg, .. }
+            | SessionEvent::HostNotReady(msg)
+            | SessionEvent::DeviceLost(msg) => Some(msg),
             SessionEvent::Ended(r) | SessionEvent::Lost(r) => r.as_ref(),
             _ => None,
         };
@@ -2418,6 +2473,9 @@ fn decode_end(
     negotiated: punktfunk_core::quic::Codec,
     advertised: u8,
 ) -> SessionEvent {
+    if crate::video::is_vulkan_device_lost(e) {
+        return SessionEvent::DeviceLost(format!("{e:#}"));
+    }
     exhausted(e, negotiated, advertised).unwrap_or_else(|| {
         let codec = negotiated.label();
         tracing::error!(codec, error = %format!("{e:#}"), "video decoder did not start");

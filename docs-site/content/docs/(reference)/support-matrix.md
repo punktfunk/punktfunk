@@ -256,7 +256,9 @@ Only Linux and Windows can also decode in software. No app or host contains FFmp
    Snapdragon X, the app uses Direct3D 11 for everything.
 2. HEVC, AV1 and 10-bit need a graphics card that decodes them. Software covers H.264, and AV1 in
    8-bit if the card's decoder fails. If every HEVC decoder fails, the app reconnects with another
-   codec. PyroWave needs a graphics card that can run it.
+   codec. PyroWave needs a graphics card that can run it. On Linux with Intel graphics, also install
+   `intel-media-driver`: some Mesa versions leave HEVC out of Vulkan Video, and without that driver
+   the stream is then H.264 without HDR.
 3. On by default. Linux shows HDR where the desktop offers it and converts the picture to SDR
    elsewhere. Windows asks for HDR only when the monitor is in HDR mode. For 10-bit SDR, the host has
    to [allow it](/docs/hdr#10-bit-sdr).

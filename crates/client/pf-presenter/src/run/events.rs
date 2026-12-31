@@ -72,7 +72,8 @@ impl Shell {
             Target::Overlay => self.scroll_routing.consumed(&event),
             Target::Screen => {
                 if let Some(screen) = screen {
-                    self.on_screen_event(&mut sides[i], screen, event);
+                    let recover = self.can_recover_vulkan(sides, false);
+                    self.on_screen_event(&mut sides[i], screen, event, recover)?;
                 }
             }
             Target::Chord => self.on_key_shortcut(&mut sides[i], keys),
@@ -222,7 +223,13 @@ impl Shell {
 
     /// A further screen's window event or pointer move; its close button gives that
     /// monitor back.
-    fn on_screen_event(&mut self, side: &mut Side, screen: u8, event: Event) {
+    fn on_screen_event(
+        &mut self,
+        side: &mut Side,
+        screen: u8,
+        event: Event,
+        recover_device_lost: bool,
+    ) -> Result<()> {
         match event {
             Event::Window {
                 win_event: WindowEvent::CloseRequested,
@@ -234,7 +241,8 @@ impl Shell {
             }
             Event::Window { win_event, .. } => {
                 if let Some(st) = side.stream.as_mut() {
-                    st.screens.on_window_event(screen, win_event);
+                    st.screens
+                        .on_window_event(screen, win_event, recover_device_lost)?;
                 }
             }
             Event::MouseMotion { x, y, .. } => {
@@ -242,6 +250,7 @@ impl Shell {
             }
             _ => {}
         }
+        Ok(())
     }
 
     /// The stream's keys, text, buttons, motion and SDL wheel. Windows never auto-repeats
@@ -431,7 +440,7 @@ impl Shell {
                 // stream: fall back to the geometry that was already working.
                 // A windowed failure still propagates — no smaller state to fall back to.
                 if let Err(e) = self.presenter.recreate_swapchain(&self.window) {
-                    if !self.fullscreen {
+                    if !self.fullscreen || super::pace::device_lost(&e) {
                         return Err(e);
                     }
                     tracing::warn!(
