@@ -689,7 +689,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 117
+#define PUNKTFUNK_ABI_VERSION 118
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -5395,6 +5395,16 @@ PunktfunkStatus punktfunk_connection_request_mode_on_monitor(const PunktfunkConn
                                                              uint16_t height_mm,
                                                              uint16_t monitor_width_mm,
                                                              uint16_t monitor_height_mm);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Mode switches the host refused this session, counted. One more since an ask means the
+// stream keeps its mode. Safe any time after connect.
+//
+// # Safety
+// `c` is a valid connection handle; `refusals` is writable (NULL is skipped).
+PunktfunkStatus punktfunk_connection_mode_refusals(const PunktfunkConnection *c,
+                                                   uint32_t *refusals);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

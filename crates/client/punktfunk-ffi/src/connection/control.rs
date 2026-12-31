@@ -211,6 +211,20 @@ pub unsafe extern "C" fn punktfunk_connection_request_mode_on_monitor(
     })
 }
 
+/// Mode switches the host refused this session, counted. One more since an ask means the
+/// stream keeps its mode. Safe any time after connect.
+///
+/// # Safety
+/// `c` is a valid connection handle; `refusals` is writable (NULL is skipped).
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_mode_refusals(
+    c: *const PunktfunkConnection,
+    refusals: *mut u32,
+) -> PunktfunkStatus {
+    conn_out!(c, refusals => c.inner.mode_refusals())
+}
+
 /// The decoder needs an IDR; infinite GOP sends none unasked. With a decoder reporting
 /// through `punktfunk_connection_recovery_*` the core arms the freeze and sends one ask per
 /// 100 ms window. Before the first report, and after a reset, the ask goes at once: throttle.

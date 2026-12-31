@@ -207,6 +207,8 @@ final class SessionPresenter {
     }
     private var metalLayer: CAMetalLayer?
     private var connection: PunktfunkConnection?
+    /// Follows the live mode's rate from `start` to `stop`.
+    private var modeObserver: NSObjectProtocol?
     /// Re-runs this session's `start` with its own arguments on the given base layer — the
     /// wedged-presenter cure (`rebuildPresentation`) and the move between screens (`move(to:)`).
     /// Set by `start`, cleared by `stop`. Main-thread only.
@@ -264,6 +266,14 @@ final class SessionPresenter {
         self.connection = connection
         self.baseLayer = baseLayer
         self.adaptiveSync = adaptiveSync
+        modeObserver = NotificationCenter.default.addObserver(
+            forName: .punktfunkModeChanged, object: connection, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let connection = self.connection else { return }
+                self.syncFrameRate(hz: connection.currentMode().refreshHz)
+            }
+        }
         builtAdaptive = adaptiveSync()
         restart = { [weak self] layer in
             guard let self else { return }
@@ -367,8 +377,8 @@ final class SessionPresenter {
     /// variable-refresh request: `preferred` = the stream rate with a low floor, so an
     /// adaptive-sync display can drop its physical refresh to match the content. It reaches this
     /// link only; under deadline pacing `FrameRateHint` pins the rate and the setting is not read
-    /// (see `frameRateRange`). Re-applied from `layout` so a mid-session `Reconfigure` picks up a
-    /// new refresh.
+    /// (see `frameRateRange`). Applied again on a layout, and on a new live mode, which a rate
+    /// change alone brings with no layout.
     private func syncFrameRate(hz: UInt32) {
         guard hz > 0 else { return }
         // Deadline pacing: the hint goes to the pipeline's CAMetalDisplayLink instead (staged;
@@ -568,6 +578,8 @@ final class SessionPresenter {
     /// Idempotent.
     func stop() {
         restart = nil
+        modeObserver.map(NotificationCenter.default.removeObserver)
+        modeObserver = nil
         baseLayer = nil
         contentSize = nil // a new session re-derives it from its first frame
         pump?.stop()
@@ -586,6 +598,7 @@ final class SessionPresenter {
     isolated deinit {
         // The owning view's stop() normally ran already; this covers a missed teardown so the
         // display link can't keep ticking a deallocated pipeline.
+        modeObserver.map(NotificationCenter.default.removeObserver)
         stage2Link?.invalidate()
         headroomTimer?.invalidate()
         stage2?.stop()

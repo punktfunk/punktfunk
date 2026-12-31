@@ -221,6 +221,8 @@ public final class StreamViewController: StreamViewControllerBase {
     private var frameHDR = false
     /// Bumped when a display request is withdrawn, so its switch-end hop can tell it is stale.
     private var hdrRequest = 0
+    /// The refresh rate the standing display request names, in Hz.
+    private var requestedRate: Float = 0
     #endif
     private var inputCapture: InputCapture?
     #if os(iOS) || os(visionOS)
@@ -945,6 +947,9 @@ public final class StreamViewController: StreamViewControllerBase {
         observers.append(NotificationCenter.default.addObserver(
             forName: UIScreen.modeDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.layoutMetalLayer() })
+        observers.append(NotificationCenter.default.addObserver(
+            forName: .punktfunkModeChanged, object: connection, queue: .main
+        ) { [weak self] _ in self?.applyDisplayCriteriaIfNeeded() })
         // Every transition tvOS makes around the window, with the surface state at that
         // moment: a bundle then shows what the system did when the picture stopped.
         let witnessed: [Notification.Name] = [
@@ -1063,8 +1068,8 @@ public final class StreamViewController: StreamViewControllerBase {
     /// Settings → Video and Audio → Match Content). The presenter passes PQ through once the
     /// switch ends (`setHDROutput`) or the screen reports headroom, and tone-maps in the shader
     /// otherwise.
-    /// Requested while the decoded frames are HDR and withdrawn when they turn SDR, so a session
-    /// can apply it more than once; the stop() teardown clears it.
+    /// Requested while the decoded frames are HDR and withdrawn when they turn SDR, and asked
+    /// again when the stream's rate changes; the stop() teardown clears it.
     ///
     /// ⚠️ Keyed on the decoded frames being HDR (`frameHDR`), not the Welcome or the setting alone.
     /// The criteria hardcode BT.2020 PQ, so SDR frames would drive the TV into an HDR10 mode they
@@ -1075,9 +1080,13 @@ public final class StreamViewController: StreamViewControllerBase {
             if sessionDisplayManager != nil { withdrawDisplayRequest() }
             return
         }
-        guard manager.preferredDisplayCriteria == nil else { return }
         let mode = connection.currentMode()
         guard mode.width > 0, mode.height > 0, mode.refreshHz > 0 else { return }
+        // The stream's exact rate, so a TV asked for 59.94 Hz is not switched to 60.
+        let exact = connection.currentRefreshMilliHz()
+        let rate = exact > 0 ? Float(exact) / 1000 : Float(mode.refreshHz)
+        guard manager.preferredDisplayCriteria == nil
+            || (sessionDisplayManager != nil && rate != requestedRate) else { return }
         // A synthetic HEVC format description of what the stream decodes to: BT.2020 PQ at 10
         // bits WITH an HDR10 grade. tvOS reads the range off the static metadata; tagged PQ
         // alone counts as SDR. A 1000-nit BT.2020 grade stands in until the host's own arrives
@@ -1105,12 +1114,10 @@ public final class StreamViewController: StreamViewControllerBase {
             width: Int32(mode.width), height: Int32(mode.height),
             extensions: ext as CFDictionary, formatDescriptionOut: &desc)
         guard let desc else { return }
-        // The stream's exact rate, so a TV asked for 59.94 Hz is not switched to 60.
-        let exact = connection.currentRefreshMilliHz()
         manager.preferredDisplayCriteria = AVDisplayCriteria(
-            refreshRate: exact > 0 ? Float(exact) / 1000 : Float(mode.refreshHz),
-            formatDescription: desc)
+            refreshRate: rate, formatDescription: desc)
         sessionDisplayManager = manager
+        requestedRate = rate
         // The switch runs for a second or two; its end is taken as the output being in our mode.
         // The hop lands only while this request stands: frames that turned SDR meanwhile, or a
         // stop, withdrew it and already switched HDR output off.

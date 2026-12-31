@@ -43,15 +43,21 @@ extension RingNav {
         return Mode(width: mode.width, height: mode.height, hz: stops[wrap(i + dir, stops.count)])
     }
 
-    /// A mode the sheet asked the host for: the live mode it asked from, and the one it asked for.
+    /// A mode the sheet asked the host for: the live mode it asked from, the one it asked for,
+    /// and the switches the host had refused by then (`PunktfunkConnection.modeRefusals`).
     public struct ModeAsk: Equatable, Sendable {
         public var from: Mode
         public var to: Mode
+        public var refusals: UInt32
 
-        public init(from: Mode, to: Mode) {
+        public init(from: Mode, to: Mode, refusals: UInt32 = 0) {
             self.from = from
             self.to = to
+            self.refusals = refusals
         }
+
+        /// Whether the host refused a switch since: the mode asked for is not coming.
+        public func refused(by now: UInt32) -> Bool { now != refusals }
     }
 
     /// The mode a press steps from: the last ask's target while the host still runs the mode it
