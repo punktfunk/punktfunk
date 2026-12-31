@@ -928,6 +928,13 @@ pub fn other_device_plays_as(profile: &str, fp_hex: Option<&str>) -> bool {
     })
 }
 
+/// Whether live session `id` may choose its screen now (`GRANT_DISPLAY`): a pick its device
+/// set itself counts only then.
+pub(crate) fn may_choose_screen(id: u64) -> bool {
+    let granted = |s: &LiveSession| s.controls.grants.load(Ordering::Relaxed);
+    with_session(id, granted).is_some_and(|mask| mask & punktfunk_core::quic::GRANT_DISPLAY != 0)
+}
+
 /// Whether `fp_hex` owns a live session: its own display, not a join onto another's.
 ///
 /// Who may switch the streamed monitor (`display.next`). Label match as in

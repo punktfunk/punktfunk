@@ -416,6 +416,8 @@ fn run(
     cfg.mirrored = crate::vdisplay::mirrors(&screen.target);
     let monitor = (cfg.mirrored.then(|| screen.target.clone()))
         .and_then(crate::vdisplay::policy::DisplayTarget::into_monitor);
+    // The monitor the stream mirrors now: a policy that names another one moves it.
+    let monitor = std::cell::RefCell::new(monitor);
 
     // Not pooled: a reconnect at a different resolution needs a freshly-sized output.
     if pf_host_config::config().video_source.as_deref() == Some("virtual") {
@@ -451,7 +453,7 @@ fn run(
                     hdr: cfg.display_hdr(),
                     format: crate::vdisplay::admission::shares_capture(Some(compositor))
                         .then(|| sample_format(&cfg)),
-                    monitor: monitor.clone(),
+                    monitor: monitor.borrow().clone(),
                 },
             ),
         };
@@ -534,7 +536,7 @@ fn run(
                 s.route.clone(),
                 cfg.display_hdr(),
                 sample_format(&cfg),
-                monitor.clone(),
+                monitor.borrow().clone(),
             );
             let painted = device.pointer_painted.get();
             let blend = gs_cursor_blend(s.compositor, s.route.as_ref(), &cfg, painted);
@@ -563,11 +565,56 @@ fn run(
         let repaint: Option<GsRepaint<'_>> = Some(&repaint);
         #[cfg(not(target_os = "linux"))]
         let repaint: Option<GsRepaint<'_>> = None;
+        // What the mirror followed when the screen news was last read. A Moonlight device
+        // chooses no screen itself, and joins no other device's monitor.
+        let followed = std::cell::RefCell::new(None::<(u64, crate::vdisplay::Followed)>);
+        let follow = || {
+            let news = crate::vdisplay::screen_news();
+            let mut followed = followed.borrow_mut();
+            if followed.as_ref().is_some_and(|(seen, _)| *seen == news) {
+                return Ok(None);
+            }
+            let now = crate::vdisplay::Followed::now(device.fp, false, &life.preempted);
+            let Some((_, was)) = followed.replace((news, now.clone())) else {
+                return Ok(None);
+            };
+            let Some(from) = monitor.borrow().clone() else {
+                return Ok(None);
+            };
+            let Some(to) = was.moved(&now, false, &from) else {
+                return Ok(None);
+            };
+            tracing::info!(%from, %to, "gamestream: the streamed monitor moved — opening it");
+            let old = device.shown.get();
+            device.replaces.set(old);
+            device.moves.set(Some((from.clone(), to.clone())));
+            *monitor.borrow_mut() = Some(to);
+            let source = rebuild(None);
+            device.replaces.set(None);
+            device.moves.set(None);
+            match source {
+                Ok(source) => {
+                    let retired = old.filter(|g| device.shown.get() != Some(*g));
+                    Ok(Some((source, retired)))
+                }
+                Err(e) => {
+                    #[cfg(target_os = "linux")]
+                    let compositor = attached.borrow().0;
+                    // The policy write or the open aimed absolute input at the other monitor.
+                    crate::vdisplay::aim_input_at(compositor, &from);
+                    *monitor.borrow_mut() = Some(from);
+                    // The next news asks again.
+                    *followed = Some((news, was));
+                    Err(e)
+                }
+            }
+        };
         return stream_body(
             &mut capturer,
             frame,
             Some(&rebuild),
             repaint,
+            Some(&follow),
             gs_cursor_blend(compositor, gamescope_route.as_ref(), &cfg, false),
             &sock,
             cfg.clone(),
@@ -696,6 +743,7 @@ fn run(
             frame,
             None,
             repaint,
+            None,
             metadata_cursor,
             &sock,
             cfg.clone(),
@@ -995,6 +1043,9 @@ struct GsDevice {
     shown: std::cell::Cell<Option<u64>>,
     /// The generation the next open replaces while it still streams.
     replaces: std::cell::Cell<Option<u64>>,
+    /// The monitor the next open mirrors and the one the stream leaves for it. That open takes
+    /// no other screen.
+    moves: std::cell::Cell<Option<(String, String)>>,
 }
 
 impl GsDevice {
@@ -1133,8 +1184,11 @@ fn open_gs_virtual_source(
         }
         None => cfg,
     };
-    let vd =
-        crate::vdisplay::open_for(compositor, device.fp, None).context("open virtual display")?;
+    let vd = match device.moves.take() {
+        Some((from, to)) => crate::vdisplay::open_monitor(compositor, device.fp, &from, &to),
+        None => crate::vdisplay::open_for(compositor, device.fp, None),
+    }
+    .context("open virtual display")?;
     let launch = command.filter(|_| revive);
     let game_kept = cfg.kept_hdr.is_some();
     // With a launch only this look counts. Since the ANNOUNCE another session can have let go of
@@ -1789,6 +1843,11 @@ type GsRebuild<'a> = &'a dyn Fn(Option<Box<dyn Send>>) -> Result<GsRebuilt>;
 /// compositor has no pointer to paint.
 type GsRepaint<'a> = &'a dyn Fn() -> Result<Option<(GsRebuilt, Option<u64>)>>;
 
+/// Opens the source on the monitor policy names for the device since the last look, and names
+/// the display to retire once the old capturer is gone. `None` while the stream mirrors the
+/// monitor it follows. `Err` leaves the stream where it is, and the next screen news asks again.
+type GsFollow<'a> = &'a dyn Fn() -> Result<Option<(GsRebuilt, Option<u64>)>>;
+
 /// GameStream's side of [`rebuild_after_capture_loss`]: the loop's re-open closure, judged on
 /// the compositor live at the loss.
 struct GsLossRebuild<'a> {
@@ -1833,6 +1892,8 @@ fn stream_body(
     rebuild: Option<GsRebuild<'_>>,
     // `None` for a source whose pointer nobody can paint in.
     repaint: Option<GsRepaint<'_>>,
+    // `None` for a source that mirrors no monitor policy can move.
+    follow: Option<GsFollow<'_>>,
     // Encoder composites cursor bitmaps. `false` = pointer is embedded (or absent).
     cursor_blend: bool,
     sock: &UdpSocket,
@@ -1935,6 +1996,7 @@ fn stream_body(
         capturer,
         rebuild,
         repaint,
+        follow,
         cfg,
         running,
         stop,
@@ -2006,6 +2068,7 @@ struct GsLoop<'a> {
     capturer: &'a mut Box<dyn Capturer>,
     rebuild: Option<GsRebuild<'a>>,
     repaint: Option<GsRepaint<'a>>,
+    follow: Option<GsFollow<'a>>,
     cfg: StreamConfig,
     running: &'a Arc<AtomicBool>,
     stop: &'a AtomicBool,
@@ -2145,6 +2208,7 @@ impl GsLoop<'_> {
                 break;
             }
             self.on_undrawn_pointer();
+            self.on_screen_news();
             let Some(tick) = self.capture_tick()? else {
                 continue;
             };
@@ -2312,6 +2376,34 @@ impl GsLoop<'_> {
                 return;
             }
         };
+        self.replace_source(source, retired);
+        tracing::info!("gamestream: the compositor paints the pointer into the picture");
+    }
+
+    /// Follow the monitor the device is set to ([`GsFollow`]). Read every tick: the look is one
+    /// counter until the screen news moves. The client keeps the mode it negotiated.
+    fn on_screen_news(&mut self) {
+        let Some(follow) = self.follow else {
+            return;
+        };
+        let (source, retired) = match follow() {
+            Ok(Some(moved)) => moved,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(
+                    error = %format!("{e:#}"),
+                    "gamestream: the stream stays on its monitor — the other one did not open"
+                );
+                return;
+            }
+        };
+        self.replace_source(source, retired);
+        tracing::info!("gamestream: streamed monitor switched");
+    }
+
+    /// Stream `source`, which came up beside the one that ran, and retire the display it
+    /// replaced.
+    fn replace_source(&mut self, source: GsRebuilt, retired: Option<u64>) {
         self.adopt_source(source);
         // The running encoder takes the new source's frames too: `follow_source_mode` reopens it
         // where their format moved.
@@ -2326,7 +2418,6 @@ impl GsLoop<'_> {
             crate::vdisplay::registry::retire(generation);
         }
         self.next_frame = Instant::now();
-        tracing::info!("gamestream: the compositor paints the pointer into the picture");
     }
 
     /// [`GsEncoder::reopen`] at the current frame, plan and rate.
@@ -3370,6 +3461,7 @@ mod tests {
                     capturer: &mut self.capturer,
                     rebuild: None,
                     repaint: None,
+                    follow: None,
                     plan: gs_session_plan(&cfg, false),
                     cfg,
                     running: &self.running,

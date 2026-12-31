@@ -167,8 +167,8 @@ fn streams_own_session(fp: Option<&str>) -> bool {
 }
 
 /// Admin always; a paired cert iff it streams its own session and its live mask carries
-/// [`punktfunk_core::quic::GRANT_DISPLAY`]. The action writes the host's streamed monitor,
-/// which is the operator's answer for every device without that grant.
+/// [`punktfunk_core::quic::GRANT_DISPLAY`]. A device's action writes its own pick, which
+/// counts only with that grant.
 fn display_permitted(st: &MgmtState, lane: AuthLane, fp: Option<&str>) -> bool {
     match lane {
         AuthLane::Admin => true,
@@ -216,7 +216,7 @@ fn probe(verb: Verb, kept: Kept, caller: Option<&str>) -> Availability {
         Verb::Power(_) => Availability::refused(POWER_UNSUPPORTED.0),
         // Listed only while an update is on offer ([`list_actions`]), and then it can run.
         Verb::Update => Availability::yes(),
-        Verb::DisplayNext => match next_monitor_target() {
+        Verb::DisplayNext => match next_monitor_target(caller) {
             Ok(_) => Availability::yes(),
             Err(said) => Availability::refused(said.0),
         },
@@ -243,10 +243,15 @@ fn listed(verb: Verb, update_offered: bool, kept: Kept) -> bool {
 const POWER_UNSUPPORTED: Code = Code("host_power_unsupported");
 
 /// The enabled, unmanaged head after `current` in `(x, y, connector)` order, wrapping; the
-/// first one when `current` is not among them. `None` below two: nothing to switch to.
-fn next_monitor(heads: &[PhysicalMonitor], current: &str) -> Option<String> {
-    let mut heads: Vec<&PhysicalMonitor> =
-        heads.iter().filter(|m| m.enabled && !m.managed).collect();
+/// first one when `current` is not among them. A head in `taken`, which another device
+/// streams, is passed over. `None` below two: nothing to switch to.
+fn next_monitor(heads: &[PhysicalMonitor], current: &str, taken: &[String]) -> Option<String> {
+    let free = |m: &&PhysicalMonitor| {
+        let is = |c: &String| c.eq_ignore_ascii_case(&m.connector);
+        m.connector.eq_ignore_ascii_case(current) || !taken.iter().any(is)
+    };
+    let on = heads.iter().filter(|m| m.enabled && !m.managed);
+    let mut heads: Vec<&PhysicalMonitor> = on.filter(free).collect();
     if heads.len() < 2 {
         return None;
     }
@@ -260,24 +265,28 @@ fn next_monitor(heads: &[PhysicalMonitor], current: &str) -> Option<String> {
 
 /// `(current, next)` for `display.next`, or the user-facing reason it is unavailable.
 ///
-/// The env pin outranks the stored one, so a policy write would not take effect under it.
-/// `heads` runs only once a stored pin exists: an unpinned host pays no compositor IPC.
+/// The env pin outranks every stored screen, so a write would not take effect under it.
+/// `current` is the monitor the caller moves off: the one a device's own stream mirrors, the
+/// stored host-wide one for the console. `heads` runs only once there is one: a host that
+/// streams no monitor pays no compositor IPC. `taken` are the heads other devices stream.
 fn plan_display_next(
     env_pin: Option<&str>,
-    stored_pin: Option<String>,
+    current: Option<String>,
     heads: impl FnOnce() -> anyhow::Result<Vec<PhysicalMonitor>>,
+    taken: &[String],
 ) -> Result<(String, String), Code> {
     if env_pin.is_some() {
         return Err(Code("display_next_fixed_by_settings"));
     }
-    let current = stored_pin.ok_or(Code("display_next_virtual"))?;
+    let current = current.ok_or(Code("display_next_virtual"))?;
     let heads = heads().map_err(|_| Code("display_next_monitors_unread"))?;
-    let next = next_monitor(&heads, &current).ok_or(Code("display_next_no_other_monitor"))?;
-    Ok((current, next))
+    let next = next_monitor(&heads, &current, taken);
+    Ok((current, next.ok_or(Code("display_next_no_other_monitor"))?))
 }
 
-/// [`plan_display_next`] on this host. Blocking: one monitor-list IPC when a pin is stored.
-fn next_monitor_target() -> Result<(String, String), Code> {
+/// [`plan_display_next`] on this host for `caller`, a device by its fingerprint or the
+/// console. Blocking: one monitor-list IPC when there is a monitor to move off.
+fn next_monitor_target(caller: Option<&str>) -> Result<(String, String), Code> {
     if !cfg!(any(
         target_os = "linux",
         target_os = "windows",
@@ -285,13 +294,20 @@ fn next_monitor_target() -> Result<(String, String), Code> {
     )) {
         return Err(NO_MIRROR);
     }
+    let (current, taken) = match caller {
+        Some(device) => crate::vdisplay::streamed_by(device),
+        None => {
+            let policy = crate::vdisplay::policy::prefs().get();
+            let pin = policy.screen_for(None, false);
+            let pin = pin.and_then(crate::vdisplay::policy::DisplayTarget::into_monitor);
+            (pin, Vec::new())
+        }
+    };
     plan_display_next(
         pf_host_config::config().capture_monitor.as_deref(),
-        crate::vdisplay::policy::prefs()
-            .get()
-            .screen_for(None, false)
-            .and_then(crate::vdisplay::policy::DisplayTarget::into_monitor),
+        current,
         host_monitors,
+        &taken,
     )
 }
 
@@ -637,9 +653,10 @@ async fn invoke_update(
     StatusCode::ACCEPTED.into_response()
 }
 
-/// `display.next`: write the next head as the pin through the same policy write the console
-/// radio uses, which persists it and re-aims absolute input. Ends nothing, so none of the
-/// power tail (live-device `409`, [`IN_FLIGHT`], session close) applies.
+/// `display.next`: store the next head, as a device's own pick or as the console's host-wide
+/// screen. The write is screen news, which moves each live mirror that follows it
+/// ([`crate::vdisplay::Followed`]). Ends nothing, so none of the power tail (live-device `409`,
+/// [`IN_FLIGHT`], session close) applies.
 async fn invoke_display_next(
     st: &MgmtState,
     id: &'static str,
@@ -661,10 +678,19 @@ async fn invoke_display_next(
     )) {
         return api_error_coded(StatusCode::NOT_IMPLEMENTED, NO_MIRROR.0);
     }
-    let switched = blocking("monitor_switch", || {
-        let (from, to) = next_monitor_target().map_err(|r| (StatusCode::CONFLICT, r))?;
+    let caller = releasing_device(lane, fp);
+    let switched = blocking("monitor_switch", move || {
+        let caller = caller.as_deref();
+        let (from, to) = next_monitor_target(caller).map_err(|r| (StatusCode::CONFLICT, r))?;
         let next = crate::vdisplay::policy::DisplayTarget::Monitor(to.clone());
-        super::display::write_with(|p| p.screen = Some(next)).map_err(|e| {
+        let store = |p: &mut crate::vdisplay::policy::DisplayPolicy| match caller {
+            Some(device) => {
+                let row = p.clients.entry(device.to_ascii_lowercase()).or_default();
+                row.set_device_pick(Some(next), None);
+            }
+            None => p.screen = Some(next),
+        };
+        super::display::write_with(store).map_err(|e| {
             tracing::warn!(error = %format!("{e:#}"), "streamed monitor not saved");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -683,7 +709,7 @@ async fn invoke_display_next(
         .as_ref()
         .map(|d| d.name.clone())
         .unwrap_or_else(|| "the host console".into());
-    tracing::info!(action = id, %from, %to, invoked_by = %invoker, "streamed monitor switched");
+    tracing::info!(action = id, %from, %to, invoked_by = %invoker, "next monitor stored");
     crate::events::emit(crate::events::EventKind::ActionInvoked {
         id: id.into(),
         device,
@@ -855,11 +881,17 @@ mod tests {
             head("DP-2", 1920, false, false),
             head("DP-3", 1920, true, false),
         ];
-        assert_eq!(next_monitor(&heads, "DP-1").as_deref(), Some("DP-3"));
-        assert_eq!(next_monitor(&heads, "dp-3").as_deref(), Some("HDMI-A-1"));
-        assert_eq!(next_monitor(&heads, "HDMI-A-1").as_deref(), Some("DP-1"));
+        assert_eq!(next_monitor(&heads, "DP-1", &[]).as_deref(), Some("DP-3"));
         assert_eq!(
-            next_monitor(&heads, "DP-2").as_deref(),
+            next_monitor(&heads, "dp-3", &[]).as_deref(),
+            Some("HDMI-A-1")
+        );
+        assert_eq!(
+            next_monitor(&heads, "HDMI-A-1", &[]).as_deref(),
+            Some("DP-1")
+        );
+        assert_eq!(
+            next_monitor(&heads, "DP-2", &[]).as_deref(),
             Some("DP-1"),
             "a pin on a head that is off moves to the first real one"
         );
@@ -871,8 +903,8 @@ mod tests {
             head("DP-1", 0, true, false),
             head("DP-2", 1920, false, false),
         ];
-        assert_eq!(next_monitor(&one, "DP-1"), None);
-        assert_eq!(next_monitor(&[], "DP-1"), None);
+        assert_eq!(next_monitor(&one, "DP-1", &[]), None);
+        assert_eq!(next_monitor(&[], "DP-1", &[]), None);
     }
 
     /// Offered only while sessions mirror a monitor the action can move: a stored pin, no env
@@ -886,32 +918,60 @@ mod tests {
             ])
         };
         assert_eq!(
-            plan_display_next(None, Some("DP-1".into()), two),
+            plan_display_next(None, Some("DP-1".into()), two, &[]),
             Ok(("DP-1".into(), "DP-2".into()))
         );
         assert!(
-            plan_display_next(Some("DP-1"), Some("DP-1".into()), two).is_err(),
+            plan_display_next(Some("DP-1"), Some("DP-1".into()), two, &[]).is_err(),
             "the env pin outranks the policy, so writing it would change nothing"
         );
         assert!(
-            plan_display_next(None, None, || -> anyhow::Result<Vec<PhysicalMonitor>> {
-                panic!("an unpinned host must not list monitors")
-            })
+            plan_display_next(
+                None,
+                None,
+                || -> anyhow::Result<Vec<PhysicalMonitor>> {
+                    panic!("an unpinned host must not list monitors")
+                },
+                &[]
+            )
             .is_err(),
             "a virtual-display host has nothing to switch"
         );
-        assert!(
-            plan_display_next(None, Some("DP-1".into()), || Ok(vec![head(
-                "DP-1", 0, true, false
-            )]))
-            .is_err()
+        assert!(plan_display_next(
+            None,
+            Some("DP-1".into()),
+            || Ok(vec![head("DP-1", 0, true, false)]),
+            &[]
+        )
+        .is_err());
+        assert!(plan_display_next(
+            None,
+            Some("DP-1".into()),
+            || Err(anyhow::anyhow!("no kwin")),
+            &[]
+        )
+        .is_err());
+    }
+
+    /// A head another device streams is passed over, and the caller's own is where it counts
+    /// from. With every other head taken there is none to move to.
+    #[test]
+    fn display_next_passes_over_a_head_another_device_streams() {
+        let three = [
+            head("DP-1", 0, true, false),
+            head("DP-2", 1920, true, false),
+            head("DP-3", 3840, true, false),
+        ];
+        let taken = |c: &[&str]| c.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        let next = |current, taken: &[String]| next_monitor(&three, current, taken);
+        assert_eq!(next("DP-1", &taken(&["dp-2"])), Some("DP-3".into()));
+        assert_eq!(next("DP-3", &taken(&["DP-2"])), Some("DP-1".into()));
+        assert_eq!(
+            next("DP-1", &taken(&["DP-1"])),
+            Some("DP-2".into()),
+            "its own"
         );
-        assert!(
-            plan_display_next(None, Some("DP-1".into()), || Err(anyhow::anyhow!(
-                "no kwin"
-            )))
-            .is_err()
-        );
+        assert_eq!(next("DP-1", &taken(&["DP-2", "DP-3"])), None);
     }
 
     /// A release that would close a game is refused only when another device left that game.

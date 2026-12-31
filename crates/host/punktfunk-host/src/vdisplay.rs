@@ -102,6 +102,118 @@ pub(crate) fn open_for(
     Ok(vd)
 }
 
+/// Open the monitor `to` for a stream of `client` that mirrors `from` on `compositor`, and
+/// anchor absolute input at it. Never a virtual display: a monitor that is off, missing or
+/// streamed by another device is an error, as is a desktop that can't be captured now. On
+/// Windows so is a monitor on another GPU, which the session's encoder does not run on.
+pub(crate) fn open_monitor(
+    compositor: Compositor,
+    client: Option<[u8; 32]>,
+    from: &str,
+    to: &str,
+) -> anyhow::Result<Box<dyn VirtualDisplay>> {
+    let fp = policy::fp_hex(client);
+    let wanted = DisplayTarget::Monitor(to.to_owned());
+    let pick = pick(Some(compositor), fp.as_deref(), Some(wanted), |_| false);
+    if let Some(reason) = pick.reason {
+        anyhow::bail!("open monitor {to:?}: {reason:?}");
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let displays = pf_win_display::display_events::snapshot_or_query();
+        let gpu = |connector| monitors::gpu_of(&displays.targets, connector);
+        if gpu(from) != gpu(to) {
+            anyhow::bail!("open monitor {to:?}: it is on another GPU than {from:?}");
+        }
+    }
+    let _ = from;
+    let vd = pf_vdisplay::open_for(compositor, pick.target)?;
+    if !vd.kind().mirrors() {
+        anyhow::bail!("open monitor {to:?}: the desktop can't be mirrored now");
+    }
+    #[cfg(target_os = "linux")]
+    crate::aim_capture_anchor(Some(to.to_owned()), "monitor switch");
+    Ok(vd)
+}
+
+/// Aim the first screen's absolute input at the monitor `connector` of `compositor`, as the
+/// open of its capture does. Blocking: one read of the monitors.
+pub(crate) fn aim_input_at(compositor: Compositor, connector: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        crate::aim_capture_anchor(Some(connector.to_owned()), "monitor switch undone");
+        let heads = heads(Some(compositor)).unwrap_or_default();
+        let mode = monitors::resolve(&heads, connector)
+            .ok()
+            .map(|m| (m.width, m.height, m.refresh_mhz / 1000));
+        crate::inject::aim_at_head(0, Some(connector.to_owned()), mode);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = compositor;
+        let displays = pf_win_display::display_events::snapshot_or_query();
+        let heads = monitors::list_windows().unwrap_or_default();
+        let Ok(head) = monitors::resolve(&heads, connector) else {
+            return;
+        };
+        let target = (displays.targets.iter()).find(|t| t.gdi_name == head.connector);
+        if let Some(target) = target {
+            let mode = (head.width, head.height, head.refresh_mhz / 1000);
+            crate::inject::aim_at_target(0, target.key, Some(mode));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = compositor;
+        if let Ok(display) = connector.parse() {
+            crate::inject::set_stream_display(Some(display));
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    let _ = (compositor, connector);
+}
+
+/// What a live mirror follows after its connect: the screen policy gives its device
+/// ([`screen_target`]), and the monitor of the stream it joined. Read again when
+/// [`screen_news`] moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Followed {
+    policy: DisplayTarget,
+    owner: Option<String>,
+}
+
+impl Followed {
+    /// What the device `client` follows now. `own` is its session's stop flag.
+    pub(crate) fn now(
+        client: Option<[u8; 32]>,
+        may_choose: bool,
+        own: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Followed {
+        let fp = policy::fp_hex(client);
+        let owner = admission::join_target(own).and_then(|(_, display)| display.monitor);
+        Followed {
+            policy: own_or_main(screen_target(fp.as_deref(), may_choose).0),
+            owner,
+        }
+    }
+
+    /// The monitor a stream of `mirrored` moves to when what it follows went from `self` to
+    /// `now`: the one policy names since, or for a device that `shares` its monitor the one its
+    /// owner moved to off `mirrored`. `None` keeps the stream where it is: nothing moved, or
+    /// policy names the device's own screen, which a connect opens.
+    pub(crate) fn moved(&self, now: &Followed, shares: bool, mirrored: &str) -> Option<String> {
+        let with_owner = shares
+            && now.owner != self.owner
+            && (self.owner.as_deref()).is_some_and(|was| was.eq_ignore_ascii_case(mirrored));
+        let to = match () {
+            _ if with_owner => now.owner.clone(),
+            _ if now.policy != self.policy => now.policy.clone().into_monitor(),
+            _ => None,
+        };
+        to.filter(|to| !to.eq_ignore_ascii_case(mirrored))
+    }
+}
+
 /// The topology the own screen of a session of `client` opens under on `compositor`: `wanted`,
 /// then the first-session rule against every other device's screen here, and whether that rule
 /// changed it. `None` leaves the backend its own read. Logs when an earlier device decided it.
@@ -212,6 +324,18 @@ fn holding(
     let shares = policy.shares_monitor(me);
     streamed.retain(|(_, by)| !shares && !policy.shares_monitor(by.as_deref()));
     streamed
+}
+
+/// The monitor the newest live mirror of the device `fp` (hex) streams, and the monitors that
+/// other devices keep from it ([`holding`]).
+pub(crate) fn streamed_by(fp: &str) -> (Option<String>, Vec<String>) {
+    let streamed = streamed_monitors();
+    let own = |by: &Option<String>| by.as_deref().is_some_and(|by| by.eq_ignore_ascii_case(fp));
+    let mirrored = streamed.iter().rev().find(|(_, by)| own(by));
+    let mirrored = mirrored.map(|(connector, _)| connector.clone());
+    let kept = holding(&policy::prefs().get(), Some(fp), streamed);
+    let anothers = kept.into_iter().filter(|(_, by)| by.is_some() && !own(by));
+    (mirrored, anothers.map(|(connector, _)| connector).collect())
 }
 
 /// What a device invited to share the screen gets if it connects now.
@@ -485,6 +609,99 @@ mod tests {
             unavailable("DP-1", Some(&heads), &unnamed, Some("aa")),
             None
         );
+    }
+
+    /// A mirror moves when policy names another monitor for its device, and a device that
+    /// shares a monitor moves with the stream it watched. Policy that names the device's own
+    /// screen, the monitor it streams already, or nothing new moves nothing.
+    #[test]
+    fn a_mirror_follows_its_policy_and_the_stream_it_shares() {
+        let follows = |policy: &str, owner: Option<&str>| Followed {
+            policy: match policy {
+                "own" => DisplayTarget::Own,
+                monitor => DisplayTarget::Monitor(monitor.into()),
+            },
+            owner: owner.map(str::to_owned),
+        };
+        // (followed before, followed now, shares its monitor, streams, moves to)
+        for (was, now, shares, mirrored, want) in [
+            (
+                follows("DP-1", None),
+                follows("DP-2", None),
+                false,
+                "DP-1",
+                Some("DP-2"),
+            ),
+            (
+                follows("DP-1", None),
+                follows("dp-1", None),
+                false,
+                "DP-1",
+                None,
+            ),
+            (
+                follows("DP-1", None),
+                follows("DP-1", None),
+                false,
+                "DP-1",
+                None,
+            ),
+            (
+                follows("DP-1", None),
+                follows("own", None),
+                false,
+                "DP-1",
+                None,
+            ),
+            // A connect's wish outranked policy: the stream moves once policy does.
+            (
+                follows("own", None),
+                follows("DP-2", None),
+                false,
+                "DP-3",
+                Some("DP-2"),
+            ),
+            (
+                follows("own", None),
+                follows("DP-3", None),
+                false,
+                "DP-3",
+                None,
+            ),
+            // Another device's stream is no reason to move.
+            (
+                follows("own", Some("DP-1")),
+                follows("own", Some("DP-2")),
+                false,
+                "DP-1",
+                None,
+            ),
+            (
+                follows("own", Some("DP-1")),
+                follows("own", Some("DP-2")),
+                true,
+                "DP-1",
+                Some("DP-2"),
+            ),
+            // The stream it shares moved, and it was not watching that one.
+            (
+                follows("own", Some("DP-1")),
+                follows("own", Some("DP-2")),
+                true,
+                "DP-3",
+                None,
+            ),
+            (
+                follows("own", Some("DP-1")),
+                follows("own", None),
+                true,
+                "DP-1",
+                None,
+            ),
+        ] {
+            let to = was.moved(&now, shares, mirrored);
+            assert_eq!(to.as_deref(), want, "{was:?} -> {now:?}, shares {shares}");
+        }
     }
 
     /// The desk's main monitor while it is on, else the first that is. A seat, a compositor the

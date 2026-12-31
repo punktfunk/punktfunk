@@ -21,6 +21,8 @@ use super::state::StreamState;
 pub(super) enum SwapReason {
     /// Gaming↔Desktop: a new display on another backend.
     SessionSwitch,
+    /// A mirror of another monitor on the same backend.
+    Monitor,
     /// The client's accepted mode.
     ModeSwitch,
     /// An exclusive-topology eviction bounced the display's modes.
@@ -68,8 +70,8 @@ impl SwapReason {
     }
 
     /// `enc_src` follows the frame where the site publishes the delivered mode itself, or
-    /// rebuilds at the mode it had. A session switch and a capture loss can land on a backend
-    /// that delivers another size: left stale, `follow_source_mode` sees it, sets the intent,
+    /// rebuilds at the mode it had. A session switch, another monitor and a capture loss can
+    /// deliver another size: left stale, `follow_source_mode` sees it, sets the intent,
     /// re-resolves the rate and tells the client. A rate rebuild leaves a source change it did
     /// not make to it too.
     fn rereads_enc_src(self) -> bool {
@@ -79,7 +81,10 @@ impl SwapReason {
             | SwapReason::SourceMode
             | SwapReason::Format
             | SwapReason::Pointer => true,
-            SwapReason::SessionSwitch | SwapReason::CaptureLost | SwapReason::Bitrate => false,
+            SwapReason::SessionSwitch
+            | SwapReason::Monitor
+            | SwapReason::CaptureLost
+            | SwapReason::Bitrate => false,
         }
     }
 }
@@ -528,6 +533,7 @@ pub(super) mod tests {
             },
             capture_rebuilds: 0,
             seen_reassert_gen: 0,
+            followed: None,
             last_hdr_meta: None,
             hdr_meta_owed: false,
             diag: Diag::new(now),
@@ -863,6 +869,17 @@ pub(super) mod tests {
             retarget_forgotten: true,
             enc_src_reread: false,
             retired: None,
+        },
+        Row {
+            site: "another monitor",
+            why: SwapReason::Monitor,
+            next: || pipeline(WIDE),
+            source_moved_first: false,
+            epoch_moved: true,
+            ceiling_cleared: true,
+            retarget_forgotten: true,
+            enc_src_reread: false,
+            retired: Some(1),
         },
         Row {
             site: "mode switch",

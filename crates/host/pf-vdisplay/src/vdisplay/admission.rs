@@ -569,7 +569,7 @@ pub fn publish_format(stop: &Arc<AtomicBool>, format: SampleFormat) {
 
 /// Where the display of the session holding `stop` runs now, for the next joiner: its
 /// compositor, route and colour, `format` where its sessions share one capture, and the
-/// `monitor` it is.
+/// `monitor` it is. Another monitor is screen news ([`crate::screen_news`]).
 pub fn publish_display(
     stop: &Arc<AtomicBool>,
     compositor: crate::Compositor,
@@ -580,12 +580,19 @@ pub fn publish_display(
 ) {
     let mut live = table().lock().unwrap();
     let rows = live.iter_mut().filter(|s| Arc::ptr_eq(&s.stop, stop));
+    let mut moved = false;
     for d in rows.filter_map(|s| s.display.as_mut()) {
         d.compositor = Some(compositor);
         d.route = route.clone();
         d.hdr = hdr;
         d.format = shares_capture(Some(compositor)).then_some(format);
+        moved |= d.monitor != monitor;
         d.monitor = monitor.clone();
+    }
+    drop(live);
+    // A device that shares this monitor follows it.
+    if moved {
+        crate::tell_screen_news();
     }
 }
 
