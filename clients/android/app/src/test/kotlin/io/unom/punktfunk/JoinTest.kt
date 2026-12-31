@@ -345,6 +345,21 @@ class JoinTest {
         assertNull(flow.stage)
     }
 
+    /** The system ended the app: the join screen asks again, and a join that ran goes on. */
+    @Test
+    fun a_restored_link_asks_or_goes_on() = runBlocking<Unit> {
+        val asked = flow().apply { shown() }
+        asked.resume(link(), joined = false)
+        assertTrue(asked.askingLink)
+        assertFalse(asked.dialingLink)
+        asked.cancel()
+        native.waits = true
+        asked.resume(link(), joined = true)
+        until { asked.stage is JoinFlow.Stage.Waiting }
+        assertFalse(asked.askingLink)
+        asked.cancel()
+    }
+
     @Test
     fun a_failure_says_why_and_changes_nothing() = runBlocking<Unit> {
         val flow = flow().apply { shown() }

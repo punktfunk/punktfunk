@@ -70,6 +70,7 @@ private const val REQ_BLUETOOTH = 0x5C2B
 
 /** The saved-state key of [MainActivity.onSaveInstanceState]. */
 private const val JOINING_LINK = "joining_link"
+private const val ASKING_LINK = "asking_link"
 
 /** Never ours, however modal the thing on screen is: the box's own volume and power. */
 private val SYSTEM_KEYS = intArrayOf(
@@ -408,11 +409,13 @@ class MainActivity : FragmentActivity() {
         readVendorKeysAtStart()
         testSurroundAtStart()
         pendingDeepLink = link
-        // The friend was sending the device's code when the system ended the app: wait again.
+        // The friend was reading the join screen or sending the device's code when the system
+        // ended the app: ask or wait again.
         val joining = savedInstanceState?.getString(JOINING_LINK)
-        (joining?.let(DeepLinks::parse) as? DeepLinkResult.Parsed)
-            ?.let { JoinFlow.shared(this).resume(it.link) }
-        lastLink = joining ?: link
+        val invite = joining ?: savedInstanceState?.getString(ASKING_LINK)
+        (invite?.let(DeepLinks::parse) as? DeepLinkResult.Parsed)
+            ?.let { JoinFlow.shared(this).resume(it.link, joined = joining != null) }
+        lastLink = invite ?: link
         resolveHighRefreshMode()
         setConsoleHighRefreshRate(true) // the console UI wants max refresh; streaming manages its own
         // Dark, transparent system bars regardless of the system theme — our UI is always dark, so
@@ -480,13 +483,15 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * The link of a join under way. The system restores an activity with the intent that started
+     * The link of a join under way, or of its join screen. The system restores an activity with the intent that started
      * it, never one [onNewIntent] took. The link is a secret, and saved state lives where the
      * intent does: in the system server's memory.
      */
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (JoinFlow.shared(this).dialingLink) outState.putString(JOINING_LINK, lastLink)
+        val join = JoinFlow.shared(this)
+        if (join.dialingLink) outState.putString(JOINING_LINK, lastLink)
+        if (join.askingLink) outState.putString(ASKING_LINK, lastLink)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -503,10 +508,12 @@ class MainActivity : FragmentActivity() {
      * The link of a VIEW intent, or null: a `punktfunk://` URL, an invite's web address, or the
      * launcher file a frontend hands over as `content://` (read now, while its grant holds). Only
      * VIEW: the launcher's MAIN intent carries no data, and nothing else may inject a URL into the
-     * router.
+     * router. An app started from the list of recent apps gets the intent of its first start
+     * again, whose link has had its answer.
      */
     private fun deepLinkFrom(intent: Intent?): String? {
         val data = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return null
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
         if (data.scheme != ContentResolver.SCHEME_CONTENT) return data.toString()
         return linkFromLauncherFile(this, data) ?: run {
             Toast.makeText(this, getString(R.string.android_link_file_unreadable), Toast.LENGTH_LONG)
