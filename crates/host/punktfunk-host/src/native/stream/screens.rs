@@ -1345,9 +1345,8 @@ fn stream_screen(
                     *rebuilds = 0;
                 }
                 let (cap, repeat) = inflight.pop_front().unwrap_or((now, false));
-                if !repeat && let Some(qp) = enc.last_avg_qp() {
-                    base.counters.encoder_qp.add(base.plan.codec.bit(), qp);
-                }
+                let qp = enc.last_avg_qp().filter(|_| !repeat);
+                let qp = qp.map(|qp| base.counters.encoder_qp.add(base.plan.codec.bit(), qp));
                 if au.keyframe {
                     keyframes.emitted(std::time::Instant::now());
                 }
@@ -1375,6 +1374,7 @@ fn stream_screen(
                         wait_us: 0,
                         service_us: None,
                         held: false,
+                        qp,
                         repeat,
                         was_measured: false,
                         driver: None,
@@ -2829,7 +2829,7 @@ mod tests {
             }
         }
         let (mut base, _frames, _told, _wire) = kwin_base();
-        let (send, _sent) = std::sync::mpsc::sync_channel(16);
+        let (send, sent) = std::sync::mpsc::sync_channel(16);
         base.send = Arc::new(send);
         let mut run = screen_run();
         let fresh = || super::super::swap::tests::frame(super::super::swap::tests::SMALL);
@@ -2859,6 +2859,11 @@ mod tests {
                 }
             ))
         );
+        let qps = sent.try_iter().filter_map(|m| match m {
+            SendMsg::Frame(f) => Some(f.meta.qp),
+            _ => None,
+        });
+        assert_eq!(qps.collect::<Vec<_>>(), [Some(22), None, Some(34)]);
     }
 
     /// An encoder that cuts its units to the wire's shards once it knows their size, as

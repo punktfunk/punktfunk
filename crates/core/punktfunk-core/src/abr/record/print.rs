@@ -303,7 +303,7 @@ pub fn csv(record: &Record) -> String {
     let mut out = String::from(
         "index,sent_us,key,repeat,queued,bytes,packets,refused,parity_pct,encode_us,\
          encode_wait_us,pace_kbps,target_kbps,runs,first_read_us,span_us,later_bytes,\
-         longest_gap_us,packets_received,last_quarter,handed_us,picture_us,encode_stay_us\n",
+         longest_gap_us,packets_received,last_quarter,handed_us,picture_us,encode_stay_us,qp\n",
     );
     fn or_empty(v: Option<impl std::fmt::Display>) -> String {
         v.map_or(String::new(), |v| v.to_string())
@@ -318,7 +318,7 @@ pub fn csv(record: &Record) -> String {
         let a = f.arrival.unwrap_or_default();
         let _ = writeln!(
             out,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             s.index,
             f.sent_us,
             u8::from(s.key),
@@ -342,6 +342,7 @@ pub fn csv(record: &Record) -> String {
             or_empty(f.handed_us),
             or_empty(f.picture_us),
             or_empty(s.encode_stay_us),
+            or_empty(s.qp),
         );
     }
     out
@@ -378,6 +379,7 @@ mod tests {
                     target_kbps: 20_000,
                     encode_us: Some(4_000),
                     encode_stay_us: (i == 3).then_some(9_000),
+                    qp: (i == 0).then_some(14),
                     runs,
                     ..Sent::default()
                 }),
@@ -464,11 +466,11 @@ the file breaks off at byte ";
         assert_eq!(
             rows[1],
             "4294967295,100,1,0,0,250000,180,0,10,4000,,900000,20000,0:250000:100,\
-             3600000100,1500,200000,100,180,45,3600001900,3600006000,"
+             3600000100,1500,200000,100,180,45,3600001900,3600006000,,14"
         );
         assert_eq!(
             rows[4],
-            "2,1500100,0,0,0,250000,180,0,10,4000,,900000,20000,0:250000:100,,,,,,,,,9000"
+            "2,1500100,0,0,0,250000,180,0,10,4000,,900000,20000,0:250000:100,,,,,,,,,9000,"
         );
     }
 }

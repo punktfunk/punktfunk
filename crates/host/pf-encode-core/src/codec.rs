@@ -340,7 +340,9 @@ pub trait Encoder: Send {
     fn poll(&mut self) -> Result<Option<EncodedFrame>>;
     /// Average quantizer of the access unit last handed out by [`poll`](Self::poll) or by the
     /// final chunk of [`poll_chunk`](Self::poll_chunk), in the codec's own scale. `None` when
-    /// the backend does not report one.
+    /// the backend has no figure for the whole picture. A slice header's QP is that figure only
+    /// when every block of the slice is coded at it; rate control usually moves the QP inside
+    /// the picture.
     fn last_avg_qp(&self) -> Option<u32> {
         None
     }
