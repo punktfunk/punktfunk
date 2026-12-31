@@ -765,8 +765,12 @@ struct ContentView: View {
             deepLinkNotice = L10n.linkRouteUnsupported(route: "invite")
             return
             #else
-            // The link opened again, as a way back to the app: the wait on screen goes on.
-            if side.join?.isDialing == true { return }
+            // The link opened again, as a way back to the app: the wait on screen goes on. Another
+            // invite takes its place, since this device joins one host at a time.
+            if let join = side.join, join.isDialing {
+                if let invite = link.invite, join.link?.sameLink(as: invite) == true { return }
+                flow.cancelJoin()
+            }
             #endif
         }
         switch DeepLinkRouter.resolve(
