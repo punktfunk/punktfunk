@@ -436,6 +436,40 @@ fn a_friend_who_comes_back_keeps_the_display_settings_the_operator_changed() {
     assert_eq!(shown(&invites), kept);
 }
 
+/// The console shows the terms of the invite it approves, so those hold from then on, also for a
+/// friend whose access from an earlier invite still runs. A device paired by hand keeps its own.
+#[test]
+fn a_second_invites_terms_replace_the_first_ones() {
+    let fp = hex::encode(FRIEND);
+    let ends = |np: &NativePairing| {
+        let all = np.list();
+        all.iter()
+            .find(|c| c.fingerprint == fp)
+            .unwrap()
+            .expires_unix
+    };
+    for by_hand in [false, true] {
+        let (invites, np, first) = host(GRANT);
+        if by_hand {
+            np.add("Desk", &fp).unwrap();
+        } else {
+            let_in(&invites, &first, FRIEND);
+        }
+        let before = ends(&np);
+        let longer = Grant {
+            secs: Some(7200),
+            shares_screen: true,
+            ..GRANT
+        };
+        let next = invites.create(in_an_hour(), longer).unwrap();
+        ask(&invites, &next, FRIEND);
+        assert!(invites.approve(&next.id, &entry(&invites, &next, FRIEND)));
+        assert!(admit(&invites, &FRIEND, &FRIEND, true));
+        assert_eq!(ends(&np) == before, by_hand);
+        assert_eq!(invites.displays.configured().is_some(), !by_hand);
+    }
+}
+
 /// Takes `joins_desk` out of the friend's row, and gives the row `max_mode`.
 fn without_joins_desk(invites: &Invites, max_mode: Option<&str>) -> ClientOverlay {
     let mut row = ClientOverlay::default();

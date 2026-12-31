@@ -441,7 +441,8 @@ impl Invites {
     /// record, or by a live approval of `proven`, the fingerprint of the certificate it proved.
     /// An approval writes the record `record` names, once, with the access of its invite, and
     /// the display settings that go with it. Without those the device stays out, and its approval
-    /// stands.
+    /// stands. A device `authorized` through another invite gets the new one's; one paired by hand
+    /// keeps its own.
     pub(crate) async fn admit(
         &self,
         proven: &[u8; 32],
@@ -451,17 +452,22 @@ impl Invites {
         if self.unavailable().is_some() {
             return authorized;
         }
+        let record = hex::encode(record);
         let approved_at = {
             let state = self.state();
             let approved = state.approved(proven).map(|(at, ..)| &state.invites[at]);
-            approved.map(|i| (i.id.clone(), i.grant.shares_screen))
+            let proven = hex::encode(proven);
+            approved.map(|i| {
+                let same = |d: &Device| d.fingerprint == proven && d.invite == i.id;
+                let renews = self.np.by_invite(&record) && !state.devices.iter().any(same);
+                (i.id.clone(), i.grant.shares_screen, !authorized || renews)
+            })
         };
-        let Some((id, shares_screen)) = approved_at else {
+        let Some((id, shares_screen, writes)) = approved_at else {
             return authorized;
         };
-        let record = hex::encode(record);
         // First, so no device plays without them.
-        if shares_screen && !authorized {
+        if shares_screen && writes {
             if let Err(e) = self.share_screen(&record).await {
                 tracing::warn!(error = %format!("{e:#}"), "invited device's display settings not saved");
                 return false;
@@ -476,7 +482,7 @@ impl Invites {
             return authorized || self.in_force(&hex::encode(proven));
         };
         let invite = &mut state.invites[at];
-        if !authorized {
+        if writes {
             let unix = crate::clock::unix_secs();
             let access = invite.grant.access(unix, invite.expires_unix);
             let ends_with = invite.grant.with_invite.then_some(invite.id.as_str());

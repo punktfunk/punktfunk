@@ -106,7 +106,8 @@ later in **Host** → **Network**. Your host contacts no invite server until you
 - **Ending it early.** In **Devices**, **Close** on the invite's row stops the link at once. Friends
   who are playing stay connected and can't rejoin. To end their stream too, use **End stream** on
   **Home**.
-- **Next time.** Send a new invite. A device whose access outlasts the old one joins without asking.
+- **Next time.** Send a new invite and approve your friend's device again. What the new invite gives
+  replaces what the old one gave.
 
 ## When an invite doesn't work
 
