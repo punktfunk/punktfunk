@@ -19,7 +19,7 @@ use crate::theme::{
 };
 use crate::view::prelude::*;
 use crate::widgets::avatar::{draw_badge, BADGE, BADGE_CORNER};
-use crate::widgets::framed::{draw_facts, LEADING};
+use crate::widgets::framed::{draw_facts, drawn_facts, LEADING};
 use crate::widgets::{tag, Tag};
 use pf_client_core::host_status::Tile;
 use pf_client_core::menu_nav::{MenuDir, PadBattery};
@@ -860,7 +860,9 @@ impl Painter for Title {
             dot(canvas, ui, x, top + pitch / 2.0, on, k);
             x += (DOT + space::MARK_GAP) * k;
         }
-        if state.len() == 1 {
+        // A state that is longer than its line is cut, not left out: the dot before it has no other words.
+        let fits = !drawn_facts(fonts, &self.state, small, end - x, k).is_empty();
+        if state.len() == 1 && fits {
             let at = (x, top + pitch / 2.0);
             draw_facts(canvas, fonts, &self.state, small, ink, at, end - x, k);
             return;

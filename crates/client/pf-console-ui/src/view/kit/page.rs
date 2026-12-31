@@ -727,6 +727,8 @@ pub(crate) fn PicturePage(
     let turn = |i| in_turn.then_some(Enter::Part(i));
     let mut area = use_signal(Area::default);
     let mut gone = use_signal(|| 0.0);
+    // Whether the facts take any room: a line of them that does not fit takes none.
+    let mut lined = use_signal(|| true);
     let (edge, narrow) = (area().edge(), area().width() == Width::Narrow);
     let step = usize::from(narrow);
     let dark = behind != Behind::Nothing;
@@ -808,8 +810,19 @@ pub(crate) fn PicturePage(
                     }
                 }
                 if let Some(facts) = facts {
-                    column { height: name_foot }
-                    column { id: "line", enter: turn(1), fill: true, {facts} }
+                    column { height: if lined() { name_foot } else { 0.0 } }
+                    column {
+                        id: "line",
+                        enter: turn(1),
+                        fill: true,
+                        onroom: move |e: Event<(f64, f64)>| {
+                            let high = e.data().1 > 0.0;
+                            if *lined.peek() != high {
+                                lined.set(high);
+                            }
+                        },
+                        {facts}
+                    }
                 }
                 {actions}
             }

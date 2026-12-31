@@ -77,6 +77,10 @@ pub(crate) fn Coverflow(
         true => "\u{a0}".into(),
         false => current.name,
     };
+    // A line of facts has the leading ones that fit whole: each run of them, down to none.
+    let facts = &current.facts;
+    let run = |most: usize| facts[..most].join(" \u{b7} ");
+    let fewer = (0..facts.len()).rev().map(run).collect();
     rsx! {
         column {
             fill: true,
@@ -127,14 +131,21 @@ pub(crate) fn Coverflow(
                         }
                     }
                 }
-                for (words, style, tone, key) in [
-                    (name, Type::NAME, Tone::FULL, named),
-                    (current.facts.join(" \u{b7} "), Type::BODY, Tone::SECOND, line),
+                for (words, shorter, style, tone, key) in [
+                    (name, Vec::new(), Type::NAME, Tone::FULL, named),
+                    (run(facts.len()), fewer, Type::BODY, Tone::SECOND, line),
                 ] {
                     column { key: "{style.size}", fill: true, grow: true, least: 0.0,
-                        Said { words: words.clone(), style, tone, middle: true, lands_with: key.clone() }
+                        Said {
+                            words: words.clone(),
+                            shorter: shorter.clone(),
+                            style,
+                            tone,
+                            middle: true,
+                            lands_with: key.clone(),
+                        }
                         if let Some(flies_as) = key {
-                            InMiddle { words, style, flies_as }
+                            InMiddle { words, shorter, style, flies_as }
                         }
                     }
                 }
