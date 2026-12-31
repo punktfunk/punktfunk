@@ -209,7 +209,7 @@ struct FenceEntry {
     _keep: [Arc<SlotHandle>; 2],
 }
 
-/// Imported ring slots: six per generation, imported on first sight, and a fenced
+/// Imported ring slots, each imported on first sight, and a fenced
 /// generation's fence pair. Nothing here is destroyed while a submit may use it —
 /// [`ImportCache::retire_stale`] runs after the in-flight fence and
 /// [`ImportCache::destroy_all`] after a device wait-idle.

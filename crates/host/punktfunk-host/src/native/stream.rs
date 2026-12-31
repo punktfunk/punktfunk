@@ -160,6 +160,9 @@ pub(super) fn software_stream(
     );
     let mut frames = 0u64;
     while !stop.load(Ordering::SeqCst) {
+        if let Some(payload) = ends.shard_rx.try_iter().last() {
+            let _ = session.set_shard_payload(payload);
+        }
         apply_fec_target(session, fec_target);
         let asked =
             ends.keyframe.try_iter().last().is_some() | ends.rfi.try_iter().last().is_some();
@@ -167,6 +170,7 @@ pub(super) fn software_stream(
             encoder.request_keyframe();
         }
         service_probes(session, stop, probe_rx, probe_result_tx, probe_seq);
+        frame.pts_ns = now_ns();
         encoder.submit(&frame).context("encode submit")?;
         while let Some(au) = encoder.poll().context("encode poll")? {
             let mut flags = u32::from(FLAG_PIC);

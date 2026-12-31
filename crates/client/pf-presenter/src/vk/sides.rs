@@ -84,8 +84,8 @@ pub(super) struct SideState {
     #[cfg(windows)]
     pub(super) parked: Option<crate::d3d11::Parked>,
     /// D3D11 lane: the slot last composited and its picture size, which `Redraw` blits
-    /// again. The import cache owns the objects; a newer picture in that slot (six
-    /// decodes later) is not a visual error.
+    /// again. The import cache owns the objects; a newer picture in that slot (a whole
+    /// ring of decodes later) is not a visual error.
     #[cfg(windows)]
     pub(super) retained_slot: Option<(crate::d3d11::Imported, u32, u32)>,
 }

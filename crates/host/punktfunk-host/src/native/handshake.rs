@@ -726,11 +726,15 @@ pub(super) async fn negotiate(
         .await
         .context("GPU task")?;
     // A test source or a network check encodes nothing on a GPU, so a box with no encoder serves
-    // it, as H.264.
-    let encodes = matches!(n.source, Punktfunk1Source::Virtual) && !n.first.probe_only;
-    let offered = |on: &crate::encode::Resolved| match on.wire_caps() {
-        0 if !encodes => punktfunk_core::quic::CODEC_H264,
-        caps => caps,
+    // it, as H.264. The software source encodes H.264 only, so it offers H.264 alone even when
+    // the box's GPU advertises HEVC or AV1.
+    let is_vr = n
+        .first
+        .features
+        .has(punktfunk_core::quic::v2::registry::FEATURE_VR)
+        && n.first.vr.is_some();
+    let offered = |on: &crate::encode::Resolved| {
+        offered_codecs(n.source, n.first.probe_only, is_vr, on.wire_caps())
     };
     // Pairing ran before this future: a client here is paired, or the host is `--open`.
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
@@ -1522,6 +1526,26 @@ async fn wait_released_within(
     let deadline = tokio::time::Instant::now() + cap;
     while !crate::vdisplay::admission::all_gone(stops) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// Codec bitmask this source offers a client: the GPU's probed caps for a live capture or VR
+/// session, H.264 alone for non-VR [`Punktfunk1Source::Software`] (which encodes only H.264 even
+/// when a GPU advertises HEVC or AV1), and H.264 fallback when a non-encoding test/probe source
+/// runs on a box with no hardware encoder.
+pub(super) fn offered_codecs(
+    source: Punktfunk1Source,
+    probe_only: bool,
+    vr: bool,
+    wire_caps: u8,
+) -> u8 {
+    if matches!(source, Punktfunk1Source::Software) && !vr {
+        return punktfunk_core::quic::CODEC_H264;
+    }
+    let encodes = (matches!(source, Punktfunk1Source::Virtual) || vr) && !probe_only;
+    match wire_caps {
+        0 if !encodes => punktfunk_core::quic::CODEC_H264,
+        caps => caps,
     }
 }
 
@@ -2650,8 +2674,8 @@ async fn negotiate_audio_plane(
     Ok((AudioPlane { layout, ..plane }, audio_channels))
 }
 
-/// Whether this session may send a PCM frame as `0xD5` parts: the client joins them, and
-/// the carrier reports its datagram buffer space, which the browser plane does not.
+/// Whether this session may send a PCM frame as `0xD5` parts: native plane only (the browser
+/// plane leaves `datagram_space` as `None`) and the client joins them.
 fn pcm_parts(n: &Negotiation<'_>) -> bool {
     !n.conn.is_web()
         && n.first
@@ -2663,6 +2687,58 @@ fn pcm_parts(n: &Negotiation<'_>) -> bool {
 pub(crate) mod tests {
     use super::*;
     use punktfunk_core::audio::pcm;
+
+    /// The software source offers H.264 alone even when the host's GPU advertises HEVC and AV1,
+    /// except for VR sessions which stream from the headset driver.
+    #[test]
+    fn software_source_offers_h264_even_when_gpu_advertises_av1_and_hevc() {
+        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+        let gpu_all = CODEC_AV1 | CODEC_HEVC | CODEC_H264;
+        assert_eq!(
+            offered_codecs(Punktfunk1Source::Software, false, false, gpu_all),
+            CODEC_H264
+        );
+        assert_eq!(
+            offered_codecs(
+                Punktfunk1Source::Software,
+                false,
+                false,
+                CODEC_AV1 | CODEC_HEVC
+            ),
+            CODEC_H264
+        );
+        assert_eq!(
+            offered_codecs(Punktfunk1Source::Software, false, true, gpu_all),
+            gpu_all
+        );
+        assert_eq!(
+            offered_codecs(Punktfunk1Source::Virtual, false, false, gpu_all),
+            gpu_all
+        );
+        assert_eq!(
+            offered_codecs(Punktfunk1Source::Virtual, true, false, 0),
+            CODEC_H264
+        );
+        assert_eq!(
+            offered_codecs(Punktfunk1Source::Synthetic, false, false, 0),
+            CODEC_H264
+        );
+        let mut hello = hello_at(punktfunk_core::Mode {
+            width: 1280,
+            height: 720,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        });
+        hello.video_codecs = gpu_all;
+        hello.preferred_codec = CodecPreference::Known(crate::encode::Codec::Av1);
+        let picked = pick_codec(
+            &hello,
+            offered_codecs(Punktfunk1Source::Software, false, false, gpu_all),
+            0,
+        )
+        .unwrap();
+        assert_eq!(picked, crate::encode::Codec::H264);
+    }
 
     /// A stopped session's wait ends when its row leaves the live set, and at the cap when it
     /// never does. The test sets the cap: a minute where the release has to win, 50 ms where
