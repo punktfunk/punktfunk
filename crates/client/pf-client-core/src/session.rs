@@ -13,7 +13,7 @@ use crate::audio;
 pub use crate::host_text::launch_refusal;
 use crate::host_text::{launch_notice, start_line};
 use crate::sides::stream::lean_stereo;
-use crate::trust::HostInvite;
+use crate::trust::{self, HostInvite};
 use crate::video::{DecodedFrame, DecodedImage, Decoder};
 use punktfunk_core::client::{ConnectParams, Decoded, Joined, NativeClient};
 use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
@@ -242,10 +242,19 @@ impl Join {
     }
 
     /// `params` as a join to the host its invite pins, on this device's ML-DSA-87 identity. How
-    /// it ended has been told when this returns.
+    /// it ended has been told when this returns. An invite whose host is up without it has ended
+    /// ([`crate::trust::answers_without`]), although its server says only that no host is there.
     pub fn connect(&self, params: ConnectParams) -> Result<NativeClient, PunktfunkError> {
-        let params = self.lock().dial(crate::trust::pq_identity()?, params);
-        let connected = NativeClient::connect(params);
+        let invite = self.lock().clone();
+        let params = invite.dial(crate::trust::pq_identity()?, params);
+        let connected = NativeClient::connect(params).map_err(|e| match e {
+            PunktfunkError::Invite(InviteError::Gone)
+                if trust::answers_without(&trust::KnownHosts::read(), &invite) =>
+            {
+                PunktfunkError::Invite(InviteError::Ended)
+            }
+            e => e,
+        });
         match &connected {
             Ok(c) => {
                 if let Some(joined) = &c.joined {

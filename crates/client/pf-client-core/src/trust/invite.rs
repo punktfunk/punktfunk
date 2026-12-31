@@ -148,13 +148,29 @@ impl HostInvite {
 }
 
 impl KnownHost {
+    /// This host as one dialed at its own address, when it holds `invite` and was paired there.
+    /// A join proves nothing about an address, so only a P-256 pin makes one good.
+    #[cfg(desktop)]
+    pub(super) fn without(&self, invite: &HostInvite) -> Option<KnownHost> {
+        let own = self.invite.as_ref()?.same_invite(invite);
+        (own && self.dials()).then(|| KnownHost {
+            invite: None,
+            ..self.clone()
+        })
+    }
+
+    /// Whether the record has an address that a pairing proved.
+    fn dials(&self) -> bool {
+        !self.addr.is_empty() && self.p256_pin().is_some()
+    }
+
     /// The host's invite can't be joined any more. A host with an address and a P-256 pin drops
     /// it, so its card dials the address again; any other is marked, and its card asks for a
     /// new invite.
     fn end_invite(&mut self) {
-        match self.addr.is_empty() || self.p256_pin().is_none() {
-            true => self.invite.iter_mut().for_each(|i| i.ended = true),
-            false => self.invite = None,
+        match self.dials() {
+            true => self.invite = None,
+            false => self.invite.iter_mut().for_each(|i| i.ended = true),
         }
     }
 }

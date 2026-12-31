@@ -687,7 +687,7 @@ final class SessionModel: ObservableObject {
             let used = Result {
                 host.invite == nil ? nil : try InviteStore.forDial(host, link: invite)
             }
-            let result = Result {
+            var result = Result {
                 let (dial, joining) = (try dial.get(), try used.get())
                 return try PunktfunkConnection(
                 host: host.address, port: host.port,
@@ -716,7 +716,12 @@ final class SessionModel: ObservableObject {
             if case .failure(PunktfunkClientError.connectFailed) = result, await moved?.value == true {
                 return
             }
-            await MainActor.run { [weak self] in
+            // The server knows no host behind the invite, yet the host is up: the invite is over.
+            if case .failure(PunktfunkClientError.invite(.gone)) = result,
+               await HostStore.answersWithoutInvite(host) {
+                result = .failure(PunktfunkClientError.invite(.ended))
+            }
+            await MainActor.run { [weak self, result] in
                 guard let self else { return }
                 // The user may have abandoned this attempt (window closed, another host
                 // clicked) while the handshake was in flight — don't resurrect a session

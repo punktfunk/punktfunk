@@ -197,6 +197,27 @@ class JoinTest {
         assertFalse(CODE in secrets.text)
     }
 
+    /** The invite's server knows no host behind it: over when the paired host is up, else open. */
+    @Test
+    fun an_invite_no_host_stands_behind_is_over_once_the_host_answers() = runBlocking<Unit> {
+        val kh = savedHost(confirmed = true)
+        native.land("Desk")
+        join(link().invite!!)
+        native.fail("invite-gone")
+        for (stranger in listOf(null, "bb".repeat(32))) {
+            native.answers = stranger
+            val failed = services.dial(spec(null, FP), store.byId(kh.id), "Desk") as HostServices.Failed
+            assertEquals("invite-gone", failed.token)
+            assertTrue("a redial goes on", failed.passing)
+            assertFalse(store.byId(kh.id)!!.answers)
+        }
+        native.answers = FP
+        val failed = services.dial(spec(null, FP), store.byId(kh.id), "Desk") as HostServices.Failed
+        assertEquals("invite-ended", failed.token)
+        assertFalse(failed.passing)
+        assertTrue(store.byId(kh.id)!!.answers)
+    }
+
     @Test
     fun no_advert_and_no_address_selects_a_joined_host() = runBlocking<Unit> {
         native.land("Sofa")
@@ -468,6 +489,9 @@ class JoinTest {
         /** The host's operator has not decided: a connect stays out until this falls or it is cancelled. */
         @Volatile var waits = false
         @Volatile private var cancelled = false
+
+        /** The certificate that answers a probe, at any address. */
+        @Volatile var answers: String? = null
         @Volatile private var token: String? = null
         @Volatile private var name = ""
         private var handles = 0L
@@ -506,7 +530,7 @@ class JoinTest {
         override fun fingerprint(handle: Long): String = "00".repeat(32)
         override fun mgmtPort(handle: Long): Int = 0
         override fun pqPin(handle: Long): ByteArray? = byteArrayOf(2) + ByteArray(32) { 0x0c }
-        override fun probe(address: String, port: Int, timeoutMs: Int): String? = null
+        override fun probe(address: String, port: Int, timeoutMs: Int): String? = answers
         override fun wakeOnLan(macs: List<String>, lastIp: String) {}
         override fun pair(a: String, p: Int, i: ClientIdentity, pin: String, d: String): String = ""
         override fun requestAccess(a: String, p: Int, i: ClientIdentity, pin: String, pq: String, d: String) = ""

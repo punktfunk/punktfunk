@@ -234,6 +234,17 @@ fn probe_each(
     up
 }
 
+/// Whether the host of `known` that holds `invite` answers as itself at an address this device
+/// paired with it at. Blocks for up to two probes; a host only ever joined costs none.
+#[cfg(desktop)]
+pub(crate) fn answers_without(known: &KnownHosts, invite: &super::HostInvite) -> bool {
+    let asked: Vec<_> = (known.hosts.iter())
+        .filter_map(|h| h.without(invite))
+        .collect();
+    let found = ask_known(&asked, &|_| None, PROBE_TIMEOUT, &|_, _| ());
+    found.iter().any(|f| f.at.is_some())
+}
+
 /// Ask every host of `hosts` where it could be, in parallel, each for up to `timeout` a
 /// round. `each` is handed the index of a host and its answer the moment that is known, on the
 /// thread that asked. Writes nothing: [`KnownHosts::settle`] takes the answers. A pinned host is
@@ -490,6 +501,33 @@ mod tests {
         assert_eq!((told[0].0, told[0].1), (true, [false, true]));
         assert_eq!((told[1].0, told[1].1), (false, [true, true]));
         assert!(told[0].2 < PROBE_TIMEOUT / 2 && told[1].2 >= PROBE_TIMEOUT);
+    }
+
+    /// Only the paired host that holds the very invite is asked, and only its own answer counts.
+    #[cfg(desktop)]
+    #[test]
+    fn a_paired_host_answers_without_its_invite() {
+        let (_rt, fp_hex, answers) = a_host();
+        let invite = |code: u8| super::super::HostInvite {
+            server: "a.example".into(),
+            code: [code; 20],
+            pq: [0xb1; 32],
+            rejoin: None,
+            ended: false,
+        };
+        let holds = |fp_hex: String| KnownHosts {
+            hosts: vec![KnownHost {
+                addr: answers.0.clone(),
+                port: answers.1,
+                fp_hex,
+                invite: Some(Box::new(invite(1))),
+                ..Default::default()
+            }],
+        };
+        assert!(answers_without(&holds(fp_hex.clone()), &invite(1)));
+        assert!(!answers_without(&holds(fp_hex), &invite(2)));
+        assert!(!answers_without(&holds("b".repeat(64)), &invite(1)));
+        assert!(!answers_without(&holds(invite(1).key()), &invite(1)));
     }
 
     /// A dial is left only when its address is silent and the host answers elsewhere, and only

@@ -598,10 +598,14 @@ class KnownHostStore(context: Context, secrets: SecretText = IdentityStore(conte
      * Nothing joins through [host]'s invite any more. A record with an address and a P-256 pin
      * drops it, so its card dials the address again; any other is marked as ended.
      */
-    fun endInvite(host: KnownHost) {
-        val dials = host.address.isNotEmpty() && host.p256Pin.isNotEmpty()
-        save(host.copy(invite = if (dials) null else host.invite?.copy(ended = true)))
-    }
+    fun endInvite(host: KnownHost) =
+        save(host.copy(invite = if (dials(host)) null else host.invite?.copy(ended = true)))
+
+    /** The saved host with this very [invite] that this device also paired with at an address. */
+    fun pairedBeside(invite: HostInvite): KnownHost? = all().firstOrNull { dials(it) && isSame(it, invite) }
+
+    /** Whether a pairing proved [host]'s address. A join proves none. */
+    private fun dials(host: KnownHost): Boolean = host.address.isNotEmpty() && host.p256Pin.isNotEmpty()
 
     private fun dropSecrets(host: KnownHost) {
         runCatching { inviteSecrets.put(host.id, null) }
