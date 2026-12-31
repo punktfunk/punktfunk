@@ -379,8 +379,9 @@ private fun SkiaConsole.pumpArt(
 
 /**
  * Title [id]'s cover for [pumpArt], null when there is none to push. [offline] reads the disk
- * alone, and notes in [disk] a first poster found there. With the host, a title whose first
- * poster [disk] names is skipped: the console has it.
+ * alone, the first poster only, and notes it in [disk]: a later poster on disk may be the wide
+ * picture a page asked for, and the console keeps the first cover it gets. With the host, a
+ * title whose first poster [disk] names is skipped: the console has it.
  */
 internal fun cover(
     id: String,
@@ -392,7 +393,6 @@ internal fun cover(
     val first = candidates.first()
     if (!offline) return if (disk?.get(id) == first) null else fetchArt(candidates, client, offline = false)
     return fetchArt(listOf(first), client, offline = true)?.also { disk?.put(id, first) }
-        ?: fetchArt(candidates.drop(1), client, offline = true)
 }
 
 /** [posterHttp] for the host [fp] at [addr], null when it can't be built. Call it off the main thread. */
