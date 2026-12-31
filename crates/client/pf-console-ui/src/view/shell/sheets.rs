@@ -158,12 +158,12 @@ pub(super) fn OpenSheet(opened: Opened, glyphs: GlyphStyle, wide: f64, edge: f64
                 Sheet {
                     title: client::hosts_tab(),
                     hints, glyphs, onhint,
-                    width: size::SHEET_W, shape: Shape::Rows, place: Place::Hung, clear: size::SHEET_HANG,
+                    width: size::SHEET_W, shape: Shape::Marks, place: Place::Hung, clear: size::SHEET_HANG,
                     onclose: |()| pick(Pick::Close),
                     scroll { least: 0.0, gap: space::LIST_ROW_GAP,
                         {saved.into_iter().map(line)}
                         if !found.is_empty() {
-                            Heading { words: client::hosts_section_discovered(), inside: true }
+                            Heading { words: client::hosts_section_discovered(), inside: true, marks: true }
                         }
                         {found.into_iter().map(line)}
                         Divider {}
@@ -192,7 +192,7 @@ pub(super) fn OpenSheet(opened: Opened, glyphs: GlyphStyle, wide: f64, edge: f64
                 title: client::profile_title(&host),
                 hints: vec![select, close],
                 glyphs, onhint,
-                width: size::SHEET_W, shape: Shape::Rows, place: Place::Hung, clear: size::SHEET_HANG,
+                width: size::SHEET_W, shape: Shape::Marks, place: Place::Hung, clear: size::SHEET_HANG,
                 onclose: |()| pick(Pick::Close),
                 scroll { least: 0.0, gap: space::LIST_ROW_GAP,
                     for p in rows {

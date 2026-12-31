@@ -208,6 +208,8 @@ pub mod space {
     pub const LIST_INSET: f64 = 8.0;
     /// Tiles inside their sheet: `corner::nest(TILE, SHEET_INSET)` is the sheet's corner.
     pub const SHEET_INSET: f64 = 12.0;
+    /// A row's sides to its words, and between its parts.
+    pub const ROW_PAD: f64 = 14.0;
     /// Two rows inside one list card. Rows that are cards of their own take [`ROW_GAP`].
     pub const LIST_ROW_GAP: f64 = 2.0;
     /// Two tiles.

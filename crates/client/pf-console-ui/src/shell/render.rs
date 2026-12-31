@@ -769,8 +769,8 @@ impl Legends {
             let open = pf_l10n::common::common_open();
             hints.insert(0, Hint::new(HintKey::Confirm, open));
         }
-        // The options of a title take the shoulders and Back, as a pushed screen does.
-        let root = root && !screen.has_menu();
+        // A sheet of the page takes the shoulders and Back, as a pushed screen does.
+        let root = root && !view.has_sheet();
         shortcuts(hints, self.style, root, back, split, every)
     }
 }
