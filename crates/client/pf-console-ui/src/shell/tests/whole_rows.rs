@@ -2,7 +2,9 @@
 
 use super::bar::{console, draw, home};
 use super::games::{rated, tell};
+use super::insets::address;
 use super::*;
+use crate::glyphs::HintKey;
 use crate::model::ProfilesAnswer;
 use crate::render::Tree;
 use crate::screens as sc;
@@ -250,6 +252,48 @@ at! {
     rows_at_both_ends_are_whole_in_a_quarter: SIZES[2];
     rows_at_both_ends_are_whole_on_a_phone: SIZES[3];
     rows_at_both_ends_are_whole_at_three_times: SIZES[4];
+}
+
+/// While a sheet is up over any kind of page, L1 and R1 leave the tab, the page and the sheet as they are,
+/// also before a frame drew the sheet. Its legend does not name them.
+#[test]
+fn a_sheet_keeps_the_tab_under_it() {
+    let d = Dump::blind(SIZES[0].0, None);
+    let of_a_title: List = ("the options on a title's page", |d, n| {
+        let (mut s, console) = on_games(d, n);
+        s.handle_menu(MenuEvent::Tertiary);
+        rest(&mut s, d);
+        s.handle_menu(MenuEvent::Secondary);
+        (s, console)
+    });
+    let mut left = Vec::new();
+    for (name, open) in LISTS
+        .into_iter()
+        .chain([("an address", address as _), of_a_title])
+    {
+        let (mut s, _console) = open(&d, 3);
+        let was = (s.tab, s.stack.len());
+        for ev in [
+            MenuEvent::JumpForward,
+            MenuEvent::JumpBack,
+            MenuEvent::JumpForward,
+        ] {
+            s.handle_menu(ev);
+            rest(&mut s, &d);
+            let named = s
+                .hint_rects()
+                .iter()
+                .any(|(key, _)| *key == HintKey::Shoulders);
+            if (s.tab, s.stack.len()) != was || on(&s).is_none() || named && s.sheet.is_none() {
+                left.push(format!(
+                    "{name}, {ev:?}: {:?} from {was:?}, named: {named}",
+                    s.tab
+                ));
+                break;
+            }
+        }
+    }
+    assert!(left.is_empty(), "{}", left.join("\n"));
 }
 
 /// The age limits with focus on the first and on the last. Variables as [`Dump`] reads them.

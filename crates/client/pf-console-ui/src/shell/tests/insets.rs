@@ -12,7 +12,7 @@ use pf_client_core::trust::AddrRow;
 const SIZES: [((i32, i32), Option<f64>); 2] = [((1280, 800), None), ((780, 1688), Some(2.0))];
 
 /// The menu of an address in the form of a host that lists them.
-fn address(d: &Dump, n: usize) -> Opened {
+pub(super) fn address(d: &Dump, n: usize) -> Opened {
     let addr = |i: usize| AddrRow {
         addr: format!("10.0.0.{}", 7 + i),
         port: 9777,

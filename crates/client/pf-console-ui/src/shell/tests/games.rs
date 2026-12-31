@@ -162,7 +162,7 @@ fn the_finder_stands_on_the_blur_of_the_titles() {
 }
 
 /// Back is named where it does something of the page's own, also on a root. While the field is open it
-/// ends the typing, and the shoulders go to no other tab.
+/// ends the typing. The shoulders go to no other tab then, nor while a sheet is up.
 #[test]
 fn the_legend_names_back_where_it_does_something() {
     let d = Dump::blind((1280, 800), None);
@@ -193,7 +193,7 @@ fn the_legend_names_back_where_it_does_something() {
     assert_eq!(named(&s), [true, false], "Back goes up to the tab");
     tell(&mut s, Msg::Sheet(Choice::Sort));
     settle(&mut s);
-    assert_eq!(named(&s), [true, true], "Back shuts the sheet");
+    assert_eq!(named(&s), [false, true], "Back shuts the sheet");
 }
 
 /// From what a controller of each family holds to what the page does: a pull of R2 goes a letter on, one

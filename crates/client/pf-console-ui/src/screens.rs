@@ -859,16 +859,6 @@ impl Screen {
         }
     }
 
-    /// The options of a title are up over this page, so the bar takes no step from it.
-    pub(crate) fn has_menu(&self) -> bool {
-        match self {
-            Screen::Home(home) => home.menu.is_up(),
-            Screen::Library(games) => games.menu.is_up(),
-            Screen::Title(title) => title.menu.is_up(),
-            _ => false,
-        }
-    }
-
     /// A title's picture lies behind the page, so the bar and the legend over it are dark glass.
     pub(crate) fn on_picture(&self) -> bool {
         match self {

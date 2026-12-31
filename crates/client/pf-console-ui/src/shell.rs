@@ -1397,12 +1397,12 @@ impl Shell {
         }
     }
 
-    /// The bar's share of a menu event: L1/R1 from anywhere but a text field and a title's options, and
+    /// The bar's share of a menu event: L1/R1 from anywhere but a text field and a sheet of the page, and
     /// all of them while it has focus. `None` leaves the event to the screen. Over a root with nothing to
     /// focus, Down stays in the bar and OK on the tab is the screen's. Back over a pushed screen is that
     /// screen's. While the page holds the bar, L1/R1 do nothing.
     fn bar_menu(&mut self, ev: MenuEvent) -> Option<Option<MenuPulse>> {
-        let kept = (self.stack.last()).is_some_and(|s| s.view().editing() || s.has_menu());
+        let kept = (self.stack.last()).is_some_and(|s| s.view().editing() || s.view().has_sheet());
         match ev {
             MenuEvent::JumpBack | MenuEvent::JumpForward if self.bar_held() => return Some(None),
             MenuEvent::JumpBack if !kept => return Some(self.step_tab(-1)),
