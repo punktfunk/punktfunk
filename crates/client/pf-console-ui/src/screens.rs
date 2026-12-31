@@ -67,6 +67,10 @@ pub struct Device {
     /// Which settings rows exist. The host's constructor names it; the JSON never does.
     #[serde(skip, default = "desktop")]
     pub platform: crate::platform::Platform,
+    /// What a test has the platform offer in place of its own facts.
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(crate) facts: Option<&'static crate::platform::PlatformFacts>,
     /// This device's own screen, for the Aspect row: the JSON's `screen` and `safe_area`.
     /// `None` where streams go to a window or a TV: only a panel of an unusual shape (a phone)
     /// changes what the row offers.
@@ -161,6 +165,8 @@ impl Default for Device {
     fn default() -> Device {
         Device {
             platform: desktop(),
+            #[cfg(test)]
+            facts: None,
             screen: None,
             native_mode: None,
             system_ui: 1.0,
@@ -250,6 +256,15 @@ pub struct Ctx<'a> {
 }
 
 impl Device {
+    /// What this device's platform offers.
+    pub(crate) fn facts(&self) -> &'static crate::platform::PlatformFacts {
+        #[cfg(test)]
+        if let Some(facts) = self.facts {
+            return facts;
+        }
+        self.platform.facts()
+    }
+
     /// Apple with no handheld screen, no TV and no room around it.
     pub(crate) fn is_mac(&self) -> bool {
         self.platform == crate::platform::Platform::Apple

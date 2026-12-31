@@ -1049,7 +1049,7 @@ impl ScreenState for Library {
                     }
                     _ => hint(HintKey::Confirm, common::common_select()),
                 }
-                let pad = ctx.device.platform.facts();
+                let pad = ctx.device.facts();
                 if self.rooted() && pad.pad_view {
                     hint(HintKey::View, m::console_hint_search());
                 }

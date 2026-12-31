@@ -671,14 +671,23 @@ fn view_and_the_triggers_do_nothing_where_the_legend_has_none() {
 /// A key that the device does not hand on is named neither in the legend nor in the search.
 #[test]
 fn a_key_the_device_keeps_is_not_named() {
-    use crate::platform::Platform;
-    for (platform, view, triggers) in [
-        (Platform::Desktop, true, true),
-        (Platform::Ps5, false, true),
-        (Platform::WebOS, false, false),
+    use crate::platform::{Platform, PlatformFacts};
+    static NEITHER: PlatformFacts = PlatformFacts {
+        pad_view: false,
+        pad_triggers: false,
+        ..*Platform::Desktop.facts()
+    };
+    for (platform, facts, view, triggers) in [
+        (Platform::Desktop, None, true, true),
+        (Platform::Ps5, None, false, true),
+        (Platform::WebOS, None, true, true),
+        (Platform::Web, None, true, true),
+        (Platform::Tizen, None, true, true),
+        (Platform::Desktop, Some(&NEITHER), false, false),
     ] {
         let mut bed = tab(LibraryView::Grid);
         bed.device.platform = platform;
+        bed.device.facts = facts;
         let keys = bed.hints();
         let named = [HintKey::View, HintKey::Triggers].map(|key| keys.contains(&key));
         assert_eq!(named, [view, triggers], "{platform:?}");

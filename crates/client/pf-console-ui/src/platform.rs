@@ -119,6 +119,7 @@ impl ByFlag {
 
 /// What a platform offers. A capability a host must report is a field of
 /// [`crate::screens::Device`] instead.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct PlatformFacts {
     /// Whose settings row lists this platform reads: its own, or those of the platform whose
     /// page or title it runs.
@@ -338,8 +339,8 @@ const WEBOS: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
-    pad_view: false,
-    pad_triggers: false,
+    pad_view: true,
+    pad_triggers: true,
     pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
@@ -378,8 +379,8 @@ const WEB: PlatformFacts = PlatformFacts {
     // The page has its own recorder, so its console never gets a pad's readings.
     pad_test: false,
     pad_rumble: false,
-    pad_view: false,
-    pad_triggers: false,
+    pad_view: true,
+    pad_triggers: true,
     pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
@@ -471,8 +472,8 @@ const TIZEN: PlatformFacts = PlatformFacts {
     // The page has its own recorder, so its console never gets a pad's readings.
     pad_test: false,
     pad_rumble: false,
-    pad_view: false,
-    pad_triggers: false,
+    pad_view: true,
+    pad_triggers: true,
     pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
