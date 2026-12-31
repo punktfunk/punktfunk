@@ -70,7 +70,7 @@ pub(crate) struct Knobs {
     /// `PUNKTFUNK_VRR_PACE=0` keeps the latency intent arrival-driven on a measured panel,
     /// variable or fixed.
     pub(crate) vrr_pace: bool,
-    /// `PUNKTFUNK_PACE_TAIL=0` holds at the MAD alone, without the late tail.
+    /// `PUNKTFUNK_PACE_TAIL=0` holds smoothness at the MAD alone, without the late tail.
     pub(crate) pace_tail: bool,
     /// `PUNKTFUNK_HW_FAULT=import` faults every hardware-frame import.
     pub(crate) hw_fault: Option<HwFault>,
