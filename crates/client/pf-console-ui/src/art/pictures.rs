@@ -15,7 +15,10 @@ use crate::widgets::cover::crop;
 use crate::widgets::framed::{TALL, WIDE};
 use pf_client_core::library::ArtKind;
 use skia_safe::canvas::SrcRectConstraint;
-use skia_safe::{image_filters, surfaces, Color, Color4f, Data, Image, ImageInfo, Rect, TileMode};
+use skia_safe::{
+    image_filters, surfaces, Color, Color4f, Data, Image, ImageInfo, Rect, SamplingOptions,
+    TileMode,
+};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -535,14 +538,31 @@ fn decode(bytes: &[u8], kind: ArtKind, size: Px, other: Option<f32>) -> Option<M
     ))
 }
 
-/// The `part` of `img` at `size` px.
+/// How far off whole px a part may lie and still be copied: the sums of [`cut`] are off by less, and a
+/// filter that far off changes no pixel by more than its last bit.
+const WHOLE: f32 = 1.0 / 1024.0;
+
+/// The `part` of `img` at `size` px. A part that is that size already is copied.
 fn draw(img: &Image, part: Rect, size: Px) -> Option<Image> {
     let mut surface = surfaces::raster(&ImageInfo::new_n32_premul(size, None), None, None)?;
+    let whole = Rect::from_xywh(
+        part.left.round(),
+        part.top.round(),
+        size.0 as f32,
+        size.1 as f32,
+    );
+    let near = |a: f32, b: f32| (a - b).abs() < WHOLE;
+    let at = near(part.left, whole.left) && near(part.top, whole.top);
+    let (part, sampling) =
+        match at && near(part.right, whole.right) && near(part.bottom, whole.bottom) {
+            true => (whole, SamplingOptions::default()),
+            false => (part, art_sampling()),
+        };
     surface.canvas().draw_image_rect_with_sampling_options(
         img,
         Some((&part, SrcRectConstraint::Strict)),
         Rect::from_wh(size.0 as f32, size.1 as f32),
-        art_sampling(),
+        sampling,
         &shaded(),
     );
     Some(surface.image_snapshot())
@@ -898,6 +918,26 @@ mod tests {
         let cut = cut.into_image();
         assert_eq!(pixel(&cut, (0, 50)), Color::GREEN, "cut on both sides");
         assert_eq!(pixel(&cut, (97, 50)), Color::GREEN);
+    }
+
+    /// A picture whose part is its own size already comes through as it is, also where the sum of its
+    /// place is off by the last bit of a float. Half a px off, it is filtered.
+    #[test]
+    fn a_picture_at_its_size_is_copied() {
+        let png = png(
+            (64, 48),
+            &[Color::RED, Color::GREEN, Color::BLUE, Color::WHITE],
+        );
+        let img = Image::from_encoded(Data::new_copy(&png)).unwrap();
+        let img = img.make_raster_image(None, None).unwrap();
+        let own: Vec<_> = (16..48).map(|x| pixel(&img, (x, 5))).collect();
+        let row = |x: f32| {
+            let drawn = draw(&img, Rect::from_xywh(x, 8.0, 32.0, 32.0), (32, 32)).unwrap();
+            (0..32).map(|x| pixel(&drawn, (x, 5))).collect::<Vec<_>>()
+        };
+        assert_eq!(row(16.0), own);
+        assert_eq!(row(16.0 + 1e-4), own);
+        assert_ne!(row(16.5), own);
     }
 
     /// The blurred copy of the palest picture still has words on it: opaque, and as dark at its rim as in
