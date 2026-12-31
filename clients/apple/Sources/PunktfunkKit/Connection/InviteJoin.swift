@@ -18,6 +18,8 @@ public enum InviteFailure: Error, CaseIterable, Sendable {
     case serverOutdated
     /// The host let this device in, and no path between the two opened.
     case noPath
+    /// What answered is not the host the invite names.
+    case identityChanged
     /// This device's Keychain gave no identity or no invite, so nothing was sent.
     case keychain
 
@@ -43,6 +45,7 @@ public enum InviteFailure: Error, CaseIterable, Sendable {
         case .appOutdated: return String(localized: L10n.joinAppOutdated)
         case .serverOutdated: return String(localized: L10n.joinServerOutdated)
         case .noPath: return String(localized: L10n.joinNoPath)
+        case .identityChanged: return String(localized: L10n.joinIdentityChanged)
         case .keychain: return String(localized: L10n.appleTrustKeychainReadFailed)
         }
     }
@@ -50,7 +53,7 @@ public enum InviteFailure: Error, CaseIterable, Sendable {
     /// Whether the same invite may work on another try.
     var retryHelps: Bool {
         switch self {
-        case .ended, .appOutdated, .serverOutdated: return false
+        case .ended, .appOutdated, .serverOutdated, .identityChanged: return false
         case .serverUnreachable, .gone, .tooManyWaiting, .noPath, .keychain: return true
         }
     }
@@ -59,7 +62,8 @@ public enum InviteFailure: Error, CaseIterable, Sendable {
     var isPassing: Bool {
         switch self {
         case .serverUnreachable, .gone, .noPath: return true
-        case .ended, .tooManyWaiting, .appOutdated, .serverOutdated, .keychain: return false
+        case .ended, .tooManyWaiting, .appOutdated, .serverOutdated, .identityChanged, .keychain:
+            return false
         }
     }
 }
@@ -204,7 +208,9 @@ public struct InviteJoin: Identifiable, Equatable, Sendable {
             return (why.userMessage, why.retryHelps)
         case PunktfunkClientError.rejected(let why, let said):
             switch why {
-            case .denied, .accessExpired, .pairAgain, .wireVersionMismatch, .hostNeedsUpdate,
+            // An invited device has no pairing to make again.
+            case .pairAgain: return (InviteFailure.identityChanged.userMessage, false)
+            case .denied, .accessExpired, .wireVersionMismatch, .hostNeedsUpdate,
                  .launchNotPermitted:
                 return (said ?? why.userMessage, false)
             // A friend has no web console to approve this device in.

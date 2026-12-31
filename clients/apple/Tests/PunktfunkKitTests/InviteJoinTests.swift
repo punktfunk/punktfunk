@@ -450,6 +450,12 @@ final class InviteJoinTests: XCTestCase {
         let denied = InviteJoin.ending(PunktfunkClientError.rejected(.denied))
         XCTAssertEqual(denied.sentence, HostRejection.denied.userMessage)
         XCTAssertFalse(denied.retry)
+        // An invited device has no pairing to make again, whichever way the change shows.
+        let changed = String(localized: L10n.joinIdentityChanged)
+        for other in [PunktfunkClientError.invite(.identityChanged), .rejected(.pairAgain)] {
+            XCTAssertEqual(InviteJoin.ending(other).sentence, changed)
+            XCTAssertFalse(InviteJoin.ending(other).retry)
+        }
         let late = InviteJoin.ending(PunktfunkClientError.rejected(.approvalTimeout))
         XCTAssertEqual(late.sentence, String(localized: L10n.joinNotApproved))
         XCTAssertTrue(late.retry)
@@ -465,6 +471,7 @@ final class InviteJoinTests: XCTestCase {
         XCTAssertNil(message(.serverUnreachable))
         XCTAssertNil(message(.noPath))
         XCTAssertEqual(message(.ended), String(localized: L10n.joinEnded))
+        XCTAssertEqual(message(.identityChanged), String(localized: L10n.joinIdentityChanged))
     }
 
     /// The operator compares the code the host lists, so the wait shows the one the host's answer

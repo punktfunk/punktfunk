@@ -1673,6 +1673,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
             }
         } }
         guard let opened = dialed else {
+            // A join proves the link's own certificate, so another one is another host's.
+            if invite != nil, connectStatus == PUNKTFUNK_STATUS_CRYPTO.rawValue {
+                throw PunktfunkClientError.invite(.identityChanged)
+            }
             if let why = InviteFailure(status: connectStatus) {
                 throw PunktfunkClientError.invite(why)
             }
