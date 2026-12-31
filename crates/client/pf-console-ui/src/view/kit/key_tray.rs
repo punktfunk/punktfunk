@@ -41,6 +41,8 @@ pub(crate) fn KeyTray(
 ) -> Element {
     let rows = keys.len() as f64;
     let height = rows * NAME_KEY_H + (rows - 1.0) * NAME_GAP + 2.0 * TRAY_PAD;
+    // A row over the keys has that space under it.
+    let air = if row.is_some() { 0.0 } else { SLOT_GAP };
     let all = || keys.iter().flatten().map(|key| key.0);
     let on = all()
         .find(|key| at.as_deref() == Some(key))
@@ -54,7 +56,7 @@ pub(crate) fn KeyTray(
         if let Some(row) = row {
             Lifted { row, width: NAMES_W }
         }
-        column { fill: true, height: height + SLOT_GAP, least: 0.0,
+        column { fill: true, height: height + air, least: 0.0,
             column { height, pin: Pin { x: Align::Fill, y: Align::End, air: 0.0 },
                 Tray {
                     height, least: height, width: NAMES_W, gap: NAME_GAP, place: Where::Screen,

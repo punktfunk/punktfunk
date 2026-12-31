@@ -7,6 +7,7 @@ use super::title::on_home;
 use super::*;
 use crate::screens::settings::rows::{RowId, Section};
 use crate::textprobe;
+use crate::theme::corner;
 use skia_safe::{Contains, RoundOut, Surface};
 
 const ROW: &str = "CustomSize";
@@ -75,13 +76,136 @@ fn an_open_row_covers_the_words_under_it() {
         let runs = textprobe::end();
         let under = |r: &&textprobe::Run| r.text == "Automatic" && row.contains(r.on);
         let on = runs.iter().find(under).expect("a value of the list").on;
-        let wide = on.width() as usize;
+        // The row's own value stands on the end of it.
+        let own = runs
+            .iter()
+            .find(|r| r.text == "Width")
+            .expect("its value")
+            .on;
+        let wide = (own.left - on.left) as usize - 2;
+        assert!(wide > 40, "{own:?} {on:?}");
         let map = part(
             &mut surface,
             Rect::from_xywh(on.left.round(), on.center_y(), wide as f32, 1.0),
         );
         let edge = map.windows(2).map(|w| (w[0] - w[1]).abs()).max();
         assert!(edge.unwrap() <= 6, "{palette} {reduced}: {map:?}");
+    }
+}
+
+/// The editor of a key combination, which starts on the row that asks for its key.
+fn on_key(d: &Dump) -> (Shell, ConsoleShared) {
+    let editor = crate::screens::key_combo_editor::KeyComboEditorScreen::new;
+    let (mut s, console) = on_home(d, &[], false);
+    s.push_screen(Screen::KeyComboEditor(crate::view::Hosted::of(editor(
+        None,
+        Default::default(),
+    ))));
+    draw(&mut s, d, &mut d.surface(), 60);
+    (s, console)
+}
+
+/// The blur of the list runs on from the row to the keys: it grows as the two come to each other and goes
+/// as they part. While they stand no line has an edge that shows between them or beside the round corners
+/// of the keys.
+#[test]
+fn nothing_of_the_list_is_sharp_between_a_row_and_its_keys() {
+    for (size, first, names) in [
+        ((1280, 800), "key 0 0", false),
+        ((1920, 1080), "key 0 0", false),
+        ((1920, 1080), "key escape", true),
+    ] {
+        let d = Dump::probe(size, None);
+        let (mut s, _console) = match names {
+            true => on_key(&d.unseen()),
+            false => on_size(&d, false),
+        };
+        s.handle_menu(MenuEvent::Confirm);
+        let k = d.k() as f32;
+        // The keys start so far over the first of them.
+        let stand = |s: &Shell| {
+            let [row, key] = ["lifted", first].map(|id| place(s, id).unwrap());
+            (row, key.top - 8.0 * k)
+        };
+        // How the list blurs in the middle between the two.
+        let between = |s: &mut Shell| {
+            crate::blur::frame_begins();
+            draw(s, &d.unseen(), &mut d.unseen().surface(), 1);
+            let (row, keys) = stand(s);
+            let y = (row.bottom + keys) / 2.0;
+            crate::blur::sigma_at((row.center_x() as i32, y as i32))
+        };
+        let mut was = 0.0;
+        for i in 0..60 {
+            let now = between(&mut s);
+            assert!(now >= was - k, "{size:?} {i}: {was} {now}");
+            was = now;
+        }
+        assert!(was > 25.0 * k, "{size:?}: {was}");
+        let mut surface = d.surface();
+        draw(&mut s, &d, &mut surface, 1);
+        let (row, keys) = stand(&s);
+        let mut smooth = |from: f32, to: f32, y: f32| {
+            let line = Rect::new(from.ceil(), y.ceil(), to.floor(), y.ceil() + 1.0);
+            let line = part(&mut surface, line);
+            let edge = line.windows(2).map(|w| (w[0] - w[1]).abs()).max();
+            assert!(edge.unwrap() <= 6, "{size:?} {y}: {line:?}");
+        };
+        for y in 2..(keys - row.bottom) as i32 - 1 {
+            let round = corner::BLOCK as f32 * k;
+            let y = row.bottom + y as f32;
+            smooth(row.left + round, row.right - round, y);
+        }
+        for y in [3.0, 5.0] {
+            let round = 6.0 * k;
+            smooth(row.left + 1.0, row.left + round, keys + y * k);
+            smooth(row.right - round, row.right - 1.0, keys + y * k);
+        }
+        s.handle_menu(MenuEvent::Back);
+        let now = between(&mut s);
+        assert!(now > was / 2.0, "{size:?}: {was} {now} as it leaves");
+    }
+}
+
+/// The keys stand in the middle of the list that they type into, and its row goes straight up or down to
+/// them.
+#[test]
+fn the_keys_stand_under_the_list_they_are_for() {
+    for (size, scale) in [
+        ((1280, 800), None),
+        ((1920, 1080), None),
+        ((900, 800), Some(1.0)),
+    ] {
+        let d = Dump::probe(size, scale).unseen();
+        let (mut s, _console) = on_size(&d, false);
+        let middle = place(&s, ROW).unwrap().center_x();
+        s.handle_menu(MenuEvent::Confirm);
+        for i in 0..40 {
+            draw(&mut s, &d, &mut d.surface(), 1);
+            let [row, first, last] =
+                ["lifted", "key 0 0", "key 0 9"].map(|id| place(&s, id).unwrap());
+            for on in [row.center_x(), (first.left + last.right) / 2.0] {
+                assert!((on - middle).abs() <= 1.0, "{size:?} {i}: {on} {middle}");
+            }
+        }
+    }
+}
+
+/// On a narrow screen they have all of its width but the air at both sides, and on one that is little
+/// wider they go no further aside than to that.
+#[test]
+fn the_keys_stay_on_a_screen_with_no_room_beside_them() {
+    for wide in [390, 599, 620, 700, 800] {
+        let d = Dump::probe((wide, 800), Some(1.0)).unseen();
+        let (mut s, _console) = on_size(&d, false);
+        s.handle_menu(MenuEvent::Confirm);
+        draw(&mut s, &d, &mut d.surface(), 60);
+        let row = place(&s, "lifted").unwrap();
+        let wide = wide as f32;
+        assert!(row.left >= 16.0 && row.right <= wide - 16.0, "{row:?}");
+        if wide < 600.0 {
+            assert_eq!((row.left, row.right), (16.0, wide - 16.0));
+        }
     }
 }
 

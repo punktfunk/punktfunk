@@ -95,6 +95,7 @@ fn row(shows: RowShows) -> Element {
         .find(|row| row.id.as_ref() == Some(&press))
         .cloned();
     let onclose = |()| send(RowMsg::Close);
+    let types = matches!(over, Some(Above::Tray { .. }));
     let over = over.map(|over| match over {
         Above::Actions { groups, current } => rsx! {
             Picker { groups, current, onpick: |id| send(RowMsg::Action(id)), onclose }
@@ -117,9 +118,15 @@ fn row(shows: RowShows) -> Element {
             }
         },
     });
+    // The keys stand under the rows, and what else there is over all of the page.
+    let (keys, over) = match types {
+        true => (over, None),
+        false => (None, over),
+    };
     rsx! {
         column { fill: true, grow: true, least: 0.0, onback: move |_| if asks { send(RowMsg::Close) },
             ListPage {
+                keys: rsx! { {keys} },
                 if let Some(words) = question {
                     {lead(&words)}
                 }

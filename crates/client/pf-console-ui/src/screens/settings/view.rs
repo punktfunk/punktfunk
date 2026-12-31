@@ -5,9 +5,7 @@ use super::rows::{detail, RowId, TABS};
 use super::{Field, Msg, SettingsScreen, STRIP};
 use crate::screens::home::layout::{Layout, HOME_LAYOUTS};
 use crate::screens::Ctx;
-use crate::view::kit::{
-    AtFoot, ExplainerProps, Keyboard, Looks, RowCards, Scene, SectionsPage, Typing,
-};
+use crate::view::kit::{ExplainerProps, Keyboard, Looks, RowCards, Scene, SectionsPage, Typing};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
 use pf_client_core::menu_nav::MenuDir;
@@ -93,6 +91,9 @@ pub(crate) fn page(shows: Shows) -> Element {
                 onpick: |()| send(Msg::Rows),
                 onfocus: |()| send(Msg::Strip),
                 explains,
+                keys: rsx! {
+                    Keyboard { rows: rows.clone(), typing, ontyped: |typed| send(Msg::Typed(typed)) }
+                },
                 for tab in [tab] {
                     RowCards {
                         key: "{tab}",
@@ -111,9 +112,6 @@ pub(crate) fn page(shows: Shows) -> Element {
                     }
                 }
             }
-        }
-        AtFoot {
-            Keyboard { rows, typing, ontyped: |typed| send(Msg::Typed(typed)) }
         }
     }
 }

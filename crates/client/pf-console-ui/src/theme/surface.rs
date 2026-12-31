@@ -280,9 +280,9 @@ fn frost(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, sigma: f64, k: f6
 }
 
 /// The list under a row that is out of its place, blurred as under a sheet: the row's words stand on
-/// that, and what it passes does not show through.
-pub(crate) fn under_row(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, k: f64) {
-    blurred(canvas, ui, rect, corner, SHEET_BLUR, k);
+/// that, and what it passes does not show through. `share`: how much of that blur, 0–1.
+pub(crate) fn under_row(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f64, share: f64, k: f64) {
+    blurred(canvas, ui, rect, corner, SHEET_BLUR * share, k);
 }
 
 /// Blurs what the canvas holds under a rounded rectangle, everywhere alike. The band's ramp is

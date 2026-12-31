@@ -1281,6 +1281,7 @@ impl Look<'_> {
             numbers: &[],
             lent: self.lent,
             swap: None,
+            to_sheet: self.to_sheet,
             t: self.t,
             age: self.age,
         }
