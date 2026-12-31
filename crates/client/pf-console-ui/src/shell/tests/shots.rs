@@ -1316,6 +1316,22 @@ fn quest_shots() {
     });
 }
 
+/// The store titles' pictures as files, for the captures of the apps that draw their own
+/// library: `<dir>/art/<i>.png` is title `i`'s poster, `<i>-wide.png` its wide picture.
+/// `PF_CONSOLE_STORE=<dir> cargo test -p pf-console-ui --lib -- --ignored store_art_files`.
+#[test]
+#[ignore]
+fn store_art_files() {
+    let dir = std::env::var("PF_CONSOLE_STORE").expect("set PF_CONSOLE_STORE to an output dir");
+    let fonts = crate::theme::build_fonts().unwrap();
+    std::fs::create_dir_all(format!("{dir}/art")).unwrap();
+    for (i, (title, ..)) in STORE_TITLES.iter().enumerate() {
+        let poster = store_poster(i, title, &fonts);
+        std::fs::write(format!("{dir}/art/{i}.png"), poster).unwrap();
+        std::fs::write(format!("{dir}/art/{i}-wide.png"), store_art(i, 1600, None)).unwrap();
+    }
+}
+
 /// Battlestation sits third so the focused tile has neighbours on both sides.
 fn store_hosts() -> Vec<HostRow> {
     let host = |name: &str, os: &str, octet: u8, paired: bool, online: bool| HostRow {
