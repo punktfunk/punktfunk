@@ -7,7 +7,7 @@ use crate::abr::probe::PROBE_TIMEOUT;
 use crate::abr::{Action, ClosedWindow, Tick, WindowAccumulator};
 use std::time::{Duration, Instant};
 
-pub(super) struct LossWindow {
+pub struct LossWindow {
     window: WindowAccumulator,
     /// While the user's speed test runs: when to stop waiting for the host's answer.
     burst_until: Option<Instant>,
@@ -15,7 +15,7 @@ pub(super) struct LossWindow {
 
 impl LossWindow {
     /// The delivered rate is the only figure the two unset facts go into, and nothing reads it.
-    pub(super) fn new(now: Instant) -> LossWindow {
+    pub fn new(now: Instant) -> LossWindow {
         LossWindow {
             window: WindowAccumulator::new(0, false, now),
             burst_until: None,
@@ -25,7 +25,7 @@ impl LossWindow {
     /// Take what the pump read since the last tick. The only actions are the window's report and
     /// giving up a speed test nobody answered. A window over a burst or a host rebuild closes
     /// discarded and reports nothing: neither describes the link.
-    pub(super) fn tick(&mut self, i: Inputs) -> Tick {
+    pub fn tick(&mut self, i: Inputs) -> Tick {
         let now = Instant::now();
         let mut actions = Vec::new();
         if i.gap_ms.is_some() {

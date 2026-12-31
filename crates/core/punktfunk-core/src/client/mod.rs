@@ -36,10 +36,13 @@ mod feedback;
 pub use self::feedback::FeedbackOut;
 pub(crate) mod frame_channel;
 mod frame_report;
+pub use self::frame_report::{now_us, picture_out_us, FrameReport, PtsIndex};
 pub mod health;
 mod join;
 pub use self::join::{Invite, Joined};
 pub mod library_watch;
+mod loss_window;
+pub use self::loss_window::LossWindow;
 pub mod mgmt;
 mod pad_mouse;
 mod pad_touch;
@@ -1662,14 +1665,12 @@ impl NativeClient {
     /// for the overlay's decode stage. For the frame report: call it once per frame, from any
     /// thread. A time more than a second old is not reported.
     pub fn report_picture_out(&self, frame_index: u32, decoded_ns: u64) {
-        let age_ns = crate::quic::wall_clock_ns().saturating_sub(decoded_ns);
-        if age_ns > 1_000_000_000 {
+        let Some(at_us) = picture_out_us(decoded_ns) else {
             return;
-        }
-        let at_ns = crate::stats::now_monotonic_ns().saturating_sub(age_ns);
+        };
         self.shared.report(Entry::PictureOut(FrameTime {
             index: frame_index,
-            at_us: Some(at_ns / 1_000),
+            at_us: Some(at_us),
         }));
     }
 
@@ -1928,7 +1929,7 @@ impl NativeClient {
                         .insert(f.pts_ns, f.frame_index);
                     self.shared.report(Entry::HandedToDecoder(FrameTime {
                         index: f.frame_index,
-                        at_us: Some(crate::stats::now_monotonic_ns() / 1_000),
+                        at_us: Some(now_us()),
                     }));
                 }
                 Ok(f)

@@ -6,13 +6,12 @@
 //! [`FLAG_PROBE`] filler never enters the decoder. The ABR window is
 //! assembled by [`crate::abr::feed::Feed`]: [`abr_feed`] reads what it hears
 //! and sends what it asks for. Toward a host that decides the rate there is no such feed, and
-//! [`loss_window`] counts the loss alone. [`recovery_asks`] asks for what a short frame lost.
+//! [`LossWindow`](crate::client::LossWindow) counts the loss alone. [`recovery_asks`] asks for what a short frame lost.
 
 use super::super::*;
 use super::*;
 
 mod abr_feed;
-mod loss_window;
 mod recovery_asks;
 
 /// Data-plane pump on a blocking thread. A lagging embedder's standing backlog
@@ -95,7 +94,7 @@ struct PumpLoop {
     /// the host decides the rate: no controller, no ramp and no ask exist then.
     feed: Option<crate::abr::feed::Feed>,
     /// What closes the report windows without a feed.
-    loss: loss_window::LossWindow,
+    loss: LossWindow,
     jump: JumpToLive,
     /// Loss-free OWD elevation the jump detectors tolerate (< QUEUE_HIGH,
     /// < FLUSH_LATENCY). Otherwise it reads as permanent extra latency.
@@ -341,7 +340,7 @@ impl DataPump {
     fn start_loop(&self) -> PumpLoop {
         PumpLoop {
             feed: (!self.shared.host_decides()).then(|| self.feed(Instant::now())),
-            loss: loss_window::LossWindow::new(Instant::now()),
+            loss: LossWindow::new(Instant::now()),
             jump: JumpToLive::new(),
             standing_lat: StandingLatency::new(),
             rx_gap: super::rx_gap::RxGap::new(Instant::now()),
