@@ -298,3 +298,24 @@ fn an_open_row_keeps_its_plate_where_it_stays() {
     let (all, first) = (apart(closed, open), apart(closed, first));
     assert!(all > 1000 && first * 2 < all, "{first} of {all}");
 }
+
+/// On a handheld the row is wider than its list and reaches into the columns beside that. Nothing of the
+/// page is drawn over it there: the words that explain the row lie under its blur.
+#[test]
+fn nothing_of_the_page_lies_over_an_open_row() {
+    // 1920 by 1080 px at 369 dpi, with a controller's legend under the keys.
+    let d = Dump::probe((1920, 1080), Some(1.73));
+    let (mut s, _console) = on_size(&d, false);
+    s.handle_menu(MenuEvent::Confirm);
+    draw(&mut s, &d.unseen(), &mut d.unseen().surface(), 60);
+    textprobe::begin();
+    draw(&mut s, &d.unseen(), &mut d.unseen().surface(), 1);
+    let runs = textprobe::end();
+    let row = place(&s, "lifted").expect("over the keys");
+    let on: Vec<_> = runs.iter().filter(|r| r.on.intersects(row)).collect();
+    let own = |r: &&textprobe::Run| ["Custom size", "Width"].contains(&r.text.as_str());
+    let first = on.iter().position(own).expect("its words");
+    let (under, over) = on.split_at(first);
+    assert!(under.iter().any(|r| r.text.contains("scaled")), "{under:?}");
+    assert!(over.iter().all(own), "{over:?}");
+}
