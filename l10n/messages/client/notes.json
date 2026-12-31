@@ -460,7 +460,6 @@
 	"ring_group_host": "Quick actions catalogue group: the host computer's power actions.",
 	"ring_group_shortcuts": "Quick actions catalogue group: the player's own key chords.",
 	"ring_group_empty": "Quick actions catalogue group holding only the entry that empties a slot.",
-	"ring_group_resolution": "Section header over the Resolution and Refresh rows in the quick actions sheet.",
 	"ring_end_stream": "Quick action: end the stream.",
 	"ring_end_game": "Quick action: quit the game this device launched, then the stream.",
 	"ring_disconnect_linger": "Quick action: leave the stream while the game keeps running on the host.",
