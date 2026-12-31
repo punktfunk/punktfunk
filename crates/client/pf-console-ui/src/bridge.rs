@@ -3,6 +3,7 @@
 //! Android (JNI) and Apple (C ABI) both speak it, so Kotlin and Swift encode one contract. A
 //! push that answers a command carries the command's `req` verbatim.
 
+use crate::library::LibraryShared;
 use crate::screens::EditField;
 use crate::store::PresetEntry;
 use crate::{
@@ -12,6 +13,7 @@ use crate::{
 use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, SessionPhase};
 use pf_client_core::haptics::{self, Feel, Hands};
+use pf_client_core::library::ArtKind;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, PadBattery, PadInfo, PadLink};
 use pf_client_core::trust::{KnownHosts, Settings};
 use punktfunk_core::config::GamepadPref;
@@ -774,6 +776,38 @@ pub fn apply_push(
     applied.map(|()| Routed::Done)
 }
 
+/// The wide pictures and logos that pages have asked for since the last call, the most wanted
+/// first, as `[{"id", "kind"}]`; `None` when there are none. `kind` is the title's art field that
+/// serves it: `hero`, `header` or `logo`. The host answers each with [`push_picture`].
+pub fn picture_asks(library: &LibraryShared) -> Option<String> {
+    let asks: Vec<_> = (library.take_picture_asks().into_iter())
+        .filter_map(|(id, kind)| {
+            let field = picture_field(kind)?;
+            Some(serde_json::json!({ "id": id, "kind": field }))
+        })
+        .collect();
+    (!asks.is_empty()).then(|| serde_json::Value::from(asks).to_string())
+}
+
+/// The answer to one of [`picture_asks`]: the picture, encoded. Empty where there is none. A
+/// `kind` that names no art field is dropped.
+pub fn push_picture(library: &LibraryShared, id: &str, kind: &str, bytes: Vec<u8>) {
+    let kinds = [ArtKind::Wide, ArtKind::Header, ArtKind::Logo];
+    if let Some(kind) = (kinds.into_iter()).find(|k| picture_field(*k) == Some(kind)) {
+        library.push_picture(id, kind, Some(bytes).filter(|b| !b.is_empty()));
+    }
+}
+
+/// The art field a page's ask of `kind` is served by. A cover comes unasked.
+fn picture_field(kind: ArtKind) -> Option<&'static str> {
+    match kind {
+        ArtKind::Cover => None,
+        ArtKind::Wide => Some("hero"),
+        ArtKind::Header => Some("header"),
+        ArtKind::Logo => Some("logo"),
+    }
+}
+
 fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Option<T> {
     match serde_json::from_str(json) {
         Ok(v) => Some(v),
@@ -1299,6 +1333,32 @@ mod tests {
         assert_eq!(push(sample.clone()), Some(PadSessionPhase::Live { leave }));
         let ended = serde_json::json!({"req": sample["req"], "phase": null});
         assert_eq!(push(ended), None);
+    }
+
+    /// Each ask leaves once, named by its art field. The answer comes back under that name: bytes,
+    /// or none for a picture the host does not have. An unknown name answers nothing.
+    #[test]
+    fn a_picture_ask_is_answered_under_its_art_field() {
+        use ArtKind::{Header, Logo, Wide};
+        let library = LibraryShared::default();
+        assert_eq!(picture_asks(&library), None, "no page yet");
+        let lacks = [Wide, Header, Logo].map(|kind| ("a".to_string(), kind));
+        library.ask_pictures(lacks.to_vec());
+        let asks: serde_json::Value =
+            serde_json::from_str(&picture_asks(&library).unwrap()).unwrap();
+        let want =
+            ["hero", "header", "logo"].map(|kind| serde_json::json!({"id": "a", "kind": kind}));
+        assert_eq!(asks, serde_json::json!(want));
+        assert_eq!(picture_asks(&library), None, "taken once");
+        push_picture(&library, "a", "hero", b"wide".to_vec());
+        push_picture(&library, "a", "logo", Vec::new());
+        push_picture(&library, "a", "portrait", b"cover".to_vec());
+        push_picture(&library, "b", "hero", b"unasked".to_vec());
+        let bytes = |kind| library.take_picture("a", kind);
+        assert_eq!(bytes(Wide).flatten().as_deref(), Some(&b"wide"[..]));
+        assert_eq!(bytes(Logo), Some(None), "the host has none");
+        assert_eq!(bytes(Header), None, "still out");
+        assert_eq!(library.take_picture("b", Wide), None);
     }
 
     /// A failed dial reads as core's outcome: a known refusal by its reason, a token this build
