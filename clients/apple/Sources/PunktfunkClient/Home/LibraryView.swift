@@ -1337,7 +1337,7 @@ struct LibraryView: View {
     /// library a source that fails every URL, so its posters settle on placeholders.
     private func cannedArt() -> (any LibraryArtSource)? {
         #if DEBUG
-        if shotPhase != nil { return ShotPosterArt.source }
+        if shotPhase != nil { return ShotShelf.art }
         #endif
         if DemoMode.isDemo(host) { return DemoMode.art }
         if let fake = ProcessInfo.processInfo.environment["PUNKTFUNK_FAKE_LIBRARY"], !fake.isEmpty {
