@@ -52,7 +52,7 @@ class ConsoleFetchArtTest {
         val posters = { id: String -> listOf("https://art.example/$id/portrait", "https://art.example/$id/header") }
         val disk = HashMap<String, String>()
         val fromDisk = listOf("a", "b", "c").map { cover(it, posters(it), http, offline = true, disk) != null }
-        assertEquals("b's header stands in, c has nothing on disk", listOf(true, true, false), fromDisk)
+        assertEquals("b's header on disk is no cover, c has nothing there", listOf(true, false, false), fromDisk)
         assertEquals("the disk pass asks no host", 0, asked)
         assertNull("a's own poster came from disk", cover("a", posters("a"), http, offline = false, disk))
         assertEquals(0, asked)
