@@ -20,9 +20,6 @@ use skia_safe::{Canvas, RRect, Rect};
 #[cfg(test)]
 use std::cell::RefCell;
 
-/// The least inset of the title and the hints from the card's edge, dp: on the edge of what the
-/// rows under them hold.
-const WORDS_INSET: f64 = 20.0;
 /// A wrapped title's line step, in the title's size.
 const TITLE_LEADING: f64 = 1.25;
 /// From the top of a title's line to its capitals, dp, a whole number: `0.5 - HALF_CAP` of its size.
@@ -56,6 +53,8 @@ pub enum Look {
 pub enum Shape {
     /// Rows, [`space::LIST_INSET`] in.
     Rows,
+    /// The same, where each row starts with a large mark.
+    Marks,
     /// Tiles, or a map's cells, [`space::SHEET_INSET`] in.
     Tiles,
     /// Anything else, a card's inset in ([`space::CARD_INSET`]).
@@ -68,7 +67,7 @@ impl Shape {
     /// The inset, dp.
     pub(crate) fn inset(self) -> f64 {
         match self {
-            Shape::Rows | Shape::Menu => space::LIST_INSET,
+            Shape::Rows | Shape::Marks | Shape::Menu => space::LIST_INSET,
             Shape::Tiles => space::SHEET_INSET,
             Shape::Card => space::CARD_INSET,
         }
@@ -77,14 +76,18 @@ impl Shape {
     /// The card's corner, dp.
     pub fn corner(self) -> f64 {
         match self {
-            Shape::Rows | Shape::Tiles | Shape::Card => corner::SHEET,
+            Shape::Rows | Shape::Marks | Shape::Tiles | Shape::Card => corner::SHEET,
             Shape::Menu => corner::CARD,
         }
     }
 
-    /// The title's and the hints' inset from the card's edge, dp.
+    /// The title's and the hints' inset from the card's edge, dp: where the words of its rows start, or
+    /// their marks.
     fn words(self) -> f64 {
-        self.inset().max(WORDS_INSET)
+        match self {
+            Shape::Rows | Shape::Menu => space::LIST_INSET + space::ROW_PAD,
+            Shape::Marks | Shape::Tiles | Shape::Card => space::CARD_INSET,
+        }
     }
 }
 

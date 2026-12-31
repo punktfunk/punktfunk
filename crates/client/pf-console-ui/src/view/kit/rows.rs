@@ -20,8 +20,7 @@ use crate::widgets::{self, ROW_RISE};
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Color4f, RRect, Rect};
 
-/// A row's sides to its words, and between its parts, design units.
-pub(super) const ROW_PAD: f64 = 14.0;
+pub(super) use crate::theme::space::ROW_PAD;
 /// The mark's box at the start of a row.
 const ICON: f64 = 20.0;
 /// An arrow of a stepper, and between it and the value.

@@ -382,14 +382,14 @@ fn page_hosts(_: ()) -> Element {
         Sheet {
             title: "Hosts",
             width: 460.0,
-            shape: Shape::Rows,
+            shape: Shape::Marks,
             place: Place::Hung,
             clear: 24.0,
             onclose: |()| {},
             column { fill: true, gap: space::LIST_ROW_GAP,
                 SheetRow { mark: Mark("L"), name: "Living Room PC", state: "Online", word: "In use", end: End::Check }
                 SheetRow { mark: Mark("O"), name: "Office Tower", state: "Asleep · wakes when you use it", resting: true, chosen: true }
-                Heading { words: "Found on this network", inside: true }
+                Heading { words: "Found on this network", inside: true, marks: true }
                 SheetRow { mark: Mark("S"), name: "steambox", state: "Not paired yet", end: End::Opens }
                 Divider {}
                 SheetRow { mark: Mark("+"), name: "Add a host", state: "By address or code", end: End::Opens, off: true }
@@ -719,7 +719,7 @@ fn One(kind: &'static str) -> Element {
             rsx! { column { Pairs { pairs: vec![("Address".to_owned(), long.to_owned())] } } }
         }
         "heading" => {
-            rsx! { column { Heading { words: "On this device" } Heading { words: "Found on this network", inside: true } } }
+            rsx! { column { Heading { words: "On this device" } Heading { words: "Found on this network", inside: true, marks: true } } }
         }
         "explainer" => {
             rsx! { column { Explainer { title: "Home layout", words: "Picture fills Home with the picture of the title in focus. Rows keeps your background." } } }
@@ -757,7 +757,7 @@ fn One(kind: &'static str) -> Element {
             Sheet {
                 title: "Hosts",
                 width: 460.0,
-                shape: Shape::Rows,
+                shape: Shape::Marks,
                 place: Place::Hung,
                 clear: 24.0,
                 onclose: |()| {},
