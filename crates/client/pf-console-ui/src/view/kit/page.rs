@@ -1206,7 +1206,9 @@ impl Painter for Said {
 }
 
 /// What stands at the foot of a page for a while, as a keyboard. It lies over the page, which keeps its
-/// size: so nothing on it moves aside, and nothing cuts the focus plate on its way to it or back.
+/// size: so nothing on it moves aside, and nothing cuts the focus plate on its way to it or back. It is
+/// drawn after what of the page stands over the shell's trays, so the sections and the explainer lie
+/// under it too.
 #[component]
 pub(crate) fn AtFoot(
     /// How far right of the page's middle it has its own, design units.
@@ -1217,7 +1219,7 @@ pub(crate) fn AtFoot(
     // Space at one side moves the middle of the rest by half of it.
     let [left, right] = [off, -off].map(|off| (2.0 * off).max(0.0));
     rsx! {
-        column { pin: OVER,
+        column { pin: OVER, over: true,
             row { fill: true, grow: true, least: 0.0,
                 column { width: left }
                 column { grow: true, least: 0.0,
