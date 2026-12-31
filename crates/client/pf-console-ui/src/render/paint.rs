@@ -1295,11 +1295,20 @@ impl<'a> Walk<'a> {
         let air = (PLATE_AIR * self.k) as f32;
         let past = |hidden: f32| if hidden > 0.5 { 0.0 } else { air };
         let blurs = crate::blur::active();
-        let runs_on = s.under.is_some() && self.covered <= 0.0;
+        // How far it runs on. Its ends come in from outside the canvas as a modal node comes, and are
+        // soft from there on: the trays give way to that node.
+        let out = s.under.map_or(0.0, |_| 1.0 - self.covered);
+        let deep = if out < 1.0 { s.soft } else { 0.0 };
         let tree = self.get(self.root).rect.with_offset(view.at);
         let more = |at_side: bool| if at_side { tree.width() * BESIDE } else { 0.0 };
         let (left, right) = (rect.left <= tree.left, rect.right >= tree.right);
         let all = self.canvas.local_clip_bounds().unwrap_or(rect);
+        let shows = Rect::from_ltrb(
+            rect.left,
+            rect.top + (all.top.min(rect.top - air) - deep - rect.top) * out,
+            rect.right,
+            rect.bottom + (all.bottom.max(rect.bottom + air) + deep - rect.bottom) * out,
+        );
         let mut clip = match s.axis {
             Axis::Vertical if s.page.is_some() => {
                 let top = match blurs {
@@ -1310,17 +1319,11 @@ impl<'a> Walk<'a> {
                 let (left, right) = (air.max(more(left)), air.max(more(right)));
                 Rect::from_ltrb(rect.left - left, top, rect.right + right, bottom)
             }
-            Axis::Vertical if runs_on => Rect::from_ltrb(
-                rect.left - air,
-                all.top.min(rect.top - air),
-                rect.right + air,
-                all.bottom.max(rect.bottom + air),
-            ),
             Axis::Vertical => Rect::from_ltrb(
                 rect.left - air,
-                rect.top - past(offset),
+                shows.top - past(offset) * (1.0 - out),
                 rect.right + air,
-                rect.bottom + past(max - offset),
+                shows.bottom + past(max - offset) * (1.0 - out),
             ),
             Axis::Horizontal if s.beyond.is_some() => {
                 let more = s.beyond.unwrap_or(0.0) * self.k as f32;
@@ -1440,12 +1443,12 @@ impl<'a> Walk<'a> {
                 _ if blurs => inside(),
                 _ => soft_scroll(canvas, ui, clip, clip, (offset, max), k, inside),
             },
-            Axis::Vertical if runs_on => inside(),
+            Axis::Vertical if out >= 1.0 => inside(),
             Axis::Vertical if s.deep.is_some() => {
-                soft_inside(canvas, rect, (offset, max), s.soft.max(1.0), inside);
+                soft_inside(canvas, shows, (offset, max), s.soft.max(1.0), inside);
             }
             Axis::Vertical => {
-                soft_scroll_by(canvas, ui, clip, rect, (offset, max), soft, k, inside);
+                soft_scroll_by(canvas, ui, clip, shows, (offset, max), soft, k, inside);
             }
             Axis::Horizontal if s.tight.is_some() => {
                 let band = Rect::from_ltrb(rect.left, clip.top, rect.right, clip.bottom);
