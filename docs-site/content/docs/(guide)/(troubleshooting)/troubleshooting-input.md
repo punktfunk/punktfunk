@@ -19,13 +19,13 @@ controller. The page lights up everything that reaches the host.
 
    | App | Where |
    |---|---|
-   | Controller interface | **Controllers** → **Test controller**, below the controller |
+   | Controller interface, except on Samsung TV and in the browser | **Controllers** → **Test controller**, below the controller |
    | Mac, iPhone, iPad, Apple TV | **Settings** → **Controllers** → **Test controller…** |
    | Android | **Settings** → **Connected controllers** → **Test inputs** |
 
    If the test shows nothing either, connect the controller to the device again. On Android, the
-   controller interface also has a **Not showing?** card. It lists the access that some controllers
-   need.
+   controller interface also has **Not showing?**, below **Add a controller**. It lists the access
+   that some controllers need.
 2. On Linux and Windows, click the picture. The app sends a controller only while its window is in
    front and has [captured your input](/docs/shortcuts#getting-your-input-back).
 3. Check that **Forward controllers** is on in the app's settings under **Controllers**. The row
