@@ -50,10 +50,21 @@ fun mgmtBase(address: String, port: Int): String {
     return if (':' in bare) "https://[$bare]:$port" else "https://$bare:$port"
 }
 
-/** Cover-art URLs. Steam art arrives as host-relative proxy paths, resolved to absolute by [LibraryClient]. */
-data class Artwork(val portrait: String?, val header: String?, val hero: String?) {
+/**
+ * A title's pictures, by URL. Steam art arrives as host-relative proxy paths, resolved to absolute
+ * by [LibraryClient]. [logo] is the title's name on a transparent background, so it is no poster.
+ */
+data class Artwork(val portrait: String?, val header: String?, val hero: String?, val logo: String? = null) {
     /** Poster preference for a 2:3 tile: portrait capsule → header → hero (near-universal fallbacks). */
     val posterCandidates: List<String> get() = listOfNotNull(portrait, header, hero)
+
+    /** In the host's keys, each only when the host names that picture. */
+    fun toJson(): JSONObject = JSONObject().apply {
+        portrait?.let { put("portrait", it) }
+        header?.let { put("header", it) }
+        hero?.let { put("hero", it) }
+        logo?.let { put("logo", it) }
+    }
 }
 
 /** One title's play numbers, in the host's keys (`GameEntry.stats`). */
@@ -949,6 +960,7 @@ object LibraryClient {
                         portrait = resolveArt(str(art, "portrait"), base),
                         header = resolveArt(str(art, "header"), base),
                         hero = resolveArt(str(art, "hero"), base),
+                        logo = resolveArt(str(art, "logo"), base),
                     ),
                     role = str(o, "role"),
                     icon = str(o, "icon"),

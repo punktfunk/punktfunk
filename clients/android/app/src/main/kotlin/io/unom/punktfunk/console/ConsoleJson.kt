@@ -413,7 +413,10 @@ internal object ConsoleJson {
     fun libraryGames(req: JSONObject, games: List<GameEntry>): String =
         JSONObject().put("req", req).put("games", JSONArray(games.map(::libraryGame))).toString()
 
-    /** One `LibraryGame`, as [libraryGames] writes each. `age_ratings` is written only when the title has some. */
+    /**
+     * One `LibraryGame`, as [libraryGames] writes each. `age_ratings` and `art` are written only
+     * when the title has some. The console asks for a wide picture or a logo only by `art`.
+     */
     private fun libraryGame(g: GameEntry): JSONObject = JSONObject()
         .put("id", g.id)
         .put("title", g.title)
@@ -430,6 +433,7 @@ internal object ConsoleJson {
         .apply {
             if (g.ageRatings.isNotEmpty()) put("age_ratings", AgeRating.toJson(g.ageRatings))
             g.overrides?.let { put("overrides", it.toJson()) }
+            g.art.toJson().takeIf { it.length() > 0 }?.let { put("art", it) }
         }
 
     /** The answer to `ConsoleCmd::FetchHidden`, as the console's `HiddenAnswer`: the titles, or [why] it failed. */

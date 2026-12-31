@@ -156,6 +156,14 @@ class ConsoleBridgeVectorTest {
             overrides = GameOverrides(name = "1080p60 DualSense", lines = 1080, hz = 60, gamepad = "dualsense"),
         )
         assertWrites("GamesPush", 1, ConsoleJson.libraryGames(fetch, listOf(cyberpunk)))
+        val portal = GameEntry(
+            "steam:620", "steam", "Portal 2",
+            Artwork(
+                portrait = "https://10.0.0.2:47990/p.jpg", header = "https://cdn.example/w.jpg",
+                hero = "https://10.0.0.2:47990/h.jpg", logo = "https://cdn.example/l.png",
+            ),
+        )
+        assertWrites("GamesPush", 2, ConsoleJson.libraryGames(fetch, listOf(portal)))
         val downloads = listOf(
             Download(
                 "steam:570", "downloading", doneBytes = 1_048_576, totalBytes = 4_194_304,

@@ -815,6 +815,7 @@ object SkiaConsole {
                 val held = heldCmds
                 if (held != null) held.add(cmds) else runCommands(cmds)
             }
+            ev.has("pictures") -> answerPictureAsks(ev.getJSONArray("pictures"))
             ev.has("action") -> onAction(ev.get("action"))
             ev.has("feel") -> onFeel?.invoke(Feel.from(ev.getJSONObject("feel")))
             ev.has("edit_text") -> systemEntry = SystemEntry.from(ev.getJSONObject("edit_text"))

@@ -121,6 +121,17 @@ class LibraryClientTest {
     }
 
     @Test
+    fun a_title_carries_each_picture_the_host_names() {
+        val art = """{"portrait":"/p","header":"/w","hero":"https://cdn.example/h.jpg","logo":"/l"}"""
+        val walked = LibraryClient.walkPages("https://h:47990") {
+            200 to """{"items":[{"id":"a","store":"custom","title":"a","art":$art}],"total":1,"platforms":[]}"""
+        } as LibraryClient.Walk.Done
+        val want = Artwork("https://h:47990/p", "https://h:47990/w", "https://cdn.example/h.jpg", "https://h:47990/l")
+        assertEquals(want, walked.games.single().art)
+        assertEquals("a logo is no poster", listOf(want.portrait, want.header, want.hero), want.posterCandidates)
+    }
+
+    @Test
     fun a_game_carries_the_hosts_overrides_and_an_older_host_none() {
         val body = """{"items":[
             {"id":"steam:1","store":"steam","title":"A","art":{},

@@ -11,7 +11,6 @@ use crate::sides::{side_id, PunktfunkSides};
 use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{OverlayAction, SessionPhase};
 use pf_client_core::haptics::{self, Feel};
-use pf_client_core::library::ArtKind;
 use pf_client_core::sides::board::Board;
 use pf_client_core::sides::{MapAction, Who};
 use pf_console_ui::bridge::{self, CreateOptions, Event, MenuCode, Pads, Published, Push, Routed};
@@ -1048,27 +1047,8 @@ pub unsafe extern "C" fn punktfunk_console_picture_asks(c: *const PunktfunkConso
         let Some(c) = (unsafe { c.as_ref() }) else {
             return std::ptr::null_mut();
         };
-        let asks: Vec<_> = (c.handles.library.take_picture_asks().into_iter())
-            .filter_map(|(id, kind)| {
-                let field = picture_field(kind)?;
-                Some(serde_json::json!({ "id": id, "kind": field }))
-            })
-            .collect();
-        if asks.is_empty() {
-            return std::ptr::null_mut();
-        }
-        out_string(serde_json::Value::from(asks).to_string())
+        bridge::picture_asks(&c.handles.library).map_or(std::ptr::null_mut(), out_string)
     })
-}
-
-/// The art field a page's ask of `kind` is served by. A cover comes unasked.
-fn picture_field(kind: ArtKind) -> Option<&'static str> {
-    match kind {
-        ArtKind::Cover => None,
-        ArtKind::Wide => Some("hero"),
-        ArtKind::Header => Some("header"),
-        ArtKind::Logo => Some("logo"),
-    }
 }
 
 /// The answer to one of `punktfunk_console_picture_asks`: the picture, encoded, or `len` 0 where
@@ -1091,14 +1071,10 @@ pub unsafe extern "C" fn punktfunk_console_picture(
         else {
             return;
         };
-        let kinds = [ArtKind::Wide, ArtKind::Header, ArtKind::Logo];
-        let Some(kind) = (kinds.into_iter()).find(|k| picture_field(*k) == Some(kind)) else {
-            return;
-        };
         // SAFETY: `len` readable bytes per the contract, where there are any.
         let bytes = (!bytes.is_null() && len > 0)
             .then(|| unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec());
-        c.handles.library.push_picture(id, kind, bytes);
+        bridge::push_picture(&c.handles.library, id, kind, bytes.unwrap_or_default());
     })
 }
 
