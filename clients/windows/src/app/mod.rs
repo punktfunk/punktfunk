@@ -757,13 +757,13 @@ impl Component for Shell {
             Msg::Unlock(u) => self.unlock = u,
             Msg::TakeOver(t) => self.take_over = t,
             Msg::Devices => self.settings_rev += 1,
-            Msg::Link(url) => route_link(
-                &self.svc(),
-                &url,
-                &self.screen,
-                &self.set(Msg::LinkConfirm),
-                &self.set(|()| Msg::Reload),
-            ),
+            Msg::Link(url) => {
+                let reload = self.set(|()| Msg::Reload);
+                // The question stands before the next message: a controller's opens the console.
+                if let Some(step) = route_link(&self.svc(), &url, &self.screen, &reload) {
+                    self.link_confirm = Some(step);
+                }
+            }
             Msg::LinkConfirm(p) => self.link_confirm = p,
             Msg::Pads(n) => {
                 // Controller-optimized UI, on each change of the count. While a connect, a
@@ -1328,9 +1328,8 @@ fn route_link(
     svc: &Svc,
     url: &str,
     screen_now: &Screen,
-    set_link_confirm: &AsyncSetState<Option<Box<LinkStep>>>,
     reload: &AsyncSetState<()>,
-) {
+) -> Option<Box<LinkStep>> {
     let (ctx, set_screen, set_status) = (&svc.ctx, &svc.set_screen, &svc.set_status);
     let hold = |msg: String| {
         tracing::info!(%msg, "deep link refused");
@@ -1344,8 +1343,14 @@ fn route_link(
     let running = ctx.shared.session.lock().unwrap().is_running();
     let link = match rules::gate_link(url, screen_now, running) {
         LinkGate::Plan(l) => l,
-        LinkGate::Refuse(msg) => return refuse(msg),
-        LinkGate::Hold(msg) => return hold(msg),
+        LinkGate::Refuse(msg) => {
+            refuse(msg);
+            return None;
+        }
+        LinkGate::Hold(msg) => {
+            hold(msg);
+            return None;
+        }
     };
     let settings = ctx.settings.lock().unwrap().clone();
     let (known, presets) = (KnownHosts::load(), PresetsFile::load());
@@ -1354,7 +1359,7 @@ fn route_link(
             dial_link(svc, req, wake, reload)
         }
         Ok(step @ (LinkStep::Connect { .. } | LinkStep::Join(_))) => {
-            set_link_confirm.call(Some(Box::new(step)))
+            return Some(Box::new(step));
         }
         Ok(LinkStep::Pair(req)) => {
             set_status.call(client::link_unpaired_host(&req.host.name));
@@ -1370,6 +1375,7 @@ fn route_link(
         Ok(LinkStep::Unsupported(route)) => refuse(client::link_route_unsupported(route.as_str())),
         Err(e) => refuse(e.message()),
     }
+    None
 }
 
 /// Starts a link's connect as a tile click does, so a link gets the tile's wake, trust and error
