@@ -345,6 +345,14 @@ class ScreenshotTest {
     @Config(sdk = [36], qualifiers = "w1280dp-h800dp-xhdpi")
     fun tablet10LibraryLandscape() = shootRoot("library-landscape", device = "tablet10") { TouchLibraryScene() }
 
+    // The store's tablet library at a Galaxy Tab S9 Ultra's size: 1480×924 dp at xhdpi is its
+    // 2960×1848 px panel.
+    @Test
+    @Config(sdk = [36], qualifiers = "w1480dp-h924dp-xhdpi")
+    fun galaxyTabLibrary() = shootRoot("library", statusBar = false, device = "galaxytab") {
+        ShotStatusFrame(handleOver = true) { TouchLibraryScene() }
+    }
+
     // The picture alone at a 16:10 tablet's size, for a store frame on a rendered tablet.
     @Test
     @Config(sdk = [36], qualifiers = "w1280dp-h800dp-xhdpi")

@@ -134,9 +134,15 @@ internal fun ShotTheme(content: @Composable () -> Unit) {
  * geometry real insets produce. [bar] approximates a Pixel's tall bar (151 px on a 1344×2992
  * Pixel 8 Pro, 50 dp at its default 480 dpi) on the 360 dp canvas. [handle] adds the gesture
  * handle's 24 dp under a scene that ends in the tab bar, in the bar's colour as the bar draws it.
+ * [handleOver] lays the handle over a scene that runs to the bottom edge, as beside a tablet's rail.
  */
 @Composable
-internal fun ShotStatusFrame(bar: Dp = 40.dp, handle: Boolean = false, content: @Composable () -> Unit) {
+internal fun ShotStatusFrame(
+    bar: Dp = 40.dp,
+    handle: Boolean = false,
+    handleOver: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
             Modifier.fillMaxWidth().height(bar).padding(horizontal = 28.dp),
@@ -169,20 +175,23 @@ internal fun ShotStatusFrame(bar: Dp = 40.dp, handle: Boolean = false, content: 
                 )
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            content()
+            if (handleOver) HandlePill(Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp))
+        }
         if (handle) {
             Box(
                 Modifier.fillMaxWidth().height(24.dp).background(NavigationBarDefaults.containerColor),
                 contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    Modifier.size(108.dp, 4.dp)
-                        .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.9f), CircleShape),
-                )
-            }
+            ) { HandlePill() }
         }
     }
 }
+
+@Composable
+private fun HandlePill(modifier: Modifier = Modifier) = Box(
+    modifier.size(108.dp, 4.dp).background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.9f), CircleShape),
+)
 
 /** A representative non-default settings state, shared by the settings scenes. */
 private val SHOT_SETTINGS = Settings(

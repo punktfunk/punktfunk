@@ -129,9 +129,10 @@ internal fun HostPageScene() {
 
 /** Minutes since each of the shelf's first seven titles was played, and hours played. */
 private val PLAYED =
-    listOf(180 to 41, 20 to 14, 22 * 60 to 18, 50 * 60 to 31, 75 * 60 to 63, 120 * 60 to 9, 170 * 60 to 6)
+    listOf(180 to 41, 20 to 14, 22 * 60 to 18, 50 * 60 to 31, 75 * 60 to 63, 120 * 60 to 9, 170 * 60 to 6) +
+        listOf(220 * 60 to 22, 290 * 60 to 4, 340 * 60 to 12)
 
-/** The mock shelf with what the host records about playing it: seven played, one of them up. */
+/** The mock shelf with what the host records about playing it: ten played, one of them up. */
 private fun playedGames() = shotGames().mapIndexed { i, game ->
     val hour = 3_600_000L
     val (ago, hours) = PLAYED.getOrNull(i) ?: return@mapIndexed game
@@ -160,7 +161,7 @@ internal fun TouchLibraryScene(up: Boolean = false) {
             onLink = { _, _ -> },
             favorites = setOf(
                 "heroic:neon", "steam:tide", "steam:velvet", "gog:lamplighter", "steam:ferry", "heroic:salt",
-                "steam:tin",
+                "steam:tin", "steam:orchard", "custom:moss", "steam:rivers",
             ),
             desktops = listOf(DesktopTile(LIVING, online = true), DesktopTile(OFFICE)),
             header = { ShelfChips(shelves, LIVING.id) {} },
