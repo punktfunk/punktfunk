@@ -462,6 +462,9 @@ There are two versions of **Automatic**, and a stream uses one of them:
 The [advanced statistics](/docs/stats-advanced#what-sets-the-bitrate) show what sets the bitrate. With
 the new Automatic they also say when the network, the encoder or the decoder can't hold a fixed bitrate.
 
+Depending on the graphics card and the stream, the new Automatic stops spending bits on a picture once
+more of them would no longer show. A fixed bitrate spends everything.
+
 ## Multiple devices at once
 
 A host streams to four devices at once. A fifth waits until one of those streams ends. The limit

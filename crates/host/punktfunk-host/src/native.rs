@@ -2168,7 +2168,7 @@ async fn wire_session(
         shared.record = begin_record(n, device, shared.decided.clone());
     }
     #[cfg(test)]
-    tests::wired(&stream_ends.caps, &shared);
+    tests::wired(&stream_ends.caps, &shared, &n.terms);
     // Shard renegotiation only if `Hello::max_shard_payload` and not PyroWave (PyroWave pins
     // the Welcome value for the session; a mid-stream re-key would desync). Not for a browser
     // either: the driver's targets are UDP-over-IP maths, and a WebTransport datagram also

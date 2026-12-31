@@ -271,9 +271,11 @@ pub(crate) fn open(
                 p.single_reference,
                 knobs,
             ) {
-                Ok(e) => {
+                Ok(mut e) => {
+                    e.set_min_qp(p.min_qp);
                     tracing::info!(
                         codec = ?codec,
+                        min_qp = e.least_qp().unwrap_or(0),
                         "Linux Vulkan Video encode (real RFI via DPB reference slots) — \
                          set PUNKTFUNK_VULKAN_ENCODE=0 for VAAPI"
                     );
@@ -384,6 +386,7 @@ fn open_nvenc(p: &OpenParams, knobs: &Knobs) -> Result<Box<dyn Encoder>> {
             knobs,
         )?;
         enc.set_single_reference(p.single_reference);
+        enc.set_min_qp(p.min_qp);
         Ok(Box::new(enc) as Box<dyn Encoder>)
     }
     #[cfg(not(feature = "nvenc"))]
@@ -1346,6 +1349,7 @@ mod tests {
             slices: 4,
             single_reference: false,
             full_range: true,
+            min_qp: Default::default(),
         }
     }
 
@@ -1422,6 +1426,107 @@ mod tests {
         let (enc, backend) = open(&auto, &p, &Knobs::from_env()).expect("open");
         assert_eq!(backend, "vaapi-native");
         assert!(enc.caps().supports_rfi && auto.anchors_a_loss(p.codec));
+    }
+
+    /// The bytes of half a second with more rate than it needs, and the encoder that opened.
+    /// `PUNKTFUNK_ENCODER` and `PUNKTFUNK_RENDER_NODE` pick it.
+    fn easy_stream(
+        codec: Codec,
+        bit_depth: u8,
+        hdr: bool,
+        min_qp: crate::MinQp,
+    ) -> (usize, &'static str) {
+        use pf_frame::{CapturedFrame, FramePayload};
+        let resolved = Resolved::new(ResolveInputs::current());
+        let p = OpenParams {
+            width: 1280,
+            height: 720,
+            fps: 60,
+            bitrate_bps: 400_000_000,
+            bit_depth,
+            hdr,
+            format: if hdr {
+                PixelFormat::X2Rgb10
+            } else {
+                PixelFormat::Bgrx
+            },
+            min_qp,
+            ..params(codec)
+        };
+        let (mut enc, backend) = open(&resolved, &p, &Knobs::from_env()).expect("open");
+        let mut total = 0;
+        for i in 0..30 {
+            let mut picture = crate::smoke_pattern::scroll_pattern(1280, 720, i as usize);
+            if hdr {
+                for px in picture.chunks_exact_mut(4) {
+                    let [b, g, r] = [px[0], px[1], px[2]].map(u32::from);
+                    px.copy_from_slice(&(r << 22 | g << 12 | b << 2).to_le_bytes());
+                }
+            }
+            let frame = CapturedFrame {
+                provenance: Default::default(),
+                width: p.width,
+                height: p.height,
+                pts_ns: u64::from(i) * 16_666_667,
+                format: p.format,
+                payload: FramePayload::Cpu(picture),
+                cursor: None,
+            };
+            enc.submit_indexed(&frame, i).expect("submit");
+            if i == 29 {
+                enc.flush().expect("flush");
+            }
+            while let Some(au) = enc.poll().expect("poll") {
+                total += au.data.len();
+            }
+        }
+        (total, backend)
+    }
+
+    /// The minimum QP reaches the encoder that opened: a stream with more rate than it needs gets
+    /// smaller at Auto, where Auto has a number, and smaller again at 24. VAAPI takes none.
+    #[test]
+    #[ignore = "needs an NVIDIA GPU with NVENC, or an AMD GPU"]
+    fn a_minimum_qp_shrinks_an_easy_stream() {
+        use crate::MinQp;
+        for (codec, depth, hdr, nvenc, amd) in [
+            (Codec::H264, 8, false, 7, 0),
+            (Codec::H265, 8, false, 5, 0),
+            (Codec::H265, 10, false, 14, 14),
+            (Codec::H265, 10, true, 8, 8),
+        ] {
+            let (off, backend) = easy_stream(codec, depth, hdr, MinQp::Off);
+            let least = if backend == "nvenc" { nvenc } else { amd };
+            let [auto, at_least, at_24] = [MinQp::Auto, MinQp::At(least), MinQp::At(24)]
+                .map(|min_qp| easy_stream(codec, depth, hdr, min_qp).0);
+            let what = format!("{backend} {codec:?} {depth}-bit, HDR {hdr}");
+            eprintln!("{what}: off {off}, auto {auto}, {least} {at_least}, 24 {at_24} bytes");
+            assert_eq!(auto, at_least, "{what}");
+            if backend == "vaapi-native" {
+                assert_eq!(at_24, off, "{what}");
+            } else {
+                assert_eq!(auto < off, least > 0, "{what}");
+                assert!(at_24 < auto, "{what}");
+            }
+        }
+    }
+
+    /// NVENC holds AV1 at AV1's own minimum in 10-bit alone, whatever number the other codecs
+    /// were given. HDR has the lower one, so its stream is the larger.
+    #[test]
+    #[ignore = "needs an NVIDIA GPU that encodes AV1"]
+    fn nvenc_av1_keeps_its_own_minimum() {
+        use crate::MinQp;
+        let [_, sdr, pq] = [(8, false), (10, false), (10, true)].map(|(depth, hdr)| {
+            let [(off, backend), (auto, _), (at_24, _)] = [MinQp::Off, MinQp::Auto, MinQp::At(24)]
+                .map(|min_qp| easy_stream(Codec::Av1, depth, hdr, min_qp));
+            let what = format!("{depth}-bit, HDR {hdr}");
+            eprintln!("{backend} AV1 {what}: off {off}, auto {auto}, 24 {at_24} bytes");
+            assert_eq!((backend, auto), ("nvenc", at_24));
+            assert_eq!(auto < off, depth == 10, "{what}");
+            auto
+        });
+        assert!(pq > sdr * 5 / 4, "SDR {sdr}, HDR {pq} bytes");
     }
 
     /// A `vulkan` pin on an NVIDIA GPU offers HEVC and AV1, whose sessions open there and

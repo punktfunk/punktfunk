@@ -605,6 +605,8 @@ pub(in crate::native) struct SessionTerms {
     pub(in crate::native) pyrowave_bpp: f64,
     /// `PUNKTFUNK_PYROWAVE_MAX_MBPS`, kbps, over every PyroWave pin of the session.
     pub(in crate::native) pyrowave_max_kbps: Option<u32>,
+    /// The minimum QP of [`SessionKnobs::min_qp`]. `plan_for` says which sessions take it.
+    pub(in crate::native) min_qp: crate::encode::MinQp,
     /// H.264/HEVC slices per frame ([`crate::session_plan::client_slices`]); 1 = single-slice.
     /// Amlogic decoders (Chromecast with Google TV) are reported to wedge on multi-slice.
     pub(in crate::native) slices: u32,
@@ -985,6 +987,7 @@ pub(super) async fn negotiate(
         studio_asked,
         pyrowave_bpp,
         pyrowave_max_kbps: n.knobs.pyrowave_max_kbps,
+        min_qp: n.knobs.min_qp,
         slices,
         bitrate_kbps,
         shard_payload,
@@ -2998,6 +3001,7 @@ pub(crate) mod tests {
             studio_asked: Default::default(),
             pyrowave_bpp: 1.6,
             pyrowave_max_kbps: None,
+            min_qp: Default::default(),
             slices: 1,
             bitrate_kbps: 20_000,
             shard_payload: 1200,

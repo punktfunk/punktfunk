@@ -1093,13 +1093,22 @@ fn wait_for(pred: impl Fn() -> bool) -> bool {
     false
 }
 
-/// The last session's end of the caps lane and what its threads share.
-type Wired = (caps::CapsLane, wiring::SessionShared);
+/// The last session's end of the caps lane, what its threads share, and its terms.
+type Wired = (
+    caps::CapsLane,
+    wiring::SessionShared,
+    Arc<handshake::SessionTerms>,
+);
 static WIRED: std::sync::Mutex<Option<Wired>> = std::sync::Mutex::new(None);
 
 /// Every session leaves its lane here, for a test to stand in for a stream that moves.
-pub(super) fn wired(lane: &caps::CapsLane, shared: &wiring::SessionShared) {
-    *WIRED.lock().unwrap_or_else(|p| p.into_inner()) = Some((lane.clone(), shared.clone()));
+pub(super) fn wired(
+    lane: &caps::CapsLane,
+    shared: &wiring::SessionShared,
+    terms: &Arc<handshake::SessionTerms>,
+) {
+    let session = (lane.clone(), shared.clone(), terms.clone());
+    *WIRED.lock().unwrap_or_else(|p| p.into_inner()) = Some(session);
 }
 
 fn take_wired() -> Wired {
@@ -1232,7 +1241,7 @@ fn a_following_client_hears_what_each_compositor_takes() {
             ..p
         }
     });
-    let (lane, shared) = take_wired();
+    let (lane, shared, _) = take_wired();
     let pen = || shared.sinks.load(Ordering::Relaxed) & SINK_PEN != 0;
     let draws = || shared.cursor_client_draws.load(Ordering::Relaxed);
     assert_eq!(client.caps_seq(), 0);
@@ -1285,7 +1294,7 @@ fn a_client_that_does_not_follow_hears_nothing() {
     let _registry = crate::session_status::tests::registry_lock();
     let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (client, host) = synthetic_session(19797, Punktfunk1Source::Synthetic, |p| p);
-    let (lane, shared) = take_wired();
+    let (lane, shared, _) = take_wired();
     let sinks = shared.sinks.load(Ordering::Relaxed);
     let (bits, compositor) = (client.host_caps(), client.resolved_compositor());
     for (refused, to) in [(1, on(GAME_MODE, false)), (1, on(DESKTOP, true))] {
@@ -1474,7 +1483,7 @@ fn a_clipboard_that_comes_back_answers_the_standing_ask() {
     assert_eq!(answer(HANG), none);
     assert!(cmds.is_empty(), "the client's copy waits for the next one");
 
-    let (lane, _) = take_wired();
+    let (lane, ..) = take_wired();
     lane.send(caps::tests::on(GAME_MODE, false));
     available.send_replace(true);
     assert_eq!(answer(HANG), Some((true, CLIP_REASON_OK)));
@@ -2082,6 +2091,17 @@ fn a_host_with_the_setting_off_decides_no_rate() {
     let (client, host) = synthetic_session(19825, Punktfunk1Source::Synthetic, |p| p);
     assert!(take_wired().1.decided.is_none());
     assert!(client.set_bitrate(3_000).is_err());
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// A session's terms carry the encoder's own minimum QP, for its plan to take or leave.
+#[test]
+fn a_session_carries_the_encoders_minimum_qp() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (client, host) = synthetic_session(19850, Punktfunk1Source::Synthetic, |p| p);
+    assert_eq!(take_wired().2.min_qp, crate::encode::MinQp::Auto);
     drop(client);
     host.join().unwrap().unwrap();
 }

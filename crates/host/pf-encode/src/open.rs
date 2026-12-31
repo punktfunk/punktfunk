@@ -189,6 +189,9 @@ impl Encoder for TrackedEncoder {
     fn applied_bitrate_bps(&self) -> Option<u64> {
         self.inner.applied_bitrate_bps()
     }
+    fn min_qp(&self) -> Option<u8> {
+        self.inner.min_qp()
+    }
     fn flush(&mut self) -> Result<()> {
         self.inner.flush()
     }

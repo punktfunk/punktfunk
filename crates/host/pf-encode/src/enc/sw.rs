@@ -1154,6 +1154,7 @@ mod tests {
             slices: 1,
             single_reference: false,
             full_range: true,
+            min_qp: Default::default(),
         }
     }
 

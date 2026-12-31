@@ -149,6 +149,9 @@ pub struct SessionPlan {
     pub rgb_full_range: crate::encode::RgbFullRange,
     /// The colours the client asked to get at studio range. Read through [`Self::full_range`].
     pub studio_asked: StudioAsk,
+    /// The minimum QP of every encoder this plan opens. Off unless the host decides an Automatic
+    /// rate, and in VR.
+    pub min_qp: crate::encode::MinQp,
 }
 
 /// The colours whose full range the client's display shows as studio, so it asked for studio:
@@ -310,6 +313,7 @@ impl SessionPlan {
             // A caller that knows the client's decoder sets it.
             single_reference: false,
             mirrored: false,
+            min_qp: crate::encode::MinQp::Off,
         }
     }
 
@@ -1278,6 +1282,7 @@ pub(crate) fn open_session_encoder_with(
                     slices: plan.slices,
                     single_reference: plan.single_reference,
                     full_range: plan.full_range(hdr, bit_depth),
+                    min_qp: plan.min_qp,
                 },
             )
         })?;
@@ -1759,6 +1764,7 @@ pub(crate) mod tests {
             mirrored: false,
             rgb_full_range: crate::encode::RgbFullRange::BOTH,
             studio_asked: crate::session_plan::StudioAsk::default(),
+            min_qp: crate::encode::MinQp::Off,
         }
     }
 
@@ -1823,6 +1829,7 @@ pub(crate) mod tests {
                 slices: plan.slices,
                 single_reference: plan.single_reference,
                 full_range: plan.full_range(plan.hdr, bit_depth),
+                min_qp: plan.min_qp,
             }
         };
         let encoder = crate::encode::resolve();
@@ -1851,11 +1858,12 @@ pub(crate) mod tests {
             assert!(reframe.is_full());
             asked
         };
-        let native = plan(
+        let mut native = plan(
             crate::encode::ChromaFormat::Yuv444,
             true,
             crate::session_plan::DEFAULT_SLICES,
         );
+        native.min_qp = crate::encode::MinQp::At(20);
         let asked = open(&native, 120, |f| u64::from(f.out.0 * f.out.1), 10);
         assert_eq!(asked, [want(&native, 120, 64 * 32, 10)]);
         let gamestream = plan(crate::encode::ChromaFormat::Yuv420, false, 4);

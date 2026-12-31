@@ -32,7 +32,7 @@ use crate::rfi::{
     plan_frame, FramePlan, FrameRef, MidWave, Pending, Recovery, RecoveryPolicy, Wave,
 };
 use crate::unspent::Unspent;
-use crate::{Codec, EncodedFrame, Encoder, EncoderCaps};
+use crate::{Codec, EncodedFrame, Encoder, EncoderApi, EncoderCaps, MinQp};
 use anyhow::{bail, ensure, Context, Result};
 use ash::vk;
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
@@ -465,6 +465,8 @@ struct EncodeCaps {
     /// ([`slice_cut`]). Not for AV1.
     max_slices: u32,
     slices_unaligned: bool,
+    /// The least and the most QP of the driver's H.264 or HEVC rate control. Not for AV1.
+    qp_range: (i32, i32),
     /// The driver codes H.264's 8×8 transform.
     h264_transform_8x8: bool,
     /// HEVC CTB and largest transform, log2 ([`h265_block_log2`]).
@@ -532,18 +534,20 @@ unsafe fn query_encode_caps(
         rate_controlled(caps.encode.rate_control_modes),
         "encode without a bitrate mode: the driver has neither CBR nor VBR"
     );
-    let (max_level, (max_slices, slices_unaligned)) = match codec {
+    let (max_level, (max_slices, slices_unaligned), qp_range) = match codec {
         Codec::H264 => (
             caps.h264.max_level_idc,
             (
                 caps.h264.max_slice_count,
                 (caps.h264.flags).contains(H264Cap::ROW_UNALIGNED_SLICE),
             ),
+            (caps.h264.min_qp, caps.h264.max_qp),
         ),
-        Codec::Av1 => (caps.av1.max_level, (0, false)),
+        Codec::Av1 => (caps.av1.max_level, (0, false), (0, 0)),
         Codec::H265 | Codec::PyroWave => (
             caps.h265.max_level_idc,
             h265_slice_limits(caps.h265.max_slice_segment_count, caps.h265.flags),
+            (caps.h265.min_qp, caps.h265.max_qp),
         ),
     };
     Ok(EncodeCaps {
@@ -559,6 +563,7 @@ unsafe fn query_encode_caps(
         max_level,
         max_slices,
         slices_unaligned,
+        qp_range,
         h264_transform_8x8: (caps.h264.std_syntax_flags)
             .contains(vk::VideoEncodeH264StdFlagsKHR::TRANSFORM_8X8_MODE_FLAG_SET),
         h265_blocks: h265_block_log2(caps.h265.ctb_sizes, caps.h265.transform_block_sizes),
@@ -1514,8 +1519,16 @@ struct OpenSpec {
     /// H.264 and HEVC state one reference picture and keep no older one to recover from. AV1
     /// states no count, and names an older picture only to answer a loss.
     single_reference: bool,
+    /// The minimum QP asked for ([`VulkanVideoEncoder::least_qp`]).
+    min_qp: MinQp,
     /// The env knobs the session opened with.
     knobs: Knobs,
+}
+
+/// `min_qp` inside the `(least, most)` QP the driver's rate control takes. `None` leaves the
+/// driver its own minimum: none asked, or a driver that reports no range.
+fn min_qp_in(min_qp: u8, (least, most): (i32, i32)) -> Option<i32> {
+    (min_qp > 0 && least <= most).then(|| i32::from(min_qp).clamp(least, most))
 }
 
 pub struct VulkanVideoEncoder {
@@ -1643,6 +1656,10 @@ pub struct VulkanVideoEncoder {
     /// H.264 wave pictures are coded without the deblocking filter. RADV repaints no overlap rows
     /// for it, so the filter would smear the dirty rows over the edge of the clean ones.
     wave_unfiltered: bool,
+    /// The session GPU's PCI vendor.
+    vendor_id: u32,
+    /// The QP bounds the driver takes ([`Self::least_qp`]).
+    qp_range: (i32, i32),
     /// The AV1 frame size the bitstream states ([`av1_coded_frame`]). Unused for the others.
     av1_frame: vk::Extent2D,
     /// AV1 tile columns and rows ([`record::av1_tile_layout`]). Unused for the others.
@@ -1746,6 +1763,7 @@ impl VulkanVideoEncoder {
             src_rgb_fmt,
             slices,
             single_reference: single_reference && codec != Codec::Av1,
+            min_qp: MinQp::Off,
             knobs: knobs.clone(),
         })?;
         enc.cursor_switch = cursor_blend
@@ -1753,6 +1771,24 @@ impl VulkanVideoEncoder {
             && knobs.vulkan_rgb_direct != Some(false)
             && enc.rgb_capable;
         Ok(enc)
+    }
+
+    /// The session's minimum QP. Call before the first frame. A session this one builds later
+    /// takes the same.
+    pub fn set_min_qp(&mut self, min_qp: MinQp) {
+        self.spec.min_qp = min_qp;
+    }
+
+    /// The minimum QP of this session's rate control ([`min_qp_in`]). CBR takes none: it fills
+    /// what a small frame leaves.
+    pub fn least_qp(&self) -> Option<i32> {
+        if self.rc_mode == vk::VideoEncodeRateControlModeFlagsKHR::CBR {
+            return None;
+        }
+        let (spec, depth) = (&self.spec, if self.spec.ten_bit { 10 } else { 8 });
+        let (api, vendor) = (EncoderApi::Vulkan, self.vendor_id);
+        let qp = (spec.min_qp).limit(api, vendor, spec.codec, depth, spec.is_hdr);
+        min_qp_in(qp, self.qp_range)
     }
 
     /// This session's spec for one on the EFC (`want_rgb`) or the CSC, at the rate it runs now.
@@ -1821,6 +1857,7 @@ impl VulkanVideoEncoder {
             },
             slices: tests::smoke_slices(),
             single_reference: false,
+            min_qp: MinQp::Off,
             knobs: Knobs::from_env(),
         })
     }
@@ -1965,6 +2002,7 @@ impl VulkanVideoEncoder {
             max_level,
             max_slices,
             slices_unaligned,
+            qp_range,
             h264_transform_8x8,
             h265_blocks,
             av1_superblock128,
@@ -2422,6 +2460,8 @@ impl VulkanVideoEncoder {
             height: h,
             slices,
             wave_unfiltered: radv && codec == Codec::H264,
+            vendor_id,
+            qp_range,
             av1_frame,
             av1_tiles: record::av1_tile_layout(av1_frame, av1_superblock128),
             av1_min_q: if nvidia && ten_bit { 8 } else { 1 },

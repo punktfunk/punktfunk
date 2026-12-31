@@ -1057,6 +1057,7 @@ fn gate_hevc_444_query() {
                     low_power,
                     slices: 0,
                     single_reference: false,
+                    min_qp: 0,
                 });
                 let mut co3 = Box::new(vpl::mfxExtCodingOption3::default());
                 co3.Header.BufferId = vpl::MFX_EXTBUFF_CODING_OPTION3 as u32;

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pf_driver_proto::control::{self, EncodeProbeReply, EncodeProbeRequest};
-use pf_encode_win::{ChromaFormat, EncodedFrame, Encoder};
+use pf_encode_win::{ChromaFormat, EncodedFrame, Encoder, MinQp};
 use wdk_sys::NTSTATUS;
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -331,6 +331,7 @@ fn spec(req: &EncodeProbeRequest, w: u32, h: u32) -> Result<OpenSpec, Fail> {
         single_reference: false,
         hdr_meta: None,
         full_range: true,
+        min_qp: MinQp::Off,
     })
 }
 

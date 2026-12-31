@@ -972,6 +972,23 @@ mod tests {
             intra_refresh_cnt: 0,
             slices: 0,
             ltr_frames: 0,
+            min_qp: 0,
+        }
+    }
+
+    /// The limit covers keyframes and the frames between them; 0 leaves NVENC's own minimum.
+    #[test]
+    fn a_minimum_qp_reaches_the_rate_control() {
+        let limited = |codec, min_qp| {
+            let mut cfg = seed_config();
+            let base = low_latency_cfg(codec, false, 8);
+            apply_low_latency_config(&mut cfg, LowLatencyConfig { min_qp, ..base });
+            let rc = cfg.rcParams;
+            (rc.enableMinQP(), rc.minQP.qpInterP, rc.minQP.qpIntra)
+        };
+        for codec in [Codec::H264, Codec::H265] {
+            assert_eq!(limited(codec, 12), (1, 12, 12));
+            assert_eq!(limited(codec, 0), (0, 0, 0));
         }
     }
 
@@ -1576,6 +1593,8 @@ pub struct LowLatencyConfig {
     /// Long-term slots for confirmed references (AVC, HEVC), inside the RFI DPB. 0 leaves
     /// long-term references off.
     pub ltr_frames: u32,
+    /// The minimum QP, 0 for none ([`crate::MinQp::limit`]).
+    pub min_qp: u8,
 }
 
 /// Long-term slots a session asks for, under `NV_ENC_CAPS_NUM_MAX_LTR_FRAMES`: three keep a
@@ -1652,7 +1671,7 @@ pub fn build_init_params(
 }
 
 /// Low-latency NVENC config onto a **preset-seeded** `cfg`: CBR, infinite GOP,
-/// P-only, ~1-frame VBV, per-codec tier/level, chroma + bit depth, colour
+/// P-only, the minimum QP, ~1-frame VBV, per-codec tier/level, chroma + bit depth, colour
 /// signaling, the H.264 reorder bound, RFI DPB. Caller seeds from the session's
 /// preset under ULL tuning for [`LowLatencyConfig::codec`], which names the union
 /// arm every access here uses.
@@ -1665,6 +1684,15 @@ pub fn apply_low_latency_config(cfg: &mut nv::NV_ENC_CONFIG, c: LowLatencyConfig
     let bps = c.bitrate.min(u32::MAX as u64) as u32;
     cfg.rcParams.averageBitRate = bps;
     cfg.rcParams.maxBitRate = bps;
+    if c.min_qp > 0 {
+        let qp = u32::from(c.min_qp);
+        cfg.rcParams.set_enableMinQP(1);
+        cfg.rcParams.minQP = nv::NV_ENC_QP {
+            qpInterP: qp,
+            qpInterB: qp,
+            qpIntra: qp,
+        };
+    }
     // Shrink VBV with bitrate (NVENC validates it against the level ceiling),
     // but only when the GPU advertises custom-VBV — else keep the preset default.
     if c.custom_vbv {

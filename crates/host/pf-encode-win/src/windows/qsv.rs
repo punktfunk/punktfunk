@@ -439,6 +439,8 @@ struct EncodeConfig {
     slices: u16,
     /// The client's decoder keeps one reference picture.
     single_reference: bool,
+    /// The minimum QP on H.264 and HEVC; 0 leaves it to the runtime.
+    min_qp: u8,
 }
 
 fn codec_id(codec: Codec) -> u32 {
@@ -529,7 +531,8 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
     co.VuiNalHrdParameters = vpl::MFX_CODINGOPTION_OFF as u16;
     co.MaxDecFrameBuffering = references;
 
-    // The frame cap, and intra refresh when asked: AVC/HEVC only, as AV1 has no IntRefType.
+    // The frame cap, the minimum QP, and intra refresh when asked. AV1 takes none of them: it has no
+    // IntRefType and counts its quantizer on another scale.
     let co2 = capped(cfg.codec).then(|| {
         // SAFETY: all-zero is a valid `mfxExtCodingOption2`; header stamped below. Not
         // `Default`: this struct has padding, which the derived impl leaves unwritten.
@@ -537,6 +540,7 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
         b.Header.BufferId = vpl::MFX_EXTBUFF_CODING_OPTION2 as u32;
         b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtCodingOption2>() as u32;
         b.MaxFrameSize = max_frame_bytes(cfg.bitrate_bps, cfg.fps);
+        (b.MinQPI, b.MinQPP) = (cfg.min_qp, cfg.min_qp);
         if cfg.intra_refresh {
             b.IntRefType = 1; // vertical wave
             b.IntRefCycleSize = intra_refresh_period(cfg.fps);
@@ -1051,6 +1055,8 @@ pub struct QsvEncoder {
     slices: u16,
     /// The client's decoder keeps one reference picture ([`Self::set_single_reference`]).
     single_reference: bool,
+    /// The minimum QP, 0 for the runtime's own minimum ([`Self::set_min_qp`]).
+    min_qp: u8,
     /// `NumSlice` of the live session: a bitrate Reset must repeat it.
     num_slice: u16,
 }
@@ -1136,6 +1142,7 @@ impl QsvEncoder {
             low_power: true,
             slices: 1,
             single_reference: false,
+            min_qp: 0,
             num_slice: 0,
         })
     }
@@ -1157,6 +1164,12 @@ impl QsvEncoder {
     /// picture, and an IDR answers a loss. AV1 states no reference count, so it keeps its own.
     pub fn set_single_reference(&mut self, single: bool) {
         self.single_reference = single && self.codec != Codec::Av1;
+    }
+
+    /// The minimum QP of an H.264 or HEVC session; 0 leaves the runtime's own minimum. Call before
+    /// the first frame.
+    pub fn set_min_qp(&mut self, qp: u8) {
+        self.min_qp = qp;
     }
 
     /// Whether to hand the runtime the caller's texture instead of a copy, and how many frames
@@ -1184,6 +1197,7 @@ impl QsvEncoder {
             low_power: self.low_power,
             slices: self.num_slice,
             single_reference: self.single_reference,
+            min_qp: self.min_qp,
         }
     }
 
@@ -2268,6 +2282,7 @@ fn probe_query(
             low_power,
             slices: 0,
             single_reference: false,
+            min_qp: 0,
         };
         query(session.0, &cfg) >= vpl::MFX_ERR_NONE
     });
@@ -2324,6 +2339,7 @@ mod tests {
                     low_power: true,
                     slices: 0,
                     single_reference: false,
+                    min_qp: 0,
                 });
                 let vsi = set.vsi.expect("signal info");
                 assert_eq!(vsi.VideoFullRange, u16::from(full_range), "{codec:?}");
@@ -2351,13 +2367,15 @@ mod tests {
                 low_power: true,
                 slices: 0,
                 single_reference,
+                min_qp: 0,
             });
             assert_eq!(enc_of(mfx_of(&mut set.par)).NumRefFrame, want);
             assert_eq!(set.co.MaxDecFrameBuffering, want);
         }
     }
 
-    /// H.264 and HEVC run VBR with each frame capped at its share of the rate; AV1 runs CBR.
+    /// H.264 and HEVC run VBR with each frame capped at its share of the rate and the minimum
+    /// QP set; AV1 runs CBR.
     #[test]
     fn h264_and_hevc_cap_each_frame_at_its_share() {
         for codec in [Codec::H264, Codec::H265, Codec::Av1] {
@@ -2376,14 +2394,18 @@ mod tests {
                 low_power: true,
                 slices: 0,
                 single_reference: false,
+                min_qp: 18,
             });
             let rc = enc_of(mfx_of(&mut set.par)).RateControlMethod as u32;
             let cap = set.co2.as_ref().map(|b| (b.MaxFrameSize, b.IntRefType));
+            let min_qp = set.co2.as_ref().map(|b| (b.MinQPI, b.MinQPP));
             if codec == Codec::Av1 {
                 assert_eq!((rc, cap), (vpl::MFX_RATECONTROL_CBR as u32, None));
+                assert_eq!(min_qp, None);
             } else {
                 assert_eq!(rc, vpl::MFX_RATECONTROL_VBR as u32, "{codec:?}");
                 assert_eq!(cap, Some((62_500, 0)), "{codec:?}");
+                assert_eq!(min_qp, Some((18, 18)), "{codec:?}");
             }
         }
     }
@@ -2415,6 +2437,7 @@ mod tests {
                 low_power: true,
                 slices: asked,
                 single_reference: false,
+                min_qp: 0,
             });
             let got = enc_of(mfx_of(&mut set.par)).NumSlice;
             assert_eq!(got, want, "{codec:?} asked {asked}");

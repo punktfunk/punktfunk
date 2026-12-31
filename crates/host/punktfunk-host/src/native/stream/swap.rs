@@ -681,6 +681,7 @@ pub(super) mod tests {
                 mirrored: false,
                 rgb_full_range: crate::encode::RgbFullRange::BOTH,
                 studio_asked: crate::session_plan::StudioAsk::default(),
+                min_qp: crate::encode::MinQp::Off,
             },
             bit_depth: 8,
             shared: Shared {

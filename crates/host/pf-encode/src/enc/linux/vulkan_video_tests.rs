@@ -280,6 +280,17 @@ fn rc_plan_prefers_offered_vbr_and_clamps_to_the_driver() {
     );
 }
 
+/// The minimum QP stays inside the driver's range, and 0 asks for none.
+#[test]
+fn a_minimum_qp_stays_inside_the_drivers_range() {
+    use super::min_qp_in;
+    assert_eq!(min_qp_in(12, (0, 51)), Some(12));
+    assert_eq!(min_qp_in(8, (10, 51)), Some(10));
+    assert_eq!(min_qp_in(30, (0, 28)), Some(28));
+    assert_eq!(min_qp_in(0, (10, 51)), None);
+    assert_eq!(min_qp_in(12, (1, 0)), None);
+}
+
 /// The largest CTB and transform the driver offers, the transform never above the CTB.
 #[test]
 fn h265_blocks_follow_the_driver_caps() {

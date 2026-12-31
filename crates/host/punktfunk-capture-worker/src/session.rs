@@ -164,6 +164,8 @@ fn run(stop: RawHandle, ctx: ThreadCtx, left: Sender<()>) {
     section.store_u32(offset_of!(AuHeader, encoder_state), au::ENCODER_OPEN);
     let opened_kbps = reply.applied_bitrate_kbps;
     section.store_u32(offset_of!(AuHeader, applied_bitrate_kbps), opened_kbps);
+    let min_qp = au::min_qp_word(enc.min_qp());
+    section.store_u32(offset_of!(AuHeader, min_qp), min_qp);
     // From here the capture fills the pool, starting with the picture it already holds.
     source.attach(pool.clone(), session.clone());
     if ctx.opened.send(reply).is_err() {

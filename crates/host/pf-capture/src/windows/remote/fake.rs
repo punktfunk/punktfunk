@@ -105,6 +105,8 @@ pub(crate) struct FarSide {
     pub exited: bool,
     /// The far side stamps `frames_input` at each open, as a v10 driver does.
     pub frames_input: bool,
+    /// The minimum QP its encoder took, as the far side reports it.
+    pub min_qp: Option<u8>,
     /// Every planted section by its value, as the far side maps it.
     planted: Vec<(u64, AuView<'static>)>,
     /// The open encoder over the last adopted section.
@@ -221,6 +223,8 @@ impl FarSide {
         if self.frames_input {
             drv.stamp32(offset_of!(au::AuHeader, frames_input), 1);
         }
+        let min_qp = au::min_qp_word(self.min_qp);
+        drv.stamp32(offset_of!(au::AuHeader, min_qp), min_qp);
         self.encoder = Some(drv);
         self.says(au::ENCODER_OPEN);
         (self.wire_seq, self.source_seq, self.published) = (req.wire_seq_base, 0, 0);
@@ -366,6 +370,7 @@ pub(crate) fn params(width: u32, height: u32, hdr: bool, wire_seq_base: u32) -> 
         full_range: true,
         slices: 1,
         single_reference: false,
+        min_qp: 0,
         wire_chunk_bytes: 0,
         backends: [backend::AMF, 0, 0, 0],
         wire_seq_base,
