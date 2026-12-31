@@ -207,6 +207,8 @@ public struct InviteJoin: Identifiable, Equatable, Sendable {
             case .denied, .accessExpired, .pairAgain, .wireVersionMismatch, .hostNeedsUpdate,
                  .launchNotPermitted:
                 return (said ?? why.userMessage, false)
+            // A friend has no web console to approve this device in.
+            case .approvalTimeout: return (String(localized: L10n.joinNotApproved), true)
             default:
                 return (said ?? why.userMessage, true)
             }

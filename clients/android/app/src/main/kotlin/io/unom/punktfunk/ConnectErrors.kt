@@ -43,13 +43,18 @@ object ConnectErrors {
     fun joinMessage(token: String): Int = when (token) {
         "crypto", PAIR_AGAIN -> R.string.join_identity_changed
         "timeout" -> transport(token)
+        // A friend has no web console to approve this device in.
+        "approval-timeout" -> R.string.join_not_approved
         // Nothing here has an address to check or a local network to be on.
         else -> shared(token) ?: R.string.join_host_away
     }
 
-    /** Whether another join with the same invite, app and server can end differently. */
+    /**
+     * Whether another join with the same invite, app and server can end differently. A host
+     * remembers for the whole invite that it declined this device.
+     */
     fun joinsAgain(token: String): Boolean = token !in setOf(
-        "invite-ended", "invite-app-outdated", "invite-server-outdated",
+        "denied", "invite-ended", "invite-app-outdated", "invite-server-outdated",
         "wire-version", "host-needs-update", "access-expired", PAIR_AGAIN, "crypto",
     )
 

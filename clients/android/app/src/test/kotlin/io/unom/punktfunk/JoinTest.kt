@@ -460,7 +460,7 @@ class JoinTest {
             "invite-server-outdated" to R.string.join_server_outdated,
             "invite-no-path" to R.string.join_no_path,
             "denied" to R.string.reject_denied,
-            "approval-timeout" to R.string.reject_approval_timeout,
+            "approval-timeout" to R.string.join_not_approved,
             "pair-again" to R.string.join_identity_changed,
             "crypto" to R.string.join_identity_changed,
             "timeout" to R.string.error_host_timeout,
@@ -468,7 +468,7 @@ class JoinTest {
         for ((token, message) in sentences) assertEquals(token, message, ConnectErrors.joinMessage(token))
         // Another connect's failure words the invite tokens alike.
         assertEquals(R.string.join_ended, ConnectErrors.connectMessage("invite-ended", requestAccess = false))
-        val hopeless = setOf("invite-ended", "invite-app-outdated", "invite-server-outdated", "pair-again", "crypto")
+        val hopeless = setOf("denied", "invite-ended", "invite-app-outdated", "invite-server-outdated", "pair-again", "crypto")
         assertEquals(hopeless, sentences.keys.filterNot(ConnectErrors::joinsAgain).toSet())
     }
 

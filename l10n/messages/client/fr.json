@@ -92,6 +92,7 @@
 	"join_host_away": "Cet hôte est injoignable pour le moment. Il est peut-être éteint, ou l’invitation n’est plus valable.",
 	"join_ended": "Cette invitation n’est plus valable. Demandez-en une nouvelle.",
 	"join_too_many_waiting": "Trop d’appareils attendent sur cette invitation. Réessayez dans quelques minutes.",
+	"join_not_approved": "Personne n’a approuvé cet appareil à temps. Demandez à la personne qui vous a invité, puis réessayez.",
 	"join_no_path": "Connexion directe impossible depuis ce réseau. Essayez-en un autre, par exemple le Wi-Fi au lieu des données mobiles.",
 	"join_app_outdated": "Cette invitation nécessite une version plus récente de Punktfunk. Mettez l’app à jour, puis rouvrez le lien.",
 	"join_server_outdated": "Le serveur de cette invitation est trop ancien pour cette app. Demandez à la personne qui vous a invité de le mettre à jour.",

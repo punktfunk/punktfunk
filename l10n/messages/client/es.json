@@ -92,6 +92,7 @@
 	"join_host_away": "No se puede contactar con este host ahora mismo. Puede que esté apagado o que la invitación haya terminado.",
 	"join_ended": "Esta invitación ha terminado. Pide una nueva.",
 	"join_too_many_waiting": "Hay demasiados dispositivos esperando en esta invitación. Vuelve a intentarlo en unos minutos.",
+	"join_not_approved": "Nadie aprobó este dispositivo a tiempo. Habla con quien te invitó y vuelve a intentarlo.",
 	"join_no_path": "No se pudo conectar directamente desde esta red. Prueba con otra, por ejemplo Wi-Fi en lugar de datos móviles.",
 	"join_app_outdated": "Esta invitación necesita una versión más reciente de Punktfunk. Actualiza la app y vuelve a abrir el enlace.",
 	"join_server_outdated": "El servidor de esta invitación es demasiado antiguo para esta app. Pide a quien te invitó que lo actualice.",

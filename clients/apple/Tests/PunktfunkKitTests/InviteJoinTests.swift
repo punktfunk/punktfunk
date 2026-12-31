@@ -450,7 +450,9 @@ final class InviteJoinTests: XCTestCase {
         let denied = InviteJoin.ending(PunktfunkClientError.rejected(.denied))
         XCTAssertEqual(denied.sentence, HostRejection.denied.userMessage)
         XCTAssertFalse(denied.retry)
-        XCTAssertTrue(InviteJoin.ending(PunktfunkClientError.rejected(.approvalTimeout)).retry)
+        let late = InviteJoin.ending(PunktfunkClientError.rejected(.approvalTimeout))
+        XCTAssertEqual(late.sentence, String(localized: L10n.joinNotApproved))
+        XCTAssertTrue(late.retry)
     }
 
     /// A lost stream's redial goes on while the network is away, and stops at a verdict.
