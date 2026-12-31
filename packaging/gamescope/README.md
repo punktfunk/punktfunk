@@ -62,6 +62,7 @@ The patches here add the missing half, and nothing else. See
 | `0069-wlserver-scroll-at-the-pointer-after-Steam-s-cursor-.patch` | gamescope tells Steam the pointer is in the corner of its window when the cursor hides, so a scroll without a motion landed there and moved nothing. A wheel turn over Steam now gives it the real position first and shows the cursor, and scrolling keeps a visible cursor from hiding. A cursor hidden over a game stays hidden | **Yes** — upstream sends the wheel to that corner too |
 | `0070-shaders-average-P010-capture-chroma-as-light.patch` | The P010 passes averaged a chroma sample's taps as the codes the composite holds. The mean of two PQ codes is far darker than the mean of their light, so thin coloured detail in an HDR stream lost its colour and coloured text got fringes. The taps are now decoded, averaged and encoded once, as the NV12 passes do through their sRGB view. The curve is the composite's own: PQ for HDR, sRGB for 10-bit SDR. A flat area keeps its codes | **Yes** — with `0015`, whose pass it corrects |
 | `0071-rendervulkan-centre-BT.709-capture-chroma-on-the-mid.patch` | The BT.709 capture matrices centred chroma on 0.5, half a code below the neutral code: a grey in an SDR stream came out with a chroma of 127 or 128 as the driver rounds, and 127 decodes slightly green. The centre is now code 128, and 512 for 10-bit SDR at full range, which gets a matrix of its own | **Yes** — any consumer of the NV12 capture gets the same half code |
+| `0072-steamcompmgr-space-the-frames-of-a-game-the-limiter-.patch` | Since `0059` a frame-limited game is latched when its frame is ready, one render time after the limiter started it. With no refresh grid, as on the headless output with adaptive sync, a render time that varies from frame to frame became the interval between frames: 7 to 15 ms at a 60 fps limit gave intervals of 8 to 25 ms, and a client shows them as they come. The layer tells the compositor when each paced frame is due: one cycle after the limiter let it start, which is the last present's release or the release of the present the game waited for. The compositor learns how long before that time a frame is ready and latches each no sooner than the eighth latest of the last 64 were. No latch falls in the last eighth of the cycle, so a game that waits for presentation starts its next frame on time, and no frame waits a cycle. A steady game is held a fraction of a millisecond, and a frame that is not ready when it is due not at all. On a refresh grid the request is ignored | **No** — needs `0059` |
 
 ### Why the headless patch matters
 
@@ -197,10 +198,11 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr57` | …and a capture that attaches again gets a frame of a window that stands still; on `+pfhdr56` a host coming back to a kept display could close the app in it (no new capability) |
 | `+pfhdr58` | …and a scroll over Steam's interface reaches the page under the pointer after the cursor hid; on `+pfhdr57` it stops until the pointer moves (no new capability) |
 | `+pfhdr59` | …and P010 chroma averages light, and a grey in a BT.709 capture is neutral; on `+pfhdr58` coloured text in an HDR stream has fringes and an SDR grey can turn slightly green (no new capability) |
+| `+pfhdr60` | …and a frame-limited game is shown at even intervals when its render time varies; on `+pfhdr59` a 60 fps limit can show intervals of 8 to 25 ms (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.3.pfhdr59-1`; its build checks the complete upstream version and capability level.
+`3.17.3.pfhdr60-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 The stamp is in `0005` alone: edit its `version_tag` line and add the level's comment line there.
@@ -403,6 +405,19 @@ waiting, at 200 fps under a 120 Hz limit. It needs a C++ compiler and no GPU. A 
 
 ```sh
 sh "$PF/packaging/gamescope/check-present-pace.sh" /path/to/patched/gamescope
+```
+
+### Paced latch regression
+
+`check-paced-latch.sh` runs the WSI layer's limiter clock and the compositor's latch together,
+both cut from a patched gamescope tree, on made-up render times at a 60 and a 120 fps limit:
+games that do not wait for presentation, and games that wait with a frame latency of 1 and 3.
+It fails when a varied render time still shows as uneven intervals, when a steady game is held,
+when a frame waits a cycle, or when the latch slows a game that runs near the limit. It needs a
+C++ compiler and no GPU. A tree below `+pfhdr60` has no such latch and fails at once.
+
+```sh
+sh "$PF/packaging/gamescope/check-paced-latch.sh" /path/to/patched/gamescope
 ```
 
 ### Overlay capture rate regression
