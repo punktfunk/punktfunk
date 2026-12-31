@@ -77,11 +77,21 @@ pub struct AppModel {
     updates: updates::Updates,
 }
 
+/// A link's URL. An invite's holds its secret, and relm4 writes every message's `Debug` into the
+/// span each log line of its handling carries.
+pub struct LinkUrl(pub String);
+
+impl std::fmt::Debug for LinkUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LinkUrl(..)")
+    }
+}
+
 #[derive(Debug)]
 pub enum AppMsg {
     /// A `punktfunk://` URL arrived (scheme handler, a shortcut, or a second invocation
     /// forwarded to this instance by GApplication) — design/client-deep-links.md §4.1.
-    DeepLink(String),
+    DeepLink(LinkUrl),
     /// A click: the connect and the trust gate in front of it (see `AppModel::connect`).
     Connect(ConnectRequest),
     /// A click on a saved host read as asleep: with auto-wake on, the magic packet goes out
@@ -533,7 +543,7 @@ impl SimpleComponent for AppModel {
             }
         }
         for url in parked {
-            sender.input(AppMsg::DeepLink(url));
+            sender.input(AppMsg::DeepLink(LinkUrl(url)));
         }
 
         ComponentParts {
@@ -544,7 +554,7 @@ impl SimpleComponent for AppModel {
 
     fn update(&mut self, msg: AppMsg, sender: ComponentSender<Self>) {
         match msg {
-            AppMsg::DeepLink(url) => self.open_deep_link(&url, &sender),
+            AppMsg::DeepLink(LinkUrl(url)) => self.open_deep_link(&url, &sender),
             AppMsg::Connect(req) => self.connect(req, false, &sender),
             AppMsg::WakeConnect(req) => self.connect(req, true, &sender),
             AppMsg::Play { req, asleep } => self.play(req, asleep, &sender),
@@ -812,7 +822,7 @@ thread_local! {
 fn deliver_deep_link(url: String) {
     let queued = LINK_TX.with_borrow(|tx| match tx {
         Some(tx) => {
-            let _ = tx.send(AppMsg::DeepLink(url.clone()));
+            let _ = tx.send(AppMsg::DeepLink(LinkUrl(url.clone())));
             false
         }
         None => true,
