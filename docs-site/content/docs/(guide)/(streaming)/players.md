@@ -29,7 +29,7 @@ On Linux and Windows you can pair a controller in the controller interface, with
    - **PlayStation:** hold **PS** and **Create** together.
    - **Xbox:** hold the pair button on top.
    - **Nintendo Switch:** hold the sync button on top.
-3. The controller shows up below **Add a controller**. Select it to pair.
+3. The controller shows up in the same column, with **Select to pair**. Select it.
 
 If **Add a controller** says something else:
 
@@ -43,15 +43,16 @@ If **Add a controller** says something else:
 In Steam's Game Mode, pair the controller in Steam's settings. On every other device, use the
 device's own Bluetooth settings. It then shows up on the **Controllers** tab.
 
-To check that the app gets every button, choose **Test controller** below the controller.
+To check that the app gets every button, choose **Test controller** below the controller. On
+a Samsung TV and in the browser, the tab doesn't have this test.
 If a controller is connected and a game doesn't react to it, see [My controller does
 nothing](/docs/troubleshooting-input#my-controller-does-nothing).
 
 ## How numbers are given
 
-- **A new controller takes the next free number**, and a notice says which player it is. A
-  controller that was connected before the app started gets its number at its first press. So one
-  that is only charging doesn't become Player 1.
+- **A new controller takes the next free number.** When two or more are in use, a notice says which
+  player it is. A controller that was connected before the app started gets its number at its first
+  press. So one that is only charging doesn't become Player 1.
 - **Each number has a color**: blue, red, green, pink, orange, cyan, yellow, purple. In the
   controller interface, the controller's light shows its color, and its player lights show the
   number. In a stream, the game sets the lights.
@@ -70,7 +71,7 @@ To change who is Player 1, everyone presses a button in turn:
 1. On the **Controllers** tab, choose **Change order** below any controller.
 2. The screen says **Player 1** and **Press any button on your controller**. Whoever should be
    Player 1 presses a button on their own controller.
-3. The screen goes on to **Player 2**. Keep going until it says **Everyone has a number**.
+3. The screen goes on to **Player 2**. Keep going until every player's column shows a controller.
 4. Choose **Done** to keep the new order, or **Keep the old order** to leave it as it was.
 
 A controller nobody presses comes after the others. **Change order** needs two or more controllers
