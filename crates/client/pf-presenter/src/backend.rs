@@ -431,6 +431,12 @@ mod presenter {
             each!(self, p => p.present_mode_name())
         }
 
+        /// [`crate::vk::Presenter::wait_drawn`]. The D3D11 presenter waits for its swapchain
+        /// alone, and answers `Busy` there.
+        pub(crate) fn wait_drawn(&mut self) -> Option<crate::vk::present_timing::Turn> {
+            vk_or!(self, p => p.wait_drawn(), None)
+        }
+
         pub(crate) fn needs_glass_gate(&self) -> bool {
             each!(self, p => p.needs_glass_gate())
         }
