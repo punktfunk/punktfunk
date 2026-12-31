@@ -95,6 +95,7 @@
     {"id": "launch_nothing_to_run", "params": {"title": "Quail"}, "english": "The host's own English.", "sentence": "Couldn't start Quail — this host had nothing to run for it"},
     {"id": "launch_seat_steam_missing", "params": {"title": "Quail"}, "english": "The host's own English.", "sentence": "Couldn't start Quail — this desktop doesn't have its own copy of Steam yet"},
     {"id": "launch_shared_screen", "params": {}, "english": "The host's own English.", "sentence": "Couldn't start that game — this screen is shared, and the first device to connect picks the game"},
+    {"id": "launch_steam_game_running", "params": {"title": "Quail"}, "english": "The host's own English.", "sentence": "Couldn't start Quail — a Steam game is still running on this screen. Quit the Steam game, then start this one again."},
     {"id": "launch_title_not_in_library", "params": {}, "english": "The host's own English.", "sentence": "Couldn't start that game — it isn't in this host's library anymore"},
     {"id": "launch_vr_home_crashing", "params": {}, "english": "The host's own English.", "sentence": "SteamVR Home keeps crashing on the host, so games can't start. Turn off SteamVR Home in SteamVR's settings, then start the game again."},
     {"id": "launch_vr_openxr_not_steamvr", "params": {}, "english": "The host's own English.", "sentence": "OpenXR games on the host aren't set to use SteamVR, so they may not appear in the headset."},

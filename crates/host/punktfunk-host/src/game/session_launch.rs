@@ -134,9 +134,27 @@ impl SessionLaunch {
     /// claim adopted it, tells the verdict on `extras`' channel, then ties the game to the
     /// session: its exit ends the session, unless it went down with the box's session or the
     /// host keeps the stream up. A dedicated Steam title, where `extras` says so, ends on the
-    /// atoms of a gamescope that runs with `--steam` instead. Nothing without a title.
+    /// atoms of a gamescope that runs with `--steam` instead. Nothing without a title. A title
+    /// that `at` hides ([`Landed::hides`]) is refused on that channel and not started.
     pub(crate) fn start(self, at: &Landed, extras: LeaseExtras) -> Started {
         let (owner, claim) = (&self.owner, self.claim);
+        #[cfg(target_os = "linux")]
+        if let Some(t) = (self.target.as_ref())
+            .filter(|t| at.hides(t) && claim.as_ref().is_none_or(|c| c.must_spawn()))
+        {
+            tracing::warn!(
+                title = %t.game.title,
+                plane = owner.plane.as_str(),
+                "title not started: the kept gamescope shows only Steam's apps"
+            );
+            // A retry must start the title, not adopt a launch that never happened.
+            if let Some(c) = &claim {
+                c.abandon();
+            }
+            let told = hidden_by_steam(&t.game.title);
+            let _ = extras.outcome.as_ref().map(|tx| tx.send(told));
+            return None;
+        }
         #[cfg(any(target_os = "linux", windows))]
         let opens = (self.target.as_ref())
             .filter(|t| t.launcher && extras.window)
@@ -692,6 +710,30 @@ impl Landed {
             joined,
         }
     }
+
+    /// Whether the title `t` would play unseen on this display. A gamescope that this host
+    /// spawned with `--steam` shows only the apps that Steam lists. The display pool keeps one
+    /// while a Steam game runs in it, and a session that returns joins it as it runs. A
+    /// gamescope spawned around `t` already runs it.
+    #[cfg(target_os = "linux")]
+    fn hides(&self, t: &LaunchTarget) -> bool {
+        use crate::vdisplay::AppKind;
+        let other = |cmd| AppKind::of(cmd) == AppKind::Other;
+        let kept_for_steam = self.pid.is_some() && self.names_steam_game && !self.spawned_here;
+        kept_for_steam && t.command.as_deref().is_some_and(other)
+    }
+}
+
+/// What the player is told when [`Landed::hides`] stops the start of `title`.
+#[cfg(target_os = "linux")]
+fn hidden_by_steam(title: &str) -> punktfunk_core::quic::LaunchOutcome {
+    use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind};
+    let text = format!(
+        "Couldn't start {title} — a Steam game is still running on this screen. Quit the Steam \
+         game, then start this one again."
+    );
+    LaunchOutcome::new(LaunchOutcomeKind::Refused, &text)
+        .worded("launch_steam_game_running", &[("title", title)])
 }
 
 /// Where a lease looks for the game's window, as the compositor's row says: its own window
@@ -1708,6 +1750,69 @@ mod tests {
         let named = crate::library::DetectSpec::exe("/nowhere/launcher");
         assert_eq!(window(named), Some("launcher"));
         assert_eq!(window(crate::library::DetectSpec::default()), None);
+    }
+
+    /// A title that Steam doesn't start is refused in a kept gamescope that runs with `--steam`,
+    /// and nothing is started. A Steam title, and any title elsewhere, is not this rule's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_kept_steam_gamescope_refuses_a_title_it_would_hide() {
+        let at = |pid, names_steam_game| Landed {
+            compositor: crate::vdisplay::Compositor::Gamescope,
+            nests: true,
+            spawned_here: false,
+            seat: None,
+            pid,
+            names_steam_game,
+            joined: false,
+        };
+        let title = |command: &str| LaunchTarget {
+            command: Some(command.into()),
+            ..target("custom:rom")
+        };
+        let (rom, steam) = (
+            title("retroarch -L core.so rom.iso"),
+            title("steam steam://rungameid/570"),
+        );
+        assert!(at(Some(7), true).hides(&rom));
+        assert!(!at(Some(7), true).hides(&steam));
+        assert!(
+            !at(Some(7), false).hides(&rom),
+            "a gamescope without --steam"
+        );
+        assert!(!at(None, true).hides(&rom), "not a gamescope of the pool");
+        assert!(
+            !at(Some(7), true).hides(&target("custom:rom")),
+            "no command"
+        );
+        let own = Landed {
+            spawned_here: true,
+            ..at(Some(7), true)
+        };
+        assert!(!own.hides(&rom), "spawned around the title");
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let launch = SessionLaunch {
+            owner: owner("fp-hidden"),
+            target: Some(rom),
+            claim: None,
+            stamp: None,
+            life: crate::lifecycle::Lifecycle::new(),
+            after_exit: Arc::new(|| {}),
+        };
+        let extras = LeaseExtras {
+            outcome: Some(tx),
+            ..LeaseExtras::default()
+        };
+        seen::take();
+        assert!(launch.start(&at(Some(7), true), extras).is_none());
+        assert!(seen::take().is_empty(), "nothing was started or leased");
+        let told = rx.try_recv().expect("the client is told");
+        assert_eq!(told.kind, punktfunk_core::quic::LaunchOutcomeKind::Refused);
+        assert_eq!(told.message_id, "launch_steam_game_running");
+        assert!(told
+            .message
+            .starts_with("Couldn't start Test Title custom:rom — "));
     }
 }
 

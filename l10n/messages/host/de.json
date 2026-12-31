@@ -680,6 +680,7 @@
 	"launch_nothing_to_run": "{title} ließ sich nicht starten – dieser Host hatte nichts, was er dafür ausführen konnte",
 	"launch_seat_steam_missing": "{title} ließ sich nicht starten – dieser Desktop hat noch keine eigene Kopie von Steam",
 	"launch_shared_screen": "Dieses Spiel wurde nicht gestartet – der Bildschirm wird geteilt, und welches Spiel läuft, bestimmt das Gerät, das sich zuerst verbunden hat",
+	"launch_steam_game_running": "{title} ließ sich nicht starten – auf diesem Bildschirm läuft noch ein Steam-Spiel. Beende das Steam-Spiel und starte dieses Spiel dann noch einmal.",
 	"launch_title_age_limit": "Dieses Spiel ließ sich nicht starten – die Altersgrenze dieses Profils lässt es nicht zu",
 	"launch_title_not_in_library": "Dieses Spiel ließ sich nicht starten – es ist nicht mehr in der Bibliothek dieses Hosts",
 	"launch_title_not_on_desktop": "Dieses Spiel ließ sich nicht starten – diesem Desktop fehlen sein Emulator, sein Launcher oder die Spieldateien",
