@@ -445,8 +445,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePush
 /// `{"action": <OverlayAction>}`, `{"feel": …}` (a cue, as `bridge::feel_json` writes it),
 /// `{"editing": bool}`, `{"edit_text": <EditField>}`, `{"announce": "…"}`,
 /// `{"settings": <Settings>}` (persist it), `{"cmds": [<ConsoleCmd>]}` (run them),
-/// `{"gles": 2|3}`, `{"dead": "<why>"}`. Empty string for an unknown handle. Run from a
-/// Kotlin thread of its own.
+/// `{"pictures": [{"id", "kind"}]}` (answer each with `nativeConsolePicture`), `{"gles": 2|3}`,
+/// `{"dead": "<why>"}`. Empty string for an unknown handle. Run from a Kotlin thread of its own.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleNextEvent<'local>(
     mut env: EnvUnowned<'local>,
@@ -522,6 +522,30 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleLibr
         let id = id.try_to_string(env)?;
         let bytes = env.convert_byte_array(&bytes)?;
         h.handles.library.push_art(id, bytes);
+        Ok(())
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// `NativeBridge.nativeConsolePicture(handle, id, kind, bytes)` — the answer to one entry of a
+/// `pictures` event: the picture, encoded, or no bytes where there is none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePicture(
+    mut env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+    id: JString,
+    kind: JString,
+    bytes: JByteArray,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let Some(h) = CONSOLES.get(handle) else {
+            return Ok(());
+        };
+        let id = id.try_to_string(env)?;
+        let kind = kind.try_to_string(env)?;
+        let bytes = env.convert_byte_array(&bytes)?;
+        bridge::push_picture(&h.handles.library, &id, &kind, bytes);
         Ok(())
     })
     .resolve::<LogErrorAndDefault>()

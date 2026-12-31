@@ -1507,8 +1507,9 @@ object NativeBridge {
      * Block until the next event: `{"action": <OverlayAction>}`, `{"feel": <cue>}` ([Feel.from]
      * reads it), `{"editing": bool}`, `{"edit_text": <EditField>}`,
      * `{"announce": "<focused row>"}` (speak it), `{"settings": <Settings>}` (persist it),
-     * `{"cmds": [<ConsoleCmd>]}` (run them), `{"gles": 2 | 3}`, `{"dead": "<why>"}`. `""` for an
-     * unknown handle. Call from a thread of its own.
+     * `{"cmds": [<ConsoleCmd>]}` (run them), `{"pictures": [{"id", "kind"}]}` (answer each with
+     * [nativeConsolePicture]), `{"gles": 2 | 3}`, `{"dead": "<why>"}`. `""` for an unknown handle.
+     * Call from a thread of its own.
      */
     external fun nativeConsoleNextEvent(handle: Long): String
 
@@ -1523,6 +1524,12 @@ object NativeBridge {
 
     /** One title's poster, encoded (JPEG/PNG bytes). */
     external fun nativeConsoleLibraryArt(handle: Long, id: String, bytes: ByteArray)
+
+    /**
+     * The answer to one entry of a `pictures` event: title [id]'s picture of [kind] (`hero`,
+     * `header` or `logo`), encoded, or empty [bytes] where there is none.
+     */
+    external fun nativeConsolePicture(handle: Long, id: String, kind: String, bytes: ByteArray)
 
     /** A profile's picture, encoded, under the URL `FetchAvatar` named. */
     external fun nativeConsoleAvatar(handle: Long, url: String, bytes: ByteArray)

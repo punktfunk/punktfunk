@@ -121,11 +121,7 @@ class LibraryCache(private val directory: File) {
         .put("id", g.id)
         .put("store", g.store)
         .put("title", g.title)
-        .put("art", JSONObject().apply {
-            g.art.portrait?.let { put("portrait", it) }
-            g.art.header?.let { put("header", it) }
-            g.art.hero?.let { put("hero", it) }
-        })
+        .put("art", g.art.toJson())
         .apply {
             g.role?.let { put("role", it) }
             g.icon?.let { put("icon", it) }
@@ -149,6 +145,7 @@ class LibraryCache(private val directory: File) {
                 portrait = nullable(art, "portrait"),
                 header = nullable(art, "header"),
                 hero = nullable(art, "hero"),
+                logo = nullable(art, "logo"),
             ),
             role = nullable(o, "role"),
             icon = nullable(o, "icon"),

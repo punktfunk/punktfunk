@@ -4,6 +4,7 @@ import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.NativeBridge.ConsolePush
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.Say
+import io.unom.punktfunk.kit.library.Artwork
 import io.unom.punktfunk.kit.library.GameEntry
 import io.unom.punktfunk.kit.library.Hide
 import io.unom.punktfunk.kit.library.HideOutcome
@@ -24,6 +25,7 @@ import kotlin.concurrent.thread
 import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -126,6 +128,8 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
     } ?: return // the console has moved off this host: no shelf to refill
     val gen = fetchGen.incrementAndGet()
     shelfWatch = null
+    // The same host's titles stay on screen until this fetch answers, and their pages still ask.
+    state.now { if (shelfArt?.fp != fp) shelfArt = null }
     NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_BEGIN, "{}")
     // The Running row stands from the shelf's first frame, before the host is asked.
     services.nowPlaying[fp]?.let {
@@ -144,7 +148,11 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
     val autoWake = state.now { settings.autoWakeEnabled }
     ioPool.execute {
         val cached = cache.load(cacheKey, profile)?.games?.takeIf { it.isNotEmpty() }
-        if (cached != null) state.launch { if (gen == fetchGen.get()) NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_CACHED, ConsoleJson.libraryGames(req, cached)) }
+        if (cached != null) state.launch {
+            if (gen != fetchGen.get()) return@launch
+            shelfArt = ShelfArt(fp, id, addr, cached)
+            NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_CACHED, ConsoleJson.libraryGames(req, cached))
+        }
         val result = LibraryClient.fetchAcrossWake(
             addr, mgmt, id, pins(fp),
             // No wake for a host no sweep has asked: Home fetches at start, and that is no wish to play.
@@ -163,6 +171,7 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
                 val up = LibraryClient.fetchRunning(addr, mgmt, id, pins(fp), port)
                 state.launch {
                     if (gen != fetchGen.get()) return@launch
+                    shelfArt = ShelfArt(fp, id, addr, games)
                     NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_GAMES, ConsoleJson.libraryGames(req, games))
                     NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_STALE, "0")
                     NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_RUNNING, ConsoleJson.runningGames(up))
@@ -256,6 +265,7 @@ private fun SkiaConsole.watchShelf(w: ShelfWatch) {
             // The cursor moves with the list the console shows, so a resume replays a list it dropped.
             state.launch {
                 if (!live()) return@launch
+                shelfArt = ShelfArt(w.fp, w.id, w.addr, catalog.games)
                 NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_GAMES, ConsoleJson.libraryGames(w.req, catalog.games))
                 w.cursor = cursor
                 w.known = catalog.games.mapTo(HashSet()) { it.id }
@@ -331,8 +341,7 @@ private fun SkiaConsole.pumpArt(
     fp: String,
     offline: Boolean,
 ) {
-    val app = appContext ?: return
-    val http = runCatching { posterHttp(app, id, addr, pins(fp), streamPort(fp)) }.getOrNull() ?: return
+    val http = artHttp(id, addr, fp) ?: return
     for (g in games) {
         val candidates = g.art.posterCandidates
         if (candidates.isEmpty()) continue
@@ -344,14 +353,58 @@ private fun SkiaConsole.pumpArt(
     }
 }
 
+/** [posterHttp] for the host [fp] at [addr], null when it can't be built. Call it off the main thread. */
+private fun SkiaConsole.artHttp(id: ClientIdentity, addr: String, fp: String): OkHttpClient? {
+    val app = appContext ?: return null
+    return runCatching { posterHttp(app, id, addr, pins(fp), streamPort(fp)) }.getOrNull()
+}
+
+/** The art of the [games] that the console lists, and the host [fp] at [addr] that it comes from. */
+internal class ShelfArt(val fp: String, val id: ClientIdentity, val addr: String, games: List<GameEntry>) {
+    val titles: Map<String, Artwork> = games.associate { it.id to it.art }
+}
+
+/**
+ * Answers a `pictures` event from [ConsoleState.shelfArt], each ask on a thread of its own: a slow
+ * one holds up no other, and none waits behind the covers in [artPool]. A newer list fetch drops
+ * the answers: the console asks again under it.
+ */
+internal fun SkiaConsole.answerPictureAsks(asks: JSONArray) {
+    val gen = fetchGen.get()
+    val shelf = state.now { shelfArt }
+    val http by lazy { shelf?.let { artHttp(it.id, it.addr, it.fp) } }
+    for (i in 0 until asks.length()) {
+        val ask = asks.getJSONObject(i)
+        val title = ask.getString("id"); val kind = ask.getString("kind")
+        ioPool.execute {
+            val bytes = fetchPicture(shelf?.titles?.get(title), kind, http)
+            state.launch { if (gen == fetchGen.get() && handle != 0L) NativeBridge.nativeConsolePicture(handle, title, kind, bytes) }
+        }
+    }
+}
+
+/**
+ * The picture of [kind] that [art] names, encoded. Empty when the title is not on the shelf, names
+ * no such picture, or its picture did not load.
+ */
+internal fun fetchPicture(art: Artwork?, kind: String, client: OkHttpClient?): ByteArray {
+    val url = when (kind) {
+        "hero" -> art?.hero
+        "header" -> art?.header
+        "logo" -> art?.logo
+        else -> null
+    }
+    if (url == null || client == null) return ByteArray(0)
+    return fetchArt(listOf(url), client, offline = false) ?: ByteArray(0)
+}
+
 /** `ConsoleCmd::FetchAvatar`: a profile's picture, over the poster client and its cache. */
 internal fun SkiaConsole.fetchAvatar(c: JSONObject) {
     val addr = c.optString("addr"); val fp = c.optString("fp_hex"); val path = c.optString("url")
     val id = identity ?: return
-    val app = appContext ?: return
     val url = pictureUrl(mgmtBase(addr, c.optInt("mgmt")), path) ?: return
     artPool.execute {
-        val http = runCatching { posterHttp(app, id, addr, pins(fp), streamPort(fp)) }.getOrNull() ?: return@execute
+        val http = artHttp(id, addr, fp) ?: return@execute
         val bytes = fetchArt(listOf(url), http, offline = false) ?: return@execute
         state.launch { if (handle != 0L) NativeBridge.nativeConsoleAvatar(handle, path, bytes) }
     }

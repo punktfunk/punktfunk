@@ -94,6 +94,9 @@
       ]},
       {"req": {"host": "ab12", "epoch": 3}, "games": [
         {"id": "steam:1091500", "title": "Cyberpunk 2077", "store": "steam", "launcher": false, "icon": "", "platform": null, "developer": null, "year": null, "genres": [], "age_ratings": ["PEGI 18", "ESRB M"], "stats": null, "running": false, "install": null, "overrides": {"name": "1080p60 DualSense", "lines": 1080, "hz": 60, "gamepad": "dualsense"}}
+      ]},
+      {"req": {"host": "ab12", "epoch": 3}, "games": [
+        {"id": "steam:620", "title": "Portal 2", "store": "steam", "launcher": false, "icon": "", "platform": null, "developer": null, "year": null, "genres": [], "stats": null, "running": false, "install": null, "art": {"portrait": "https://10.0.0.2:47990/p.jpg", "hero": "https://10.0.0.2:47990/h.jpg", "header": "https://cdn.example/w.jpg", "logo": "https://cdn.example/l.png"}}
       ]}
     ],
     "DownloadsPush": [

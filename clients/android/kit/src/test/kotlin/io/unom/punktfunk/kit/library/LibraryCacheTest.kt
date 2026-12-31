@@ -13,7 +13,7 @@ class LibraryCacheTest {
         id = "rom-manager:1",
         store = "rom-manager",
         title = "Mario Kart",
-        art = Artwork(portrait = "https://x/p.png", header = null, hero = null),
+        art = Artwork(portrait = "https://x/p.png", header = null, hero = "https://x/h.png", logo = "https://x/l.png"),
         platform = "SNES",
         developer = "Nintendo",
         releaseYear = 1992,

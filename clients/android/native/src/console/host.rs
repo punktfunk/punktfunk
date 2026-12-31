@@ -17,11 +17,11 @@ use ndk::native_window::NativeWindow;
 use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{PointerInput, SessionPhase};
 use pf_client_core::menu_nav::{MenuEvent, MenuNav, MenuSample, PadInfo};
-use pf_console_ui::bridge::{phase_code, Event, Published};
+use pf_console_ui::bridge::{self, phase_code, Event, Published};
 use pf_console_ui::console::FrameCost;
 use pf_console_ui::{
-    Console, ConsoleBus, ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, InputSource,
-    Insets, Key, Prompt, SnapshotStore, Viewport,
+    Console, ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, InputSource, Insets, Key,
+    Prompt, SnapshotStore, Viewport,
 };
 use punktfunk_core::config::GamepadPref;
 use std::sync::Arc;
@@ -73,6 +73,8 @@ pub(super) enum HostEvent {
     Console(Event),
     /// Commands the shell queued during one pass, for Kotlin to run.
     Cmds(Vec<ConsoleCmd>),
+    /// The pictures the pages wait for, as `bridge::picture_asks` writes them.
+    Pictures(String),
     /// The GLES generation the context came up with — Kotlin logs it, nothing more.
     Gles(GlesVersion),
     /// The render thread ended on an error or a panic. Kotlin falls back to its own console.
@@ -88,6 +90,7 @@ impl HostEvent {
                 "{{\"cmds\":{}}}",
                 serde_json::to_string(cmds).unwrap_or_else(|_| "[]".into())
             ),
+            HostEvent::Pictures(asks) => format!("{{\"pictures\":{asks}}}"),
             HostEvent::Gles(v) => format!(
                 "{{\"gles\":{}}}",
                 match v {
@@ -138,7 +141,7 @@ impl ConsoleHost {
                     if let Some(sounds) = sounds {
                         console.play_sounds_on(sounds);
                     }
-                    render_loop(console, loop_shared, thread_store, thread_handles.bus)
+                    render_loop(console, loop_shared, thread_store, thread_handles)
                 };
                 // A panic ends the thread as an error does: Kotlin must hear of both, or it
                 // keeps a frozen console up. The hook has logged the panic itself.
@@ -203,12 +206,13 @@ fn boost_thread_priority() {
 const IDLE_FRAME_STEP: Duration = Duration::from_millis(16);
 
 /// The render thread. Owns EGL + Skia + the console; runs until `Cmd::Quit`. Each pass ends by
-/// handing the commands the shell queued on `bus` to Kotlin as one event.
+/// handing Kotlin the commands the shell queued as one event, then the pictures its pages lack as
+/// another.
 fn render_loop(
     mut console: Console,
     shared: Arc<Shared>,
     store: Arc<SnapshotStore>,
-    bus: ConsoleBus,
+    handles: ConsoleHandles,
 ) -> Result<()> {
     let mut glass = Glass::new(EglContext::new(true)?, console.gpu_cache_bytes());
     shared.emit(HostEvent::Gles(glass.egl.version));
@@ -253,9 +257,12 @@ fn render_loop(
         glass.report(SurfaceEvent::Tick)?;
         shared.set_holds_launch(console.holds_launch());
         published.publish(&mut console, &store, |e| shared.emit(HostEvent::Console(e)));
-        let cmds = bus.drain();
+        let cmds = handles.bus.drain();
         if !cmds.is_empty() {
             shared.emit(HostEvent::Cmds(cmds));
+        }
+        if let Some(asks) = bridge::picture_asks(&handles.library) {
+            shared.emit(HostEvent::Pictures(asks));
         }
     }
 }

@@ -77,6 +77,9 @@ internal class ConsoleState {
     /** The last `FetchLibrary`'s host and `req`. A refetch this shell starts answers under it. */
     var libraryReq: Pair<String, JSONObject>? = null
 
+    /** The art of the titles the console lists, which answers its picture asks. Null until it lists any. */
+    var shelfArt: ShelfArt? = null
+
     /** Command batches the console raised before the first identity load ended; null once it has. */
     var heldCmds: MutableList<JSONArray>? = mutableListOf()
 
