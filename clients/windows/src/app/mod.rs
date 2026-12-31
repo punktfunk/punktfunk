@@ -1323,7 +1323,8 @@ fn probe_saved_hosts(
 
 /// Route an arriving link by [`orchestrate::link_step`], which holds every rule a link keeps.
 /// This end makes the call a tile click makes, so a link gets the tile's wake, trust and error
-/// handling. `reload` reads the shelf again after a title starts on this device.
+/// handling. `reload` reads the shelf again after a title starts on this device. The shell comes
+/// to the front first: what a link asks or refuses is said in its window, not in the browser.
 fn route_link(
     svc: &Svc,
     url: &str,
@@ -1331,6 +1332,7 @@ fn route_link(
     set_link_confirm: &AsyncSetState<Option<Box<LinkStep>>>,
     reload: &AsyncSetState<()>,
 ) {
+    crate::shell_window::raise();
     let (ctx, set_screen, set_status) = (&svc.ctx, &svc.set_screen, &svc.set_status);
     let hold = |msg: String| {
         tracing::info!(%msg, "deep link refused");
