@@ -613,7 +613,6 @@
 	"ring_group_host": "Host",
 	"ring_group_shortcuts": "Tastenkombinationen",
 	"ring_group_empty": "Leer",
-	"ring_group_resolution": "Auflösung",
 	"ring_end_stream": "Stream beenden",
 	"ring_end_game": "Spiel beenden",
 	"ring_disconnect_linger": "Trennen, Spiel läuft weiter",

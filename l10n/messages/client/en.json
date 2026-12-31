@@ -640,7 +640,6 @@
 	"ring_group_host": "Host",
 	"ring_group_shortcuts": "Key combinations",
 	"ring_group_empty": "Empty",
-	"ring_group_resolution": "Resolution",
 	"ring_end_stream": "End stream",
 	"ring_end_game": "End game",
 	"ring_disconnect_linger": "Disconnect, keep the game running",

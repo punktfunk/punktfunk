@@ -597,7 +597,6 @@
 	"ring_group_host": "Hôte",
 	"ring_group_shortcuts": "Combinaisons de touches",
 	"ring_group_empty": "Vide",
-	"ring_group_resolution": "Résolution",
 	"ring_end_stream": "Terminer le streaming",
 	"ring_end_game": "Fermer le jeu",
 	"ring_disconnect_linger": "Se déconnecter, laisser le jeu actif",
