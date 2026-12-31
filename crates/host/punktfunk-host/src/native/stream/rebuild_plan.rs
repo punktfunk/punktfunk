@@ -19,6 +19,8 @@ use punktfunk_core::Mode;
 pub(super) enum RebuildAsk {
     /// Gaming↔Desktop.
     SessionSwitch(SessionSwitch),
+    /// The monitor a mirror moves to, by connector.
+    Monitor(String),
     /// The client's accepted mode and view.
     Mode(Intent),
     /// The client's codec ask, vetted by the control task.
@@ -102,6 +104,8 @@ pub(in crate::native) enum Build {
 pub(super) enum DisplayChange {
     /// A new display on this compositor, with the cursor plan and route it takes.
     Switch(Compositor),
+    /// A mirror of the monitor the ask names, on the compositor the session runs on.
+    Monitor,
     /// The plan re-resolved for this codec at the plan's mode; the live display takes its HDR
     /// verdict and cursor plan.
     Format(Codec),
@@ -270,6 +274,19 @@ pub(super) fn plan(ask: &RebuildAsk, f: &RebuildFacts) -> Option<RebuildPlan> {
                 input: true,
                 portal_cursor: true,
                 screens: Screens::Rebase,
+                ..rebuilt
+            },
+            ..at_live
+        },
+        // The new mirror comes up beside the one that streams, which stalls meanwhile: three
+        // attempts. Its monitor keeps its own mode: `follow_source_mode` reopens the encoder at
+        // another size and tells the client.
+        RebuildAsk::Monitor(_) => RebuildPlan {
+            reason: SwapReason::Monitor,
+            build: Build::Retry(1..=3),
+            display: Some(DisplayChange::Monitor),
+            epilogue: Epilogue {
+                portal_cursor: true,
                 ..rebuilt
             },
             ..at_live
@@ -758,6 +775,22 @@ mod tests {
                         ..REBUILT
                     },
                     ..at_live(SwapReason::SessionSwitch, Build::Retry(1..=8))?
+                })
+            },
+        },
+        Row {
+            name: "another monitor: a mirror of it beside the one that streams, the portal \
+                   cursor read again; a failed build keeps the stream",
+            ask: || RebuildAsk::Monitor("DP-2".into()),
+            facts: |_| {},
+            want: || {
+                Some(RebuildPlan {
+                    display: Some(DisplayChange::Monitor),
+                    epilogue: Epilogue {
+                        portal_cursor: true,
+                        ..REBUILT
+                    },
+                    ..at_live(SwapReason::Monitor, Build::Retry(1..=3))?
                 })
             },
         },

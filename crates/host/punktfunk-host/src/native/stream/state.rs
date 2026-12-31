@@ -335,6 +335,9 @@ pub(super) struct StreamState {
     pub(super) capture_rebuilds: u32,
     /// Topology re-assert generation this loop last saw. Only Windows IDD-push moves it.
     pub(super) seen_reassert_gen: u64,
+    /// The screen news this loop last read, and what its mirror followed then. `None` until
+    /// the first tick reads both.
+    pub(super) followed: Option<(u64, crate::vdisplay::Followed)>,
     pub(super) last_hdr_meta: Option<pf_frame::HdrMeta>,
     /// `last_hdr_meta` changed and its datagram has not gone out: it rides the next AU,
     /// whichever tick polls one.
@@ -853,6 +856,7 @@ impl StreamState {
             clock: AuClock::opened(now),
             capture_rebuilds: 0,
             seen_reassert_gen: crate::windows::idd::topology_reassert_gen(),
+            followed: None,
             last_hdr_meta: None,
             hdr_meta_owed: false,
             diag: Diag::new(now),
@@ -972,6 +976,7 @@ impl StreamState {
     pub(super) fn tick_loop(&mut self) -> Result<()> {
         while !self.facts.life.stopping() && std::time::Instant::now() < self.facts.deadline {
             self.on_session_switch();
+            self.on_screen_news();
             self.on_mode_switch()?;
             self.on_screens();
             self.on_format_change()?;

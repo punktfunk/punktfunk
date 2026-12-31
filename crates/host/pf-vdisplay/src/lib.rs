@@ -181,6 +181,20 @@ pub fn rebuild_probe_active() -> bool {
     REBUILD_PROBES.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
+/// Counts what can move the monitor a live mirror streams: a stored display policy, and a
+/// stream that moved to another monitor. A stream loop that sees it move asks its screen again.
+static SCREEN_NEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`SCREEN_NEWS`] now.
+pub fn screen_news() -> u64 {
+    SCREEN_NEWS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Move [`SCREEN_NEWS`]. The caller has stored what a stream loop reads next.
+pub(crate) fn tell_screen_news() {
+    SCREEN_NEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The host-wide monitor to mirror, or `None`: [`screen_target`] of a device with no row.
 pub fn capture_monitor() -> Option<String> {
     screen_target(None, false).0.into_monitor()

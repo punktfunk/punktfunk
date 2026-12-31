@@ -1360,6 +1360,7 @@ impl DisplayPolicyStore {
         }
         pf_paths::replace_secret_file(&self.path, &serde_json::to_vec_pretty(&policy)?)?;
         *self.cur.lock().unwrap() = Some(policy);
+        crate::tell_screen_news();
         Ok(())
     }
 }
