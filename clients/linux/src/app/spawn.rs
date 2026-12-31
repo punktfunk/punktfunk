@@ -92,13 +92,14 @@ pub fn spawn_session(
     Ok(child)
 }
 
-/// Spawns the console and posts [`AppMsg::ConsoleExited`] with what its exit shows. `Err` is
-/// the banner for a console that never started.
+/// Spawns the console and posts [`AppMsg::ConsoleExited`] with what its exit shows. The handle
+/// asks it for the screen ([`orchestrate::HeldLink`]). `Err` is the banner for a console that
+/// never started.
 pub fn spawn_console(
     sender: relm4::Sender<AppMsg>,
     fullscreen: bool,
     until_no_pads: bool,
-) -> Result<(), String> {
+) -> Result<CancelHandle, String> {
     let cmd = orchestrate::browse_command(fullscreen, until_no_pads);
     let (mut error, mut ended) = (None::<orchestrate::SessionError>, None::<String>);
     let on_event = move |ev: SessionEvent| match ev {
@@ -119,10 +120,9 @@ pub fn spawn_console(
         | SessionEvent::Stats(_)
         | SessionEvent::Muted(_) => {}
     };
-    orchestrate::spawn_child(cmd, None, None, std::io::stderr(), on_event)
-        .map(drop)
-        .map_err(|e| {
-            tracing::error!(error = %e, "console did not launch");
-            pf_l10n::client::dial_console_not_started().to_string()
-        })
+    let (stderr, secrets) = (std::io::stderr(), Secrets::console());
+    orchestrate::spawn_child_with(cmd, None, None, stderr, secrets, on_event).map_err(|e| {
+        tracing::error!(error = %e, "console did not launch");
+        pf_l10n::client::dial_console_not_started().to_string()
+    })
 }

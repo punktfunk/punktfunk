@@ -64,7 +64,7 @@ use pf_fluent::Palette;
 use pf_l10n::{client, common, desktop};
 use rules::LinkGate;
 use speed::{SpeedProps, SpeedState};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows_reactor::*;
@@ -150,6 +150,8 @@ pub(crate) struct Shared {
     /// Posts what the session child last reported to the session status page. Installed by root
     /// ([`Shared::show_stats`], [`Shared::show_muted`]).
     pub(crate) set_hud: Mutex<Option<AsyncSetState<stream::HudSample>>>,
+    /// The link the console was asked to leave for.
+    pub(crate) link_held: Mutex<orchestrate::HeldLink>,
     /// Cancel flag for the in-flight "request access" connect. A FRESH flag is installed per
     /// request: the waiting screen's Cancel button reads it back from here and sets it, and that
     /// request's event loop (which captured the same `Arc` at spawn) then tears down silently when
@@ -855,6 +857,7 @@ impl Component for Shell {
                 connect::WaitingProps {
                     svc: svc.clone(),
                     code: code.clone(),
+                    status: self.status.clone(),
                 },
             )
             .into(),
@@ -1148,6 +1151,8 @@ impl Shell {
                         dial_link(&svc, req.clone(), *wake, &reload)
                     }
                     Some(LinkStep::Join(req)) => {
+                        // This device joins one host at a time, so another wait ends here.
+                        svc.ctx.shared.end_wait();
                         let (ss, st) = (&svc.set_screen, &svc.set_status);
                         connect::initiate(&svc.ctx, req.clone(), false, ss, st)
                     }
@@ -1185,6 +1190,26 @@ fn forward_links(set_link: AsyncSetState<String>) {
 }
 
 impl Shared {
+    /// Withdraw the connect that waits: its request for access, its wake and its session child.
+    pub(crate) fn end_wait(&self) {
+        if let Some(c) = self.cancel.lock().unwrap().as_ref() {
+            c.store(true, Ordering::SeqCst);
+        }
+        let session = self.session.lock().unwrap();
+        if session.is_running() {
+            session.kill();
+        }
+    }
+
+    /// `req`'s invite is the one the last connect joins with.
+    fn joining(&self, req: &ConnectRequest) -> bool {
+        let target = self.target.lock().unwrap();
+        match (&target.host.invite, &req.host.invite) {
+            (Some(held), Some(link)) => held.same_invite(link),
+            _ => false,
+        }
+    }
+
     /// The session child's stats window, or `None` as a session starts: the status page shows
     /// it. The child reports once a second.
     pub(crate) fn show_stats(&self, stats: Option<punktfunk_core::hud::StatsSnapshot>) {
@@ -1337,10 +1362,18 @@ fn route_link(
     };
     let refuse = |msg: String| {
         hold(msg);
-        set_screen.call(Screen::Home);
+        if !rules::waits(screen_now) {
+            set_screen.call(Screen::Home);
+        }
     };
-    // A link never preempts a session, and only this layer knows one is running.
-    let running = ctx.shared.session.lock().unwrap().is_running();
+    // A link never preempts a session, and only this layer knows one is running. The console
+    // covers this window, so it is asked to leave, and the link comes back once it has.
+    let session = ctx.shared.session.lock().unwrap().clone();
+    let running = session.is_running();
+    let console = running && ctx.shared.browse.load(Ordering::SeqCst);
+    if console && ctx.shared.link_held.lock().unwrap().hold(&session, url) {
+        return None;
+    }
     let link = match rules::gate_link(url, screen_now, running) {
         LinkGate::Plan(l) => l,
         LinkGate::Refuse(msg) => {
@@ -1358,6 +1391,8 @@ fn route_link(
         Ok(LinkStep::Connect { req, wake, confirm }) if confirm.is_none() => {
             dial_link(svc, req, wake, reload)
         }
+        // The link opened again, as a way back to the app: the wait on screen goes on.
+        Ok(LinkStep::Join(req)) if running && ctx.shared.joining(&req) => {}
         Ok(step @ (LinkStep::Connect { .. } | LinkStep::Join(_))) => {
             return Some(Box::new(step));
         }

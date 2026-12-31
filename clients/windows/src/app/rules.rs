@@ -3,7 +3,7 @@
 //! reactor wiring and calls these, so a table test pins each rule without a window.
 
 use super::{Dest, Screen};
-use pf_client_core::deeplink::{self, DeepLink};
+use pf_client_core::deeplink::{self, DeepLink, Route};
 use pf_l10n::client;
 
 /// Whether something holds the shell, so a controller connecting waits for the next first pad
@@ -35,18 +35,25 @@ pub(super) enum LinkGate {
     Plan(Box<DeepLink>),
 }
 
+/// A connect has the screen and nothing streams yet.
+pub(super) fn waits(screen: &Screen) -> bool {
+    matches!(
+        screen,
+        Screen::Connecting | Screen::Waking | Screen::RequestAccess { .. }
+    )
+}
+
 /// A link never preempts a session: its child, or a connect still waiting on a wake or an
 /// approval. `session_running` is the child; the screens cover the waits that have none. While
 /// one is alive every outcome, a refusal included, leaves the screen where it is: a refusal that
-/// went home would drop the wait's Cancel page and disarm the screen test for the next link.
+/// went home would drop the wait's Cancel page and disarm the screen test for the next link. An
+/// invite may ask its question over a wait, which ends only once that question is answered Join.
 pub(super) fn gate_link(url: &str, screen: &Screen, session_running: bool) -> LinkGate {
-    let busy = matches!(
-        screen,
-        Screen::Stream | Screen::Connecting | Screen::Waking | Screen::RequestAccess { .. }
-    ) || session_running;
+    let busy = waits(screen) || matches!(screen, Screen::Stream) || session_running;
     match deeplink::parse(url) {
         Err(e) if busy => LinkGate::Hold(e.message()),
         Err(e) => LinkGate::Refuse(e.message()),
+        Ok(link) if link.route == Route::Invite && waits(screen) => LinkGate::Plan(Box::new(link)),
         Ok(_) if busy => LinkGate::Hold(client::link_session_running().into()),
         Ok(link) => LinkGate::Plan(Box::new(link)),
     }
@@ -218,6 +225,20 @@ mod tests {
             client::link_session_running(),
             "A stream is already running. End it first."
         );
+    }
+
+    /// An invite asks over a wait, since its join takes that wait's place. A stream holds it.
+    #[test]
+    fn an_invite_asks_over_a_wait() {
+        let (code, pq) = ("0123456789abcdefghjkmnpqrstvwxyz", "b1".repeat(32));
+        let url = format!("punktfunk://invite/{code}?server=a.example&pq={pq}");
+        for s in [Screen::Connecting, Screen::Waking, WAITING] {
+            assert!(matches!(gate_link(&url, &s, true), LinkGate::Plan(_)));
+        }
+        for s in [Screen::Stream, Screen::Home] {
+            let held = LinkGate::Hold(client::link_session_running().into());
+            assert_eq!(gate_link(&url, &s, true), held);
+        }
     }
 
     #[test]

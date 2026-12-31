@@ -832,6 +832,14 @@ impl Secrets {
         }
     }
 
+    /// The console's: no secret, and a pipe that stays open for `yield` and `quit`.
+    pub fn console() -> Secrets {
+        Secrets {
+            control: true,
+            ..Secrets::default()
+        }
+    }
+
     /// The flags that tell the session what to read, empty when its stdin holds nothing.
     fn args(&self) -> impl Iterator<Item = &'static str> {
         let invite = self.join.as_ref().map(|_| INVITE_STDIN_ARG);
@@ -1048,10 +1056,16 @@ impl SessionLine<'_> {
 /// Write one contract line to stdout. Not `println!`: it panics on EPIPE, and the shell
 /// can exit mid-stream. Status nobody is left to read costs nothing to lose.
 pub fn emit(line: SessionLine) {
+    delivered(line);
+}
+
+/// [`emit`] for a line that must not get lost: `false` when nobody is left to read it.
+pub fn delivered(line: SessionLine) -> bool {
     use std::io::Write as _;
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{}", line.render());
-    let _ = out.flush();
+    writeln!(out, "{}", line.render())
+        .and_then(|()| out.flush())
+        .is_ok()
 }
 
 /// Persist a window size the session reported. The spawner's job, not the
@@ -1150,8 +1164,8 @@ impl CancelHandle {
     }
 
     /// End the session the way its own window does, with a quit-close of the host: SIGTERM, or
-    /// on Windows, which has none, the end of the control pipe. A child still up after `grace`
-    /// is killed. Windows kills a child without a control pipe at once.
+    /// on Windows, which has none, `quit` and the end of the control pipe. A child still up
+    /// after `grace` is killed. Windows kills a child without a control pipe at once.
     pub fn terminate(&self, grace: std::time::Duration) {
         let again = self.cancelled.swap(true, Ordering::SeqCst);
         let mut slot = self.child.lock().unwrap();
@@ -1164,7 +1178,11 @@ impl CancelHandle {
             true
         };
         #[cfg(not(unix))]
-        let asked = child.stdin.take().is_some();
+        let asked = child.stdin.take().is_some_and(|mut pipe| {
+            use std::io::Write as _;
+            let _ = pipe.write_all(b"\"quit\"\n");
+            true
+        });
         drop(slot);
         match (asked, again) {
             (true, _) => {
@@ -1200,6 +1218,11 @@ impl CancelHandle {
         }
     }
 
+    /// Whether `other` names the same child: a spawn that replaced it has a handle of its own.
+    pub fn is(&self, other: &CancelHandle) -> bool {
+        Arc::ptr_eq(&self.child, &other.child)
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
@@ -1207,6 +1230,32 @@ impl CancelHandle {
     /// Whether a child is spawned and not yet reaped.
     pub fn is_running(&self) -> bool {
         self.child.lock().unwrap().is_some()
+    }
+}
+
+/// The link a shell got while its console had the screen, where the link's question would
+/// stand behind the console's window. The console is asked to end, and the shell runs the link
+/// once it has. It prints without the URL, which holds an invite's secret.
+#[derive(Default)]
+pub struct HeldLink(Option<(String, std::time::Instant)>);
+
+impl HeldLink {
+    /// A console that takes longer to leave stayed for its stream, and the link is dropped.
+    const LEAVES_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Ask `console` for the screen and keep `url`. `false` when no console listens.
+    pub fn hold(&mut self, console: &CancelHandle, url: &str) -> bool {
+        let asked = console.control(r#""yield""#).is_ok();
+        if asked {
+            self.0 = Some((url.to_string(), std::time::Instant::now()));
+        }
+        asked
+    }
+
+    /// The console is gone: the link it left for.
+    pub fn release(&mut self) -> Option<String> {
+        let (url, at) = self.0.take()?;
+        (at.elapsed() < Self::LEAVES_WITHIN).then_some(url)
     }
 }
 

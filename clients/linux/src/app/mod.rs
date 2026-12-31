@@ -67,6 +67,9 @@ pub struct AppModel {
     pads: usize,
     /// The link this process was started with has not been routed yet.
     link_due: bool,
+    /// The console while it runs, and the link it was asked to leave for.
+    console: Option<orchestrate::CancelHandle>,
+    link_held: orchestrate::HeldLink,
     /// Fullscreen Always put the window there, so turning it off may take it back out.
     fullscreen_by_setting: bool,
     /// "Streaming from …" on both pages, with Disconnect.
@@ -457,6 +460,8 @@ impl SimpleComponent for AppModel {
             flights: connect::Flights::default(),
             pads: 0,
             link_due: crate::cli::deep_link_arg().is_some(),
+            console: None,
+            link_held: Default::default(),
             streaming,
             sound,
             awake: Default::default(),
@@ -559,7 +564,11 @@ impl SimpleComponent for AppModel {
         match msg {
             AppMsg::DeepLink(LinkUrl(url)) => {
                 self.link_due = false;
-                self.open_deep_link(&url, &sender)
+                // The console covers this window, and the link's question stands in it.
+                let console = self.console.as_ref();
+                if !console.is_some_and(|c| self.link_held.hold(c, &url)) {
+                    self.open_deep_link(&url, &sender)
+                }
             }
             AppMsg::Connect(req) => self.connect(req, false, &sender),
             AppMsg::WakeConnect(req) => self.connect(req, true, &sender),
@@ -706,6 +715,10 @@ impl SimpleComponent for AppModel {
                     self.hosts.emit(HostsMsg::ShowError(e));
                 }
                 self.hosts.emit(HostsMsg::Refresh);
+                self.console = None;
+                if let Some(url) = self.link_held.release() {
+                    sender.input(AppMsg::DeepLink(LinkUrl(url)));
+                }
             }
             AppMsg::ShowPreferences => sender.input(AppMsg::ShowPreferencesScoped(
                 crate::settings::Scope::Defaults,

@@ -14,6 +14,8 @@
 //! plays the host's sound here. Its `state` line holds `mute` alone ([`emit_mute`]), and comes
 //! only toward a host that sends its sound on request: a parent shows its switch on one.
 //!
+//! The console (`--browse`) reads [`CONSOLE_COMMANDS`] alone, and outlives a closed pipe.
+//!
 //! A new command is a [`Command`] variant and its name in [`COMMANDS`]. The `hello` line
 //! lists those names, so a parent can tell what the build it started reads.
 
@@ -28,6 +30,9 @@ pub const STDIN_ARG: &str = "--ctl-stdin";
 
 /// The name of every command this build reads, as the `hello` line lists them.
 pub const COMMANDS: &[&str] = &["quit", "mode", "mute", "stats", "mouse", "fullscreen"];
+
+/// The name of every command the console reads.
+pub const CONSOLE_COMMANDS: &[&str] = &["quit", "yield"];
 
 /// The most characters of a refused line that [`Rejected`] sends back.
 const LINE_ECHO_MAX: usize = 256;
@@ -47,6 +52,8 @@ pub enum Command {
     /// The mouse model that runs. Game Mode on the host keeps the mouse captured.
     Mouse(MouseMode),
     Fullscreen(bool),
+    /// End the console unless a stream runs in it. A running stream then says that it runs.
+    Yield,
 }
 
 /// A mode on the wire: `{"w":1920,"h":1080,"hz":60}`. `hz` takes a fraction, as `59.94`.
@@ -172,7 +179,7 @@ pub fn parse(line: &str) -> Result<Command, Rejected> {
             return Err(rejected(Reason::Invalid, detail.into()));
         }
     };
-    if !COMMANDS.contains(&name) {
+    if !COMMANDS.contains(&name) && !CONSOLE_COMMANDS.contains(&name) {
         let detail = format!("no command named {name} in this build");
         return Err(rejected(Reason::Unknown, detail));
     }
@@ -256,6 +263,7 @@ mod tests {
         }
         // One documented line per name: a command left out of the list is refused as unknown.
         assert_eq!(lines.len(), COMMANDS.len());
+        assert_eq!(parse(r#""yield""#), Ok(Command::Yield));
         let fraction = parse(r#"{"mode":{"w":1280,"h":720,"hz":59.94}}"#);
         assert!(matches!(fraction, Ok(Command::Mode(m)) if m.mhz == 59_940));
     }
