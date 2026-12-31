@@ -803,7 +803,8 @@ fn capture_taken(e: &anyhow::Error) -> bool {
 
 /// The room screen's plan on `compositor`: a mirror's, which takes no cursor channel. A gamescope
 /// picture may hold no pointer, and the encoder draws it then; a desktop's compositor draws its own.
-fn desk_plan(
+/// No minimum QP, like the VR stream beside it: a headset magnifies both.
+pub(super) fn desk_plan(
     terms: &super::super::handshake::SessionTerms,
     codec: crate::encode::Codec,
     verdict: &super::super::handshake::Verdict,
@@ -821,6 +822,7 @@ fn desk_plan(
     crate::session_plan::SessionPlan {
         cursor_forward: false,
         cursor_blend: plan.gamescope_cursor,
+        min_qp: crate::encode::MinQp::Off,
         ..plan
     }
 }
@@ -1577,6 +1579,7 @@ mod tests {
                 mirrored: false,
                 rgb_full_range: crate::encode::RgbFullRange::BOTH,
                 studio_asked: crate::session_plan::StudioAsk::default(),
+                min_qp: crate::encode::MinQp::Off,
             },
             bit_depth: 8,
             hz: 60,

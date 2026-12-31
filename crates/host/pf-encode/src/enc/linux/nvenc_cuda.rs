@@ -33,7 +33,7 @@ use super::nvenc_session::{
     RetrieveJob, POOL,
 };
 use super::nvenc_status;
-use super::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams};
+use super::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, MinQp, OpenParams};
 use crate::cpu_ingest::{CpuIngest, Target};
 use crate::cursor_cache::{CursorCache, Key, Verdict};
 use crate::env_knobs::Knobs;
@@ -892,6 +892,11 @@ impl NvencCudaEncoder {
     /// frame, which opens the session; a re-init keeps it.
     pub fn set_single_reference(&mut self, single: bool) {
         self.s.single_reference = single;
+    }
+
+    /// The session's minimum QP. Call before the first frame.
+    pub fn set_min_qp(&mut self, min_qp: MinQp) {
+        self.s.min_qp = min_qp;
     }
 
     /// The encoder around a session that has not opened.
@@ -2606,6 +2611,7 @@ impl Encoder for NvencCudaEncoder {
             &Knobs::from_env(),
         )
         .ok()?;
+        next.set_min_qp(p.min_qp);
         next.facts.blend_wanted = p.cursor_blend;
         // SAFETY: encode thread, between submit/poll. `teardown` no-ops a closed session.
         if !unsafe { self.teardown() } {

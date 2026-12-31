@@ -1022,6 +1022,11 @@ impl Encoder for RemotePyroWave {
         Some(budget.applied_bitrate_bps())
     }
 
+    /// PyroWave has no QP.
+    fn min_qp(&self) -> Option<u8> {
+        None
+    }
+
     fn set_wire_chunking(&mut self, shard_payload: usize) {
         // Same floor as the in-process impl, so mirrored state and the worker's cannot disagree
         // about whether chunking is on.
@@ -1931,6 +1936,7 @@ mod tests {
             slices: 1,
             single_reference: false,
             full_range: true,
+            min_qp: Default::default(),
         }
     }
 

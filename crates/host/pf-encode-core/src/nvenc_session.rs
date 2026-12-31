@@ -22,7 +22,7 @@ use super::nvenc_core::{
 };
 use super::nvenc_status;
 use super::parameter_sets::slice_count;
-use super::{resolve_split_mode, widest_split, AuChunk, Codec, EncodedFrame};
+use super::{resolve_split_mode, widest_split, AuChunk, Codec, EncodedFrame, EncoderApi, MinQp};
 use crate::rfi::{
     plan_frame, FramePlan, FrameRef, MidWave, Pending, Recovery, RecoveryPolicy, Wave, WaveMark,
 };
@@ -561,6 +561,8 @@ pub struct NvSession {
     pub hdr_meta: Option<pf_frame::HdrMeta>,
     /// The session's range, which the VUI states; `false` is studio.
     pub full_range: bool,
+    /// The minimum QP asked for. Set before the session opens.
+    pub min_qp: MinQp,
     /// GPU identity keying the ceiling and split caches: the Windows render-adapter LUID, the
     /// Linux `CUcontext`. Advisory: a collision costs one failed open and a re-search.
     pub gpu: u64,
@@ -659,6 +661,7 @@ impl NvSession {
             hdr: false,
             hdr_meta: None,
             full_range: false,
+            min_qp: MinQp::Off,
             gpu: 0,
             frame_idx: 0,
             force_kf: false,
@@ -1006,9 +1009,17 @@ impl NvSession {
                 intra_refresh_cnt: self.wave_cycle(),
                 slices: self.slices,
                 ltr_frames: self.ltr_frames,
+                min_qp: self.least_qp(),
             },
         );
         Ok(cfg)
+    }
+
+    /// The minimum QP of this session's picture, on its codec's scale; 0 is none. NVENC refuses
+    /// a session whose configuration it doesn't take, so an open one took it.
+    pub fn least_qp(&self) -> u8 {
+        let (api, vendor) = (EncoderApi::Nvenc, crate::min_qp::NVIDIA);
+        (self.min_qp).limit(api, vendor, self.codec, self.bit_depth, self.hdr)
     }
 
     /// Identity in the process-lifetime bitrate-ceiling cache.
@@ -1083,6 +1094,7 @@ impl NvSession {
                     two_pass = ?cfg.rcParams.multiPass,
                     look_ahead = cfg.rcParams.enableLookahead() != 0,
                     mbps = bitrate / 1_000_000,
+                    min_qp = cfg.rcParams.enableMinQP() * cfg.rcParams.minQP.qpInterP,
                     "NVENC rate control"
                 );
                 Ok(enc)
@@ -2820,6 +2832,30 @@ mod recovery_tests {
             assert_eq!(s.invalidate_ref_frames(0, 0), waves);
         }
         LACKS.set(None);
+    }
+
+    /// The limit follows the session's codec, depth and HDR.
+    #[test]
+    fn the_config_takes_the_minimum_qp_of_its_picture() {
+        let [auto, at_18] = [MinQp::Auto, MinQp::At(18)];
+        let least = [
+            (Codec::H265, 10, false, at_18),
+            (Codec::H264, 8, false, auto),
+            (Codec::H265, 8, false, auto),
+            (Codec::H265, 10, false, auto),
+            (Codec::H265, 10, true, auto),
+            (Codec::Av1, 10, false, auto),
+            (Codec::Av1, 10, true, at_18),
+            (Codec::Av1, 8, false, at_18),
+        ]
+        .map(|(codec, bit_depth, hdr, min_qp)| {
+            let mut s = stub_session(codec, 128);
+            (s.bit_depth, s.hdr, s.min_qp) = (bit_depth, hdr, min_qp);
+            // SAFETY: the stub driver never looks at the session.
+            let cfg = unsafe { s.build_config(s.encoder, 1_000_000) }.expect("a config");
+            cfg.rcParams.enableMinQP() * cfg.rcParams.minQP.qpIntra
+        });
+        assert_eq!(least, [18, 7, 5, 14, 8, 26, 14, 0]);
     }
 
     /// Distrusted references anchor nothing, so a wave answers a loss, or the caller's

@@ -202,6 +202,7 @@ mod tests {
             slices: 1,
             single_reference: false,
             full_range: false,
+            min_qp: Default::default(),
         };
         let enc = crate::open_video(&r, params).expect("open_video");
         assert!(enc.caps().supports_rfi, "HEVC keeps long-term references");

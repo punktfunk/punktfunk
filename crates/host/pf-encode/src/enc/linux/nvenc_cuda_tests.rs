@@ -4686,6 +4686,7 @@ fn range_switches(codec: Codec, bitrate_bps: u64) {
         slices: 1,
         single_reference: false,
         full_range: true,
+        min_qp: Default::default(),
     };
     fn format_of(hdr: bool) -> (PixelFormat, &'static [u8; 4]) {
         match hdr {

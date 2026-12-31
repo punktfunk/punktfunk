@@ -123,6 +123,12 @@ pub(super) fn plan_for(
         &terms.encoder,
     );
     let mut plan = plan_off_display(terms, codec, v, tenure, blend);
+    // Not at a fixed rate, which the player gets spent. Not where the app decides: its controller
+    // climbs only on a stream that fills its target. A VR session gets none: its stream plans off
+    // the display, and `desk_plan` clears it for the room screen.
+    if terms.bitrate_auto() && terms.host_decides {
+        plan.min_qp = terms.min_qp;
+    }
     // After resolve: a self-painting gamescope node would otherwise get a second XFixes pointer.
     plan.gamescope_cursor =
         crate::session_plan::gamescope_cursor_for(compositor.pointer().has_own_seat(), route);
@@ -682,6 +688,30 @@ mod tests {
     fn terms() -> crate::native::handshake::SessionTerms {
         use crate::native::handshake::tests::{hello_at, terms_for};
         terms_for(hello_at(mode(1920, 1080, 60)), crate::encode::resolve())
+    }
+
+    /// The minimum QP holds at an Automatic rate that the host decides. A VR session's
+    /// stream and its room screen have none.
+    #[test]
+    fn only_an_automatic_rate_the_host_decides_takes_the_minimum_qp() {
+        use crate::encode::MinQp;
+        let mut terms = terms();
+        terms.min_qp = MinQp::Auto;
+        for (bitrate_kbps, host_decides, want) in [
+            (0, true, MinQp::Auto),
+            (0, false, MinQp::Off),
+            (80_000, true, MinQp::Off),
+        ] {
+            (terms.hello.bitrate_kbps, terms.host_decides) = (bitrate_kbps, host_decides);
+            let (codec, v, tenure) = (terms.codec, &terms.verdict, &terms.tenure);
+            let kwin = crate::vdisplay::Compositor::Kwin;
+            let what = format!("{bitrate_kbps} kbps, host decides: {host_decides}");
+            let flat = plan_for(&terms, codec, v, tenure, kwin, None);
+            assert_eq!(flat.min_qp, want, "{what}");
+            let vr = plan_off_display(&terms, codec, v, tenure, false);
+            let room = super::super::screens::desk_plan(&terms, codec, v, kwin);
+            assert_eq!([vr.min_qp, room.min_qp], [MinQp::Off; 2], "{what}");
+        }
     }
 
     /// A session framed for its view captures its own display; only a joiner shares the

@@ -263,7 +263,10 @@ fn open_once(
         slices: params.slices,
         // The host process carries `host.env`, so its environment is the knob source; the
         // driver reads these instead of WUDFHost's own (machine) environment.
-        knobs: pf_encode_core::knobs::dev_override::from_env(),
+        knobs: encode::EncodeKnobs {
+            min_qp: params.min_qp,
+            ..pf_encode_core::knobs::dev_override::from_env()
+        },
         encode_width: params.encode_width,
         encode_height: params.encode_height,
         src_rect: params.src_rect,
@@ -317,6 +320,8 @@ fn open_once(
         encode = ?(params.encode_width, params.encode_height),
         ?caps,
         applied_kbps = reply.applied_bitrate_kbps,
+        min_qp = au::min_qp_taken(header.min_qp)
+            .map_or("not reported".into(), |qp| qp.to_string()),
         sdr_fp16 = params.sdr_fp16,
         full_range = params.full_range,
         heap_bytes = heap,
@@ -761,6 +766,10 @@ impl Encoder for EncoderProxy {
         Some(u64::from(h.applied_bitrate_kbps) * 1000)
     }
 
+    fn min_qp(&self) -> Option<u8> {
+        au::min_qp_taken(self.snapshot().min_qp)
+    }
+
     /// Linux NVENC only: the Windows driver encodes out of process and its ring carries no
     /// quantizer. Written out for `the_proxy_writes_every_trait_method`.
     fn last_avg_qp(&self) -> Option<u32> {
@@ -866,6 +875,23 @@ mod tests {
                 far.set_encodes.iter().map(|r| r.section).collect();
             assert_eq!((far.set_encodes.len(), sections.len()), (sent, sent));
             assert!(far.closed.is_empty());
+        }
+    }
+
+    /// The session's minimum QP goes out with the request. The one that took comes back in the
+    /// header, unless the driver predates that field or its encoder can't tell.
+    #[test]
+    fn the_driver_says_which_minimum_qp_it_took() {
+        for taken in [None, Some(0), Some(14)] {
+            let (t, far) = fake::transport(EncoderSite::Driver);
+            far.lock().unwrap().min_qp = taken;
+            let params = DriverEncodeParams {
+                min_qp: 255,
+                ..fake::params(1920, 1080, false, 0)
+            };
+            let enc = open(&t, &params, fake::clock::CLOCKS, &Poke::default()).expect("an encoder");
+            assert_eq!(far.lock().unwrap().set_encodes[0].knobs.min_qp, 255);
+            assert_eq!(enc.min_qp(), taken);
         }
     }
 

@@ -41,9 +41,9 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncH264CABACEnable, CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncSliceControlMode, CODECAPI_AVEncSliceControlSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVEncVideoGradualIntraRefresh,
-    CODECAPI_AVEncVideoLTRBufferControl, CODECAPI_AVEncVideoUseLTRFrame, CODECAPI_AVLowLatencyMode,
-    CODECAPI_AVScenarioInfo, ICodecAPI, IMF2DBuffer, IMFActivate, IMFAsyncCallback,
-    IMFAsyncCallback_Impl, IMFAsyncResult, IMFAttributes, IMFDXGIDeviceManager,
+    CODECAPI_AVEncVideoLTRBufferControl, CODECAPI_AVEncVideoMinQP, CODECAPI_AVEncVideoUseLTRFrame,
+    CODECAPI_AVLowLatencyMode, CODECAPI_AVScenarioInfo, ICodecAPI, IMF2DBuffer, IMFActivate,
+    IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult, IMFAttributes, IMFDXGIDeviceManager,
     IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFShutdown, IMFTransform, MEExtendedType,
     METransformHaveOutput, METransformNeedInput, MFCreateAttributes, MFCreateDXGIDeviceManager,
     MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateSample, MFLockSharedWorkQueue,
@@ -229,6 +229,8 @@ struct EncodeConfig {
     full_range: bool,
     /// Slices per frame the client takes ([`MfEncoder::set_slices`]).
     slices: u32,
+    /// The minimum QP; 0 leaves it to the MFT.
+    min_qp: u8,
     /// The rate-control buffer in frame intervals ([`crate::vbv_frames_env`]).
     vbv_frames: f64,
 }
@@ -327,6 +329,10 @@ fn apply_static_properties(api: &ICodecAPI, cfg: &EncodeConfig, force_idr_ok: bo
     );
     if cfg.codec == Codec::H264 {
         set_advisory(api, &CODECAPI_AVEncH264CABACEnable, "CABAC", true);
+    }
+    if cfg.min_qp > 0 {
+        let qp = u32::from(cfg.min_qp);
+        set_advisory(api, &CODECAPI_AVEncVideoMinQP, "MinQP", qp);
     }
     // Set for one slice too: some TV decoders hang on several, and an MFT left alone picks its
     // own count.
@@ -836,6 +842,8 @@ pub struct MfEncoder {
     full_range: bool,
     /// Slices per frame the client asked for ([`Self::set_slices`]).
     slices: u32,
+    /// The minimum QP, 0 for the MFT's own minimum ([`Self::set_min_qp`]).
+    min_qp: u8,
     vbv_frames: f64,
     /// Built by [`Self::prepare`]; rebuilt on a capturer-device change.
     inner: Option<Inner>,
@@ -896,6 +904,7 @@ impl MfEncoder {
             adapter_luid,
             full_range: true,
             slices: 1,
+            min_qp: 0,
             vbv_frames: crate::vbv_frames_env(),
             inner: None,
             bound_device: 0,
@@ -918,6 +927,12 @@ impl MfEncoder {
         self.slices = slices.clamp(1, 32);
     }
 
+    /// The minimum QP; 0 leaves the MFT's own minimum. Call before the first frame. An MFT that
+    /// refuses the property encodes without a minimum.
+    pub fn set_min_qp(&mut self, qp: u8) {
+        self.min_qp = qp;
+    }
+
     fn encode_config(&self) -> EncodeConfig {
         EncodeConfig {
             codec: self.codec,
@@ -927,6 +942,7 @@ impl MfEncoder {
             bitrate_bps: self.bitrate_bps,
             full_range: self.full_range,
             slices: self.slices,
+            min_qp: self.min_qp,
             vbv_frames: self.vbv_frames,
         }
     }
@@ -1769,6 +1785,7 @@ mod tests {
             bitrate_bps: 60_000_000,
             full_range: true,
             slices: 1,
+            min_qp: 0,
             vbv_frames: 1.0,
         }
     }

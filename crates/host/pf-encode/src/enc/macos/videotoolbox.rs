@@ -27,8 +27,8 @@ use crate::stall::poll_budget_ms;
 use crate::vt_au::{annex_b, no_reorder_unit};
 use crate::vt_ltr::Confirmations;
 use crate::{
-    Acked, AuWake, ChromaFormat, Codec, CodecSupport, EncodedFrame, Encoder, EncoderCaps,
-    FrameDropped, OpenParams,
+    Acked, AuWake, ChromaFormat, Codec, CodecSupport, EncodedFrame, Encoder, EncoderApi,
+    EncoderCaps, FrameDropped, OpenParams,
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use cros_codecs::codec::h265::parser as h265;
@@ -111,7 +111,7 @@ const LIMIT_WINDOW_S: f64 = 0.5;
 /// The finest QP an H.264 session codes at. Without a floor, the first frame of noise after a
 /// still picture hangs the hardware encoder at 100 Mbit/s, even under a one-frame limit window,
 /// and macOS can panic on the hung session. A still picture stops refining here.
-const H264_MIN_QP: i64 = 20;
+const H264_MIN_QP: u8 = 20;
 
 /// The profile a session opens at: H.264 High, HEVC Main, Main 10 or the 4:4:4 pair. H.264 at
 /// 4:4:4, AV1 and PyroWave are refused.
@@ -161,6 +161,8 @@ struct Config {
     full_range: bool,
     /// Low-latency rate control, until the session has to leave it.
     low_latency: bool,
+    /// The minimum QP asked for, 0 for none ([`Session::min_qp`]).
+    min_qp: u8,
 }
 
 /// Whether a session opens under low-latency rate control.
@@ -171,17 +173,26 @@ fn low_latency(codec: Codec, width: u32, height: u32, fps: u32) -> bool {
 
 impl Config {
     fn from_params(p: &OpenParams) -> Config {
+        let ten_bit = p.bit_depth >= 10 && p.codec == Codec::H265;
+        let depth = if ten_bit { 10 } else { 8 };
         Config {
             codec: p.codec,
             width: p.width,
             height: p.height,
             fps: p.fps,
             bitrate_bps: p.bitrate_bps,
-            ten_bit: p.bit_depth >= 10 && p.codec == Codec::H265,
+            ten_bit,
             hdr: p.hdr,
             chroma: p.chroma,
             full_range: p.full_range,
             low_latency: low_latency(p.codec, p.width, p.height, p.fps),
+            min_qp: (p.min_qp).limit(
+                EncoderApi::VideoToolbox,
+                pf_gpu::VENDOR_APPLE,
+                p.codec,
+                depth,
+                p.hdr,
+            ),
         }
     }
 }
@@ -321,6 +332,8 @@ struct Session {
     low_latency: bool,
     /// Its hard rate limit may span [`LIMIT_WINDOW_S`]: HEVC, or H.264 that took [`H264_MIN_QP`].
     wide_limit: bool,
+    /// The minimum QP it took, 0 for none.
+    min_qp: u8,
     /// The `Arc<Shared>` the callback holds as its refcon, reclaimed on drop.
     refcon: *const Shared,
 }
@@ -341,7 +354,7 @@ impl Session {
     }
 
     /// Create a hardware session and configure it; the profile, colour, mode and rate must all
-    /// take, or the open fails.
+    /// take, or the open fails. A refused minimum QP leaves the session without one.
     fn open_as(cfg: &Config, wake: &AuWake, low_latency: bool) -> Result<Session> {
         let codec = codec_type(cfg.codec)?;
         let profile = profile(cfg.codec, cfg.ten_bit, cfg.chroma)?;
@@ -403,6 +416,7 @@ impl Session {
             sent: 0,
             low_latency,
             wide_limit: cfg.codec == Codec::H265,
+            min_qp: 0,
             refcon,
         };
         session.configure(cfg, &profile)?;
@@ -481,13 +495,20 @@ impl Session {
                 return Err(os_error(format_args!("set {key}"), status));
             }
         }
-        if cfg.codec == Codec::H264 {
+        // Low-latency rate control answers a minimum with frames twice as large, so it gets none.
+        let floor = match cfg.codec {
+            Codec::H264 => cfg.min_qp.max(H264_MIN_QP),
+            Codec::H265 if self.low_latency => 0,
+            Codec::H265 | Codec::Av1 | Codec::PyroWave => cfg.min_qp,
+        };
+        if floor > 0 {
             // SAFETY: an immutable key VideoToolbox exports.
-            let floor = unsafe { kVTCompressionPropertyKey_MinAllowedFrameQP };
-            let status = set(&self.vt, floor, &number(H264_MIN_QP));
-            self.wide_limit = status == 0;
-            if status != 0 {
-                tracing::warn!(status, "H.264 session takes no minimum QP");
+            let key = unsafe { kVTCompressionPropertyKey_MinAllowedFrameQP };
+            let status = set(&self.vt, key, &number(floor.into()));
+            if status == 0 {
+                (self.min_qp, self.wide_limit) = (floor, true);
+            } else {
+                tracing::warn!(status, "session takes no minimum QP");
             }
         }
         ensure!(self.set_bitrate(cfg, cfg.bitrate_bps), "set the bitrate");
@@ -652,6 +673,7 @@ impl VtEncoder {
             ten_bit = cfg.ten_bit,
             chroma_444 = cfg.chroma.is_444(),
             low_latency = session.low_latency,
+            min_qp = session.min_qp,
             "VideoToolbox encoder open"
         );
         Ok(VtEncoder {
@@ -1097,8 +1119,11 @@ impl Encoder for VtEncoder {
             self.cfg.height
         );
         if self.leaves_low_latency() && self.pending.is_empty() {
-            tracing::info!("HEVC leaves low-latency rate control, a loss is a keyframe from here");
             ensure!(self.reset(), "reopen the session in the ordinary mode");
+            tracing::info!(
+                min_qp = self.session.min_qp,
+                "HEVC left low-latency rate control, a loss is a keyframe from here"
+            );
         }
         let staged;
         let buffer: &CVPixelBuffer = match &frame.payload {
@@ -1360,6 +1385,7 @@ pub(crate) fn opens(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> Option
         chroma,
         full_range: false,
         low_latency: codec == Codec::H265,
+        min_qp: 0,
     };
     match Session::open(&cfg, &AuWake::default()) {
         Ok(_) => Some(true),

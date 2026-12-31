@@ -1362,6 +1362,8 @@ pub struct AmfEncoder {
     slices: u32,
     /// The client's decoder keeps one reference picture ([`Self::set_single_reference`]).
     single_reference: bool,
+    /// The minimum QP, 0 for the usage's own minimum ([`Self::set_min_qp`]).
+    min_qp: u8,
     /// `Init` failed with several slices and passed with one, so every later one asks for one.
     one_slice: bool,
     /// Lazy from the first frame's device; rebuilt on capturer-device change.
@@ -1460,6 +1462,7 @@ impl AmfEncoder {
             full_range: true,
             slices: 1,
             single_reference: false,
+            min_qp: 0,
             one_slice: false,
             inner: None,
             bound_device: 0,
@@ -1496,6 +1499,21 @@ impl AmfEncoder {
     /// picture, and an IDR answers a loss. AV1 states no reference count, so it keeps its own.
     pub fn set_single_reference(&mut self, single: bool) {
         self.single_reference = single && self.codec != Codec::Av1;
+    }
+
+    /// The minimum QP of an H.264 or HEVC session; 0 leaves the usage's own minimum. Call before
+    /// the first frame.
+    pub fn set_min_qp(&mut self, qp: u8) {
+        self.min_qp = qp;
+    }
+
+    /// The properties that hold the minimum QP.
+    fn min_qp_props(&self) -> [Option<&'static HSTRING>; 2] {
+        match self.codec {
+            Codec::H264 => [Some(h!("MinQP")), None],
+            Codec::H265 => [Some(h!("HevcMinQP_P")), Some(h!("HevcMinQP_I"))],
+            Codec::Av1 | Codec::PyroWave => [None, None],
+        }
     }
 
     /// VBV/HRD buffer (bits) at `bps`: ~1 frame interval, `PUNKTFUNK_VBV_FRAMES`-scaled.
@@ -1564,6 +1582,12 @@ impl AmfEncoder {
             AmfVariant::from_i64(p.idr_period_value),
             false,
         )?;
+        // Under CBR a card that carries unspent budget would re-`Init` every few seconds.
+        if self.min_qp > 0 && (lcvbr || !self.carries_unspent) {
+            for name in self.min_qp_props().into_iter().flatten() {
+                comp.set_prop(name, AmfVariant::from_i64(self.min_qp.into()), false)?;
+            }
+        }
         let mut slices = 1;
         if let Some(name) = p.slices.filter(|_| !self.one_slice) {
             for n in slice_counts(self.slices) {
@@ -2685,6 +2709,15 @@ impl Encoder for AmfEncoder {
         }
         self.reinit(inner);
         true
+    }
+
+    /// Read back from the component, which can refuse or clamp the number, or hold the usage's own.
+    fn min_qp(&self) -> Option<u8> {
+        let comp = &self.inner.as_ref()?.comp;
+        let [Some(name), _] = self.min_qp_props() else {
+            return Some(0);
+        };
+        u8::try_from(comp.get_prop_i64(name)?).ok()
     }
 
     /// `TargetBitrate` via `GetProperty`. `None` before lazy open or on decline — caller keeps

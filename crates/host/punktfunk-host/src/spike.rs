@@ -298,6 +298,7 @@ pub fn run(opts: Options) -> Result<()> {
                 slices: crate::session_plan::DEFAULT_SLICES, // no client decoder
                 single_reference: false,
                 full_range: true,
+                min_qp: Default::default(),
             },
         )
         .context("open encoder")?

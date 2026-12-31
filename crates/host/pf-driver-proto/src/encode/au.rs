@@ -152,8 +152,20 @@ pub struct AuHeader {
     /// the session opens, before the reply. `0` is a far side that predates them, so the host
     /// sends the ops.
     pub reads_ack_cells: u32,
-    /// Pads the header to [`AU_HEADER_SIZE`]; zero.
-    pub _reserved: [u8; 4],
+    /// The minimum QP the encoder took ([`min_qp_word`]), stamped before the reply. The last
+    /// spare word of the header.
+    pub min_qp: u32,
+}
+
+/// [`AuHeader::min_qp`] for the QP an encoder took, 0 for none. The word is one higher, so that 0
+/// stays with a far side that can't tell or predates the field.
+pub fn min_qp_word(taken: Option<u8>) -> u32 {
+    taken.map_or(0, |qp| u32::from(qp) + 1)
+}
+
+/// The QP a [`min_qp_word`] holds. `None`: the far side didn't say.
+pub fn min_qp_taken(word: u32) -> Option<u8> {
+    word.checked_sub(1).and_then(|qp| u8::try_from(qp).ok())
 }
 
 /// [`AuHeader::reference_floor`] or [`AuHeader::confirmed`] for `Some((last, mask))`: the
@@ -379,7 +391,7 @@ const _: () = {
     assert!(offset_of!(AuHeader, reference_floor) == 104);
     assert!(offset_of!(AuHeader, confirmed) == 112);
     assert!(offset_of!(AuHeader, reads_ack_cells) == 120);
-    assert!(offset_of!(AuHeader, _reserved) == 124);
+    assert!(offset_of!(AuHeader, min_qp) == 124);
 
     assert!(size_of::<AuSlot>() == AU_SLOT_SIZE);
     assert!(offset_of!(AuSlot, offset) == 0);
@@ -442,7 +454,7 @@ mod tests {
         assert_eq!(offset_of!(AuHeader, reference_floor), 104);
         assert_eq!(offset_of!(AuHeader, confirmed), 112);
         assert_eq!(offset_of!(AuHeader, reads_ack_cells), 120);
-        assert_eq!(offset_of!(AuHeader, _reserved), 124);
+        assert_eq!(offset_of!(AuHeader, min_qp), 124);
 
         assert_eq!(size_of::<AuSlot>(), 48);
         assert_eq!(offset_of!(AuSlot, offset), 0);

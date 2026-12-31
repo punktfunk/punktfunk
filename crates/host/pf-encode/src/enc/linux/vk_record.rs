@@ -1496,8 +1496,12 @@ impl VulkanVideoEncoder {
             .idr_period(u32::MAX)
             .consecutive_b_frame_count(0)
             .temporal_layer_count(1);
-        // No QP bounds: the driver's rate control alone.
-        let h264_rc_layer = vk::VideoEncodeH264RateControlLayerInfoKHR::default();
+        let mut h264_rc_layer = vk::VideoEncodeH264RateControlLayerInfoKHR::default();
+        if let Some(qp) = self.least_qp() {
+            let min = vk::VideoEncodeH264QpKHR::default();
+            let min = min.qp_i(qp).qp_p(qp).qp_b(qp);
+            h264_rc_layer = h264_rc_layer.use_min_qp(true).min_qp(min);
+        }
         self.record_coding_common(
             slot,
             src,
@@ -1615,8 +1619,12 @@ impl VulkanVideoEncoder {
             .idr_period(u32::MAX)
             .consecutive_b_frame_count(0)
             .sub_layer_count(1);
-        // No QP bounds: the driver's rate control alone.
-        let h265_rc_layer = vk::VideoEncodeH265RateControlLayerInfoKHR::default();
+        let mut h265_rc_layer = vk::VideoEncodeH265RateControlLayerInfoKHR::default();
+        if let Some(qp) = self.least_qp() {
+            let min = vk::VideoEncodeH265QpKHR::default();
+            let min = min.qp_i(qp).qp_p(qp).qp_b(qp);
+            h265_rc_layer = h265_rc_layer.use_min_qp(true).min_qp(min);
+        }
         self.record_coding_common(
             slot,
             src,

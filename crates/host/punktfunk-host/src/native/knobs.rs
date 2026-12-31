@@ -98,6 +98,8 @@ pub(crate) struct SessionKnobs {
     /// `PUNKTFUNK_PYROWAVE_MAX_MBPS`, in kbps: every PyroWave pin's cap. `None` when unset,
     /// zero or invalid (no cap).
     pub(crate) pyrowave_max_kbps: Option<u32>,
+    /// `PUNKTFUNK_MIN_QP`: a number to test in place of the encoder's own, or `off`.
+    pub(crate) min_qp: crate::encode::MinQp,
     /// `PUNKTFUNK_FEC_PCT`, clamped to ≤ 90, pins recovery and disables adaptive FEC. `None` ⇒
     /// adaptive. `0` disables FEC.
     pub(crate) fec_pct: Option<u8>,
@@ -130,6 +132,9 @@ impl SessionKnobs {
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .filter(|&m| m > 0)
                 .map(|m| m.saturating_mul(1000)),
+            min_qp: crate::encode::MinQp::from_env(
+                pf_host_config::knob("PUNKTFUNK_MIN_QP").as_deref(),
+            ),
             fec_pct: std::env::var("PUNKTFUNK_FEC_PCT")
                 .ok()
                 .and_then(|s| s.trim().parse::<u8>().ok())
