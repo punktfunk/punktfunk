@@ -11,22 +11,16 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -73,7 +67,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -148,10 +141,14 @@ class RingState {
     /** The pad's highlight: a slot 0…5, or 6 for the centre (the initial one — `Select+A`
      *  then A opens the sheet in two presses). `null` until a pad moves it. */
     var highlight by mutableStateOf<Int?>(null)
-    /** The sheet row the pad is on. */
-    var sheetCursor by mutableIntStateOf(0)
+    /** The sheet's tab, and the pad's cursor on it: a tile's id, [SHEET_TABS], or null until a pad moves. */
+    internal var tab by mutableStateOf(SheetTab.STREAM)
+    var cursor by mutableStateOf<String?>(null)
+    /** The tile whose choices are open, by its id, and the pad's row in them. */
+    var opened by mutableStateOf<String?>(null)
+    var choice by mutableIntStateOf(0)
     /** The screen's own mode, `[w, h, hz, milliHz]`: what Automatic last asked for it, else the one at
-     *  first open. The Resolution row's "Native". */
+     *  first open. The Resolution tile's "Native". */
     var nativeMode: IntArray? = null
     /** A pad press awaiting the overlay ([RingOverlay] consumes it); [navSeq] makes each one an event. */
     var pendingNav by mutableStateOf<RingNav?>(null)
@@ -198,11 +195,32 @@ class RingState {
         commit()
     }
 
+    /** The sheet, on its first tab. */
+    fun openSheet() {
+        touch()
+        tab = SheetTab.STREAM
+        cursor = null
+        opened = null
+        armed = null
+        sheet = true
+    }
+
+    /** Back, or a press outside: a tile's choices go first, then the sheet, then the ring. */
+    fun back() {
+        touch()
+        when {
+            opened != null -> opened = null
+            sheet -> sheet = false
+            else -> close()
+        }
+    }
+
     fun close() {
         val was = committed
         committed = false
         progress = 0f
         sheet = false
+        opened = null
         armed = null
         hint = null
         highlight = null
@@ -280,6 +298,8 @@ class RingActions(
     /** A mouse this device can capture, and the grab's toggle: Release input and Mouse mode. */
     val pointerCapture: () -> Boolean = { false },
     val toggleCapture: () -> Unit = {},
+    /** What plays and what is known of its picture, over the sheet's tabs. */
+    val sheetHead: () -> SheetHead = { SheetHead() },
 )
 
 /**
@@ -468,16 +488,6 @@ internal fun spec(slot: SlotId, cfg: OverlayConfig, a: RingActions, ctx: Context
     }
 }
 
-/** The stick's sector read as a list direction for the sheet: 12 o'clock is up, 6 o'clock down,
- *  the right half of the ring right and the left half left. Neutral moves no cursor. */
-private fun sheetDir(slot: Int?): RingNav? = when (slot) {
-    null -> null
-    0 -> RingNav.Up
-    3 -> RingNav.Down
-    1, 2 -> RingNav.Right
-    else -> RingNav.Left
-}
-
 /**
  * The ring and its sheet. Sits above the gesture layer, so its buttons take the finger first;
  * a tap on the scrim outside closes it. Composed only while [RingState.visible].
@@ -525,7 +535,10 @@ fun RingOverlay(
     }
     ExpireRingHint(state)
     LaunchedEffect(Unit) { if (state.nativeMode == null) state.nativeMode = actions.currentMode() }
-    val rows = if (state.sheet) sheetRows(state, cfg, actions, haptics, ctx) { state.textDialog = true } else emptyList()
+    val sheet = SheetContent(state, cfg, actions, haptics, ctx) { state.textDialog = true }
+    val shape = with(density) { SheetShape.of(containerSize.width.toDp(), containerSize.height.toDp()) }
+    // The sheet takes the place of the discs.
+    val discs by animateFloatAsState(if (state.sheet) 0f else 1f, tween(150), label = "discs")
 
     val fire = { s: SlotSpec, slot: SlotId -> fireSlot(s, slot, state, cfg, actions, haptics, ctx) { state.textDialog = true } }
 
@@ -534,7 +547,7 @@ fun RingOverlay(
         val n = state.pendingNav ?: return@LaunchedEffect
         state.pendingNav = null
         state.touch()
-        navigate(n, state, rows, cfg, actions, haptics, ctx, fire)
+        navigate(n, state, sheet, shape.across, cfg, actions, haptics, ctx, fire)
     }
 
     Box(
@@ -550,7 +563,7 @@ fun RingOverlay(
                     Modifier.clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                    ) { if (state.sheet) state.sheet = false else state.close() }
+                    ) { state.back() }
                 } else {
                     Modifier
                 },
@@ -561,7 +574,7 @@ fun RingOverlay(
         val scope = rememberCoroutineScope()
         cfg.ring.forEachIndexed { k, slot ->
             val q = ((shown.value - k * SLOT_LAG) / (1f - 5 * SLOT_LAG)).coerceIn(0f, 1f)
-            if (q <= 0f) return@forEachIndexed
+            if (q * discs <= 0f) return@forEachIndexed
             // Slot k sits at 12, 2, 4… o'clock; it travels out along a short spiral that turns
             // the way the hand turns. `order` redirects a disc to another slot while a swap plays.
             val turn = if (state.clockwise) -40f else 40f
@@ -584,7 +597,7 @@ fun RingOverlay(
                 spec = s,
                 size = SLOT_D,
                 scale = 0.6f + 0.4f * q,
-                alpha = q,
+                alpha = q * discs,
                 armed = s != null && state.armed == s.id,
                 highlighted = state.highlight == k,
                 modifier = Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.then(dragModifier),
@@ -596,26 +609,27 @@ fun RingOverlay(
         }
         // The centre arrives last and opens the sheet.
         val cq = ((shown.value - 6 * SLOT_LAG) / (1f - 6 * SLOT_LAG)).coerceIn(0f, 1f)
-        if (cq > 0f) {
+        if (cq * discs > 0f) {
             val centreHalf = with(density) { CENTRE_D.toPx() } / 2
             // In the editor the centre is not editable, so it sits dimmed and inert.
             RingButton(
                 spec = SlotSpec("more", ctx.getString(R.string.ring_more), Icons.Filled.MoreHoriz),
                 size = CENTRE_D,
                 scale = 0.6f + 0.4f * cq,
-                alpha = cq * (if (editing == null) 1f else 0.45f),
+                alpha = cq * discs * (if (editing == null) 1f else 0.45f),
                 armed = false,
                 highlighted = state.highlight == 6,
                 modifier = Modifier.offset { IntOffset((cx - centreHalf).roundToInt(), (cy - centreHalf).roundToInt()) },
                 inert = editing != null,
-                onTap = { state.touch(); haptics.tick(); state.sheetCursor = 0; state.sheet = true },
+                onTap = { haptics.tick(); state.openSheet() },
             )
         }
         if (state.sheet) {
-            RingSheet(state, rows, haptics, Modifier.align(Alignment.BottomCenter))
+            val at = if (shape.narrow) Alignment.BottomCenter else Alignment.Center
+            RingSheet(state, sheet, shape, Modifier.align(at).graphicsLayer { alpha = 1f - discs })
         }
-        // The label under the ring: a hint, else the highlighted slot's name. The sheet covers
-        // that place, so a hint said over it stands at the top.
+        // The label under the ring: a hint, else the highlighted slot's name. Over the sheet a hint
+        // stands at the top.
         val label = state.hint ?: state.highlight?.takeIf { !state.sheet }?.let { h ->
             if (h == 6) ctx.getString(R.string.ring_more) else cfg.ring[h]?.let { spec(it, cfg, actions, ctx).label }
         }
@@ -657,7 +671,8 @@ internal fun ExpireRingHint(state: RingState) {
 
 /**
  * The haptic vocabulary: a tap per press, a firm "no" on a dimmed button, a warning when a
- * destructive slot arms, and the confirm on the commit (StreamScreen fires that one).
+ * destructive slot arms, and the confirm on the commit (StreamScreen fires that one). In the sheet
+ * the tile itself shows its new state and asks for the second press, so neither is a hint there.
  */
 internal fun fireSlot(
     s: SlotSpec,
@@ -679,14 +694,15 @@ internal fun fireSlot(
     if (s.armed && state.armed != s.id) {
         haptics.boundary()
         state.armed = s.id
-        state.hint = confirmText(ctx, slot, s.label)
+        state.hint = if (state.sheet) null else confirmText(ctx, slot, s.label)
         return
     }
     haptics.tick()
     state.armed = null
     state.hint = null
+    val tile = state.sheet
     perform(slot, state, cfg, actions, onSendText)
-    if (s.toggle) state.hint = spec(slot, cfg, actions, ctx).let { "${it.label}: ${it.state}" }
+    if (s.toggle && !tile) state.hint = spec(slot, cfg, actions, ctx).let { "${it.label}: ${it.state}" }
 }
 
 /** What [slot] does once its gate passed, from the ring or a shortcut. The actions that take
@@ -797,33 +813,21 @@ private fun confirmText(ctx: Context, slot: SlotId, label: String): String {
  * The pad (design §2.6): the left stick AIMS — its sector is the highlight, so the ring follows
  * the thumb — while the D-pad steps, Right clockwise, Left anticlockwise, Up to 12 o'clock, Down
  * to 6, and Up again from 12 or Down again from 6 into the centre; Y also returns the highlight
- * to the centre, A fires it (the centre opens the sheet), B closes.
- * In the sheet, Up/Down walk the rows and Left/Right adjust one.
+ * to the centre, A fires it (the centre opens the sheet), B closes. The open sheet takes every
+ * press ([SheetContent.navigate]), its tiles [across] in a row.
  */
 internal fun navigate(
     n: RingNav,
     state: RingState,
-    rows: List<SheetRowSpec>,
+    sheet: SheetContent,
+    across: Int,
     cfg: OverlayConfig,
     actions: RingActions,
     haptics: ConsoleHaptics,
     ctx: Context,
     fire: (SlotSpec, SlotId) -> Unit,
 ) {
-    if (state.sheet) {
-        // A sheet is a list, not a dial: the six sectors fold onto its four directions.
-        val ev = if (n is RingNav.Sector) sheetDir(n.slot) ?: return else n
-        when (ev) {
-            RingNav.Up -> { state.sheetCursor = (state.sheetCursor - 1).coerceAtLeast(0); haptics.tick() }
-            RingNav.Down -> { state.sheetCursor = (state.sheetCursor + 1).coerceAtMost(rows.lastIndex.coerceAtLeast(0)); haptics.tick() }
-            RingNav.Left -> rows.getOrNull(state.sheetCursor)?.onAdjust?.let { it(-1); haptics.tick() } ?: haptics.boundary()
-            RingNav.Right -> rows.getOrNull(state.sheetCursor)?.onAdjust?.let { it(1); haptics.tick() } ?: haptics.boundary()
-            RingNav.Confirm -> rows.getOrNull(state.sheetCursor)?.let { if (it.enabled) haptics.tick() else haptics.boundary(); it.onTap() }
-            RingNav.Back -> { state.sheet = false; haptics.tick() }
-            RingNav.Centre, is RingNav.Sector -> {}
-        }
-        return
-    }
+    if (state.sheet) return sheet.navigate(n, across)
     val h = state.highlight ?: 6
     when (n) {
         // The weapon-wheel idiom: the thumb's sector is the slot, neutral is the centre.
@@ -837,10 +841,12 @@ internal fun navigate(
         RingNav.Up -> { state.highlight = if (h == 0) 6 else 0; haptics.tick() }
         RingNav.Down -> { state.highlight = if (h == 3) 6 else 3; haptics.tick() }
         RingNav.Centre -> { state.highlight = 6; haptics.tick() }
-        RingNav.Confirm -> if (h >= 6) { haptics.tick(); state.sheetCursor = 0; state.sheet = true } else {
+        RingNav.Confirm -> if (h >= 6) { haptics.tick(); state.openSheet(); sheet.land() } else {
             cfg.ring[h]?.let { fire(spec(it, cfg, actions, ctx), it) } ?: haptics.boundary()
         }
         RingNav.Back -> state.close()
+        // The shoulders turn the sheet's tabs.
+        RingNav.PrevTab, RingNav.NextTab -> {}
     }
 }
 
@@ -917,6 +923,9 @@ private fun SendTextDialog(onDismiss: () -> Unit, onSend: (String) -> Unit) {
     )
 }
 
+/** A destructive slot that waits for its second press, and a destructive tile's chip. */
+internal val RING_DANGER = Color(0xFFFF5A5A)
+
 /** One round translucent button — the in-stream pill family's surface, in a circle. */
 @Composable
 private fun RingButton(
@@ -934,7 +943,7 @@ private fun RingButton(
     onTap: () -> Unit,
 ) {
     val tint = when {
-        armed -> Color(0xFFFF5A5A)
+        armed -> RING_DANGER
         spec == null || !spec.enabled -> Color.White.copy(alpha = 0.35f)
         else -> Color.White
     }
@@ -1009,201 +1018,6 @@ internal fun KeycapDisc(keys: List<String>, size: androidx.compose.ui.unit.Dp = 
             Text("?", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         } else {
             ChordKeycap(chordChip(keys), Color.White, size)
-        }
-    }
-}
-
-/** One row of the sheet as data, so a finger and a pad drive the same list. */
-internal data class SheetRowSpec(
-    val header: String? = null,
-    val label: String,
-    val value: String = "",
-    val enabled: Boolean = true,
-    /** Left/Right on a pad: cycle a value (the resolution rows); a tap cycles forward. */
-    val onAdjust: ((Int) -> Unit)? = null,
-    val onTap: () -> Unit,
-)
-
-/** Depth two: the complete catalogue in a fixed order (D2). */
-private fun sheetRows(
-    state: RingState,
-    cfg: OverlayConfig,
-    actions: RingActions,
-    haptics: ConsoleHaptics,
-    ctx: Context,
-    requestText: () -> Unit,
-): List<SheetRowSpec> {
-    val rows = mutableListOf<SheetRowSpec>()
-    val mode = actions.currentMode()
-    val native = state.nativeMode ?: mode
-    val (w, h, hz) = Triple(mode.getOrElse(0) { 0 }, mode.getOrElse(1) { 0 }, mode.getOrElse(2) { 60 })
-    val (nw, nh, nhz) = Triple(native.getOrElse(0) { 0 }, native.getOrElse(1) { 0 }, native.getOrElse(2) { 60 })
-    val resLabel = if (w == nw && h == nh) {
-        ctx.getString(R.string.ring_sheet_native, w, h)
-    } else {
-        sizePreset(w, h) ?: "$w×$h"
-    }
-    val pressAgain = ctx.getString(R.string.ring_press_again)
-    fun adjustRes(dir: Int) {
-        val options = sizeChoices(nw to nh, w to h)
-        val i = options.indexOf(w to h)
-        val n = options.size
-        val next = options[((i + dir) % n + n) % n]
-        actions.requestMode(next.first, next.second, hz)
-    }
-    fun adjustHz(dir: Int) {
-        val options = rateChoices(nhz, hz)
-        val i = options.indexOf(hz)
-        val n = options.size
-        actions.requestMode(w, h, options[((i + dir) % n + n) % n])
-    }
-    rows += SheetRowSpec(
-        ctx.getString(R.string.ring_group_session), ctx.getString(R.string.ring_end_stream),
-        if (state.armed == "end_stream") pressAgain else "",
-    ) {
-        if (state.armed == "end_stream") { state.close(); actions.endStream() } else { haptics.boundary(); state.armed = "end_stream" }
-    }
-    if (actions.streamedGame() != null) {
-        rows += SheetRowSpec(
-            null, ctx.getString(R.string.ring_end_game), if (state.armed == "end_game") pressAgain else "",
-        ) {
-            if (state.armed == "end_game") { state.close(); actions.endGame() } else { haptics.boundary(); state.armed = "end_game" }
-        }
-    }
-    rows += SheetRowSpec(null, ctx.getString(R.string.ring_disconnect_linger)) { state.close(); actions.disconnectLinger() }
-    actions.pickFiles?.let { pick -> rows += SheetRowSpec(null, ctx.getString(R.string.files_send)) { state.close(); pick() } }
-    if (actions.sending()) {
-        rows += SheetRowSpec(null, ctx.getString(R.string.files_stop)) { state.close(); actions.stopSending() }
-    }
-    rows += SheetRowSpec(
-        ctx.getString(R.string.ring_group_resolution), ctx.getString(R.string.ring_sheet_resolution), resLabel,
-        onAdjust = ::adjustRes,
-    ) { adjustRes(1) }
-    rows += SheetRowSpec(
-        null, ctx.getString(R.string.ring_sheet_refresh), ctx.getString(R.string.common_hz, hz), onAdjust = ::adjustHz,
-    ) { adjustHz(1) }
-    val tm = spec(SlotId.TouchMode, cfg, actions, ctx)
-    rows += SheetRowSpec(ctx.getString(R.string.ring_group_input), tm.label, tm.state) { actions.cycleTouchMode() }
-    val pointerGranted = actions.pointerGranted()
-    rows += SheetRowSpec(null, ctx.getString(R.string.ring_sheet_invert_scroll),
-        ctx.getString(
-            when {
-                !pointerGranted -> R.string.ring_pointer_not_allowed
-                actions.scrollInverted() -> R.string.ring_scroll_invert_on
-                else -> R.string.ring_scroll_invert_off
-            },
-        ),
-        pointerGranted,
-    ) { if (actions.pointerGranted()) actions.toggleScrollInversion() }
-    val kb = spec(SlotId.Keyboard, cfg, actions, ctx)
-    rows += SheetRowSpec(null, kb.label, if (kb.enabled) "" else kb.reason, kb.enabled) { if (kb.enabled) { state.close(); actions.keyboard() } }
-    val st = spec(SlotId.SendText, cfg, actions, ctx)
-    rows += SheetRowSpec(null, st.label, if (st.enabled) "" else st.reason, st.enabled) { if (st.enabled) requestText() }
-    val pad = spec(SlotId.Pad, cfg, actions, ctx)
-    rows += SheetRowSpec(null, pad.label, if (pad.enabled) pad.state else pad.reason, pad.enabled) { if (pad.enabled) actions.togglePad() }
-    for ((slot, bit) in listOf(SlotId.Guide to Gamepad.BTN_GUIDE, SlotId.Qam to Gamepad.BTN_MISC1)) {
-        val sys = spec(slot, cfg, actions, ctx)
-        rows += SheetRowSpec(null, sys.label, if (sys.enabled) "" else sys.reason, sys.enabled) {
-            if (sys.enabled) { state.close(); actions.tapPadButton(bit) }
-        }
-    }
-    val pm = spec(SlotId.PadMouse, cfg, actions, ctx)
-    rows += SheetRowSpec(null, pm.label, if (pm.enabled) pm.state else pm.reason, pm.enabled) { if (pm.enabled) actions.cyclePadMouse() }
-    val pt = spec(SlotId.PadType, cfg, actions, ctx)
-    rows += SheetRowSpec(null, pt.label, if (pt.enabled) pt.state else pt.reason, pt.enabled) { if (pt.enabled) actions.cyclePadType() }
-    rows += SheetRowSpec(
-        ctx.getString(R.string.ring_group_view), ctx.getString(R.string.ring_stats),
-        ctx.getString(statsVerbosityLabel(actions.stats())),
-    ) { actions.cycleStats() }
-    if (actions.screenLayouts().size > 1) {
-        rows += SheetRowSpec(
-            null, ctx.getString(R.string.android_ring_screens), ctx.getString(actions.screenLayout().label),
-        ) { state.close(); actions.cycleScreens() }
-    }
-    val mic = spec(SlotId.Mic, cfg, actions, ctx)
-    rows += SheetRowSpec(
-        ctx.getString(R.string.ring_group_audio), mic.label, if (mic.enabled) mic.state else mic.reason, mic.enabled,
-    ) { if (mic.enabled) actions.toggleMic() }
-    actions.hostActions().forEachIndexed { i, act ->
-        val id = "host:${act.id}"
-        rows += SheetRowSpec(
-            if (i == 0) ctx.getString(R.string.ring_group_host) else null, act.text(ctx.resources),
-            when {
-                !act.available -> act.reason(ctx.resources)
-                state.armed == id -> pressAgain
-                else -> ""
-            },
-            act.available,
-        ) {
-            if (!act.available) return@SheetRowSpec
-            if (act.danger && state.armed != id) { haptics.boundary(); state.armed = id } else { state.close(); actions.invokeHost(act) }
-        }
-    }
-    cfg.shortcuts.forEachIndexed { i, s ->
-        val ok = actions.keyboardGranted() && s.keys.all { keyVk(it) != null }
-        rows += SheetRowSpec(
-            if (i == 0) ctx.getString(R.string.ring_group_shortcuts) else null,
-            s.label.ifEmpty { chordChip(s.keys) }, chordChip(s.keys), ok,
-        ) {
-            if (ok) { state.close(); actions.sendShortcut(s.keys) }
-        }
-    }
-    return rows
-}
-
-/** The sheet as a scrollable bottom panel; the pad's cursor row is tinted. The scroll keeps the
- *  cursor's row whole on the panel and moves the least, as a remote has no finger to drag it.
- *  An item is a row with its header, so the item index is the row index. */
-@Composable
-internal fun RingSheet(state: RingState, rows: List<SheetRowSpec>, haptics: ConsoleHaptics, modifier: Modifier) {
-    val list = rememberLazyListState()
-    LaunchedEffect(state.sheetCursor, rows.size) {
-        if (rows.isEmpty()) return@LaunchedEffect
-        val i = state.sheetCursor.coerceIn(0, rows.lastIndex)
-        val info = list.layoutInfo
-        val row = info.visibleItemsInfo.firstOrNull { it.index == i }
-        // A row stops above the bottom padding, so the next one stays laid out in it.
-        val past = row?.let { it.offset + it.size - (info.viewportEndOffset - info.afterContentPadding) } ?: 0
-        when {
-            row == null -> list.animateScrollToItem(i)
-            row.offset < 0 -> list.animateScrollBy(row.offset.toFloat())
-            past > 0 -> list.animateScrollBy(past.toFloat())
-        }
-    }
-    LazyColumn(
-        state = list,
-        modifier = modifier
-            .fillMaxWidth(0.92f)
-            .padding(bottom = 16.dp)
-            .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(16.dp))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
-        contentPadding = PaddingValues(vertical = 8.dp),
-    ) {
-        itemsIndexed(rows) { i, r ->
-            Column {
-                r.header?.let { text ->
-                    Text(
-                        text, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp),
-                    )
-                }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(if (state.sheetCursor == i) Color.White.copy(alpha = 0.12f) else Color.Transparent)
-                        .clickable {
-                            state.touch()
-                            state.sheetCursor = i
-                            if (r.enabled) haptics.tick() else haptics.boundary()
-                            r.onTap()
-                        }
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                        .alpha(if (r.enabled) 1f else 0.45f),
-                ) {
-                    Text(r.label, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    if (r.value.isNotEmpty()) Text(r.value, color = Color.White.copy(alpha = 0.7f), fontSize = 15.sp)
-                }
-            }
         }
     }
 }

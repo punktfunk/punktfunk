@@ -37,6 +37,14 @@ final class StatsPanelTests: XCTestCase {
             notes: [.init(role: .warn, text: "weak network")]))
     }
 
+    /// The menu's head reads the bitrate and the whole way's latency out of Detailed Advanced.
+    func testTheHeadlineOfTheDetailedAdvancedPanel() throws {
+        let now = try panel("detailed-advanced").headline
+        XCTAssertEqual(now.mbits, 48.2)
+        XCTAssertEqual(now.latencyMs, 14.2)
+        XCTAssertNil(try panel("compact").headline.mbits)
+    }
+
     /// Every record lands under the one it belongs to, in every size and vocabulary.
     func testAGridHoldsWhatTheCoreWrote() throws {
         let normal = try grid("normal-standard")

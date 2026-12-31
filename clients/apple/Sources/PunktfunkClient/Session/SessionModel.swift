@@ -2095,6 +2095,13 @@ final class SessionModel: ObservableObject {
         if panel != statsPanel { statsPanel = panel } // an unchanged overlay must not re-render
     }
 
+    /// What the last second measured of the picture, for the menu's head.
+    var measured: (hdr: Bool, mbits: Double?, latencyMs: Double?) {
+        let panel = connection?.hudPanel(tier: .detailed, advanced: true, facts: hudFacts())
+        let now = panel?.headline
+        return (connection?.isHDR == true, now?.mbits, now?.latencyMs)
+    }
+
     /// What only the app knows: the floor policy, this app's audio ring, the decoded picture's
     /// size, the preset and whether the host set the game's mode or pad, and the Apple-only lines.
     /// Display and end-to-end charge what the client controls. The deadline link's pick → glass

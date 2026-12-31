@@ -13,11 +13,27 @@ final class RingNavStepTests: XCTestCase {
         Row(id: "end_stream", twoPress: true), Row(id: "mic", enabled: false), Row(id: "stats"),
         nil, Row(id: "host:power.reboot", twoPress: true), Row(id: "keyboard"),
     ]
-    /// End stream, Resolution, a dimmed touch mode.
-    private let sheet: [Row?] = [Row(), Row(adjustable: true), Row(enabled: false)]
+    /// Four tiles across: Stream's five, the last alone in its row; View's three, a dimmed one, then
+    /// one with four choices, the third in force; and Host's one, which the host refuses.
+    private let menu = RingNav.Menu(
+        pages: [
+            (.stream, ["end_stream", "linger", "mic", "mute", "files"].map {
+                Row(id: $0, twoPress: $0 == "end_stream")
+            }),
+            (.view, [
+                Row(id: "stats", enabled: false), Row(id: "resolution", choices: 4, current: 2),
+                Row(id: "refresh", choices: 2),
+            ]),
+            (.host, [Row(id: "host:power.sleep", enabled: false)]),
+        ], across: 4)
 
-    private func step(_ s: S, _ e: RingNav, _ rows: [Row?]? = nil) -> (state: S, effects: [RingNav.Effect]) {
-        RingNav.step(state: s, event: e, rows: rows ?? (s.sheet ? sheet : ring))
+    private func step(_ s: S, _ e: RingNav) -> RingNav.Step {
+        RingNav.step(state: s, event: e, rows: ring, menu: menu)
+    }
+
+    /// The menu on `tab` with the pad on tile `id`.
+    private func on(_ id: String, _ tab: RingMenu.Tab = .stream) -> S {
+        S(sheet: true, tab: tab, cursor: .tile(id))
     }
 
     /// The D-pad steps disc by disc and wraps; from the centre Right lands on 12 o'clock, Left
@@ -44,18 +60,23 @@ final class RingNavStepTests: XCTestCase {
         XCTAssertEqual(step(S(), .sector(nil)).state.highlight, 6)
         XCTAssertEqual(step(S(highlight: 2), .sector(2)).effects, [])
         XCTAssertEqual(step(S(highlight: 6), .sector(nil)).effects, [])
+        XCTAssertEqual(step(S(), .swipe(2)).state.highlight, 2)
     }
 
-    /// A at the centre opens the sheet on its first row; B closes the ring and forgets the
-    /// highlight and the armed slot.
-    func testTheCentreOpensTheSheetAndBackCloses() {
-        let open = step(S(highlight: 6, cursor: 4), .confirm)
-        XCTAssertEqual(open.state, S(highlight: 6, sheet: true, cursor: 0))
+    /// A at the centre opens the menu on Stream's first tile; B closes the ring and forgets the
+    /// highlight and the armed slot. The shoulders and X do nothing on the ring.
+    func testTheCentreOpensTheMenuAndBackCloses() {
+        let open = step(S(highlight: 6), .confirm)
+        XCTAssertEqual(open.state, S(highlight: 6, sheet: true, cursor: .tile("end_stream")))
         XCTAssertEqual(open.effects, [.haptic(.press)])
         XCTAssertEqual(step(S(), .confirm).state.sheet, true)
-        let back = step(S(highlight: 2, cursor: 3, armed: "end_stream"), .back)
-        XCTAssertEqual(back.state, S(cursor: 3))
+        let back = step(S(highlight: 2, armed: "end_stream"), .back)
+        XCTAssertEqual(back.state, S())
         XCTAssertEqual(back.effects, [.close])
+        for idle in [RingNav.previousTab, .nextTab, .tertiary] {
+            XCTAssertEqual(step(S(highlight: 2), idle).state, S(highlight: 2))
+            XCTAssertEqual(step(S(highlight: 2), idle).effects, [])
+        }
     }
 
     /// A on an empty slot refuses; on a slot it fires through the arm-then-confirm rule.
@@ -91,46 +112,119 @@ final class RingNavStepTests: XCTestCase {
         XCTAssertEqual(RingNav.fire(state: S(), slot: 3, rows: ring).effects, [])
     }
 
-    /// Up and Down walk the sheet's rows and stop at either end.
-    func testTheSheetWalksItsRows() {
-        let open = S(sheet: true, cursor: 1)
-        XCTAssertEqual(step(open, .up).state.cursor, 0)
-        XCTAssertEqual(step(S(sheet: true), .up).state.cursor, 0)
-        XCTAssertEqual(step(open, .down).state.cursor, 2)
-        XCTAssertEqual(step(S(sheet: true, cursor: 2), .down).state.cursor, 2)
-        XCTAssertEqual(step(S(sheet: true), .down, []).state.cursor, 0)
-        XCTAssertEqual(step(open, .down).effects, [.haptic(.press)])
+    /// The D-pad goes from tile to tile and stops at the edges. Down over a short last row goes to
+    /// its last tile, and Up from the top row to the tabs.
+    func testTheDpadWalksTheTiles() {
+        let moves: [(String, RingNav, RingNav.Cursor)] = [
+            ("end_stream", .right, .tile("linger")), ("mute", .left, .tile("mic")),
+            ("mute", .down, .tile("files")), ("files", .up, .tile("end_stream")),
+            ("mic", .up, .tabs),
+        ]
+        for (from, e, to) in moves {
+            let r = step(on(from), e)
+            XCTAssertEqual(r.state.cursor, to, "\(from) \(e)")
+            XCTAssertEqual(r.effects, [.haptic(.press)])
+        }
+        for (at, e) in [("end_stream", RingNav.left), ("mute", .right), ("files", .down), ("files", .right)] {
+            let r = step(on(at), e)
+            XCTAssertEqual(r.state, on(at), "\(at) \(e)")
+            XCTAssertEqual(r.effects, [])
+        }
+        // Y and X are the ring's and the map's.
+        XCTAssertEqual(step(on("mic"), .centre).effects, [])
+        XCTAssertEqual(step(on("mic"), .tertiary).effects, [])
     }
 
-    /// Left and Right adjust a row that has values and refuse on any other; A taps the row,
-    /// with a refusal on a dimmed one; B leaves the sheet; Y does nothing there.
-    func testTheSheetAdjustsAndTapsItsRows() {
-        XCTAssertEqual(step(S(sheet: true, cursor: 1), .left).effects, [.adjust(-1), .haptic(.press)])
-        XCTAssertEqual(step(S(sheet: true, cursor: 1), .right).effects, [.adjust(1), .haptic(.press)])
-        XCTAssertEqual(step(S(sheet: true, cursor: 0), .right).effects, [.haptic(.refuse)])
-        XCTAssertEqual(step(S(sheet: true, cursor: 0), .confirm).effects, [.haptic(.press), .tap])
-        XCTAssertEqual(step(S(sheet: true, cursor: 2), .confirm).effects, [.haptic(.refuse), .tap])
-        XCTAssertEqual(step(S(sheet: true, cursor: 9), .confirm).effects, [])
-        let back = step(S(highlight: 6, sheet: true, cursor: 2), .back)
-        XCTAssertEqual(back.state, S(highlight: 6, cursor: 2))
-        XCTAssertEqual(back.effects, [.haptic(.press)])
-        XCTAssertEqual(step(S(sheet: true, cursor: 1), .centre).effects, [])
-        // X is the map's: neither the sheet nor the ring moves for it.
-        let x = step(S(sheet: true, cursor: 1), .tertiary)
-        XCTAssertEqual(x.state, S(sheet: true, cursor: 1))
-        XCTAssertEqual(x.effects, [])
-        XCTAssertEqual(step(S(highlight: 2), .tertiary).state, S(highlight: 2))
+    /// The cursor stays on its tile when another comes or goes before it, and starts over when its
+    /// own is gone. A menu that a finger opened marks none until the first press, which moves nothing.
+    func testTheCursorGoesByTheTile() {
+        var shorter = menu
+        shorter.pages[0].tiles.remove(at: 1)
+        let right = RingNav.step(state: on("mic"), event: .right, rows: ring, menu: shorter)
+        XCTAssertEqual(right.state.cursor, .tile("mute"))
+        let gone = RingNav.step(state: on("linger"), event: .right, rows: ring, menu: shorter)
+        XCTAssertEqual(gone.state.cursor, .tile("end_stream"))
+        let first = step(S(sheet: true), .confirm)
+        XCTAssertEqual(first.state.cursor, .tile("end_stream"))
+        XCTAssertNil(first.state.armed)
+        // A tab that went, as the host's does with its actions, gives way to the first.
+        let lost = step(on("x", .keys), .down)
+        XCTAssertEqual(lost.state, on("end_stream"))
     }
 
-    /// In the sheet the stick's sectors fold onto the four directions; neutral does nothing.
-    func testTheSheetFoldsTheSectors() {
-        let on = S(sheet: true, cursor: 1)
-        XCTAssertEqual(step(on, .sector(0)).state.cursor, 0)
-        XCTAssertEqual(step(on, .sector(3)).state.cursor, 2)
-        XCTAssertEqual(step(on, .sector(1)).effects, [.adjust(1), .haptic(.press)])
-        XCTAssertEqual(step(on, .sector(2)).effects, [.adjust(1), .haptic(.press)])
-        XCTAssertEqual(step(on, .sector(4)).effects, [.adjust(-1), .haptic(.press)])
-        XCTAssertEqual(step(on, .sector(5)).effects, [.adjust(-1), .haptic(.press)])
-        XCTAssertEqual(step(on, .sector(nil)).effects, [])
+    /// The shoulders turn the tabs round and round and land on the first tile that takes a press, or
+    /// on the strip where none does. On the strip Left and Right turn them and stay there. A turn
+    /// disarms.
+    func testTheTabsTurn() {
+        var armed = on("end_stream")
+        armed.armed = "end_stream"
+        XCTAssertEqual(step(armed, .nextTab).state, on("resolution", .view))
+        let last = step(on("end_stream"), .previousTab).state
+        XCTAssertEqual(last, S(sheet: true, tab: .host, cursor: .tabs))
+        XCTAssertEqual(step(last, .nextTab).state, on("end_stream"))
+        XCTAssertEqual(step(last, .right).state, S(sheet: true, cursor: .tabs))
+        XCTAssertEqual(step(last, .left).state, S(sheet: true, tab: .view, cursor: .tabs))
+        XCTAssertEqual(step(last, .up).effects, [])
+        let strip = S(sheet: true, tab: .view, cursor: .tabs)
+        XCTAssertEqual(step(strip, .down).state, on("resolution", .view))
+        XCTAssertEqual(step(strip, .confirm).state, on("resolution", .view))
+    }
+
+    /// A runs a tile by the arm-then-confirm rule, a dimmed one says why, and B leaves the menu for
+    /// the ring.
+    func testConfirmRunsATile() {
+        XCTAssertEqual(step(on("mic"), .confirm).effects, [.haptic(.press), .fire(2)])
+        XCTAssertEqual(step(on("stats", .view), .confirm).effects, [.haptic(.refuse), .explain(0)])
+        let armed = step(on("end_stream"), .confirm)
+        XCTAssertEqual(armed.effects, [.haptic(.warn), .ask(0)])
+        XCTAssertEqual(step(armed.state, .confirm).effects, [.haptic(.press), .fire(0)])
+        var s = on("mic")
+        s.highlight = 6
+        XCTAssertEqual(step(s, .back).state, S(highlight: 6))
+        XCTAssertEqual(step(s, .back).effects, [.haptic(.press)])
+    }
+
+    /// A tile with choices opens them on the one in force. They take every press until A picks one
+    /// or B leaves them; the menu stays.
+    func testChoicesTakeEveryPress() {
+        let tile = on("resolution", .view)
+        var open = tile
+        (open.opened, open.choice) = ("resolution", 2)
+        XCTAssertEqual(step(tile, .confirm).state, open)
+        XCTAssertEqual(step(tile, .confirm).effects, [.haptic(.press)])
+        XCTAssertEqual(step(open, .up).state.choice, 1)
+        let end = step(open, .down).state
+        XCTAssertEqual(end.choice, 3)
+        XCTAssertEqual(step(end, .down).state.choice, 3)
+        XCTAssertEqual(step(end, .down).effects, [])
+        for other in [RingNav.left, .right, .nextTab, .previousTab] {
+            XCTAssertEqual(step(open, other).state, open)
+            XCTAssertEqual(step(open, other).effects, [])
+        }
+        let picked = step(end, .confirm)
+        XCTAssertEqual(picked.effects, [.haptic(.press), .choose(1, 3)])
+        XCTAssertNil(picked.state.opened)
+        XCTAssertTrue(picked.state.sheet)
+        XCTAssertNil(step(open, .back).state.opened)
+        XCTAssertTrue(step(open, .back).state.sheet)
+    }
+
+    /// One push of the stick is one move: a second sector of the same direction moves nothing, and
+    /// neutral lets it move again. Each step of a swipe is a move.
+    func testAPushOfTheStickIsOneMove() {
+        let right = step(on("end_stream"), .sector(1))
+        XCTAssertEqual(right.state.cursor, .tile("linger"))
+        let rolled = step(right.state, .sector(2))
+        XCTAssertEqual(rolled.state, right.state)
+        XCTAssertEqual(rolled.effects, [])
+        XCTAssertEqual(step(rolled.state, .sector(3)).state.cursor, .tile("files"))
+        let again = step(step(rolled.state, .sector(nil)).state, .sector(2))
+        XCTAssertEqual(again.state.cursor, .tile("mic"))
+        XCTAssertEqual(step(on("mic"), .sector(4)).state.cursor, .tile("linger"))
+        XCTAssertEqual(step(on("mic"), .sector(0)).state.cursor, .tabs)
+
+        let swiped = step(step(on("end_stream"), .swipe(2)).state, .swipe(2))
+        XCTAssertEqual(swiped.state, on("mic"))
+        XCTAssertEqual(step(on("mic"), .swipe(nil)).effects, [])
     }
 }

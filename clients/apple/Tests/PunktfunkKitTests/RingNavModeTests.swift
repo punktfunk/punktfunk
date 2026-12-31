@@ -1,4 +1,4 @@
-// RingNav.nextMode and .nextRefresh: the sheet's Resolution and Refresh rows, a row each.
+// RingNav.choices, .origin and ModeAsk: the menu's Resolution and Refresh tiles.
 
 import XCTest
 
@@ -9,75 +9,45 @@ final class RingNavModeTests: XCTestCase {
 
     private let uhd = M(width: 3840, height: 2160, hz: 60)
 
-    private func res(_ w: UInt32, _ h: UInt32, _ hz: UInt32 = 60) -> M { M(width: w, height: h, hz: hz) }
-
-    /// Right walks Native, 1440p, 1080p, 720p and round; Left walks back. The rate stays.
-    func testResolutionCyclesNativeThenThePresets() {
-        let forward = [uhd, res(2560, 1440), res(1920, 1080), res(1280, 720), uhd]
-        for (from, to) in zip(forward, forward.dropFirst()) {
-            XCTAssertEqual(RingNav.nextMode(mode: from, native: uhd, dir: 1), to)
-            XCTAssertEqual(RingNav.nextMode(mode: to, native: uhd, dir: -1), from)
-        }
-        XCTAssertEqual(RingNav.nextMode(mode: res(1280, 720, 120), native: uhd, dir: 1), res(3840, 2160, 120))
+    private func sizes(_ native: M) -> [String] {
+        RingNav.choices(native: native).sizes.map { "\($0.width)x\($0.height)" }
     }
 
-    /// A preset the size of Native is Native's stop, not a second one: on a 1080p display Right
-    /// walks Native, 1440p, 720p, and every stop is reached either way.
-    func testAPresetEqualToNativeIsOneStop() {
-        let fhd = res(1920, 1080)
-        let forward = [fhd, res(2560, 1440), res(1280, 720), fhd]
-        for (from, to) in zip(forward, forward.dropFirst()) {
-            XCTAssertEqual(RingNav.nextMode(mode: from, native: fhd, dir: 1), to)
-            XCTAssertEqual(RingNav.nextMode(mode: to, native: fhd, dir: -1), from)
-        }
+    /// Native's size comes first, then the presets, and one that Native has is not there twice.
+    func testNativeComesFirstAndNoSizeTwice() {
+        XCTAssertEqual(sizes(uhd), ["3840x2160", "2560x1440", "1920x1080", "1280x720"])
+        XCTAssertEqual(
+            sizes(M(width: 1920, height: 1080, hz: 60)), ["1920x1080", "2560x1440", "1280x720"])
     }
 
-    /// A size off the cycle, a resized window's, steps as if from Native.
-    func testAnOffCycleSizeStepsFromNative() {
-        XCTAssertEqual(RingNav.nextMode(mode: res(1700, 900), native: uhd, dir: 1), res(2560, 1440))
-        XCTAssertEqual(RingNav.nextMode(mode: res(1700, 900), native: uhd, dir: -1), res(1280, 720))
+    func testNativesRateComesFirstAndNoRateTwice() {
+        XCTAssertEqual(RingNav.choices(native: uhd).rates, [60, 120])
+        XCTAssertEqual(RingNav.choices(native: M(width: 3840, height: 2160, hz: 90)).rates, [90, 120, 60])
     }
 
-    /// A session whose mode reads 0×0 (its handle was gone) has no Native; the rows cycle
-    /// the presets and never ask the host for a zero mode.
-    func testAZeroModeIsNeverNative() {
+    /// A session whose mode reads 0×0 (its handle was gone) offers the presets alone, so the host
+    /// is never asked for a zero mode.
+    func testAZeroModeIsNoChoice() {
         let zero = M(width: 0, height: 0, hz: 0)
-        XCTAssertEqual(RingNav.nextMode(mode: res(1280, 720), native: zero, dir: 1), res(2560, 1440))
-        XCTAssertEqual(RingNav.nextMode(mode: res(2560, 1440), native: zero, dir: -1), res(1280, 720))
-        XCTAssertEqual(RingNav.nextRefresh(mode: res(1280, 720, 60), native: zero, dir: 1).hz, 120)
-        XCTAssertEqual(RingNav.nextRefresh(mode: res(1280, 720, 120), native: zero, dir: 1).hz, 60)
+        XCTAssertEqual(sizes(zero), ["2560x1440", "1920x1080", "1280x720"])
+        XCTAssertEqual(RingNav.choices(native: zero).rates, [120, 60])
     }
 
-    /// Two presses before the host switches step twice. A press steps from the last ask
-    /// while the host still runs the mode it was asked from, and from the live mode once the
-    /// host moved anywhere. A Refresh press keeps a size still on its way.
-    func testAQuickSecondPressStepsFromTheFirstAsk() {
-        let ask = RingNav.ModeAsk(from: uhd, to: res(2560, 1440))
+    /// A pick changes the last ask while the host still runs the mode it was asked from, so a rate
+    /// keeps a size still on its way. Once the host moved anywhere it changes the live mode.
+    func testAPickChangesTheModeOnItsWay() {
+        let small = M(width: 1280, height: 720, hz: 60)
+        let ask = RingNav.ModeAsk(from: uhd, to: small)
         XCTAssertEqual(RingNav.origin(live: uhd, asked: nil), uhd)
-        let second = RingNav.origin(live: uhd, asked: ask)
-        XCTAssertEqual(RingNav.nextMode(mode: second, native: uhd, dir: 1), res(1920, 1080))
-        XCTAssertEqual(RingNav.origin(live: res(2560, 1440), asked: ask), res(2560, 1440))
-        XCTAssertEqual(RingNav.origin(live: res(1280, 720), asked: ask), res(1280, 720))
-        XCTAssertEqual(RingNav.nextRefresh(mode: second, native: uhd, dir: 1), res(2560, 1440, 120))
+        XCTAssertEqual(RingNav.origin(live: uhd, asked: ask), small)
+        let other = M(width: 1920, height: 1080, hz: 60)
+        XCTAssertEqual(RingNav.origin(live: other, asked: ask), other)
     }
 
     /// An ask is refused once the host refused one more switch than it had when it was asked.
     func testAnAskIsRefusedByTheNextRefusal() {
-        let ask = RingNav.ModeAsk(from: uhd, to: res(2560, 1440), refusals: 2)
+        let ask = RingNav.ModeAsk(from: uhd, to: M(width: 2560, height: 1440, hz: 60), refusals: 2)
         XCTAssertFalse(ask.refused(by: 2))
         XCTAssertTrue(ask.refused(by: 3))
-    }
-
-    /// Refresh walks Native's rate, then 120 and 60 Hz, skipping one equal to Native's; the size
-    /// stays.
-    func testRefreshCyclesNativeThenThePresets() {
-        let n90 = res(3840, 2160, 90)
-        XCTAssertEqual(RingNav.nextRefresh(mode: n90, native: n90, dir: 1).hz, 120)
-        XCTAssertEqual(RingNav.nextRefresh(mode: res(3840, 2160, 120), native: n90, dir: 1).hz, 60)
-        XCTAssertEqual(RingNav.nextRefresh(mode: res(3840, 2160, 60), native: n90, dir: 1).hz, 90)
-        XCTAssertEqual(RingNav.nextRefresh(mode: n90, native: n90, dir: -1).hz, 60)
-        XCTAssertEqual(RingNav.nextRefresh(mode: uhd, native: uhd, dir: 1).hz, 120)
-        XCTAssertEqual(RingNav.nextRefresh(mode: res(3840, 2160, 120), native: uhd, dir: 1).hz, 60)
-        XCTAssertEqual(RingNav.nextRefresh(mode: res(1280, 720, 75), native: uhd, dir: 1), res(1280, 720, 120))
     }
 }

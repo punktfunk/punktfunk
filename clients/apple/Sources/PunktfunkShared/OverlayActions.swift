@@ -257,6 +257,23 @@ public enum RingPlatform: Sendable {
     case touch, desktop, tv
 }
 
+/// The kind of device the ring runs on, by what it can do: an iPhone and an iPad are `phone`.
+public enum RingDevice: CaseIterable, Sendable {
+    case phone, vision, tv, mac
+
+    public static var current: RingDevice {
+        #if os(macOS)
+        .mac
+        #elseif os(tvOS)
+        .tv
+        #elseif os(visionOS)
+        .vision
+        #else
+        .phone
+        #endif
+    }
+}
+
 public struct OverlayConfig: Equatable, Sendable {
     public static let ringSlots = 6
     public static let schemaVersion = 2

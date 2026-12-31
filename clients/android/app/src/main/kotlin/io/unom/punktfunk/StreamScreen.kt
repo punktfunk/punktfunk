@@ -180,8 +180,9 @@ fun StreamScreen(
         }
     }
     LaunchedEffect(ui.shortcutHint) {
-        if (ui.shortcutHint != null) {
-            delay(2000)
+        ui.shortcutHint?.let {
+            // A host's sentence takes longer to read than a slot's state: 60 ms a letter.
+            delay(maxOf(2000L, it.length * 60L))
             ui.shortcutHint = null
         }
     }
@@ -440,8 +441,7 @@ fun StreamScreen(
     BackHandler {
         when {
             activity?.takenBack?.skips() == true -> {}
-            ring.sheet -> ring.sheet = false
-            ring.committed -> ring.close()
+            ring.committed -> ring.back()
             backOpensRing -> openRingCentred()
         }
     }
@@ -653,10 +653,14 @@ fun StreamScreen(
         hostActions = { hostActions },
         invokeHost = { act ->
             hostRecord?.let { kh ->
-                scope.launch(Dispatchers.IO) {
-                    (IdentityStore(context).load() as? IdentityLoad.Ok)?.identity?.let { id ->
-                        HostActions.invoke(id, kh.address, kh.effectiveMgmtPort, kh.pins, kh.name, act.id, act.text(context.resources), kh.port)
+                val label = act.text(context.resources)
+                scope.launch {
+                    val said = withContext(Dispatchers.IO) {
+                        (IdentityStore(context).load() as? IdentityLoad.Ok)?.identity?.let { id ->
+                            HostActions.invoke(id, kh.address, kh.effectiveMgmtPort, kh.pins, kh.name.ifBlank { kh.address }, act.id, label, kh.port)
+                        } ?: say(R.string.hostcard_action_failed, label, say(R.string.android_lib_error_no_identity))
                     }
+                    tellPick(said.words(context.resources))
                 }
             }
         },
@@ -732,6 +736,14 @@ fun StreamScreen(
         cyclePadType = { activity?.gamepadRouter?.let { it.setPadType(nextPadType(it.padType)) } },
         pointerCapture = { hasPhysicalMouse() },
         toggleCapture = { activity?.mouseForwarder?.toggleCapture() },
+        sheetHead = {
+            statsHistory.version // a push recomposes
+            SheetHead(
+                title = streamedGame?.title ?: session.launchHold?.game?.title ?: "",
+                host = hostRecord?.let { it.name.ifBlank { it.address } } ?: "",
+                facts = pictureFacts(context, liveMode, statsHistory.latest.takeIf { statsOn }),
+            )
+        },
     )
     // A shortcut fires through this composition's ring actions, whichever is current.
     val shortcutArm = remember(handle) { ShortcutArm() }

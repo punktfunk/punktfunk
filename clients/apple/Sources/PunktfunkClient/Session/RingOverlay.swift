@@ -1,10 +1,11 @@
 // The quick-action ring (design/touch-client-overlay.md §2): six round glass buttons on a circle
-// under the fingers plus a centre "More" that opens the sheet — the complete catalogue with
-// values. The two-finger twist drives the opening frame by frame (`RingState.handle`); the exit
-// disc opens it at the corner. Closed, it leaves the view hierarchy entirely (tenet 1: any layer
-// above the stream costs a refresh of display latency on iOS). tvOS carries the same ring,
-// opened by a short Back on the remote or `Select+A` and driven by the pad (§2.5, §2.6); it
-// has no twist, no tap and no drag, so the tap and drag paths below are compiled out for it.
+// under the fingers plus a centre "More" that opens the menu (`RingSheet`) — the complete
+// catalogue with values. The two-finger twist drives the opening frame by frame
+// (`RingState.handle`); the exit disc opens it at the corner. Closed, it leaves the view hierarchy
+// entirely (tenet 1: any layer above the stream costs a refresh of display latency on iOS). tvOS
+// carries the same ring, opened by a short Back on the remote or `Select+A` and driven by the pad
+// (§2.5, §2.6); it has no twist, no tap and no drag, so the tap and drag paths below are compiled
+// out for it.
 //
 // macOS carries it too, opened by ⌃⌥⇧O, the Stream menu or `Select+A` — no twist there
 // either, so it opens CENTRED (`openCentred`) rather than under a hand. A Mac has no touch screen
@@ -48,25 +49,21 @@ final class RingState: ObservableObject {
     /// Opened with no point of its own (a chord, a menu item): the overlay puts it in the middle
     /// of the stage instead, so it never depends on a pointer that may be locked or off-window.
     var centred = false { willSet { frame.objectWillChange.send() } }
-    var sheet = false { willSet { frame.objectWillChange.send() } }
+    /// The highlight, the menu and the armed slot, as `RingNav.step` reads and leaves them.
+    var navState = RingNav.State() { willSet { frame.objectWillChange.send() } }
+    var sheet: Bool { get { navState.sheet } set { navState.sheet = newValue } }
     /// A destructive slot awaiting its second press (the slot id).
-    var armed: String? { willSet { frame.objectWillChange.send() } }
+    var armed: String? { get { navState.armed } set { navState.armed = newValue } }
     /// The label under the ring: a slot's name, why it is unavailable, or "tap again".
     var hint: String? { willSet { frame.objectWillChange.send() } }
     var lastTouch = Date() { willSet { frame.objectWillChange.send() } }
-    /// The mode this session's Welcome carried, set as it starts streaming: the Resolution row's
-    /// Native. Nil in the editor, which takes the live mode.
+    /// The mode this session's Welcome carried, set as it starts streaming: the menu's Native.
     var native: RingNav.Mode?
-    /// The sheet's last mode request, which the next one steps on from until the host switches.
-    /// Kept until the host refuses it or the ring closes.
+    /// The menu's last mode request, which the next one changes until the host switches. Kept
+    /// until the host refuses it or the ring closes.
     var asked: RingNav.ModeAsk?
     /// The wire pad whose `Select+A` opened the ring; `nil` for any other open.
     var opener: UInt32?
-    /// The pad's highlight: a slot 0…5, or 6 for the centre (the initial one — `Select+A`
-    /// then A opens the sheet in two presses). `nil` until a pad moves it.
-    var highlight: Int? { willSet { frame.objectWillChange.send() } }
-    /// The sheet row the pad is on.
-    var sheetCursor = 0 { willSet { frame.objectWillChange.send() } }
     /// The in-flight wind-in, so a second close cannot clear `closing` under the first.
     private var closeTask: Task<Void, Never>?
     /// Pad presses awaiting the overlay, which drains them on each `navSeq` change. A queue: one
@@ -179,15 +176,16 @@ final class RingState: ObservableObject {
         }
         committed = false
         progress = 0
-        sheet = false
-        armed = nil
+        navState = RingNav.State()
         hint = nil
-        highlight = nil
         twistArmed = false
         opener = nil
         asked = nil
         pendingNav = []
     }
+
+    /// A tap beside the ring, the pad's B: out of a tile's choices, then the menu, then the ring.
+    func back() { committed ? nav(.back) : close() }
 
     func touch() { lastTouch = Date() }
 
@@ -199,23 +197,12 @@ final class RingState: ObservableObject {
     }
 
     /// The live mode moved, or the host refused a switch, `refusals` in all: draw it, and say so
-    /// where the sheet's own request was refused.
+    /// where the menu's own request was refused.
     func modeMoved(refusals: UInt32) {
         frame.objectWillChange.send()
         guard asked?.refused(by: refusals) == true else { return }
         asked = nil
         refuse(String(localized: L10n.ringModeRefused))
-    }
-
-    /// The pad's part of this state, as `RingNav.step` reads and leaves it.
-    var navState: RingNav.State {
-        get { RingNav.State(highlight: highlight, sheet: sheet, cursor: sheetCursor, armed: armed) }
-        set {
-            highlight = newValue.highlight
-            sheet = newValue.sheet
-            sheetCursor = newValue.cursor
-            armed = newValue.armed
-        }
     }
 }
 
@@ -259,6 +246,9 @@ struct RingActions {
     /// The game this device launched that this stream plays (`RunningGame.streamedHere`); nil
     /// offers no End game.
     var streamedGame: () -> RunningGame? = { nil }
+    /// The host's name, and what the last second measured of the picture, nil where it did not.
+    var hostName: () -> String = { "" }
+    var measured: () -> (hdr: Bool, mbits: Double?, latencyMs: Double?) = { (false, nil, nil) }
     /// End that game on the host, then the stream.
     var endGame: () -> Void = {}
     /// Controller type: the type every forwarded pad declares, whether one is forwarded, and the
@@ -271,18 +261,19 @@ struct RingActions {
     var toggleMouseMode: () -> Void = {}
     var toggleFullscreen: () -> Void = {}
     var minimize: () -> Void = {}
-    /// Clipboard sharing: whether this host and grant allow it, and the switch.
+    /// Clipboard sharing: whether this host and grant allow it, whether it runs, and the switch.
     var clipboardAvailable: () -> Bool = { false }
+    var clipboardOn: () -> Bool = { false }
     var toggleClipboard: () -> Void = {}
     /// Typed text (`SendText`): nil while it can be sent, else why not. And the bar to type it in.
     var sendTextRefusal: () -> String? = { nil }
     var sendText: () -> Void = {}
     /// A file send or a copy from the host runs, whether only copies do, and the way to
-    /// stop them. The sheet offers it only meanwhile.
+    /// stop them. The menu offers it only meanwhile.
     var sending: () -> Bool = { false }
     var copying: () -> Bool = { false }
     var stopSending: () -> Void = {}
-    /// Opens the system's file picker for a send. A row only where no file can be dropped.
+    /// Opens the system's file picker for a send. A tile only where no file can be dropped.
     var pickFiles: () -> Void = {}
     /// A shortcut held past its hold: a key combination's keys, or a system button on the
     /// pad that fired it, down on the host until the shortcut lifts.
@@ -315,6 +306,8 @@ struct SlotSpec {
     /// A toggle leaves the ring open so the new state is visible (D6).
     var toggle = false
     var state = ""
+    /// The menu fills its icon.
+    var on = false
 }
 
 #if os(tvOS)
@@ -406,7 +399,8 @@ func spec(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions) -> SlotSpec {
                         enabled: a.micAvailable(), reason: String(localized: L10n.ringMicUnavailable),
                         toggle: true,
                         state: a.micMuted() ? String(localized: L10n.ringMicMuted)
-                            : String(localized: L10n.ringMicOn))
+                            : String(localized: L10n.ringMicOn),
+                        on: !a.micMuted())
     case .pad:
         #if os(tvOS) || os(macOS)
         return SlotSpec(id: "pad", label: String(localized: L10n.ringPad), icon: "gamecontroller",
@@ -416,7 +410,8 @@ func spec(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions) -> SlotSpec {
                         enabled: a.padAvailable(), reason: String(localized: L10n.ringPadNotForwarded),
                         toggle: true,
                         state: a.padShown() ? String(localized: L10n.ringPadOn)
-                            : String(localized: L10n.ringPadOff))
+                            : String(localized: L10n.ringPadOff),
+                        on: a.padShown())
         #endif
     case .sendText:
         return SlotSpec(id: "send_text", label: String(localized: L10n.ringSendText), icon: "textformat",
@@ -434,7 +429,7 @@ func spec(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions) -> SlotSpec {
                         enabled: a.pointerGranted() && a.padMouseTarget() != 0,
                         reason: a.pointerGranted() ? String(localized: L10n.ringNoController)
                             : String(localized: L10n.ringControllerOnly),
-                        toggle: true, state: padMouseState(a.padMouseMode()))
+                        toggle: true, state: padMouseState(a.padMouseMode()), on: a.padMouseMode() != .off)
     case .padType:
         // Automatic keeps a plain controller; a picked type shows its outline.
         let type = a.padType()
@@ -446,7 +441,7 @@ func spec(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions) -> SlotSpec {
         let mute = a.streamMute()
         return SlotSpec(id: "stream_mute", label: String(localized: L10n.ringStreamMute),
                         icon: mute.device ? "speaker.slash" : "speaker.wave.2",
-                        toggle: true, state: streamMuteState(mute))
+                        toggle: true, state: streamMuteState(mute), on: mute.device || mute.host)
     case .swapScreens:
         return SlotSpec(id: "swap_screens", label: String(localized: L10n.ringSwapScreens),
                         icon: "arrow.up.arrow.down",
@@ -467,7 +462,9 @@ func spec(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions) -> SlotSpec {
         return SlotSpec(id: slot.id, label: slot.label(), icon: "doc.on.clipboard",
                         enabled: slot.runsHere && a.clipboardAvailable(),
                         reason: String(localized: slot.runsHere ? L10n.ringHostNotOffered
-                            : L10n.ringClipboardUnavailable))
+                            : L10n.ringClipboardUnavailable),
+                        state: String(localized: a.clipboardOn() ? L10n.commonOn : L10n.commonOff),
+                        on: a.clipboardOn())
     case .host(let id):
         let act = a.hostActions().first { $0.id == id }
         // Three power actions, three glyphs — the same icon on all three made them one button.
@@ -488,8 +485,10 @@ func spec(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions) -> SlotSpec {
         let s = cfg.shortcut(id)
         let keys = s?.keys ?? []
         let known = !keys.isEmpty && keys.allSatisfy { keyVk($0) != nil }
-        return SlotSpec(id: "shortcut:\(id)", label: (s?.label.isEmpty == false ? s!.label : chordChip(keys)),
-                        keys: keys, enabled: known, reason: String(localized: L10n.ringChordUnknown))
+        let named = s?.label.isEmpty == false
+        return SlotSpec(id: "shortcut:\(id)", label: named ? s!.label : chordChip(keys),
+                        keys: keys, enabled: known, reason: String(localized: L10n.ringChordUnknown),
+                        state: named ? chordChip(keys) : "")
     }
 }
 
@@ -531,9 +530,6 @@ func perform(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions, _ ring: Rin
         }
     }
 }
-
-/// The second-press prompt in the sheet's value column.
-private var againHint: String { String(localized: L10n.ringPressAgain) }
 
 /// The ring's question for a destructive slot: one whole message per slot, chosen by id.
 func confirmHint(_ s: SlotSpec) -> String {
@@ -631,6 +627,7 @@ struct RingOverlay: View {
 
     var body: some View {
         GeometryReader { geo in
+            let layout = SheetLayout(stage: geo.size)
             let margin = ringRadius + slotSize / 2 + 16
             // Clamped so the whole ring stays on screen; a stage narrower than two margins
             // (the editor's) centres it instead of pinning it to one side.
@@ -650,9 +647,7 @@ struct RingOverlay: View {
                         ? 0.18 * (phase == 1 ? 1 : phase == 0 ? state.progress : 0) : 0)
                     .contentShape(Rectangle())
                     #if os(iOS) || os(visionOS) || os(macOS)
-                    .onTapGesture {
-                        if state.sheet { state.sheet = false } else { state.close() }
-                    }
+                    .onTapGesture { state.back() }
                     #endif
                     // In the editor the backdrop under the ring owns the twist and the tap.
                     .allowsHitTesting(editing == nil)
@@ -671,7 +666,7 @@ struct RingOverlay: View {
                     let s = slot.map { spec($0, cfg, actions) }
                     slotButton(s, size: slotSize, scale: 0.6 + 0.4 * q, alpha: q,
                                armed: s != nil && state.armed == s?.id,
-                               highlighted: state.highlight == k) {
+                               highlighted: state.navState.highlight == k) {
                         if let editing {
                             editing.pick(k)
                         } else if slot != nil {
@@ -689,13 +684,13 @@ struct RingOverlay: View {
                     .animation(discAnimation(k), value: phase)
                     .animation(.spring(response: 0.35, dampingFraction: 0.82), value: order)
                 }
-                // The centre opens the sheet. In the editor it is not editable, so it sits
+                // The centre opens the menu. In the editor it is not editable, so it sits
                 // dimmed and inert rather than offering a preview nobody asked for.
                 let cq = discQ(6)
                 slotButton(SlotSpec(id: "more", label: String(localized: L10n.ringMore), icon: "ellipsis"),
                            size: centreSize, scale: 0.6 + 0.4 * cq,
                            alpha: cq * (editing == nil ? 1 : 0.45), armed: false,
-                           highlighted: state.highlight == 6) {
+                           highlighted: state.navState.highlight == 6) {
                     state.touch()
                     state.pressTick &+= 1
                     state.sheet = true
@@ -703,9 +698,9 @@ struct RingOverlay: View {
                 .position(x: cx, y: cy)
                 .allowsHitTesting(cq > 0 && editing == nil)
                 .animation(discAnimation(6), value: phase)
-                // The label under the ring: a hint, else the highlighted slot's name. The sheet
+                // The label under the ring: a hint, else the highlighted slot's name. The menu
                 // covers that place and carries the hint over its top edge.
-                let label: String? = state.hint ?? state.highlight.flatMap { h in
+                let label: String? = state.hint ?? state.navState.highlight.flatMap { h in
                     h == 6 ? String(localized: L10n.ringMore) : cfg.ring[h].map { spec($0, cfg, actions).label }
                 }
                 if let hint = label, !state.sheet {
@@ -714,24 +709,23 @@ struct RingOverlay: View {
                 if state.sheet {
                     VStack(spacing: 12) {
                         if let hint = state.hint { hintLabel(hint) }
-                        RingSheet(state: state, frame: state.frame, rows: sheetRows())
-                            .frame(maxHeight: geo.size.height * 0.6)
+                        sheet(layout)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, 16)
+                    .padding(.bottom, max(16 * SheetLayout.k, geo.safeAreaInsets.bottom))
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .environment(\.colorScheme, .dark) // reads over any frame
+            // A press that closes the ring drops the rest of its batch with it.
+            .onChange(of: state.navSeq) { _, _ in
+                let pending = state.pendingNav
+                state.pendingNav = []
+                for n in pending where state.committed { handleNav(n, across: layout.across) }
+            }
         }
         .ignoresSafeArea()
         .onAppear { appeared = true }
-        // A press that closes the ring drops the rest of its batch with it.
-        .onChange(of: state.navSeq) { _, _ in
-            let pending = state.pendingNav
-            state.pendingNav = []
-            for n in pending where state.committed { handleNav(n) }
-        }
         .animation(reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.25), value: state.sheet)
         // Idle: the exit disc's 8 s rule, for the same latency reason — unless the sheet is up.
         .task(id: "\(state.lastTouch.timeIntervalSinceReferenceDate)-\(state.sheet)") {
@@ -778,13 +772,15 @@ struct RingOverlay: View {
             .glassBackground(Capsule())
     }
 
-    /// A pad or remote press (design §2.6), decided by `RingNav.step` over the discs, or the
-    /// sheet's rows while it is up.
-    private func handleNav(_ n: RingNav) {
+    /// A pad or remote press (design §2.6), decided by `RingNav.step` over the discs, or over the
+    /// menu's tiles while it is up.
+    private func handleNav(_ n: RingNav, across: Int) {
         state.touch()
-        let rows = state.sheet ? sheetRows() : []
-        let facts = state.sheet ? rows.map(\.nav) : ringRows()
-        apply(RingNav.step(state: state.navState, event: n, rows: facts), rows)
+        let pages = pages
+        apply(
+            RingNav.step(
+                state: state.navState, event: n, rows: ringRows(), menu: menu(pages, across: across)),
+            pages)
     }
 
     /// A finger on disc `k`: the pad's A on that disc.
@@ -803,28 +799,81 @@ struct RingOverlay: View {
         }
     }
 
-    /// Takes a step's state, then performs its effects in order. A toggle that ran leaves the
-    /// ring open with its new state as the hint.
-    private func apply(_ step: (state: RingNav.State, effects: [RingNav.Effect]), _ rows: [SheetRowSpec]) {
+    /// The menu over the discs.
+    private func sheet(_ layout: SheetLayout) -> some View {
+        let pages = pages
+        var nav = state.navState
+        // A tab can go while it shows, as a host's actions do.
+        if !pages.contains(where: { $0.tab == nav.tab }) { nav.tab = pages.first?.tab ?? .stream }
+        let tiles = pages.first { $0.tab == nav.tab }?.tiles ?? []
+        return RingSheet(
+            layout: layout, nav: nav,
+            title: actions.streamedGame()?.title ?? "", host: actions.hostName(),
+            picture: picture, tabs: pages.map(\.tab), tiles: tiles.map(face),
+            choices: tiles.first { $0.id == nav.opened }.map(choices) ?? []
+        ) { press in
+            pressed(press, across: layout.across)
+        }
+    }
+
+    /// A finger or a mouse in the menu. It leaves the pad no mark.
+    private func pressed(_ press: RingSheet.Press, across: Int) {
+        let pages = pages
+        let menu = menu(pages, across: across)
+        guard !menu.pages.isEmpty else { return }
+        var nav = state.navState
+        let rows = menu.pages[menu.page(nav.tab)].tiles
+        nav.cursor = nil
+        switch press {
+        case .back:
+            handleNav(.back, across: across)
+        case .tab(let tab):
+            state.touch()
+            state.pressTick &+= 1
+            state.navState = RingNav.show(state: nav, tab: tab)
+        case .tile(let k):
+            state.touch()
+            apply(RingNav.press(state: nav, tile: k, rows: rows), pages)
+        case .choice(let i):
+            guard let k = rows.firstIndex(where: { $0.id == nav.opened }) else { return }
+            state.touch()
+            apply(RingNav.choose(state: nav, tile: k, i), pages)
+        }
+    }
+
+    /// Takes a step's state, then performs its effects in order: on the menu's `pages` while it is
+    /// up, else on the discs. A toggle that ran on a disc leaves the ring open with its new state as
+    /// the hint; a tile shows its own.
+    private func apply(
+        _ step: RingNav.Step, _ pages: [(tab: RingMenu.Tab, tiles: [RingMenu.Tile])]
+    ) {
         state.navState = step.state
+        let tiles = step.state.sheet ? pages.first { $0.tab == step.state.tab }?.tiles : nil
         for effect in step.effects {
             switch effect {
             case .haptic(.press): state.pressTick &+= 1
             case .haptic(.refuse): state.refuseTick &+= 1
             case .haptic(.warn): state.warnTick &+= 1
-            case .explain(let k): state.hint = cfg.ring[k].map { spec($0, cfg, actions).reason }
-            case .ask(let k): state.hint = cfg.ring[k].map { confirmHint(spec($0, cfg, actions)) }
+            case .explain(let k):
+                state.hint = tiles.map { face($0[k]).reason }
+                    ?? cfg.ring[k].map { spec($0, cfg, actions).reason }
+            case .ask(let k):
+                state.hint = tiles == nil ? cfg.ring[k].map { confirmHint(spec($0, cfg, actions)) } : nil
             case .fire(let k):
-                guard let slot = cfg.ring[k] else { break }
                 state.hint = nil
+                if let tiles {
+                    run(tiles[k])
+                    break
+                }
+                guard let slot = cfg.ring[k] else { break }
                 let toggle = spec(slot, cfg, actions).toggle
                 perform(slot, cfg, actions, state)
                 if toggle {
                     let after = spec(slot, cfg, actions)
                     state.hint = "\(after.label): \(after.state)"
                 }
-            case .adjust(let dir): rows[safe: state.sheetCursor]?.adjust?(dir)
-            case .tap: rows[safe: state.sheetCursor]?.tap()
+            case .choose(let k, let i):
+                if let tiles { pick(choices(tiles[k])[i].mode) }
             case .close: state.close()
             }
         }
@@ -949,237 +998,6 @@ struct ChordKeycap: View {
         case "win", "cmd", "super", "meta": return "⌘"
         default: return keyLegend(k)
         }
-    }
-}
-
-/// One row of the sheet as data, so a finger and a pad drive the same list.
-private struct SheetRowSpec {
-    var header: String? = nil
-    var label: String
-    var value = ""
-    var enabled = true
-    /// Left/Right on a pad: cycle a value (the resolution rows); a tap cycles forward.
-    var adjust: ((Int) -> Void)? = nil
-    var tap: () -> Void
-
-    var nav: RingNav.Row { RingNav.Row(enabled: enabled, adjustable: adjust != nil) }
-
-    static func scrollInversion(_ actions: RingActions) -> SheetRowSpec {
-        let granted = actions.pointerGranted()
-        return SheetRowSpec(label: String(localized: L10n.ringSheetInvertScroll),
-                            value: granted
-                                ? String(localized: actions.scrollInverted() ? L10n.ringScrollInvertOn
-                                    : L10n.ringScrollInvertOff)
-                                : String(localized: L10n.ringPointerNotAllowed),
-                            enabled: granted) {
-            if actions.pointerGranted() { actions.toggleScrollInversion() }
-        }
-    }
-}
-
-extension Collection {
-    fileprivate subscript(safe i: Index) -> Element? { indices.contains(i) ? self[i] : nil }
-}
-
-extension RingOverlay {
-    /// Depth two: the complete catalogue in a fixed order (D2). The mode rows step through
-    /// `RingNav.nextMode` and `.nextRefresh`.
-    fileprivate func sheetRows() -> [SheetRowSpec] {
-        let a = actions
-        let live = a.currentMode()
-        let mode = RingNav.Mode(width: live.w, height: live.h, hz: live.hz)
-        let native = state.native ?? mode
-        let resLabel: String = {
-            if mode.width == native.width && mode.height == native.height {
-                return L10n.ringSheetNative(width: String(mode.width), height: String(mode.height))
-            }
-            return RingNav.resolutions.first { $0.width == mode.width && $0.height == mode.height }?.name
-                ?? "\(mode.width)×\(mode.height)"
-        }()
-        func request(_ next: (RingNav.Mode) -> RingNav.Mode) {
-            let target = next(RingNav.origin(live: mode, asked: state.asked))
-            state.asked = RingNav.ModeAsk(from: mode, to: target, refusals: a.modeRefusals())
-            a.requestMode(target.width, target.height, target.hz)
-        }
-        func adjustRes(_ dir: Int) { request { RingNav.nextMode(mode: $0, native: native, dir: dir) } }
-        func adjustHz(_ dir: Int) { request { RingNav.nextRefresh(mode: $0, native: native, dir: dir) } }
-        var rows: [SheetRowSpec] = []
-        rows.append(SheetRowSpec(header: String(localized: L10n.ringGroupSession),
-                                 label: String(localized: L10n.ringEndStream),
-                                 value: state.armed == "end_stream" ? againHint : "") { [state] in
-            if state.armed == "end_stream" { state.close(); a.endStream() } else { state.warnTick &+= 1; state.armed = "end_stream" }
-        })
-        if a.streamedGame() != nil {
-            rows.append(SheetRowSpec(label: String(localized: L10n.ringEndGame),
-                                     value: state.armed == "end_game" ? againHint : "") { [state] in
-                if state.armed == "end_game" { state.close(); a.endGame() } else { state.warnTick &+= 1; state.armed = "end_game" }
-            })
-        }
-        rows.append(SheetRowSpec(label: String(localized: L10n.ringDisconnectLinger)) { [state] in
-            state.close()
-            a.disconnectLinger()
-        })
-        #if os(iOS) || os(visionOS)
-        rows.append(SheetRowSpec(label: String(localized: L10n.filesSend)) { [state] in
-            state.close()
-            a.pickFiles()
-        })
-        #endif
-        if a.sending() {
-            let stop = a.copying() ? L10n.filesStopCopying : L10n.filesStop
-            rows.append(SheetRowSpec(label: String(localized: stop)) { [state] in
-                state.close()
-                a.stopSending()
-            })
-        }
-        rows.append(SheetRowSpec(header: String(localized: L10n.ringGroupResolution),
-                                 label: String(localized: L10n.ringSheetResolution),
-                                 value: resLabel, adjust: adjustRes) { adjustRes(1) })
-        rows.append(SheetRowSpec(label: String(localized: L10n.ringSheetRefresh),
-                                 value: L10n.commonHz(value: String(mode.hz)), adjust: adjustHz) { adjustHz(1) })
-        let tm = spec(.touchMode, cfg, a)
-        rows.append(SheetRowSpec(header: String(localized: L10n.ringGroupInput), label: tm.label,
-                                 value: tm.enabled ? tm.state : tm.reason,
-                                 enabled: tm.enabled) {
-            if tm.enabled { a.cycleTouchMode() }
-        })
-        rows.append(.scrollInversion(a))
-        for (slot, open) in [(SlotId.keyboard, a.keyboard), (.sendText, a.sendText)]
-        where slot == .keyboard || slot.runsHere {
-            let row = spec(slot, cfg, a)
-            rows.append(SheetRowSpec(label: row.label, value: row.enabled ? "" : row.reason,
-                                     enabled: row.enabled) { [state] in
-                guard row.enabled else { return }
-                state.close()
-                open()
-            })
-        }
-        let pad = spec(.pad, cfg, a)
-        rows.append(SheetRowSpec(label: pad.label, value: pad.enabled ? pad.state : pad.reason, enabled: pad.enabled) {
-            if pad.enabled { a.togglePad() }
-        })
-        for (slot, bit) in [(SlotId.guide, GamepadWire.guide), (SlotId.qam, GamepadWire.misc1)] {
-            let sys = spec(slot, cfg, a)
-            rows.append(SheetRowSpec(label: sys.label, value: sys.enabled ? "" : sys.reason,
-                                     enabled: sys.enabled) { [state] in
-                guard sys.enabled else { state.refuseTick &+= 1; return }
-                let opener = state.opener
-                state.close()
-                a.tapPadButton(bit, opener)
-            })
-        }
-        let pm = spec(.padMouse, cfg, a)
-        rows.append(SheetRowSpec(label: pm.label, value: pm.enabled ? pm.state : pm.reason, enabled: pm.enabled) {
-            if pm.enabled { a.cyclePadMouse() }
-        })
-        let pt = spec(.padType, cfg, a)
-        rows.append(SheetRowSpec(label: pt.label, value: pt.enabled ? pt.state : pt.reason, enabled: pt.enabled) {
-            if pt.enabled { a.cyclePadType() }
-        })
-        rows.append(SheetRowSpec(header: String(localized: L10n.ringGroupView),
-                                 label: String(localized: L10n.ringStats),
-                                 value: a.stats().label) { a.cycleStats() })
-        if let split = a.splitScreen, let title = WindowSides.words?.title {
-            rows.append(SheetRowSpec(label: title) { [state] in
-                state.close()
-                split()
-            })
-        }
-        let mic = spec(.mic, cfg, a)
-        rows.append(SheetRowSpec(header: String(localized: L10n.ringGroupAudio), label: mic.label,
-                                 value: mic.enabled ? mic.state : mic.reason,
-                                 enabled: mic.enabled) { if mic.enabled { a.toggleMic() } })
-        let mute = spec(.streamMute, cfg, a)
-        rows.append(SheetRowSpec(label: mute.label, value: mute.state) { a.toggleStreamMute() })
-        for (i, act) in a.hostActions().enumerated() {
-            let id = "host:\(act.id)"
-            let value = !act.available ? (act.unavailableReason ?? "") : (state.armed == id ? againHint : "")
-            rows.append(SheetRowSpec(header: i == 0 ? String(localized: L10n.ringGroupHost) : nil,
-                                     label: act.label, value: value,
-                                     enabled: act.available) { [state] in
-                guard act.available else { state.refuseTick &+= 1; return }
-                if act.danger, state.armed != id { state.warnTick &+= 1; state.armed = id } else { state.armed = nil; a.invokeHost(act) }
-            })
-        }
-        for (i, sc) in cfg.shortcuts.enumerated() {
-            let ok = !sc.keys.isEmpty && sc.keys.allSatisfy { keyVk($0) != nil }
-            rows.append(SheetRowSpec(header: i == 0 ? String(localized: L10n.ringGroupShortcuts) : nil,
-                                     label: sc.label.isEmpty ? chordChip(sc.keys) : sc.label,
-                                     value: chordChip(sc.keys), enabled: ok) { [state] in
-                guard ok else { state.refuseTick &+= 1; return }
-                state.close()
-                a.sendShortcut(sc.keys)
-            })
-        }
-        return rows
-    }
-}
-
-/// The sheet as a scrollable glass panel; the pad's cursor row is tinted.
-private struct RingSheet: View {
-    @ObservedObject var state: RingState
-    /// Publishes the cursor's moves.
-    @ObservedObject var frame: RingFrame
-    let rows: [SheetRowSpec]
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(rows.indices, id: \.self) { i in
-                        let r = rows[i]
-                        if let h = r.header { header(h) }
-                        // tvOS: rows, not Buttons — the pad's cursor is the only navigation in-stream
-                        // (see `slotButton`), and a Button's idle focus draws the platter on row 0.
-                        Group {
-                            #if os(tvOS)
-                            row(r, at: i)
-                            #else
-                            Button {
-                                state.touch()
-                                state.sheetCursor = i
-                                if r.enabled { state.pressTick &+= 1 } else { state.refuseTick &+= 1 }
-                                r.tap()
-                            } label: {
-                                row(r, at: i)
-                            }
-                            .buttonStyle(.plain)
-                            #endif
-                        }
-                        .opacity(r.enabled ? 1 : 0.45)
-                        .id(i)
-                    }
-                }
-                .padding(.vertical, 8)
-            }
-            // The pad walks rows the 60 % panel cannot show; the sheet follows its cursor.
-            .onChange(of: state.sheetCursor) { _, i in
-                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(i) }
-            }
-        }
-        .frame(maxWidth: 520)
-        .glassBackground(RoundedRectangle(cornerRadius: 16))
-        .padding(.horizontal, 16)
-    }
-
-    private func row(_ r: SheetRowSpec, at i: Int) -> some View {
-        HStack {
-            Text(r.label).font(.geist(15, .regular)).foregroundStyle(.white)
-            Spacer()
-            if !r.value.isEmpty {
-                Text(r.value).font(.geist(15, .regular)).foregroundStyle(.white.opacity(0.7))
-            }
-        }
-        .padding(.horizontal, 20).padding(.vertical, 12)
-        .background(state.sheetCursor == i ? Color.white.opacity(0.12) : Color.clear)
-        .contentShape(Rectangle())
-    }
-
-    private func header(_ text: String) -> some View {
-        Text(text)
-            .font(.geist(12, .semibold, relativeTo: .caption))
-            .foregroundStyle(.white.opacity(0.6))
-            .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 4)
     }
 }
 #endif
