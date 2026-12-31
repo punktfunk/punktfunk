@@ -18,6 +18,9 @@
 //! as it is where it stands, so nothing of it is stretched. A title's name and the line under it fly as its
 //! picture does ([`super::Painter::is_words`]). A cover draws both itself, so each has a node there that
 //! only keeps its place, and the cover leaves out what is in the air ([`Lends`]).
+//!
+//! Words do not fly over a page's buttons ([`super::Attr::KeepsClear`]): they fade out in the one place and
+//! then in at the other ([`Tree::words_that_fade`]).
 
 use super::motion::{stands, Moved};
 use super::tree::{Kind, Scope, Tree};
@@ -72,6 +75,8 @@ pub(super) struct Flight {
     around: Vec<NodeId>,
     /// No page has a place for it any more: it goes on to its last one and fades out.
     lost: bool,
+    /// It does not go: it fades out where it is, and then in at its goal ([`Tree::words_that_fade`]).
+    fades: bool,
     strength: Spring,
     /// What this frame draws of it, which it can draw twice ([`super::Attr::FadesWhole`]).
     drawn: OnceCell<Picture>,
@@ -109,6 +114,7 @@ impl Flight {
             turns: Vec::new(),
             around: Vec::new(),
             lost: false,
+            fades: false,
             strength: Spring::rest(1.0),
             drawn: OnceCell::new(),
         }
@@ -129,7 +135,8 @@ impl Flight {
             return there;
         }
         let text = |d: &Drawing| d.says.as_ref().map(|says| says.0.clone());
-        let turns = |other: &Drawing| text(d).is_some_and(|t| Some(t) == text(other));
+        let turns =
+            |other: &Drawing| !self.fades && text(d).is_some_and(|t| Some(t) == text(other));
         let comes = match self.drawings[..i].iter().any(turns) {
             true => there,
             false => (2.0 * there - 1.0).max(0.0),
@@ -186,7 +193,7 @@ impl Flight {
     /// Sends it to `goal`, where `new` is drawn. A drawing that it still has goes on from as strong as
     /// it is. So does a ground that looks the same on both pages, as a shade over itself is darker than
     /// either page has it, and so do words, whose edges would be heavier, also where they say the same in
-    /// another size.
+    /// another size. Words that only fade are gone from the one place before they are at the other.
     fn send(&mut self, goal: Place, new: Drawing) {
         (self.goal, self.lost) = (goal, false);
         let once = new.painted.painter.is_words();
@@ -194,7 +201,7 @@ impl Flight {
             let says = once && d.says.is_some() && d.says == new.says;
             says || (once || d.ground && new.ground) && d.painted == new.painted
         };
-        let has = |d: &Drawing| d.node == new.node || same(d);
+        let has = |d: &Drawing| d.node == new.node || !self.fades && same(d);
         match self.drawings.iter().position(has) {
             Some(at) => {
                 let d = &mut self.drawings[at];
@@ -208,8 +215,17 @@ impl Flight {
 
     fn step(&mut self, dt: f64) {
         self.drawn.take();
-        for (now, goal) in self.now.iter_mut().zip(self.goal) {
-            now.step_spec(goal, springs::ARRIVE, dt);
+        for d in &mut self.drawings {
+            fade(&mut d.there, d.stays, springs::ARRIVE.kc(), dt);
+        }
+        let to = self.drawings.iter().rposition(|d| d.stays);
+        let gone = |i| Some(i) == to || self.shown(i) <= 0.0;
+        if !self.fades {
+            for (now, goal) in self.now.iter_mut().zip(self.goal) {
+                now.step_spec(goal, springs::ARRIVE, dt);
+            }
+        } else if (0..self.drawings.len()).all(gone) {
+            self.now = self.goal.map(Spring::rest);
         }
         // All of it lands at once: a side that did so by itself would jolt the picture's cut.
         let near =
@@ -218,9 +234,6 @@ impl Flight {
             self.now = self.goal.map(Spring::rest);
         }
         fade(&mut self.strength, !self.lost, (TRAY_K, TRAY_C), dt);
-        for d in &mut self.drawings {
-            fade(&mut d.there, d.stays, springs::ARRIVE.kc(), dt);
-        }
         // Nothing shows of what is under a whole one.
         let whole = |d: &Drawing| d.stays && d.there.pos == 1.0;
         if let Some(whole) = self.drawings.iter().rposition(whole) {
@@ -354,6 +367,23 @@ pub(super) fn landed(air: &[Flight], key: Option<&String>, place: Rect) -> f32 {
     })
 }
 
+/// Whether what goes straight from `at` to `to` is over `kept` anywhere on the way.
+fn crosses(at: Place, to: Place, kept: Place) -> bool {
+    // The two meet while each side is past the opposite one of `kept`. That is one stretch of the way, 0–1.
+    let (mut from, mut until) = (0.0, 1.0);
+    for (side, other, way) in [(0, 2, 1.0), (1, 3, 1.0), (2, 0, -1.0), (3, 1, -1.0)] {
+        let short = |place: Place| way * (kept[other] - place[side]);
+        let (first, last) = (short(at), short(to));
+        match (first > 0.0, last > 0.0) {
+            (true, true) => {}
+            (false, false) => return false,
+            (true, false) => until = f64::min(until, first / (first - last)),
+            (false, true) => from = f64::max(from, first / (first - last)),
+        }
+    }
+    from < until
+}
+
 /// Steps `strength` to 1 or to 0, where it rests once it first gets there: one that swings about its
 /// goal would blink.
 fn fade(strength: &mut Spring, whole: bool, (k, c): (f64, f64), dt: f64) {
@@ -458,6 +488,7 @@ impl Tree {
         let shown = self.scope(page).filter(|_| flights.shared);
         let shown = shown.map_or_else(Vec::new, |s| self.pictures(s, false));
         let has = |key: &str| shown.iter().copied().find(|n| self.has(*n, key));
+        let fades = self.words_that_fade(flights, &noted, page, k);
         for (key, at, drawing) in noted {
             let flies = flights.air.iter().any(|f| f.key == key);
             let to = has(&key).filter(|to| !flies && !self.stays(*to, page, at, k));
@@ -469,8 +500,50 @@ impl Tree {
         for f in &mut flights.air {
             let to = has(&f.key);
             f.over = over;
+            f.fades |= fades.contains(&f.key);
             self.send(f, to, page, k);
         }
+    }
+
+    /// The keys of a title's words that fade on the way to `page` and do not fly there: those whose straight
+    /// way leads over what either page keeps clear of them ([`super::Attr::KeepsClear`]). The name is the first
+    /// of the words. Where that fades, or `page` does not have it, the line under it would fly alone and fades
+    /// too.
+    fn words_that_fade(
+        &self,
+        flights: &Flights,
+        noted: &[(String, Place, Drawing)],
+        page: ScopeKey,
+        k: f64,
+    ) -> Vec<String> {
+        let Some(on) = self.scope(page) else {
+            return Vec::new();
+        };
+        let air = flights.air.iter();
+        let air = air.map(|f| (&f.key, f.now.map(|side| side.pos), f.to()));
+        let all = air.chain(noted.iter().map(|(key, at, d)| (key, *at, d)));
+        let words: Vec<_> = all.filter(|w| w.2.painted.painter.is_words()).collect();
+        let mut clear = self.kept_clear(on, Some(on.root), k);
+        for (.., d) in words.iter().filter(|w| w.2.page != page) {
+            let leaves = self.scope(d.page);
+            clear.extend(leaves.map_or_else(Vec::new, |s| self.kept_clear(s, None, k)));
+        }
+        let shown = self.pictures(on, false);
+        let fades = |(key, at, _): &(&String, Place, &Drawing)| {
+            let to = shown.iter().find(|n| self.has(**n, key));
+            let to = to.map(|to| self.place_of(*to, on, Some(on.root), k));
+            to.is_none_or(|to| clear.iter().any(|kept| crosses(*at, to, *kept)))
+        };
+        let alone = words.first().is_some_and(fades);
+        let words = words.iter().filter(|w| alone || fades(w));
+        words.map(|(key, ..)| (*key).clone()).collect()
+    }
+
+    /// Where `page` has what it keeps clear of flying words, `within` a node around that.
+    fn kept_clear(&self, page: &Scope, within: Option<NodeId>, k: f64) -> Vec<Place> {
+        let all = self.nodes_in_view(page, false, |n| self.node(n).keeps_clear);
+        let all = all.into_iter();
+        all.map(|n| self.place_of(n, page, within, k)).collect()
     }
 
     /// The picture is at `at` already where `to` of `page` has it, and that page only fades in: it has
@@ -608,6 +681,16 @@ impl Tree {
     /// The pictures that the last frame of `page` has in view, in tree order: also those that leave it
     /// where `leaving`.
     fn pictures(&self, page: &Scope, leaving: bool) -> Vec<NodeId> {
+        self.nodes_in_view(page, leaving, |n| self.picture(n).is_some())
+    }
+
+    /// The nodes that the last frame of `page` has in view and that are `wanted`, as [`Tree::pictures`].
+    fn nodes_in_view(
+        &self,
+        page: &Scope,
+        leaving: bool,
+        wanted: impl Fn(NodeId) -> bool,
+    ) -> Vec<NodeId> {
         let (mut all, mut left) = (Vec::new(), vec![page.root]);
         while let Some(at) = left.pop() {
             let n = self.node(at);
@@ -616,7 +699,7 @@ impl Tree {
             if !drawn || n.gone() || leaves {
                 continue;
             }
-            if self.picture(at).is_some() && self.in_sight(at, page) {
+            if wanted(at) && self.in_sight(at, page) {
                 all.push(at);
             }
             let held = 0..self.nodes.child_count(at);

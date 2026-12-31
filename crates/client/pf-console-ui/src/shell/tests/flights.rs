@@ -753,6 +753,77 @@ fn a_name_changes_its_weight_all_the_way() {
     }
 }
 
+/// Each button of a title's page that shows: where, and how strong.
+fn buttons(s: &Shell) -> Vec<Rect> {
+    let mut tree = s.picture.tree().borrow_mut();
+    let (around, mut all) = (tree.entered(), Vec::new());
+    for key in s.picture.standing() {
+        let page = tree.enter(*key);
+        let shows = |n: &(u64, String, Rect, f32)| n.3 * page.strength() > 0.01;
+        let named = |of: &str| ["Play", "Favorite", "BindPreset", "CopyLink"].contains(&of);
+        let own = page.stand().into_iter().filter(|n| named(&n.1) && shows(n));
+        all.extend(own.map(|n| n.2));
+    }
+    tree.enter(around);
+    all
+}
+
+/// From a cover low on Home the way to the title's page leads over its buttons, and so does the way back. The
+/// name and the line do not take it: they go out together under the cover and come together on the page. No
+/// frame has one of them without the other, in two places, or on a button. Where the page still waits for the
+/// logo that is the name, the line does not set out alone.
+#[test]
+fn words_do_not_fly_over_the_buttons_of_a_page() {
+    for (size, k) in [((1280, 800), 1.0), ((780, 1688), 2.0)] {
+        for (bare, waits) in [(&[][..], false), (&ALL, false), (&[], true)] {
+            let d = Dump::blind(size, Some(k));
+            let (mut s, _console) = on_home(&d, bare, false);
+            for _ in 0..if waits { 0 } else { 14 } {
+                s.handle_menu(MenuEvent::Move(MenuDir::Down));
+                draw(&mut s, &d, &mut d.surface(), 40);
+            }
+            settle(&mut s, &d, &mut Pictures::default());
+            for ev in [MenuEvent::Tertiary, MenuEvent::Back] {
+                let name = format!("{size:?}, {} bare, waits {waits}, {ev:?}", bare.len());
+                match waits && ev == MenuEvent::Tertiary {
+                    true => hurry(&mut s, &d),
+                    false => _ = s.handle_menu(ev),
+                }
+                let mut places: Vec<Rect> = Vec::new();
+                for i in 0..40 {
+                    draw(&mut s, &d, &mut d.surface(), 1);
+                    let there = |of| {
+                        let all = copies(&s, of).into_iter().filter(|c| c.1 > 0.01);
+                        all.collect::<Vec<_>>()
+                    };
+                    let (named, line) = (there("name"), there("line"));
+                    assert!(line.len() < 2, "{name}, {i}: {line:?}");
+                    for (at, _) in named.iter().chain(&line) {
+                        let on = buttons(&s).into_iter().find(|b| b.intersects(*at));
+                        assert!(on.is_none(), "{name}, {i}: {at:?} is on {on:?}");
+                    }
+                    if !waits {
+                        let pair = named.iter().map(|c| c.1).eq(line.iter().map(|c| c.1));
+                        assert!(pair, "{name}, {i}: {named:?} and {line:?}");
+                    }
+                    // Together the two can be anywhere on the way.
+                    let alone = line.first().filter(|_| named.is_empty() || !waits);
+                    places.extend(alone.map(|c| c.0));
+                }
+                // The page itself settles by some pixels.
+                let ends = [places.first(), places.last()].into_iter().flatten();
+                let ends: Vec<f32> = ends.map(|at| at.top).collect();
+                let near = |at: &Rect| {
+                    ends.iter()
+                        .any(|end| (end - at.top).abs() < 14.0 * k as f32)
+                };
+                assert!(places.iter().all(near), "{name}: {places:?}");
+                settle(&mut s, &d, &mut Pictures::default());
+            }
+        }
+    }
+}
+
 /// Words on the screen, where they are, and how strong.
 type Said = (String, Rect, f32);
 

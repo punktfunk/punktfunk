@@ -671,6 +671,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "crossfades" => Attr::Crossfades(on()),
         "flies_as" => Attr::FliesAs(words()),
         "lands_with" => Attr::LandsWith(words()),
+        "keeps_clear" => Attr::KeepsClear(on()),
         "lends" => Attr::Lends(own(name, value)),
         "number" => Attr::Send(Moves::Number, own(name, value)),
         "numbers" => Attr::Numbers(own(name, value)),
@@ -733,7 +734,7 @@ pub(crate) mod dioxus_elements {
         window { count extent gap moves_children }
         scroll {
             width height grow least gap center edge sideways follow page beyond tight hangs still lines led bleed under
-            soft hides_focus id shift_x shift_y scale opacity enter exit shown recoil carousel moves_children
+            soft hides_focus keeps_clear id shift_x shift_y scale opacity enter exit shown recoil carousel moves_children
         }
         paint {
             painter value width max_width most height fill grow least focusable bare outset flush outlined autofocus

@@ -754,6 +754,7 @@ pub(crate) fn PicturePage(
             column { height: FACTS_FOOT }
             scroll {
                 enter: turn(2),
+                keeps_clear: true,
                 sideways: true,
                 height: size::BUTTON_LARGE_H,
                 gap: ACTION_GAP,

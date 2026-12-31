@@ -489,6 +489,9 @@ pub(crate) enum Attr {
     /// The key of the picture that stands in this node's place, for what belongs to that picture: its
     /// shadow, its edge, the words on it. While the picture flies, this shows as far as it is there.
     LandsWith(Option<String>),
+    /// The words of a title that fly from page to page ([`Attr::FliesAs`]) do not pass over it: where their
+    /// straight way would, they fade out in the one page and in on the other.
+    KeepsClear(bool),
     /// The painter has the name and the line of a title among other things, and the shade on its picture. It
     /// leaves out what of those is in the air ([`super::Look::lent`]): another node keeps the place of each
     /// ([`Attr::FliesAs`]).
@@ -544,6 +547,8 @@ pub(super) struct Node {
     pub(super) flies_as: Option<String>,
     /// [`Attr::LandsWith`]
     pub(super) lands_with: Option<String>,
+    /// [`Attr::KeepsClear`]
+    pub(super) keeps_clear: bool,
     /// [`Attr::Lends`]
     pub(super) lends: Option<Lends>,
     /// [`Attr::Aims`]
@@ -1086,6 +1091,7 @@ pub(super) fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         crossfades: false,
         flies_as: None,
         lands_with: None,
+        keeps_clear: false,
         lends: None,
         aims: false,
         whole: None,
@@ -1515,6 +1521,7 @@ impl Tree {
             Attr::Crossfades(on) => self.node_mut(node).crossfades = on,
             Attr::FliesAs(key) => self.node_mut(node).flies_as = key,
             Attr::LandsWith(key) => self.node_mut(node).lands_with = key,
+            Attr::KeepsClear(on) => self.node_mut(node).keeps_clear = on,
             Attr::Lends(keys) => self.node_mut(node).lends = keys,
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
