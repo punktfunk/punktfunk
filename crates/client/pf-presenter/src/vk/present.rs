@@ -21,7 +21,7 @@
 //! Evidence: `csc_depth_packing` table tests; `design/pyrowave-444-hdr.md`.
 
 use super::gpu::*;
-use super::present_timing::SLICE_NS;
+use super::present_timing::{Turn, SLICE_NS};
 use super::reconfig::{Applied, Input};
 use super::sides::{self, Route, RouteFacts, SidePicture};
 use super::{BusyOn, DirectLast, DirectSrc, FrameInput, Held, Presented, Presenter, Retired};
@@ -499,6 +499,15 @@ impl Presenter {
         }
         self.last_fence_us = started.elapsed().as_micros() as u32;
         Ok(())
+    }
+
+    /// Wait until the GPU has drawn the last present, for a caller that picks its frame after
+    /// that wait. The claim keeps the present waiter off the swapchain: held to the present,
+    /// its acquire finds the lock free. The present meets a failed wait again and reports it.
+    pub(crate) fn wait_drawn(&mut self) -> Option<Turn> {
+        let turn = self.glass.turn();
+        self.quiesce_own().ok();
+        turn
     }
 
     /// The swapchain image this present draws into: the one the glass gate took, or the
