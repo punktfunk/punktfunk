@@ -869,12 +869,14 @@ class MainActivity : FragmentActivity() {
      * Pin a TV in low-latency mode to the mode a [hz] stream of [size] needs and the frame-rate
      * vote can't reach ([tvStreamPin]). Without such a mode, or with the player's "Match content
      * frame rate" set to Never, the TV follows the vote. The decision starts from the player's own
-     * mode ([TvModePin]). [setConsoleHighRefreshRate] drops the pin.
+     * mode ([TvModePin]). [again]: a mode switch inside the session, where the vote may have moved
+     * the TV off that mode. [setConsoleHighRefreshRate] drops the pin.
      */
-    fun setTvStreamMode(hz: Float, size: Pair<Int, Int>?) {
+    fun setTvStreamMode(hz: Float, size: Pair<Int, Int>?, again: Boolean = false) {
         val d = ownDisplay() ?: return
         val match = matchContentRate()
-        val pin = tvModePin.next(d.mode.modeId, match) { d.tvPinFor(hz, size, it, match)?.modeId ?: 0 }
+        val from = if (again) tvModePin.playerMode else d.mode.modeId
+        val pin = tvModePin.next(from, match) { d.tvPinFor(hz, size, it, match)?.modeId ?: 0 }
         if (window.attributes.preferredDisplayModeId == pin) return
         window.attributes = window.attributes.apply { preferredDisplayModeId = pin }
     }

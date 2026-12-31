@@ -671,6 +671,15 @@ impl Sink for SurfaceViewSink {
         }
     }
 
+    /// The window's own vote is Kotlin's (`StreamPlanes.voteRate`).
+    fn follow_rate(&mut self, source_mhz: u32) {
+        if let Some(t) = self.timeline.as_mut() {
+            let interval_ns = frame_interval_ns(source_mhz);
+            t.store.frame_interval_ns = interval_ns;
+            t.downrate.follow_rate(interval_ns);
+        }
+    }
+
     fn release_all(&mut self, codec: &MediaCodec) {
         if let Some(t) = self.timeline.as_mut() {
             t.release_all(codec);

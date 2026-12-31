@@ -150,7 +150,8 @@ class RingState {
     var highlight by mutableStateOf<Int?>(null)
     /** The sheet row the pad is on. */
     var sheetCursor by mutableIntStateOf(0)
-    /** The mode at first open — the Resolution row's "Native". */
+    /** The screen's own mode, `[w, h, hz, milliHz]`: what Automatic last asked for it, else the one at
+     *  first open. The Resolution row's "Native". */
     var nativeMode: IntArray? = null
     /** A pad press awaiting the overlay ([RingOverlay] consumes it); [navSeq] makes each one an event. */
     var pendingNav by mutableStateOf<RingNav?>(null)
@@ -251,7 +252,7 @@ class RingActions(
     val audioMute: () -> Int,
     val audioMuteLabel: () -> Int?,
     val toggleStreamMute: () -> Unit,
-    /** `[w, h, hz]`: the asked-for mode at once, then the host's answer (`nativeVideoSize`). */
+    /** `[w, h, hz, milliHz]`, the mode the stream runs at now. An ask shows here once it applies. */
     val currentMode: () -> IntArray,
     val requestMode: (Int, Int, Int) -> Unit,
     /** Opens the system's file picker for a send. Null offers no Send files. */
@@ -610,12 +611,16 @@ fun RingOverlay(
                 onTap = { state.touch(); haptics.tick(); state.sheetCursor = 0; state.sheet = true },
             )
         }
-        // The label under the ring: a hint, else the highlighted slot's name.
-        val label = state.hint ?: state.highlight?.let { h ->
+        if (state.sheet) {
+            RingSheet(state, rows, haptics, Modifier.align(Alignment.BottomCenter))
+        }
+        // The label under the ring: a hint, else the highlighted slot's name. The sheet covers
+        // that place, so a hint said over it stands at the top.
+        val label = state.hint ?: state.highlight?.takeIf { !state.sheet }?.let { h ->
             if (h == 6) ctx.getString(R.string.ring_more) else cfg.ring[h]?.let { spec(it, cfg, actions, ctx).label }
         }
         label?.let { hint ->
-            val labelY = cy + radiusPx + slotPx
+            val labelY = if (state.sheet) with(density) { 16.dp.toPx() } else cy + radiusPx + slotPx
             Text(
                 hint,
                 modifier = Modifier
@@ -626,9 +631,6 @@ fun RingOverlay(
                 color = Color.White,
                 fontSize = 15.sp,
             )
-        }
-        if (state.sheet) {
-            RingSheet(state, rows, haptics, Modifier.align(Alignment.BottomCenter))
         }
     }
 
@@ -1022,9 +1024,6 @@ internal data class SheetRowSpec(
     val onTap: () -> Unit,
 )
 
-private val RES_PRESETS = listOf("1440p" to (2560 to 1440), "1080p" to (1920 to 1080), "720p" to (1280 to 720))
-private val HZ_PRESETS = listOf(120, 60)
-
 /** Depth two: the complete catalogue in a fixed order (D2). */
 private fun sheetRows(
     state: RingState,
@@ -1042,19 +1041,19 @@ private fun sheetRows(
     val resLabel = if (w == nw && h == nh) {
         ctx.getString(R.string.ring_sheet_native, w, h)
     } else {
-        RES_PRESETS.firstOrNull { it.second == (w to h) }?.first ?: "$w×$h"
+        sizePreset(w, h) ?: "$w×$h"
     }
     val pressAgain = ctx.getString(R.string.ring_press_again)
     fun adjustRes(dir: Int) {
-        val options = listOf(nw to nh) + RES_PRESETS.map { it.second }
-        val i = options.indexOf(w to h).coerceAtLeast(0)
+        val options = sizeChoices(nw to nh, w to h)
+        val i = options.indexOf(w to h)
         val n = options.size
         val next = options[((i + dir) % n + n) % n]
         actions.requestMode(next.first, next.second, hz)
     }
     fun adjustHz(dir: Int) {
-        val options = (listOf(nhz) + HZ_PRESETS).distinct()
-        val i = options.indexOf(hz).coerceAtLeast(0)
+        val options = rateChoices(nhz, hz)
+        val i = options.indexOf(hz)
         val n = options.size
         actions.requestMode(w, h, options[((i + dir) % n + n) % n])
     }
