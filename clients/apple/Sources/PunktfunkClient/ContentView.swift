@@ -762,14 +762,17 @@ struct ContentView: View {
             return
         case .invite:
             #if os(tvOS) || os(visionOS)
-            deepLinkNotice = L10n.linkRouteUnsupported(route: "invite")
+            deepLinkNotice = String(localized: L10n.joinUnsupportedHere)
             return
             #else
             // The link opened again, as a way back to the app: the wait on screen goes on. Another
-            // invite takes its place, since this device joins one host at a time.
+            // invite takes its place, and that of any connect that has not streamed yet, as the
+            // start screen's.
             if let join = side.join, join.isDialing {
                 if let invite = link.invite, join.link?.sameLink(as: invite) == true { return }
                 flow.cancelJoin()
+            } else if model.phase == .connecting || flowLife.asking != nil {
+                flow.cancelConnect()
             }
             #endif
         }

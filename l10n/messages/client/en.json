@@ -99,6 +99,7 @@
 	"join_ended": "This invite has ended. Ask for a new one.",
 	"join_too_many_waiting": "Too many devices are waiting on this invite. Try again in a few minutes.",
 	"join_not_approved": "Nobody approved this device in time. Ask the person who invited you, then try again.",
+	"join_unsupported_here": "This device can't open invites yet. Open the link on a phone, tablet or computer.",
 	"join_no_path": "Couldn't connect directly from this network. Try another one, such as Wi-Fi instead of mobile data.",
 	"join_app_outdated": "This invite needs a newer Punktfunk. Update the app, then open the link again.",
 	"join_server_outdated": "The server this invite uses is too old for this app. Ask the person who invited you to update it.",

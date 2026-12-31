@@ -93,6 +93,7 @@
 	"join_ended": "Este convite foi encerrado. Peça um novo.",
 	"join_too_many_waiting": "Há dispositivos demais esperando neste convite. Tente novamente em alguns minutos.",
 	"join_not_approved": "Ninguém aprovou este dispositivo a tempo. Fale com quem convidou você e tente novamente.",
+	"join_unsupported_here": "Este dispositivo ainda não abre convites. Abra o link em um celular, tablet ou computador.",
 	"join_no_path": "Não foi possível conectar diretamente por esta rede. Tente outra, como o Wi-Fi em vez dos dados móveis.",
 	"join_app_outdated": "Este convite precisa de uma versão mais nova do Punktfunk. Atualize o app e abra o link de novo.",
 	"join_server_outdated": "O servidor deste convite é antigo demais para este app. Peça a quem convidou você que o atualize.",

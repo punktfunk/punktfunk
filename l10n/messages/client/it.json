@@ -93,6 +93,7 @@
 	"join_ended": "Questo invito non è più valido. Chiedine uno nuovo.",
 	"join_too_many_waiting": "Troppi dispositivi sono in attesa su questo invito. Riprova tra qualche minuto.",
 	"join_not_approved": "Nessuno ha approvato questo dispositivo in tempo. Chiedi a chi ti ha invitato, poi riprova.",
+	"join_unsupported_here": "Questo dispositivo non può ancora aprire gli inviti. Apri il link su un telefono, un tablet o un computer.",
 	"join_no_path": "Connessione diretta impossibile da questa rete. Provane un’altra, ad esempio il Wi-Fi invece dei dati mobili.",
 	"join_app_outdated": "Questo invito richiede una versione più recente di Punktfunk. Aggiorna l’app, poi riapri il link.",
 	"join_server_outdated": "Il server di questo invito è troppo vecchio per questa app. Chiedi a chi ti ha invitato di aggiornarlo.",
