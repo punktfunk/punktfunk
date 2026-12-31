@@ -549,9 +549,11 @@ private const val PAD_RETURN_MS = 3_000L
  * windows a side NavigationRail with its items centred vertically (the common Android tablet
  * idiom, mirroring iPad's side navigation). A short landscape phone keeps the bottom bar (the
  * rail needs height too).
+ *
+ * Internal (not private): the screenshot harness draws its scenes inside it.
  */
 @Composable
-private fun TouchTabs(tab: Tab, onTab: (Tab) -> Unit, content: @Composable (Tab) -> Unit) {
+internal fun TouchTabs(tab: Tab, onTab: (Tab) -> Unit, content: @Composable (Tab) -> Unit) {
     // Tabs slide along the axis the nav sits on: horizontally with the bottom bar (phone),
     // vertically with the side rail (tablet), so the motion tracks the direction you moved.
     val tabContent: @Composable (vertical: Boolean) -> Unit = { vertical ->

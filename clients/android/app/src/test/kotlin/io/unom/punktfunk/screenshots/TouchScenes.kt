@@ -13,9 +13,12 @@ import io.unom.punktfunk.HostActions
 import io.unom.punktfunk.HostDetailScreen
 import io.unom.punktfunk.HostPageActs
 import io.unom.punktfunk.LibState
+import io.unom.punktfunk.Shelf
+import io.unom.punktfunk.ShelfChips
 import io.unom.punktfunk.StreamPreset
 import io.unom.punktfunk.TitleDetailSheet
 import io.unom.punktfunk.TouchLibrary
+import io.unom.punktfunk.TouchTabs
 import io.unom.punktfunk.components.HostLine
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
 import io.unom.punktfunk.kit.library.GameStats
@@ -23,6 +26,7 @@ import io.unom.punktfunk.kit.library.RunningGame
 import io.unom.punktfunk.kit.library.byTitle
 import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.KnownHost
+import io.unom.punktfunk.models.Tab
 
 // The touch shell's screens over mock data: the real composables, since each takes what it draws
 // and hands back what was pressed.
@@ -50,10 +54,18 @@ private val DISCOVERED = listOf(
     DiscoveredHost("htpc", "HTPC", "192.168.1.70", 9777, os = "linux/ubuntu"),
 )
 
+/** [content] as the touch shell shows a tab: over the tab bar, or beside the rail on a tablet. */
+@Composable
+private fun InTabs(tab: Tab, content: @Composable () -> Unit) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        TouchTabs(tab, onTab = {}) { content() }
+    }
+}
+
 /** The Hosts tab: a host with a game up and a bound preset, its pinned card, a host a connect wakes. */
 @Composable
 internal fun HostsScene() {
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    InTabs(Tab.Connect) {
         ConnectGrid(
             savedHosts = listOf(LIVING, OFFICE, LAPTOP),
             discovered = DISCOVERED,
@@ -115,36 +127,43 @@ internal fun HostPageScene() {
     }
 }
 
-/** The mock shelf with what the host records about playing it: three played, one of them up. */
-private fun playedGames() = shotGames().map { game ->
+/** Minutes since each of the shelf's first seven titles was played, and hours played. */
+private val PLAYED =
+    listOf(180 to 41, 20 to 14, 22 * 60 to 18, 50 * 60 to 31, 75 * 60 to 63, 120 * 60 to 9, 170 * 60 to 6)
+
+/** The mock shelf with what the host records about playing it: seven played, one of them up. */
+private fun playedGames() = shotGames().mapIndexed { i, game ->
     val hour = 3_600_000L
-    val now = System.currentTimeMillis()
-    when (game.id) {
-        "steam:starfall" -> game.copy(stats = GameStats(now - 20 * 60_000, 14 * hour, hour, 12))
-        "custom:aurora" -> game.copy(stats = GameStats(now - 3 * hour, 2 * hour, hour, 4))
-        "gog:ember" -> game.copy(stats = GameStats(now - 50 * hour, 31 * hour, 2 * hour, 20))
-        else -> game
-    }
+    val (ago, hours) = PLAYED.getOrNull(i) ?: return@mapIndexed game
+    game.copy(stats = GameStats(System.currentTimeMillis() - ago * 60_000L, hours * hour, hour, 12))
 }
 
-/** The Library tab: every section with something to show. */
+/**
+ * The Library tab on the Living Room PC's shelf, every section with something to show. [up] adds
+ * the row of the title the host has up, which stands alone in its row.
+ */
 @Composable
-internal fun TouchLibraryScene() {
+internal fun TouchLibraryScene(up: Boolean = false) {
     val context = LocalContext.current
     val loader = remember { shotLibraryLoader(context) }
     val games = remember { playedGames() }
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    val shelves = listOf(Shelf(LIVING), Shelf(LIVING, WORK), Shelf(OFFICE))
+    InTabs(Tab.Library) {
         TouchLibrary(
             state = LibState.Ready(
                 games, loader, ClientIdentity("", ""),
-                running = listOf(STARFALL_UP).byTitle(),
+                running = listOfNotNull(STARFALL_UP.takeIf { up }).byTitle(),
             ),
             launching = false,
             onReload = {},
             onLaunch = { _, _ -> },
             onLink = { _, _ -> },
-            favorites = setOf("heroic:neon", "steam:tide"),
+            favorites = setOf(
+                "heroic:neon", "steam:tide", "steam:velvet", "gog:lamplighter", "steam:ferry", "heroic:salt",
+                "steam:tin",
+            ),
             desktops = listOf(DesktopTile(LIVING, online = true), DesktopTile(OFFICE)),
+            header = { ShelfChips(shelves, LIVING.id) {} },
         )
     }
 }
@@ -156,9 +175,9 @@ internal fun TitleDetailScene() {
     val loader = remember { shotLibraryLoader(context) }
     val game = remember {
         playedGames().first { it.id == "steam:starfall" }
-            .copy(developer = "Northlight", releaseYear = 2024, genres = listOf("Adventure", "Exploration"))
+            .copy(developer = "Hollowpine", releaseYear = 2024, genres = listOf("Adventure", "Exploration"))
     }
-    TouchLibraryScene()
+    TouchLibraryScene(up = true)
     TitleDetailSheet(
         game = game, loader = loader, resumable = true, favorite = true,
         onPlay = {}, onFavorite = {}, onLink = {}, onEndGame = null, onDismiss = {},
