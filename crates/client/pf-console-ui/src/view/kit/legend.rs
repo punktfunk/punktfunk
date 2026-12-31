@@ -24,9 +24,10 @@ const LEFT: [f64; 2] = [28.0, 10.0];
 const FOOT: [f64; 2] = [20.0, 14.0];
 const PAD: [[f64; 2]; 2] = [[14.0, 18.0], [12.0, 14.0]];
 const GAP: [f64; 2] = [20.0, 14.0];
-/// The glass: the dark of the field at night, and white on a pale one.
-const GLASS: Color4f = Color4f::new(0.035, 0.024, 0.133, 0.62);
-const GLASS_PALE: Color4f = Color4f::new(1.0, 1.0, 1.0, 0.72);
+/// The glass: the dark of the field at night, and white on a pale one. A page's words run on under it with
+/// no blur between: at 0.80 a name there can still be read through the hints.
+const GLASS: Color4f = Color4f::new(0.035, 0.024, 0.133, 0.88);
+const GLASS_PALE: Color4f = Color4f::new(1.0, 1.0, 1.0, 0.88);
 
 /// How far the top edge of the capsule is from the foot of a screen `width` design units wide.
 pub(crate) fn legend_top(width: f64) -> f64 {
