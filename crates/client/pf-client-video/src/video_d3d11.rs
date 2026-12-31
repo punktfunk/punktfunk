@@ -62,9 +62,10 @@ use windows::Win32::dxgi::{
 use windows::Win32::windef::RECT;
 use windows::Win32::winnt::{GENERIC_ALL, HANDLE};
 
-/// Six slots: the pump holds 2 decoded frames and the presenter has one in flight, so 3 are
-/// outstanding. Double that leaves margin without meaningful VRAM cost.
-const RING_SLOTS: usize = 6;
+/// The frames a consumer may hold ([`pf_bitstream::slots::HOLD_HEADROOM`]: its queue, its
+/// frame store, the picture on screen) and one slot to write. With every slot held a fenced
+/// ring fails the decode, and a keyed one writes over a held frame.
+const RING_SLOTS: usize = pf_bitstream::slots::HOLD_HEADROOM as usize + 1;
 
 /// Decode-side keyed-mutex acquire budget, milliseconds. The presenter holds a slot for one
 /// submit; a multi-second wait means the render thread died — error (and demote) rather than

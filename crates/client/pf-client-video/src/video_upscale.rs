@@ -120,7 +120,7 @@ impl SettledSize {
 }
 
 /// The most pixels a GPU driver's video upscaler is asked for: 4K, the size NVIDIA documents
-/// its upscaler up to. Six hand-off slots of it take 200 MB.
+/// its upscaler up to. One hand-off slot of it takes 33 MB.
 const DRIVER_MAX_PIXELS: u64 = 3840 * 2160;
 
 /// The size a GPU driver's video upscaler scales a `width`×`height` picture to: the settled
