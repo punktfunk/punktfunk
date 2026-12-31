@@ -58,7 +58,7 @@ impl<T> FrameStore<T> {
     pub(crate) fn submit(&mut self, f: T) {
         if self.capacity == 0 && self.paced {
             // A held frame is never overwritten: its successor queues behind it and
-            // `take` releases the older one at once. Three deep bounds a stalled loop.
+            // `take` releases the older one at once. Three deep bounds frames not yet due.
             self.frames.push_back(f);
             while self.frames.len() > 3 {
                 self.frames.pop_front();
@@ -79,15 +79,20 @@ impl<T> FrameStore<T> {
         }
     }
 
-    /// FIFO: vend the front once `due` is true. Newest-wins asks `due` only when paced,
-    /// and only while nothing newer waits behind the frame: pacing may delay a frame
-    /// until its successor arrives, never drop it. Unpaced, a frame is due the instant
-    /// it exists and the cadence clock stays off the latency path.
-    pub(crate) fn take(&mut self, due: impl FnOnce(&T) -> bool) -> Option<T> {
+    /// FIFO: vend the front once `due` is true. Paced newest-wins: the newest frame past
+    /// its due time goes out and the older ones are replaced, because a frame past due
+    /// waited for the loop and not for pacing. With none due, a lone frame waits and a
+    /// frame with a successor goes out at once: pacing delays a frame, never drops it.
+    /// Unpaced, a frame is due the instant it exists and `due` is not asked.
+    pub(crate) fn take(&mut self, due: impl Fn(&T) -> bool) -> Option<T> {
         if self.capacity == 0 {
-            let alone = self.frames.len() == 1;
-            if self.paced && alone && self.frames.front().is_some_and(|f| !due(f)) {
-                return None;
+            if self.paced {
+                if let Some(f) = self.take_newest_due(&due) {
+                    return Some(f);
+                }
+                if self.frames.len() == 1 {
+                    return None;
+                }
             }
             return self.frames.pop_front();
         }
@@ -808,9 +813,9 @@ mod tests {
     fn the_latency_store_vends_without_ever_asking_a_due_time() {
         let mut s: FrameStore<u32> = FrameStore::new(0);
         s.submit(7);
-        let mut asked = false;
+        let asked = std::cell::Cell::new(false);
         let got = s.take(|_| {
-            asked = true;
+            asked.set(true);
             false
         });
         assert_eq!(
@@ -818,7 +823,7 @@ mod tests {
             Some(7),
             "arrival-driven: the frame goes out regardless"
         );
-        assert!(!asked, "…and the due time was never consulted");
+        assert!(!asked.get(), "…and the due time was never consulted");
         // Paced (a measured VRR panel): held for its due time, never overwritten.
         s.set_paced(true);
         s.submit(8);
@@ -841,6 +846,21 @@ mod tests {
             s.submit(v);
         }
         assert_eq!(s.take(|_| false), Some(11));
+        assert_eq!(s.take_counters(), (1, 0));
+    }
+
+    /// A loop that comes back late finds several frames past due: the newest of them goes
+    /// out, the older are replaced, and a frame not yet due keeps its hold.
+    #[test]
+    fn a_late_loop_takes_the_newest_frame_past_due() {
+        let mut s: FrameStore<u32> = FrameStore::new(0);
+        s.set_paced(true);
+        for v in [10, 20, 30] {
+            s.submit(v);
+        }
+        assert_eq!(s.take(|&v| v <= 20), Some(20), "10 waited for the loop");
+        assert_eq!(s.take(|&v| v <= 20), None, "30 waits for its due time");
+        assert_eq!(s.take(|_| true), Some(30));
         assert_eq!(s.take_counters(), (1, 0));
     }
 
