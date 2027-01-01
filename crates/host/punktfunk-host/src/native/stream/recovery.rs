@@ -324,10 +324,7 @@ impl StreamState {
                 .unwrap_or_else(|e| e.into_inner()) =
                 self.live.capturer.supervised().map(|s| s.health());
             // A client that roamed shares a path with whoever is at its new address now.
-            crate::session_status::refresh_peer(
-                self.live_session.id,
-                self.facts.conn.remote_address().ip(),
-            );
+            crate::session_status::refresh_peer(self.live_session.id, self.facts.conn.path_ip());
         }
         self.live.asks.drain(&mut *self.live.capturer);
         // New source frames ended a staged recovery. The client held the last picture through the

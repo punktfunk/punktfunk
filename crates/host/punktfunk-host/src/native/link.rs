@@ -324,6 +324,16 @@ impl SessionLink {
         self.quic().remote_address()
     }
 
+    /// The address at the client's end of the path. Two sessions with one share a path. For a
+    /// browser a page server relays, the visitor the page server names: the connection's own
+    /// peer is the page server, one address for every browser behind it.
+    pub(crate) fn path_ip(&self) -> IpAddr {
+        match self.via().relay {
+            crate::native_pairing::Relay::For(visitor) => visitor,
+            _ => self.remote_address().ip(),
+        }
+    }
+
     /// The page server and page this session came through, which can make its knock strict.
     /// [`Via::DIRECT`](crate::native_pairing::Via::DIRECT) on the native plane, which has neither.
     pub(crate) fn via(&self) -> &crate::native_pairing::Via {

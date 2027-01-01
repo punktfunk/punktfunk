@@ -745,6 +745,27 @@ mod tests {
         assert!(admitted.knock.is_none(), "a paired device streams at once");
     }
 
+    /// A page server is one address for every browser behind it. A browser is on the path of
+    /// the visitor the page server names, and one it names nobody for stays at its address.
+    #[tokio::test]
+    async fn a_relayed_browser_is_on_the_path_of_its_visitor() {
+        let s = serving(store("visitor-path"));
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let first = hello("Safari on Mac", None);
+        let visitor: std::net::IpAddr = "198.51.100.7".parse().unwrap();
+        for (relay, named) in [
+            (Relay::For(visitor), Some(visitor)),
+            (Relay::Unnamed, None),
+            (Relay::Direct, None),
+        ] {
+            let via = crate::webtransport::via(relay, None, &s);
+            let (_browser, _rx, admitted) = admit_over_loopback(&s, &key, &first, via).await;
+            let link = admitted.link;
+            let peer = link.remote_address().ip();
+            assert_eq!(link.path_ip(), named.unwrap_or(peer), "{relay:?}");
+        }
+    }
+
     /// A browser that registered a P-384 key is still its record when that key signs, and the
     /// signature makes it the record's pin.
     #[tokio::test]

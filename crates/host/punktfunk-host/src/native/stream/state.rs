@@ -1613,7 +1613,7 @@ fn register_session(
         bit_depth,
         chroma: plan.chroma,
         counters: facts.counters.clone(),
-        peer: Some(facts.conn.remote_address().ip()),
+        peer: Some(facts.conn.path_ip()),
     })
 }
 
