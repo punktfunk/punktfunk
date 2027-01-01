@@ -36,6 +36,14 @@ class KeymapTest {
         assertEquals(0x6C, Keymap.toVk(KeyEvent.KEYCODE_NUMPAD_ENTER))
     }
 
+    /** F13–F24 sit apart from F1–F12 in Android's keycodes and follow them on the wire. */
+    @Test
+    fun functionKeysRunToF24() {
+        assertEquals(0x7B, Keymap.toVk(KeyEvent.KEYCODE_F12))
+        assertEquals(0x7C, Keymap.toVk(KeyEvent.KEYCODE_F13))
+        assertEquals(0x87, Keymap.toVk(KeyEvent.KEYCODE_F24))
+    }
+
     /**
      * Exactly the 48 typing-area keys are covered (10 digits + 26 letters + 12 OEM) with unique
      * VKs; everything else (nav, F-row, modifiers, gamepad buttons at 0x100+) falls through to
