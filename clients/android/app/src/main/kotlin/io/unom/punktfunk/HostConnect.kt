@@ -94,8 +94,7 @@ object SessionFactory {
  * The one session this process owns, and the one dial allowed to be in flight.
  *
  * [owner] holds the session for the process: an activity recreated mid-stream attaches to it
- * again, and the process dying ends it. A caller that starts the app inside its own task gets a
- * second activity instance that knows nothing about the first; static state crosses that gap.
+ * again, and the process dying ends it.
  *
  * It also gates [HostServices.open]. The console's native shell and its event pump outlive the
  * screen that raised them, so a `Launch` behind a live stream still reaches the dial: the host
