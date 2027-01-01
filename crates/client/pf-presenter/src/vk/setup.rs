@@ -1050,6 +1050,7 @@ impl Presenter {
             cmd_pool: m.cmd_pool,
             cmd_buf: m.cmd_buf,
             owner: crate::reconfig_model::Owner::Swapchain,
+            rebuild_owed: false,
             state: crate::swapchain_state::SwapchainState::new(),
             glass: {
                 let glass = crate::glass::GlassClock::new(timing, m.present_timer, present_id2);

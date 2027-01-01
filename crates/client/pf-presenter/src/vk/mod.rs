@@ -323,6 +323,8 @@ pub struct Presenter {
     cmd_buf: vk::CommandBuffer,
     /// Who presents into the window. Only `Presenter::decide` writes it.
     owner: crate::reconfig_model::Owner,
+    /// A rebuild met a surface with no size. Only `Presenter::decide` writes it.
+    rebuild_owed: bool,
     /// The submit in flight, the held image.
     state: crate::swapchain_state::SwapchainState,
     /// The glass instruments, their lifecycle with the swapchain, the present ids.

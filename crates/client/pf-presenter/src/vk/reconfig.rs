@@ -77,6 +77,7 @@ impl Presenter {
             present_mode: self.present_mode,
             extent: (self.targets.extent.width, self.targets.extent.height),
             standing: self.targets.swapchain != vk::SwapchainKHR::null(),
+            owed: self.rebuild_owed,
         }
     }
 
@@ -97,6 +98,7 @@ impl Presenter {
             ..self.pref
         };
         self.present_mode = r.present_mode;
+        self.rebuild_owed = r.owed;
         self.targets.extent = vk::Extent2D {
             width: r.extent.0,
             height: r.extent.1,
@@ -198,7 +200,8 @@ impl Presenter {
     }
 
     /// `Rebuild`: new targets at the window's current size, swapped in whole. A zero-size
-    /// (minimized) window keeps the old targets, if any, and the frame that asked drops.
+    /// (minimized) window keeps the old targets, if any; the frame that asked drops, and the
+    /// rebuild stays owed to the next frame.
     ///
     /// The order is the contract: quiesce our submit, retire the acquired image, idle the
     /// queue, retire the swapchain from the glass clock; then the create retires the old
@@ -210,7 +213,8 @@ impl Presenter {
         self.quiesce_own()?;
         let (caps, extent) = self.surface_extent(window)?;
         if extent.width == 0 || extent.height == 0 {
-            // Minimized: presents land back here until the window has a size.
+            // Minimized: the model sends each frame back here until the window has a size.
+            self.decide(Input::Unsized);
             return Ok(Applied::Dropped);
         }
         self.drain_targets("swapchain recreate")?;
