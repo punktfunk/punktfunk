@@ -2164,7 +2164,7 @@ async fn wire_session(
     );
     shared.decided = n.terms.host_decides.then(Arc::default);
     if !n.probe_only {
-        let device = (who.fp_hex.as_deref(), conn.remote_address().ip());
+        let device = (who.fp_hex.as_deref(), conn.path_ip());
         shared.record = begin_record(n, device, shared.decided.clone());
     }
     #[cfg(test)]
