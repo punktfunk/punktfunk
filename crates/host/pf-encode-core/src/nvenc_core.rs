@@ -869,7 +869,8 @@ fn split_verdicts() -> &'static std::sync::Mutex<std::collections::HashMap<Split
 }
 
 #[cfg(any(target_os = "linux", windows))]
-/// Split mode a previous arbitration found fastest for `key` this process.
+/// Split mode an earlier session settled on for `key` this process: an arbitration's winner,
+/// or the split a session behind cadence widened to.
 /// Advisory like [`cached_ceiling`]: not persisted — a driver update can
 /// change the answer, and a disk verdict would outlive its evidence.
 pub fn cached_split_verdict(key: &SplitKey) -> Option<u32> {
@@ -894,8 +895,7 @@ pub fn open_split_mode(static_mode: u32, key: &SplitKey) -> u32 {
             tracing::info!(
                 from = static_mode,
                 to = known,
-                "NVENC: using the split mode a previous arbitration measured as fastest for \
-                 this config"
+                "NVENC: opening at the split mode an earlier session of this config settled on"
             );
             known
         }

@@ -20,7 +20,9 @@ use super::worker::{self, FromWorker, PriorityOutcome, ToWorker, WireCursor};
 use crate::cursor_cache::{CursorCache, Key, Verdict};
 use crate::env_knobs::Knobs;
 use crate::pyrowave_wire::{wire_sequence, AuStream, FrameBudget, WINDOW_PREFIX};
-use crate::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams};
+use crate::{
+    AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams, Widened,
+};
 use anyhow::{bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload};
 use pf_zerocopy::ipc::{self, resolve_worker_path, WorkerPath, ENCODE_WORKER_BIN as WORKER_BIN};
@@ -828,6 +830,11 @@ impl Encoder for RemotePyroWave {
     fn set_pipelined(&mut self, _on: bool) -> bool {
         // Encode is synchronous; no pipelined-retrieve mode.
         false
+    }
+
+    fn widen(&mut self) -> Widened {
+        // PyroWave encodes in one compute pass: there is no second engine to add.
+        Widened::No
     }
 
     fn hold_to_one(&mut self, _on: bool) {
