@@ -8,11 +8,11 @@
 use crate::pointer::{Pointer, PointerKind};
 use crate::render::Tree;
 use crate::screens::{Focus, Outbox};
-use crate::theme::{Fonts, Frame};
-use crate::view::kit::{Keyboard, Typed, Typing};
+use crate::theme::{size, Fonts, Frame};
+use crate::view::kit::{keys_h, Keyboard, Typed, Typing};
 use crate::view::prelude::*;
 use crate::view::Host;
-use crate::widgets::KeyMsg;
+use crate::widgets::{KeyMsg, Layer};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{Canvas, IRect, Rect};
 use std::cell::Ref;
@@ -100,6 +100,14 @@ impl Keys {
 
     pub(super) fn up(&self) -> bool {
         self.state.up
+    }
+
+    /// How high it stands over the foot of the screen, design units.
+    pub(super) fn over_foot(&self) -> f32 {
+        match self.up() && !self.state.head {
+            true => keys_h(Layer::Letters, true, size::KEY_H) as f32,
+            false => 0.0,
+        }
     }
 
     /// Up, or still on its way down.

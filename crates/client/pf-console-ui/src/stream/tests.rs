@@ -912,8 +912,8 @@ fn the_keyboard_moves_by_the_rules() {
 /// The rectangle it names reaches 2 px further.
 #[test]
 fn the_host_says_how_much_air_is_under_a_notice() {
-    let mut rig = Rig::new();
-    let mut under = |air: Option<f32>, scale: f32| {
+    let under = |air: Option<f32>, scale: f32| {
+        let mut rig = Rig::new();
         let facts = StreamFacts::new(SIZE, scale, rig.now);
         let facts = StreamFacts {
             notice: Some("This device can only watch."),
@@ -926,4 +926,33 @@ fn the_host_says_how_much_air_is_under_a_notice() {
     assert_eq!(under(None, 1.0), 24);
     assert_eq!(under(Some(48.0), 1.0), 48);
     assert_eq!(under(Some(48.0), 1.35), 65);
+}
+
+/// What is said while the keyboard stands at the foot stands clear of it. It goes up and down with the
+/// keyboard, and not in one frame.
+#[test]
+fn a_notice_stands_clear_of_the_keyboard() {
+    let mut rig = Rig::new();
+    let facts = StreamFacts {
+        notice: Some("This host can't type that character"),
+        ..StreamFacts::new(SIZE, 1.0, rig.now)
+    };
+    let foot = |rig: &Rig| rig.stream.chrome.painted()[0].bottom - 2;
+    let settle = |rig: &mut Rig| {
+        let (mut was, mut most) = (foot(rig), 0);
+        while rig.step(&facts).is_some() {
+            most = most.max(foot(rig).abs_diff(was));
+            was = foot(rig);
+        }
+        most
+    };
+    rig.step(&facts);
+    settle(&mut rig);
+    assert_eq!(foot(&rig), 696);
+    for (up, at) in [(true, 438), (false, 696)] {
+        rig.stream.keyboard(up);
+        let most = settle(&mut rig);
+        assert_eq!(foot(&rig), at);
+        assert!(most < 60, "{most} px in one frame");
+    }
 }

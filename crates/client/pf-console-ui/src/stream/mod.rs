@@ -57,8 +57,8 @@ pub struct StreamFacts<'a> {
     /// What just happened. It takes the place of `hint`. The host ends it, and it fades out where
     /// nothing else has its place then.
     pub notice: Option<&'a str>,
-    /// The air under the pill that has `exit`, `hint` or `notice`, in design units. A television cuts
-    /// off some of the picture's foot, so a host for one gives it more.
+    /// The least air under the pill that has `exit`, `hint` or `notice`, in design units. A television
+    /// cuts off some of the picture's foot, so a host for one gives it more.
     pub pill_air: f32,
     /// What this device may do here and for how long. `None` for all of it, for good.
     pub access: Option<&'a str>,
@@ -341,6 +341,11 @@ impl StreamUi {
             self.ring.set_facts(facts);
         }
         self.ring.tick_at(now);
+        // What is said at the foot stands clear of the keyboard there.
+        let pill_air = match self.keys.over_foot() {
+            0.0 => facts.pill_air,
+            keys => facts.pill_air.max(keys + chrome::base::OSD_MARGIN),
+        };
         let hud = Hud {
             stats: facts.stats,
             stats_corner: facts.stats_corner,
@@ -350,7 +355,7 @@ impl StreamUi {
             access: facts.access,
             pill,
             pill_stays,
-            pill_air: facts.pill_air,
+            pill_air,
             held: facts.held,
             tags,
             tags_stay,

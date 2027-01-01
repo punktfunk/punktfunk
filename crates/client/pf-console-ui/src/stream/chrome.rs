@@ -520,6 +520,8 @@ fn View(hud: Rc<Shown>) -> Element {
                 enter: (!hud.pill_again).then_some(at_once),
                 exit: faded(pill_goes),
                 shown: hud.pill_stays,
+                // Up with the keyboard, and down with it again.
+                glides: true,
                 painter: Painted::new(Chip { size: hud.pill_size, ..Chip::of(text) }),
             }
         }
