@@ -199,6 +199,24 @@ impl Presenter {
         self.apply(plan, window).map(drop)
     }
 
+    /// Replace an HDR10 swapchain the moment it loses the display. Intel's Windows driver
+    /// takes a covering window's display by itself and sets it to the swapchain's colour
+    /// space only at the first take: a second take for the same swapchain shows PQ as SDR.
+    /// A fresh swapchain makes the next take a first one. Called before every present.
+    #[cfg(windows)]
+    pub(super) fn replace_lost_hold(&mut self, window: &sdl3::video::Window) -> Result<()> {
+        if !self.watch_hold {
+            return Ok(());
+        }
+        let held = crate::win32::exclusive_ownership();
+        let lost = self.display_held && !held;
+        self.display_held = held;
+        if lost && self.hdr_active {
+            self.renew_swapchain(window, "display lost")?;
+        }
+        Ok(())
+    }
+
     /// `Rebuild`: new targets at the window's current size, swapped in whole. A zero-size
     /// (minimized) window keeps the old targets, if any; the frame that asked drops, and the
     /// rebuild stays owed to the next frame.
@@ -240,6 +258,11 @@ impl Presenter {
             )
         };
         // The create retired the old swapchain either way: the old targets go on a failure too.
+        // Whatever held the display held it for the old swapchain.
+        #[cfg(windows)]
+        {
+            self.display_held = false;
+        }
         let (old, failed) = match built {
             Ok(new) => {
                 #[cfg(windows)]

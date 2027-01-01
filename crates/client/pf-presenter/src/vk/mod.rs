@@ -332,6 +332,13 @@ pub struct Presenter {
     /// Exclusive fullscreen, opt-in: the swapchain owns the monitor's flips.
     #[cfg(windows)]
     fse: Option<FullScreenExclusive>,
+    /// Intel's Windows driver: an HDR10 swapchain that loses the display is replaced
+    /// (`replace_lost_hold`).
+    #[cfg(windows)]
+    watch_hold: bool,
+    /// The driver held the display at the last present of the standing swapchain.
+    #[cfg(windows)]
+    display_held: bool,
     /// Wayland lane that hands a dma-buf to the compositor as the window's own buffer.
     #[cfg(target_os = "linux")]
     native: Option<crate::wl_native::NativeLane>,

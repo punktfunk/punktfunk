@@ -155,14 +155,20 @@ unsafe extern "system" {
     fn D3DKMTCheckExclusiveOwnership() -> u8;
 }
 
+/// Whether a Direct3D device holds a display exclusively now. A Vulkan driver that takes a
+/// covering window's monitor holds it this way.
+pub(crate) fn exclusive_ownership() -> bool {
+    // SAFETY: no arguments; the thunk only asks the kernel.
+    unsafe { D3DKMTCheckExclusiveOwnership() != 0 }
+}
+
 /// Log when exclusive display ownership comes or goes. AMD's Vulkan driver takes a covering
 /// window's monitor this way; the line shows when it holds it and when it stops.
 pub(crate) fn note_exclusive_ownership() {
     use std::sync::atomic::{AtomicU8, Ordering};
     /// 0 unread, 1 not held, 2 held.
     static LAST: AtomicU8 = AtomicU8::new(0);
-    // SAFETY: no arguments; the thunk only asks the kernel.
-    let held = unsafe { D3DKMTCheckExclusiveOwnership() } != 0;
+    let held = exclusive_ownership();
     let now = 1 + u8::from(held);
     if LAST.swap(now, Ordering::Relaxed) != now {
         tracing::info!(exclusive = held, "exclusive display ownership");
