@@ -328,6 +328,14 @@ export const refusedProgram = (stderr: string): boolean =>
 	/compiled by another build|is not a program file/.test(stderr);
 
 /**
+ * Whether the program's last words say `file`, its unit's own file, is not compiled into it: the
+ * compile could not read the plugin. Such a program never runs the plugin, so it goes and the next
+ * runner start compiles it again. Another file missing from it is the plugin's own failure.
+ */
+export const lacksUnit = (stderr: string, file: string): boolean =>
+	stderr.split("\n").some((line) => line.includes("isn't in this executable") && line.includes(file));
+
+/**
  * Whether Bun's last words say it can't map any program as executable memory: a hardened Bun
  * without `com.apple.security.cs.disable-library-validation`. Compiling again never helps.
  */
@@ -458,14 +466,16 @@ export class CompiledPlugins {
 	/**
 	 * Whether a start of `unit` from its program `file`, which exited with `code` after `ranMs`
 	 * and last wrote `stderr`, runs it as before at once ({@link fallsBack}). The file is not used
-	 * again in this run. It goes when Bun refuses it ({@link refusedProgram}). When this Bun can't
-	 * map a program ({@link unmappable}), it goes and a marker keeps the plugin from compiling again.
+	 * again in this run. It goes when Bun refuses it ({@link refusedProgram}) or when it holds no
+	 * plugin ({@link lacksUnit}). When this Bun can't map a program ({@link unmappable}), it goes
+	 * and a marker keeps the plugin from compiling again.
 	 */
 	fallBack(unit: Unit, file: string, code: number | null, ranMs: number, stderr: string): boolean {
 		if (!fallsBack(code, ranMs)) return false;
 		const cannotMap = unmappable(stderr);
 		if (cannotMap) this.markUncompilable(file, "this Bun can't map a program as executable memory");
-		this.refuse(unit, cannotMap || refusedProgram(stderr) ? file : undefined);
+		const useless = cannotMap || refusedProgram(stderr) || lacksUnit(stderr, unit.file);
+		this.refuse(unit, useless ? file : undefined);
 		return true;
 	}
 
