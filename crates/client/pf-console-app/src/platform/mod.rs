@@ -533,13 +533,14 @@ pub trait Lifecycle {
     }
 
     /// Shows the system's keyboard over the title and blocks until the player closes it: the
-    /// text they confirmed, or `None` when they cancelled or there is no such keyboard.
+    /// text they confirmed, or `None` when they cancelled or there is no such keyboard. A stream asks
+    /// for it only where the console's own keys do not write the system's first language.
     fn keyboard(&mut self) -> Option<String> {
         None
     }
 
-    /// Whether [`Self::keyboard`] has a system keyboard to show. Without one a stream types on
-    /// the shell's own keyboard.
+    /// Whether [`Self::keyboard`] has a system keyboard to show. Without one every stream types on the
+    /// console's own keyboard, and with one a stream still does in a language of Latin letters.
     fn has_keyboard(&self) -> bool {
         false
     }

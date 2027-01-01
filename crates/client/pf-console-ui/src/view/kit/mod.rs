@@ -60,7 +60,7 @@ pub(crate) use collection::COLLECTION;
 pub(crate) use collection::{tiles_across, CollectionTile};
 pub(crate) use key_tray::{named, KeyTray, Named};
 pub(crate) use keyboard::Keyboard;
-pub use keyboard::{KeyMsg, Keyed};
+pub use keyboard::{Chord, ChordKey, KeyMsg, Keyed};
 pub(crate) use list::List;
 pub(crate) use looks::{Looks, Scene};
 pub(crate) use notice::Notice;

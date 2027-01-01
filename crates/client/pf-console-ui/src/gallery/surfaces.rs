@@ -64,7 +64,7 @@ const PAGES: &[(&str, Page)] = &[
         page(on, (1010.0, 430.0), page_pages, &["key 3 2"])
     }),
     ("tray", |on| {
-        page(on, (760.0, 520.0), page_name, &["key 4 4", "key 1 2"])
+        page(on, (760.0, 520.0), page_name, &["key 4 5", "key 1 2"])
     }),
     ("names", |on| {
         page(on, (760.0, 420.0), page_named, &["key b"])
@@ -977,7 +977,7 @@ fn layers((c, ui, fonts, k): With) -> (f64, f64) {
         rsx! { row { Keyboard { rows: Vec::new(), typing: Typing::default(), card: true, ontyped: |_: Typed| {} } } }
     }
     let (w, h) = (620.0, 330.0);
-    for (i, (name, key)) in [("Shift armed", "key 4 1"), ("Symbols", "key 4 0")]
+    for (i, (name, key)) in [("Shift armed", "key 4 2"), ("Symbols", "key 4 0")]
         .into_iter()
         .enumerate()
     {

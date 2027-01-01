@@ -17,13 +17,12 @@ use pf_client_core::overlay_actions::{OverlayConfig, RingPlatform, SlotId};
 use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
 use pf_client_core::shortcuts::{key_events, resolve, Action, Client, Device, Phase, Shortcuts};
 use pf_console_ui::theme;
-use pf_console_ui::widgets::KeyMsg;
 use pf_console_ui::{StreamFacts, StreamUi};
 use punktfunk_core::audio::pad_mix::set_speaker_volume;
 use punktfunk_core::client::{NativeClient, PunktfunkEndReason, Redial};
 use punktfunk_core::config::Mode;
 use punktfunk_core::hud::StatsVerbosity;
-use punktfunk_core::input::{InputEvent, InputKind, PadMouseMode};
+use punktfunk_core::input::{InputKind, PadMouseMode};
 use punktfunk_core::quic::v2::hello::{ScreenEcho, ScreenWish};
 
 use super::connect::{self, ConnectOutcome};
@@ -35,6 +34,7 @@ use super::rumble::Rumble;
 use super::stats::Stats;
 use super::testrun::Scenario;
 use super::touch::{Screen, TouchRouter};
+use super::typing::{system_types, Typist};
 use super::{App, StreamOutcome};
 use crate::core::model::{ConnectTarget, GamepadType};
 use crate::core::perf::Uplink;
@@ -49,9 +49,6 @@ use crate::session::{Connected, InputSender};
 const INPUT_PERIOD: Duration = Duration::from_millis(4);
 /// Feedback events handled per input tick, so a flood cannot starve the pads.
 const FEEDBACK_BUDGET: usize = 32;
-/// Backspace and Return on the host's keyboard.
-const VK_BACK: u32 = 0x08;
-const VK_RETURN: u32 = 0x0D;
 /// With no picture arriving, a frame still goes out this often.
 const IDLE_REDRAW: Duration = Duration::from_millis(100);
 /// How long a notice stays up: the desktop client's notice time.
@@ -505,29 +502,6 @@ fn pads_of(opener: Option<u8>, client: &NativeClient) -> u16 {
     opener.map_or_else(|| client.live_pads(), |pad| 1 << pad)
 }
 
-/// Sends the host what the player typed on the keyboard over the stream: a character as text,
-/// where the host `takes_text`, and Backspace and Return as keys.
-fn type_keys(ui: &mut StreamUi, takes_text: bool, mut send: impl FnMut(&InputEvent)) {
-    let event = |kind, code| crate::core::input::event(kind, code, (0, 0), 0);
-    while let Some(key) = ui.take_key() {
-        let vk = match key {
-            KeyMsg::Type(ch) if takes_text => {
-                send(&event(InputKind::TextInput, u32::from(ch)));
-                continue;
-            }
-            KeyMsg::Type(_) => {
-                tracing::info!("keyboard: this host takes no typed text");
-                continue;
-            }
-            KeyMsg::Backspace => VK_BACK,
-            KeyMsg::Done => VK_RETURN,
-            KeyMsg::None => continue,
-        };
-        send(&event(InputKind::KeyDown, vk));
-        send(&event(InputKind::KeyUp, vk));
-    }
-}
-
 /// The stream chrome's scale on a screen `height` px tall: the console's size for the height
 /// with the person's interface size `ui` on top, kept within 4× like the desktop overlay's.
 fn chrome_scale(height: u32, ui: f32) -> f32 {
@@ -640,6 +614,7 @@ fn stream(
     let ink = theme::Ink::of(pf_console_ui::palette::palette(&settings.ui_palette));
     let mut look = theme::Frame::new(ink, settings.reduce_motion, true, 0.0);
     let mut ui = StreamUi::default();
+    let mut typist = Typist::default();
     let mode = connected.client().mode();
     let (output_w, output_h) = app.display.size();
     // The output size the overlay and the stream mode were last fitted to.
@@ -719,7 +694,11 @@ fn stream(
             facts.native_mode = (fitted.0, fitted.1, app.display.refresh().hz());
             follow_output(app, connected, settings, target);
         }
-        let fired = take_routed(&input, &mut ui, &mut opener, connected, (width, height));
+        let fired = take_routed(&input, &mut ui, &mut opener, (width, height));
+        if !type_keys(&mut typist, &mut ui, connected) {
+            let line = pf_l10n::console::console_keyboard_cannot_type();
+            notice = Some((line.into(), Instant::now()));
+        }
         // What the ring shows follows what its slots changed.
         let tier = stats.tier.label();
         let kind = pad_type.to_core();
@@ -739,7 +718,7 @@ fn stream(
             keyboard: &mut keyboard,
             to_input: &input.to,
             own_pads: app.title.own_pads,
-            system_keyboard: app.lifecycle.has_keyboard(),
+            system_keyboard: system_types(app.lifecycle.has_keyboard(), &app.device.languages),
             native: super::menu::native_mode(app),
             target,
             ending: &mut ending,
@@ -985,22 +964,29 @@ fn follow_output(
     }
 }
 
-/// The input thread's hand-offs: the presses for what is over the stream, whose typing goes to the
-/// host, and the quick actions the shortcuts fired.
+/// The input thread's hand-offs: the presses for what is over the stream, and the quick actions the
+/// shortcuts fired.
 fn take_routed(
     input: &InputThread,
     ui: &mut StreamUi,
     opener: &mut Option<u8>,
-    connected: &Connected,
     size: (u32, u32),
 ) -> Vec<RingCommand> {
     let routed = input.from.try_iter();
-    let fired = routed.filter_map(|r| route(r, ui, opener, size)).collect();
+    routed.filter_map(|r| route(r, ui, opener, size)).collect()
+}
+
+/// Sends the host what was typed on the keyboard over the stream. Answers `false` when the host can't
+/// type some of it.
+fn type_keys(typist: &mut Typist, ui: &mut StreamUi, connected: &Connected) -> bool {
     let caps = connected.client().host_caps();
     let takes_text = caps & punktfunk_core::quic::HOST_CAP_TEXT_INPUT != 0;
     let keys = connected.input();
-    type_keys(ui, takes_text, |ev| keys.send(ev));
-    fired
+    let typed = typist.type_keys(ui, takes_text, |ev| keys.send(ev));
+    if !typed {
+        tracing::info!("keyboard: a character without a key, and this host takes no text");
+    }
+    typed
 }
 
 /// One hand-off, for a stream of `size` px. Answers with the quick action a shortcut fired.
@@ -1043,7 +1029,7 @@ struct Commands<'a> {
     to_input: &'a Sender<ToInput>,
     /// The console's own pad kinds, which the Controller type steps through first.
     own_pads: &'a [GamepadType],
-    /// The platform shows a system keyboard; without one the one over the stream types.
+    /// The stream types on the system's keyboard ([`system_types`]), and not on the console's own.
     system_keyboard: bool,
     /// The screen's own mode, whose rate may be a fraction of a hertz.
     native: Mode,
@@ -1566,24 +1552,26 @@ mod tests {
         );
     }
 
-    /// A pad types into the host on the keyboard over the stream: text only where the host takes it.
-    /// The chord that opens the ring puts that keyboard away first, and sends no Return.
+    /// A pad types into the host on the keyboard over the stream: as text, or as keys where the host
+    /// takes none. The chord that opens the ring puts that keyboard away first, and sends no Return.
     #[test]
     fn a_pad_types_into_the_host() {
         use pf_client_core::menu_nav::MenuEvent::{Confirm, Tertiary};
-        let (mut ui, mut opener) = (StreamUi::default(), None);
+        const BACK: u32 = 0x08;
+        let (mut ui, mut opener, mut typist) = (StreamUi::default(), None, Typist::default());
         let mut press = |ui: &mut StreamUi, routed, takes_text| {
             assert_eq!(route(routed, ui, &mut opener, (1280, 720)), None);
             let mut sent = Vec::new();
-            type_keys(ui, takes_text, |ev| sent.push((ev.kind, ev.code)));
+            assert!(typist.type_keys(ui, takes_text, |ev| sent.push((ev.kind, ev.code))));
             (sent, opener)
         };
+        let tap = |code| vec![(InputKind::KeyDown, code), (InputKind::KeyUp, code)];
         ui.keyboard(true);
         let text = vec![(InputKind::TextInput, u32::from('q'))];
         assert_eq!(press(&mut ui, Routed::Dial(Confirm), true).0, text);
-        assert_eq!(press(&mut ui, Routed::Dial(Confirm), false).0, []);
-        let back = vec![(InputKind::KeyDown, VK_BACK), (InputKind::KeyUp, VK_BACK)];
-        assert_eq!(press(&mut ui, Routed::Dial(Tertiary), false).0, back);
+        let q = tap(u32::from(b'Q'));
+        assert_eq!(press(&mut ui, Routed::Dial(Confirm), false).0, q);
+        assert_eq!(press(&mut ui, Routed::Dial(Tertiary), false).0, tap(BACK));
 
         let chord = |pad| Routed::ToggleDial(Some(pad));
         assert_eq!(press(&mut ui, chord(1), true), (Vec::new(), None));

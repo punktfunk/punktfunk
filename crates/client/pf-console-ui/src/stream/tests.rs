@@ -1,6 +1,7 @@
 //! The stream's UI, driven frame by frame on the CPU.
 
 use super::*;
+use crate::widgets::{Chord, ChordKey};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 use skia_safe::Contains as _;
 
@@ -497,12 +498,41 @@ fn typed(stream: &mut StreamUi) -> Vec<KeyMsg> {
     std::iter::from_fn(|| stream.take_key()).collect()
 }
 
+fn named(name: &'static str) -> Chord {
+    Chord {
+        key: Some(ChordKey::Named(name)),
+        ..Chord::default()
+    }
+}
+
+/// A tap of these keys.
+fn tap(chord: Chord) -> [KeyMsg; 2] {
+    [KeyMsg::Down(chord), KeyMsg::Up]
+}
+
+/// Puts focus of the keyboard on the key at this place, from the one at `from`, with a controller.
+fn go(stream: &mut StreamUi, from: (usize, usize), to: (usize, usize)) {
+    use MenuDir::{Down, Left, Right, Up};
+    let rows = if to.0 < from.0 { Up } else { Down };
+    for _ in 0..from.0.abs_diff(to.0) {
+        stream.menu(MenuEvent::Move(rows));
+    }
+    let at = |stream: &StreamUi| {
+        let on = stream.keys.tree().focused().expect("on a key").0;
+        on.rsplit(' ').next().unwrap().parse::<usize>().unwrap()
+    };
+    while at(stream) != to.1 {
+        let dir = if at(stream) < to.1 { Right } else { Left };
+        stream.menu(MenuEvent::Move(dir));
+    }
+}
+
 /// The keyboard takes a controller's presses from the ring's place on, and hands the host what they
-/// type. The Done key is a Return, and Y, Back and the host put the keyboard away without one. It comes
-/// back on its last key, on the layer it had and with Shift as it was.
+/// type. Return leaves it up, and Y, Back and the host put it away without one. It comes back on its
+/// last key, on the layer it had and with Shift as it was.
 #[test]
 fn a_controller_types_on_the_keyboard() {
-    use KeyMsg::{Backspace, Done, Type};
+    use KeyMsg::Type;
     use MenuDir::{Down, Left, Right, Up};
     use MenuEvent::{Back, Confirm, Move, Secondary, Tertiary};
     let mut rig = Rig::new();
@@ -519,23 +549,25 @@ fn a_controller_types_on_the_keyboard() {
     };
     assert!(!StreamUi::default().typing());
     says(&[], &[], false);
+    let [down, up] = tap(named("backspace"));
     says(
         &[Confirm, Move(Right), Confirm, Tertiary],
-        &[Type('q'), Type('w'), Backspace],
+        &[Type('q'), Type('w'), down, up],
         true,
     );
-    says(
-        &[Move(Down), Move(Down), Move(Down), Confirm, Back],
-        &[],
-        false,
-    );
+    let symbols = [Move(Down), Move(Down), Move(Down), Move(Left), Confirm];
+    says(&symbols, &[], true);
+    says(&[Back], &[], false);
     says(&[Move(Up), Confirm], &[Type('|')], true);
-    let shift = [Move(Down), Confirm, Move(Right), Confirm, Secondary];
-    says(&shift, &[], false);
+    // Past the keys that type nothing, back to the letters, and on to Shift.
+    says(&[Move(Down), Confirm, Confirm], &[], true);
+    says(&[Move(Right), Move(Right), Confirm, Secondary], &[], false);
     says(&[Move(Up), Confirm], &[Type('C')], true);
-    let done = [Move(Down), Move(Right), Move(Right), Move(Right), Confirm];
-    says(&done, &[Done], false);
-    says(&[Confirm], &[Done], false);
+    says(&[Move(Down)], &[], true);
+    says(&[Move(Right); 6], &[], true);
+    let enter = tap(named("enter"));
+    says(&[Confirm, Confirm], &[enter, enter].concat(), true);
+    says(&[Back], &[], false);
 
     rig.stream.keyboard(false);
     let pulse = rig.stream.menu(Confirm);
@@ -545,6 +577,48 @@ fn a_controller_types_on_the_keyboard() {
     rig.stream.menu(Confirm);
     rig.stream.end();
     assert!(!rig.stream.typing() && typed(&mut rig.stream).is_empty());
+}
+
+/// A modifier goes with the next key, as one chord, and waits no longer than the keyboard is up. Twice
+/// it is a tap of its own.
+#[test]
+fn a_controller_presses_the_hosts_shortcuts() {
+    let mut rig = Rig::new();
+    let stream = &mut rig.stream;
+    stream.keyboard(true);
+    stream.menu(MenuEvent::Move(MenuDir::Right));
+    let (ctrl, c, w) = ((4, 3), (3, 2), (1, 1));
+    let press = |stream: &mut StreamUi| _ = stream.menu(MenuEvent::Confirm);
+    go(stream, w, ctrl);
+    press(stream);
+    go(stream, ctrl, c);
+    press(stream);
+    press(stream);
+    let copy = Chord {
+        ctrl: true,
+        key: Some(ChordKey::Char('c')),
+        ..Chord::default()
+    };
+    let [down, up] = tap(copy);
+    assert_eq!(typed(stream), [down, up, KeyMsg::Type('c')]);
+    go(stream, c, ctrl);
+    press(stream);
+    press(stream);
+    let own = Chord { key: None, ..copy };
+    assert_eq!(typed(stream), tap(own));
+
+    for away in [true, false] {
+        press(stream);
+        match away {
+            true => _ = stream.menu(MenuEvent::Back),
+            false => stream.keyboard(false),
+        }
+        stream.keyboard(true);
+        go(stream, ctrl, c);
+        press(stream);
+        assert_eq!(typed(stream), [KeyMsg::Type('c')], "it waits no longer");
+        go(stream, c, ctrl);
+    }
 }
 
 /// A press of the mouse types the key under it, a finger types as it lifts, one between two keys does

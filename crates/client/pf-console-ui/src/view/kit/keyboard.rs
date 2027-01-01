@@ -7,7 +7,8 @@
 //! Focus is on a key. The tree hands it back to the field's row once the keyboard closes.
 //!
 //! The key that had focus last, the layer and Shift are the keyboard's own. It keeps them for as long
-//! as its screen stands, and the next field to open there finds them so.
+//! as its screen stands, and the next field to open there finds them so. Over a stream it has the keys
+//! of a PC too, and what it types goes to the stream's host.
 
 use super::cards::drawing;
 use super::rows::Line;
@@ -16,52 +17,159 @@ use crate::pointer::PointerKind;
 use crate::render::{plate_on, Look, Painted, Painter};
 use crate::theme::{corner, surface, Fonts, Frame};
 use crate::view::prelude::*;
-use crate::widgets::{across, draw_key, key_rows};
-use crate::widgets::{Key, Layer, RowSpec, FIT_FLOOR, TRAY_PAD, TRAY_SIDE};
+use crate::widgets::{capital, draw_key, key_rows};
+use crate::widgets::{Key, Layer, RowSpec, Shift, FIT_FLOOR, TRAY_PAD, TRAY_SIDE};
 use pf_client_core::menu_nav::MenuDir;
+use pf_client_core::overlay_actions::CHORD_MODIFIERS;
 use skia_safe::{Canvas, Rect};
 
 /// Between the list and the tray, and over and under a field's row there.
 pub(super) const SLOT_GAP: f64 = 12.0;
 
-/// What a key of the keyboard asks for.
-#[derive(Debug, PartialEq, Eq)]
+/// What the keyboard over a stream has for the stream's host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyMsg {
-    /// Shift, or the key that swaps the layers.
-    None,
+    /// A character, as text.
     Type(char),
-    Backspace,
-    Done,
+    /// These keys go down. An `Up` follows before the next ones do.
+    Down(Chord),
+    /// The keys of the last `Down` come up.
+    Up,
 }
 
-/// Whether Shift is armed, and which keys show.
+/// Keys that are down together on a stream's host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Chord {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    /// `None`: the modifiers alone.
+    pub key: Option<ChordKey>,
+}
+
+impl Chord {
+    /// Its modifiers, as `punktfunk_core::input::key_vk` knows them, in the order they go down.
+    pub fn modifiers(self) -> impl DoubleEndedIterator<Item = &'static str> {
+        let on = [self.ctrl, self.alt, self.shift, self.win];
+        let all = CHORD_MODIFIERS.into_iter().zip(on);
+        all.filter_map(|(name, on)| on.then_some(name))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChordKey {
+    /// One that `punktfunk_core::input::key_vk` knows by this name.
+    Named(&'static str),
+    /// The one that types this. Whether it is a capital is the chord's Shift.
+    Char(char),
+}
+
+/// What Shift does, which modifiers wait for the next key, and which keys show.
 #[derive(Clone, Copy, Default)]
 pub struct Keyed {
-    shift: bool,
+    shift: Shift,
+    /// Ctrl, Alt and Win alone.
+    latched: Chord,
     layer: Layer,
 }
 
 impl Keyed {
-    /// What pressing `key` asks for. Shift arms one capital, and any typed key spends it. The layer key
-    /// swaps the rows.
-    fn strike(&mut self, key: Key) -> KeyMsg {
-        let armed = std::mem::take(&mut self.shift);
+    /// What pressing `key` does. `pc`: it is for the host of a stream, and what types no text goes out
+    /// as a key of that one.
+    ///
+    /// An armed Shift and the latched modifiers go with the next key that types or does something. What
+    /// only changes the keyboard leaves them as they are.
+    fn strike(&mut self, key: Key, pc: bool) -> Typed {
         match key {
-            Key::Char(c) if armed => return KeyMsg::Type(c.to_ascii_uppercase()),
-            Key::Char(c) => return KeyMsg::Type(c),
-            Key::Space => return KeyMsg::Type(' '),
-            Key::Backspace => return KeyMsg::Backspace,
-            Key::Done => return KeyMsg::Done,
-            Key::Shift => self.shift = !armed,
-            Key::Layer => {
-                self.layer = match self.layer {
-                    Layer::Letters => Layer::Symbols,
-                    Layer::Symbols => Layer::Letters,
-                    Layer::Pad => Layer::Pad,
-                }
+            Key::Shift => {
+                self.shift = match self.shift {
+                    Shift::Off => Shift::Armed,
+                    Shift::Armed => Shift::Locked,
+                    Shift::Locked => Shift::Off,
+                };
+                Typed::Modifier
             }
+            Key::Layer(to) => {
+                self.layer = to;
+                Typed::Modifier
+            }
+            Key::Accents => {
+                self.layer = match self.layer {
+                    Layer::Accents => Layer::Letters,
+                    _ => Layer::Accents,
+                };
+                Typed::Modifier
+            }
+            Key::Ctrl => self.latch(|chord| &mut chord.ctrl),
+            Key::Alt => self.latch(|chord| &mut chord.alt),
+            Key::Win => self.latch(|chord| &mut chord.win),
+            Key::Char(c) => self.types(c),
+            Key::Space => self.types(' '),
+            Key::Backspace if !pc => {
+                self.shifted();
+                Typed::Delete
+            }
+            Key::Done => {
+                self.shifted();
+                Typed::Done
+            }
+            Key::Backspace => self.chord(ChordKey::Named("backspace")),
+            Key::Enter => self.chord(ChordKey::Named("enter")),
+            Key::Named(name) => self.chord(ChordKey::Named(name)),
         }
-        KeyMsg::None
+    }
+
+    /// Has the modifier that `of` finds wait for the next key. A second press is a tap of that one alone.
+    fn latch(&mut self, of: fn(&mut Chord) -> &mut bool) -> Typed {
+        let on = of(&mut self.latched);
+        *on = !*on;
+        if *on {
+            return Typed::Modifier;
+        }
+        let mut own = Chord::default();
+        *of(&mut own) = true;
+        Typed::Chord(own)
+    }
+
+    /// `c` as text, or as a key under the latched modifiers. The accents show for one character.
+    fn types(&mut self, c: char) -> Typed {
+        if self.layer == Layer::Accents {
+            self.layer = Layer::Letters;
+        }
+        if self.latched != Chord::default() {
+            return self.chord(ChordKey::Char(c));
+        }
+        Typed::Key(if self.shifted() { capital(c) } else { c })
+    }
+
+    fn chord(&mut self, key: ChordKey) -> Typed {
+        Typed::Chord(Chord {
+            shift: self.shifted(),
+            key: Some(key),
+            ..std::mem::take(&mut self.latched)
+        })
+    }
+
+    /// Whether the key struck now has Shift. An armed one is off after it.
+    fn shifted(&mut self) -> bool {
+        let on = self.shift != Shift::Off;
+        if self.shift == Shift::Armed {
+            self.shift = Shift::Off;
+        }
+        on
+    }
+
+    /// Whether `key` shows that it is on.
+    fn lights(&self, key: Key) -> bool {
+        match key {
+            Key::Shift => self.shift != Shift::Off,
+            Key::Accents => self.layer == Layer::Accents,
+            Key::Ctrl => self.latched.ctrl,
+            Key::Alt => self.latched.alt,
+            Key::Win => self.latched.win,
+            _ => false,
+        }
     }
 }
 
@@ -136,6 +244,12 @@ impl Painter for Aloft {
     }
 }
 
+/// How high the card of keys is where a key is `key` high, design units, with nothing over the keys.
+pub(crate) fn keys_h(layer: Layer, pc: bool, key: f64) -> f64 {
+    let (n, gap) = (key_rows(layer, pc).len() as f64, layer.lay().2);
+    n * key + (n - 1.0) * gap + 2.0 * TRAY_PAD
+}
+
 /// The keyboard and the field's row over it, last in the screen's column and under its list. It
 /// draws nothing while no field is open or the device's own keyboard types. Where no row has the
 /// caret, as over a stream, it is the keys alone.
@@ -160,15 +274,16 @@ pub(crate) fn Keyboard(
     let Some(typing) = typing.filter(|t| !t.system) else {
         return rsx! {};
     };
+    let pc = typing.pc;
     let now = match typing.pad {
         true => Keyed {
-            shift: false,
             layer: Layer::Pad,
+            ..Keyed::default()
         },
         false => keyed(),
     };
-    let Keyed { shift, layer } = now;
-    let keys = key_rows(layer);
+    let Keyed { shift, layer, .. } = now;
+    let keys = key_rows(layer, pc);
     let (width, key_h, gap) = layer.lay();
     // On a letter, and not on a digit.
     let first = (usize::from(layer != Layer::Pad), 0);
@@ -180,10 +295,7 @@ pub(crate) fn Keyboard(
     // `peek`: a step from key to key runs no component.
     let on = last.peek().unwrap_or(first);
     let head = over.map_or(0.0, |high| high + gap);
-    let high = |key: f64| {
-        let n = keys.len() as f64;
-        n * key + (n - 1.0) * gap + 2.0 * TRAY_PAD + head
-    };
+    let high = |key: f64| keys_h(layer, pc, key) + head;
     rsx! {
         if let Some(row) = row {
             Lifted { row, width, dots }
@@ -194,9 +306,20 @@ pub(crate) fn Keyboard(
             width,
             gap,
             place,
-            ondelete: move |_| ontyped.call(Typed::Delete),
+            ondelete: move |_| {
+                ontyped.call(match pc {
+                    true => keyed.write().strike(Key::Backspace, pc),
+                    false => Typed::Delete,
+                });
+            },
             ondone: move |_| ontyped.call(Typed::Done),
-            onclose: move |_| ontyped.call(Typed::Close),
+            onclose: move |_| {
+                // A modifier waits for its key no longer than the keyboard is up.
+                if now.latched != Chord::default() {
+                    keyed.write().latched = Chord::default();
+                }
+                ontyped.call(Typed::Close);
+            },
             {children}
             for (r, row) in keys.iter().enumerate() {
                 row { key: "{r}", height: key_h, least: key_h * FIT_FLOOR, gap, line: true,
@@ -204,28 +327,29 @@ pub(crate) fn Keyboard(
                         paint {
                             key: "{c}",
                             id: key_id(r, c),
-                            grow: layer.key_w(key).is_none(),
-                            width: layer.key_w(key),
+                            grow: layer.key_w(key, pc).is_none(),
+                            width: layer.key_w(key, pc),
                             least: 0.0,
                             focusable: layer.corner(),
                             // The rim inside a filled key's edge would not show.
                             flush: !layer.fills(key),
                             autofocus: (r, c) == on,
-                            label: key.says(shift, layer),
-                            painter: Painted::new(Face { key, shift, layer }),
+                            label: key.says(shift),
+                            painter: Painted::new(Face { key, shift, layer, lit: now.lights(key) }),
                             onfocus: move |_| last.set(Some((r, c))),
                             onactivate: move |_| {
                                 let mut next = now;
-                                let asks = next.strike(key);
+                                let asks = next.strike(key, pc);
                                 if !typing.pad {
                                     keyed.set(next);
                                 }
-                                ontyped.call(match asks {
-                                    KeyMsg::Type(c) => Typed::Key(c),
-                                    KeyMsg::Backspace => Typed::Delete,
-                                    KeyMsg::Done => Typed::Done,
-                                    KeyMsg::None => Typed::Modifier,
-                                });
+                                // A row of the next layer may end before this key. The pulse is
+                                // the last message's, and that is the key's.
+                                let end = key_rows(next.layer, pc)[r].len() - 1;
+                                if c > end {
+                                    ontyped.call(Typed::Go(key_id(r, end)));
+                                }
+                                ontyped.call(asks);
                             },
                             onmove: move |e: Event<MenuDir>| {
                                 let to = match *e.data() {
@@ -233,9 +357,9 @@ pub(crate) fn Keyboard(
                                     MenuDir::Down => Some(r + 1),
                                     _ => None,
                                 };
-                                let to = to.and_then(|to| Some((to, keys.get(to)?.len())));
-                                if let Some((to, len)) = to {
-                                    let c = across(c, keys[r].len(), len);
+                                let to = to.and_then(|to| Some((to, keys.get(to)?)));
+                                if let Some((to, row)) = to {
+                                    let c = layer.across(pc, &keys[r], c, row);
                                     ontyped.call(Typed::Go(key_id(to, c)));
                                 }
                             },
@@ -348,12 +472,13 @@ impl Painter for Plate {
     }
 }
 
-/// A key of the keyboard: what it types, as Shift and the layer have it now.
+/// A key of the keyboard: what it types, as Shift and the layer have it now, and whether it is on.
 #[derive(PartialEq)]
 struct Face {
     key: Key,
-    shift: bool,
+    shift: Shift,
     layer: Layer,
+    lit: bool,
 }
 
 impl Painter for Face {
@@ -363,7 +488,146 @@ impl Painter for Face {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let (keys, corner) = ((self.shift, self.layer), (self.layer.corner() * k) as f32);
+        let keys = (self.shift, self.layer, self.lit);
+        let corner = (self.layer.corner() * k) as f32;
         draw_key(canvas, ui, fonts, self.key, keys, rect, corner, k);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CTRL: Chord = Chord {
+        ctrl: true,
+        alt: false,
+        shift: false,
+        win: false,
+        key: None,
+    };
+
+    fn named(name: &'static str) -> Option<ChordKey> {
+        Some(ChordKey::Named(name))
+    }
+
+    /// What each of `keys` does, for the host of a stream.
+    fn strikes(keyed: &mut Keyed, keys: &[Key]) -> Vec<Typed> {
+        keys.iter().map(|key| keyed.strike(*key, true)).collect()
+    }
+
+    #[test]
+    fn shift_arms_then_locks_then_goes_off() {
+        let (mut keyed, a) = (Keyed::default(), Key::Char('a'));
+        assert_eq!(keyed.strike(Key::Shift, false), Typed::Modifier);
+        assert_eq!(keyed.shift, Shift::Armed);
+        let typed = [a, a].map(|key| keyed.strike(key, false));
+        assert_eq!(typed, ['A', 'a'].map(Typed::Key), "one capital");
+
+        for _ in 0..2 {
+            keyed.strike(Key::Shift, false);
+        }
+        let all = [a, Key::Char('ß'), Key::Char('1'), a];
+        let typed = all.map(|key| keyed.strike(key, false));
+        assert_eq!(typed, ['A', 'ß', '1', 'A'].map(Typed::Key), "caps lock");
+        keyed.strike(Key::Shift, false);
+        assert_eq!(keyed.strike(a, false), Typed::Key('a'));
+    }
+
+    #[test]
+    fn a_swap_of_the_layers_keeps_an_armed_shift_and_a_latched_modifier() {
+        let mut keyed = Keyed::default();
+        let swaps = [Key::Shift, Key::Ctrl, Key::Layer(Layer::Keys), Key::Accents];
+        let quiet = strikes(&mut keyed, &swaps);
+        assert!(quiet.iter().all(|t| *t == Typed::Modifier));
+        let left = Chord {
+            shift: true,
+            key: named("left"),
+            ..CTRL
+        };
+        let struck = strikes(&mut keyed, &[Key::Named("left"), Key::Named("left")]);
+        let plain = Chord {
+            key: named("left"),
+            ..Chord::default()
+        };
+        assert_eq!(struck, [left, plain].map(Typed::Chord), "both are spent");
+    }
+
+    /// The accents show for one character, and from any layer.
+    #[test]
+    fn the_accents_give_way_after_one_character() {
+        for from in [Layer::Letters, Layer::Symbols, Layer::Keys] {
+            let mut keyed = Keyed {
+                layer: from,
+                ..Keyed::default()
+            };
+            keyed.strike(Key::Accents, true);
+            assert!(keyed.layer == Layer::Accents && keyed.lights(Key::Accents));
+            assert_eq!(keyed.strike(Key::Char('é'), true), Typed::Key('é'));
+            assert_eq!(keyed.layer, Layer::Letters);
+        }
+        let mut keyed = Keyed::default();
+        for (key, layer) in [
+            (Key::Accents, Layer::Accents),
+            (Key::Shift, Layer::Accents),
+            (Key::Backspace, Layer::Accents),
+            (Key::Accents, Layer::Letters),
+        ] {
+            keyed.strike(key, true);
+            assert_eq!(keyed.layer, layer, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_latched_modifier_goes_with_the_next_key() {
+        let mut keyed = Keyed::default();
+        assert_eq!(strikes(&mut keyed, &[Key::Ctrl]), [Typed::Modifier]);
+        assert!(keyed.lights(Key::Ctrl) && !keyed.lights(Key::Alt));
+        let c = Chord {
+            key: Some(ChordKey::Char('c')),
+            ..CTRL
+        };
+        let typed = strikes(&mut keyed, &[Key::Char('c'), Key::Char('c')]);
+        assert_eq!(typed, [Typed::Chord(c), Typed::Key('c')]);
+
+        let space = Chord {
+            alt: true,
+            key: Some(ChordKey::Char(' ')),
+            ..CTRL
+        };
+        let typed = strikes(&mut keyed, &[Key::Ctrl, Key::Alt, Key::Space, Key::Space]);
+        let quiet = [Typed::Modifier, Typed::Modifier];
+        assert_eq!(typed[..2], quiet);
+        assert_eq!(typed[2..], [Typed::Chord(space), Typed::Key(' ')]);
+    }
+
+    #[test]
+    fn a_latched_modifier_pressed_again_is_its_own_tap() {
+        let mut keyed = Keyed::default();
+        let win = Chord {
+            ctrl: false,
+            win: true,
+            ..CTRL
+        };
+        let typed = strikes(&mut keyed, &[Key::Win, Key::Win]);
+        assert_eq!(typed, [Typed::Modifier, Typed::Chord(win)]);
+        let typed = strikes(&mut keyed, &[Key::Ctrl, Key::Win, Key::Win]);
+        assert_eq!(typed[2], Typed::Chord(win));
+        assert!(keyed.lights(Key::Ctrl), "another one still waits");
+    }
+
+    /// In a field they are what they were: no key of them goes anywhere but into the text.
+    #[test]
+    fn delete_and_done_are_keys_of_the_host_over_a_stream_alone() {
+        let mut keyed = Keyed::default();
+        assert_eq!(keyed.strike(Key::Backspace, false), Typed::Delete);
+        assert_eq!(keyed.strike(Key::Done, false), Typed::Done);
+        let keys = [(Key::Backspace, "backspace"), (Key::Enter, "enter")];
+        for (key, name) in keys {
+            let chord = Chord {
+                key: named(name),
+                ..Chord::default()
+            };
+            assert_eq!(keyed.strike(key, true), Typed::Chord(chord));
+        }
     }
 }

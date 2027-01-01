@@ -19,6 +19,7 @@ mod stats;
 mod stream;
 pub mod testrun;
 mod touch;
+mod typing;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;

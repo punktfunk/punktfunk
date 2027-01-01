@@ -246,8 +246,9 @@ impl StreamUi {
         self.keys.up()
     }
 
-    /// The next key that was typed on the console's keyboard, for the stream's host: a character,
-    /// Backspace, or `Done` for a Return, with which the keyboard went.
+    /// What was typed next on the console's keyboard, for the stream's host: a character, or keys that
+    /// go down or come up. After each [`KeyMsg::Down`] comes a [`KeyMsg::Up`], also when the keyboard
+    /// goes. Only [`Self::end`] drops one.
     pub fn take_key(&mut self) -> Option<KeyMsg> {
         self.keys.take()
     }

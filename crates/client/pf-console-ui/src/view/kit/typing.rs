@@ -4,6 +4,7 @@
 //! [`List`](super::List) and [`Keyboard`](super::Keyboard) to [`Typing::step`]. The text itself stays
 //! the screen's, and which keys show is the keyboard's.
 
+use super::keyboard::Chord;
 use crate::glyphs::Hint;
 use crate::input::Key as Hard;
 use crate::render::Input;
@@ -17,6 +18,8 @@ use punktfunk_core::quic::v2::msg::Zeroizing;
 pub(crate) struct Typing {
     /// Its keyboard is a number pad.
     pub(super) pad: bool,
+    /// Its keyboard has the keys of a PC.
+    pub(super) pc: bool,
     /// The device's own keyboard types, and the console draws none.
     pub(super) system: bool,
     secret: bool,
@@ -28,8 +31,11 @@ pub(crate) struct Typing {
 pub(crate) enum Typed {
     /// OK or a press on the key of the drawn keyboard that types this.
     Key(char),
-    /// The same on Shift, or on the key that swaps the layers.
+    /// The same on a key that only changes the keyboard: Shift, a modifier, or one that swaps the
+    /// layers.
     Modifier,
+    /// Keys for the host of a stream.
+    Chord(Chord),
     /// Text from a keyboard of the platform, or a whole word from an input method.
     Text(Zeroizing<String>),
     Delete,
@@ -97,6 +103,14 @@ impl Typing {
         }
     }
 
+    /// What a stream's host has open, on the keys of a PC.
+    pub(crate) fn host() -> Typing {
+        Typing {
+            pc: true,
+            ..Typing::default()
+        }
+    }
+
     /// The console's own keyboard types, on a tray at the foot of the screen.
     pub(crate) fn drawn(&self) -> bool {
         !self.system
@@ -130,6 +144,7 @@ impl Typing {
                 type_text(text, &typed, admits);
                 (Entry::Stay, None)
             }
+            Typed::Chord(_) => (Entry::Stay, None),
             Typed::Delete => struck(text.pop().is_some()),
             Typed::Done => (Entry::Done, Some(MenuPulse::Confirm)),
             Typed::Close | Typed::Return => (Entry::Close, Some(MenuPulse::Back)),

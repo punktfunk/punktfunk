@@ -250,6 +250,14 @@ fn console_key(vk: u8) -> Option<Key> {
     })
 }
 
+/// The key of a US board that types `c`, and whether with Shift. Of two it is the one that is not on
+/// the keypad. `None` for a character that the board lacks.
+pub(super) fn us_key(c: char) -> Option<(u8, bool)> {
+    let keys = (0..=u8::MAX).filter(|vk| !(0x60..=0x6F).contains(vk));
+    let mut each = keys.flat_map(|vk| [(vk, false), (vk, true)]);
+    each.find(|(vk, shift)| typed(*vk, *shift) == Some(c))
+}
+
 /// The character a key types into the console's own fields: a name, an address or a PIN. Always
 /// by the US layout, whatever the keyboard's own.
 fn typed(vk: u8, shift: bool) -> Option<char> {
@@ -270,6 +278,10 @@ fn typed(vk: u8, shift: bool) -> Option<char> {
         0xBD => pair('-', '_'),
         0xBE => pair('.', '>'),
         0xBF => pair('/', '?'),
+        0xC0 => pair('`', '~'),
+        0xDB => pair('[', '{'),
+        0xDC => pair('\\', '|'),
+        0xDD => pair(']', '}'),
         0xDE => pair('\'', '"'),
         _ => None,
     }

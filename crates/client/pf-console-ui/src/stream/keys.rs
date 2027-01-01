@@ -1,8 +1,9 @@
 //! The console's keyboard over a stream, for a device that has none of its own to show.
 //!
-//! What a person picks on it goes to the stream's host as keys, so it stands without a field: the
-//! game on the host has that. The last key, the layer and Shift stay the keyboard's own while it is
-//! down, and the next time it comes up it has them.
+//! What a person picks on it goes to the stream's host: a character as text, all else as keys that go
+//! down and come up again. It stands without a field, for the host has that, and it stays until the
+//! person puts it away. The last key, the layer and Shift stay the keyboard's own while it is down,
+//! and the next time it comes up it has them.
 
 use crate::pointer::{Pointer, PointerKind};
 use crate::render::Tree;
@@ -22,25 +23,42 @@ use std::collections::VecDeque;
 struct State {
     up: bool,
     typed: VecDeque<KeyMsg>,
+    /// Keys are down on the host, as far as `typed` goes.
+    down: bool,
 }
 
 impl State {
     /// What was picked goes to the host. The pulse is that of a struck key, or of a keyboard put away.
     fn step(&mut self, typed: Typed, fx: &mut Outbox) -> Option<MenuPulse> {
-        self.up &= !matches!(typed, Typed::Done | Typed::Close | Typed::Return);
-        let pulse = match typed {
-            Typed::Go(_) => MenuPulse::Move,
-            _ if self.up => MenuPulse::Key,
-            _ => MenuPulse::Confirm,
-        };
         match typed {
-            Typed::Key(c) => self.typed.push_back(KeyMsg::Type(c)),
-            Typed::Delete => self.typed.push_back(KeyMsg::Backspace),
-            Typed::Done => self.typed.push_back(KeyMsg::Done),
-            Typed::Go(key) => fx.focus = Some(Focus::On(key)),
-            Typed::Modifier | Typed::Close | Typed::Return | Typed::Text(_) => {}
+            Typed::Key(c) => {
+                self.lift();
+                self.typed.push_back(KeyMsg::Type(c));
+            }
+            Typed::Chord(chord) => {
+                self.lift();
+                self.typed.push_back(KeyMsg::Down(chord));
+                self.down = true;
+            }
+            Typed::Modifier | Typed::Delete | Typed::Text(_) => {}
+            Typed::Go(key) => {
+                fx.focus = Some(Focus::On(key));
+                return Some(MenuPulse::Move);
+            }
+            Typed::Done | Typed::Close | Typed::Return => {
+                self.lift();
+                self.up = false;
+                return Some(MenuPulse::Confirm);
+            }
         }
-        Some(pulse)
+        Some(MenuPulse::Key)
+    }
+
+    /// The keys that are down come up.
+    fn lift(&mut self) {
+        if std::mem::take(&mut self.down) {
+            self.typed.push_back(KeyMsg::Up);
+        }
     }
 }
 
@@ -60,7 +78,11 @@ impl Keys {
         }
     }
 
+    /// It goes as Back has it go: then no key stays down, and no modifier waits for the next time.
     pub(super) fn show(&mut self, up: bool) {
+        if !up && self.up() {
+            self.menu(MenuEvent::Back);
+        }
         self.state.up = up;
     }
 
@@ -79,6 +101,7 @@ impl Keys {
 
     /// Nothing that was typed is for whoever comes next.
     pub(super) fn end(&mut self) {
+        self.show(false);
         self.state = State::default();
     }
 
@@ -86,8 +109,9 @@ impl Keys {
         ViewProps { up: self.up() }
     }
 
+    /// A press that is over at once: the keys it has go down come up again.
     pub(super) fn menu(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
-        // Y puts the keyboard away as Back does. Return is the Done key alone.
+        // Y puts the keyboard away as Back does.
         let ev = match ev {
             MenuEvent::Secondary => MenuEvent::Back,
             ev => ev,
@@ -95,10 +119,8 @@ impl Keys {
         let (props, state, mut fx) = (self.props(), &mut self.state, Outbox::default());
         let step = |typed, fx: &mut Outbox| state.step(typed, fx);
         let pulse = self.host.menu(props, ev, &mut fx, step);
-        if let Some(Focus::On(key)) = fx.focus.take() {
-            let step = |typed, fx: &mut Outbox| state.step(typed, fx);
-            self.host.focus(&key, &mut fx, step);
-        }
+        self.follow(fx);
+        self.state.lift();
         pulse
     }
 
@@ -112,12 +134,23 @@ impl Keys {
             | PointerKind::LongPress => return false,
             PointerKind::Back => drop(self.menu(MenuEvent::Back)),
             _ => {
-                let (props, state) = (self.props(), &mut self.state);
+                let (props, state, mut fx) = (self.props(), &mut self.state, Outbox::default());
                 let step = |typed, fx: &mut Outbox| state.step(typed, fx);
-                self.host.pointer(props, p, &mut Outbox::default(), step);
+                self.host.pointer(props, p, &mut fx, step);
+                self.follow(fx);
+                self.state.lift();
             }
         }
         true
+    }
+
+    /// Focus goes to the key that the keyboard asks for.
+    fn follow(&mut self, mut fx: Outbox) {
+        if let Some(Focus::On(key)) = fx.focus.take() {
+            let state = &mut self.state;
+            let step = |typed, fx: &mut Outbox| state.step(typed, fx);
+            self.host.focus(&key, &mut fx, step);
+        }
     }
 
     /// Brings the picture to the state, for a stream of `size` px. Answers whether [`Self::draw`] would
@@ -186,6 +219,6 @@ fn room((width, height): (u32, u32)) -> Rect {
 fn View(up: bool) -> Element {
     rsx! {
         column { grow: true }
-        Keyboard { rows: Vec::new(), typing: up.then(Typing::default), ontyped: |typed: Typed| send(typed) }
+        Keyboard { rows: Vec::new(), typing: up.then(Typing::host), ontyped: |typed: Typed| send(typed) }
     }
 }
