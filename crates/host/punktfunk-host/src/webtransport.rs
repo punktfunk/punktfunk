@@ -432,14 +432,22 @@ fn wanted_origins(
 /// Unidirectional streams a browser may open: HTTP/3 needs three, and the page opens none.
 const UNI_STREAMS: u32 = 16;
 
-/// The plane's QUIC limits, the native plane's: what one browser, admitted or not, can make the
-/// host hold unread.
+/// Bytes a new connection may have unacknowledged. Video is QUIC datagrams here, so this window
+/// limits its rate: quinn's ten packets hold the opening rate on no path with a round trip.
+/// 250 kB is 20 Mbit/s for 100 ms.
+const OPENING_WINDOW: u64 = 250_000;
+
+/// The plane's QUIC settings: the native plane's limits on what one browser, admitted or not,
+/// can make the host hold unread, and a congestion window that opens at [`OPENING_WINDOW`].
 fn plane_transport() -> wtransport::config::QuicTransportConfig {
     use punktfunk_core::quic::endpoint::{HOST_MAX_BIDI_STREAMS, HOST_RECEIVE_WINDOW};
+    let mut congestion = quinn::congestion::CubicConfig::default();
+    congestion.initial_window(OPENING_WINDOW);
     let mut t = wtransport::config::QuicTransportConfig::default();
     t.max_concurrent_uni_streams(UNI_STREAMS.into())
         .max_concurrent_bidi_streams(HOST_MAX_BIDI_STREAMS.into())
-        .receive_window(HOST_RECEIVE_WINDOW.into());
+        .receive_window(HOST_RECEIVE_WINDOW.into())
+        .congestion_controller_factory(Arc::new(congestion));
     t
 }
 
