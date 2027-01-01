@@ -232,6 +232,9 @@ pub(crate) struct MgmtState {
     clipboard_adopted: std::sync::atomic::AtomicBool,
     /// A seat host's person token and the sessions it opened. `None` on every other host.
     person: Option<person_session::PersonAuth>,
+    /// On the owner's host behind a door, how many devices wait at the door's friend invites, and
+    /// when the door last said so ([`events::knocks_at_door`]).
+    knocks_at_door: std::sync::Mutex<Option<(std::time::Instant, u32)>>,
 }
 
 /// `native` is the shared native pairing handle when the unified host
@@ -429,6 +432,7 @@ fn app(
         door,
         box_seats,
         person,
+        knocks_at_door: std::sync::Mutex::default(),
     });
     let person_lane = shared.person.is_some();
     let (api_routes, api) = api_router_parts();
