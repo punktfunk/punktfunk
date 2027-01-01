@@ -989,3 +989,62 @@ fn a_notice_stands_clear_of_the_keyboard() {
         assert!(most < 60, "{most} px in one frame");
     }
 }
+
+/// Writes the keyboard over a stream as PNGs, on a stand-in for the stream's picture: each of its
+/// pages, keys that are on, and the keyboard at the head of the screen. `PF_CONSOLE_DUMP=<dir>`.
+#[test]
+#[ignore]
+fn dump_stream_keyboard() {
+    use skia_safe::{Color, Color4f, SamplingOptions};
+    use MenuEvent::Confirm;
+    let d = crate::dump::Dump::from_env((SIZE.0 as i32, SIZE.1 as i32));
+    let (size, scale) = ((d.w as u32, d.h as u32), d.k() as f32);
+    let (ui, fonts) = (Frame::default(), crate::theme::build_fonts().unwrap());
+    let mut stream = StreamUi::default();
+    let mut now = Instant::now();
+    stream.keyboard(true);
+    let mut shot = |stream: &mut StreamUi, name: &str| {
+        let mut over = d.surface();
+        over.canvas().clear(Color::TRANSPARENT);
+        let facts = StreamFacts::new(size, scale, now);
+        play(stream, &facts, 1.0, over.canvas(), &ui, &fonts);
+        now += Duration::from_secs(1);
+        let mut sheet = d.surface();
+        let canvas = sheet.canvas();
+        canvas.clear(Color4f::new(0.10, 0.13, 0.18, 1.0));
+        for (i, tone) in [0.22, 0.30, 0.16].into_iter().enumerate() {
+            let top = d.h as f32 * (0.15 + 0.28 * i as f32);
+            let band = Rect::from_xywh(0.0, top, d.w as f32, d.h as f32 * 0.12);
+            let ink = Color4f::new(tone, tone + 0.1, tone + 0.2, 1.0);
+            canvas.draw_rect(band, &crate::theme::fill(ink));
+        }
+        over.draw(canvas, (0, 0), SamplingOptions::default(), None);
+        d.save(&mut sheet, name);
+    };
+    shot(&mut stream, "stream-keyboard-1-letters");
+    go(&mut stream, (1, 0), (4, 0));
+    stream.menu(Confirm);
+    shot(&mut stream, "stream-keyboard-2-symbols");
+    stream.menu(Confirm);
+    shot(&mut stream, "stream-keyboard-3-keys");
+    stream.menu(Confirm);
+    go(&mut stream, (4, 0), (4, 1));
+    stream.menu(Confirm);
+    shot(&mut stream, "stream-keyboard-4-accents");
+    // Back to the letters, then caps lock, Ctrl and Alt.
+    stream.menu(Confirm);
+    go(&mut stream, (4, 1), (4, 2));
+    stream.menu(Confirm);
+    stream.menu(Confirm);
+    for key in [3, 4] {
+        go(&mut stream, (4, key - 1), (4, key));
+        stream.menu(Confirm);
+    }
+    shot(&mut stream, "stream-keyboard-5-caps-lock-ctrl-alt");
+    go(&mut stream, (4, 4), (4, 0));
+    stream.menu(Confirm);
+    stream.menu(Confirm);
+    go(&mut stream, (4, 0), (2, 8));
+    stream.menu(Confirm);
+    shot(&mut stream, "stream-keyboard-6-keys-at-the-head");
+}
