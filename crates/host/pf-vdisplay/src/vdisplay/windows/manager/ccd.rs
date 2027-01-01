@@ -2,8 +2,8 @@
 //!
 //! [`CcdOps`] is how [`super::isolate_txn`], the exclusive watch's survivor read and re-assert,
 //! the standby-sink pass and a seat's HDR write reach the OS. [`WinCcd`] is the one production
-//! implementor and passes each call straight on. The trait remains so tests can script what an
-//! isolate observed.
+//! implementor and passes each call on. The trait remains so tests can script what an isolate
+//! observed.
 //!
 //! The manager's other `pf_win_display` calls are direct.
 
@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use pf_win_display::snapshot::DisplaySnapshot;
 use pf_win_display::win_display::{CcdTargetKey, IsolateOutcome, SavedConfig};
+use punktfunk_core::Mode;
 
 /// `Send + Sync` because the manager is a `&'static` singleton the watch thread reads.
 pub(crate) trait CcdOps: Send + Sync {
@@ -31,6 +32,9 @@ pub(crate) trait CcdOps: Send + Sync {
     ) -> Vec<String>;
     /// [`pf_win_display::win_display::set_advanced_color`].
     fn set_advanced_color(&self, key: CcdTargetKey, enable: bool) -> bool;
+    /// Activates `key`'s inactive path beside the active ones, then writes `mode` to it.
+    /// The GDI name the path came up under; `None` when no path came up.
+    fn activate_at(&self, key: CcdTargetKey, mode: Mode) -> Option<String>;
 }
 
 /// The OS, through `pf-win-display`.
@@ -65,6 +69,19 @@ impl CcdOps for WinCcd {
     fn set_advanced_color(&self, key: CcdTargetKey, enable: bool) -> bool {
         pf_win_display::win_display::set_advanced_color(key, enable)
     }
+
+    fn activate_at(&self, key: CcdTargetKey, mode: Mode) -> Option<String> {
+        use pf_win_display::win_display::{activate_target_path, set_active_mode_ccd};
+        if !activate_target_path(key) {
+            return None;
+        }
+        // The mode write reads the active paths, and the apply returns before the new one lists.
+        let name = super::poll_gdi_name(key, super::GDI_POLLS)?;
+        // Windows activates an IDD path at 1280x720. A refused write logs itself, and the
+        // display then keeps that size.
+        set_active_mode_ccd(key, mode);
+        Some(name)
+    }
 }
 
 /// A [`CcdOps`] that plays a [`Script`], logs each [`CcdCall`] and can hold an isolate open,
@@ -78,6 +95,7 @@ pub(crate) mod fake {
 
     use pf_win_display::snapshot::DisplaySnapshot;
     use pf_win_display::win_display::{CcdTargetKey, IsolateOutcome, SavedConfig};
+    use punktfunk_core::Mode;
 
     use super::CcdOps;
 
@@ -98,6 +116,10 @@ pub(crate) mod fake {
             key: CcdTargetKey,
             enable: bool,
         },
+        ActivateAt {
+            key: CcdTargetKey,
+            mode: Mode,
+        },
     }
 
     /// What a [`FakeCcd`] answers. [`FakeCcd::script`] edits it between calls.
@@ -109,6 +131,8 @@ pub(crate) mod fake {
         pub(crate) snapshot: Arc<DisplaySnapshot>,
         /// Instance ids `disable_connected_inactive` reports disabled.
         pub(crate) disabled: Vec<String>,
+        /// `activate_at`.
+        pub(crate) activates: Option<String>,
     }
 
     struct State {
@@ -132,12 +156,14 @@ pub(crate) mod fake {
     }
 
     impl FakeCcd {
-        /// No isolate scripted, an empty unpublished snapshot, nothing to disable.
+        /// No isolate scripted, an empty unpublished snapshot, nothing to disable, and a
+        /// path that activates.
         pub(crate) fn new() -> FakeCcd {
             let script = Script {
                 isolates: VecDeque::new(),
                 snapshot: Arc::new(DisplaySnapshot::empty(Instant::now())),
                 disabled: Vec::new(),
+                activates: Some(r"\\.\DISPLAY1".into()),
             };
             let calls = Vec::new();
             FakeCcd(Arc::new(Mutex::new(State {
@@ -211,6 +237,10 @@ pub(crate) mod fake {
 
         fn set_advanced_color(&self, key: CcdTargetKey, enable: bool) -> bool {
             self.took(CcdCall::SetAdvancedColor { key, enable }, |_| true)
+        }
+
+        fn activate_at(&self, key: CcdTargetKey, mode: Mode) -> Option<String> {
+            self.took(CcdCall::ActivateAt { key, mode }, |s| s.activates.clone())
         }
     }
 }

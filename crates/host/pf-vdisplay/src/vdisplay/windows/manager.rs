@@ -891,18 +891,57 @@ impl MgrInner {
         Some((keep, survivors))
     }
 
+    /// Activates each display of ours that Windows switched off, at the mode it ran, and
+    /// stores the name it came up under. Windows can answer a returning monitor by making it
+    /// the only active display, and an isolate only switches paths off: with none of ours
+    /// active it asks for an empty desktop, which Windows refuses. `true` when a display came
+    /// back: its swap-chain is new, so the caller owes [`topology_reassert_gen`] a bump.
+    fn reactivate_own(&mut self, ccd: &dyn CcdOps) -> bool {
+        let snap = ccd.snapshot_or_query();
+        let mut activated = false;
+        for mon in self.slots.values_mut().map(|s| &mut s.mon) {
+            let key = mon.ccd_key();
+            if snap.target(key).is_none_or(|t| t.active) {
+                continue;
+            }
+            // A topology write of its own: the swap-chain bounce lands after it returns.
+            topology_churn::hold(ISOLATE_HOLD);
+            let Some(name) = ccd.activate_at(key, mon.mode) else {
+                tracing::warn!(
+                    target = %key,
+                    "virtual display switched off by Windows did not activate again"
+                );
+                continue;
+            };
+            tracing::warn!(
+                target = %key,
+                gdi = %name,
+                "virtual display switched off by Windows is active again"
+            );
+            mon.gdi_name = Some(name);
+            activated = true;
+        }
+        activated
+    }
+
     /// One re-assert through [`isolate_txn`], stored for the connected set: Windows re-applies
     /// the stored layout when a display re-plugs itself, so storing the isolate ends that fight.
-    /// Only a finished `Changed` bumps [`topology_reassert_gen`] and parks the re-lit display's
-    /// devnode for the session; a change seen past the hold deadline finishes as unknown.
+    /// A display of ours that went inactive comes back first ([`Self::reactivate_own`]). That
+    /// or a finished `Changed` bumps [`topology_reassert_gen`]. Only a `Changed` parks the
+    /// re-lit display's devnode for the session; a change seen past the hold deadline finishes
+    /// as unknown.
     fn reassert_isolate(&mut self, ccd: &dyn CcdOps, keep: &[CcdTargetKey], hold: Duration) {
+        let activated = self.reactivate_own(ccd);
         let (_, finished) = isolate_txn(ccd, "exclusive-reassert", keep, hold, true);
-        if finished.outcome != Outcome::Changed {
+        let evicted = finished.outcome == Outcome::Changed;
+        if evicted || activated {
+            // Either write hands the IDD path a fresh swap-chain: the session re-attaches
+            // capture instead of streaming a frozen frame.
+            TOPOLOGY_REASSERT_GEN.fetch_add(1, Ordering::Relaxed);
+        }
+        if !evicted {
             return;
         }
-        // The forced re-commit hands the IDD path a fresh swap-chain: the session
-        // re-attaches capture instead of streaming a frozen frame.
-        TOPOLOGY_REASSERT_GEN.fetch_add(1, Ordering::Relaxed);
         // Quiets the re-lit display's wake events; it does not stop a re-plug re-resolving
         // the layout. Leased like the acquire's park, re-enabled at teardown. With no
         // baseline here, the park reaches every inactive monitor the isolate switched off,
@@ -2056,8 +2095,9 @@ impl VirtualDisplayManager {
     ///
     /// Each cycle, at most every [`knobs::exclusive_reassert_ms`]: wait, try for a transition,
     /// read the survivors, ask the [`ReassertBreaker`], act with `state` released. A re-assert
-    /// evicts via full isolate; the forced re-commit restarts presentation, and the session
-    /// heals the swap-chain bounce off [`topology_reassert_gen`]. Teardown stops+joins this
+    /// activates a display of ours that Windows switched off, then evicts via full isolate;
+    /// the forced re-commit restarts presentation, and the session heals the swap-chain bounce
+    /// off [`topology_reassert_gen`]. A concede activates ours too. Teardown stops+joins this
     /// thread inside a transition, so a blocking wait for the turn here would deadlock, and
     /// the wait is sliced so stop+join is bounded by ~250 ms, not a full cycle.
     fn ensure_exclusive_watch(&'static self) {
@@ -2099,16 +2139,23 @@ impl VirtualDisplayManager {
                              stays so; not re-asserting"
                         ),
                         Cycle::Concede { rounds } => {
+                            // Conceding leaves the other display on. The stream still needs
+                            // ours, and a display that just came back keeps its hold.
+                            let activated = inner.reactivate_own(&*self.ccd);
+                            if activated {
+                                TOPOLOGY_REASSERT_GEN.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                topology_churn::release();
+                            }
                             tracing::error!(
                                 survivors,
                                 rounds,
                                 "exclusive topology keeps being re-activated (4 re-asserts in a \
                                  row or within a minute) — something on this host is fighting \
-                                 the isolate; conceding for this session: the display stays \
-                                 active, the stream continues on the shared desktop, no further \
-                                 re-assert"
+                                 the isolate; conceding for this session: the other display \
+                                 stays active beside the virtual one, the stream continues on \
+                                 the shared desktop, no further re-assert"
                             );
-                            topology_churn::release();
                         }
                         Cycle::Reassert { round } => {
                             tracing::warn!(
@@ -3923,7 +3970,7 @@ mod tests {
             let before = topology_reassert_gen();
             inner.reassert_isolate(&ccd, &keep, hold);
             assert_eq!(topology_reassert_gen(), before, "{observed:?}");
-            assert_eq!(ccd.take_calls(), std::slice::from_ref(&isolate));
+            assert_eq!(ccd.take_calls(), [CcdCall::Snapshot, isolate.clone()]);
         }
         assert!(inner.group.pnp_disabled.is_empty());
 
@@ -3940,7 +3987,7 @@ mod tests {
             let before = topology_reassert_gen();
             inner.reassert_isolate(&ccd, &keep, hold);
             assert_eq!(topology_reassert_gen(), before + 1);
-            let mut want = vec![isolate.clone()];
+            let mut want = vec![CcdCall::Snapshot, isolate.clone()];
             if parks {
                 want.push(CcdCall::DisableConnectedInactive {
                     keep: keep.clone(),
@@ -3951,6 +3998,48 @@ mod tests {
             assert_eq!(ccd.take_calls(), want);
         }
         assert_eq!(inner.group.pnp_disabled.len(), usize::from(parks));
+        topology_churn::release();
+    }
+
+    /// Windows can leave a returning monitor as the only active display. The re-assert then
+    /// activates ours at its mode ahead of the isolate, and a display that came back is
+    /// reason enough for the stream to re-attach.
+    #[test]
+    fn a_reassert_activates_a_display_windows_switched_off() {
+        let _turn = GENERATIONS.lock().unwrap_or_else(|e| e.into_inner());
+        let (ours, tv) = (key(7), key(9));
+        let ccd = FakeCcd::new();
+        ccd.script(|s| s.snapshot = snapshot(4, 0, vec![target(ours, false), target(tv, true)]));
+        let mut inner = exclusive_group(&[7]);
+        let (keep, survivors) = inner.exclusive_survivors(&ccd).expect("a trusted read");
+        assert_eq!(survivors, 1);
+        ccd.take_calls();
+        let hold = Duration::from_secs(60);
+        let mode = m(1920, 1080, 60);
+        let isolate = CcdCall::Isolate {
+            keep: keep.clone(),
+            store: true,
+        };
+        let calls = [
+            CcdCall::Snapshot,
+            CcdCall::ActivateAt { key: ours, mode },
+            isolate,
+        ];
+
+        // No path came up: the isolate still runs, and nothing tells the stream to re-attach.
+        ccd.script(|s| s.activates = None);
+        let before = topology_reassert_gen();
+        inner.reassert_isolate(&ccd, &keep, hold);
+        assert_eq!(topology_reassert_gen(), before);
+        assert_eq!(ccd.take_calls(), calls);
+        assert_eq!(inner.slots[&7].mon.gdi_name, None);
+
+        // It came up: the stream re-attaches although the isolate after it failed.
+        ccd.script(|s| s.activates = Some("DISPLAY7".into()));
+        inner.reassert_isolate(&ccd, &keep, hold);
+        assert_eq!(topology_reassert_gen(), before + 1);
+        assert_eq!(ccd.take_calls(), calls);
+        assert_eq!(inner.slots[&7].mon.gdi_name.as_deref(), Some("DISPLAY7"));
         topology_churn::release();
     }
 
