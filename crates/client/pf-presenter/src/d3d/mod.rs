@@ -142,7 +142,7 @@ impl Output {
         // SAFETY: factory creation takes no pointer and returns an owned factory or an error.
         let factory = unsafe { CreateDXGIFactory1() }.context("CreateDXGIFactory1")?;
         let monitor = crate::win32::window_monitor(window);
-        let hdr = pf_client_core::video_d3d11::display_hdr_volume(monitor).is_some();
+        let hdr = pf_client_core::video_d3d11::display_hdr_volume(monitor, false).is_some();
         tracing::info!(hdr, "D3D11 presenter output");
         Ok(Output {
             monitor,
