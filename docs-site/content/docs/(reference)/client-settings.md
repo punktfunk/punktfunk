@@ -343,7 +343,7 @@ have fewer settings than the apps above. The ones they have do the same and are 
 ### LG TV
 
 - **For 120 Hz, choose it yourself.** **Native** under **Refresh rate** is 60 Hz, on a 120 Hz TV too.
-- **Bitrate** goes up to 200 Mbit/s.
+- **Bitrate** goes up to 400 Mbit/s when you set it yourself.
 - **Mouse input** starts as **Desktop (absolute)**, and the statistics sit at the top right.
 - The LG app also has **Game picture mode**, **Audio processing**, **Long press to right-click**,
   **Reduce interface resolution**, **DualSense over USB**, **Controller haptics**, **Controller
