@@ -1344,6 +1344,22 @@ async fn a_relayed_event_joins_the_bus() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// The door tells the owner's host how many friends wait, for the status icon that asks it alone.
+#[tokio::test]
+async fn the_owner_s_status_icon_counts_the_friends_at_the_door() {
+    let app = test_app(test_state(), None);
+    for count in [2, 0] {
+        let told = serde_json::json!({ "invite_knocks": count });
+        let (status, _) = send(&app, json_req(Method::POST, "/api/v1/events/relay", told)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let (_, summary) = send(&app, summary_req()).await;
+        assert_eq!(summary["invite_knocks"], count);
+    }
+    let nothing = json_req(Method::POST, "/api/v1/events/relay", serde_json::json!({}));
+    let (status, _) = send(&app, nothing).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 /// On a door a Moonlight device is paired with the owner's host, so adding one to a profile's
 /// lock asks that host's list, once, and takes its label; a fingerprint neither lists is refused.
 #[tokio::test]

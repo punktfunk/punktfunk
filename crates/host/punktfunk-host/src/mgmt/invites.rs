@@ -72,6 +72,11 @@ pub(crate) struct InviteKnock {
     #[schema(example = "4F2A 91C3 07BE D512")]
     code: String,
     state: KnockState,
+    /// The `GRANT_*` mask it has once you approve: the invite's, or its own when it was paired by
+    /// hand.
+    grants: u32,
+    /// Whether it then shares your screen, by the same rule.
+    shares_screen: bool,
     /// When it first knocked, in host unix seconds.
     first_unix: i64,
 }
@@ -169,16 +174,21 @@ async fn live_clients(st: &MgmtState) -> Vec<String> {
 fn info(invites: &Invites, invite: &Invite, live: &[String]) -> InviteInfo {
     let (link, web_link) = invites.links(invite);
     let devices = invites.devices(&invite.id).into_iter();
-    let knock = |k: &Knocker| InviteKnock {
-        id: k.id(),
-        name: k.name.clone(),
-        platform: k.platform.clone(),
-        code: k.code(),
-        state: match k.approved() {
-            true => KnockState::Approved,
-            false => KnockState::Waiting,
-        },
-        first_unix: k.first_unix,
+    let knock = |k: &Knocker| {
+        let (grants, shares_screen) = invites.terms(invite, k);
+        InviteKnock {
+            id: k.id(),
+            name: k.name.clone(),
+            platform: k.platform.clone(),
+            code: k.code(),
+            state: match k.approved() {
+                true => KnockState::Approved,
+                false => KnockState::Waiting,
+            },
+            grants,
+            shares_screen,
+            first_unix: k.first_unix,
+        }
     };
     let device = |(record, code, admitted_unix): (PairedClient, String, i64)| InviteDevice {
         connected: (live.iter())

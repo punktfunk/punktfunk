@@ -273,6 +273,14 @@ final class HostStore: ObservableObject {
         return hosts.first { $0.id == host.id }
     }
 
+    /// Whether `host` answers as itself at an address this device paired with it at, invite or
+    /// not. A host only ever joined has no pin to compare, and is asked nowhere.
+    static func answersWithoutInvite(_ host: StoredHost) async -> Bool {
+        guard !host.address.isEmpty, let pin = host.pinnedSHA256 else { return false }
+        let order = host.probeOrder(advert: nil)
+        return await firstAnswering(order.first + order.rest, pin: pin) != nil
+    }
+
     /// The first of `candidates`, in order, that the host pinned to `pin` answers at — all
     /// asked at once.
     private static func firstAnswering(

@@ -101,6 +101,17 @@ impl Flights {
         of_card.map(|at| at.profile.clone()).collect()
     }
 
+    /// `req`'s invite is being joined with, and its host has not let this device in yet.
+    pub(super) fn joining(&self, req: &ConnectRequest) -> bool {
+        let same = |c: &Connect| match (&c.request().host.invite, &req.host.invite) {
+            (Some(held), Some(link)) => held.same_invite(link),
+            _ => false,
+        };
+        (self.all())
+            .filter(|(_, f)| f.busy() || matches!(f.slot, Slot::Session(_, None)))
+            .any(|(_, f)| f.connect.as_ref().is_some_and(same))
+    }
+
     /// Card `card` connects or streams: what may only start on an idle host waits.
     pub(super) fn engaged(&self, card: &CardKey) -> bool {
         self.busy(card) || !self.streaming_as(card).is_empty()
@@ -677,9 +688,12 @@ impl AppModel {
         let fullscreen = settings.fullscreen_on_stream || settings.fullscreen_always();
         drop(settings);
         let out = sender.input_sender().clone();
-        if let Err(e) = spawn::spawn_console(out, fullscreen, until_no_pads) {
-            self.flights.release_alone();
-            self.hosts.emit(HostsMsg::ShowError(e));
+        match spawn::spawn_console(out, fullscreen, until_no_pads) {
+            Ok(console) => self.console = Some(console),
+            Err(e) => {
+                self.flights.release_alone();
+                self.hosts.emit(HostsMsg::ShowError(e));
+            }
         }
     }
 
@@ -707,6 +721,8 @@ impl AppModel {
             {
                 self.toast(client::link_session_running())
             }
+            // The link opened again, as a way back to the app: the wait on screen goes on.
+            Ok(LinkStep::Join(req)) if self.flights.joining(&req) => {}
             Ok(LinkStep::Pair(req) | LinkStep::Join(req))
                 if self.flights.engaged(&req.card_key()) =>
             {

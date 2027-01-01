@@ -207,6 +207,7 @@ fn connect_spawn(
     // host still starting Steam does.
     let mut starting = false;
     let controller = connect.as_ref().is_some_and(|c| c.request().controller);
+    let own = child.clone();
     let spawned = crate::spawn::spawn_session(spec, child, move |event| {
         use crate::spawn::SpawnEvent;
         // The child is gone: bring the shell back, so a Ready that raced a Cancel and
@@ -266,7 +267,9 @@ fn connect_spawn(
                     st.call(String::new());
                 }
                 let route = c.on_exit(&outcome, Some(&crate::spawn::log_hint()));
-                if let Some(c) = connect.take() {
+                // An invite's join that took over has the screen now.
+                let superseded = !shared.session.lock().unwrap().is(&own);
+                if let Some(c) = connect.take().filter(|_| !superseded) {
                     exited(&ctx2, c, route, pin, &host, &ss, &st);
                 }
             }
@@ -376,6 +379,9 @@ pub(crate) fn open_console(
                     st.call(msg);
                 }
                 ss.call(Screen::Home);
+                if let Some(url) = shared.link_held.lock().unwrap().release() {
+                    crate::deeplink::queue(url);
+                }
             }
         }
     });
@@ -579,14 +585,7 @@ fn cancel_wait(ctx: &Arc<AppCtx>, set_screen: &AsyncSetState<Screen>) -> View {
     let (ctx, ss) = (ctx.clone(), set_screen.clone());
     icon_button("x", common::common_cancel())
         .on_click(move || {
-            if let Some(c) = ctx.shared.cancel.lock().unwrap().as_ref() {
-                c.store(true, Ordering::SeqCst);
-            }
-            // A plain connect the host parked waits here too; its child ends with it.
-            let session = ctx.shared.session.lock().unwrap();
-            if session.is_running() {
-                session.kill();
-            }
+            ctx.shared.end_wait();
             ss.call(Screen::Home);
         })
         .horizontal_alignment(HorizontalAlignment::Center)
@@ -653,11 +652,13 @@ pub(crate) struct WaitingPage {
     copied: bool,
 }
 
-/// Props for the waiting page: the services, and [`Screen::RequestAccess`]'s code.
+/// Props for the waiting page: the services, [`Screen::RequestAccess`]'s code, and the status
+/// line, which says why a link opened during the wait did nothing.
 #[derive(Clone, PartialEq)]
 pub(crate) struct WaitingProps {
     pub(crate) svc: Svc,
     pub(crate) code: String,
+    pub(crate) status: String,
 }
 
 impl Component for WaitingPage {
@@ -739,6 +740,14 @@ fn waiting_page(props: &WaitingProps, copied: bool, on_copied: Callback<()>) -> 
             (headline, client::dial_approve_no_pin(&host.name))
         }
     };
+    if !props.status.is_empty() {
+        extra.push(
+            muted(pal, props.status.as_str())
+                .text_wrapping(TextWrapping::Wrap)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .into(),
+        );
+    }
     extra.push(cancel_wait(ctx, &svc.set_screen));
     busy_page(pal, &headline, &detail, extra)
 }

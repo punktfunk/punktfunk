@@ -95,14 +95,28 @@ fn sse_event(ev: &crate::events::HostEvent) -> Event {
 #[derive(Deserialize, ToSchema)]
 pub(crate) struct RelayedEvent {
     /// A `HostEvent`, as the `data:` of one frame.
-    #[schema(value_type = Object)]
-    event: serde_json::Value,
+    #[schema(value_type = Option<Object>)]
+    event: Option<serde_json::Value>,
+    /// How many devices wait at the door's friend invites, for this host's status icon.
+    invite_knocks: Option<u32>,
+}
+
+/// How long the door's count holds without the next one. It sends one every 3 s while any device
+/// waits.
+const KNOCKS_HOLD: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How many devices wait at the friend invites of the door before this host.
+pub(super) fn knocks_at_door(st: &MgmtState) -> u32 {
+    let told = *st.knocks_at_door.lock().unwrap_or_else(|e| e.into_inner());
+    told.filter(|(at, _)| at.elapsed() < KNOCKS_HOLD)
+        .map_or(0, |(_, count)| count)
 }
 
 /// Relay an event from the box's door
 ///
-/// The door pairs and places, so `pairing.*`, `access.*`, `host.*`, `action.*` and `update.*`
-/// happen there; this host's hooks run on them from here. A seat's `game.*` keeps its `seat`:
+/// The door pairs and places, so `pairing.*`, `access.*`, `invite.*`, `host.*`, `action.*` and
+/// `update.*` happen there; this host's hooks run on them from here. `invite_knocks` alone, with
+/// no event, updates what this host's status icon shows. A seat's `game.*` keeps its `seat`:
 /// this host's plugins hear it, its hooks don't, and a `game.launching` with a `hold` answers
 /// once the plugins that hold the stage are done. Admin lane only: the door holds this host's
 /// token. The event joins this host's bus as new.
@@ -118,8 +132,19 @@ pub(crate) struct RelayedEvent {
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
     )
 )]
-pub(crate) async fn relay_event(ApiJson(body): ApiJson<RelayedEvent>) -> Response {
-    let ev = match serde_json::from_value::<crate::events::HostEvent>(body.event) {
+pub(crate) async fn relay_event(
+    State(st): State<Arc<MgmtState>>,
+    ApiJson(body): ApiJson<RelayedEvent>,
+) -> Response {
+    if let Some(count) = body.invite_knocks {
+        let now = std::time::Instant::now();
+        *st.knocks_at_door.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, count));
+        if body.event.is_none() {
+            return StatusCode::ACCEPTED.into_response();
+        }
+    }
+    let event = body.event.unwrap_or_default();
+    let ev = match serde_json::from_value::<crate::events::HostEvent>(event) {
         Ok(ev) => ev,
         Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("not a host event: {e}")),
     };

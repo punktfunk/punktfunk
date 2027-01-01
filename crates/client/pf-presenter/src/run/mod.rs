@@ -895,7 +895,11 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                 for side in sides.iter_mut() {
                     sh.ring_tick(side);
                 }
-                if let ControlFlow::Break(outcome) = sh.control_tick(&mut sides) {
+                let told = match &mode {
+                    ModeCtl::Browse(_) => sh.console_tick(&mut sides),
+                    _ => sh.control_tick(&mut sides),
+                };
+                if let ControlFlow::Break(outcome) = told {
                     return Ok(ControlFlow::Break(outcome));
                 }
                 sh.overlay_tick(&mut sides)?;

@@ -197,6 +197,27 @@ class JoinTest {
         assertFalse(CODE in secrets.text)
     }
 
+    /** The invite's server knows no host behind it: over when the paired host is up, else open. */
+    @Test
+    fun an_invite_no_host_stands_behind_is_over_once_the_host_answers() = runBlocking<Unit> {
+        val kh = savedHost(confirmed = true)
+        native.land("Desk")
+        join(link().invite!!)
+        native.fail("invite-gone")
+        for (stranger in listOf(null, "bb".repeat(32))) {
+            native.answers = stranger
+            val failed = services.dial(spec(null, FP), store.byId(kh.id), "Desk") as HostServices.Failed
+            assertEquals("invite-gone", failed.token)
+            assertTrue("a redial goes on", failed.passing)
+            assertFalse(store.byId(kh.id)!!.answers)
+        }
+        native.answers = FP
+        val failed = services.dial(spec(null, FP), store.byId(kh.id), "Desk") as HostServices.Failed
+        assertEquals("invite-ended", failed.token)
+        assertFalse(failed.passing)
+        assertTrue(store.byId(kh.id)!!.answers)
+    }
+
     @Test
     fun no_advert_and_no_address_selects_a_joined_host() = runBlocking<Unit> {
         native.land("Sofa")
@@ -324,6 +345,21 @@ class JoinTest {
         assertNull(flow.stage)
     }
 
+    /** The system ended the app: the join screen asks again, and a join that ran goes on. */
+    @Test
+    fun a_restored_link_asks_or_goes_on() = runBlocking<Unit> {
+        val asked = flow().apply { shown() }
+        asked.resume(link(), joined = false)
+        assertTrue(asked.askingLink)
+        assertFalse(asked.dialingLink)
+        asked.cancel()
+        native.waits = true
+        asked.resume(link(), joined = true)
+        until { asked.stage is JoinFlow.Stage.Waiting }
+        assertFalse(asked.askingLink)
+        asked.cancel()
+    }
+
     @Test
     fun a_failure_says_why_and_changes_nothing() = runBlocking<Unit> {
         val flow = flow().apply { shown() }
@@ -439,7 +475,7 @@ class JoinTest {
             "invite-server-outdated" to R.string.join_server_outdated,
             "invite-no-path" to R.string.join_no_path,
             "denied" to R.string.reject_denied,
-            "approval-timeout" to R.string.reject_approval_timeout,
+            "approval-timeout" to R.string.join_not_approved,
             "pair-again" to R.string.join_identity_changed,
             "crypto" to R.string.join_identity_changed,
             "timeout" to R.string.error_host_timeout,
@@ -447,7 +483,7 @@ class JoinTest {
         for ((token, message) in sentences) assertEquals(token, message, ConnectErrors.joinMessage(token))
         // Another connect's failure words the invite tokens alike.
         assertEquals(R.string.join_ended, ConnectErrors.connectMessage("invite-ended", requestAccess = false))
-        val hopeless = setOf("invite-ended", "invite-app-outdated", "invite-server-outdated", "pair-again", "crypto")
+        val hopeless = setOf("denied", "invite-ended", "invite-app-outdated", "invite-server-outdated", "pair-again", "crypto")
         assertEquals(hopeless, sentences.keys.filterNot(ConnectErrors::joinsAgain).toSet())
     }
 
@@ -468,6 +504,9 @@ class JoinTest {
         /** The host's operator has not decided: a connect stays out until this falls or it is cancelled. */
         @Volatile var waits = false
         @Volatile private var cancelled = false
+
+        /** The certificate that answers a probe, at any address. */
+        @Volatile var answers: String? = null
         @Volatile private var token: String? = null
         @Volatile private var name = ""
         private var handles = 0L
@@ -506,7 +545,7 @@ class JoinTest {
         override fun fingerprint(handle: Long): String = "00".repeat(32)
         override fun mgmtPort(handle: Long): Int = 0
         override fun pqPin(handle: Long): ByteArray? = byteArrayOf(2) + ByteArray(32) { 0x0c }
-        override fun probe(address: String, port: Int, timeoutMs: Int): String? = null
+        override fun probe(address: String, port: Int, timeoutMs: Int): String? = answers
         override fun wakeOnLan(macs: List<String>, lastIp: String) {}
         override fun pair(a: String, p: Int, i: ClientIdentity, pin: String, d: String): String = ""
         override fun requestAccess(a: String, p: Int, i: ClientIdentity, pin: String, pq: String, d: String) = ""

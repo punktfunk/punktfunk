@@ -98,7 +98,7 @@ export const InviteFlow: FC<{ children: ReactNode }> = ({ children }) => {
 				onClose={closeSheet}
 			/>
 			<RequestDialog
-				hidden={sheet}
+				sheetInvite={sheet ? invite?.id : undefined}
 				invites={invites}
 				later={later}
 				onLater={setLater}
@@ -115,17 +115,21 @@ const NONE: string[] = [];
  * it let in. Later leaves a request to the Devices page and hides it in this tab.
  */
 export const RequestDialog: FC<{
-	/** The invite sheet is open and shows its own requests. */
-	hidden: boolean;
+	/** The invite whose requests the open invite sheet shows itself. */
+	sheetInvite?: string;
 	invites: InviteInfo[];
 	later: string[];
 	onLater: (later: string[]) => void;
 	/** Opens the invite sheet at this invite's link. */
 	onInvite: (invite: InviteInfo) => void;
-}> = ({ hidden, invites, later, onLater, onInvite }) => {
+}> = ({ sheetInvite, invites, later, onLater, onInvite }) => {
 	const [approved, setApproved] = useState<Approved | null>(null);
 	const { answering, onAnswer } = useKnockAnswer();
-	const step = hidden ? null : inviteStep(invites, approved, later);
+	const step = inviteStep(
+		invites.filter((i) => i.id !== sheetInvite),
+		approved,
+		later,
+	);
 	// The dialog fades out after its step is over, and shows that step until it is gone.
 	const last = useRef<InviteStep | null>(null);
 	if (step) last.current = step;

@@ -65,6 +65,11 @@ pub struct AppModel {
     flights: connect::Flights,
     /// Controllers attached at the last poll — the edge Controller-optimized UI opens on.
     pads: usize,
+    /// The link this process was started with has not been routed yet.
+    link_due: bool,
+    /// The console while it runs, and the link it was asked to leave for.
+    console: Option<orchestrate::CancelHandle>,
+    link_held: orchestrate::HeldLink,
     /// Fullscreen Always put the window there, so turning it off may take it back out.
     fullscreen_by_setting: bool,
     /// "Streaming from …" on both pages, with Disconnect.
@@ -455,6 +460,9 @@ impl SimpleComponent for AppModel {
             views,
             flights: connect::Flights::default(),
             pads: 0,
+            link_due: crate::cli::deep_link_arg().is_some(),
+            console: None,
+            link_held: Default::default(),
             streaming,
             sound,
             awake: Default::default(),
@@ -555,7 +563,14 @@ impl SimpleComponent for AppModel {
 
     fn update(&mut self, msg: AppMsg, sender: ComponentSender<Self>) {
         match msg {
-            AppMsg::DeepLink(LinkUrl(url)) => self.open_deep_link(&url, &sender),
+            AppMsg::DeepLink(LinkUrl(url)) => {
+                self.link_due = false;
+                // The console covers this window, and the link's question stands in it.
+                let console = self.console.as_ref();
+                if !console.is_some_and(|c| self.link_held.hold(c, &url)) {
+                    self.open_deep_link(&url, &sender)
+                }
+            }
             AppMsg::Connect(req) => self.connect(req, false, &sender),
             AppMsg::WakeConnect(req) => self.connect(req, true, &sender),
             AppMsg::Play { req, asleep } => self.play(req, asleep, &sender),
@@ -675,7 +690,12 @@ impl SimpleComponent for AppModel {
             AppMsg::OpenConsole => self.open_console(&sender, false),
             AppMsg::Pads(n) => {
                 let prev = std::mem::replace(&mut self.pads, n);
+                // The console covers the window, so a link's question or a pairing keeps it out.
+                let asks =
+                    (self.window.visible_dialog()).is_some_and(|d| d.is::<adw::AlertDialog>());
                 if !self.flights.any()
+                    && !self.link_due
+                    && !asks
                     && orchestrate::console_opens(self.store.settings().gamepad_ui(), prev, n)
                 {
                     self.open_console(&sender, true);
@@ -696,6 +716,10 @@ impl SimpleComponent for AppModel {
                     self.hosts.emit(HostsMsg::ShowError(e));
                 }
                 self.hosts.emit(HostsMsg::Refresh);
+                self.console = None;
+                if let Some(url) = self.link_held.release() {
+                    sender.input(AppMsg::DeepLink(LinkUrl(url)));
+                }
             }
             AppMsg::ShowPreferences => sender.input(AppMsg::ShowPreferencesScoped(
                 crate::settings::Scope::Defaults,

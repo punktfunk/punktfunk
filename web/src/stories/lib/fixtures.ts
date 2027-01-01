@@ -509,6 +509,8 @@ export const inviteList: InviteList = {
 					platform: "linux",
 					code: "4F2A 91C3 07BE D512",
 					state: "waiting",
+					grants: invite.grants,
+					shares_screen: invite.shares_screen,
 					first_unix: accessNowUnix - 40,
 				},
 			],

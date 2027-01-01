@@ -2900,7 +2900,7 @@
           "events"
         ],
         "summary": "Relay an event from the box's door",
-        "description": "The door pairs and places, so `pairing.*`, `access.*`, `host.*`, `action.*` and `update.*`\nhappen there; this host's hooks run on them from here. A seat's `game.*` keeps its `seat`:\nthis host's plugins hear it, its hooks don't, and a `game.launching` with a `hold` answers\nonce the plugins that hold the stage are done. Admin lane only: the door holds this host's\ntoken. The event joins this host's bus as new.",
+        "description": "The door pairs and places, so `pairing.*`, `access.*`, `invite.*`, `host.*`, `action.*` and\n`update.*` happen there; this host's hooks run on them from here. `invite_knocks` alone, with\nno event, updates what this host's status icon shows. A seat's `game.*` keeps its `seat`:\nthis host's plugins hear it, its hooks don't, and a `game.launching` with a `hold` answers\nonce the plugins that hold the stage are done. Admin lane only: the door holds this host's\ntoken. The event joins this host's bus as new.",
         "operationId": "relayEvent",
         "requestBody": {
           "content": {
@@ -18754,6 +18754,8 @@
           "platform",
           "code",
           "state",
+          "grants",
+          "shares_screen",
           "first_unix"
         ],
         "properties": {
@@ -18767,6 +18769,12 @@
             "format": "int64",
             "description": "When it first knocked, in host unix seconds."
           },
+          "grants": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The `GRANT_*` mask it has once you approve: the invite's, or its own when it was paired by\nhand.",
+            "minimum": 0
+          },
           "id": {
             "type": "string",
             "description": "The host's name for this request. It stays while the device keeps knocking.",
@@ -18778,6 +18786,10 @@
           "platform": {
             "type": "string",
             "example": "ios"
+          },
+          "shares_screen": {
+            "type": "boolean",
+            "description": "Whether it then shares your screen, by the same rule."
           },
           "state": {
             "$ref": "#/components/schemas/KnockState"
@@ -22009,13 +22021,22 @@
       "RelayedEvent": {
         "type": "object",
         "description": "One event as another host's `GET /events` framed it. Wrapped, because a tagged union is no\nrequest body for every client generator.",
-        "required": [
-          "event"
-        ],
         "properties": {
           "event": {
-            "type": "object",
+            "type": [
+              "object",
+              "null"
+            ],
             "description": "A `HostEvent`, as the `data:` of one frame."
+          },
+          "invite_knocks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How many devices wait at the door's friend invites, for this host's status icon.",
+            "minimum": 0
           }
         }
       },

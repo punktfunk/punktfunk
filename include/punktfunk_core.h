@@ -689,7 +689,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 118
+#define PUNKTFUNK_ABI_VERSION 119
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -2055,6 +2055,11 @@ typedef struct LocalRecovery LocalRecovery;
 typedef struct PunktfunkAv1Concealer PunktfunkAv1Concealer;
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// What ends a connect early: [`PunktfunkConnectOpts::cancel`].
+typedef struct PunktfunkConnectCancel PunktfunkConnectCancel;
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // Live `punktfunk/2` connection (one QUIC connection and its media, pumped on internal threads).
 // One puller thread per plane; never two threads on the same plane.
 typedef struct PunktfunkConnection PunktfunkConnection;
@@ -2449,6 +2454,10 @@ typedef struct {
     uint8_t take_over;
     // Zero.
     uint8_t reserved11[7];
+    // Ends this connect from another thread ([`punktfunk_connect_cancel`]): it withdraws what
+    // the host's operator was asked, and fails. Null, which a shorter prefix defaults to,
+    // waits the connect out.
+    const PunktfunkConnectCancel *cancel;
 } PunktfunkConnectOpts;
 #endif
 
@@ -3681,6 +3690,29 @@ PunktfunkConnection *punktfunk_connect_ex12(const char *host,
                                             const char *device_name,
                                             uint32_t timeout_ms,
                                             int32_t *status_out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// A cancel for one connect. Free it with [`punktfunk_connect_cancel_free`].
+PunktfunkConnectCancel *punktfunk_connect_cancel_new(void);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// End the connect `c` was passed to, now or as soon as it starts. A connect that returned
+// keeps its connection. Null is a no-op.
+//
+// # Safety
+// `c` is null or came from [`punktfunk_connect_cancel_new`] and is not freed yet.
+void punktfunk_connect_cancel(const PunktfunkConnectCancel *c);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Free a cancel. Null is a no-op.
+//
+// # Safety
+// `c` is null or came from [`punktfunk_connect_cancel_new`], no call that takes it is running,
+// and it is not used after this call.
+void punktfunk_connect_cancel_free(PunktfunkConnectCancel *c);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

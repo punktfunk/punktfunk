@@ -395,12 +395,16 @@ impl Client {
         }
     }
 
-    /// Begins to punch to a device, unless that runs already.
+    /// Begins to punch to a device. One that runs goes on, or starts again when the device's
+    /// address changed.
     fn start_punch(&mut self, knocker: &Knocker, host: &Addrs, now: Instant) {
-        let running = self.punches.iter().any(|p| p.tag == knocker.tag);
         let to = knocker.targets(host);
-        if running || to.is_empty() {
+        let running = self.punches.iter().position(|p| p.tag == knocker.tag);
+        if to.is_empty() || running.is_some_and(|at| self.punches[at].to == to) {
             return;
+        }
+        if let Some(at) = running {
+            self.punches.remove(at);
         }
         if self.punches.len() >= MAX_PUNCHES {
             tracing::debug!("punch not started while others run");

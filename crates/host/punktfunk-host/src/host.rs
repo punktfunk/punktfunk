@@ -238,6 +238,7 @@ pub fn serve(
         if pf_paths::seat::role().is_door() {
             crate::seats::events::fan_in("");
             tokio::spawn(crate::seats::events::relay_to_owner());
+            tokio::spawn(crate::seats::events::tell_owner_who_waits(invites.clone()));
             #[cfg(target_os = "linux")]
             crate::door::publish_owner_key();
         } else {

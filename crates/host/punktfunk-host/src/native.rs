@@ -2896,9 +2896,17 @@ pub(crate) async fn place_profile(
                 &resolved.id,
                 fp.as_deref(),
             ));
+    let to_open = path_ask(
+        host,
+        conn.is_web(),
+        conn.presented_fingerprint(),
+        conn.remote_address(),
+    );
+    let by_invite = to_open.is_some();
     // A dial with an announced unlock starts its stopped seat when that unlock opened the
-    // lock, or as a wake would.
-    if may_start && first.unlock_follows() {
+    // lock, or as a wake would. So does an invited device's, which can send no wake: it reaches
+    // the host on the stream's port alone.
+    if may_start && (first.unlock_follows() || by_invite) {
         let (next, started) =
             start_for_dial(conn, send, &seats, snap, &resolved.os_account, pq).await?;
         snap = next;
@@ -2926,13 +2934,6 @@ pub(crate) async fn place_profile(
     } else {
         RUNNING_PLANE_WAIT
     };
-    let to_open = path_ask(
-        host,
-        browser,
-        conn.presented_fingerprint(),
-        conn.remote_address(),
-    );
-    let by_invite = to_open.is_some();
     // Before `place`, which holds the seat for the device it redirects.
     let answered = match (running, to_open) {
         (Some((seat, _)), _) if browser => await_browser_plane(conn, send, seat.clone(), wait)
