@@ -301,7 +301,6 @@ export const InviteRequestDialog: Story = {
 		<>
 			<DevicesView {...args} />
 			<RequestDialog
-				hidden={false}
 				invites={[{ ...waiting, knocks: [knock] }]}
 				later={[]}
 				onLater={noop}

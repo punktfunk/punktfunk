@@ -1,5 +1,6 @@
 package io.unom.punktfunk
 
+import android.app.Activity
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -75,7 +76,8 @@ private fun JoinPrompt(ask: JoinAsk, onJoin: () -> Unit, onDismiss: () -> Unit) 
 
 /**
  * The host's operator decides: the code they compare, large enough to read out over a call, and
- * sent as text through the system's share sheet.
+ * sent as text through the system's share sheet. Back leads to the app the link was opened from,
+ * where the friend sends the code, and the wait goes on.
  */
 @Composable
 private fun JoinWaitPrompt(code: String, onCancel: () -> Unit) {
@@ -84,7 +86,7 @@ private fun JoinWaitPrompt(code: String, onCancel: () -> Unit) {
     val cancel = stringResource(R.string.common_cancel)
     PunktfunkDialog(
         title = stringResource(R.string.pair_waiting_for_approval),
-        onDismiss = onCancel,
+        onDismiss = { (context as? Activity)?.moveTaskToBack(true) },
         actions = listOf(
             DialogAction(share, primary = true) {
                 val text = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code)

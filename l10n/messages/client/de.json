@@ -78,6 +78,8 @@
 	"join_host_away": "Dieser Host ist gerade nicht erreichbar. Vielleicht ist er aus, oder die Einladung ist abgelaufen.",
 	"join_ended": "Diese Einladung ist abgelaufen. Bitte um eine neue.",
 	"join_too_many_waiting": "Bei dieser Einladung warten zu viele Geräte. Versuch es in ein paar Minuten noch einmal.",
+	"join_not_approved": "Niemand hat dieses Gerät rechtzeitig freigegeben. Frag die Person, die dich eingeladen hat, und versuch es dann noch einmal.",
+	"join_unsupported_here": "Dieses Gerät kann Einladungen noch nicht öffnen. Öffne den Link auf einem Handy, Tablet oder Computer.",
 	"join_no_path": "Aus diesem Netzwerk war keine direkte Verbindung möglich. Versuch ein anderes, zum Beispiel WLAN statt Mobilfunk.",
 	"join_app_outdated": "Diese Einladung braucht eine neuere Version von Punktfunk. Aktualisiere die App und öffne den Link dann erneut.",
 	"join_server_outdated": "Der Server dieser Einladung ist für diese App zu alt. Bitte die Person, die dich eingeladen hat, ihn zu aktualisieren.",

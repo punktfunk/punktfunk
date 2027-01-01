@@ -456,6 +456,8 @@ async fn dial(
     };
     // Whether the host answered the hello. Read after the handshake, by `refusal`.
     let greeted = std::sync::atomic::AtomicBool::new(false);
+    // The host said that it is not done with this dial.
+    let parked = std::sync::atomic::AtomicBool::new(false);
     // The host streams as soon as it has `Start`, so its address is whitelisted for media
     // before the handshake. Later is the opening IDR.
     media.set_host(conn.remote_address());
@@ -592,9 +594,13 @@ async fn dial(
                     return Ok(Step::Redirected(to, Box::new(media)));
                 }
                 registry::MSG_PENDING if !std::mem::replace(&mut waiting, true) => {
-                    tracing::info!("the host is waiting for this device to be approved");
-                    let own = [p.identity.as_ref(), pq].map(|id| id.and_then(own_fingerprint));
-                    let _ = args.shared.pending.set(waits_as(own, &body));
+                    parked.store(true, std::sync::atomic::Ordering::Relaxed);
+                    // A join's approval is behind it: the host prepares a seat.
+                    if p.invite.is_none() {
+                        tracing::info!("the host is waiting for this device to be approved");
+                        let own = [p.identity.as_ref(), pq].map(|id| id.and_then(own_fingerprint));
+                        let _ = args.shared.pending.set(waits_as(own, &body));
+                    }
                 }
                 _ => {}
             }
@@ -750,11 +756,18 @@ async fn dial(
     };
     // Cancel and the connect deadline (both `shutdown`) reach a parked handshake too: the host
     // withdraws a request-access knock only when the connection closes. The connect deadline
-    // leaves an invite room for the operator's decision, which is behind this dial.
+    // leaves an invite room for the operator's decision, which is behind this dial, so a join has
+    // a deadline of its own here.
+    let join_over = async {
+        tokio::time::sleep_until(deadline).await;
+        if parked.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(crate::client::APPROVAL_WAIT).await;
+        }
+    };
     let outcome = tokio::select! {
         r = handshake => Some(r),
         () = cancelled(shutdown) => None,
-        () = tokio::time::sleep_until(deadline), if p.invite.is_some() => None,
+        () = join_over, if p.invite.is_some() => None,
     };
     let Some(outcome) = outcome else {
         conn.close(crate::quic::QUIT_CLOSE_CODE.into(), b"client cancelled");
@@ -1919,6 +1932,40 @@ mod tests {
         assert!(decoy.recv_from(&mut [0; 1500]).is_err(), "a dial elsewhere");
         drop(client);
         rt.block_on(tokio::time::timeout(five, host))
+            .unwrap()
+            .unwrap();
+    }
+
+    /// A host that starts a seat for the device says `Pending` for longer than the dial's own
+    /// time. The device was let in already, so no app hears of another approval.
+    #[test]
+    fn an_invite_connect_waits_while_the_host_starts_a_seat() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (door, _media, _, pq_pin) = media_box_pins();
+        let mut run = fake::Running::default();
+        let server = fake::server(&mut run);
+        let quic = Some(door.local_addr().unwrap());
+        fake::host(&mut run, server, quic, |_, me| vec![fake::go(me, [8; 16])]);
+        let mut hello_out = vr_hello(None);
+        hello_out.features = Default::default();
+        let host = rt.spawn(async move {
+            use crate::quic::v2::{io, msg::Pending};
+            let (conn, mut tx, _r, _) = hello(&door).await;
+            io::send(&mut tx, &Pending { device: None }).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            io::send(&mut tx, &hello_out).await.unwrap();
+            conn.closed().await;
+        });
+        let (told, waiting) = std::sync::mpsc::channel();
+        let two = Duration::from_secs(2);
+        let mut p = ConnectParams::new("", 0, mode(), two);
+        p.on_pending = Some(Arc::new(move |code| told.send(code).unwrap()));
+        let p = by_invite(server, Some(PqPin::Pending(pq_pin)), p);
+        let client = crate::client::NativeClient::connect(p).unwrap();
+        assert_eq!(waiting.try_iter().count(), 0);
+        drop(client);
+        rt.block_on(tokio::time::timeout(Duration::from_secs(5), host))
             .unwrap()
             .unwrap();
     }

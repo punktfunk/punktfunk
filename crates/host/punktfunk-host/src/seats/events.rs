@@ -22,7 +22,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Event kinds the door hands to the owner's host: what happens on the door alone.
-const RELAYED: &[&str] = &["pairing.*", "access.*", "host.*", "action.*", "update.*"];
+const RELAYED: &[&str] = &[
+    "pairing.*",
+    "access.*",
+    "invite.*",
+    "host.*",
+    "action.*",
+    "update.*",
+];
 
 /// Whether `kind` is the door's own, handed to the owner's host. A `packaged` install updates
 /// through the owner's host (`mgmt::update`), so there `update.*` is the owner's row's.
@@ -380,7 +387,7 @@ fn to_owner(ev: &HostEvent, held: bool) {
     } else {
         super::PROXY_TIMEOUT
     };
-    if !post_relay(owner, ev, timeout) {
+    if !post_relay(owner, &serde_json::json!({ "event": ev }), timeout) {
         tracing::debug!(
             kind = ev.kind.name(),
             "seat's game not relayed to the owner's host"
@@ -388,10 +395,10 @@ fn to_owner(ev: &HostEvent, held: bool) {
     }
 }
 
-/// `ev` to the owner's host's `POST /events/relay`, answered within `timeout`. `false` when it
+/// `body` to the owner's host's `POST /events/relay`, answered within `timeout`. `false` when it
 /// wasn't.
-fn post_relay(owner: &pf_seats::Seat, ev: &HostEvent, timeout: Duration) -> bool {
-    let Ok(body) = serde_json::to_vec(&serde_json::json!({ "event": ev })) else {
+fn post_relay(owner: &pf_seats::Seat, body: &serde_json::Value, timeout: Duration) -> bool {
+    let Ok(body) = serde_json::to_vec(body) else {
         return false;
     };
     let call = super::hosts::Forwarded {
@@ -406,6 +413,31 @@ fn post_relay(owner: &pf_seats::Seat, ev: &HostEvent, timeout: Duration) -> bool
         start: false,
     };
     super::forward_within(owner, call, timeout).is_some()
+}
+
+/// Tells the owner's host every [`TICK`] how many devices wait at this door's friend invites, and
+/// once more when none does. The owner's status icon asks that host alone. A stopped one isn't
+/// started for it: its icon is gone too.
+pub(crate) async fn tell_owner_who_waits(invites: Arc<crate::invites::Invites>) {
+    let mut told = 0;
+    loop {
+        tokio::time::sleep(TICK).await;
+        let count = invites.asking_count();
+        if count == 0 && told == 0 {
+            continue;
+        }
+        let sent = tokio::task::spawn_blocking(move || {
+            let ledger = super::ledger();
+            let owner = ledger.owner().ok().flatten();
+            let running = owner.filter(|o| o.runtime.state == pf_seats::RuntimeState::Running);
+            let body = serde_json::json!({ "invite_knocks": count });
+            running.is_some_and(|owner| post_relay(owner, &body, super::PROXY_TIMEOUT))
+        });
+        if !sent.await.unwrap_or(false) {
+            tracing::debug!(count, "waiting devices not told to the owner's host");
+        }
+        told = count;
+    }
 }
 
 /// How long a knock waits for the owner's host to come up before its hooks are skipped.
@@ -487,7 +519,8 @@ pub(crate) async fn relay_to_owner() {
                     _ => return,
                 };
                 if owner.runtime.state == pf_seats::RuntimeState::Running {
-                    if !post_relay(owner, &ev, super::PROXY_TIMEOUT) {
+                    let body = serde_json::json!({ "event": ev });
+                    if !post_relay(owner, &body, super::PROXY_TIMEOUT) {
                         tracing::debug!(
                             kind = ev.kind.name(),
                             "event not relayed to the owner's host"
@@ -555,6 +588,7 @@ mod tests {
         for kind in [
             "pairing.pending",
             "access.granted",
+            "invite.knock",
             "host.started",
             "update.applied",
         ] {

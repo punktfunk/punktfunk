@@ -67,6 +67,9 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         #expect(HostState.running(s).isStreaming, "a live session streams without the flag")
         #expect(!HostState.running(Preview.summary()).isStreaming)
         #expect(HostState.running(Preview.summary(pending: 1)).pairingAttention)
+        var friend = Preview.summary()
+        friend.inviteKnocks = 1
+        #expect(HostState.running(friend).pairingAttention)
         #expect(!HostState.unavailable.pairingAttention)
     }
 

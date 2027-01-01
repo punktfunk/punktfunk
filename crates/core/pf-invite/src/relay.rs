@@ -34,8 +34,9 @@ const COOKIE_PERIOD: Duration = Duration::from_secs(60);
 const VALID_AGE: u64 = 1;
 /// The oldest cookie that is renewed at its sender's own expense, in periods.
 const RENEWABLE_AGE: u64 = 10;
-/// The live knocks of one invite.
-const MAX_KNOCKS: usize = 8;
+/// The live knocks of one invite: twice what a host lists as waiting, so that the devices past
+/// those hear from the host that too many wait.
+const MAX_KNOCKS: usize = 16;
 
 /// A token bucket: `burst` datagrams at once, then one per `every`.
 #[derive(Clone, Copy, Debug)]
@@ -759,24 +760,24 @@ mod tests {
     }
 
     #[test]
-    fn an_invite_has_eight_live_knocks() {
+    fn an_invite_has_sixteen_live_knocks() {
         let mut net = Net::new();
         net.register(HOST, TOKEN);
-        for id in 0..8 {
+        for id in 0..16 {
             assert_eq!(net.knock(DEVICE, [id; 16]).len(), 1);
         }
-        assert_eq!(net.knock(DEVICE, [8; 16]), []);
+        assert_eq!(net.knock(DEVICE, [16; 16]), []);
         // A known knock still passes.
-        assert_eq!(net.knock(DEVICE, [7; 16]).len(), 1);
+        assert_eq!(net.knock(DEVICE, [15; 16]).len(), 1);
         net.now += secs(30);
         net.register(HOST, TOKEN);
         net.knock(DEVICE, [0; 16]);
         net.now += secs(30);
-        // Seven have lapsed.
-        for id in 8..15 {
+        // Fifteen have lapsed.
+        for id in 16..31 {
             assert_eq!(net.knock(DEVICE, [id; 16]).len(), 1);
         }
-        assert_eq!(net.knock(DEVICE, [15; 16]), []);
+        assert_eq!(net.knock(DEVICE, [31; 16]), []);
     }
 
     #[test]

@@ -1524,7 +1524,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
         // The headset this session streams to; nil is a plain session. Read `vrEyeSize` after.
         vrHeadset: VrHeadset? = nil,
         // On this thread; the connect then waits for the operator's verdict, not `timeoutMs`.
-        onPending: OnPending? = nil
+        onPending: OnPending? = nil,
+        // Ends this connect from another thread; it then fails.
+        cancel: ConnectCancel? = nil
     ) throws {
         defer { unlock?.secret.wipe() }
         self.settings = settings
@@ -1594,6 +1596,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         opts.prompts_unlock = 1
         opts.take_over = takeOver ? 1 : 0
         opts.timeout_ms = timeoutMs
+        opts.cancel = cancel?.handle
+        defer { withExtendedLifetime(cancel) {} }
         vrHeadset?.apply(to: &opts)
         let dialed = withPending(onPending) { pending, context in host.withCString { cs in
             (opts.on_pending, opts.on_pending_ctx) = (pending, context)
@@ -1669,6 +1673,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
             }
         } }
         guard let opened = dialed else {
+            // A join proves the link's own certificate, so another one is another host's.
+            if invite != nil, connectStatus == PUNKTFUNK_STATUS_CRYPTO.rawValue {
+                throw PunktfunkClientError.invite(.identityChanged)
+            }
             if let why = InviteFailure(status: connectStatus) {
                 throw PunktfunkClientError.invite(why)
             }

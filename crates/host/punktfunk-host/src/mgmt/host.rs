@@ -1349,7 +1349,8 @@ pub(crate) async fn get_local_summary(State(st): State<Arc<MgmtState>>) -> Json<
         native_paired_clients,
         pin_pending: gs_pin_pending(&st),
         pending_approvals,
-        invite_knocks: st.app.invites.get().map_or(0, |i| i.asking_count()),
+        invite_knocks: st.app.invites.get().map_or(0, |i| i.asking_count())
+            + super::events::knocks_at_door(&st),
         kept_displays: crate::vdisplay::registry::snapshot()
             .displays
             .iter()
