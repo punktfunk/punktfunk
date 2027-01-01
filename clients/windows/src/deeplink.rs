@@ -19,8 +19,9 @@ use windows::Win32::synchapi::{CreateMutexW, ReleaseMutex};
 use windows::Win32::windef::HWND;
 use windows::Win32::winnt::HANDLE;
 use windows::Win32::winuser::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW, RegisterClassW,
-    SendMessageW, COPYDATASTRUCT, HWND_MESSAGE, MSG, WM_COPYDATA, WNDCLASSW,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW,
+    GetMessageW, RegisterClassW, SendMessageW, ASFW_ANY, COPYDATASTRUCT, HWND_MESSAGE, MSG,
+    WM_COPYDATA, WNDCLASSW,
 };
 
 /// The single-instance mutex, deliberately not `Global\` — one shell per user session is the
@@ -116,7 +117,14 @@ pub(crate) fn release_primary() {
 ///
 /// Only a reply of 1 counts: that is `wnd_proc` confirming the link is queued.
 /// `false` = the primary never accepted it, and the caller should just run normally.
+///
+/// Windows lets this process take the foreground because the browser or shell in front started
+/// it. The primary has no such right until it is handed on here.
 pub(crate) fn forward_to_primary(url: &str) -> bool {
+    // SAFETY: takes a process id by value and touches no memory of ours.
+    if !unsafe { AllowSetForegroundWindow(ASFW_ANY) }.as_bool() {
+        tracing::debug!("foreground not handed on");
+    }
     let wide: Vec<u16> = url.encode_utf16().collect();
     let data = COPYDATASTRUCT {
         dwData: COPYDATA_URL,

@@ -514,6 +514,7 @@ fun App(forceGamepadUi: Boolean = false) {
                         onSettingsChange = { settings = it; settingsStore.save(it) },
                         deepLink = shellLink,
                         onDeepLinkHandled = { activity?.pendingDeepLink = null },
+                        onLinkTyped = { activity?.pendingDeepLink = it },
                         // A card's Browse library: the Library tab, on that card's shelf.
                         onOpenLibrary = { kh, pinId -> showShelf(kh.id, pinId) },
                         lnpGranted = lnpGranted,

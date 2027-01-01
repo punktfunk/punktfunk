@@ -11,8 +11,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::windef::{HWND, RECT};
 use windows::Win32::winuser::{
-    GetDpiForWindow, GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_HIDE,
-    SW_SHOW,
+    GetDpiForWindow, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
+    ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
 };
 
 static SHELL_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -104,6 +104,25 @@ pub(crate) fn restore() {
         unsafe {
             let _ = ShowWindow(h, SW_SHOW);
             let _ = SetForegroundWindow(h);
+        }
+    }
+}
+
+/// Bring the shell to the front for a link that arrived, out of the taskbar if it is minimized.
+/// A shell hidden behind its session's window stays hidden: that window is the app then.
+pub(crate) fn raise() {
+    let Some(h) = shell_hwnd() else { return };
+    // SAFETY: `h` is the validated shell window handle, and every call takes only that handle
+    // plus a plain flag.
+    unsafe {
+        if !IsWindowVisible(h).as_bool() {
+            return;
+        }
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        if !SetForegroundWindow(h).as_bool() {
+            tracing::debug!("the shell did not get the foreground");
         }
     }
 }

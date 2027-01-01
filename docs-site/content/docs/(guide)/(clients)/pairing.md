@@ -69,7 +69,8 @@ the Windows, Linux, Mac, iPhone, iPad or Android app, version 1.0.0 or newer.
 
 1. Open the link. On an iPhone, iPad, Mac or Android device it opens the app directly. If it
    shows a web page, choose **Open in Punktfunk**. If you don't have the app, choose **Install
-   Punktfunk** on that page, then open the link again.
+   Punktfunk** on that page, then open the link again. If the link doesn't open the app, copy it,
+   choose **Add host** in the app and paste it as the address.
 2. Check the host's name on the join screen and choose **Join**. The person who invited you and the
    invite server on that screen then learn this device's internet address.
 3. The app shows a code of 16 digits and letters. Send it to the person who invited you, in the

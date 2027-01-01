@@ -18,4 +18,12 @@ extension DeepLink {
         defer { punktfunk_console_string_free(raw) }
         return try DeepLink(json: Data(String(cString: raw).utf8))
     }
+
+    /// The link in what somebody typed or pasted as a host's address, or nil for an address. A
+    /// broken link counts, so whoever opens it says what is wrong with it.
+    public static func typed(_ text: String) -> URL? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        do { _ = try parse(text) } catch DeepLinkError.notOurScheme { return nil } catch {}
+        return URL(string: text)
+    }
 }

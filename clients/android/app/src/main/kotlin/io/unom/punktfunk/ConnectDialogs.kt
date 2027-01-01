@@ -43,8 +43,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The "Add host" bottom sheet: optional name + address + port, then connect at [modeLabel]. Field
- * state stays hoisted in ConnectScreen so a dismissed sheet keeps its half-typed values.
+ * The "Add host" bottom sheet: optional name + address + port, then connect at [modeLabel]. A link
+ * pasted as the address goes to [onLink]. Field state stays hoisted in ConnectScreen so a dismissed
+ * sheet keeps its half-typed values.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -59,9 +60,11 @@ internal fun AddHostSheet(
     modeLabel: String,
     onDismiss: () -> Unit,
     onConnect: (host: String, port: Int, name: String) -> Unit,
+    onLink: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState()
+    val link = remember(host) { DeepLinks.typedLink(host) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -76,6 +79,11 @@ internal fun AddHostSheet(
             Spacer(Modifier.height(4.dp))
             Text(
                 stringResource(R.string.hosts_add_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                stringResource(R.string.hosts_add_invite_hint),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -107,18 +115,23 @@ internal fun AddHostSheet(
             )
             Spacer(Modifier.height(20.dp))
             Button(
-                enabled = !connecting && host.isNotBlank() && port.isNotBlank(),
+                enabled = !connecting && (link != null || host.isNotBlank() && port.isNotBlank()),
                 onClick = {
                     // Stored bare, and a pasted port wins: a bracketed IPv6 address dials as typed.
                     val (h, p) = DeepLinks.typedHost(host, port.toIntOrNull() ?: 9777)
                     val n = hostName
                     scope.launch { sheetState.hide() }.invokeOnCompletion {
                         onDismiss()
-                        onConnect(h, p, n)
+                        if (link != null) onLink(link) else onConnect(h, p, n)
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text(stringResource(R.string.android_dial_connect_at_mode, modeLabel)) }
+            ) {
+                Text(
+                    if (link != null) stringResource(R.string.common_connect)
+                    else stringResource(R.string.android_dial_connect_at_mode, modeLabel),
+                )
+            }
         }
     }
 }

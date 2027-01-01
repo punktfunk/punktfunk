@@ -973,6 +973,8 @@ impl Presenter {
         let mut pref = pref;
         pref.vrr_fifo_opt_in = knobs.vrr_fifo;
         pref.fifo_latest_ready = caps.flr_ok;
+        // 0x10DE is NVIDIA. No other vendor's driver is known to do this.
+        pref.immediate_is_exclusive = cfg!(windows) && caps.dev_props.vendor_id == 0x10DE;
         let pinned = knobs.present_mode.as_deref();
         let present_mode = pick_present_mode(&surface_i, pdev, surface, pref, pinned)?;
         tracing::info!(
@@ -1952,6 +1954,9 @@ pub struct PresentPref {
     /// The window is fullscreen as the stream starts. Re-picked at each console launch
     /// ([`Presenter::set_present_pref`]); F11 mid-stream does not re-pick.
     pub fullscreen: bool,
+    /// The driver puts a covering window in exclusive fullscreen for IMMEDIATE, and Windows
+    /// holds the monitor in SDR for that long. Set during device creation, never by callers.
+    pub immediate_is_exclusive: bool,
 }
 
 /// On Windows NVIDIA's fullscreen MAILBOX flips the moment a frame is ready, between
@@ -1969,12 +1974,16 @@ const MAILBOX_TEARS: bool = cfg!(windows);
 /// Otherwise MAILBOX first so an arrival-paced presenter does not block — unless
 /// `mailbox_tears`: there a served LATEST_READY leads every fullscreen V-sync ladder.
 /// V-sync off: IMMEDIATE, FIFO_RELAXED, MAILBOX, then LATEST_READY where enabled.
+/// Where `immediate_is_exclusive`, MAILBOX leads: it tears there too, and the monitor
+/// keeps HDR.
 fn present_mode_chain(pref: PresentPref, mailbox_tears: bool) -> Vec<vk::PresentModeKHR> {
     use vk::PresentModeKHR as M;
     let flr = pref.fifo_latest_ready.then_some(fifo_latest_ready::MODE);
     let follows_panel =
         pref.allow_vrr && pref.fullscreen && (pref.fifo_latest_ready || pref.vrr_fifo_opt_in);
-    let mut chain: Vec<M> = if !pref.vsync {
+    let mut chain: Vec<M> = if !pref.vsync && pref.immediate_is_exclusive {
+        vec![M::MAILBOX, M::IMMEDIATE, M::FIFO_RELAXED]
+    } else if !pref.vsync {
         vec![M::IMMEDIATE, M::FIFO_RELAXED, M::MAILBOX]
     } else if follows_panel || (mailbox_tears && pref.fullscreen && pref.fifo_latest_ready) {
         flr.into_iter().chain([M::FIFO, M::MAILBOX]).collect()
@@ -2141,6 +2150,7 @@ mod tests {
             fullscreen: true,
             vrr_fifo_opt_in: false,
             fifo_latest_ready: true,
+            ..Default::default()
         };
         let listed = [fifo_latest_ready::MODE, M::MAILBOX, M::FIFO];
         assert_eq!(
@@ -2164,6 +2174,7 @@ mod tests {
             fullscreen,
             vrr_fifo_opt_in: true, // the ladder under test; default is off (see below)
             fifo_latest_ready: false,
+            ..Default::default()
         };
         let flr = fifo_latest_ready::MODE;
 
@@ -2196,6 +2207,7 @@ mod tests {
                     fullscreen: true,
                     vrr_fifo_opt_in: false,
                     fifo_latest_ready: false,
+                    ..Default::default()
                 },
                 false
             )[0],
@@ -2211,6 +2223,7 @@ mod tests {
                     fullscreen: true,
                     vrr_fifo_opt_in: false,
                     fifo_latest_ready: true,
+                    ..Default::default()
                 },
                 false
             )[0],
@@ -2227,6 +2240,7 @@ mod tests {
             fullscreen,
             vrr_fifo_opt_in: true,
             fifo_latest_ready: true,
+            ..Default::default()
         };
         for p in [
             pref(true, false, false),
@@ -2291,6 +2305,7 @@ mod tests {
                     fullscreen,
                     vrr_fifo_opt_in,
                     fifo_latest_ready,
+                    ..Default::default()
                 },
                 false,
             );
@@ -2316,6 +2331,7 @@ mod tests {
             fullscreen,
             vrr_fifo_opt_in: false,
             fifo_latest_ready,
+            ..Default::default()
         };
         for allow_vrr in [false, true] {
             let chain = present_mode_chain(pref(true, allow_vrr, true, true), true);
@@ -2336,6 +2352,29 @@ mod tests {
             present_mode_chain(pref(true, false, true, true), false)[0],
             M::MAILBOX,
             "elsewhere MAILBOX waits for the vblank"
+        );
+    }
+
+    /// Where IMMEDIATE means exclusive fullscreen, V-sync off leads with MAILBOX and keeps
+    /// IMMEDIATE for a surface without it. V-sync on never reads the fact.
+    #[test]
+    fn an_exclusive_immediate_yields_to_mailbox() {
+        let pref = |vsync, immediate_is_exclusive| PresentPref {
+            vsync,
+            fullscreen: true,
+            fifo_latest_ready: true,
+            immediate_is_exclusive,
+            ..Default::default()
+        };
+        let chain = present_mode_chain(pref(false, true), true);
+        assert_eq!(chain[..2], [M::MAILBOX, M::IMMEDIATE], "{chain:?}");
+        assert_eq!(
+            present_mode_chain(pref(false, false), true)[0],
+            M::IMMEDIATE
+        );
+        assert_eq!(
+            present_mode_chain(pref(true, true), true),
+            present_mode_chain(pref(true, false), true)
         );
     }
 

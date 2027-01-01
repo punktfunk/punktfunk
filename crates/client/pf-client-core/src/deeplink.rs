@@ -148,10 +148,21 @@ pub fn is_link_arg(arg: &str) -> bool {
         .is_some_and(|(scheme, _)| our_scheme(scheme))
 }
 
-/// Hostile input is rejected here once for every front-end; `pf://` is an alias.
+/// The link in what somebody typed or pasted as a host's address, or `None` for an address.
+/// [`parse`] validates it.
+pub fn typed_link(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (is_link_arg(text) || web_invite(text).is_some()).then_some(text)
+}
+
+/// Hostile input is rejected here once for every front-end; `pf://` is an alias, and an invite's
+/// web address reads as the invite.
 pub fn parse(url: &str) -> Result<DeepLink, ParseError> {
     if url.len() > MAX_URL_LEN {
         return Err(ParseError::TooLong);
+    }
+    if let Some(invite) = web_invite(url) {
+        return parse(&format!("punktfunk://invite/{invite}"));
     }
     let (scheme, rest) = url.split_once("://").ok_or(ParseError::NotOurScheme)?;
     if !our_scheme(scheme) {
@@ -255,16 +266,11 @@ pub fn parse(url: &str) -> Result<DeepLink, ParseError> {
     Ok(link)
 }
 
-/// [`parse`] for the Apple and Android apps, which also open an invite's web address. A link is a
-/// flat object with the fields it carries; a refusal is `error`, its code, and maybe `detail`, the
-/// part it names. `clients/shared/deeplink-vectors.json` has the fields under `expect`.
+/// [`parse`] for the Apple and Android apps. A link is a flat object with the fields it carries; a
+/// refusal is `error`, its code, and maybe `detail`, the part it names.
+/// `clients/shared/deeplink-vectors.json` has the fields under `expect`.
 pub fn parse_json(url: &str) -> String {
-    let read = match web_invite(url) {
-        _ if url.len() > MAX_URL_LEN => Err(ParseError::TooLong),
-        Some(invite) => parse(&format!("punktfunk://invite/{invite}")),
-        None => parse(url),
-    };
-    let link = match read {
+    let link = match parse(url) {
         Ok(link) => link,
         Err(e) => {
             let detail = match &e {
@@ -813,7 +819,7 @@ mod tests {
     }
 
     /// What the Apple and Android apps get: a case's `expect` fields and no other, or its error
-    /// code. The `web` rows are the addresses only they open.
+    /// code.
     #[test]
     fn the_apps_get_the_vector_files_fields() {
         let raw = include_str!("../../../../clients/shared/deeplink-vectors.json");
@@ -841,6 +847,28 @@ mod tests {
             )),
             r#"{"detail":null,"error":"too-long"}"#
         );
+    }
+
+    /// Every link a form's address field may be given is told from an address, spaces around it
+    /// or not. An invite's web address counts even when it is cut, so its own refusal shows.
+    #[test]
+    fn a_typed_link_is_no_address() {
+        let raw = include_str!("../../../../clients/shared/deeplink-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        for case in file["invite"].as_array().unwrap() {
+            let url = case["url"].as_str().unwrap();
+            assert_eq!(typed_link(&format!(" {url}\n")), Some(url));
+        }
+        for case in file["web"].as_array().unwrap() {
+            let url = case["url"].as_str().unwrap();
+            let ours = case["error"].as_str() != Some("not-our-scheme");
+            assert_eq!(typed_link(url).is_some(), ours, "{}", case["name"]);
+        }
+        for address in ["", "desk.lan", "192.168.1.50:9777", "[fd00::1]:9777", "::1"] {
+            assert_eq!(typed_link(address), None, "{address}");
+            // The Apple and Android forms tell the two apart by this refusal.
+            assert_eq!(parse(address), Err(ParseError::NotOurScheme), "{address}");
+        }
     }
 
     /// The code holds the invite's secret: neither a parsed link nor a refusal shows it.

@@ -9,6 +9,8 @@ struct AddHostSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let onSave: (StoredHost) -> Void
+    /// A link pasted as the address, which opens as a tapped one does.
+    let onLink: (URL) -> Void
 
     @State private var name = ""
     @State private var address = ""
@@ -128,37 +130,42 @@ struct AddHostSheet: View {
             // A field's title is not its accessibility label in an iOS form, which shows the
             // prompt alone: unlabelled, the port field reads as a bare number.
             Form {
-                TextField(
-                    String(localized: L10n.hostsFieldName), text: $name,
-                    prompt: Text(L10n.hostsFieldNamePlaceholder))
-                    .accessibilityLabel(L10n.hostsFieldName)
-                TextField(
-                    String(localized: L10n.hostsFieldAddress), text: $address,
-                    prompt: Text(L10n.hostsFieldAddressPlaceholder))
-                    .accessibilityLabel(L10n.hostsFieldAddress)
-                    .autocorrectionDisabled()
-                    #if os(iOS) || os(visionOS)
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
+                Section {
+                    TextField(
+                        String(localized: L10n.hostsFieldName), text: $name,
+                        prompt: Text(L10n.hostsFieldNamePlaceholder))
+                        .accessibilityLabel(L10n.hostsFieldName)
+                    TextField(
+                        String(localized: L10n.hostsFieldAddress), text: $address,
+                        prompt: Text(L10n.hostsFieldAddressPlaceholder))
+                        .accessibilityLabel(L10n.hostsFieldAddress)
+                        .autocorrectionDisabled()
+                        #if os(iOS) || os(visionOS)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        #endif
+                    TextField(
+                        String(localized: L10n.hostsFieldPort), text: $port,
+                        prompt: Text(verbatim: String(HostFormDraft.defaultPort)))
+                        .accessibilityLabel(L10n.hostsFieldPort)
+                        #if os(iOS) || os(visionOS)
+                        .keyboardType(.numberPad)
+                        #endif
+                    TextField(
+                        String(localized: L10n.hostsFieldMac), text: $mac,
+                        prompt: Text(L10n.hostsFieldMacPlaceholder))
+                        .accessibilityLabel(L10n.hostsFieldMac)
+                        .autocorrectionDisabled()
+                        #if os(iOS) || os(visionOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                    Toggle(L10n.hostsClipboard, isOn: $clipboardSync)
+                } footer: {
+                    // Only these two can join.
+                    #if os(iOS) || os(macOS)
+                    Text(L10n.hostsAddInviteHint)
                     #endif
-                TextField(
-                    String(localized: L10n.hostsFieldPort), text: $port,
-                    prompt: Text(verbatim: String(HostFormDraft.defaultPort)))
-                    .accessibilityLabel(L10n.hostsFieldPort)
-                    #if os(iOS) || os(visionOS)
-                    .keyboardType(.numberPad)
-                    #endif
-                TextField(
-                    String(localized: L10n.hostsFieldMac), text: $mac,
-                    prompt: Text(L10n.hostsFieldMacPlaceholder))
-                    .accessibilityLabel(L10n.hostsFieldMac)
-                    .autocorrectionDisabled()
-                    #if os(iOS) || os(visionOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                #if !os(tvOS)
-                Toggle(L10n.hostsClipboard, isOn: $clipboardSync)
-                #endif
+                }
             }
             #if !os(tvOS)
             .formStyle(.grouped)
@@ -211,9 +218,9 @@ struct AddHostSheet: View {
             #endif
         }
         #if os(iOS)
-        // The first detent fits four fields, the clipboard toggle and the action row; large is
-        // for the keyboard and bigger text.
-        .presentationDetents([.height(436), .large])
+        // The first detent fits four fields, the clipboard toggle, two lines about invites and the
+        // action row; large is for the keyboard and bigger text.
+        .presentationDetents([.height(464), .large])
         .presentationDragIndicator(.visible)
         #elseif os(visionOS)
         .presentationSizing(.form.fitted(horizontal: false, vertical: true))
@@ -226,6 +233,10 @@ struct AddHostSheet: View {
     }
 
     private func save() {
+        if let link = DeepLink.typed(address) {
+            onLink(link)
+            return dismiss()
+        }
         var host = StoredHost(name: "", address: "")
         draft.apply(to: &host)
         host.macAddresses = HostFormDraft.parseMacs(mac)

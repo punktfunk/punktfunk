@@ -56,6 +56,7 @@
 	"error_save_failed": "Couldn't save the change — {reason}",
 	"hosts_add_confirm": "Add host",
 	"hosts_add_hint": "Hosts on this network appear automatically. Add any other host by its address.",
+	"hosts_add_invite_hint": "Got an invite from a friend? Paste its link as the address.",
 	"hosts_add_title": "Add host",
 	"hosts_address_joined": "This address belongs to {host} and was added to it.",
 	"hosts_addresses_title": "Addresses",

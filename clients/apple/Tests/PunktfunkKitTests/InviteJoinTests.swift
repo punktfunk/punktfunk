@@ -45,6 +45,20 @@ final class InviteJoinTests: XCTestCase {
 
     // MARK: - The link
 
+    /// The Add host form tells a pasted link from an address. A cut invite is still a link.
+    func testATypedLinkIsNoAddress() {
+        let code = String(repeating: "A", count: 32)
+        for link in [
+            "punktfunk://invite/\(code)?server=x:443", "https://punktfunk.unom.io/invite#\(code)",
+            "punktfunk://connect/desk",
+        ] {
+            XCTAssertEqual(DeepLink.typed(" \(link)\n")?.absoluteString, link)
+        }
+        for address in ["", "desk.lan", "192.168.1.50:9777", "[fd00::1]:9777", "https://example.com/"] {
+            XCTAssertNil(DeepLink.typed(address), address)
+        }
+    }
+
     func testAnInviteLinkAsksWithItsOnePin() throws {
         guard case .join(let host, let invite) = resolve(try deepLink()) else { return XCTFail() }
         XCTAssertEqual(invite, link)

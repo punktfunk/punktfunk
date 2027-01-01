@@ -36,6 +36,7 @@
 	"error_save_failed": "Die Änderung ließ sich nicht speichern – {reason}",
 	"hosts_add_confirm": "Host hinzufügen",
 	"hosts_add_hint": "Hosts in diesem Netzwerk erscheinen von selbst. Alle anderen fügst du über ihre Adresse hinzu.",
+	"hosts_add_invite_hint": "Hat dich jemand eingeladen? Füge den Einladungslink als Adresse ein.",
 	"hosts_add_title": "Host hinzufügen",
 	"hosts_address_joined": "Diese Adresse gehört zu {host} und wurde dort hinzugefügt.",
 	"hosts_addresses_title": "Adressen",
