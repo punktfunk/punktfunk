@@ -1039,7 +1039,8 @@ impl StreamState {
     ///
     /// The headroom ([`punktfunk_core::abr::headroom`]) says how far a climb may go
     /// ([`Self::judge_headroom`]). Pipelined retrieve answers an encoder that loses frames:
-    /// a behind score at the escalation line escalates. So do frames that outlast
+    /// a behind score at the escalation line escalates, after the encoder's idle engine was
+    /// tried once ([`crate::encode::Encoder::widen`]). So do frames that outlast
     /// the loop's period on an encoder that rings: its poll gives up before such a frame is
     /// done, the loop stays on cadence, and the score never rises. It is wound back after
     /// [`DEESCALATE_CLEAN`] on cadence that sync retrieve would have fitted, with a growing
@@ -1139,6 +1140,16 @@ impl StreamState {
             && !p.pipeline_asked
             && p.may_escalate(now)
         {
+            // An idle engine costs no latency, and the queue below ends sub-frame chunks too.
+            if !std::mem::replace(&mut p.widen_asked, true) && self.live.enc.widen() {
+                tracing::info!(
+                    "encode can't hold cadence — the encoder's idle engine took part of each \
+                     frame; re-monitoring cadence"
+                );
+                p.behind_score = 0;
+                p.depth_frames = 0;
+                return;
+            }
             p.pipeline_asked = true;
             p.pipelined_active = self.live.enc.set_pipelined(true);
             p.run = None;
@@ -1659,6 +1670,65 @@ pub(super) mod tests {
         assert!(
             f.st.pipelining.pipelined_active,
             "wound back inside the hold"
+        );
+    }
+
+    /// Pipelines when asked, after it put its one idle engine to work.
+    struct Widens(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl crate::encode::Encoder for Widens {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+            Ok(None)
+        }
+        fn flush(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn set_pipelined(&mut self, on: bool) -> bool {
+            on
+        }
+        fn widen(&mut self) -> bool {
+            !self.0.swap(true, Ordering::Relaxed)
+        }
+    }
+
+    /// Encode behind cadence takes the encoder's idle engine first and escalates nothing. Still
+    /// behind after that, it escalates to pipelined retrieve as an encoder with no such engine
+    /// does.
+    #[test]
+    fn an_idle_engine_is_taken_before_the_queue() {
+        let mut f = super::super::swap::tests::fake();
+        let widened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        f.st.live.enc = Box::new(Widens(widened.clone()));
+        let p = &mut f.st.pipelining;
+        (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
+        let interval = f.st.live.geometry.interval();
+        let late_tick = |st: &mut super::StreamState| {
+            let now = std::time::Instant::now();
+            st.next = now + interval;
+            st.encode_chain_ns = interval.mul_f32(0.9).as_nanos() as u64;
+            st.adapt_to_cadence(now - interval);
+        };
+        for _ in 0..700 {
+            late_tick(&mut f.st);
+            if widened.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+        assert!(
+            widened.load(Ordering::Relaxed),
+            "the idle engine was not asked for"
+        );
+        let p = &f.st.pipelining;
+        assert_eq!((p.pipeline_asked, p.behind_score), (false, 0));
+        for _ in 0..700 {
+            late_tick(&mut f.st);
+        }
+        assert!(
+            f.st.pipelining.pipelined_active,
+            "still behind, and no queue"
         );
     }
 

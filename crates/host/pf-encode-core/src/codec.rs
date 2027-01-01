@@ -315,6 +315,12 @@ pub trait Encoder: Send {
     fn set_pipelined(&mut self, _on: bool) -> bool {
         false
     }
+    /// Put an idle second encode engine to work on the open session, with no keyframe. `true`:
+    /// the session now encodes wider. `false` (the default): it has none to add, or a frame is
+    /// in flight. Call between two frames of a sync retrieve.
+    fn widen(&mut self) -> bool {
+        false
+    }
     /// Hold a pipelined retrieve to one frame in flight (`on`), as sync retrieve does, or let it
     /// queue again. It changes no session. The default leaves pipelined retrieve instead, for a
     /// backend whose switch is a flag.

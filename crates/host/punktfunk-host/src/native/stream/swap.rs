@@ -244,6 +244,7 @@ impl StreamState {
         let p = &mut self.pipelining;
         (p.run, p.queued_fps, p.verdict_fps, p.no_gain) = (None, None, None, None);
         p.clean_since = None;
+        p.widen_asked = false;
         self.diag.chain = Default::default();
         p.held_to_one = false;
         if self.pipelining.deescalating {
@@ -588,6 +589,7 @@ pub(super) mod tests {
                 adaptive: true,
                 behind_score: 0,
                 depth_frames: 0,
+                widen_asked: false,
                 pipeline_asked: true,
                 pipelined_active: true,
                 deescalating: true,
