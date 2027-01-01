@@ -79,7 +79,8 @@ impl Keyed {
     /// as a key of that one.
     ///
     /// An armed Shift and the latched modifiers go with the next key that types or does something. What
-    /// only changes the keyboard leaves them as they are.
+    /// only changes the keyboard leaves them as they are. Caps lock is no Shift: it has a letter typed as
+    /// text be a capital, and changes no key that goes out as one.
     fn strike(&mut self, key: Key, pc: bool) -> Typed {
         match key {
             Key::Shift => {
@@ -107,11 +108,11 @@ impl Keyed {
             Key::Char(c) => self.types(c),
             Key::Space => self.types(' '),
             Key::Backspace if !pc => {
-                self.shifted();
+                self.take_shift();
                 Typed::Delete
             }
             Key::Done => {
-                self.shifted();
+                self.take_shift();
                 Typed::Done
             }
             Key::Backspace => self.chord(ChordKey::Named("backspace")),
@@ -141,24 +142,27 @@ impl Keyed {
         if self.latched != Chord::default() {
             return self.chord(ChordKey::Char(c));
         }
-        Typed::Key(if self.shifted() { capital(c) } else { c })
+        Typed::Key(match self.take_shift() {
+            Shift::Off => c,
+            Shift::Armed | Shift::Locked => capital(c),
+        })
     }
 
     fn chord(&mut self, key: ChordKey) -> Typed {
         Typed::Chord(Chord {
-            shift: self.shifted(),
+            shift: self.take_shift() == Shift::Armed,
             key: Some(key),
             ..std::mem::take(&mut self.latched)
         })
     }
 
-    /// Whether the key struck now has Shift. An armed one is off after it.
-    fn shifted(&mut self) -> bool {
-        let on = self.shift != Shift::Off;
-        if self.shift == Shift::Armed {
+    /// What Shift does to the key struck now. An armed one is off after it.
+    fn take_shift(&mut self) -> Shift {
+        let was = self.shift;
+        if was == Shift::Armed {
             self.shift = Shift::Off;
         }
-        on
+        was
     }
 
     /// Whether `key` shows that it is on.
@@ -552,6 +556,36 @@ mod tests {
         assert_eq!(typed, ['A', 'ß', '1', 'A'].map(Typed::Key), "caps lock");
         keyed.strike(Key::Shift, false);
         assert_eq!(keyed.strike(a, false), Typed::Key('a'));
+    }
+
+    /// Only an armed Shift is a key that is down on the host: under caps lock Tab stays Tab.
+    #[test]
+    fn caps_lock_is_no_shift_for_a_key() {
+        let chord = |chord: Chord, shift, key| {
+            Typed::Chord(Chord {
+                shift,
+                key,
+                ..chord
+            })
+        };
+        let (plain, c) = (Chord::default(), Some(ChordKey::Char('c')));
+        let mut keyed = Keyed::default();
+        let typed = strikes(&mut keyed, &[Key::Shift, Key::Named("tab")]);
+        assert_eq!(typed[1], chord(plain, true, named("tab")), "Shift and Tab");
+        assert_eq!(keyed.shift, Shift::Off);
+
+        strikes(&mut keyed, &[Key::Shift, Key::Shift]);
+        let keys = [Key::Named("tab"), Key::Enter, Key::Backspace];
+        let want = ["tab", "enter", "backspace"].map(|n| chord(plain, false, named(n)));
+        assert_eq!(strikes(&mut keyed, &keys), want);
+        let typed = strikes(
+            &mut keyed,
+            &[Key::Ctrl, Key::Char('c'), Key::Ctrl, Key::Ctrl],
+        );
+        assert_eq!(typed[1], chord(CTRL, false, c));
+        assert_eq!(typed[3], chord(CTRL, false, None), "the tap of Ctrl");
+        assert_eq!(keyed.strike(Key::Char('c'), true), Typed::Key('C'));
+        assert_eq!(keyed.shift, Shift::Locked, "it stays on");
     }
 
     #[test]
