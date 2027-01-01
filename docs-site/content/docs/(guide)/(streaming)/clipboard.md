@@ -48,14 +48,14 @@ have **Clipboard sharing** in the [quick actions](/docs/shortcuts#the-quick-acti
 - **Moonlight** has no clipboard. Only the Punktfunk apps do.
 
 What you copy on your device is sent when an app on the host pastes it. What you copy on the host
-reaches Windows, Linux and Android right away, and the Apple apps when you paste it there. On two
-platforms there is more to know:
+reaches a Mac when you paste it there, and every other device right away. On two platforms there is
+more to know:
 
 - **Linux:** a copy you make in another app is offered to the host once you switch back to the stream
   window. A copy from the host stays on your clipboard while the stream runs. After that, only a
   clipboard manager keeps it.
-- **iPhone and iPad:** when the stream ends, for example because you leave the app, a host copy
-  you haven't pasted yet is fetched first, up to 8 MiB. You can then paste it in another app.
+- **iPhone and iPad:** what you copied on the host stays on your clipboard when the stream ends, for
+  example because you leave the app. You can then paste it in another app.
 
 On the host, Windows and macOS always have a clipboard to share. A Linux host shares the one of KDE
 Plasma, GNOME, Sway, Hyprland, niri, Umbriel and other wlroots desktops. A

@@ -2,9 +2,9 @@
 //
 // Two things differ from AppKit in ways that shape the code here.
 //
-// **Laziness is asynchronous.** UIKit promises data with `NSItemProvider`, whose load handler is
-// handed a completion rather than a return value, so this adapter passes the fetch straight
-// through — no thread is blocked waiting for a paste to resolve.
+// **A write can't be lazy.** `setItemProviders` loads every format before it returns (iOS 27), so a
+// promise pulls the bytes all the same, and holds up the thread that made it. The sync pulls them
+// first and this adapter places them.
 //
 // **Reading the pasteboard is a privacy event.** Since iOS 14 the system tells the user when an
 // app reads pasteboard *contents*, and since iOS 16 it asks first when the content came from
@@ -54,31 +54,10 @@ final class UIKitPasteboard: ClipboardPasteboard {
         return pb.image?.pngData()
     }
 
-    func installLazy(utis: [String], fetch: @escaping ClipboardFetch) -> Int {
-        let provider = NSItemProvider()
-        for uti in utis {
-            guard let type = UTType(uti), let wire = ClipboardFormats.wire(forUti: uti) else {
-                continue
-            }
-            provider.registerDataRepresentation(for: type, visibility: .all) { completion in
-                fetch(wire) { data in
-                    if let data {
-                        completion(data, nil)
-                    } else {
-                        completion(nil, ClipboardOfferError.unavailable)
-                    }
-                }
-                return nil
-            }
-        }
-        // `localOnly`: these bytes do not exist on this device yet — they are a promise against a
-        // session that is about to end. Handing that to Universal Clipboard would either force an
-        // eager pull of everything the host ever copies or strand another device with a promise
-        // nothing can answer.
-        pb.setItemProviders([provider], localOnly: true, expirationDate: nil)
-        return pb.changeCount
-    }
+    let takesPromises = false
 
+    /// `localOnly`: Universal Clipboard would send everything the host copies to the person's other
+    /// devices.
     func installResolved(_ items: [(uti: String, data: Data)]) -> Int {
         var representations: [String: Any] = [:]
         for (uti, data) in items {
@@ -93,11 +72,6 @@ final class UIKitPasteboard: ClipboardPasteboard {
         return pb.changeCount
     }
 
-    /// Backgrounding the app ends the session, at once or when the keep-alive runs out
-    /// (`BackgroundPolicy`), and with it any hope of answering a promise — so an offer the user has
-    /// not pasted yet is pulled down to real bytes while the connection is still open.
-    let resolvesPendingOfferOnTeardown = true
-
     func startObserving(onActivate: @escaping () -> Void) {
         activationObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
@@ -110,12 +84,5 @@ final class UIKitPasteboard: ClipboardPasteboard {
             self.activationObserver = nil
         }
     }
-}
-
-/// What a lazy representation reports when the host cannot supply it — a stale offer, a timed-out
-/// fetch, or a session that ended. UIKit shows the paste as producing nothing, which is the same
-/// outcome AppKit gets by providing no data.
-enum ClipboardOfferError: Error {
-    case unavailable
 }
 #endif
