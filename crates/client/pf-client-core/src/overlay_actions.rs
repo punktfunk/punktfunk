@@ -125,10 +125,10 @@ impl SlotId {
     }
 }
 
-/// One button of the keyboard row, the strip a touch client shows above its
-/// on-screen keyboard. `Key` is one key by a [`key_vk`] name, kept as written;
-/// its id is `key:<name>`, which only the row reads. No Rust shell draws a row:
-/// this is the reference parser for the Kotlin and Swift ones.
+/// One button of the keyboard row, the strip over the on-screen keyboard of a
+/// touch client, and over the one the console draws on a stream. `Key` is one key
+/// by a [`key_vk`] name, kept as written; its id is `key:<name>`, which only the
+/// row reads. This is the reference parser for the Kotlin and Swift ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowSlot {
     Key(String),

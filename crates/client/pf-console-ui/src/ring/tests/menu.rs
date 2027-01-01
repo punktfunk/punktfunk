@@ -43,7 +43,7 @@ fn combinations(n: usize) -> String {
     format!(r#"{{"v":2,"shortcuts":[{}]}}"#, all.join(","))
 }
 
-fn action(id: &str, title: &str, danger: bool) -> ActionInfo {
+pub(super) fn action(id: &str, title: &str, danger: bool) -> ActionInfo {
     ActionInfo {
         id: id.into(),
         title: title.into(),

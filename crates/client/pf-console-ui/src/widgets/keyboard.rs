@@ -3,7 +3,9 @@
 //! width, a named key is as wide as its name.
 
 use crate::icons::{draw_icon, Icon};
-use crate::theme::{corner, fill, size, space, stroke, surface, wash, Fonts, Frame, Tone, Type, W};
+use crate::theme::{corner, fill, size, space, stroke, surface, wash};
+use crate::theme::{Fonts, Frame, Tone, Type, HALF_CAP, W};
+use pf_client_core::overlay_actions::{key_vk, SlotId, KEY_GRID};
 use skia_safe::{Canvas, Color4f, Paint, PathBuilder, RRect, Rect};
 
 /// The gap between keys, and on the number pad, and the card's padding round them, dp.
@@ -28,8 +30,12 @@ const TICK_GAP: f64 = 6.0;
 /// The sign on a key that has an icon for a word, and the least air beside a word, dp.
 const SIGN: f64 = 18.0;
 const WORD_AIR: f64 = 3.0;
-/// How many half keys a row is wide.
+/// How many half keys a row is wide, and how wide one of them is with its share of the gap, dp.
 const HALVES: f64 = 20.0;
+const HALF: f64 = (TRAY_W - 2.0 * TRAY_PAD + KEY_GAP) / HALVES;
+/// How wide a button of the keyboard row is at least, as a letter key, and at most, as three, dp.
+const BUTTON_LEAST: f64 = 2.0 * HALF - KEY_GAP;
+const BUTTON_MOST: f64 = 6.0 * HALF - KEY_GAP;
 
 /// The tray of named keys: a key's height, the gap between keys, a letter key's width and the
 /// air a longer name takes beside it, dp. Its width before the screen narrows it, dp.
@@ -76,6 +82,30 @@ pub(crate) enum Key {
     Named(&'static str),
     /// Has the keyboard stand at the other edge of the screen.
     Flip,
+}
+
+/// The keys that `punktfunk_core::input::key_vk` knows besides the modifiers and those of [`KEY_GRID`].
+const HIGH_KEYS: [&str; 12] = [
+    "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24",
+];
+
+/// A button of the keyboard row, the line that a person fills with keys and quick actions.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RowButton {
+    pub(crate) does: Does,
+    /// What it is called. It is on the button where that has no `sign`.
+    pub(crate) name: String,
+    pub(crate) sign: Option<Icon>,
+    /// It can't run now: a press says why.
+    pub(crate) off: bool,
+    /// It waits for a second press.
+    pub(crate) armed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Does {
+    Key(Key),
+    Action(SlotId),
 }
 
 /// What Shift does to the next letter.
@@ -126,8 +156,7 @@ impl Layer {
 
     /// How wide `key` is in a card of whole width, dp. `None` for one that shares its row evenly.
     pub(crate) fn key_w(self, key: Key, pc: bool) -> Option<f64> {
-        let half = (TRAY_W - 2.0 * TRAY_PAD + KEY_GAP) / HALVES;
-        Some(self.halves(key, pc)? * half - KEY_GAP)
+        Some(self.halves(key, pc)? * HALF - KEY_GAP)
     }
 
     /// The key of the row `to` that stands under or over the middle of key `col` of the row `from`.
@@ -284,6 +313,23 @@ pub(crate) fn type_text(text: &mut String, typed: &str, admits: impl Fn(&str, ch
 }
 
 impl Key {
+    /// The key that `punktfunk_core::input::key_vk` knows by `name`, which may be an alias.
+    pub(crate) fn of(name: &str) -> Option<Key> {
+        let vk = key_vk(name)?;
+        let is = |name: &str| key_vk(name) == Some(vk);
+        let modifiers = [
+            ("ctrl", Key::Ctrl),
+            ("alt", Key::Alt),
+            ("shift", Key::Shift),
+            ("win", Key::Win),
+        ];
+        if let Some((_, key)) = modifiers.into_iter().find(|(name, _)| is(name)) {
+            return Some(key);
+        }
+        let names = KEY_GRID.into_iter().flatten().chain(&HIGH_KEYS);
+        names.copied().find(|name| is(name)).map(Key::Named)
+    }
+
     /// What it types or does, for a screen reader, with Shift as `shift` has it.
     pub(crate) fn says(self, shift: Shift) -> String {
         use pf_client_core::overlay_actions::key_legend;
@@ -382,6 +428,39 @@ pub(crate) fn draw_key(
 /// A key's face in `r` with its `corner`, px: the keyboard's and the key tray's.
 fn key_face(canvas: &Canvas, r: Rect, corner: f32, color: Color4f) {
     canvas.draw_rrect(RRect::new_rect_xy(r, corner, corner), &fill(color));
+}
+
+/// How wide `button` is, dp: what its name needs, from a letter key's width up to that of three.
+pub(crate) fn row_button_w(fonts: &Fonts, button: &RowButton, k: f64) -> f64 {
+    let name = match button.sign {
+        Some(_) => 0.0,
+        None => f64::from(fonts.at(Type::CONTROL, k).measure(&button.name)) / k,
+    };
+    (name + NAME_AIR).clamp(BUTTON_LEAST, BUTTON_MOST)
+}
+
+/// `button` in `r`, with the face of a key. Its name ends in an ellipsis where it has no room.
+pub(crate) fn draw_row_button(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    button: &RowButton,
+    lit: bool,
+    r: Rect,
+    k: f64,
+) {
+    let face = if lit { wash::SWITCH_OFF } else { wash::KEY };
+    key_face(canvas, r, (corner::CONTROL * k) as f32, ui.fg(face));
+    let ink = ui.ink(if button.off { Tone::OFF } else { Tone::FULL });
+    let (cx, cy) = (r.center_x(), r.center_y());
+    if let Some(sign) = button.sign {
+        return draw_icon(canvas, sign, cx, cy, (SIGN * k) as f32, k as f32, ink);
+    }
+    let name = fonts.at(Type::CONTROL, k);
+    let room = f64::from(r.width()) - 2.0 * WORD_AIR * k;
+    let wide = f64::from(name.measure(&button.name)).min(room);
+    let (x, foot) = (f64::from(cx) - wide / 2.0, name.size() * HALF_CAP);
+    name.draw_clipped(canvas, &button.name, x, f64::from(cy) + foot, ink, room);
 }
 
 fn stroke_paint(ink: skia_safe::Color4f, width: f32) -> Paint {
@@ -607,6 +686,55 @@ mod tests {
             assert!(!key.says(Shift::Off).is_empty(), "{key:?}");
         }
         assert_ne!(Key::Shift.says(Shift::Locked), Key::Shift.says(Shift::Off));
+    }
+
+    /// The settings hold a key by name, as a person or another app wrote it.
+    #[test]
+    fn a_button_of_the_row_is_a_key_by_any_of_its_names() {
+        for (name, key) in [
+            ("ctrl", Key::Ctrl),
+            ("Control", Key::Ctrl),
+            ("option", Key::Alt),
+            ("cmd", Key::Win),
+            ("shift", Key::Shift),
+            (" ESC ", Key::Named("escape")),
+            ("return", Key::Named("enter")),
+            ("F05", Key::Named("f5")),
+            ("a", Key::Named("a")),
+        ] {
+            assert_eq!(Key::of(name), Some(key), "{name}");
+        }
+        assert_eq!(Key::of("hyper"), None);
+        let high = (1..=24).map(|n| format!("f{n}"));
+        let grid = KEY_GRID.into_iter().flatten().map(|name| name.to_string());
+        for name in high.chain(grid) {
+            let Some(Key::Named(key)) = Key::of(&name) else {
+                panic!("{name}");
+            };
+            assert_eq!(key, name);
+        }
+    }
+
+    #[test]
+    fn a_button_of_the_row_is_as_wide_as_its_name_up_to_three_keys() {
+        let fonts = crate::theme::test_fonts(&[]);
+        let wide = |name: &str, sign: Option<Icon>| {
+            let button = RowButton {
+                does: Does::Action(SlotId::Stats),
+                name: name.into(),
+                sign,
+                off: false,
+                armed: false,
+            };
+            row_button_w(&fonts, &button, 1.0)
+        };
+        let letter = Layer::Letters.key_w(Key::Backspace, true).expect("one key");
+        let long = "A key combination with a long name";
+        assert_eq!(wide("F5", None), letter);
+        assert_eq!(wide(long, Some(crate::icons::MENU)), letter);
+        assert_eq!(wide(long, None), 3.0 * letter + 2.0 * KEY_GAP);
+        let some = wide("Ctrl+Alt+Del", None);
+        assert!(some > letter && some < wide(long, None), "{some}");
     }
 
     #[test]

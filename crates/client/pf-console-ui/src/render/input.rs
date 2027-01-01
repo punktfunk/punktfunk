@@ -313,10 +313,11 @@ impl Tree {
         starts || self.list_around(row).is_none()
     }
 
-    /// Focus is on a key: it stands in a scroll that holds still ([`super::Attr::Still`]).
+    /// Focus is on a key: a scroll that holds still ([`super::Attr::Still`]) is around it, also where a
+    /// line of keys scrolls sideways in that one.
     fn on_keys(&self) -> bool {
-        let around = self.focus.and_then(|f| self.around(f));
-        around.is_some_and(|s| self.still(s))
+        let inner = self.focus.and_then(|f| self.around(f));
+        std::iter::successors(inner, |s| self.around(*s)).any(|s| self.still(s))
     }
 
     fn still(&self, scroll: NodeId) -> bool {

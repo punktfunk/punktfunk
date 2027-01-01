@@ -8,19 +8,21 @@
 //!
 //! The key that had focus last, the layer and Shift are the keyboard's own. It keeps them for as long
 //! as its screen stands, and the next field to open there finds them so. Over a stream it has the keys
-//! of a PC too, and what it types goes to the stream's host.
+//! of a PC too, and what it types goes to the stream's host. The keyboard row, a line of the person's
+//! own buttons, stands over the digits there on every page.
 
 use super::cards::drawing;
 use super::rows::Line;
 use super::typing::{Typed, Typing};
 use crate::pointer::PointerKind;
 use crate::render::{plate_on, Look, Painted, Painter};
+use crate::screens::Focus;
 use crate::theme::{corner, surface, Fonts, Frame};
 use crate::view::prelude::*;
-use crate::widgets::{capital, draw_key, key_rows};
+use crate::widgets::{capital, draw_key, draw_row_button, key_rows, row_button_w, Does, RowButton};
 use crate::widgets::{Key, Layer, RowSpec, Shift, FIT_FLOOR, TRAY_PAD, TRAY_SIDE};
 use pf_client_core::menu_nav::MenuDir;
-use pf_client_core::overlay_actions::CHORD_MODIFIERS;
+use pf_client_core::overlay_actions::{SlotId, CHORD_MODIFIERS};
 use skia_safe::{Canvas, Rect};
 
 /// Between the list and the tray, and over and under a field's row there.
@@ -122,6 +124,21 @@ impl Keyed {
         }
     }
 
+    /// What pressing `button` of the keyboard row does. A key is the host's. A key combination is the next
+    /// key to the modifiers that wait, and any other action leaves those as they are.
+    fn press(&mut self, button: &RowButton) -> Typed {
+        match &button.does {
+            Does::Key(key) => self.strike(*key, true),
+            Does::Action(slot) => {
+                let with = match slot {
+                    SlotId::Shortcut(_) if !button.off => self.spend(None),
+                    _ => Chord::default(),
+                };
+                Typed::Action(slot.clone(), with)
+            }
+        }
+    }
+
     /// Has the modifier that `of` finds wait for the next key. A second press is a tap of that one alone.
     fn latch(&mut self, of: fn(&mut Chord) -> &mut bool) -> Typed {
         let on = of(&mut self.latched);
@@ -149,11 +166,16 @@ impl Keyed {
     }
 
     fn chord(&mut self, key: ChordKey) -> Typed {
-        Typed::Chord(Chord {
+        Typed::Chord(self.spend(Some(key)))
+    }
+
+    /// `key` with the modifiers that wait for it. They wait no longer.
+    fn spend(&mut self, key: Option<ChordKey>) -> Chord {
+        Chord {
             shift: self.take_shift() == Shift::Armed,
-            key: Some(key),
+            key,
             ..std::mem::take(&mut self.latched)
-        })
+        }
     }
 
     /// What Shift does to the key struck now. An armed one is off after it.
@@ -175,6 +197,11 @@ impl Keyed {
             Key::Win => self.latched.win,
             _ => false,
         }
+    }
+
+    /// The same of a button of the keyboard row.
+    fn lights_button(&self, button: &RowButton) -> bool {
+        button.armed || matches!(button.does, Does::Key(key) if self.lights(key))
     }
 }
 
@@ -249,10 +276,11 @@ impl Painter for Aloft {
     }
 }
 
-/// How high the card of keys is where a key is `key` high, design units, with nothing over the keys.
-pub(crate) fn keys_h(layer: Layer, pc: bool, key: f64) -> f64 {
-    let (n, gap) = (key_rows(layer, pc).len() as f64, layer.lay().2);
-    n * key + (n - 1.0) * gap + 2.0 * TRAY_PAD
+/// How high the card of keys is where a key is `key` high, design units. `buttons`: it has the keyboard
+/// row. What a page has over the keys is not in it.
+pub(crate) fn keys_h(layer: Layer, pc: bool, buttons: bool, key: f64) -> f64 {
+    let n = (key_rows(layer, pc).len() + usize::from(buttons)) as f64;
+    n * key + (n - 1.0) * layer.lay().2 + 2.0 * TRAY_PAD
 }
 
 /// The keyboard and the field's row over it, last in the screen's column and under its list. It
@@ -270,6 +298,9 @@ pub(crate) fn Keyboard(
     /// Over a stream: it stands at the head of the screen, where its column has it.
     #[props(default)]
     head: bool,
+    /// The keyboard row, over a stream alone. With no button it takes no room.
+    #[props(default)]
+    buttons: Vec<RowButton>,
     ontyped: EventHandler<Typed>,
     /// How high the children are, design units. They stand on the tray over the keys.
     over: Option<f64>,
@@ -303,7 +334,9 @@ pub(crate) fn Keyboard(
     // `peek`: a step from key to key runs no component.
     let on = last.peek().unwrap_or(first);
     let over = over.map_or(0.0, |high| high + gap);
-    let high = |key: f64| keys_h(layer, pc, key) + over;
+    let buttons = if pc { buttons } else { Vec::new() };
+    let in_line = buttons.len();
+    let high = |key: f64| keys_h(layer, pc, in_line > 0, key) + over;
     rsx! {
         if let Some(row) = row {
             Lifted { row, width, dots }
@@ -330,6 +363,42 @@ pub(crate) fn Keyboard(
                 ontyped.call(Typed::Close);
             },
             {children}
+            if in_line > 0 {
+                // It scrolls only as far as focus needs: a button that was tapped is still under the
+                // finger for a second tap.
+                scroll { sideways: true, height: key_h, least: key_h * FIT_FLOOR, gap, follow: Follow::AsNeeded,
+                    for (i, button) in buttons.into_iter().enumerate() {
+                        paint {
+                            key: "{i}",
+                            id: button_id(i),
+                            focusable: layer.corner(),
+                            flush: true,
+                            label: button.name.clone(),
+                            painter: Painted::new(ButtonFace { lit: now.lights_button(&button), button: button.clone() }),
+                            // A key of the host is held by a finger that stays, as the keys under it are.
+                            onpointer: {
+                                let holds = matches!({ now }.press(&button), Typed::Chord(_));
+                                move |e: Event<Touched>| {
+                                    if holds && e.data().kind == PointerKind::LongPress {
+                                        e.prevent_default();
+                                    }
+                                }
+                            },
+                            onmove: move |e: Event<MenuDir>| {
+                                if *e.data() == MenuDir::Down {
+                                    ontyped.call(nearest(keys[0].len(), |c| key_id(0, c)));
+                                }
+                            },
+                            onactivate: move |_| {
+                                let mut next = now;
+                                let asks = next.press(&button);
+                                keyed.set(next);
+                                ontyped.call(asks);
+                            },
+                        }
+                    }
+                }
+            }
             for (r, row) in keys.iter().enumerate() {
                 row { key: "{r}", height: key_h, least: key_h * FIT_FLOOR, gap, line: true,
                     for (c, key) in row.iter().copied().enumerate() {
@@ -365,21 +434,21 @@ pub(crate) fn Keyboard(
                                 // the last message's, and that is the key's.
                                 let end = key_rows(next.layer, pc)[r].len() - 1;
                                 if c > end {
-                                    ontyped.call(Typed::Go(key_id(r, end)));
+                                    ontyped.call(Typed::Go(Focus::On(key_id(r, end))));
                                 }
                                 ontyped.call(asks);
                             },
                             onmove: move |e: Event<MenuDir>| {
                                 let to = match *e.data() {
-                                    MenuDir::Up => r.checked_sub(1),
-                                    MenuDir::Down => Some(r + 1),
-                                    _ => None,
+                                    MenuDir::Up if r > 0 => r - 1,
+                                    MenuDir::Up if in_line > 0 => {
+                                        return ontyped.call(nearest(in_line, button_id));
+                                    }
+                                    MenuDir::Down if r + 1 < keys.len() => r + 1,
+                                    _ => return,
                                 };
-                                let to = to.and_then(|to| Some((to, keys.get(to)?)));
-                                if let Some((to, row)) = to {
-                                    let c = layer.across(pc, &keys[r], c, row);
-                                    ontyped.call(Typed::Go(key_id(to, c)));
-                                }
+                                let c = layer.across(pc, &keys[r], c, &keys[to]);
+                                ontyped.call(Typed::Go(Focus::On(key_id(to, c))));
                             },
                         }
                     }
@@ -392,6 +461,21 @@ pub(crate) fn Keyboard(
 /// What finds a key: its place, so the one under focus stays where it is as the layers swap.
 fn key_id(row: usize, col: usize) -> String {
     format!("key {row} {col}")
+}
+
+/// What finds a button of the keyboard row.
+fn button_id(i: usize) -> String {
+    format!("button {i}")
+}
+
+/// A step between the keyboard row and the digits, whose widths differ: to the nearest of the `n`
+/// targets there, which `id` names.
+fn nearest(n: usize, id: impl Fn(usize) -> String) -> Typed {
+    let of: Vec<String> = (0..n).map(id).collect();
+    Typed::Go(Focus::Nearest {
+        or: of[0].clone(),
+        of,
+    })
 }
 
 /// Where a card of keys stands, which says what it is made of.
@@ -516,6 +600,24 @@ impl Painter for Face {
         let keys = (self.shift, self.layer, self.lit);
         let corner = (self.layer.corner() * k) as f32;
         draw_key(canvas, ui, fonts, self.key, keys, rect, corner, k);
+    }
+}
+
+/// A button of the keyboard row, and whether it is on.
+#[derive(PartialEq)]
+struct ButtonFace {
+    button: RowButton,
+    lit: bool,
+}
+
+impl Painter for ButtonFace {
+    /// As wide as its name needs. It takes the height of its line.
+    fn measure(&self, fonts: &Fonts, k: f64, _: Option<f32>) -> (f32, f32) {
+        (row_button_w(fonts, &self.button, k) as f32, 0.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
+        draw_row_button(canvas, ui, fonts, &self.button, self.lit, rect, k);
     }
 }
 
@@ -668,6 +770,49 @@ mod tests {
         let typed = strikes(&mut keyed, &[Key::Ctrl, Key::Win, Key::Win]);
         assert_eq!(typed[2], Typed::Chord(win));
         assert!(keyed.lights(Key::Ctrl), "another one still waits");
+    }
+
+    /// The keyboard row and the keys have one Shift and one Ctrl. A key combination spends what waits, and
+    /// no other quick action does.
+    #[test]
+    fn the_keyboard_row_shares_the_modifiers() {
+        let button = |does| RowButton {
+            does,
+            name: String::new(),
+            sign: None,
+            off: false,
+            armed: false,
+        };
+        let [ctrl, f5] = [Key::Ctrl, Key::Named("f5")].map(|key| button(Does::Key(key)));
+        let combo = SlotId::Shortcut("s1".into());
+        let [stats, lock] = [&SlotId::Stats, &combo].map(|slot| button(Does::Action(slot.clone())));
+        let mut keyed = Keyed::default();
+        assert_eq!(keyed.press(&ctrl), Typed::Modifier);
+        assert!(keyed.lights(Key::Ctrl) && keyed.lights_button(&ctrl));
+        assert!(!keyed.lights_button(&f5));
+        let typed = Typed::Action(SlotId::Stats, Chord::default());
+        assert_eq!(keyed.press(&stats), typed);
+        assert!(keyed.lights_button(&ctrl), "it waits for a key");
+        let chord = Chord {
+            key: named("f5"),
+            ..CTRL
+        };
+        assert_eq!(keyed.press(&f5), Typed::Chord(chord));
+
+        keyed.strike(Key::Ctrl, true);
+        let off = RowButton {
+            off: true,
+            ..lock.clone()
+        };
+        let typed = Typed::Action(combo.clone(), Chord::default());
+        assert_eq!(keyed.press(&off), typed);
+        assert_eq!(keyed.press(&lock), Typed::Action(combo.clone(), CTRL));
+        assert!(!keyed.lights_button(&ctrl));
+        let armed = RowButton {
+            armed: true,
+            ..stats
+        };
+        assert!(keyed.lights_button(&armed));
     }
 
     /// In a field they are what they were: no key of them goes anywhere but into the text.

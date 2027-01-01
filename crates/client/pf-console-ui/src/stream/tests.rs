@@ -1,6 +1,7 @@
 //! The stream's UI, driven frame by frame on the CPU.
 
 use super::*;
+use crate::motionprobe::{Rules, DT};
 use crate::widgets::{Chord, ChordKey};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 use skia_safe::Contains as _;
@@ -336,7 +337,6 @@ fn a_notice_fades_out_where_its_host_ends_it() {
 /// rest.
 #[test]
 fn the_chrome_fades_by_the_rules() {
-    use crate::motionprobe::{Rules, DT};
     crate::textprobe::set_bare(true);
     let panel = stats("120 fps");
     let step = |rig: &mut Rig, rules: &mut Rules, (on, says): (bool, bool), k: f32| {
@@ -524,6 +524,291 @@ fn go(stream: &mut StreamUi, from: (usize, usize), to: (usize, usize)) {
     while at(stream) != to.1 {
         let dir = if at(stream) < to.1 { Right } else { Left };
         stream.menu(MenuEvent::Move(dir));
+    }
+}
+
+/// What the quick actions go by on a stream whose keyboard row has these `buttons`, ids of the settings.
+fn with_row(buttons: &[&str]) -> RingFacts {
+    let row = buttons.iter().map(|id| format!("{id:?}"));
+    let row = row.collect::<Vec<_>>().join(",");
+    RingFacts {
+        overlay_actions: format!(
+            r#"{{"v":2,"row":[{row}],"shortcuts":[
+                {{"id":"tasks","label":"Task Manager","keys":["ctrl","shift","escape"]}},
+                {{"id":"close","keys":["alt","f4"]}}]}}"#
+        ),
+        stats_tier: "Off".into(),
+        ..RingFacts::default()
+    }
+}
+
+/// Where the button `i` of the keyboard row was last drawn, px. `None`: there is none.
+fn button(stream: &StreamUi, i: usize) -> Option<skia_safe::Rect> {
+    let id = format!("button {i}");
+    let all = stream.keys.tree().stand();
+    all.iter().find(|n| n.1 == id).map(|n| n.2)
+}
+
+/// What has focus on the keyboard.
+fn focused(stream: &StreamUi) -> String {
+    stream.keys.tree().focused().expect("on a key").0
+}
+
+/// With no button the keyboard is as high as its keys. A row has it grow by one line, and what is said
+/// over it goes up by as much. On a low screen the line gets lower as the keys do.
+#[test]
+fn the_keyboard_row_takes_room_only_with_a_button() {
+    let at = |facts: Option<&RingFacts>, scale: f32| {
+        let mut rig = Rig::new();
+        let facts = StreamFacts {
+            notice: Some("This host can't type that character"),
+            ring: facts,
+            ..StreamFacts::new(SIZE, scale, rig.now)
+        };
+        rig.stream.keyboard(true);
+        while rig.step(&facts).is_some() {}
+        rig
+    };
+    let stands = |facts: Option<&RingFacts>| {
+        let rig = at(facts, 1.0);
+        let pill = rig.stream.chrome.painted()[0].bottom - 2;
+        (button(&rig.stream, 0), key(&rig.stream, 0, 0).top, pill)
+    };
+    let unedited = RingFacts::default();
+    let none = stands(None);
+    assert_eq!(none, (None, 458.0, 438));
+    for facts in [unedited, with_row(&[]), with_row(&["key:hyper"])] {
+        assert_eq!(stands(Some(&facts)), none);
+    }
+    let (row, digit, pill) = stands(Some(&with_row(&["key:f5"])));
+    let row = row.expect("a button");
+    assert_eq!((row.top, row.bottom), (406.0, 452.0));
+    assert_eq!((digit, pill), (458.0, 438 - 52));
+
+    let low = at(Some(&with_row(&["key:f5"])), 2.6);
+    let row = button(&low.stream, 0).expect("a button");
+    let digit = key(&low.stream, 0, 0);
+    assert!(row.top > 0.0 && row.bottom < digit.top, "{row:?}");
+    assert!((row.height() - digit.height()).abs() <= 1.0 && row.height() < 46.0 * 2.6);
+}
+
+/// Up from a digit goes to the nearest button and Down to the nearest digit, on every page. The line
+/// stops at its ends, and a button that was out of view scrolls in whole. The keyboard opens on a key.
+#[test]
+fn a_controller_walks_the_keyboard_row() {
+    use MenuDir::{Down, Left, Right, Up};
+    let mut rig = Rig::new();
+    let ids: Vec<String> = (1..=14).map(|n| format!("key:f{n}")).collect();
+    let row = with_row(&ids.iter().map(|id| &**id).collect::<Vec<_>>());
+    let facts = StreamFacts {
+        ring: Some(&row),
+        ..StreamFacts::new(SIZE, 1.0, rig.now)
+    };
+    rig.stream.keyboard(true);
+    let rest = |rig: &mut Rig| while rig.step(&facts).is_some() {};
+    let steps = |rig: &mut Rig, dirs: &[MenuDir]| {
+        for dir in dirs {
+            rig.stream.menu(MenuEvent::Move(*dir));
+            rest(rig);
+        }
+        focused(&rig.stream)
+    };
+    rest(&mut rig);
+    assert_eq!(focused(&rig.stream), "key 1 0");
+    assert_eq!(steps(&mut rig, &[Up, Right, Right, Up]), "button 2");
+    assert_eq!(steps(&mut rig, &[Down]), "key 0 2");
+    assert_eq!(steps(&mut rig, &[Up, Left, Left, Left, Left]), "button 0");
+    assert_eq!(steps(&mut rig, &[Up]), "button 0", "nothing is over it");
+
+    let (first, last) = (key(&rig.stream, 0, 0), key(&rig.stream, 0, 9));
+    let out = button(&rig.stream, 13).expect("drawn or not");
+    assert!(out.left > last.right, "{out:?}");
+    assert_eq!(steps(&mut rig, &[Right; 20]), "button 13");
+    let shown = button(&rig.stream, 13).expect("a button");
+    assert_eq!(shown.right, last.right, "the end of the line");
+    assert!(button(&rig.stream, 0).expect("a button").right < first.left);
+    assert_eq!(steps(&mut rig, &[Down]), "key 0 9");
+    let stays = button(&rig.stream, 13);
+    assert_eq!(stays, Some(shown), "the line stays where it was");
+    assert_eq!(steps(&mut rig, &[Up]), "button 13");
+
+    // The symbols, the special keys and the letters have the same line over the same digits, and so do
+    // the accents.
+    steps(&mut rig, &[Left; 13]);
+    let at = button(&rig.stream, 0);
+    for next in [0, 0, 0, 1] {
+        assert_eq!(steps(&mut rig, &[Down]), "key 0 0");
+        go(&mut rig.stream, (0, 0), (4, next));
+        rig.stream.menu(MenuEvent::Confirm);
+        go(&mut rig.stream, (4, next), (0, 0));
+        assert_eq!(steps(&mut rig, &[Up]), "button 0");
+        assert_eq!(button(&rig.stream, 0), at);
+    }
+
+    rig.stream.menu(MenuEvent::Back);
+    rest(&mut rig);
+    rig.stream.keyboard(true);
+    rest(&mut rig);
+    assert_eq!(focused(&rig.stream), "key 0 0", "the last key");
+}
+
+/// A key of the row goes down and up as a key of the keyboard does, with the modifiers that wait, and
+/// those of the row are the keyboard's.
+#[test]
+fn a_button_of_the_row_is_a_key_of_the_host() {
+    use MenuEvent::{Confirm, Move};
+    let mut rig = Rig::new();
+    let row = with_row(&["key:control", "key:F5", "key:shift"]);
+    let facts = StreamFacts {
+        ring: Some(&row),
+        ..StreamFacts::new(SIZE, 1.0, rig.now)
+    };
+    rig.stream.keyboard(true);
+    while rig.step(&facts).is_some() {}
+    let stream = &mut rig.stream;
+    (0..2).for_each(|_| _ = stream.menu(Move(MenuDir::Up)));
+    stream.menu(Confirm);
+    assert!(typed(stream).is_empty(), "it waits");
+    stream.menu(Move(MenuDir::Right));
+    let refresh = Chord {
+        ctrl: true,
+        ..named("f5")
+    };
+    stream.press(Confirm);
+    assert_eq!(typed(stream), [KeyMsg::Down(refresh)]);
+    stream.release(Confirm);
+    assert_eq!(typed(stream), [KeyMsg::Up]);
+    stream.menu(Confirm);
+    assert_eq!(typed(stream), tap(named("f5")), "Ctrl is spent");
+
+    stream.menu(Move(MenuDir::Right));
+    stream.menu(Confirm);
+    (0..2).for_each(|_| _ = stream.menu(Move(MenuDir::Down)));
+    stream.menu(Confirm);
+    let capital = typed(stream);
+    assert!(
+        matches!(capital[..], [KeyMsg::Type(c)] if c.is_uppercase()),
+        "{capital:?}"
+    );
+}
+
+/// A quick action of the row runs as on the ring, which stays closed: a key combination goes out with
+/// the modifiers that wait, a destructive action waits for a second press, and one that can't run says
+/// why. What the ring says stands in the pill over the keyboard for two seconds.
+#[test]
+fn a_button_of_the_row_runs_a_quick_action() {
+    use pf_client_core::ring::RingCommand::{CycleStats, EndStream, Keyboard, Shortcut};
+    use MenuEvent::{Confirm, Move};
+    let mut rig = Rig::new();
+    let ids = ["shortcut:tasks", "end_stream", "mic", "stats", "keyboard"];
+    let row = with_row(&[&["key:alt"][..], &ids].concat());
+    let facts = StreamFacts {
+        ring: Some(&row),
+        ..StreamFacts::new(SIZE, 1.0, rig.now)
+    };
+    rig.stream.keyboard(true);
+    while rig.step(&facts).is_some() {}
+    rig.stream.menu(Move(MenuDir::Up));
+    rig.stream.menu(Move(MenuDir::Up));
+    let press = |rig: &mut Rig, steps: usize| {
+        (0..steps).for_each(|_| _ = rig.stream.menu(Move(MenuDir::Right)));
+        rig.stream.menu(Confirm);
+        assert!(!rig.stream.ring.open() && typed(&mut rig.stream).is_empty());
+        rig.step(&facts);
+        let says = rig.stream.ring.says().map(String::from);
+        let quiet = rig.stream.chrome.painted().is_empty();
+        assert!(says.is_none() || !quiet, "the pill has it");
+        (rig.stream.ring.take_command(), says)
+    };
+    assert_eq!(press(&mut rig, 0), (None, None), "Alt waits");
+    let keys = ["alt", "ctrl", "shift", "escape"].map(String::from);
+    let tasks = Shortcut(keys.to_vec());
+    assert_eq!(press(&mut rig, 1), (Some(tasks), None));
+    let confirm = pf_l10n::client::ring_end_stream_confirm().to_owned();
+    assert_eq!(press(&mut rig, 1), (None, Some(confirm.clone())));
+    assert_eq!(press(&mut rig, 0), (Some(EndStream), None));
+    assert_eq!(press(&mut rig, 0), (None, Some(confirm.clone())));
+    rig.after(&facts, 4.0);
+    assert_eq!(rig.stream.ring.says(), None);
+    assert!(rig.stream.chrome.painted().is_empty(), "the pill is gone");
+    assert_eq!(press(&mut rig, 0), (None, Some(confirm)), "armed anew");
+
+    let off = pf_l10n::client::ring_mic_unavailable().to_owned();
+    assert_eq!(press(&mut rig, 1), (None, Some(off)));
+    let (stats, says) = press(&mut rig, 1);
+    assert_eq!(stats, Some(CycleStats));
+    assert!(says.is_some_and(|says| says.ends_with("Off")));
+    assert_eq!(press(&mut rig, 1).0, Some(Keyboard));
+}
+
+/// A finger's drag across the row scrolls it and presses nothing, and its tap leaves the row where it
+/// is: a second tap there finds the same button. A drag on the keys moves nothing.
+#[test]
+fn a_finger_scrolls_the_keyboard_row() {
+    use pf_client_core::console::PointerButton::Primary;
+    use pf_client_core::ring::RingCommand::EndStream;
+    let mut rig = Rig::new();
+    let mut ids = vec!["shortcut:tasks"; 6];
+    ids.extend(["end_stream", "key:f5"]);
+    let row = with_row(&ids);
+    let facts = StreamFacts {
+        ring: Some(&row),
+        ..StreamFacts::new(SIZE, 1.0, rig.now)
+    };
+    rig.stream.keyboard(true);
+    let rest = |rig: &mut Rig| while rig.step(&facts).is_some() {};
+    rest(&mut rig);
+    let drag = |rig: &mut Rig, (x, y): (f32, f32), by: f32| {
+        let (button, touch) = (Primary, true);
+        let down = PointerInput::Down {
+            x,
+            y,
+            button,
+            touch,
+        };
+        rig.stream.pointer(down);
+        for i in 1..=10 {
+            let x = x + by * i as f32 / 10.0;
+            rig.stream.pointer(PointerInput::Move { x, y });
+            rig.step(&facts);
+        }
+        (0..20).for_each(|_| _ = rig.step(&facts));
+        let x = x + by;
+        rig.stream.pointer(PointerInput::Up { x, y, button });
+        rest(rig);
+        button_left(&rig.stream)
+    };
+    fn button_left(stream: &StreamUi) -> f32 {
+        button(stream, 0).expect("a button").left
+    }
+    let start = button_left(&rig.stream);
+    let y = button(&rig.stream, 0).expect("a button").center_y();
+    let moved = drag(&mut rig, (700.0, y), -200.0);
+    assert!(moved < start - 150.0, "{start} {moved}");
+    assert_eq!(drag(&mut rig, (700.0, y + 150.0), 200.0), moved);
+    assert_eq!(drag(&mut rig, (700.0, y), -900.0), {
+        let last = button(&rig.stream, 7).expect("a button").right;
+        assert_eq!(last, key(&rig.stream, 0, 9).right);
+        button_left(&rig.stream)
+    });
+    assert!(typed(&mut rig.stream).is_empty() && rig.stream.ring.take_command().is_none());
+    assert_eq!(focused(&rig.stream), "key 1 0");
+
+    let end = button(&rig.stream, 6).expect("a button");
+    for fires in [None, Some(EndStream)] {
+        drag(&mut rig, (end.center_x(), y), 0.0);
+        assert_eq!(rig.stream.ring.take_command(), fires);
+        assert_eq!(button(&rig.stream, 6), Some(end));
+    }
+
+    // A mouse that crosses the keys, or turns its wheel there, moves no focus from the row.
+    let (x, y) = (end.center_x(), y + 150.0);
+    for input in [
+        PointerInput::Move { x, y },
+        PointerInput::Wheel { x, y, dy: 1.0 },
+    ] {
+        rig.stream.pointer(input);
+        assert_eq!(focused(&rig.stream), "button 6", "{input:?}");
     }
 }
 
@@ -873,31 +1158,66 @@ fn the_keyboard_moves_to_the_other_edge() {
     );
 }
 
+/// The next frame of the keyboard by the rules of motion, for a stream whose quick actions go by `ring`.
+/// `false`: nothing asks for one.
+fn by_the_rules(rig: &mut Rig, rules: &mut Rules, k: f32, ring: Option<&RingFacts>) -> bool {
+    crate::render::frame_begins();
+    rig.now += Duration::from_secs_f64(DT);
+    let facts = StreamFacts {
+        ring,
+        ..StreamFacts::new(SIZE, k, rig.now)
+    };
+    if !rig.stream.set(&facts, None, &rig.ui, &rig.fonts) {
+        return false;
+    }
+    let mut off = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
+    rig.stream.frame(off.canvas(), None, &rig.ui, &rig.fonts);
+    let tree = rig.stream.keys.tree();
+    let stands = tree.stand().into_iter();
+    let mut broken = rules.frame(stands.map(|(n, id, rect, o)| (format!("{id} {n}"), rect, o)));
+    let on = tree.focused().filter(|_| tree.has_plate());
+    broken.extend(rules.plate(on, tree.plate_busy()));
+    assert!(broken.is_empty(), "{broken:?}");
+    true
+}
+
+/// The keyboard row comes and goes with the tray, and scrolls to the button that has focus, by the same
+/// rules. Under Reduce Motion it is there at once, as every scroll but a carousel is.
+#[test]
+fn the_keyboard_row_moves_by_the_rules() {
+    use MenuDir::{Down, Left, Right, Up};
+    const K: f32 = 1.35;
+    crate::textprobe::set_bare(true);
+    let row = with_row(&["shortcut:tasks"; 9]);
+    let mut rig = Rig::new();
+    let mut rules = Rules::new(f64::from(K), false, 0.5);
+    let mut act = |ev: Option<MenuEvent>, ms: usize| {
+        rules.acted();
+        match ev {
+            Some(ev) => _ = rig.stream.menu(ev),
+            None => rig.stream.keyboard(!rig.stream.typing()),
+        }
+        (0..ms).for_each(|_| _ = by_the_rules(&mut rig, &mut rules, K, Some(&row)));
+    };
+    // Each act comes before the last one is at rest: the first frame after a rest is a longer one.
+    act(None, 300);
+    for dir in [Up, Up, Right, Right, Right, Right, Right, Left, Down, Up] {
+        act(Some(MenuEvent::Move(dir)), 150);
+    }
+    for ms in [100, 300, 800] {
+        act(None, ms);
+    }
+    crate::textprobe::set_bare(false);
+}
+
 /// The tray comes from under the picture and goes back there, the plate goes from key to key, and each
 /// turns round on its way, by the rules of motion and under Reduce Motion too. So it does as the tray
 /// goes to the other edge.
 #[test]
 fn the_keyboard_moves_by_the_rules() {
-    use crate::motionprobe::{Rules, DT};
     use MenuDir::{Down, Left, Right, Up};
     crate::textprobe::set_bare(true);
-    let step = |rig: &mut Rig, rules: &mut Rules, k: f32| {
-        crate::render::frame_begins();
-        rig.now += Duration::from_secs_f64(DT);
-        let facts = StreamFacts::new(SIZE, k, rig.now);
-        if !rig.stream.set(&facts, None, &rig.ui, &rig.fonts) {
-            return false;
-        }
-        let mut off = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
-        rig.stream.frame(off.canvas(), None, &rig.ui, &rig.fonts);
-        let tree = rig.stream.keys.tree();
-        let stands = tree.stand().into_iter();
-        let mut broken = rules.frame(stands.map(|(n, id, rect, o)| (format!("{id} {n}"), rect, o)));
-        let on = tree.focused().filter(|_| tree.has_plate());
-        broken.extend(rules.plate(on, tree.plate_busy()));
-        assert!(broken.is_empty(), "{broken:?}");
-        true
-    };
+    let step = |rig: &mut Rig, rules: &mut Rules, k: f32| by_the_rules(rig, rules, k, None);
     for (k, reduced) in [(1.35, false), (0.9, false), (1.0, true)] {
         for ms in [50, 100, 200, 300] {
             let mut rig = Rig::new();
@@ -1047,4 +1367,18 @@ fn dump_stream_keyboard() {
     go(&mut stream, (4, 0), (2, 8));
     stream.menu(Confirm);
     shot(&mut stream, "stream-keyboard-6-keys-at-the-head");
+
+    let mut stream = StreamUi::default();
+    stream.keyboard(true);
+    let row = [
+        "shortcut:tasks",
+        "shortcut:close",
+        "stats",
+        "stream_mute",
+        "host:power.sleep",
+        "key:f5",
+        "key:escape",
+    ];
+    stream.ring.set_facts(&with_row(&row));
+    shot(&mut stream, "stream-keyboard-7-row");
 }

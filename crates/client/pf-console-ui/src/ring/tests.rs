@@ -317,6 +317,70 @@ fn a_modifier_alone_is_a_key_combination_the_ring_sends() {
     );
 }
 
+/// The keyboard row shows each action as the ring has it: its icon, or its name where that has none,
+/// and whether it can run. What `key_vk` does not know is no button, and a row nobody edited has none.
+#[test]
+fn the_keyboard_row_has_the_looks_of_the_ring() {
+    let mut r = Ring::new();
+    r.set_facts(&facts());
+    assert!(r.row().is_empty());
+    let on = |muted: bool| RingFacts {
+        overlay_actions: r#"{"v":2,
+            "row":["shortcut:s1","shortcut:s2","mic","end_game","host:rgb","key:Esc","key:hyper"],
+            "shortcuts":[{"id":"s1","label":"Lock","keys":["win","l"]},
+                         {"id":"s2","keys":["alt","tab"]}]}"#
+            .into(),
+        mic_muted: muted,
+        ..facts()
+    };
+    r.set_facts(&on(false));
+    r.state.slots.offered = vec![menu::action("rgb", "Lights", true)];
+    let row = r.row();
+    let names: Vec<_> = row.iter().map(|b| (&*b.name, b.sign.is_some())).collect();
+    let mic = c::ring_mic();
+    let end = c::ring_end_game();
+    let want = [
+        ("Lock", false),
+        ("Alt+Tab", false),
+        (mic, true),
+        (end, true),
+        ("Lights", false),
+        ("Esc", false),
+    ];
+    assert_eq!(names, want);
+    assert!(row.iter().all(|b| b.off == (b.name == end)));
+    r.set_facts(&on(true));
+    assert_ne!(r.row()[2].sign, row[2].sign, "a muted mic is struck out");
+
+    let rgb = SlotId::Host("rgb".into());
+    r.fire(&rgb, std::iter::empty());
+    assert!(r.row()[4].armed && r.take_cmds().is_empty() && r.says().is_some());
+    r.fire(&rgb, std::iter::empty());
+    assert!(!r.row()[4].armed && r.take_cmds().len() == 1 && !r.open());
+}
+
+/// A modifier that a key combination has itself goes down once.
+#[test]
+fn a_key_combination_goes_out_with_the_modifiers_that_wait() {
+    let mut r = Ring::new();
+    r.set_facts(&RingFacts {
+        overlay_actions: r#"{"v":2,"shortcuts":[{"id":"s1","keys":["control","escape"]}]}"#.into(),
+        ..facts()
+    });
+    let slot = SlotId::Shortcut("s1".into());
+    for (with, keys) in [
+        (&[][..], &["control", "escape"][..]),
+        (
+            &["ctrl", "alt", "shift"],
+            &["alt", "shift", "control", "escape"],
+        ),
+    ] {
+        r.fire(&slot, with.iter().copied());
+        let keys = keys.iter().map(|key| key.to_string()).collect();
+        assert_eq!(r.take_command(), Some(RingCommand::Shortcut(keys)));
+    }
+}
+
 /// The sheet lists End game only while a game this device launched is on the stream;
 /// firing it arms first, then asks for exactly that title.
 #[test]

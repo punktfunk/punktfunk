@@ -11,6 +11,7 @@ use crate::render::Input;
 use crate::screens::{Device, Focus, Outbox, TextEntry};
 use crate::widgets::{type_text, Entry, RowSpec};
 use pf_client_core::menu_nav::MenuPulse;
+use pf_client_core::overlay_actions::SlotId;
 use punktfunk_core::quic::v2::msg::Zeroizing;
 
 /// An open text field: what it takes, and who types into it.
@@ -36,6 +37,9 @@ pub(crate) enum Typed {
     Modifier,
     /// Keys for the host of a stream.
     Chord(Chord),
+    /// A quick action of the keyboard row, and the modifiers that a key combination goes out with besides
+    /// its own.
+    Action(SlotId, Chord),
     /// The keyboard of a stream goes to the other edge of the screen.
     Flip,
     /// Text from a keyboard of the platform, or a whole word from an input method.
@@ -47,8 +51,8 @@ pub(crate) enum Typed {
     /// Return or Escape on a hardware keyboard. It closes the field too, and there a screen may send
     /// focus on to the row that acts, so that the next Return does.
     Return,
-    /// A step up or down goes to the key called this.
-    Go(String),
+    /// A step up or down goes to this key.
+    Go(Focus),
 }
 
 impl Typed {
@@ -146,12 +150,12 @@ impl Typing {
                 type_text(text, &typed, admits);
                 (Entry::Stay, None)
             }
-            Typed::Chord(_) | Typed::Flip => (Entry::Stay, None),
+            Typed::Chord(_) | Typed::Action(..) | Typed::Flip => (Entry::Stay, None),
             Typed::Delete => struck(text.pop().is_some()),
             Typed::Done => (Entry::Done, Some(MenuPulse::Confirm)),
             Typed::Close | Typed::Return => (Entry::Close, Some(MenuPulse::Back)),
-            Typed::Go(key) => {
-                fx.focus = Some(Focus::On(key));
+            Typed::Go(to) => {
+                fx.focus = Some(to);
                 (Entry::Stay, Some(MenuPulse::Move))
             }
         }

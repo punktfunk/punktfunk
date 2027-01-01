@@ -6,7 +6,8 @@
 //! what comes and goes, for how long, and what moves on the way is here.
 //!
 //! Four things lie over each other: the chrome ([`chrome::HudView`]), the ring and the console's
-//! keyboard ([`keys::Keys`]), each a tree of components, and the console's map.
+//! keyboard ([`keys::Keys`]), each a tree of components, and the console's map. The keyboard row's
+//! quick actions are the ring's, and what the ring has to say of them stands in the chrome's pill.
 
 pub(crate) mod chrome;
 mod keys;
@@ -74,7 +75,7 @@ pub struct StreamFacts<'a> {
     pub split: bool,
     /// The stream takes another size, and the picture is stretched until it has it.
     pub resizing: bool,
-    /// Read only while the ring is up.
+    /// What the quick actions go by. Read only while the ring or the console's keyboard is up.
     pub ring: Option<&'a RingFacts>,
 }
 
@@ -260,18 +261,29 @@ impl StreamUi {
     /// while that is up, else the ring while it is open. It is over at once, for a source that does not
     /// say when a button comes up.
     pub fn menu(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
-        match self.typing() {
-            true => self.keys.menu(ev),
-            false => self.ring.menu(ev),
+        if !self.typing() {
+            return self.ring.menu(ev);
         }
+        let pulse = self.keys.menu(ev);
+        self.run_picked();
+        pulse
     }
 
     /// The same from a source that does say it, with [`Self::release`]. A key of the console's keyboard
     /// stays down on the host until then, and the host repeats it.
     pub fn press(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
-        match self.typing() {
-            true => self.keys.press(ev),
-            false => self.ring.menu(ev),
+        if !self.typing() {
+            return self.ring.menu(ev);
+        }
+        let pulse = self.keys.press(ev);
+        self.run_picked();
+        pulse
+    }
+
+    /// Runs the quick actions that were picked on the keyboard row, the way the ring runs its own.
+    fn run_picked(&mut self) {
+        while let Some((slot, with)) = self.keys.take_action() {
+            self.ring.fire(&slot, with.modifiers());
         }
     }
 
@@ -290,10 +302,12 @@ impl StreamUi {
         }
         let (ring, keys, k) = (&mut self.ring, &mut self.keys, f64::from(self.scale));
         let now = self.clock.map_or(0.0, |clock| clock.1);
-        self.touch.feed(input, k, now, |p| match typing {
+        let taken = self.touch.feed(input, k, now, |p| match typing {
             true => keys.pointer(p),
             false => ring.pointer(p),
-        })
+        });
+        self.run_picked();
+        taken
     }
 
     /// Drops the finger on the ring or the keyboard. Something else takes the pointer now, and no
@@ -305,7 +319,7 @@ impl StreamUi {
 
     /// Brings the picture to `facts`, with `map` over all of it, in the look `ui`. Answers whether it
     /// has to be drawn again: then a [`Self::frame`] follows with the same `map`, `ui` and `fonts`.
-    /// While nothing changed this copies no text, lays nothing out and draws nothing.
+    /// While nothing changed this lays nothing out and draws nothing.
     pub fn set(
         &mut self,
         facts: &StreamFacts,
@@ -325,8 +339,18 @@ impl StreamUi {
         } else if !self.ring.open() {
             self.let_go();
         }
+        if let Some(facts) = facts.ring {
+            self.ring.set_facts(facts);
+        }
+        self.ring.tick_at(now);
+        // The ring has its own place for what it says, and only the keyboard row needs the pill.
+        let mut answer = None;
+        if self.typing() {
+            self.keys.buttons = self.ring.row();
+            answer = self.ring.says();
+        }
         let stays = |until: Instant| until.saturating_duration_since(now) > TAIL;
-        let said = facts.notice.or(facts.hint);
+        let said = answer.or(facts.notice).or(facts.hint);
         // What has its place while it would fade ends it: it does not come back half faded.
         let ends = |until: &Instant| now < *until && (said.is_none() || stays(*until));
         self.exit_until = self.exit_until.filter(ends);
@@ -340,10 +364,6 @@ impl StreamUi {
             true => self.players.shown(now),
             false => (&[][..], 0.0, false),
         };
-        if let Some(facts) = facts.ring {
-            self.ring.set_facts(facts);
-        }
-        self.ring.tick_at(now);
         // What is said at the foot stands clear of the keyboard there.
         let pill_air = match self.keys.over_foot() {
             0.0 => facts.pill_air,

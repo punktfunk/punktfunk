@@ -7,7 +7,7 @@ use crate::platform::Platform;
 use crate::screens::Focus;
 use crate::theme::Type;
 use crate::view::kit::{Keyboard, Typed, Typing};
-use crate::widgets::{key_rows, permits, Charset, Entry, Key, Layer};
+use crate::widgets::{key_rows, permits, Charset, Does, Entry, Key, Layer, RowButton};
 
 #[derive(Debug)]
 enum Msg {
@@ -25,6 +25,7 @@ struct Form {
     line: bool,
     /// The open field's row has no caret.
     bare: bool,
+    buttons: Vec<RowButton>,
     saved: usize,
 }
 
@@ -104,7 +105,12 @@ impl ScreenState for Form {
 }
 
 #[component]
-fn Fields(rows: Vec<RowSpec>, typing: Option<Typing>, line: bool) -> Element {
+fn Fields(
+    rows: Vec<RowSpec>,
+    typing: Option<Typing>,
+    line: bool,
+    buttons: Vec<RowButton>,
+) -> Element {
     rsx! {
         if line {
             column { yields: true,
@@ -118,7 +124,7 @@ fn Fields(rows: Vec<RowSpec>, typing: Option<Typing>, line: bool) -> Element {
             onpick: |i| send(Msg::Pick(i)),
             ontyped: |typed| send(Msg::Typed(typed)),
         }
-        Keyboard { rows, typing, ontyped: |typed| send(Msg::Typed(typed)) }
+        Keyboard { rows, typing, buttons, ontyped: |typed| send(Msg::Typed(typed)) }
     }
 }
 
@@ -131,6 +137,7 @@ impl Drawn for Form {
             rows: self.rows(),
             typing: self.open.map(|(_, typing)| typing),
             line: self.line,
+            buttons: self.buttons.clone(),
         }
     }
 }
@@ -721,6 +728,32 @@ fn without_a_field_it_is_the_keys_alone() {
     let (alone, without) = keys(true);
     assert_eq!((alone.len(), without), (46, with - 1));
     assert_eq!(alone, under);
+}
+
+/// The keyboard row is for the host of a stream: a field shows none on any page, nor does a PIN.
+#[test]
+fn a_field_never_shows_the_keyboard_row() {
+    for (field, pages) in [(NAME, 3), (PIN, 1)] {
+        let mut bed = open(field);
+        let high = |bed: &mut Fields_| bed.place("key 0 0").top;
+        let was = high(&mut bed);
+        bed.screen.state_mut().buttons = vec![RowButton {
+            does: Does::Key(Key::Named("f5")),
+            name: "F5".into(),
+            sign: None,
+            off: false,
+            armed: false,
+        }];
+        for _ in 0..pages {
+            bed.settle();
+            assert!(bed.screen.tree().rect("button 0").is_none());
+            assert_eq!(high(&mut bed), was);
+            if pages > 1 {
+                bed.to(4, 0);
+                bed.ok();
+            }
+        }
+    }
 }
 
 /// The row leaves its cell for the place over the keys and goes back there, the tray comes from

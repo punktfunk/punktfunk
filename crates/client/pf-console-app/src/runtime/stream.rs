@@ -1609,7 +1609,8 @@ mod tests {
     }
 
     /// A finger on the console's screen types on the keyboard over the stream: a tap on a key, one held
-    /// on Delete for as long as it stays, and one beside the keys puts them away. The ring has none.
+    /// on Delete for as long as it stays, and one beside the keys puts them away. A button of the keyboard
+    /// row is a key, or runs its quick action where a pick on the ring comes from. The ring has no finger.
     #[test]
     fn a_finger_types_into_the_host() {
         const SIZE: (u32, u32) = (1280, 720);
@@ -1643,11 +1644,11 @@ mod tests {
 
         ui.keyboard(true);
         runs(&mut ui);
-        // The keys stand on 602 by 266 px in the middle of the foot. A place there, in tenths of the one
+        // The keys stand on 602 by 270 px in the middle of the foot. A place there, in tenths of the one
         // and rows of the other.
         let place = |across: f32, row: f32| {
             let x = 640.0 + 602.0 * (across / 10.0 - 0.5);
-            let y = 720.0 - 266.0 + 266.0 * (row + 0.5) / 5.0;
+            let y = 720.0 - 270.0 + 270.0 * (row + 0.5) / 5.0;
             Some((x / 1280.0, y / 720.0))
         };
         touches(&mut ui, place(2.5, 1.0));
@@ -1665,6 +1666,26 @@ mod tests {
         assert!(ui.typing());
         touches(&mut ui, None);
         assert!(!ui.typing() && sent(&mut ui).is_empty());
+
+        ui.ring.set_facts(&RingFacts {
+            overlay_actions: r#"{"v":2,"row":["key:f5","end_stream"]}"#.into(),
+            ..RingFacts::default()
+        });
+        ui.keyboard(true);
+        runs(&mut ui);
+        // The row is as high as a key, over the digits. Its second button is as wide as one.
+        let button = |i: f32| Some(((374.0 + 59.0 * i) / 1280.0, 429.0 / 720.0));
+        touches(&mut ui, button(0.0));
+        touches(&mut ui, None);
+        let f5 = [InputKind::KeyDown, InputKind::KeyUp].map(|kind| (kind, 0x74));
+        assert_eq!(sent(&mut ui), f5);
+        for fires in [None, Some(RingCommand::EndStream)] {
+            touches(&mut ui, button(1.0));
+            touches(&mut ui, None);
+            assert_eq!(ui.ring.take_command(), fires);
+        }
+        assert!(ui.typing() && !ui.ring.open() && sent(&mut ui).is_empty());
+        ui.keyboard(false);
 
         ui.ring.input(RingInput::Toggle { x: 640.0, y: 360.0 });
         runs(&mut ui);

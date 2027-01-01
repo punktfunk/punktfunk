@@ -4,16 +4,19 @@
 //! down and come up again. It stands without a field, for the host has that, and it stays until the
 //! person puts it away. The last key, the layer and Shift stay the keyboard's own while it is down,
 //! and the next time it comes up it has them. The edge it stands at it keeps until the stream ends.
+//!
+//! The quick actions of the keyboard row are the ring's: [`Keys::take_action`] hands them on.
 
 use crate::pointer::{Pointer, PointerKind};
-use crate::render::Tree;
+use crate::render::{Fire, Tree};
 use crate::screens::{Focus, Outbox};
 use crate::theme::{size, Fonts, Frame};
 use crate::view::kit::{keys_h, Keyboard, Typed, Typing};
 use crate::view::prelude::*;
 use crate::view::Host;
-use crate::widgets::{KeyMsg, Layer};
+use crate::widgets::{Chord, KeyMsg, Layer, RowButton};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use pf_client_core::overlay_actions::SlotId;
 use skia_safe::{Canvas, IRect, Rect};
 use std::cell::Ref;
 use std::collections::VecDeque;
@@ -32,6 +35,8 @@ pub(super) enum By {
 struct State {
     up: bool,
     typed: VecDeque<KeyMsg>,
+    /// The quick actions that were picked, and the modifiers that waited for a key combination.
+    picked: VecDeque<(SlotId, Chord)>,
     /// What holds the keys that are down on the host, as far as `typed` goes.
     down: Option<By>,
     /// It stands at the head of the screen, off what a game has at the foot.
@@ -51,10 +56,14 @@ impl State {
                 self.typed.push_back(KeyMsg::Down(chord));
                 self.down = Some(by);
             }
+            Typed::Action(slot, with) => {
+                self.lift();
+                self.picked.push_back((slot, with));
+            }
             Typed::Flip => self.head = !self.head,
             Typed::Modifier | Typed::Delete | Typed::Text(_) => {}
-            Typed::Go(key) => {
-                fx.focus = Some(Focus::On(key));
+            Typed::Go(to) => {
+                fx.focus = Some(to);
                 return Some(MenuPulse::Move);
             }
             Typed::Done | Typed::Close | Typed::Return => {
@@ -75,6 +84,8 @@ impl State {
 }
 
 pub(super) struct Keys {
+    /// The keyboard row.
+    pub(super) buttons: Vec<RowButton>,
     state: State,
     host: Host<ViewProps>,
 }
@@ -85,6 +96,7 @@ impl Keys {
         // The ring's focus plate is none that this one's could come from.
         host.tree().land_in_place();
         Keys {
+            buttons: Vec::new(),
             state: State::default(),
             host,
         }
@@ -105,7 +117,10 @@ impl Keys {
     /// How high it stands over the foot of the screen, design units.
     pub(super) fn over_foot(&self) -> f32 {
         match self.up() && !self.state.head {
-            true => keys_h(Layer::Letters, true, size::KEY_H) as f32,
+            true => {
+                let buttons = !self.buttons.is_empty();
+                keys_h(Layer::Letters, true, buttons, size::KEY_H) as f32
+            }
             false => 0.0,
         }
     }
@@ -119,6 +134,11 @@ impl Keys {
         self.state.typed.pop_front()
     }
 
+    /// The next quick action that was picked, for [`crate::ring::Ring::fire`].
+    pub(super) fn take_action(&mut self) -> Option<(SlotId, Chord)> {
+        self.state.picked.pop_front()
+    }
+
     /// Nothing that was typed is for whoever comes next.
     pub(super) fn end(&mut self) {
         self.show(false);
@@ -130,6 +150,7 @@ impl Keys {
         ViewProps {
             up: self.up(),
             head,
+            buttons: self.buttons.clone(),
         }
     }
 
@@ -162,12 +183,15 @@ impl Keys {
         }
     }
 
-    /// Everything is for the keyboard, bar the drags that it has no use for, and the long presses of a
-    /// key that types text: a press beside it puts it away.
+    /// Everything is for the keyboard, bar the drags that start beside the keyboard row, and the long
+    /// presses of what has no key go down: a press beside the keyboard puts it away.
     pub(super) fn pointer(&mut self, p: Pointer) -> bool {
         match p.kind {
             PointerKind::PanStart { .. } | PointerKind::Pan { .. } | PointerKind::Fling { .. } => {
-                return false
+                let (props, state, mut fx) = (self.props(), &mut self.state, Outbox::default());
+                let step = |typed, fx: &mut Outbox| state.step(By::Pointer, typed, fx);
+                let drag = |tree: &mut Tree, fire: Fire| tree.pan(p, fire);
+                return self.host.act(props, drag, &mut fx, step);
             }
             PointerKind::Back => drop(self.menu(MenuEvent::Back)),
             PointerKind::LongPress => {
@@ -200,11 +224,14 @@ impl Keys {
 
     /// Focus goes to the key that the keyboard asks for.
     fn follow(&mut self, by: By, mut fx: Outbox) {
-        if let Some(Focus::On(key)) = fx.focus.take() {
-            let state = &mut self.state;
-            let step = |typed, fx: &mut Outbox| state.step(by, typed, fx);
-            self.host.focus(&key, &mut fx, step);
-        }
+        let key = match fx.focus.take() {
+            Some(Focus::On(key)) => key,
+            Some(Focus::Nearest { of, or }) => self.host.tree().across(&of).unwrap_or(or),
+            Some(Focus::Refused(_)) | None => return,
+        };
+        let state = &mut self.state;
+        let step = |typed, fx: &mut Outbox| state.step(by, typed, fx);
+        self.host.focus(&key, &mut fx, step);
     }
 
     /// Brings the picture to the state, for a stream of `size` px. Answers whether [`Self::draw`] would
@@ -270,11 +297,11 @@ fn room((width, height): (u32, u32)) -> Rect {
 }
 
 #[component]
-fn View(up: bool, head: bool) -> Element {
+fn View(up: bool, head: bool, buttons: Vec<RowButton>) -> Element {
     let typing = up.then(Typing::host);
     rsx! {
         column { grow: !head }
-        Keyboard { rows: Vec::new(), typing, head, ontyped: |typed: Typed| send(typed) }
+        Keyboard { rows: Vec::new(), typing, head, buttons, ontyped: |typed: Typed| send(typed) }
         column { grow: head }
     }
 }
