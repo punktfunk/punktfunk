@@ -111,12 +111,12 @@ fn ask_then_connect(
     let (ctx2, ss, st) = (ctx.clone(), set_screen.clone(), set_status.clone());
     profiles::then_connect(
         ctx,
-        target,
         record,
         pin,
         set_screen,
         set_status,
-        move |profile, unlock| {
+        connect,
+        move |connect, profile, unlock| {
             let dial = WhoPlays {
                 profile: Some(profile),
                 unlock,
@@ -152,14 +152,15 @@ fn redial_profile(
                 Relisted::Unknown => return give_up(false),
             };
             let (ctx2, ss2, st2, id) = (ctx.clone(), ss.clone(), st.clone(), row.id.clone());
-            profiles::seat_then(&ctx, target, pin, &ss, &st, Some(*row), move |unlock| {
+            let go = move |connect, unlock| {
                 let dial = WhoPlays {
                     profile: Some(Some(id)),
                     redial: true,
                     unlock,
                 };
                 connect_spawn(&ctx2, connect, pin, &ss2, &st2, dial)
-            });
+            };
+            profiles::seat_then(&ctx, pin, &ss, &st, Some(*row), connect, go);
         });
 }
 
@@ -206,6 +207,7 @@ fn connect_spawn(
     // host still starting Steam does.
     let mut starting = false;
     let controller = connect.as_ref().is_some_and(|c| c.request().controller);
+    let own = child.clone();
     let spawned = crate::spawn::spawn_session(spec, child, move |event| {
         use crate::spawn::SpawnEvent;
         // The child is gone: bring the shell back, so a Ready that raced a Cancel and
@@ -223,8 +225,8 @@ fn connect_spawn(
         match event {
             // A plain connect the host parked for its operator: the same waiting screen
             // request-access shows, whose Cancel kills the child.
-            SpawnEvent::AwaitingApproval => match c.on_pending() {
-                Pending::Approval => ss.call(Screen::RequestAccess),
+            SpawnEvent::AwaitingApproval(code) => match c.on_pending() {
+                Pending::Approval => ss.call(Screen::RequestAccess { code }),
                 Pending::Starting if !starting => {
                     starting = true;
                     st.call(unlock::starting_line(&host.name));
@@ -265,7 +267,9 @@ fn connect_spawn(
                     st.call(String::new());
                 }
                 let route = c.on_exit(&outcome, Some(&crate::spawn::log_hint()));
-                if let Some(c) = connect.take() {
+                // An invite's join that took over has the screen now.
+                let superseded = !shared.session.lock().unwrap().is(&own);
+                if let Some(c) = connect.take().filter(|_| !superseded) {
                     exited(&ctx2, c, route, pin, &host, &ss, &st);
                 }
             }
@@ -367,7 +371,7 @@ pub(crate) fn open_console(
             SpawnEvent::Stats(s) => shared.show_stats(Some(*s)),
             // The console's own window shows the approval wait, the host's start stage and the
             // sound.
-            SpawnEvent::AwaitingApproval | SpawnEvent::Start(_) | SpawnEvent::Muted(_) => {}
+            SpawnEvent::AwaitingApproval(_) | SpawnEvent::Start(_) | SpawnEvent::Muted(_) => {}
             SpawnEvent::Exited(outcome) => {
                 crate::shell_window::restore();
                 // A quit from the library or Disconnect returns silently.
@@ -375,6 +379,9 @@ pub(crate) fn open_console(
                     st.call(msg);
                 }
                 ss.call(Screen::Home);
+                if let Some(url) = shared.link_held.lock().unwrap().release() {
+                    crate::deeplink::queue(url);
+                }
             }
         }
     });
@@ -390,8 +397,8 @@ pub(crate) fn open_console(
 /// Only a link's connect goes on to stream ([`resume`]).
 pub(crate) fn request_access(props: &Svc, target: &ConnectRequest) {
     let ctx = &props.ctx;
-    // The request names the advertised certificate, so an impostor cannot answer while we wait.
-    // A typed host has none and pairs by PIN; the pair page offers a request only with one.
+    // The request holds the host to its fingerprints, so an impostor cannot answer while we wait.
+    // A typed host has none and pairs by PIN; the pair page offers a request only with them.
     if target.host.pin().and_then(trust::parse_hex32).is_none() {
         props
             .set_status
@@ -404,7 +411,8 @@ pub(crate) fn request_access(props: &Svc, target: &ConnectRequest) {
     *ctx.shared.cancel.lock().unwrap() = Some(cancel.clone());
     *ctx.shared.target.lock().unwrap() = target.clone();
     props.set_status.call(String::new());
-    props.set_screen.call(Screen::RequestAccess);
+    let code = String::new();
+    props.set_screen.call(Screen::RequestAccess { code });
     let (ctx, ss, st, svc, target) = (
         ctx.clone(),
         props.set_screen.clone(),
@@ -415,7 +423,14 @@ pub(crate) fn request_access(props: &Svc, target: &ConnectRequest) {
     std::thread::spawn(move || {
         let device = trust::device_name();
         let asked = Some(cancel.clone());
-        let result = trust::request_access_and_save(&target.host, &ctx.identity, &device, asked);
+        let (waiting, left) = (ss.clone(), cancel.clone());
+        let held = move |code| {
+            if !left.load(Ordering::SeqCst) {
+                waiting.call(Screen::RequestAccess { code });
+            }
+        };
+        let (host, me) = (&target.host, &ctx.identity);
+        let result = trust::request_access_and_save(host, me, &device, asked, held);
         if cancel.load(Ordering::SeqCst) {
             return;
         }
@@ -570,23 +585,16 @@ fn cancel_wait(ctx: &Arc<AppCtx>, set_screen: &AsyncSetState<Screen>) -> View {
     let (ctx, ss) = (ctx.clone(), set_screen.clone());
     icon_button("x", common::common_cancel())
         .on_click(move || {
-            if let Some(c) = ctx.shared.cancel.lock().unwrap().as_ref() {
-                c.store(true, Ordering::SeqCst);
-            }
-            // A plain connect the host parked waits here too; its child ends with it.
-            let session = ctx.shared.session.lock().unwrap();
-            if session.is_running() {
-                session.kill();
-            }
+            ctx.shared.end_wait();
             ss.call(Screen::Home);
         })
         .horizontal_alignment(HorizontalAlignment::Center)
         .into()
 }
 
-/// First connect to a host that takes new devices: its advertised fingerprint, to compare with
-/// the one the host logs. Trust dials the connect the page holds and pins it; the PIN ceremony
-/// is the other way in.
+/// First connect to a host that takes new devices: the fingerprint the dial holds it to, to compare
+/// with the one the host shows. Trust dials the connect the page holds and pins it; the PIN
+/// ceremony is the other way in.
 pub(crate) fn trust_page(
     pal: &Palette,
     ctx: &Arc<AppCtx>,
@@ -595,7 +603,7 @@ pub(crate) fn trust_page(
 ) -> View {
     let target = ctx.shared.target.lock().unwrap().clone();
     let address = format!("{}:{}", target.host.addr, target.host.port);
-    let fingerprint = text(trust::grouped(target.host.pin_or_empty()))
+    let fingerprint = text(trust::grouped(&target.host.shown_fp()))
         .font_size(16.0)
         .font_weight(FontWeight::SEMI_BOLD)
         .horizontal_alignment(HorizontalAlignment::Center);
@@ -644,12 +652,21 @@ pub(crate) struct WaitingPage {
     copied: bool,
 }
 
+/// Props for the waiting page: the services, [`Screen::RequestAccess`]'s code, and the status
+/// line, which says why a link opened during the wait did nothing.
+#[derive(Clone, PartialEq)]
+pub(crate) struct WaitingProps {
+    pub(crate) svc: Svc,
+    pub(crate) code: String,
+    pub(crate) status: String,
+}
+
 impl Component for WaitingPage {
-    type Input = Svc;
+    type Input = WaitingProps;
     /// The code was copied.
     type Message = ();
 
-    fn create(_props: &Svc, _cx: &ComponentContext<Self>) -> Self {
+    fn create(_props: &WaitingProps, _cx: &ComponentContext<Self>) -> Self {
         WaitingPage { copied: false }
     }
 
@@ -657,19 +674,20 @@ impl Component for WaitingPage {
         self.copied = true;
     }
 
-    fn view(&self, props: &Svc, cx: &mut ViewContext<Self>) -> View {
+    fn view(&self, props: &WaitingProps, cx: &mut ViewContext<Self>) -> View {
         waiting_page(props, self.copied, cx.forward())
     }
 }
 
 /// The cancelable "waiting for approval" screen: a spinner and guidance while the host's operator
-/// decides, and the code that operator sees beside this device. It is a small check for an
-/// operator at hand, and large with a Copy button for one who sent an invite, who has to be sent
-/// it. `on_copied` hears that the button put the code on the clipboard.
-fn waiting_page(svc: &Svc, copied: bool, on_copied: Callback<()>) -> View {
+/// decides, and the code that operator sees beside this device, once the host reports it. It is a
+/// small check for an operator at hand, and large with a Copy button for one who sent an invite,
+/// who has to be sent it. `on_copied` hears that the button put the code on the clipboard.
+fn waiting_page(props: &WaitingProps, copied: bool, on_copied: Callback<()>) -> View {
+    let svc = &props.svc;
     let (pal, ctx) = (&svc.pal, &svc.ctx);
     let host = ctx.shared.target.lock().unwrap().host.clone();
-    let code = trust::approval_code(&host, &ctx.identity);
+    let code = Some(props.code.clone()).filter(|c| !c.is_empty());
     let shown = |s: &str, size: f64| {
         text(s)
             .font_size(size)
@@ -722,6 +740,14 @@ fn waiting_page(svc: &Svc, copied: bool, on_copied: Callback<()>) -> View {
             (headline, client::dial_approve_no_pin(&host.name))
         }
     };
+    if !props.status.is_empty() {
+        extra.push(
+            muted(pal, props.status.as_str())
+                .text_wrapping(TextWrapping::Wrap)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .into(),
+        );
+    }
     extra.push(cancel_wait(ctx, &svc.set_screen));
     busy_page(pal, &headline, &detail, extra)
 }

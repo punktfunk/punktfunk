@@ -640,6 +640,56 @@ pub struct FileEntry {
     pub modified: u64,
 }
 
+/// `client → host` ([`MSG_DRAG_ASK`]): the pointer left the stream with a button held.
+/// The host looks whether files are being dragged there and answers with one
+/// [`DragFiles`]. The pointer's place is as in an absolute mouse motion: `x`, `y` in
+/// pixels of a surface `width` by `height`, on the session's screen `screen`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DragAsk {
+    /// The client's number for this ask, counted from 1 in a session.
+    pub ask: u32,
+    pub screen: u8,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// `host → client` ([`MSG_DRAG_FILES`]): what is being dragged where the pointer left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DragFiles {
+    /// The [`DragAsk`] this answers.
+    pub ask: u32,
+    /// Names the dragged files in a [`FileAsk`], as an offer's `seq` names copied files.
+    /// 0: no files are being dragged.
+    pub seq: u32,
+    /// How many items are dragged.
+    pub count: u32,
+}
+
+/// `client → host` ([`MSG_DRAG_END`]): what the client did with the drag of `ask`. The
+/// button's release follows it on the same stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DragEnd {
+    pub ask: u32,
+    /// [`DRAG_BACK`], [`DRAG_TAKEN`] or [`DRAG_DROPPED`].
+    pub end: u8,
+}
+
+/// [`DragEnd::end`]: the pointer is back on the stream, or the client began no drag of
+/// its own. The host's drag goes on as if nobody had looked.
+pub const DRAG_BACK: u8 = 0;
+/// [`DragEnd::end`]: something on the device took the files. The host's drag ends as a
+/// copy that was made.
+pub const DRAG_TAKEN: u8 = 1;
+/// [`DragEnd::end`]: the device's drag ended and nothing took the files. The host's drag
+/// ends with nothing copied.
+pub const DRAG_DROPPED: u8 = 2;
+
+/// Set in the `seq` of dragged files ([`DragFiles::seq`]) and in no offer's.
+/// cbindgen:ignore
+pub const DRAG_SEQ: u32 = 1 << 31;
+
 // Cursor channel (`design/remote-desktop-sweep.md`). Shape rides the control
 // stream; per-frame position rides lossy `0xD0` ([`super::datagram::CursorState`]).
 // Active only when [`CLIENT_CAP_CURSOR`](super::caps::CLIENT_CAP_CURSOR) met

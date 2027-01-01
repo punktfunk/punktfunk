@@ -322,6 +322,9 @@ pub struct SessionCounters {
     pub encoder_qp: crate::telemetry::encoder_qp::QpCounters,
     /// What the shared-path governor reads and writes for this session.
     pub share: AbrShare,
+    /// The device that took this session's place, by fingerprint, `None` within for one that
+    /// has none. Set before the session ends, so its close can name that device.
+    pub taken_by: OnceLock<Option<String>>,
 }
 
 impl SessionCounters {
@@ -925,6 +928,13 @@ pub fn other_device_plays_as(profile: &str, fp_hex: Option<&str>) -> bool {
     })
 }
 
+/// Whether live session `id` may choose its screen now (`GRANT_DISPLAY`): a pick its device
+/// set itself counts only then.
+pub(crate) fn may_choose_screen(id: u64) -> bool {
+    let granted = |s: &LiveSession| s.controls.grants.load(Ordering::Relaxed);
+    with_session(id, granted).is_some_and(|mask| mask & punktfunk_core::quic::GRANT_DISPLAY != 0)
+}
+
 /// Whether `fp_hex` owns a live session: its own display, not a join onto another's.
 ///
 /// Who may switch the streamed monitor (`display.next`). Label match as in
@@ -945,6 +955,27 @@ pub fn stolen(stops: &[Arc<AtomicBool>]) {
     {
         s.life.end(SessionEndReason::Stolen);
     }
+}
+
+/// [`stolen`] for device `by` ([`SessionCounters::taken_by`]).
+pub fn taken(stops: &[Arc<AtomicBool>], by: Option<&str>) {
+    for s in registry()
+        .iter()
+        .filter(|s| stops.iter().any(|v| Arc::ptr_eq(v, s.life.stop_flag())))
+    {
+        let _ = s.counters.taken_by.set(by.map(str::to_owned));
+    }
+    stolen(stops);
+}
+
+/// [`taken`] for every live session: a door gave this seat to device `by`
+/// (`DELETE /session?reason=taken`). A pad session holds no screen and stays.
+pub fn take_all(by: Option<&str>) {
+    let stops: Vec<_> = registry()
+        .iter()
+        .map(|s| Arc::clone(s.life.stop_flag()))
+        .collect();
+    taken(&stops, by);
 }
 
 /// End every session on `plane` for `why`, for a plane whose one session has no per-session
@@ -1110,7 +1141,7 @@ pub(crate) mod tests {
         (guard, life)
     }
 
-    fn fake_session(client: &str) -> (LiveSessionGuard, Lifecycle) {
+    pub(crate) fn fake_session(client: &str) -> (LiveSessionGuard, Lifecycle) {
         fake_session_with(
             client,
             Lifecycle::new(),
@@ -1288,6 +1319,25 @@ pub(crate) mod tests {
             "a steal is a drop, not a quit"
         );
         assert!(!other.stopping());
+    }
+
+    /// A take-over ends every session the way a steal ends its victims: as `stolen`, with the
+    /// display left to linger for the device taking over, which each close can name.
+    #[test]
+    fn a_take_over_ends_every_session_as_stolen() {
+        let _registry = registry_lock();
+        let counters = Arc::new(SessionCounters::default());
+        let (_g1, one) = fake_session_with("aabbccddeeff", Lifecycle::new(), Arc::clone(&counters));
+        let (_g2, two) = fake_session("112233445566");
+        take_all(Some("c0ffee"));
+        assert_eq!(counters.taken_by.get(), Some(&Some("c0ffee".to_string())));
+        for s in [&one, &two] {
+            assert_eq!(s.reason(), Some(SessionEndReason::Stolen));
+            assert!(
+                !s.quit_flag().load(Ordering::SeqCst),
+                "a take-over is not a quit"
+            );
+        }
     }
 
     /// The compat plane keeps one session and no per-session flag in admission, so a steal

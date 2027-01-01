@@ -174,9 +174,11 @@ mod presenter {
             window: &Window,
             pref: PresentPref,
             knobs: &crate::knobs::Knobs,
+            disable_vulkan_decode: bool,
         ) -> Result<Presenter> {
             #[cfg(windows)]
             if backend == Backend::D3d {
+                let _ = disable_vulkan_decode;
                 let p =
                     crate::d3d::Presenter::new(window, pref, knobs).context("D3D11 presenter")?;
                 return Ok(Presenter::D3d(p));
@@ -185,7 +187,7 @@ mod presenter {
             let exts = window
                 .vulkan_instance_extensions()
                 .map_err(|e| anyhow::anyhow!("vulkan instance extensions: {e}"))?;
-            let p = crate::vk::Presenter::new(window, &exts, pref, knobs)
+            let p = crate::vk::Presenter::new(window, &exts, pref, knobs, disable_vulkan_decode)
                 .context("vulkan presenter")?;
             Ok(Presenter::Vk(p))
         }
@@ -281,6 +283,11 @@ mod presenter {
             logical: (u32, u32),
         ) {
             vk_or!(self, p => p.sync_native_overlay(overlay, logical), ())
+        }
+
+        /// The player's Upscaling setting. The D3D11 backend has no upscaler.
+        pub(crate) fn set_upscale(&mut self, on: bool) {
+            vk_or!(self, p => p.set_upscale(on), ())
         }
 
         /// The D3D11 backend's one side takes the fit of any `side`.
@@ -392,6 +399,11 @@ mod presenter {
         }
 
         #[cfg(target_os = "linux")]
+        pub(crate) fn compositor_variable(&self) -> Option<bool> {
+            each!(self, p => p.compositor_variable())
+        }
+
+        #[cfg(target_os = "linux")]
         pub(crate) fn take_native_zero_copy(&mut self) -> (u32, u32) {
             each!(self, p => p.take_native_zero_copy())
         }
@@ -419,6 +431,12 @@ mod presenter {
 
         pub(crate) fn present_mode_name(&self) -> &'static str {
             each!(self, p => p.present_mode_name())
+        }
+
+        /// [`crate::vk::Presenter::wait_drawn`]. The D3D11 presenter waits for its swapchain
+        /// alone, and answers `Busy` there.
+        pub(crate) fn wait_drawn(&mut self) -> Option<crate::vk::present_timing::Turn> {
+            vk_or!(self, p => p.wait_drawn(), None)
         }
 
         pub(crate) fn needs_glass_gate(&self) -> bool {

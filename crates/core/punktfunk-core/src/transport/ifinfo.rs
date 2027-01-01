@@ -124,7 +124,7 @@ pub fn mtu_toward(peer: IpAddr) -> u32 {
 
 /// The address this device sends to `to` from. A UDP `connect` is a route lookup: nothing is
 /// sent. A v4-mapped `to` is looked up as v4, so the answer matches the interface list.
-fn local_ip_toward(to: IpAddr) -> Option<IpAddr> {
+pub(crate) fn local_ip_toward(to: IpAddr) -> Option<IpAddr> {
     let to = to.to_canonical();
     let any: IpAddr = if to.is_ipv4() {
         std::net::Ipv4Addr::UNSPECIFIED.into()
@@ -218,12 +218,13 @@ pub fn link_facts_of(iface: &str) -> LinkFacts {
 }
 
 /// `SIOCGIFMEDIA`: the media word's type nibble says Wi-Fi or Ethernet; the subtype says the
-/// speed for the three wired rates every Apple header agrees on, and `0` past them. The
-/// ioctl is refused on some Apple platforms, which reads as "the OS did not say".
+/// speed of a twisted-pair port up to 10 Gbit/s, and any other port reads `0`. The ioctl is
+/// refused on some Apple platforms, which reads as "the OS did not say".
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
 pub fn link_facts_of(iface: &str) -> LinkFacts {
     use super::{IFACE_KIND_ETHERNET, IFACE_KIND_OTHER, IFACE_KIND_WIFI};
     use std::os::fd::AsRawFd;
+    /// XNU's `ifmediareq32`: the list pointer has 32 bits, and null asks for no list.
     #[repr(C)]
     struct IfMediaReq {
         ifm_name: [libc::c_char; libc::IFNAMSIZ],
@@ -232,8 +233,9 @@ pub fn link_facts_of(iface: &str) -> LinkFacts {
         ifm_status: libc::c_int,
         ifm_active: libc::c_int,
         ifm_count: libc::c_int,
-        ifm_ulist: *mut libc::c_int,
+        ifm_ulist: u32,
     }
+    const _: () = assert!(size_of::<IfMediaReq>() == 40);
     const SIOCGIFMEDIA: libc::c_ulong = 0xc028_6938;
     const IFM_NMASK: libc::c_int = 0x0000_00e0;
     const IFM_TMASK: libc::c_int = 0x0000_001f;
@@ -249,12 +251,11 @@ pub fn link_facts_of(iface: &str) -> LinkFacts {
         ifm_status: 0,
         ifm_active: 0,
         ifm_count: 0,
-        ifm_ulist: std::ptr::null_mut(),
+        ifm_ulist: 0,
     };
     // SAFETY: the request code is XNU's SIOCGIFMEDIA32: the kernel copies 40 bytes in and out,
-    // inside `req`'s 48, and the name is NUL-terminated. Its list pointer is bytes 36..40,
-    // padding here, not `ifm_ulist`; a 32-bit address lies in a 64-bit process's 4 GiB page
-    // zero, so a list copy faults instead of landing. The fd outlives the call.
+    // the size of `req`, every one of them set. The name is NUL-terminated, the null list
+    // makes the kernel copy no list, and the fd outlives the call.
     let rc = unsafe { libc::ioctl(sock.as_raw_fd(), SIOCGIFMEDIA, &mut req) };
     if rc != 0 {
         return LinkFacts::default();
@@ -268,6 +269,9 @@ pub fn link_facts_of(iface: &str) -> LinkFacts {
         (IFACE_KIND_ETHERNET, 3) => 10,
         (IFACE_KIND_ETHERNET, 6) => 100,
         (IFACE_KIND_ETHERNET, 16) => 1_000,
+        (IFACE_KIND_ETHERNET, 21) => 10_000,
+        (IFACE_KIND_ETHERNET, 22) => 2_500,
+        (IFACE_KIND_ETHERNET, 23) => 5_000,
         _ => 0,
     };
     LinkFacts { kind, mbps }
@@ -285,15 +289,16 @@ pub fn link_facts_of(_iface: &str) -> LinkFacts {
 }
 
 /// `GetAdaptersAddresses`: the adapter holding the address says its `IfType` (Ethernet 6,
-/// IEEE 802.11 71), `TransmitLinkSpeed` in bits per second, and `Mtu`.
+/// IEEE 802.11 71), `TransmitLinkSpeed` in bits per second, and `Mtu`. `GetIfEntry2` tells an
+/// Ethernet port from a virtual adapter with the same `IfType`.
 #[cfg(windows)]
 mod windows {
     use super::super::{IFACE_KIND_ETHERNET, IFACE_KIND_OTHER, IFACE_KIND_WIFI};
     use super::LinkFacts;
     use std::net::IpAddr;
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
-        GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+        GetAdaptersAddresses, GetIfEntry2, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
     };
     use windows_sys::Win32::Networking::WinSock::{
         AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6,
@@ -302,17 +307,32 @@ mod windows {
     const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
     const IF_TYPE_IEEE80211: u32 = 71;
     const ERROR_BUFFER_OVERFLOW: u32 = 111;
+    /// `HardwareInterface`, the first bit field of the row's flags: the lowest bit.
+    const HARDWARE_INTERFACE: u8 = 1;
 
     pub(super) fn link_facts_by_ip(ip: IpAddr) -> LinkFacts {
         adapter_by_ip(ip, |a| LinkFacts {
             kind: match a.IfType {
-                IF_TYPE_ETHERNET_CSMACD => IFACE_KIND_ETHERNET,
+                IF_TYPE_ETHERNET_CSMACD if is_hardware(a) => IFACE_KIND_ETHERNET,
                 IF_TYPE_IEEE80211 => IFACE_KIND_WIFI,
                 _ => IFACE_KIND_OTHER,
             },
             mbps: (a.TransmitLinkSpeed / 1_000_000).min(u64::from(u32::MAX)) as u32,
         })
         .unwrap_or_default()
+    }
+
+    /// Whether a device provides the adapter. A VPN's adapter can state Ethernet's `IfType` with
+    /// a speed its path does not have. An adapter Windows gives no row for counts as virtual.
+    fn is_hardware(a: &IP_ADAPTER_ADDRESSES_LH) -> bool {
+        let mut row = MIB_IF_ROW2 {
+            InterfaceLuid: a.Luid,
+            ..Default::default()
+        };
+        // SAFETY: `row` is one whole, initialized record that outlives the call, which reads
+        // its LUID and fills the rest.
+        let rc = unsafe { GetIfEntry2(&mut row) };
+        rc == 0 && row.InterfaceAndOperStatusFlags._bitfield & HARDWARE_INTERFACE != 0
     }
 
     pub(super) fn mtu_by_ip(ip: IpAddr) -> u32 {

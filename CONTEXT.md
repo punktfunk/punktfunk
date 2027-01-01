@@ -94,8 +94,8 @@ host (`pf_paths::seat`).
 **Box library**: root's copy of the owner's game library, for the door and for each seat.
 
 **Pad**: a game controller. A **virtual pad** is one the supervisor makes for a seat's client.
-A **lent pad** is a real controller plugged into the box and given to one seat; it is
-**parked**, open to nobody, while that seat is down.
+A **lent pad** is a real controller attached to the box, by USB or Bluetooth, and given to one
+seat; it is **parked**, open to nobody, while that seat is down.
 
 **Pad broker**: the supervisor's socket where a seat host asks for a virtual pad.
 
@@ -128,6 +128,10 @@ level "Controller only", which limits what a device may send in any session.
 after a stream. At the first key press or pointer move there, the host wakes them. Only a
 compositor that leaves a monitor dark after a client powered it off needs one.
 
+**Stand-in**: a virtual output that nobody streams. The host puts one up on KWin while a game
+stream keeps every monitor off, because KWin never disables its last output and wakes a monitor
+that only sleeps at any local input.
+
 ## Files
 
 **Send**: the files and folders a device gives the host in one go, such as one drop. Each file
@@ -151,11 +155,19 @@ that the copy is files. They stay where they are until the other side pastes.
 the copied items, the list of a folder among them, or a file's bytes from an offset. The
 answer is called what the holder **tells**.
 
-**Show**: a Linux desktop shows the other side's copied files in a read-only folder, so a paste
-gets paths at once. A file there is read from the other side when something opens it.
+**Show**: a Linux desktop or a Mac shows the other side's copied files in a read-only folder,
+so a paste gets paths at once. A file there is read from the other side when something opens it.
 
 **Pull**: one copied item written to a place the pasting desktop names, for a desktop that
 pastes files it is promised. Nothing is at that place unless the pull ends well.
+
+**Dragged files**: the files of a drag that is under way on the host's desktop when a device's
+pointer leaves the stream with a button held. The device asks what is dragged, the host names
+the files, and the device drags them on its own desktop. An ask reads them, as it reads copied
+files.
+
+**Cover**: a transparent surface the host maps over a screen while a device asks what is
+dragged. A drag that moves over a cover names its files to it. Covers go when the ask ends.
 
 ## Invites
 
@@ -254,6 +266,14 @@ host runs SteamVR for it, and a driver there tells SteamVR that headset is plugg
 describe it to SteamVR: each eye's projection and offset, the panel's refresh rates, its peak
 over SDR white, whether it tracks gaze, and the strongest shape the client reads.
 
+**View** (of a Vision Pro): what the system asks an app to draw for one eye: where that eye is, how
+the view is turned against the head, and its projection. The system may change it from one refresh to
+the next, and it undoes its own lens.
+
+**Stream eye**: the eye the host draws one picture for. It stands where a view's eye is, but looks
+straight along the head, however the view is turned. Its picture covers all the view shows. Where a
+view is not turned the two are one.
+
 **VR state**: the datagram from client to host with the newest of everything the client tracks:
 head, hands, gaze and controllers. A **complete** one leaves at every refresh, and what it lacks
 is gone. Each controller report sends it again, until the moment of that refresh's poses. A report
@@ -266,6 +286,14 @@ printed value says which eyes were seen, never where they point.
 
 **Edge**: one press or one release of a button. VR state carries each button's count of them, so
 a tap that fell between two datagrams still shows.
+
+**Spatial controller**: a controller that visionOS itself tracks in the room. ARKit tells the client
+where it is, and GameController which buttons are down. The two PS VR2 Sense controllers are spatial
+controllers on a Vision Pro. On a Mac they are not: the client reads and tracks them itself.
+
+**Long press**: the left menu button of a spatial controller held for one second, while the right stick
+is at rest and not pressed in. It presses the system button too, which opens SteamVR's dashboard:
+visionOS keeps the controller's PS button for itself.
 
 **Raw height**: a height as the headset's tracker reports it, above a point the tracker chose when
 it started. A height the client sends is above the floor, which the client assumes.
@@ -336,8 +364,9 @@ without a system call. A read returns one whole sample or none.
 of the headset saw it to where the cameras found it again.
 
 **Tracking generation**: a number the client's head tracker raises each time it starts over, as
-after reports that arrive out of step. Poses of two generations are measured from different
-origins, so a frame drawn for one is never turned by a pose of the other. It stays off the wire.
+after reports that arrive out of step. On a Vision Pro it also rises when the wearer recentres.
+Poses of two generations are measured from different origins, so a frame drawn for one is never
+turned by a pose of the other. It stays off the wire.
 
 **Panel code**: the number, 0 to 1,023, that one colour of one pixel gets on the headset's panel.
 The Mac client writes its frames in panel codes, so macOS changes nothing on their way there.
@@ -361,7 +390,7 @@ beside the eyes'. The waiting room and SteamVR's frames show behind the room scr
 
 **Controller route**: who gets the VR controllers' buttons, SteamVR or the flat game. The flat game
 has them while the room screen shows and SteamVR's dashboard is closed. The controllers are one
-gamepad to the flat game.
+gamepad to the flat game. Both have them while a game that Steam started in VR has not drawn yet.
 
 **Mirror**: what the headset's wearer sees, shown in the VR stream's window on the Mac for the people
 around: the left eye's picture without the lens, at most 60 times a second. It has whatever the client
@@ -426,7 +455,11 @@ ring's editor.
 **Slot**: one of the ring's six places. It holds an action, or nothing. In the editor a person moves
 what a slot holds: lifts it with a controller, or carries it with a pointer.
 
-**Disc**: a circle of the ring: one for each slot, and one in the middle that opens the ring's sheet.
+**Disc**: a circle of the ring: one for each slot, and one in the middle that opens the
+stream's menu.
+
+**The stream's menu**: the sheet that takes the ring's place over a stream: every action on a tile, in
+up to six tabs. A tab with no tile is not there.
 
 **Dial**: the seven discs with the label under them, as the ring and its editor both show them.
 
@@ -495,14 +528,21 @@ where it was before it came.
 **Dark plate**: a card that is dark on every palette, such as a sheet's. What stands on it is drawn
 with light ink.
 
+**Surface**: what a card, a sheet, a button or a tag is made of: its fill, its edge and its shadow.
+There is one at rest, one for a sheet, a neutral one over a stream, one on a picture and one for a
+page's first action (`theme/surface.rs`).
+
+**Veil**: what dims a screen under a sheet.
+
+**Focus plate**: the glass that goes from target to target and shows which one has focus. It has three
+forms. **Free**, it stands past its target on every side. **Flush**, it lies on the target's own edge.
+**Outlined**, it is only a bright line inside that edge.
+
 **Ground**: what the focus plate lies on: what a scroll holds, a dark plate, or the whole screen. The
 plate is drawn over the ground and under what stands on it.
 
 **Yield**: a line yields when it gives way before anything else on a screen that is too low for all of
 it, and fades out: what a person types into is worth more than the line over it.
-
-**Blurb**: the line in small print over a form's rows that says what the form is for. On a screen with
-a keyboard it yields.
 
 **Status line**: the line under a form's rows that says what the screen waits for, or why the last try
 was refused.
@@ -512,8 +552,7 @@ was refused.
 **Current**: the node a list or a row goes by: the one in it that has focus, or had it last.
 
 **Rest**: a list or a row has come to rest once its current node has less than a twentieth of a step
-to go. What is left of the glide then is too small to wait for. Home asks for a host's games then,
-not for every host it passes.
+to go. What is left of the glide then is too small to wait for.
 
 **Window**: a list that knows how many items it has and how long each is, and holds only those in
 view and half a view more each way. A grid's items are its rows. It asks its owner for others as
@@ -523,11 +562,11 @@ they come near.
 what the shell draws over it there. It goes only as far as it takes to show what has focus.
 
 **Led**: a page is led when focus follows a finger on it. The finger takes the page anywhere, and once
-that rests, focus that is out of view goes to something that shows, as on Home from the hosts to their
-games.
+that rests, focus that is out of view goes to something that shows, as on Home from one row to the
+next.
 
-**Carousel**: a row whose current item keeps its place while the row goes along under it, as the hosts
-do on Home and the covers on a shelf. It glides under Reduce Motion too: a jump would not say which
+**Carousel**: a row whose current item keeps its place while the row goes along under it, as the
+covers do in the Games tab's Shelf view. It glides under Reduce Motion too: a jump would not say which
 way it went.
 
 **Hang**: a row hangs from the row before it when it belongs to that row's current node and stands
@@ -537,15 +576,20 @@ under it, as a host's buttons stand under its card.
 else that holds, and takes no room there, as the stats panel does over a stream. A pinned node can
 clear the ones before it: it stands beside them, or under them where it would come too near.
 
-**Shell tray**: a band at the top or the bottom of the screen that blurs and darkens what a list runs
-on to there, so that words over it can be read. The shell draws it. The keys of a keyboard stand on a
-tray of their own.
+**Shell tray**: a band at the top or the bottom of the screen that blurs what a list runs on to there,
+so that words over it can be read. The shell draws it. It is the page, blurred, and has no colour of its
+own on any background. At the bottom one stands only where a page has words over its list: the legend can
+be read on its own ground. The keys of a keyboard stand on a tray of their own.
+
+**Sheet tray**: a shell tray's band inside a sheet, at the top or the bottom of its card. A list with
+more rows than its sheet has room for runs on to the edges of the card, and its rows are blurred behind
+the title and the legend. One that fits has no tray.
 
 **Over**: a node stands over the shell trays when it is drawn after them, as the tabs over a list and
 the line under it are.
 
-**Run-up**: how far a shell tray starts before the words over it, so that they stand where the blur is
-under way.
+**Run-up**: how far a tray starts before the words over it, so that they stand where the blur is
+under way. It is no longer than what the list has left to scroll that way.
 
 **Tight**: how a row of words makes room for what does not fit: the space beside the words gives way
 first, evenly and down to a least share, and only then does the row scroll. Its ends fade.
@@ -569,8 +613,44 @@ state. It draws nothing.
 **Kit**: the components that screens share, such as a list. A component of the kit keeps nothing
 between frames. It tells the screen's own component what a person did, through a handler.
 
-**Foot**: the line under a list that explains the row with focus, or the whole screen. The shell
-draws its words over the tray at the bottom, and the screen leaves room for them.
+**Page shape**: one of the nine ways to lay out a screen, a component of the kit each: Root, Browse,
+Sections, List, Columns, Picture, Typing, Statement and Sheet. A screen picks one and hands it its
+parts. The shape sets the margins, where each part stands and what goes on a smaller screen. The page
+in its name is all that stands between the bar and the legend, not a scroll.
+
+**Bar**: what stands over a page: the console's tabs or a title line at the left, the chips and the
+person's face at the right.
+
+**Chip**: a mark and a name on a small piece of glass, as for the controllers in use and for the host.
+It can carry players' numbers, a battery and a dot for whether the host answers.
+
+**Host in use**: the paired host that the console is on. The bar names it, Home and Games show its
+library, and a launch opens on it. It is the stored default host, or the first paired one while none
+is. Each side of a split window has its own: a side opens on the stored one, and only the side that
+has been open longest stores what is picked there. Who plays on a host is each side's own in the same
+way.
+
+**Cut**: the titles that Games shows, in their order: those that the search, the filter and the age
+limit leave of the library of the host in use.
+
+**Coverflow**: Games' Shelf view: one row of large covers, with the one in focus in the middle and its
+name under it.
+
+**Home row**: one of the rows of titles on Home, named for why its titles are in it, such as Continue
+or Play again. Continue comes first. A person orders the others and hides them, and one without a
+title does not show.
+
+**Home layout**: how Home shows the row Continue: as covers under a heading, or low on the page under
+the picture of the title in focus, which then fills the screen.
+
+**Title line**: what stands in the place of the tabs on a page that was opened from another one: a
+mark, the name of what the page is about, and one line of its state.
+
+**Legend**: the row at the foot of a screen that says what the buttons do there. It leaves out its last
+hints where it has no room.
+
+**Foot**: the line at the foot of a screen that says something about all of it. The shell draws its
+words over the tray at the bottom, and the screen leaves room for them.
 
 **Message**: what a component sends when a person acts on it.
 
@@ -581,8 +661,16 @@ changes its state. Nothing else decides that state. A concern's step returns eff
 One piece of code hosts them all: it hands the component what the shell hands a screen, and each
 message to the step.
 
-**Cue**: something that happened in a console menu that hands can feel: a step, a press, a
-refused move, a launch. The console raises it. It carries no motor numbers.
+**Cue**: something that happened in a console menu that hands can feel and ears can hear: a step, a
+press, a refused move, a launch. The console raises it. It carries no motor numbers.
+
+**Sound font**: one set of sounds for the cues, which plays on the device's main output. Two fonts
+are ticks made from the cue's beats: Original on the speaker of a controller, Click on the main
+output. The others are clips, made by the `punktfunk-menu-sounds` repository and taken from it by
+`scripts/menu-sounds.sh`.
+
+**Take**: one of the four clips a sound font has of a step on one chord. The takes differ a little
+in pitch and brightness and play in turn, so a run of steps never repeats one sound.
 
 **Beat**: one event of a cue's pattern: a click or a held buzz, with a strength and a sharpness.
 

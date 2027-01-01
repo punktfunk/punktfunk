@@ -7,7 +7,7 @@
 //! never widens: what the box hides or turns off stays so. The owner's layer is the box's. With no
 //! profile in view every loader reads the box's files alone; a contract seat's own view is its
 //! profile's. The box host writes the layers; a seat host reads its own from its library copy.
-//! A seat host's own titles reach its layer as names and pictures alone ([`OwnTitle`]).
+//! A seat host's own titles reach its layer as what a shelf shows of them ([`OwnTitle`]).
 //! Pin: `mgmt::tests::profile_view`.
 
 use super::*;
@@ -100,6 +100,18 @@ impl View {
     /// A session's on this host, as its profile resolved.
     pub(crate) fn session(profile: &crate::profiles::Resolved) -> Self {
         Self::of(&profile.id, profile.owner, Reach::here())
+    }
+
+    /// The view of each profile that has a layer, on the host that writes the library, as a seat
+    /// plays it: only a seat has own titles. It names no seat, so every Steam shortcut of the box's
+    /// is listed, and an own title that starts one is left out, as in that seat's own view.
+    pub(crate) fn layers() -> Vec<Self> {
+        let dir = pf_paths::seat::library_dir().join(PROFILES_DIR);
+        let names = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        let ids = names.filter_map(|e| e.file_name().into_string().ok());
+        ids.filter(|id| is_profile_id(id))
+            .map(|id| Self::of(&id, false, Reach::seat(true, "")))
+            .collect()
     }
 
     pub(crate) fn layer(&self) -> Option<&str> {
@@ -215,12 +227,12 @@ const OWN_TITLES: &str = "own-titles.json";
 const OWN_TITLES_MAX: usize = 500;
 /// The largest answer: the management API's own request body limit.
 const OWN_TITLES_BYTES: usize = 2 * 1024 * 1024;
-/// Longest title or platform kept, as for an Art & Metadata source's short text.
+/// Longest title kept, as for an Art & Metadata source's short text.
 const OWN_TEXT_MAX: usize = 256;
 
 /// One of a profile's own titles as its seat host publishes it to the box: what a shelf shows,
-/// never what starts it. Built field by field, so a field added to [`CustomEntry`] stays on the
-/// seat until it is added here.
+/// never what starts it. A field added to [`CustomEntry`] stays on the seat until it is added
+/// here; one added to [`GameMeta`] leaves it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
 pub struct OwnTitle {
     /// `own:` and 12 lowercase hex, minted by the seat host.
@@ -231,9 +243,18 @@ pub struct OwnTitle {
     /// the seat's host for that one.
     #[serde(default)]
     pub art: Artwork,
+    /// A hash of the plugin that found the title and how it starts. The box leaves the title out
+    /// beside one of its own with the same hash. Absent for a title added by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(example = "PC")]
-    pub platform: Option<String>,
+    pub start: Option<String>,
+    /// Its ids in the stores (`steam`, `gog`, `epic`), by which an Art & Metadata source on the box
+    /// finds the game.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ids: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "GameRole::is_game")]
+    pub role: GameRole,
+    #[serde(flatten)]
+    pub meta: GameMeta,
 }
 
 impl OwnTitle {
@@ -253,9 +274,24 @@ impl OwnTitle {
             id: e.id.clone(),
             title: e.title.clone(),
             art,
-            platform: e.meta.platform.clone(),
+            start: start_key(e),
+            ids: store_ids(e),
+            role: e.role,
+            meta: e.meta.clone(),
         }
     }
+}
+
+/// `e`'s store ids. On the box a Steam game's library id names its app; an own id doesn't, so
+/// the app joins them. A Steam shortcut's launch number is longer than an app's and is no store id.
+fn store_ids(e: &CustomEntry) -> BTreeMap<String, String> {
+    let mut ids = e.ids.clone();
+    let launch = e.launch.as_ref().filter(|l| l.kind == "steam_appid");
+    if let Some(app) = launch.filter(|l| l.value.len() <= 10) {
+        ids.entry("steam".into())
+            .or_insert_with(|| app.value.clone());
+    }
+    ids
 }
 
 impl From<OwnTitle> for CustomEntry {
@@ -270,18 +306,16 @@ impl From<OwnTitle> for CustomEntry {
             provider: None,
             external_id: None,
             store: None,
-            role: GameRole::Game,
+            role: t.role,
             icon: None,
             detect: DetectHint::default(),
             on_window: OnWindow::default(),
             audio: None,
-            ids: BTreeMap::new(),
+            ids: t.ids,
             install: None,
             person: false,
-            meta: GameMeta {
-                platform: t.platform,
-                ..GameMeta::default()
-            },
+            accounts: TitleAccounts::default(),
+            meta: t.meta,
         }
     }
 }
@@ -326,15 +360,27 @@ pub fn published_own_titles() -> Vec<OwnTitle> {
     if !keeps_own_titles() {
         return Vec::new();
     }
-    own_entries(&View::here())
+    let mut titles: Vec<OwnTitle> = own_entries(&View::here())
         .iter()
         .map(OwnTitle::of)
-        .collect()
+        .collect();
+    fit_answer(&mut titles);
+    titles
+}
+
+/// Leaves the descriptions, nearly all of a large answer, out of one over [`OWN_TITLES_BYTES`]:
+/// the box would refuse every title in it.
+fn fit_answer(titles: &mut [OwnTitle]) {
+    if serde_json::to_vec(titles).is_ok_and(|json| json.len() > OWN_TITLES_BYTES) {
+        for t in titles {
+            t.meta.description = None;
+        }
+    }
 }
 
 /// A seat host's `GET /library/own` answer, `body`, as the box keeps it for `profile`, checked as
 /// an Art & Metadata source's push is: a row with a bad id or title, a cover that is neither
-/// `http(s)` nor the seat's art path for that slot, and a bad platform are dropped. An answer that
+/// `http(s)` nor the seat's art path for that slot, and bad metadata are dropped. An answer that
 /// isn't a list of titles, is too large, lists more than [`OWN_TITLES_MAX`] or names an id twice
 /// is refused, and logged.
 pub fn checked_own_titles(
@@ -376,7 +422,11 @@ fn check_own_titles(body: &[u8]) -> std::result::Result<Vec<OwnTitle>, String> {
                 *slot = None;
             }
         }
-        t.platform = t.platform.filter(|p| text(p));
+        sanitize_ids(&mut t.ids);
+        sanitize_meta(&mut t.meta);
+        t.meta.platform = t.meta.platform.filter(|p| text(p));
+        let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        t.start = t.start.filter(|s| s.len() == 16 && s.bytes().all(hex));
         kept.push(t);
     }
     Ok(kept)
@@ -512,10 +562,11 @@ mod tests {
         }
     }
 
-    /// An entry with every field set leaves the seat as its id, title, platform and art: a remote
-    /// URL as it is, a cover on the seat's disk as the seat's art path for it.
+    /// An entry with every field set leaves the seat as its id, title, store ids, role, art and
+    /// display metadata: a remote URL as it is, a cover on the seat's disk as the seat's art path
+    /// for it.
     #[test]
-    fn an_own_title_is_a_name_and_a_picture_alone() {
+    fn an_own_title_leaves_its_recipe_on_the_seat() {
         let full = serde_json::json!({
             "id": "own:0123456789ab", "title": "Doom",
             "art": {"portrait": "/home/anna/covers/doom.png", "hero": "https://cdn.example/h.jpg",
@@ -532,9 +583,10 @@ mod tests {
                           "move_to_stream_output": true},
             "audio": {"sessions": "owner"}, "ids": {"steam": "2280"},
             "install": {"state": "missing", "size_bytes": 1, "target": "/games"},
+            "accounts": ["76561"], "hidden_by": ["76562"],
             "platform": "PC", "description": "Rip and tear.", "developer": "id",
             "publisher": "id", "release_year": 1993, "genres": ["FPS"], "tags": ["classic"],
-            "region": "World", "players": 4,
+            "region": "World", "players": 4, "age_ratings": ["PEGI 16", "ESRB M"],
         });
         let entry: CustomEntry = serde_json::from_value(full.clone()).unwrap();
         let stored = serde_json::to_value(&entry).unwrap();
@@ -550,20 +602,41 @@ mod tests {
             )
         };
         let want = serde_json::json!({
-            "id": "own:0123456789ab", "title": "Doom", "platform": "PC",
+            "id": "own:0123456789ab", "title": "Doom",
             "art": {"portrait": on_seat("portrait", "/home/anna/covers/doom.png"),
                     "hero": "https://cdn.example/h.jpg", "logo": "https://cdn.example/l.png",
                     "header": on_seat("header", "C:\\covers\\doom.jpg")},
+            "start": start_key(&entry), "ids": {"steam": "2280"}, "role": "launcher",
+            "platform": "PC", "description": "Rip and tear.", "developer": "id",
+            "publisher": "id", "release_year": 1993, "genres": ["FPS"], "tags": ["classic"],
+            "region": "World", "players": 4, "age_ratings": ["PEGI 16", "ESRB M"],
         });
         assert_eq!(published, want);
+        let title: OwnTitle = serde_json::from_value(published.clone()).unwrap();
+        let listed = serde_json::to_value(CustomEntry::from(title).meta).unwrap();
+        assert_eq!(listed, serde_json::to_value(&entry.meta).unwrap());
         assert!(
             !published.to_string().contains("covers"),
             "no seat path leaves"
         );
     }
 
+    /// A Steam game goes by its app, as a source on the box finds it; a shortcut has none.
+    #[test]
+    fn a_steam_title_names_its_app_to_the_box() {
+        let ids = |launch: serde_json::Value| {
+            let entry =
+                serde_json::json!({"id": "own:0123456789ab", "title": "T", "launch": launch});
+            OwnTitle::of(&serde_json::from_value(entry).unwrap()).ids
+        };
+        let steam = |v: &str| ids(serde_json::json!({"kind": "steam_appid", "value": v}));
+        assert_eq!(steam("570")["steam"], "570");
+        assert!(steam("9223372036888330240").is_empty());
+        assert!(ids(serde_json::json!({"kind": "command", "value": "570"})).is_empty());
+    }
+
     /// What the box keeps of a seat's answer: a garbage answer is refused whole, a bad row or
-    /// value is dropped, and nothing but the four fields survives. A cover keeps the seat's art
+    /// value is dropped, and nothing that starts a title survives. A cover keeps the seat's art
     /// path only for its own title and slot.
     #[test]
     fn the_box_checks_a_seat_s_answer_as_a_source_s() {
@@ -588,6 +661,8 @@ mod tests {
         let doom_logo = "/api/v1/library/art/own:0123456789ab/logo?v=0123456789abcdef";
         let answer = serde_json::json!([
             {"id": "own:0123456789ab", "title": "Doom", "platform": "x".repeat(OWN_TEXT_MAX + 1),
+             "developer": "x".repeat(OWN_TEXT_MAX + 1), "publisher": "id", "players": 4000,
+             "genres": ["FPS", " "], "age_ratings": ["PEGI 16", "PEGI 99"],
              "art": {"portrait": "/home/anna/p.png", "hero": "https://cdn.example/h.jpg",
                      "logo": doom_logo,
                      "header": "/api/v1/library/art/own:00000000000c/header?v=0123456789abcdef"},
@@ -606,10 +681,37 @@ mod tests {
         let kept = serde_json::to_value(check(answer).unwrap()).unwrap();
         let want = serde_json::json!([
             {"id": "own:0123456789ab", "title": "Doom",
-             "art": {"hero": "https://cdn.example/h.jpg", "logo": doom_logo}},
+             "art": {"hero": "https://cdn.example/h.jpg", "logo": doom_logo},
+             "publisher": "id", "genres": ["FPS"], "age_ratings": ["PEGI 16"]},
             {"id": "own:00000000000c", "title": "Quake", "art": {}, "platform": "PC"},
         ]);
         assert_eq!(kept, want);
         assert!(check(serde_json::json!([])).unwrap().is_empty());
+    }
+
+    /// A full list with long descriptions still reaches the box, without the descriptions.
+    #[test]
+    fn long_descriptions_never_cost_the_whole_list() {
+        let shelf = |description: usize| -> Vec<OwnTitle> {
+            let title = |i| OwnTitle {
+                id: format!("own:{i:012x}"),
+                title: "T".into(),
+                meta: GameMeta {
+                    description: Some("x".repeat(description)),
+                    publisher: Some("id".into()),
+                    ..GameMeta::default()
+                },
+                ..OwnTitle::default()
+            };
+            (0..OWN_TITLES_MAX).map(title).collect()
+        };
+        for (description, kept) in [(1000, true), (8 * 1024, false)] {
+            let mut titles = shelf(description);
+            fit_answer(&mut titles);
+            let checked = check_own_titles(&serde_json::to_vec(&titles).unwrap()).unwrap();
+            assert_eq!(checked.len(), OWN_TITLES_MAX);
+            assert!(checked.iter().all(|t| t.meta.publisher.is_some()));
+            assert!(checked.iter().all(|t| t.meta.description.is_some() == kept));
+        }
     }
 }

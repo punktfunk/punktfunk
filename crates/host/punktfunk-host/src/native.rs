@@ -308,6 +308,17 @@ pub(crate) fn offers_vr() -> bool {
     }
 }
 
+/// Runs `wait`, which blocks this thread. One worker of the runtime polls the sockets and timers
+/// for all of them, and it may be this one: it hands that to another thread first, or every
+/// connection falls silent until `wait` returns.
+fn off_worker(wait: &mut dyn FnMut()) {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(wait),
+        _ => wait(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve(
     opts: Punktfunk1Options,
@@ -325,11 +336,13 @@ pub(crate) async fn serve(
     // Kept registered at the invite server from the IPv4 socket. `None` drops invite packets.
     invites: Option<Arc<crate::invites::Invites>>,
 ) -> Result<()> {
+    pf_paths::set_around_writes(off_worker);
     let fingerprint = endpoint::fingerprint_of_pem(&identity.cert_pem)
         .map_err(|e| anyhow!("cert fingerprint: {e}"))?;
     let pq_fingerprint = endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem)
         .map_err(|e| anyhow!("ML-DSA-87 cert fingerprint: {e}"))?;
     hold_guests_kept_at_start(&np);
+    np.tell_who_came_by_invite();
     // Media leaves from the socket a connection arrived on. `pkf1` stays listed for
     // [`serve_pkf1`]: an older client still pairs there, and is told to update for anything else.
     let alpns: &[&[u8]] = &[
@@ -377,7 +390,7 @@ pub(crate) async fn serve(
         port = opts.port,
         ipv6 = ?ep6.as_ref().map(|_| opts.ipv6),
         source = ?opts.source,
-        fingerprint = %hex::encode(fingerprint),
+        fingerprint = %hex::encode(pq_fingerprint),
         "punktfunk host listening (QUIC) — clients pin this fingerprint"
     );
     crate::bringup::host_start_step("listening");
@@ -450,11 +463,14 @@ pub(crate) async fn serve(
     let _restore_worker = (!door).then(crate::vdisplay::start_restore_worker);
     if !door {
         // Take back the desk changes a crashed previous instance journaled; its gamescope
-        // takeover is adopted, then swept and handed back by the startup restore.
-        crate::vdisplay::reclaim_topology_journal();
-        crate::vdisplay::restore_takeover_on_startup();
-        // A box no display is connected to: its Game Mode is taken before a device connects.
-        crate::vdisplay::take_game_mode_ahead();
+        // takeover is adopted, then swept and handed back by the startup restore. A test source
+        // takes no display, and runs beside the host whose takeover it would find here.
+        if matches!(opts.source, Punktfunk1Source::Virtual) {
+            crate::vdisplay::reclaim_topology_journal();
+            crate::vdisplay::restore_takeover_on_startup();
+            // A box no display is connected to: its Game Mode is taken before a device connects.
+            crate::vdisplay::take_game_mode_ahead();
+        }
         // Takeover needs the host user in `punktfunk`. Missing membership degrades to mirroring.
         // No-op off Linux.
         crate::vdisplay::preflight_takeover_privilege();
@@ -677,11 +693,15 @@ async fn serve_connection(
     let peer = conn.remote_address();
     // Before the wire is looked at: a `pkf1` pairing would bind a P-256 certificate too. This
     // also covers the management lane this connection may carry.
-    let presented = endpoint::peer_fingerprint(&conn).is_some();
-    if presented && host.np.refuses_cert(presented_key(&conn)) {
+    let refused =
+        endpoint::peer_fingerprint(&conn).filter(|_| host.np.refuses_cert(presented_key(&conn)));
+    if let Some(fp) = refused {
         let reason = punktfunk_core::reject::RejectReason::WireVersionMismatch;
         conn.close(reason.close_code().into(), reason.to_string().as_bytes());
-        tracing::info!(%peer, "P-256 client certificate refused — the app needs an update");
+        // A device this host lists is logged by name, once.
+        if !host.np.note_refused(&hex::encode(fp)) {
+            tracing::info!(%peer, "P-256 client certificate refused — the app needs an update");
+        }
         return;
     }
     if endpoint::negotiated_alpn(&conn).as_deref() != Some(punktfunk_core::quic::v2::registry::ALPN)
@@ -839,6 +859,8 @@ fn install_shutdown_restore() {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let restore = tokio::task::spawn_blocking(|| {
             crate::audio::restore_audio_defaults();
+            #[cfg(target_os = "linux")]
+            crate::hostsys::desk_lock::close();
             // Monitors come back before the outputs go, and before the slower Game Mode restart.
             crate::vdisplay::registry::teardown_all();
             crate::vdisplay::restore_takeover_now();
@@ -1087,6 +1109,10 @@ pub(crate) async fn wait_for_approval(
     }
     let wait = np.wait_for_decision(fp_hex, knock_seq, PENDING_APPROVAL_WAIT);
     tokio::pin!(wait);
+    // The console shows the code of `fp_hex`, so the device shows that one too.
+    let parked = v2msg::Pending {
+        device: punktfunk_core::fp::parse_hex32(fp_hex),
+    };
     let mut pending = tokio::time::interval(PENDING_EVERY);
     let decision = loop {
         tokio::select! {
@@ -1096,7 +1122,7 @@ pub(crate) async fn wait_for_approval(
                 // Bounded: a peer that stops reading would hold this arm, and the decision and
                 // close arms with it, past every wait.
                 if let Some(w) = send.as_deref_mut() {
-                    let sent = punktfunk_core::quic::v2::io::send(w, &v2msg::Pending {});
+                    let sent = punktfunk_core::quic::v2::io::send(w, &parked);
                     if !matches!(tokio::time::timeout(PENDING_EVERY, sent).await, Ok(Ok(_))) {
                         anyhow::bail!("client stopped reading while its pairing approval was pending");
                     }
@@ -1234,17 +1260,27 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
         return Some(Said::new("close_gamescope_gpu_reset", g.user_message()));
     }
     #[cfg(target_os = "linux")]
+    if let Some(s) = e.downcast_ref::<pf_vdisplay::SteamStillRunning>() {
+        return Some(Said::new("close_steam_still_running", s.user_message()));
+    }
+    #[cfg(target_os = "linux")]
     if let Some(m) = e.downcast_ref::<pf_vdisplay::UmbrielIpcMismatch>() {
         return Some(Said::new("close_umbriel_mismatch", m.user_message()));
     }
-    // Umbriel and mango are the Linux backends whose outputs have no PipeWire node. The backend
-    // in use says which one refused.
+    // Umbriel, mango and Aqueous are the Linux backends whose outputs have no PipeWire node. The
+    // backend in use says which one refused.
     #[cfg(target_os = "linux")]
     if e.downcast_ref::<pf_capture::NoPipeWireNode>().is_some() {
         if crate::vdisplay::in_use() == Some(crate::vdisplay::Compositor::Mango) {
             return Some(Said::new(
                 "close_mango_no_capture",
                 "The host can't stream this mango session without a GPU encoder.",
+            ));
+        }
+        if crate::vdisplay::in_use() == Some(crate::vdisplay::Compositor::Aqueous) {
+            return Some(Said::new(
+                "close_aqueous_no_capture",
+                "The host can't stream this Aqueous session without a GPU encoder.",
             ));
         }
         return Some(Said::new(
@@ -1399,9 +1435,10 @@ async fn serve_session(
             np.note_mldsa87(&conn, &hex::encode(fp));
         }
         if !authorized {
-            // A certificate its record's pin retired proves nothing. A device that offers that
-            // pin lost its copy of the host's and is told to dial with it. One that offers
-            // another lost its own key and pairs again. One that offers none is an older build.
+            // A certificate its record's pin retired proves nothing. A device that offers that pin
+            // lost its copy of the host's and dials with it. One that offers another pairs again.
+            // One that offers none is an older build. Runs only while the host admits P-256,
+            // which `REFUSE_P256` ends.
             if let Some(retired) = conn.presented_fingerprint().filter(|_| fp.is_none()) {
                 use punktfunk_core::reject::RejectReason;
                 let reason = match first.rollover.as_ref().map(|o| o.pin) {
@@ -1430,9 +1467,13 @@ async fn serve_session(
             let fp_hex = hex::encode(fp);
             // A host that admits P-256 names a record by that certificate, so an ML-DSA-87
             // one no record knows is sent to knock with it. A host that refuses P-256 parks
-            // this one, and the record is named by it.
+            // this one, and the record is named by it. A client that would show its P-256 code
+            // meanwhile is sent there too, and tells its user to pair again.
             let p256 = Some(crate::https::KeyAlgorithm::P256);
-            if conn.on_mldsa87() && !np.listed(&fp_hex) && !np.refuses(p256) {
+            let shows_code = first
+                .features
+                .has(punktfunk_core::quic::v2::registry::FEATURE_DEVICE_CODE);
+            if conn.on_mldsa87() && !np.listed(&fp_hex) && !(np.refuses(p256) && shows_code) {
                 let reason = punktfunk_core::reject::RejectReason::PairingNotArmed;
                 close_rejected(&conn, reason).await;
                 anyhow::bail!("an unknown ML-DSA-87 certificate refused");
@@ -1472,8 +1513,9 @@ async fn serve_session(
         }
     }
     if access_only {
-        // A request for access is how a device moves to its ML-DSA-87 certificate without a
-        // stream: the answer comes first, the grant on the dial that follows it.
+        // A request for access moves a device to its ML-DSA-87 certificate without a stream: the
+        // answer comes first, the grant on the dial that follows it. Runs only while the host
+        // admits P-256, which `REFUSE_P256` ends.
         if let Some(host_pq) = hold_offered_pin(np, &host_pq, &conn, &first) {
             rollover(&conn, &mut send, &host_pq).await;
         }
@@ -1501,6 +1543,14 @@ async fn serve_session(
         invites,
     };
     let Some(permit) = permit else {
+        // A controller reaches a person's desk only where a stream would. As for a stream, only
+        // a paired device's ask to take it over counts.
+        #[cfg(target_os = "linux")]
+        {
+            let listed = |fp: [u8; 32]| np.listed(&hex::encode(fp));
+            let asked = first.take_over && conn.peer_fingerprint().is_some_and(listed);
+            crate::hostsys::desk_lock::check(&conn, asked).await?;
+        }
         return pad_session::run(conn, send, recv, first, &host).await;
     };
     let data_plane = DataPlane::Shared(
@@ -1595,9 +1645,10 @@ fn presented_key(conn: &quinn::Connection) -> Option<crate::https::KeyAlgorithm>
     crate::https::cert_key_algorithm(certs.first()?)
 }
 
-/// A `pkf1` dial. A client that pairs over `pkf1` still reaches the PIN ceremony, in that
-/// wire's framing; every other `pkf1` dial is closed with the wire-version code, which the
-/// client shows as "update both".
+/// A `pkf1` dial, which gets here only while the host admits P-256: every such client has a P-256
+/// certificate, and `REFUSE_P256` ends that before. A client that pairs reaches the PIN ceremony,
+/// in that wire's framing. Any other dial is closed with the wire-version code, which the client
+/// shows as "update both".
 async fn serve_pkf1(
     conn: quinn::Connection,
     media_socket: Arc<std::net::UdpSocket>,
@@ -1723,7 +1774,10 @@ pub(crate) async fn run_admitted(
     data_plane: DataPlane,
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<Served> {
-    let (mut send, mut recv) = (send, recv);
+    let (mut send, mut recv, mut first) = (send, recv, first);
+    // The profile list offers a takeover to a paired device alone, so only its ask counts.
+    let device = conn.peer_fingerprint().map(hex::encode);
+    first.take_over &= device.is_some_and(|fp| host.np.listed(&fp));
     let admitted = admit_here(host, &conn, &mut send, &mut recv, &first, false).await?;
     let Some((mut who, resolved)) = admitted else {
         // Placed on its seat's host: the redirect was this connect's session.
@@ -1742,6 +1796,8 @@ pub(crate) async fn run_admitted(
     scope.hold(permit);
     scope.hold(who.count.take());
     scope.hold(who.presence.take());
+    #[cfg(target_os = "linux")]
+    scope.hold(crate::hostsys::desk_lock::open(scope.life(), scope.conn(), &first).await?);
     spawn_end_watch(&scope);
     spawn_profile_watch(
         &scope,
@@ -1750,6 +1806,7 @@ pub(crate) async fn run_admitted(
         who.fp_hex.clone(),
     );
     scope.life().enter(crate::lifecycle::Phase::Negotiating);
+    let counters = who.counters.clone();
     // Every phase's error returns here, so every exit reaches the one teardown.
     let result: Result<()> = async {
         let agreed = negotiate_session(
@@ -1777,8 +1834,30 @@ pub(crate) async fn run_admitted(
         stream_session(&mut scope, host, who, agreed, wired, launch, data_plane).await
     }
     .await;
+    // Before the teardown's own close, which a client without the feature gets alone: it would
+    // show the reason as an error.
+    if let Some(by) = counters.taken_by.get()
+        && scope.life().reason() == Some(crate::events::SessionEndReason::Stolen)
+        && (first.features).has(punktfunk_core::quic::v2::registry::FEATURE_TAKEN_OVER)
+        && pf_paths::seat::role().follows_contract()
+    {
+        say_taken_over(scope.conn().clone(), &host.np, by.as_deref()).await;
+    }
     scope.finish(&result).await;
     result.map(|()| Served::Session)
+}
+
+/// Closes a seat's session that device `by`, a fingerprint, took over, with that device's
+/// pairing name.
+async fn say_taken_over(conn: link::SessionLink, np: &NativePairing, by: Option<&str>) {
+    use punktfunk_core::reject::RejectReason::TakenOver;
+    let by = by.and_then(|fp| np.list().into_iter().find(|c| c.fingerprint == fp));
+    let Some(device) = by.map(|c| c.name) else {
+        return close_rejected(&conn, TakenOver).await;
+    };
+    let text = format!("{device} took over this profile.");
+    let said = Said::new("close_taken_over_by", &text).param("device", device);
+    conn.refuse_said(TakenOver.close_code(), &said).await;
 }
 
 /// What admission settled for one session. Every phase after it reads this.
@@ -1818,7 +1897,8 @@ fn proven_offer(conn: &link::SessionLink, first: &ClientHello) -> Option<([u8; 3
 
 /// The host's ML-DSA-87 fingerprint when it now holds the pin `first` offers for this device
 /// ([`proven_offer`]): the answer `ServerHello`, `Redirect` or `Rollover` carries. Only a paired
-/// device's offer is held.
+/// device's offer is held. It holds one only while the host admits P-256, which
+/// [`REFUSE_P256`](crate::native_pairing) ends: an app offers its pin on that certificate alone.
 fn hold_offered_pin(
     np: &NativePairing,
     host_pq: &[u8; 32],
@@ -2086,11 +2166,11 @@ async fn wire_session(
     );
     shared.decided = n.terms.host_decides.then(Arc::default);
     if !n.probe_only {
-        let device = (who.fp_hex.as_deref(), conn.remote_address().ip());
+        let device = (who.fp_hex.as_deref(), conn.path_ip());
         shared.record = begin_record(n, device, shared.decided.clone());
     }
     #[cfg(test)]
-    tests::wired(&stream_ends.caps, &shared);
+    tests::wired(&stream_ends.caps, &shared, &n.terms);
     // Shard renegotiation only if `Hello::max_shard_payload` and not PyroWave (PyroWave pins
     // the Welcome value for the session; a mid-stream re-key would desync). Not for a browser
     // either: the driver's targets are UDP-over-IP maths, and a WebTransport datagram also
@@ -2129,7 +2209,7 @@ async fn wire_session(
         controls.grants.clone(),
         clip_enabled.clone(),
         clip_target(n.terms.compositor, &gamescope_xwayland),
-        video_room(&shared),
+        video_room(&shared, who.counters.clone()),
     )
     .await;
     let to_control = ToControl {
@@ -2429,13 +2509,18 @@ fn spawn_control(
         client_codecs: punktfunk_core::quic::advertised(hello.video_codecs),
         preferred_codec: hello.preferred_codec,
         // The synthetic source encodes test frames under any codec it is told; the others switch
-        // within what the session's resolution emits.
+        // within what the session's source and resolution emit.
         host_codecs: if source == Punktfunk1Source::Synthetic {
             punktfunk_core::quic::CODEC_H264
                 | punktfunk_core::quic::CODEC_HEVC
                 | punktfunk_core::quic::CODEC_AV1
         } else {
-            terms.encoder.wire_caps()
+            handshake::offered_codecs(
+                source,
+                n.probe_only,
+                n.vr.is_some(),
+                terms.encoder.wire_caps(),
+            )
         },
         format_change_ok: agreed.format_change_ok
             && features.has(punktfunk_core::quic::v2::registry::FEATURE_FORMAT_EPOCH),
@@ -2461,6 +2546,7 @@ fn spawn_control(
         load: features
             .has(punktfunk_core::quic::v2::registry::FEATURE_HOST_LOAD)
             .then(crate::telemetry::host_load::subscribe),
+        takes_pause: features.has(punktfunk_core::quic::v2::registry::FEATURE_VIDEO_PAUSE),
         peer: conn.remote_address().ip(),
         plane: conn.plane(),
         counters: who.counters.clone(),
@@ -2754,9 +2840,11 @@ fn display_half(
 /// device's claim on it goes to [`unlock::watch_left`]. A made seat starts for a dial that
 /// announced an unlock ([`start_for_dial`]) when `unlocked` (that unlock opened the profile's
 /// lock) or when a wake would start it for this device ([`crate::seats::wake::may_wake`]). A
+/// device that may start the seat has a silent host of it restarted ([`restart_for_dial`]). A
 /// browser waits for its seat's browser plane ([`await_browser_plane`]), and a relayed one is
 /// refused at a person's own Linux account. A device that came through a friend invite waits for
-/// its seat's host to open a path to it ([`path_ask`]). A `pad` session starts no seat.
+/// its seat's host to open a path to it ([`path_ask`]). A `pad` session starts no seat. Another
+/// device's stream there ends only here at the last step, once the profile is open to this one.
 /// `Some` when the session ended in a redirect, with the redirect record made once the redirect
 /// left (none for a device with no fingerprint); `None` when it plays here.
 pub(crate) async fn place_profile(
@@ -2768,7 +2856,7 @@ pub(crate) async fn place_profile(
     host: &SessionHost,
     pad: bool,
 ) -> Result<Option<Option<crate::seats::sent::Sent>>> {
-    use crate::seats::placement::{here, place, Asker, Placement};
+    use crate::seats::placement::{here, place, place_taking_over, Asker, Placement};
     if here(&resolved.os_account) {
         unlock::refuse_relayed_browser_here(conn).await?;
         return Ok(None);
@@ -2801,19 +2889,26 @@ pub(crate) async fn place_profile(
         None => None,
     };
     let pq = conn.on_mldsa87();
-    // A dial with an announced unlock starts its stopped seat when that unlock opened the
-    // lock, or as a wake would.
-    if claim.is_none()
+    let may_start = claim.is_none()
         && !pad
-        && first.unlock_follows()
         && (unlocked
             || crate::seats::wake::may_wake(
                 Some(&host.np),
                 &host.profiles,
                 &resolved.id,
                 fp.as_deref(),
-            ))
-    {
+            ));
+    let to_open = path_ask(
+        host,
+        conn.is_web(),
+        conn.presented_fingerprint(),
+        conn.remote_address(),
+    );
+    let by_invite = to_open.is_some();
+    // A dial with an announced unlock starts its stopped seat when that unlock opened the
+    // lock, or as a wake would. So does an invited device's, which can send no wake: it reaches
+    // the host on the stream's port alone.
+    if may_start && (first.unlock_follows() || by_invite) {
         let (next, started) =
             start_for_dial(conn, send, &seats, snap, &resolved.os_account, pq).await?;
         snap = next;
@@ -2827,18 +2922,20 @@ pub(crate) async fn place_profile(
         .row_of(&resolved.os_account)
         .and_then(|id| snap.seat(id))
         .filter(|(s, _)| s.runtime.state == pf_seats::RuntimeState::Running);
+    // Before placement, which would send the device to a host that doesn't answer. The Windows
+    // supervisor starts nothing for a seat that runs.
+    if let Some((seat, _)) = running
+        && may_start
+        && !seat_started
+        && !cfg!(windows)
+    {
+        seat_started = restart_for_dial(conn, send, &seats, seat).await?;
+    }
     let wait = if seat_started {
         STARTED_PLANE_WAIT
     } else {
         RUNNING_PLANE_WAIT
     };
-    let to_open = path_ask(
-        host,
-        browser,
-        conn.presented_fingerprint(),
-        conn.remote_address(),
-    );
-    let by_invite = to_open.is_some();
     // Before `place`, which holds the seat for the device it redirects.
     let answered = match (running, to_open) {
         (Some((seat, _)), _) if browser => await_browser_plane(conn, send, seat.clone(), wait)
@@ -2858,26 +2955,27 @@ pub(crate) async fn place_profile(
             return Err(e);
         }
     };
+    let asked = first.take_over;
     let who = resolved.clone();
     // The row `place` redirects to, and the device it redirects.
     let row = snap.row_of(&resolved.os_account).map(str::to_owned);
     let device = fp.clone();
     let placed = tokio::task::spawn_blocking(move || {
-        let joins = crate::vdisplay::policy::prefs()
-            .get()
-            .effective_for(fp.as_deref())
-            .mode_conflict
-            == crate::vdisplay::policy::ModeConflict::Join;
+        let second = crate::vdisplay::policy::prefs().seat_rule(fp.as_deref(), asked);
         let asker = Asker {
             fp: fp.as_deref(),
             follows_redirects: follows,
-            joins,
+            second,
             browser,
             pq,
             by_invite,
             pad,
         };
-        place(&who, &asker, &snap, plane, path)
+        if second == crate::vdisplay::policy::ModeConflict::Steal {
+            place_taking_over(&who, &asker, &snap, plane, path)
+        } else {
+            place(&who, &asker, &snap, plane, path)
+        }
     })
     .await
     .context("placement task")?;
@@ -3015,7 +3113,7 @@ where
             _ = conn.closed() => anyhow::bail!("client left while waiting for its seat's host"),
             _ = pending.tick() => {
                 // Bounded: a peer that stops reading would hold the other arms with this one.
-                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending {});
+                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
                 if !matches!(tokio::time::timeout(pending_every, sent).await, Ok(Ok(_))) {
                     anyhow::bail!("client stopped reading while waiting for its seat's host");
                 }
@@ -3071,7 +3169,7 @@ async fn start_for_dial(
             _ = conn.closed() => anyhow::bail!("client left while its seat started"),
             _ = pending.tick() => {
                 // Bounded: a peer that stops reading would hold the other arms with this one.
-                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending {});
+                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
                 if !matches!(tokio::time::timeout(PENDING_EVERY, sent).await, Ok(Ok(_))) {
                     anyhow::bail!("client stopped reading while its seat started");
                 }
@@ -3088,6 +3186,57 @@ async fn start_for_dial(
             }
         }
     }
+}
+
+/// How long a dial waits for the first answer of a host that was just restarted, which listens by
+/// then and answers within a second. A host that answers the supervisor and never the door costs
+/// each dial this long before it is placed, inside the 15 s a client gives a connect.
+const RESTARTED_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Has `seat`'s host restarted for this dial when it doesn't answer `/status`
+/// ([`crate::seats::wake::restart_silent`]), with `Pending` to the client at once and every
+/// [`PENDING_EVERY`] until the next host answers. `false` when the host answers: nothing is asked
+/// of the supervisor and nothing sent. A host that didn't restart refuses the dial.
+async fn restart_for_dial(
+    conn: &link::SessionLink,
+    send: &mut link::CtlSend,
+    seats: &Arc<dyn crate::seats::hosts::Seats>,
+    seat: &pf_seats::Seat,
+) -> Result<bool> {
+    let of = seat.clone();
+    let there = tokio::task::spawn_blocking(move || crate::seats::occupants(&of))
+        .await
+        .context("seat host check task")?;
+    if there.is_some() {
+        return Ok(false);
+    }
+    tracing::info!(seat = %seat.id, "restarting a silent seat host for a dial");
+    let (asked, of) = (Arc::clone(seats), seat.clone());
+    let mut restart = tokio::task::spawn_blocking(move || {
+        crate::seats::wake::restart_silent(asked.as_ref(), &of)
+    });
+    let mut pending = tokio::time::interval(PENDING_EVERY);
+    let restarted = loop {
+        tokio::select! {
+            done = &mut restart => break done.context("seat restart task")?,
+            _ = conn.closed() => anyhow::bail!("client left while its seat's host restarted"),
+            _ = pending.tick() => {
+                // Bounded: a peer that stops reading would hold the other arms with this one.
+                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
+                if !matches!(tokio::time::timeout(PENDING_EVERY, sent).await, Ok(Ok(_))) {
+                    anyhow::bail!("client stopped reading while its seat's host restarted");
+                }
+            }
+        }
+    };
+    if let Err(error) = restarted {
+        close_rejected(conn, punktfunk_core::reject::RejectReason::SeatUnavailable).await;
+        anyhow::bail!("the seat's silent host did not restart: {}", error.message);
+    }
+    let (seat, answers) = (seat.clone(), crate::seats::occupants);
+    let (wait, ask, tell) = (RESTARTED_WAIT, SEAT_ASK_EVERY, PENDING_EVERY);
+    await_seat_host(conn, send, seat, wait, ask, tell, answers).await?;
+    Ok(true)
 }
 
 /// Whether a dial stops waiting on `seat`: up with the pin of its host this dial is sent with
@@ -3233,8 +3382,7 @@ fn run_source(
             common.intent.mode(),
             common.bitrate_kbps,
             common.life.stop_flag(),
-            &common.ends.probe_rx,
-            &common.ends.probe_result_tx,
+            &common.ends,
             &common.shared.fec_target,
             common.probe_seq,
         ),
@@ -3373,31 +3521,67 @@ fn spawn_end_watch(scope: &SessionScope) {
 }
 
 /// What the session's video leaves spare on the device's link, in bytes a second: the link
-/// rate the device measured, less the encoder's rate with its FEC. `None` until the device
-/// has measured one.
-fn video_room(shared: &wiring::SessionShared) -> punktfunk_core::files::Room {
-    let (link, video, fec) = (
+/// rate the device measured, less the encoder's rate with its FEC, or less what this
+/// session put on the wire of late where that is more. An encoder runs over its target, so
+/// the target alone would show room that is not there. A still picture sends less than
+/// its target, and the room does not grow into what the next moving one needs. `None`
+/// until the device has measured a link rate.
+fn video_room(
+    shared: &wiring::SessionShared,
+    counters: Arc<crate::session_status::SessionCounters>,
+) -> punktfunk_core::files::Room {
+    let (link, target, fec) = (
         shared.link_kbps.clone(),
         shared.live_bitrate.clone(),
         shared.fec_target.clone(),
     );
+    let start = WireRate::new(std::time::Instant::now(), counters.link.egress_bytes());
+    let wire = std::sync::Mutex::new(start);
     Arc::new(move || {
-        let link = u64::from(link.load(Ordering::Relaxed));
-        let fec = u64::from(fec.load(Ordering::Relaxed));
-        let video = u64::from(video.load(Ordering::Relaxed)) * (100 + fec) / 100;
-        (link != 0).then(|| link.saturating_sub(video) as f64 * 125.0)
+        let link = f64::from(link.load(Ordering::Relaxed)) * 125.0;
+        let fec = f64::from(fec.load(Ordering::Relaxed));
+        let allowed = f64::from(target.load(Ordering::Relaxed)) * 125.0 * (100.0 + fec) / 100.0;
+        let mut wire = wire.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = wire.read(std::time::Instant::now(), counters.link.egress_bytes());
+        (link != 0.0).then(|| (link - allowed.max(sent)).max(0.0))
     })
+}
+
+/// Bytes a second a session's sender put on the wire, read over half a second or more.
+struct WireRate {
+    at: std::time::Instant,
+    bytes: u64,
+    rate: f64,
+}
+
+impl WireRate {
+    /// A rate over less time than this is one frame's burst, or the gap after it.
+    const OVER: std::time::Duration = std::time::Duration::from_millis(500);
+
+    fn new(at: std::time::Instant, bytes: u64) -> WireRate {
+        let rate = 0.0;
+        WireRate { at, bytes, rate }
+    }
+
+    /// The rate at `now`, with the sender's count at `bytes`.
+    fn read(&mut self, now: std::time::Instant, bytes: u64) -> f64 {
+        let since = now.saturating_duration_since(self.at);
+        if since >= Self::OVER {
+            self.rate = bytes.saturating_sub(self.bytes) as f64 / since.as_secs_f64();
+            (self.at, self.bytes) = (now, bytes);
+        }
+        self.rate
+    }
 }
 
 /// The clipboard coordinator. Without CLIPBOARD at the start it never starts (a watcher that
 /// doesn't exist can't leak): an inert handle keeps the control task's arms uniform, and the
 /// decline loop answers stray fetches instead of leaving them open. A running coordinator reads
-/// the live `grants` at each use and owns every fetch. The files the device sends arrive on
-/// connections of their own, on the live grant, for as long as this session's connection
-/// lives. Transfers are quinn streams, so a browser takes the inert arm until the control
-/// plane is carrier-agnostic. `room` holds what the host sends of its own files under what
-/// the video leaves spare.
-async fn start_clipboard(
+/// the live `grants` at each use and owns every fetch, on both QUIC and WebTransport sessions.
+/// Copied files and drag-out stay on QUIC, so browsers take no files. `room` holds what the host
+/// sends of its own files under what the video leaves spare. The handle carries where dragged
+/// files are kept ([`shows_drags`]).
+pub(crate) async fn start_clipboard(
     conn: &link::SessionLink,
     grants: Arc<AtomicU32>,
     enabled: Arc<AtomicBool>,
@@ -3408,7 +3592,7 @@ async fn start_clipboard(
     if let Some(clip) = tests::scripted_clipboard() {
         return clip;
     }
-    if let Some(quic) = conn.as_quic() {
+    let (copied, drags) = if let Some(quic) = conn.as_quic() {
         let takes_files = pf_clipboard::takes_files();
         let files = pf_clipboard::receive::Receiver::new(
             sent_files::desk(),
@@ -3419,17 +3603,36 @@ async fn start_clipboard(
         );
         let copied = files.plane();
         files.attend(quic);
-        if grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 {
-            let clip = pf_clipboard::start(quic.clone(), enabled, grants, target, copied);
-            if let Some(clip) = clip.await {
-                return clip;
-            }
-        }
-        if pf_clipboard::enabled() {
-            pf_clipboard::spawn_decline_loop(quic.clone());
-        }
+        let drags = shows_drags(&target).then(|| pf_clipboard::Drags {
+            plane: copied.clone(),
+            map: pf_clipboard::dragout::Covers::map,
+        });
+        (copied, drags)
+    } else {
+        // Copied files stay on QUIC, so browsers take none.
+        (
+            pf_clipboard::copies::Plane::new(grants.clone(), enabled.clone(), false),
+            None,
+        )
+    };
+    let clip_conn = conn.clip_conn();
+    let mut clip = None;
+    if grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 {
+        clip = pf_clipboard::start(clip_conn.clone(), enabled, grants, target, copied).await;
     }
-    pf_clipboard::ClipCoord::inert()
+    if clip.is_none() && pf_clipboard::enabled() {
+        pf_clipboard::spawn_decline_loop(clip_conn);
+    }
+    let clip = clip.unwrap_or_else(pf_clipboard::ClipCoord::inert);
+    pf_clipboard::ClipCoord { drags, ..clip }
+}
+
+/// Whether a session whose clipboard is `target` can show its device a drag: a Linux
+/// desktop this host shares the clipboard of, with a setting that takes files. A desktop
+/// with no layer shell answers each ask with no files.
+fn shows_drags(target: &pf_clipboard::ClipTarget) -> bool {
+    let desk = matches!(target, pf_clipboard::ClipTarget::Session);
+    cfg!(target_os = "linux") && desk && pf_clipboard::takes_files()
 }
 
 /// `--desk-clipboard`: a session with no compositor shares the clipboard of the desktop the
@@ -3743,4 +3946,4 @@ fn session_isolation(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

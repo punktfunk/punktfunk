@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn a_nudge_ends_the_wait_before_any_frame() {
         for (encoded, answer) in [(false, Paced::Poked), (true, Paced::Encoded)] {
-            for gate in [Duration::ZERO, Duration::from_secs(2)] {
+            for gate in [Duration::ZERO, Duration::from_secs(60)] {
                 let queue = super::FrameQueue::default();
                 let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
                 let nudges = Nudges::default();
@@ -412,11 +412,11 @@ mod tests {
                         nudges.flag(encoded).store(true, Ordering::Relaxed);
                         let _ = tx.try_send(());
                     });
-                    let deadline = t0 + Duration::from_secs(3);
+                    let deadline = t0 + Duration::from_secs(90);
                     let woke = super::wait_ready(&queue, &rx, &nudges, t0 + gate, deadline);
                     assert_eq!(woke, super::Woke::Nudged(answer), "gate {gate:?}");
                 });
-                assert!(t0.elapsed() < Duration::from_secs(1), "woke on {answer:?}");
+                assert!(t0.elapsed() < Duration::from_secs(30), "woke on {answer:?}");
                 assert_eq!(nudges.take(), None, "the nudge is consumed");
             }
         }

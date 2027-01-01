@@ -50,13 +50,24 @@ fun mgmtBase(address: String, port: Int): String {
     return if (':' in bare) "https://[$bare]:$port" else "https://$bare:$port"
 }
 
-/** Cover-art URLs. Steam art arrives as host-relative proxy paths, resolved to absolute by [LibraryClient]. */
-data class Artwork(val portrait: String?, val header: String?, val hero: String?) {
+/**
+ * A title's pictures, by URL. Steam art arrives as host-relative proxy paths, resolved to absolute
+ * by [LibraryClient]. [logo] is the title's name on a transparent background, so it is no poster.
+ */
+data class Artwork(val portrait: String?, val header: String?, val hero: String?, val logo: String? = null) {
     /** Poster preference for a 2:3 tile: portrait capsule → header → hero (near-universal fallbacks). */
     val posterCandidates: List<String> get() = listOfNotNull(portrait, header, hero)
+
+    /** In the host's keys, each only when the host names that picture. */
+    fun toJson(): JSONObject = JSONObject().apply {
+        portrait?.let { put("portrait", it) }
+        header?.let { put("header", it) }
+        hero?.let { put("hero", it) }
+        logo?.let { put("logo", it) }
+    }
 }
 
-/** A title's play numbers as the host keeps them (`GameEntry.stats`), in the host's keys. */
+/** One title's play numbers, in the host's keys (`GameEntry.stats`). */
 data class GameStats(
     val lastPlayedUnixMs: Long = 0,
     val playTimeMs: Long = 0,
@@ -79,6 +90,15 @@ data class GameStats(
                 launchCount = it.optInt("launch_count"),
             )
         }
+
+        /**
+         * The numbers a title of a host's answer shows [profile], the one the request named. The
+         * host counts everyone's play in [stats], which a device that acts as nobody (null) shows,
+         * and the profile's own in `stats.mine`, absent until that profile launches the title.
+         * `clients/shared/play-number-vectors.json` pins this here, in Rust and in Swift.
+         */
+        fun of(stats: JSONObject?, profile: String?): GameStats? =
+            from(if (profile == null) stats else stats?.optJSONObject("mine"))
     }
 }
 
@@ -114,7 +134,10 @@ data class GameEntry(
     val genres: List<String> = emptyList(),
     /** What age boards gave the title, for the shelf's age filter. */
     val ageRatings: List<AgeRating> = emptyList(),
-    /** Null until the host has launched the title once. */
+    /**
+     * The play numbers of who the catalog was fetched as: the person's own, else everyone's
+     * ([GameStats.of]). Null for a title they never launched.
+     */
     val stats: GameStats? = null,
     /** A title a plugin installs. Null is installed, as every other title is. */
     val install: TitleInstall? = null,
@@ -219,7 +242,9 @@ sealed class LibraryResult {
      */
     data class Ok(val games: List<GameEntry>, val profile: String? = null, val seq: Long? = null) : LibraryResult()
     data class Unauthorized(val message: Say) : LibraryResult()
-    data class Error(val message: Say) : LibraryResult()
+
+    /** [settled]: asking again gives the same answer. */
+    data class Error(val message: Say, val settled: Boolean = false) : LibraryResult()
 
     /**
      * Is this the "can't reach it" failure — the only one worth waiting out?
@@ -229,7 +254,7 @@ sealed class LibraryResult {
      * Lives here rather than at the call site so the retry loop and the error copy can never
      * disagree about which failures are transient.
      */
-    val isTransient: Boolean get() = this is Error
+    val isTransient: Boolean get() = this is Error && !settled
 }
 
 /** `GET /api/v1/status`, the slice a client reads. */
@@ -589,11 +614,12 @@ object LibraryClient {
 
     /**
      * The whole catalog, a page at a time, so no answer grows with the library. [get] takes the
-     * cursor of the page before and answers one page's status and body. Only rows [keep] takes
-     * are listed. Any page failing fails the walk: half a catalog is not one.
+     * cursor of the page before and answers one page's status and body, asked as [profile]. Only
+     * rows [keep] takes are listed. Any page failing fails the walk: half a catalog is not one.
      */
     internal fun walkPages(
         base: String,
+        profile: String? = null,
         keep: (JSONObject) -> Boolean = { true },
         get: (cursor: String?) -> Pair<Int, String>,
     ): Walk {
@@ -605,7 +631,7 @@ object LibraryClient {
             if (code != 200) return Walk.Refused(code)
             val page = JSONObject(body)
             if (at == 0 && !page.isNull("event_seq")) seq = page.optLong("event_seq")
-            games += parseItems(page.getJSONArray("items"), base, keep)
+            games += parseItems(page.getJSONArray("items"), base, profile, keep)
             val next = str(page, "next_cursor")
             // A cursor that does not move would ask for the same page forever.
             if (next == null || next == cursor) return Walk.Done(games, seq)
@@ -633,11 +659,11 @@ object LibraryClient {
                         runCatching { JSONObject(body).optString("code") }.getOrNull() == "profile_unknown"
                 }
             }
-            return when (val walked = walkPages(base) { cursor -> ask(pagePath(cursor)) }) {
+            return when (val walked = walkPages(base, profile) { cursor -> ask(pagePath(cursor)) }) {
                 is Walk.Done -> LibraryResult.Ok(walked.games.launchersFirst(), profile, walked.seq)
                 is Walk.Refused -> if (walked.code in setOf(401, 403, 404) && !gone) {
                     val (code, body) = ask("/api/v1/library")
-                    if (code == 200) LibraryResult.Ok(parse(body, base), profile) else refused(code)
+                    if (code == 200) LibraryResult.Ok(parse(body, base, profile), profile) else refused(code)
                 } else {
                     refused(walked.code)
                 }
@@ -671,6 +697,8 @@ object LibraryClient {
         }
         return try {
             catalog(profile, base, get)
+        } catch (e: HostRefused) {
+            e.result
         } catch (e: SSLPeerUnverifiedException) {
             Log.w(TAG, "library fetch from $base", e)
             LibraryResult.Error(say(R.string.android_lib_error_tls))
@@ -754,7 +782,7 @@ object LibraryClient {
             }
         ) {
             is MgmtReply.Answer -> GameEnd.fromStatus(reply.code)
-            MgmtReply.Unreachable -> GameEnd.Failed(reply.why)
+            is MgmtReply.Refused, MgmtReply.Unreachable -> GameEnd.Failed(reply.why)
         }
     }
 
@@ -786,7 +814,7 @@ object LibraryClient {
             }
         ) {
             is MgmtReply.Answer -> InstallOutcome.fromReply(reply.code, reply.apiError)
-            MgmtReply.Unreachable -> InstallOutcome.Failed(reply.why)
+            is MgmtReply.Refused, MgmtReply.Unreachable -> InstallOutcome.Failed(reply.why)
         }
     }
 
@@ -908,11 +936,16 @@ object LibraryClient {
         return out
     }
 
-    private fun parse(json: String, base: String): List<GameEntry> =
-        parseItems(JSONArray(json), base).launchersFirst()
+    private fun parse(json: String, base: String, profile: String?): List<GameEntry> =
+        parseItems(JSONArray(json), base, profile).launchersFirst()
 
-    /** The titles of one answer that [keep] takes, in the host's order. */
-    private fun parseItems(arr: JSONArray, base: String, keep: (JSONObject) -> Boolean = { true }): List<GameEntry> {
+    /** The titles of one answer to [profile] that [keep] takes, in the host's order. */
+    private fun parseItems(
+        arr: JSONArray,
+        base: String,
+        profile: String?,
+        keep: (JSONObject) -> Boolean = { true },
+    ): List<GameEntry> {
         val out = ArrayList<GameEntry>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
@@ -927,6 +960,7 @@ object LibraryClient {
                         portrait = resolveArt(str(art, "portrait"), base),
                         header = resolveArt(str(art, "header"), base),
                         hero = resolveArt(str(art, "hero"), base),
+                        logo = resolveArt(str(art, "logo"), base),
                     ),
                     role = str(o, "role"),
                     icon = str(o, "icon"),
@@ -937,7 +971,7 @@ object LibraryClient {
                         (0 until g.length()).mapNotNull { g.optString(it).ifBlank { null } }
                     } ?: emptyList(),
                     ageRatings = AgeRating.from(o.optJSONArray("age_ratings")),
-                    stats = GameStats.from(o.optJSONObject("stats")),
+                    stats = GameStats.of(o.optJSONObject("stats"), profile),
                     install = TitleInstall.from(o.optJSONObject("install")),
                     overrides = GameOverrides.from(o.optJSONObject("overrides")),
                 ),
@@ -973,6 +1007,9 @@ sealed interface MgmtReply {
         }
     }
 
+    /** The host and this device don't fit each other: [why] names the next move ([HostRefused]). */
+    data class Refused(override val why: Say) : MgmtReply
+
     /** No answer: the connection, the TLS pin or the request itself failed. The cause is logged. */
     data object Unreachable : MgmtReply {
         override val why: Say get() = say(R.string.android_mgmt_unreachable)
@@ -997,9 +1034,28 @@ fun mgmtCall(
     var client = mtlsHttpClient(id, addr, pins, streamPort)
     if (callTimeoutMs > 0) client = client.newBuilder().callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS).build()
     client.newCall(build(mgmtBase(addr, mgmtPort))).execute().use { MgmtReply.Answer.of(it.code, it.body.string()) }
+} catch (e: HostRefused) {
+    MgmtReply.Refused(e.why)
 } catch (e: Exception) {
     Log.w("pf.mgmt", "mgmt call to $addr", e)
     MgmtReply.Unreachable
+}
+
+/**
+ * A request ended at the certificates, and only the player can change that. [NeedsUpdate]: the
+ * host has no ML-DSA-87 certificate. [PairAgain]: it has one, and this device holds no pin for it.
+ */
+internal sealed class HostRefused(val why: Say) : IOException("host refused at the certificates") {
+    /** This refusal as a library's outcome. A device to pair again is not paired. */
+    abstract val result: LibraryResult
+
+    class NeedsUpdate : HostRefused(say(R.string.reject_host_needs_update)) {
+        override val result get() = LibraryResult.Error(why, settled = true)
+    }
+
+    class PairAgain : HostRefused(say(R.string.reject_pair_again)) {
+        override val result get() = LibraryResult.Unauthorized(why)
+    }
 }
 
 /**
@@ -1052,8 +1108,9 @@ internal typealias Wire = (
  * stands, except 401, 403 and 405: a stream port that doesn't stamp the client certificate
  * refuses the paired certificate, and one without PUT or PATCH answers 405. That refusal stands
  * only when HTTPS can't be reached either.
- * HTTPS that finds another host than the pinned one fails the call with an
- * [SSLPeerUnverifiedException]. Any other origin passes straight through.
+ * A host this device can't talk to until the player acts fails the call with [HostRefused], and
+ * HTTPS is not asked after the stream port said so. Another host than the pinned one fails it
+ * with an [SSLPeerUnverifiedException]. Any other origin passes straight through.
  */
 internal class HostLanes(
     private val host: String,
@@ -1072,7 +1129,7 @@ internal class HostLanes(
         val contentType = req.body?.contentType()?.toString().orEmpty()
         fun send(wire: Wire, port: Int, wait: Int) =
             wire(host, port, certs.certPem, certs.keyPem, certs.pinHex, req.method, path, contentType, body, wait)
-                ?.let(::nativeReply)
+                ?.let(::nativeReply)?.also { (code, _) -> refusal(code)?.let { throw it } }
         val tunnelled = if (streamPort > 0) {
             send(tunnel, streamPort, STREAM_WAIT_MS)?.let { (code, bytes) -> answer(req, code, bytes) }
         } else {
@@ -1080,16 +1137,21 @@ internal class HostLanes(
         }
         if (tunnelled != null && tunnelled.code !in setOf(401, 403, 405)) return tunnelled
         val reply = send(https, req.url.port, dialMs(chain))
-        if (reply != null && reply.first > 0) {
-            tunnelled?.close()
-            return answer(req, reply.first, reply.second)
-        }
-        // Status 0 is core's "not the pinned host"; no reply at all is a host that did not answer.
-        return tunnelled ?: throw if (reply == null) {
-            IOException("no answer from the host")
-        } else {
-            SSLPeerUnverifiedException("not the host this device pinned")
-        }
+            ?: return tunnelled ?: throw IOException("no answer from the host")
+        tunnelled?.close()
+        return answer(req, reply.first, reply.second)
+    }
+
+    /**
+     * What core's two statuses below HTTP's own mean: `1` is a host with no ML-DSA-87
+     * certificate, `0` one that is not what [certs] pins. Pinned by its name alone, that is every
+     * host with an ML-DSA-87 certificate.
+     */
+    private fun refusal(code: Int): IOException? = when {
+        code == HOST_NEEDS_UPDATE -> HostRefused.NeedsUpdate()
+        code != NOT_THE_PINNED_HOST -> null
+        certs.pqPinned -> SSLPeerUnverifiedException("not the host this device pinned")
+        else -> HostRefused.PairAgain()
     }
 
     /** The connect timeout, or the whole call's when that is shorter. */
@@ -1106,11 +1168,18 @@ internal class HostLanes(
 
 /**
  * A [NativeBridge.nativeMgmtRequest] or [NativeBridge.nativeHttpsRequest] reply: two bytes of
- * big-endian status, then the body. Status `0` is core's "not the pinned host".
+ * big-endian status, then the body. Two statuses are core's own: [NOT_THE_PINNED_HOST] and
+ * [HOST_NEEDS_UPDATE].
  */
 internal fun nativeReply(reply: ByteArray): Pair<Int, ByteArray>? =
     if (reply.size < 2) null
     else (((reply[0].toInt() and 0xff) shl 8) or (reply[1].toInt() and 0xff)) to reply.copyOfRange(2, reply.size)
+
+/** A [nativeReply] status: the host's certificate is not the pinned one. */
+private const val NOT_THE_PINNED_HOST = 0
+
+/** A [nativeReply] status: the host has no ML-DSA-87 certificate. */
+private const val HOST_NEEDS_UPDATE = 1
 
 /** 16 MiB, the reply cap of the Rust and Apple management clients. */
 internal const val MAX_REPLY_BYTES = 16L shl 20

@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 pub const USER: &str = "punktfunk-emulators";
 /// The verb `punktfunk-seats` runs as [`USER`] to install or update one emulator.
 pub const INSTALL_VERB: &str = "install-emulator";
+/// The verb `punktfunk-seats` runs as [`USER`] to install one emulator again over its copy.
+pub const REINSTALL_VERB: &str = "reinstall-emulator";
 /// The verb `punktfunk-seats` runs as [`USER`] to remove one emulator.
 pub const REMOVE_VERB: &str = "remove-emulator";
 
@@ -58,12 +60,17 @@ pub fn for_every_account(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Installs `id` for every account, or updates it when it is there, and answers hermir's row for
-/// the copy as JSON.
-pub(super) fn install(id: &str) -> Result<String, BackendError> {
+/// Installs `id` for every account, updates it when it is there, or with `reinstall` installs it
+/// again, and answers hermir's row for the copy as JSON.
+pub(super) fn install(id: &str, reinstall: bool) -> Result<String, BackendError> {
     let user = installer()?;
     refuse_running(Path::new("/proc"), &dir().join(id))?;
-    as_installer(&user, INSTALL_VERB, id)
+    let verb = if reinstall {
+        REINSTALL_VERB
+    } else {
+        INSTALL_VERB
+    };
+    as_installer(&user, verb, id)
 }
 
 /// Removes the box-wide copy of `id`. Each account's config and saves are in its own home.

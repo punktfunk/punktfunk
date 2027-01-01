@@ -163,6 +163,10 @@ pub trait Display {
     /// overlay is empty, which spares a full-screen clear, flush and blend each frame.
     fn set_ui_layer(&mut self, _on: bool) {}
 
+    /// Whether [`Self::frame`] sharpens the stream picture as it draws it. A display with no
+    /// sharpen pass ignores it.
+    fn set_sharpen(&mut self, _on: bool) {}
+
     /// The last presented frame as tightly packed RGBA, for test-run bundles.
     fn read_back(&mut self) -> Result<Option<Rgba>>;
 }
@@ -286,7 +290,8 @@ pub trait AudioOut: Send + Sync {
         anyhow::bail!("no pad here has voice coils")
     }
 
-    /// Pads here have a speaker a port can play on. Only the menu's cues use it.
+    /// Pads here have a speaker a port can play on. The menu's cues use it, and a session asks
+    /// the host for the sound a game plays there.
     fn speaker(&self) -> bool {
         false
     }
@@ -308,6 +313,13 @@ pub trait AudioPort: Send {
     /// Frames handed to the device and not yet played, which the next grain queues behind.
     fn queued_frames(&self) -> usize {
         0
+    }
+
+    /// How much louder than the host sends it a stream plays now; 1.0 is unchanged. Read before
+    /// every grain, so a console that docks mid-stream answers for the output it moved to. The
+    /// menu's own sounds play without it.
+    fn stream_gain(&self) -> f32 {
+        1.0
     }
 }
 

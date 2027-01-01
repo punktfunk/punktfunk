@@ -182,6 +182,10 @@ pub fn leave_line(shortcuts: &Shortcuts, device: Device) -> Option<String> {
 pub trait Overlay {
     fn init(&mut self, shared: &SharedDevice) -> anyhow::Result<()>;
 
+    /// Drop Vulkan resources bound to the presenter's `SharedDevice` while preserving UI state,
+    /// before the presenter tears down and rebuilds on a new device.
+    fn release_gpu(&mut self) {}
+
     /// A side opened: its console starts at home.
     fn open_side(&mut self, _side: SideId) {}
 
@@ -336,10 +340,10 @@ pub trait Overlay {
         None
     }
 
-    /// A click on `side`'s chip or its hint tray's ☰ asked for the map: it opens for the
-    /// keyboard.
-    fn map_asked(&mut self, _side: SideId) -> bool {
-        false
+    /// Who asked for `side`'s map: a controller by OK on its chip, or the keyboard, whose are a
+    /// click and a touch there and on its hint tray's ☰. It opens for them.
+    fn map_asked(&mut self, _side: SideId) -> Option<Who> {
+        None
     }
 
     /// `side`'s ring picked Split screen: the map opens for whoever opened the ring.

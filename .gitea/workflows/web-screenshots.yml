@@ -1,8 +1,8 @@
 # Management-console screenshots for the app/marketing listings. Captured from the
 # built Storybook with headless Chromium (web/tools/screenshots.mjs) — the page
 # stories render from fixtures, so no live mgmt API, login, or GPU is needed. This
-# is the web analogue of apple.yml's `screenshots` job, but gated to STABLE RELEASE
-# tags only (the console has no release workflow of its own — it ships inside the
+# is the web analogue of apple.yml's `screenshots` job, run on release tags and nightly
+# (the console has no release workflow of its own — it ships inside the
 # host packaging). Best-effort: a standalone workflow, so a failure here reds
 # nothing else. PNGs land as a 30-day artifact; they are not committed or published.
 name: web-screenshots
@@ -18,11 +18,13 @@ concurrency:
 on:
   push:
     tags: ["v*"]
+  # Nightly: no push or pull request runs these captures, so a tag must not be their first run.
+  schedule:
+    - cron: '15 1 * * *'
   workflow_dispatch:
 
 jobs:
   screenshots:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     container:
       # Storybook needs Node 22.12 or newer, and Debian's nodejs package is older.

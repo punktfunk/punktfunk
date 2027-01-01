@@ -1,8 +1,7 @@
 //! A row of choices, drawn as pills, over a notice whose button leads elsewhere.
 
 use super::*;
-use crate::theme::Tone;
-use crate::view::kit::{Notice, Pill};
+use crate::view::kit::{Facts, Notice, Pill};
 use crate::widgets::{Look, Size};
 
 const WORDS: [&str; 3] = ["Recent", "A-Z", "Size"];
@@ -72,10 +71,10 @@ impl Drawn for Choices {
     }
 }
 
-/// A choice draws its words alone, in the ink of what it is, and shows that it has focus. It says so
+/// The chosen one is filled and the others are at rest, and one shows that it has focus. It says so
 /// too, as a notice's button does.
 #[test]
-fn a_choice_is_its_words_in_the_ink_of_its_state() {
+fn a_choice_is_filled_where_it_is_the_chosen_one() {
     let choices = Choices {
         chosen: 1,
         aims: false,
@@ -91,15 +90,13 @@ fn a_choice_is_its_words_in_the_ink_of_its_state() {
     let (ui, fonts) = (&bed.ui, crate::theme::test_fonts(&[]));
     let mut left = 0.0;
     for (i, at) in places.into_iter().enumerate() {
-        let ink = match i {
-            1 => ui.on_accent(),
-            _ => ui.ink(Tone::SECOND),
-        };
-        let pill = crate::widgets::Pill::new(Size::Filter, Look::Quiet, WORDS[i]).ink(ink);
+        let look = if i == 1 { Look::Chosen } else { Look::Quiet };
+        let pill = crate::widgets::Pill::new(Size::Filter, look, WORDS[i]);
         let wide = pill.measure(&fonts, 1.0) as f32;
         let room = Rect::from_xywh(left, at.top, wide, at.height());
         left += wide + 6.0;
         bed.surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
+        pill.capsule(bed.surface.canvas(), ui, at, 1.0);
         pill.content(bed.surface.canvas(), ui, &fonts, room, 1.0);
         let own = Shot::read(&mut bed.surface);
         assert!(shot.brightest(at) > 0, "{} shows", WORDS[i]);
@@ -174,4 +171,46 @@ fn a_smaller_pill_is_one_of_a_smaller_scale() {
     let all = Rect::from_wh(200.0, 60.0);
     assert!(whole.brightest(all) > 200, "it shows");
     assert!(small.same(&whole, all));
+}
+
+fn labelled(word: &'static str) -> Element {
+    rsx! {
+        column {
+            Pill { label: word }
+            Facts { facts: vec![word.to_owned(), "4K".to_owned()] }
+        }
+    }
+}
+
+/// The words of a pill and of a line of facts fade over to other ones, and what stays the same does not
+/// blink.
+#[test]
+fn other_words_take_over_by_a_crossfade() {
+    let fonts = crate::theme::test_fonts(&[]);
+    let (ui, rect, dt) = (Frame::default(), Rect::from_wh(600.0, 200.0), 1.0 / 60.0);
+    let canvas = skia_safe::utils::new_null_canvas();
+    let mut host = Host::new(labelled);
+    let mut words = |shows: &'static str| {
+        crate::textprobe::begin();
+        let same = |_: &mut Host<&'static str>, (): ()| shows;
+        Host::frame(
+            &mut host,
+            |h| h,
+            shows,
+            &canvas,
+            &ui,
+            &fonts,
+            rect,
+            1.0,
+            dt,
+            same,
+        );
+        let runs = crate::textprobe::end();
+        ["Recent", "Size", "4K"].map(|w| runs.iter().filter(|r| r.text == w).count())
+    };
+    (0..60).for_each(|_| _ = words("Recent"));
+    assert_eq!(words("Recent"), [2, 0, 1]);
+    assert_eq!(words("Size"), [2, 2, 2], "both are there on the way");
+    (0..60).for_each(|_| _ = words("Size"));
+    assert_eq!(words("Size"), [0, 2, 1]);
 }

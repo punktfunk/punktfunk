@@ -3,7 +3,10 @@ import { FC } from "react";
 import type { HostView } from "../hosts/model";
 import { t } from "../i18n";
 import { toast } from "../lib/toast";
+import { profiles } from "../backend";
+import { takeOverAsk } from "../panel/model";
 import { startGameStream } from "../stream";
+import { askThenStart } from "../ui/take-over";
 
 /** What the game page knows about its title; what the per-game shortcut is dressed with. */
 export interface Game {
@@ -17,7 +20,13 @@ export function streamFrom(host: HostView, game: Game): void {
   if (!host.online) {
     toast(t("decky_waking_to_stream", { host: host.name, title: game.title }));
   }
-  void startGameStream(host, game.appId, game.title, game.iconHash);
+  // The stream plays as the remembered profile, which another device may be using.
+  const listed = host.online ? profiles(host.ref).catch(() => null) : Promise.resolve(null);
+  void listed.then((r) =>
+    askThenStart(takeOverAsk(r?.profiles ?? [], r?.picked), (extra) =>
+      startGameStream(host, game.appId, game.title, game.iconHash, extra),
+    ),
+  );
 }
 
 /** The Punktfunk lens mark: the logo's two overlapping circles in the brand violets, the lighter

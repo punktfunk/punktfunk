@@ -403,23 +403,15 @@ v2_message!(PadFeature = reg::MSG_PAD_FEATURE, { 1 => pad, 2 => data },
     check |m| !m.data.is_empty() && m.data.len() <= crate::quic::HID_REPORT_MAX);
 
 /// `host → client`, before `ServerHello`, repeating: the host is still deciding, such as a
-/// console approval of this device. `punktfunk/2` only.
+/// console approval of this device. `device` is the fingerprint the host lists such a request
+/// under, whose device code its operator compares: the name of the record the certificate
+/// belongs to, else the certificate's own. `None` for any other wait. `punktfunk/2` only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Pending {}
-
-impl V2Message for Pending {
-    const TYPE: u64 = reg::MSG_PENDING;
-
-    fn fields(&self) -> Fields {
-        Fields::new()
-    }
-
-    fn from_body(body: &[u8]) -> Result<Self> {
-        let mut r = FieldReader::new(body);
-        while r.next_field()?.is_some() {}
-        Ok(Pending {})
-    }
+pub struct Pending {
+    pub device: Option<[u8; 32]>,
 }
+
+v2_message!(Pending = reg::MSG_PENDING, { 1 => device });
 
 /// Longest [`Redirect::addr`]: a host name (RFC 1035) or an IP literal.
 pub const REDIRECT_ADDR_MAX: usize = 253;
@@ -692,6 +684,11 @@ v2_message!(FileAsk = reg::MSG_FILE_ASK,
 v2_message!(FileTell = reg::MSG_FILE_TELL, { 1 => ask, 2 => status, 3 => size });
 v2_message!(FileEntry = reg::MSG_FILE_ENTRY, { 1 => name, 2 => kind, 3 => size, 4 => modified },
     check |m| m.name.len() <= FILE_NAME_MAX);
+v2_message!(DragAsk = reg::MSG_DRAG_ASK,
+    { 1 => ask, 2 => x, 3 => y, 4 => width, 5 => height, 6 => screen },
+    check |m| m.width <= 0xFFFF && m.height <= 0xFFFF && m.x <= m.width && m.y <= m.height);
+v2_message!(DragFiles = reg::MSG_DRAG_FILES, { 1 => ask, 2 => seq, 3 => count });
+v2_message!(DragEnd = reg::MSG_DRAG_END, { 1 => ask, 2 => end });
 
 /// The rate in force (1) and, when short of the ask, why (2). A reason this build does not
 /// know reads as none: the ack still stands.
@@ -1091,6 +1088,15 @@ pub struct AudioWanted {
 
 v2_message!(AudioWanted = reg::MSG_AUDIO_WANTED, { 1 => wanted });
 
+/// `client → host`: `true` stops the video of every screen, `false` starts it again with a
+/// keyframe. The newest one counts, and a session starts with its video on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoPause {
+    pub paused: bool,
+}
+
+v2_message!(VideoPause = reg::MSG_VIDEO_PAUSE, { 1 => paused });
+
 impl FieldValue for [u8; 4] {
     fn put(&self, f: Fields, tag: u64) -> Fields {
         f.bytes(tag, self)
@@ -1162,6 +1168,7 @@ macro_rules! typed_v2_messages {
             $crate::quic::RateLine,
             $crate::quic::HostLoad,
             $crate::quic::v2::msg::AudioWanted,
+            $crate::quic::v2::msg::VideoPause,
             $crate::quic::AudioState,
             $crate::quic::LaunchOutcome,
             $crate::quic::PadSlots,
@@ -1180,6 +1187,9 @@ macro_rules! typed_v2_messages {
             $crate::quic::FileAsk,
             $crate::quic::FileTell,
             $crate::quic::FileEntry,
+            $crate::quic::DragAsk,
+            $crate::quic::DragFiles,
+            $crate::quic::DragEnd,
             $crate::quic::PadIdentity,
             $crate::quic::PadFeature,
         );
@@ -1327,6 +1337,20 @@ mod tests {
         let newer = on.fields().bytes(9, &[7; 12]).into_body();
         assert_eq!(AudioWanted::from_body(&newer).unwrap(), on);
         assert!(!AudioWanted::from_body(&[]).unwrap().wanted);
+    }
+
+    /// A field from a newer client is skipped, and a body that says nothing leaves video on.
+    #[test]
+    fn a_pause_stops_video_or_starts_it() {
+        for paused in [true, false] {
+            round_trip(VideoPause { paused });
+        }
+        let on = VideoPause { paused: true };
+        // 0x60 is past the one-byte varints.
+        assert_eq!(on.encode_v2(), [0x40, 0x60, 0x03, 0x01, 0x01, 1]);
+        let newer = on.fields().bytes(9, &[7; 12]).into_body();
+        assert_eq!(VideoPause::from_body(&newer).unwrap(), on);
+        assert!(!VideoPause::from_body(&[]).unwrap().paused);
     }
 
     #[test]
@@ -1581,6 +1605,26 @@ mod tests {
             ..FilePut::default()
         };
         assert!(FilePut::from_body(&long.fields().into_body()).is_err());
+        let left = DragAsk {
+            ask: 3,
+            screen: 1,
+            x: 1919,
+            y: 540,
+            width: 1920,
+            height: 1080,
+        };
+        round_trip(left);
+        let outside = DragAsk { x: 1921, ..left };
+        assert!(DragAsk::from_body(&outside.fields().into_body()).is_err());
+        round_trip(DragFiles {
+            ask: 3,
+            seq: DRAG_SEQ | 7,
+            count: 2,
+        });
+        round_trip(DragEnd {
+            ask: 3,
+            end: DRAG_TAKEN,
+        });
         round_trip(StreamConfig {
             stream: 0,
             epoch: 4,

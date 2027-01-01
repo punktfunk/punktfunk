@@ -28,7 +28,10 @@ punktfunk-ffi = { path = "../../../crates/client/punktfunk-ffi", features = ["ha
 pf-console-ui = { path = "../../../crates/client/pf-console-ui", default-features = false, features = [
     "metal",
 ] }
-pf-client-core = { path = "../../../crates/client/pf-client-core", default-features = false }
+pf-client-core = { path = "../../../crates/client/pf-client-core", default-features = false, features = [
+    "menu-sounds",
+] }
+anyhow = "1"
 # The unlock the console's password prompt hands to the app's dial.
 punktfunk-core = { path = "../../../crates/core/punktfunk-core" }
 # `punktfunk_console_set_languages`: the language for text read with no console.

@@ -179,6 +179,8 @@ pub enum HostsOutput {
     Disconnect(CardKey),
     /// A one-line confirmation for the window's toast overlay.
     Toast(String),
+    /// A `punktfunk://` link, or an invite's web address, pasted into the Add form.
+    Link(String),
     WakeConnect(ConnectRequest),
     Pair(ConnectRequest),
     SpeedTest(ConnectRequest),

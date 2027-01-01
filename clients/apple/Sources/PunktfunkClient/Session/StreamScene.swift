@@ -22,10 +22,15 @@ struct StreamScene: View {
     let statsVerbosity: StatsVerbosity
     /// The screen's safe area, for the statistics; the picture itself ignores it.
     var safeArea = EdgeInsets()
+    /// The window row a keyboard starts at; the picture stays clear of it.
+    var keyboardTop = CGFloat.infinity
     /// The stats-OFF tier's touch-exit disc window. The disc must LEAVE the hierarchy so nothing
     /// composites over the metal layer; SideView opens the window at each session start.
     @Binding var showTouchExit: Bool
     @AppStorage(DefaultsKey.hudPlacement) private var hudPlacement = HUDPlacement.topTrailing.rawValue
+    #if os(iOS)
+    @StateObject private var lift = KeyboardLift()
+    #endif
     #if os(visionOS)
     @AppStorage(DefaultsKey.screen) private var screen = SettingDefault.screen
     @Environment(\.openWindow) private var openWindow
@@ -135,6 +140,7 @@ struct StreamScene: View {
             fire: { [weak model, ring] action, phase in
                 model?.runShortcut(action, phase, pad: nil, ring: ring, confirmEndStream: true)
             }))
+        .clear(ofKeyboardAt: keyboardTop, by: lift)
         #endif
         #if os(visionOS)
         // One path for the whole session: the presenter always draws the texture, which shows
@@ -177,6 +183,10 @@ struct StreamScene: View {
         #if !os(tvOS)
         // Files and folders dropped on the picture go to this side's host.
         .onDrop(of: Self.droppedTypes, isTargeted: nil) { [weak model] providers in
+            #if os(macOS)
+            // The host's own files, dragged out of this stream: they stay where they are.
+            guard !DragOut.underWay else { return false }
+            #endif
             Task { @MainActor in
                 let files = await DroppedFile.load(providers)
                 model?.sendFiles(files)
@@ -438,6 +448,7 @@ extension SessionModel {
                 let order = TouchInputMode.allCases.filter { $0 != .touch || conn.hostSupportsTouch }
                 let i = order.firstIndex(of: TouchInputMode.current(conn.settings)) ?? 0
                 TouchInputMode.sessionOverride = order[(i + 1) % order.count]
+                streamSlot(.touchMode, conn) // the picture's lift follows the mode
             },
             keyboard: { NotificationCenter.default.post(name: .punktfunkToggleSoftKeyboard, object: conn) },
             stats: { self.statsVerbosity },
@@ -445,11 +456,10 @@ extension SessionModel {
             micAvailable: { self.micAvailable },
             micMuted: { self.micMuted },
             toggleMic: { self.toggleMicMute() },
+            streamMute: { conn.audioMute },
+            toggleStreamMute: { [weak self] in self?.toggleStreamMute() },
             hostActions: { self.activeHost.map { HostPowerStore.shared.actions(for: $0) } ?? [] },
-            invokeHost: { action in
-                guard let host = self.activeHost else { return }
-                Task { _ = await HostPowerStore.shared.invoke(action, on: host) }
-            },
+            invokeHost: { [weak self, ring] action in self?.runHostAction(action, ring: ring) },
             sendShortcut: { keys in
                 let vks = keys.compactMap(keyVk)
                 guard vks.count == keys.count, !vks.isEmpty else { return }
@@ -468,10 +478,13 @@ extension SessionModel {
                 let m = conn.currentMode()
                 return (m.width, m.height, m.refreshHz)
             },
+            modeRefusals: { conn.modeRefusals },
             requestMode: { w, h, hz in conn.requestMode(width: w, height: h, refreshHz: hz) },
             scrollInverted: { self.settings.invertScroll },
             toggleScrollInversion: { self.setInvertScroll(!self.settings.invertScroll) },
             streamedGame: { self.streamedGame },
+            hostName: { self.activeHost?.displayName ?? "" },
+            measured: { self.measured },
             endGame: { [weak self] in self?.endStreamedGame() },
             padType: { self.padType },
             padTypeAvailable: { self.padTypeAvailable },
@@ -483,8 +496,12 @@ extension SessionModel {
             },
             minimize: { streamSlot(.minimize, conn) },
             clipboardAvailable: { conn.hostSupportsClipboard && conn.canUseClipboard },
+            clipboardOn: { self.clipboardEnabled },
             toggleClipboard: { [weak self] in self?.toggleClipboardSync() },
+            sendTextRefusal: { [weak self] in self?.sendTextRefusal },
+            sendText: { [weak self] in self?.typing = true },
             sending: { [weak self] in self?.sending == true },
+            copying: { [weak self] in self?.copying == true },
             stopSending: { [weak self] in self?.stopSending() },
             pickFiles: { [weak self] in self?.pickFiles() },
             holdKeys: { keys, down in
@@ -509,9 +526,12 @@ extension View {
     }
 }
 
-/// Hand a slot only the stream view runs to this session's view.
-@MainActor private func streamSlot(_ slot: SlotId, _ conn: PunktfunkConnection) {
-    NotificationCenter.default.post(name: .punktfunkStreamSlot, object: conn, userInfo: ["slot": slot.id])
+/// Hand a slot only the stream view runs to this session's view. **Release input** toggles, unless
+/// `capture` names the state it should end in.
+@MainActor func streamSlot(_ slot: SlotId, _ conn: PunktfunkConnection, capture: Bool? = nil) {
+    var info: [String: Any] = ["slot": slot.id]
+    info["capture"] = capture
+    NotificationCenter.default.post(name: .punktfunkStreamSlot, object: conn, userInfo: info)
 }
 
 /// The wire pads the controller-mouse toggle acts on: the ring's opener, else every live pad.

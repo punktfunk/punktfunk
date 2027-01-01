@@ -81,6 +81,11 @@ enum RumbleTuning {
     static func handoffStart(endsAt: TimeInterval, now: TimeInterval) -> TimeInterval {
         max(endsAt, now)
     }
+    /// How long the next haptic engine waits after `failures` in a row: 0.5 s, doubled each time up to
+    /// 4 s. A broken connection to the system's haptics fails every engine until that restarts.
+    static func retrySeconds(afterFailures failures: Int) -> TimeInterval {
+        min(0.5 * Double(1 << min(failures - 1, 4)), 4)
+    }
 }
 
 /// Two motors' levels, 0...1, for a stretch of a menu cue. Times are in seconds.
@@ -109,12 +114,15 @@ protocol ReportRumblePad: AnyObject {
     func rumble(low: UInt8, high: UInt8) -> Bool
     /// Hand the motors to the pad's own audio device, for a pad that has one.
     func armCoils()
+    /// Point that device's sound at the pad's own speaker.
+    func enableSpeaker()
     /// Stop the motors and release the pad.
     func close()
 }
 
 extension ReportRumblePad {
     func armCoils() {}
+    func enableSpeaker() {}
 }
 
 /// Rumble → the active physical controller (CoreHaptics; a `ReportRumblePad` takes its own
@@ -608,8 +616,7 @@ final class RumbleRenderer: @unchecked Sendable {
     /// every rumble update.
     private func scheduleRetryBackoff() {
         consecutiveFailures += 1
-        let shift = min(consecutiveFailures - 1, 4)
-        retryAfter = .now() + min(0.5 * Double(1 << shift), 4)
+        retryAfter = .now() + RumbleTuning.retrySeconds(afterFailures: consecutiveFailures)
         if consecutiveFailures >= 2 {
             // One failure is a hiccup; repeated ones are the wedged-service signature (every
             // XPC connection to gamecontrollerd.haptics breaks — no app on the device can
@@ -739,6 +746,11 @@ final class RumbleRenderer: @unchecked Sendable {
     /// they end.
     func setHapticsLive(_ live: Bool) {
         queue.async { self.takeCoils(live: live) }
+    }
+
+    /// Point the pad's sound at its own speaker.
+    func enableSpeaker() {
+        queue.async { self.reportPad?.enableSpeaker() }
     }
 
     private func takeCoils(live: Bool) {

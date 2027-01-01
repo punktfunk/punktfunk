@@ -1,7 +1,7 @@
 //! Console shell: the screen stack, shared chrome, and modal overlays.
 //!
 //! Screens draw content. This module owns push/pop, the pinned title, controller
-//! chip, hint bar, toasts, and the connect, wake and speed takeovers.
+//! chip, hint bar, toasts, and the connect and wake takeovers.
 //!
 //! A transition is one sprung 0→1 scalar; both layers composite through
 //! `save_layer_alpha` so a screen fades as a unit. The backdrop crossfades when
@@ -28,15 +28,18 @@ use crate::platform::Platform;
 #[cfg(test)]
 use crate::pointer::DRAG_TICK_DP;
 use crate::pointer::{Pointer, PointerKind, Touch};
+use crate::render::ScopeKey;
 use crate::screens::home::{self, HomeScreen};
 use crate::screens::players::PadAction;
 use crate::screens::{self, Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Raw, Screen};
 use crate::store::SettingsStore;
-use crate::view::shell::{Hit, Picture};
+use crate::view::shell::{Hit, Picture, TrayBlur};
 use anyhow::Result;
 use pf_client_core::console::OverlayAction;
 use pf_client_core::haptics::{Feel, Hands};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
+use pf_client_core::menu_sound::{Font, Sink, Sound, Takes};
+use pf_client_core::sides::Who;
 use pf_client_core::start;
 use pf_client_core::trust;
 use skia_safe::{Canvas, Color4f, Image};
@@ -50,15 +53,11 @@ pub(crate) mod backdrop;
 pub(crate) mod connect;
 mod overlays;
 mod render;
+mod sheets;
+mod wait;
 
 use backdrop::Backdrop;
 
-/// Reduced-motion nav: 0.22 s, critically damped. `render.rs` draws it as a
-/// crossfade (no slide, no scale). Instant swap would drop the only spatial cue.
-const REDUCED_NAV: crate::anim::SpringSpec = crate::anim::SpringSpec {
-    response: 0.22,
-    damping: 1.0,
-};
 /// Push/pop slide, design units. Named so a test can pin it; a paint-site
 /// literal cannot.
 const NAV_SLIDE_DP: f64 = 36.0;
@@ -66,16 +65,19 @@ const NAV_SLIDE_DP: f64 = 36.0;
 const NAV_ENTER_SCALE: f64 = 0.985;
 /// Outgoing/revealed scale. Deeper than enter: the screen being left reads further away.
 const NAV_EXIT_SCALE: f64 = 0.96;
+/// Start scale of a title's page, which its picture fills. Over 1, so the picture never shows an edge.
+const TITLE_ENTER_SCALE: f64 = 1.03;
 /// Revealed-screen alpha at the start of a pop. Not 0: it was already behind the leaving screen.
 const NAV_REVEAL_ALPHA: f64 = 0.4;
+/// A page that leaves is as strong as what is left of its way to this power, so that little of it still
+/// shows through the one that comes. Under Reduce Motion the two cross evenly.
+const NAV_LEAVES_BY: f64 = 2.0;
 /// Spring position at which non-Back input is accepted. Position, not elapsed time:
 /// the question is whether the screen under the cursor is the one being aimed at.
 const NAV_INPUT_OPENS: f64 = 0.85;
-/// Chrome bands, design units: pinned title above, hints below.
-pub(crate) const TOP_BAND: f64 = 88.0;
-pub(crate) const BOTTOM_BAND: f64 = 86.0;
-/// The hint bar's bottom over the window's foot, design units.
-pub(crate) const HINT_FOOT: f64 = 18.0;
+/// Chrome bands, design units: the bar above, the legend below.
+pub(crate) const TOP_BAND: f64 = crate::theme::size::BAR_BAND;
+pub(crate) const BOTTOM_BAND: f64 = crate::theme::size::LEGEND_BAND;
 /// A tab switch slides the new root this share of the width.
 pub(crate) const TAB_SLIDE: f64 = 0.25;
 /// Seconds OK stays down on a remote before it opens the focused card's menu instead.
@@ -91,6 +93,9 @@ const REPEAT_GAIN: f32 = 0.6;
 /// Cues kept for a host that has not drained them yet.
 const FEELS_KEPT: usize = 8;
 
+/// The parts of the bar beside its tabs that take focus, from the left ([`crate::view::kit::Bar`]).
+const CHIPS: [&str; 3] = ["pads", "host", "person"];
+
 /// Top-level tabs, in strip order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Tab {
@@ -103,7 +108,8 @@ pub(crate) enum Tab {
 pub(crate) const TABS: [Tab; 4] = [Tab::Hosts, Tab::Games, Tab::Players, Tab::Settings];
 
 impl Tab {
-    /// The id `console-vectors.json` pins; also the pill's element id.
+    /// The id `console-vectors.json` pins.
+    #[cfg(test)]
     pub(crate) fn id(self) -> &'static str {
         match self {
             Tab::Hosts => "hosts",
@@ -115,7 +121,7 @@ impl Tab {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Tab::Hosts => pf_l10n::client::hosts_tab(),
+            Tab::Hosts => pf_l10n::console::console_tab_home(),
             Tab::Games => pf_l10n::console::console_tab_games(),
             // Labelled Controllers: the tab lists the connected pads.
             Tab::Players => pf_l10n::console::console_tab_controllers(),
@@ -126,14 +132,14 @@ impl Tab {
     /// What a screen reader speaks for the focused tab.
     fn announcement(self) -> &'static str {
         match self {
-            Tab::Hosts => pf_l10n::console::console_tab_hosts_a11y(),
+            Tab::Hosts => pf_l10n::console::console_tab_home_a11y(),
             Tab::Games => pf_l10n::console::console_tab_games_a11y(),
             Tab::Players => pf_l10n::console::console_tab_controllers_a11y(),
             Tab::Settings => pf_l10n::console::console_tab_settings_a11y(),
         }
     }
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         self as usize
     }
 
@@ -307,8 +313,12 @@ pub(crate) struct Shell {
     /// The other tabs' roots, kept while another tab is up. Indexed by [`Tab::index`].
     parked: [Option<Screen>; TABS.len()],
     games: Games,
-    /// Focus is on the tab strip, not the screen.
+    /// Focus is in the bar over a root, not on the screen.
     strip_focus: bool,
+    /// The pushed screen that focus went up from, into the bar over it.
+    left_for_bar: Option<ScopeKey>,
+    /// The sheet that a chip opened. It takes all input while it is up.
+    sheet: Option<sheets::Open>,
     /// The shell moved focus to the strip because the root had nothing to focus. It goes
     /// back once the root has something, unless the strip is used meanwhile.
     strip_parked: bool,
@@ -353,17 +363,17 @@ pub(crate) struct Shell {
     /// Host title of the last connect. [`Self::session_reconnecting`] has no
     /// `Launch` of its own, so nothing else can name the host.
     last_connect_title: Option<String>,
+    /// The title that the takeover in front waits for.
+    wait: Option<wait::Wait>,
     /// How far a takeover's field was up in the last frame drawn, 0 with none. The next
     /// phase of a connect starts from it.
     field_up: f64,
+    /// The card of the takeover that was up last, without its keys, for as long as it fades out.
+    parting_card: Option<overlays::Card>,
     /// The wake under way, with its card and the connect it is for ([`Self::connect_awake`]).
     wake: Wake,
-    /// The speed-test takeover. [`Self::send_cmd`] seeds the shared slot with it, so the service
-    /// thread only ever advances the phase.
-    speed: Option<SpeedStatus>,
-    /// The speed chart as drawn, chasing `speed` every frame.
-    speed_view: crate::view::shell::speed::SpeedView,
-    /// The pad session's takeover, seeded like `speed`. Dropping it ends the session.
+    /// The pad session's takeover. [`Self::send_cmd`] seeds the shared slot with it. Dropping it ends
+    /// the session.
     pad_session: Option<PadSessionStatus>,
     toast: Option<Toast>,
     /// Notices about controllers that wait for the toast in front to go: text and number.
@@ -371,9 +381,11 @@ pub(crate) struct Shell {
     pair: Pair,
     /// The field behind every screen and takeover.
     backdrop: Rc<RefCell<Backdrop>>,
-    /// The console's tree, and how far the trays reach in it past the shell's bands, px.
+    /// The console's tree, how far the trays reach in it past the shell's bands, px, and how they
+    /// blur.
     picture: Picture,
     reach: Rc<Cell<(f32, f32)>>,
+    blur: Rc<Cell<TrayBlur>>,
     /// The screens that nothing leads back to, until they have left the picture.
     parting: Vec<Screen>,
     glyphs: GlyphStyle,
@@ -388,6 +400,11 @@ pub(crate) struct Shell {
     stepped: f64,
     /// Cues no input call returned: a finger's, and results that arrive later.
     feels: VecDeque<Feel>,
+    /// Takes the menu's sounds. `None` on a host that plays none.
+    sounds: Option<Sink>,
+    takes: Takes,
+    /// The sound font of the input at hand, where a screen lets it be heard before it is picked.
+    trying: Option<Font>,
     chip: Option<String>,
     /// The sides, once the host splits the screen ([`Self::set_sides`]): the hint tray offers
     /// the map and the board groups by side. `None` is a host with no sides.
@@ -396,8 +413,8 @@ pub(crate) struct Shell {
     map: Option<crate::screens::map::Map>,
     /// What the map asked for, oldest first, for the run loop ([`Self::take_map_action`]).
     map_actions: VecDeque<crate::screens::map::MapAction>,
-    /// A click or a touch asked for the map, for the run loop ([`Self::map_asked`]).
-    map_asked: bool,
+    /// Who asked for the map, for the run loop ([`Self::map_asked`]).
+    map_asked: Option<Who>,
     pads: Vec<PadInfo>,
     /// The notices the controller list gives.
     pad_watch: crate::screens::players::Watch,
@@ -468,6 +485,8 @@ impl Shell {
             parked: [None, None, None, None],
             games: Games::default(),
             strip_focus: false,
+            left_for_bar: None,
+            sheet: None,
             strip_parked: false,
             root_targets: None,
             ok_down: None,
@@ -493,10 +512,10 @@ impl Shell {
             dialed: None,
             profiles: crate::screens::profiles::ProfileBook::new(opts.profiles),
             last_connect_title: None,
+            wait: None,
             field_up: 0.0,
+            parting_card: None,
             wake: Wake::default(),
-            speed: None,
-            speed_view: Default::default(),
             pad_session: None,
             toast: None,
             pad_toasts: VecDeque::new(),
@@ -504,17 +523,21 @@ impl Shell {
             backdrop: Rc::new(RefCell::new(backdrop)),
             picture: Picture::default(),
             reach: Rc::default(),
+            blur: Rc::default(),
             parting: Vec::new(),
             glyphs: GlyphStyle::Keyboard,
             input_source: None,
             hands: None,
             stepped: f64::NEG_INFINITY,
             feels: VecDeque::new(),
+            sounds: None,
+            takes: Takes::default(),
+            trying: None,
             chip: None,
             split: None,
             map: None,
             map_actions: VecDeque::new(),
-            map_asked: false,
+            map_asked: None,
             pads: Vec::new(),
             pad_watch: Default::default(),
             last_insets: (0.0, 0.0),
@@ -536,6 +559,13 @@ impl Shell {
     /// The screen on top of the stack.
     pub(crate) fn top(&self) -> Option<&Screen> {
         self.stack.last()
+    }
+
+    /// Drop GPU-backed offscreen backdrop caches before the presenter's `DirectContext` is
+    /// destroyed during an in-place rebuild.
+    #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
+    pub(crate) fn release_gpu(&mut self) {
+        self.backdrop.borrow_mut().release_gpu();
     }
 
     /// Push a screen the host asked for ([`crate::console::Console::prompt`]).
@@ -610,12 +640,17 @@ impl Shell {
                 self.start = None;
             }
             SessionPhase::Connecting
-            | SessionPhase::AwaitingApproval
+            | SessionPhase::AwaitingApproval(_)
             | SessionPhase::LaunchRefused(_) => {}
         }
         match phase {
             SessionPhase::Connecting => {}
-            SessionPhase::AwaitingApproval => self.session_awaiting_approval(),
+            SessionPhase::AwaitingApproval(code) => {
+                if !code.is_empty() {
+                    self.device.code = Some(code.to_string());
+                }
+                self.session_awaiting_approval()
+            }
             SessionPhase::Streaming => self.session_streaming(),
             SessionPhase::Ended(outcome) => self.session_ended(outcome),
             SessionPhase::Reconnecting(msg) => self.session_reconnecting(msg),
@@ -631,20 +666,32 @@ impl Shell {
         self.t0.elapsed().as_secs_f64()
     }
 
+    /// The time of day, ms since 1970, from the system each time: [`Self::t`] can stand still while the
+    /// device sleeps. Under test it is as far past [`crate::screens::NOW_MS`] as `t` is.
+    fn now_ms(&self) -> u64 {
+        #[cfg(test)]
+        return *crate::screens::NOW_MS + (self.t() * 1000.0) as u64;
+        #[cfg(not(test))]
+        system_ms()
+    }
+
     /// Nothing to back out of: one screen, focus on its tab, no modal, no takeover, no map. A
     /// host whose Back belongs to the system when the console does not want it (tvOS's Menu)
     /// asks before it binds.
     pub(crate) fn at_root(&self) -> bool {
-        self.stack.len() == 1 && self.strip_focus && self.takeover().is_none() && self.map.is_none()
+        self.stack.len() == 1
+            && self.strip_focus
+            && self.sheet.is_none()
+            && self.takeover().is_none()
+            && self.map.is_none()
     }
 
-    /// The takeover that owns input. A service thread can raise the wake or speed card under
-    /// a connect, so those come after it, and the pad session last.
+    /// The takeover that owns input. A service thread can raise the wake card under a connect, so that
+    /// comes after it, and the pad session last.
     pub(crate) fn takeover(&self) -> Option<Takeover> {
         self.connect
             .takeover()
             .or(self.wake.card().map(|_| Takeover::Wake))
-            .or(self.speed.as_ref().map(|_| Takeover::Speed))
             .or(self.pad_session.as_ref().map(|_| Takeover::Controller))
     }
 
@@ -672,8 +719,11 @@ impl Shell {
         if self.in_stream || self.takeover().is_some() {
             return None;
         }
-        if self.strip_focus && self.stack.len() == 1 {
-            return Some(self.tab.announcement().into());
+        if self.on_bar() {
+            return match self.on_chip() || self.sheet.is_some() {
+                true => self.picture.spoken(),
+                false => Some(self.tab.announcement().into()),
+            };
         }
         let (ctx, screen) = self.ctx_and_top();
         screen.view().announcement(&ctx)
@@ -681,7 +731,7 @@ impl Shell {
 
     /// The top screen and a [`Ctx`] over the rest of the shell, borrowed apart.
     fn ctx_and_top(&mut self) -> (Ctx<'_>, &mut Screen) {
-        let t = self.t();
+        let (t, now_ms) = (self.t(), self.now_ms());
         // Joined to the console's tree before its first input.
         let top = self.stack.last_mut().expect("non-empty stack");
         top.view_mut().join(self.picture.tree());
@@ -697,6 +747,7 @@ impl Shell {
             keyboard: self.console.keyboard(),
             device: &self.device,
             t,
+            now_ms,
             profiles: &self.profiles,
             split: self.split.as_ref(),
             ui: &self.ui,
@@ -843,6 +894,7 @@ impl Shell {
             games: matches!(self.stack.as_slice(), [Screen::Library(_)]),
             dialing: self.dialing(),
             unsettled: self.wants_home_games()
+                || self.wants_games().is_some()
                 || self.focus_goes().is_some()
                 || self.pad_toast_due(),
         }
@@ -853,9 +905,16 @@ impl Shell {
             Event::Settings(settings) => self.settings = *settings,
             Event::Look => self.backdrop.borrow_mut().sync(&self.settings),
             Event::Hosts(hosts) => {
+                let left = self.shelf_among(&self.hosts) && !self.shelf_among(&hosts);
                 self.hosts = hosts;
+                self.keep_picks();
                 home::arrange(&mut self.hosts, &self.settings);
+                // Games needs a host.
+                if left && self.host_in_use().is_none() && !self.dialing() {
+                    self.switch_tab(Tab::Hosts);
+                }
                 self.catch_up();
+                self.ask_who_plays();
                 self.ask_pictures();
             }
             Event::Notice { text, done } => {
@@ -866,7 +925,7 @@ impl Shell {
                 }
                 self.show_toast(text);
             }
-            Event::DeviceCode(code) => self.device.code = Some(code),
+            Event::DeviceCode(code) => self.device.code = Some(code).filter(|c| !c.is_empty()),
             Event::Update(update) => self.device.update = Some(*update),
             Event::Testing { on, pad } => {
                 self.events.clear(Timer::TestLeave);
@@ -895,10 +954,10 @@ impl Shell {
             Event::Avatar { url, bytes } => crate::widgets::avatar::offer_picture(url, bytes),
             Event::Pair(answer) => self.paired(answer),
             Event::Wake(card) => self.wake_step(wake::Event::Slot(card)),
+            // The page reads the slot itself.
             Event::Speed(speed) => {
-                let was = speed_cue(&self.speed);
-                self.speed = speed;
-                if let Some(cue) = speed_cue(&self.speed).filter(|cue| Some(*cue) != was) {
+                let shows = matches!(self.stack.last(), Some(Screen::SpeedTest(_)));
+                if let Some(cue) = speed_cue(&speed).filter(|_| shows) {
                     self.cue(cue);
                 }
             }
@@ -918,6 +977,7 @@ impl Shell {
             }
             Event::TitleListed(game) => self.hold_listed(&game),
             Event::LaunchRefused(why) => self.hold_step(hold::Event::Refused(why)),
+            Event::FirstPicture => self.first_picture(),
             Event::LocalLaunch(answer) => self.hold_step(hold::Event::Local(answer)),
             Event::TitleStatus(read) => self.hold_step(hold::Event::Status(read)),
             Event::Shelf => self.status_step(status::Event::Shelf),
@@ -941,6 +1001,7 @@ impl Shell {
             | Timer::LaunchStall
             | Timer::LaunchNoLease
             | Timer::LaunchLimit
+            | Timer::LauncherShown
             | Timer::LaunchGone => self.hold_step(hold::Event::Due(timer)),
             Timer::SeatPoll => self.seat_step(seat::Event::PollDue),
             Timer::StatusPoll => self.status_step(status::Event::RestOver),
@@ -970,7 +1031,7 @@ impl Shell {
                     let root = self.shelf_root(&host);
                     self.mount(Tab::Games, root);
                 }
-                Effect::RenewShelf(host) => self.stack[0] = self.shelf_root(&host),
+                Effect::RenewShelf(host) => self.renew_shelf(&host),
                 Effect::PutWake(card) => self.console.put_wake(card),
                 Effect::Connect(intent) => self.start_connect(*intent),
                 Effect::Join(side) => self.join_side(side),
@@ -982,6 +1043,11 @@ impl Shell {
                 Effect::ReadsFromNow => self.events.reads_from_now(&self.library),
                 Effect::Dial(intent) => self.dial(*intent, None),
                 Effect::Prompt(intent, error) => self.prompt_unlock(*intent, error),
+                Effect::AskTakeOver(intent, body) => {
+                    let ask = crate::screens::prompt::Question::take_over(*intent, &body);
+                    let ask = crate::view::Hosted::of(ask);
+                    self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
+                }
                 Effect::DropSeatWake => self.events.drop_seat_wake(&self.console),
                 Effect::DropProfiles(fp) => self.events.drop_profiles(&self.console, &fp),
                 Effect::ShowOrder if !order => {
@@ -1021,12 +1087,12 @@ impl Shell {
     /// Asks after what the host of the shelf on top has up.
     fn shelf_read(&self) -> Option<ConsoleCmd> {
         let lib = self.stack.last().and_then(Screen::shelf);
-        lib.filter(|_| !self.launch_asks())
-            .map(|lib| ConsoleCmd::RefreshRunning {
-                addr: lib.host_addr().to_string(),
-                mgmt: lib.host_mgmt_port(),
-                fp_hex: lib.host_fp_hex().to_string(),
-            })
+        let (addr, mgmt, fp_hex) = lib.filter(|_| !self.launch_asks())?.host()?;
+        Some(ConsoleCmd::RefreshRunning {
+            addr: addr.to_string(),
+            mgmt,
+            fp_hex: fp_hex.to_string(),
+        })
     }
 
     /// Has the top screen find again what it goes by among the hosts, before anything asks it. A
@@ -1130,10 +1196,16 @@ impl Shell {
     }
 
     /// A pairing ended. Its answer reaches the Pair screen on top only when that screen sent the
-    /// request.
+    /// request. A list that waited for this host's pairing is asked for again.
     fn paired(&mut self, answer: PairStatus) {
         let req = &answer.req;
         let asked = matches!(self.stack.last(), Some(Screen::Pair(p)) if p.sent(req));
+        let waiting = Events::wants_pairing(&self.library);
+        let refetch = (self.hosts.iter()).find(|h| {
+            let paired = matches!(&answer.phase, PairPhase::Paired { key } if *key == h.key);
+            paired && waiting.as_ref() == Some(&h.fp_hex)
+        });
+        let refetch = refetch.map(ConsoleCmd::fetch_library);
         self.pair_step(match answer.phase {
             PairPhase::Idle | PairPhase::Busy => return,
             PairPhase::Failed(why) => pair::Event::Failed { why, asked },
@@ -1147,6 +1219,9 @@ impl Shell {
             },
         });
         self.pair_moved();
+        if let Some(fetch) = refetch {
+            self.send_cmd(fetch);
+        }
     }
 
     fn pair_moved(&mut self) {
@@ -1177,20 +1252,30 @@ impl Shell {
 
     fn settle_focus(&mut self) {
         if let Some(strip) = self.focus_goes() {
+            if strip {
+                self.enter_bar();
+            }
             (self.strip_focus, self.strip_parked) = (strip, strip);
         }
     }
 
-    /// Home rests on a host whose games are not under its row, and no connect is up.
+    /// Home is up without the titles of the host in use, and no connect is.
     fn wants_home_games(&self) -> bool {
         let Some(Screen::Home(home)) = self.stack.last() else {
             return false;
         };
-        let fetched = Events::fetched_host(&self.library);
-        !self.dialing() && home.wants_shelf(&self.hosts, &fetched).is_some()
+        !self.dialing()
+            && home
+                .wants(
+                    &self.hosts,
+                    &self.settings,
+                    self.split.as_ref(),
+                    &self.library,
+                )
+                .is_some()
     }
 
-    /// Fetches those games, and asks who plays there.
+    /// Fetches those titles, and asks who plays there.
     fn home_games(&mut self) {
         if self.dialing() {
             return;
@@ -1200,7 +1285,8 @@ impl Shell {
         };
         let mut fx = Outbox::default();
         home.tell(home::Msg::Fetch, &mut ctx, &mut fx);
-        let asked = home.focused(ctx.hosts).filter(|_| !fx.cmds.is_empty());
+        let host = home::in_use(ctx.hosts, ctx.settings, ctx.split);
+        let asked = host.filter(|_| !fx.cmds.is_empty());
         let Some(host) = asked.cloned() else {
             return;
         };
@@ -1208,16 +1294,46 @@ impl Shell {
         self.ask_profiles(&host);
     }
 
+    /// The host whose shelf the Games root is stands among `hosts`. So it does without such a root.
+    fn shelf_among(&self, hosts: &[HostRow]) -> bool {
+        match self.stack.first() {
+            Some(Screen::Library(l)) => hosts.iter().any(|h| h.fp_hex == l.host_fp_hex()),
+            _ => true,
+        }
+    }
+
     fn games_moved(&mut self) {
+        let titles = |s: &Screen| matches!(s, Screen::Library(_));
         let other = match self.stack.as_slice() {
-            [Screen::Library(l)] => (self.hosts.iter())
-                .find(|h| h.key == l.host_key())
-                .filter(|h| !l.shelf_of(h)),
+            [Screen::Library(l), over @ ..] if over.iter().all(titles) => {
+                match self.hosts.iter().find(|h| h.key == l.host_key()) {
+                    Some(row) => Some(row).filter(|h| !l.shelf_of(h)),
+                    // Its host was removed.
+                    None if !self.shelf_among(&self.hosts) => self.host_in_use(),
+                    None => None,
+                }
+            }
             _ => None,
         };
         let other = other.cloned().map(Box::new);
         let dialing = self.dialing();
         self.games_step(games::Event::Moved { other, dialing });
+        if let Some(host) = self.wants_games().cloned() {
+            self.fetch_games(&host);
+            if let Some(Screen::Library(l)) = self.stack.first_mut() {
+                l.asked(&host);
+            }
+        }
+    }
+
+    /// The host of the Games root on top, where its titles are to be fetched: it slept when the root was
+    /// built, or nobody had asked it yet. No connect is up.
+    fn wants_games(&self) -> Option<&HostRow> {
+        let [Screen::Library(l)] = self.stack.as_slice() else {
+            return None;
+        };
+        let host = self.hosts.iter().find(|h| h.key == l.host_key())?;
+        (!self.dialing() && l.wants(host, &self.library)).then_some(host)
     }
 
     fn games_step(&mut self, event: games::Event) {
@@ -1242,34 +1358,122 @@ impl Shell {
         paired.is_some() && start::default_host(&self.settings, &known) == paired
     }
 
-    /// The strip's share of a menu event: L1/R1 from anywhere but a text field, every
-    /// direction while the strip has focus. `None` leaves the event to the screen. Over a
-    /// root with nothing to focus, Down stays on the strip and OK is the screen's.
-    fn tab_menu(&mut self, ev: MenuEvent) -> Option<Option<MenuPulse>> {
-        let editing = self.stack.last().is_some_and(|s| s.view().editing());
+    /// Focus is in the bar.
+    fn on_bar(&self) -> bool {
+        let top = self.stack.last().map(|s| s.view().scope());
+        match self.stack.len() {
+            1 => self.strip_focus,
+            _ => self.left_for_bar.is_some() && self.left_for_bar == top,
+        }
+    }
+
+    /// Focus in the bar is on one of its chips and not on the tab.
+    fn on_chip(&self) -> bool {
+        let on = self.picture.on();
+        on.is_some_and(|on| CHIPS.contains(&on.as_str()))
+    }
+
+    /// The page on top holds the bar ([`Screen::keeps_bar`]), or is a sheet over it.
+    fn bar_held(&self) -> bool {
+        (self.stack.last()).is_some_and(|s| s.keeps_bar() || s.is_sheet())
+    }
+
+    /// Focus goes up into the bar: to the tab over a root, else to a chip. `false` where the bar has
+    /// nothing for it, or the page holds it.
+    fn enter_bar(&mut self) -> bool {
+        if self.bar_held() {
+            return false;
+        }
+        if self.stack.len() == 1 {
+            self.picture.go_to(&format!("tab {}", self.tab.index()));
+            self.strip_focus = true;
+            return true;
+        }
+        let there = (CHIPS.iter()).any(|chip| self.picture.go_to(chip));
+        if there {
+            self.left_for_bar = self.stack.last().map(|s| s.view().scope());
+        }
+        there
+    }
+
+    /// Focus goes down from the bar into the screen.
+    fn leave_bar(&mut self) {
+        (self.strip_focus, self.left_for_bar) = (false, None);
+        if let Some(s) = self.stack.last_mut() {
+            s.enter_from_top();
+        }
+    }
+
+    /// The bar's share of a menu event: L1/R1 from anywhere but a text field and a sheet of the page, and
+    /// all of them while it has focus. `None` leaves the event to the screen. Over a root with nothing to
+    /// focus, Down stays in the bar and OK on the tab is the screen's. Back over a pushed screen is that
+    /// screen's. While the page holds the bar, L1/R1 do nothing.
+    fn bar_menu(&mut self, ev: MenuEvent) -> Option<Option<MenuPulse>> {
+        let kept = (self.stack.last()).is_some_and(|s| s.view().editing() || s.view().has_sheet());
         match ev {
-            MenuEvent::JumpBack if !editing => return Some(self.step_tab(-1)),
-            MenuEvent::JumpForward if !editing => return Some(self.step_tab(1)),
-            _ if !self.strip_focus || self.stack.len() > 1 => return None,
+            MenuEvent::JumpBack | MenuEvent::JumpForward if self.bar_held() => return Some(None),
+            MenuEvent::JumpBack if !kept => return Some(self.step_tab(-1)),
+            MenuEvent::JumpForward if !kept => return Some(self.step_tab(1)),
+            _ if !self.on_bar() => return None,
             _ => {}
         }
         self.strip_parked = false;
-        let empty = self.root_targets == Some(0);
-        match ev {
-            MenuEvent::Move(MenuDir::Left) => Some(self.step_tab(-1)),
-            MenuEvent::Move(MenuDir::Right) => Some(self.step_tab(1)),
-            MenuEvent::Move(MenuDir::Down) if empty => Some(Some(MenuPulse::Boundary)),
-            MenuEvent::Confirm if empty => None,
-            MenuEvent::Move(MenuDir::Down) | MenuEvent::Confirm => {
-                self.strip_focus = false;
-                if let Some(s) = self.stack.last_mut() {
-                    s.enter_from_top();
+        let root = self.stack.len() == 1;
+        let empty = root && self.root_targets == Some(0);
+        if !self.on_chip() {
+            match ev {
+                MenuEvent::Move(MenuDir::Left) => return Some(self.step_tab(-1)),
+                // Past the last tab are the chips.
+                MenuEvent::Move(MenuDir::Right) => {
+                    let last = self.tab.index() + 1 == TABS.len();
+                    let chip = last && CHIPS.iter().any(|chip| self.picture.go_to(chip));
+                    return Some(match chip {
+                        true => Some(MenuPulse::Move),
+                        false => self.step_tab(1),
+                    });
                 }
-                Some(Some(MenuPulse::Move))
+                MenuEvent::Confirm if empty => return None,
+                MenuEvent::Confirm => {
+                    self.leave_bar();
+                    return Some(Some(MenuPulse::Move));
+                }
+                _ => {}
             }
-            MenuEvent::Move(MenuDir::Up) => Some(Some(MenuPulse::Boundary)),
-            MenuEvent::Back => Some(self.ask_exit()),
-            _ => Some(None),
+        }
+        match ev {
+            MenuEvent::Back if root => return Some(self.ask_exit()),
+            MenuEvent::Back => return None,
+            MenuEvent::Move(_) | MenuEvent::Confirm => {}
+            _ => return Some(None),
+        }
+        let (pulse, hit) = self.picture.menu(ev);
+        if let Some(hit) = hit {
+            return Some(self.bar_hit(hit, self.presses()));
+        }
+        if matches!(pulse, Some(MenuPulse::Move)) {
+            return Some(pulse);
+        }
+        match ev {
+            MenuEvent::Move(MenuDir::Down) if !empty => self.leave_bar(),
+            // Before the first chip are the tabs.
+            MenuEvent::Move(MenuDir::Left) if root && self.on_chip() => _ = self.enter_bar(),
+            _ => return Some(pulse),
+        }
+        Some(Some(MenuPulse::Move))
+    }
+
+    /// OK of `who` on one of the bar's chips, or a click or a touch, which are the keyboard's. A held
+    /// bar answers none of them.
+    fn bar_hit(&mut self, hit: Hit, who: Who) -> Option<MenuPulse> {
+        match hit {
+            Hit::Pads if self.bar_held() => None,
+            Hit::Pads => {
+                self.map_asked = Some(who);
+                Some(MenuPulse::Confirm)
+            }
+            Hit::Host => self.open_sheet(sheets::Open::Hosts(None)),
+            Hit::Person => self.open_sheet(sheets::Open::People),
+            Hit::Tab(_) | Hit::Key(_) | Hit::Sheet(_) => None,
         }
     }
 
@@ -1318,8 +1522,7 @@ impl Shell {
         });
     }
 
-    /// `tab`'s parked root, or a fresh one. Games needs a paired host and follows the one
-    /// focused on Hosts.
+    /// `tab`'s parked root, or a fresh one. Games shows the host in use, and needs one.
     fn tab_root(&mut self, tab: Tab) -> Option<Screen> {
         let parked = self.parked[tab.index()].take();
         match tab {
@@ -1333,12 +1536,15 @@ impl Shell {
                 Screen::Settings(crate::view::Hosted::of(settings))
             })),
             Tab::Games => {
-                let Some(host) = self.games_host().cloned() else {
+                let Some(host) = self.host_in_use().cloned() else {
                     self.parked[tab.index()] = parked;
                     return None;
                 };
                 let fetched = Events::fetched_host(&self.library);
-                let shelf = |root: &Screen| root.shelf().is_none_or(|l| l.shelf_of(&host));
+                let shelf = |root: &Screen| match root {
+                    Screen::Library(l) => l.shelf_of(&host),
+                    _ => true,
+                };
                 match parked {
                     Some(root) if self.games.keeps(&host, shelf(&root), &fetched) => Some(root),
                     _ => Some(self.shelf_root(&host)),
@@ -1416,34 +1622,26 @@ impl Shell {
         }
     }
 
-    /// The host Games shows: the one focused on Hosts when it lists its games, else the first
-    /// one that does.
-    fn games_host(&self) -> Option<&HostRow> {
-        let home = self
-            .stack
-            .first()
-            .into_iter()
-            .chain(self.parked[Tab::Hosts.index()].as_ref())
-            .find_map(|s| match s {
-                Screen::Home(h) => Some(h),
-                _ => None,
-            });
-        let usable = |h: &&HostRow| h.answers() && h.saved;
-        home.and_then(|h| h.focused(&self.hosts))
-            .filter(usable)
-            .or_else(|| self.hosts.iter().find(usable))
+    /// The host that the console is on ([`home::in_use`]).
+    fn host_in_use(&self) -> Option<&HostRow> {
+        home::in_use(&self.hosts, &self.settings, self.split.as_ref())
     }
 
-    /// A fresh shelf for `host`, its fetch sent.
+    /// A fresh Games root for `host`, its fetch sent. A sleeping host is left alone: a fetch wakes it.
     fn shelf_root(&mut self, host: &HostRow) -> Screen {
-        self.send_cmd(ConsoleCmd::fetch_library(host));
-        self.ask_profiles(host);
+        if !host.away() {
+            self.fetch_games(host);
+        }
         self.games_step(games::Event::Built(host.key.clone()));
         Screen::Library(crate::screens::library::LibraryScreen::new(host))
     }
 
-    /// The Games tab shows `host`'s games, focus on its host pill. Another tab's Games
-    /// root is left to [`Self::tab_root`], which follows the Hosts row.
+    fn fetch_games(&mut self, host: &HostRow) {
+        self.send_cmd(ConsoleCmd::fetch_library(host));
+        self.ask_profiles(host);
+    }
+
+    /// The Games tab shows `host`'s games. Another tab's Games root is left to [`Self::tab_root`].
     fn show_shelf(&mut self, host: &HostRow) {
         if self.tab != Tab::Games {
             return;
@@ -1451,11 +1649,14 @@ impl Shell {
         if matches!(self.stack.first(), Some(Screen::Library(l)) if l.shelf_of(host)) {
             return;
         }
-        let mut root = self.shelf_root(host);
-        if let Screen::Library(l) = &mut root {
-            l.focus_pill();
-        }
-        self.stack[0] = root;
+        self.renew_shelf(host);
+    }
+
+    /// The Games root is about `host` from here on. What stood over the old one was of its titles, and
+    /// goes with them.
+    fn renew_shelf(&mut self, host: &HostRow) {
+        self.parting.extend(self.stack.drain(1..));
+        self.stack[0] = self.shelf_root(host);
     }
 
     /// OK from a remote, both edges. A press acts on release; held [`HOLD_S`] it opens the
@@ -1475,27 +1676,65 @@ impl Shell {
             return None;
         }
         match self.let_ok_go() {
-            Some(false) => {
-                let pulse = self.menu_event(MenuEvent::Confirm);
-                self.felt(pulse)
-            }
+            Some(false) => self.menu_event(MenuEvent::Confirm),
             _ => None,
         }
     }
 
-    /// The pulse a pad may play: none while Controller rumble is off.
+    /// The pulse a hand may feel: none while Controller rumble is off.
     pub(crate) fn felt(&self, pulse: Option<MenuPulse>) -> Option<MenuPulse> {
         pulse.filter(|_| self.settings.pad_rumble)
     }
 
-    /// `pulse` as the hands that acted feel it: none when what acted last has no actuator in
-    /// a hand. `ev` is the event that raised it: a move left or right plays in that hand. A
-    /// step [`REPEAT_S`] behind the last is a held direction's repeat and plays softer.
+    /// Takes the menu's sounds from here on. The Customize screen then offers the fonts.
+    pub(crate) fn play_sounds_on(&mut self, sink: Sink) {
+        self.sounds = Some(sink);
+        self.device.menu_sounds = true;
+    }
+
+    /// Plays `cue` in the font in force, or in the one being tried, and says which. A stream
+    /// has the output to itself.
+    fn sound(&mut self, cue: MenuPulse, gain: f32) -> Font {
+        let Some(sink) = &self.sounds else {
+            return Font::Original;
+        };
+        let stored = || Font::of(&self.settings.menu_sounds);
+        let font = self.trying.unwrap_or_else(stored);
+        let screen = self.tab.index() + self.stack.len() - 1;
+        let clip = self.takes.clip(cue, screen);
+        match font {
+            _ if self.in_stream => {}
+            // The controller's own speaker plays it, from the cue's feel.
+            Font::Original => {}
+            Font::Click => sink(Sound::Tick { cue, gain }),
+            _ => sink(Sound::Play { font, clip, gain }),
+        }
+        font
+    }
+
+    /// The stream shows from here on, and what still rings of the menu fades.
+    fn enter_stream(&mut self) {
+        self.in_stream = true;
+        self.wait = None;
+        self.parting_card = None;
+        self.picture.end_wait();
+        if let Some(sink) = &self.sounds {
+            sink(Sound::Hush);
+        }
+    }
+
+    /// Every cue comes through here once: it is heard, and what comes back is `pulse` as the
+    /// hands that acted feel it. `None` when what acted last has no actuator in a hand. `ev` is
+    /// the event that raised it: a move left or right plays in that hand. A step [`REPEAT_S`]
+    /// behind the last is a held direction's repeat and plays softer.
     pub(crate) fn feel(&mut self, pulse: MenuPulse, ev: Option<MenuEvent>) -> Option<Feel> {
-        let hands = self.hands?;
-        let pan = match ev {
-            Some(MenuEvent::Move(MenuDir::Left)) => -1.0,
-            Some(MenuEvent::Move(MenuDir::Right)) => 1.0,
+        let dir = match ev {
+            Some(MenuEvent::Move(dir)) => Some(dir),
+            _ => None,
+        };
+        let pan = match dir {
+            Some(MenuDir::Left) => -1.0,
+            Some(MenuDir::Right) => 1.0,
             _ => 0.0,
         };
         let mut gain = 1.0;
@@ -1506,11 +1745,13 @@ impl Shell {
             }
             self.stepped = t;
         }
+        let font = self.sound(pulse, gain);
         Some(Feel {
-            cue: pulse,
-            hands,
+            cue: self.felt(Some(pulse))?,
+            hands: self.hands?,
             pan,
             gain,
+            ticks: font == Font::Original,
         })
     }
 
@@ -1525,7 +1766,7 @@ impl Shell {
     /// Queues a cue no input call returns: a finger's press, a result that arrives later. A
     /// host that never drains keeps the newest [`FEELS_KEPT`].
     pub(crate) fn cue(&mut self, pulse: MenuPulse) {
-        let Some(feel) = self.felt(Some(pulse)).and_then(|p| self.feel(p, None)) else {
+        let Some(feel) = self.feel(pulse, None) else {
             return;
         };
         if self.feels.len() == FEELS_KEPT {
@@ -1544,7 +1785,7 @@ impl Shell {
         if self.takeover().is_some() {
             return;
         }
-        if self.strip_focus && self.stack.len() == 1 {
+        if self.on_bar() {
             self.picture.press();
         } else if let Some(s) = self.stack.last_mut() {
             s.view_mut().press();
@@ -1587,13 +1828,19 @@ impl Shell {
         if ev == MenuEvent::Confirm {
             self.dip();
         }
+        let depth = self.stack.len();
         let pulse = self.menu_event(ev);
-        self.felt(pulse)
+        // X on a cover opens its title's page, and dips that cover as OK does.
+        if ev == MenuEvent::Tertiary && self.stack.len() > depth {
+            self.stack[depth - 1].view_mut().press();
+        }
+        pulse
     }
 
-    /// [`Self::handle_menu`] without the Confirm dip.
+    /// [`Self::handle_menu`] without the dip.
     fn menu_event(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
         self.last_input = Instant::now();
+        self.trying = None;
         self.sync();
         if let Some(map) = &mut self.map {
             let action = map.menu(ev);
@@ -1615,7 +1862,10 @@ impl Shell {
                 return None;
             }
         }
-        if let Some(pulse) = self.tab_menu(ev) {
+        if self.sheet.is_some() {
+            return self.sheet_menu(ev);
+        }
+        if let Some(pulse) = self.bar_menu(ev) {
             return pulse;
         }
 
@@ -1625,16 +1875,14 @@ impl Shell {
             let (mut ctx, top) = self.ctx_and_top();
             top.view_mut().menu(ev, &mut ctx, &mut fx)
         };
-        // Up that a root screen bumps or leaves unanswered lands on its tab.
-        let to_strip = self.stack.len() == 1
-            && ev == MenuEvent::Move(MenuDir::Up)
+        // Up that a screen bumps or leaves unanswered lands in the bar over it, but not from a sheet.
+        let up = ev == MenuEvent::Move(MenuDir::Up)
             && matches!(pulse, Some(MenuPulse::Boundary) | None)
             && fx.nav.is_none()
-            && !self.stack[0].view().editing();
+            && !(self.stack.last()).is_some_and(|s| s.view().editing() || s.view().has_sheet());
         fx.cue = pulse;
         let pulse = self.apply_felt(fx, was_editing, ev == MenuEvent::Back);
-        if to_strip {
-            self.strip_focus = true;
+        if up && self.enter_bar() {
             return Some(MenuPulse::Move);
         }
         pulse
@@ -1705,15 +1953,6 @@ impl Shell {
                 let again = ConsoleCmd::wake(&w.key, w.then_connect);
                 self.send_cmd(again);
             }
-            // Dismissing mid-burst abandons the measurement, not the burst: the host
-            // finishes it either way, and `advance_speed` drops the late report.
-            (Takeover::Speed, MenuEvent::Back) => self.close_speed(),
-            (Takeover::Speed, MenuEvent::Confirm) => {
-                let kbps = self.speed_recommendation()?;
-                let text = self.apply_speed_bitrate(kbps);
-                self.close_speed();
-                self.show_toast(text);
-            }
             (Takeover::Controller, MenuEvent::Back) => self.close_pad_session(),
             (Takeover::Controller, MenuEvent::Confirm) => {
                 let on = self.console.flip_pad_session_sound()?;
@@ -1733,6 +1972,7 @@ impl Shell {
     /// takeover card's, sits above the screens: a pointer has no face buttons. What a finger
     /// does plays through [`Self::cue`]; a mouse has no hands to play it in.
     pub(crate) fn pointer(&mut self, p: Pointer) -> bool {
+        self.trying = None;
         self.sync();
         // Surface pixels → last frame's safe-area space.
         let p = Pointer {
@@ -1762,6 +2002,10 @@ impl Shell {
                     self.tap(ev);
                 }
             }
+            return true;
+        }
+        if self.sheet.is_some() {
+            self.sheet_pointer(p);
             return true;
         }
         // Right button is B, but not on a root: a right-click there is too easy to fire
@@ -1797,6 +2041,13 @@ impl Shell {
             _ => {}
         }
         let (taken, hit) = self.picture.pointer(p);
+        // What a sheet lies over takes no press: that is for the sheet, as one beside its card.
+        let over = self.stack.last().is_some_and(Screen::is_sheet);
+        let (taken, hit) = match hit {
+            hit @ Some(Hit::Key(_)) => (taken, hit),
+            _ if over => (false, None),
+            hit => (taken, hit),
+        };
         match hit {
             // Under a toast the bar has left.
             Some(Hit::Key(_)) if self.toast_on_bar(self.t()) > 0.999 => {}
@@ -1804,13 +2055,18 @@ impl Shell {
                 if let Some(ev) = hint_event(key) {
                     self.tap(ev);
                 }
-                self.map_asked |= key == crate::glyphs::HintKey::Menu;
+                if key == crate::glyphs::HintKey::Menu {
+                    self.map_asked = Some(Who::Keyboard);
+                }
                 return true;
             }
-            Some(Hit::Chip) if self.split.is_some() => {
-                self.map_asked = true;
+            Some(hit @ (Hit::Pads | Hit::Host | Hit::Person)) => {
+                if let Some(pulse) = self.bar_hit(hit, Who::Keyboard) {
+                    self.cue(pulse);
+                }
                 return true;
             }
+            Some(Hit::Sheet(_)) => return true,
             Some(Hit::Tab(tab)) => {
                 self.strip_focus = false;
                 if self.switch_tab(tab) {
@@ -1819,12 +2075,15 @@ impl Shell {
                 return true;
             }
             None if taken => return true,
-            _ => {}
+            None => {}
         }
         if !p.press() {
             return self.screen_pointer(p);
         }
-        self.strip_focus = false;
+        // A press takes focus out of the bar, but not from under a sheet: that is for the sheet.
+        if !over {
+            (self.strip_focus, self.left_for_bar) = (false, None);
+        }
         let depth = self.stack.len();
         let used = self.screen_pointer(p);
         // A tap dips what it landed on, unless it opened a screen over it.
@@ -1905,7 +2164,9 @@ impl Shell {
             S::X if !repeat && !editing => MenuEvent::Tertiary,
             _ => return false,
         };
-        self.handle_menu(ev); // no pad to pulse
+        if let Some(pulse) = self.handle_menu(ev) {
+            self.feel(pulse, Some(ev)); // heard; no hands to feel it
+        }
         true
     }
 
@@ -1919,7 +2180,7 @@ impl Shell {
         this: pf_client_core::sides::SideId,
         plays: impl Fn(pf_client_core::sides::SideId) -> Option<crate::screens::map::Plays>,
     ) {
-        let split = crate::screens::map::Split::of(sides, this, plays);
+        let mut split = crate::screens::map::Split::of(sides, this, plays);
         if let Some(map) = &mut self.map {
             map.update(sides, &split);
         }
@@ -1929,7 +2190,12 @@ impl Shell {
                 self.pad_toasts.push_back((text, n));
             }
         }
+        split.picks = self.split.as_mut().and_then(|old| old.picks.take());
+        if !split.stores() {
+            split.picks.get_or_insert_default();
+        }
         self.split = Some(split);
+        self.keep_picks();
         if self.toast.is_none() {
             self.next_pad_toast();
         }
@@ -1987,10 +2253,21 @@ impl Shell {
         self.map_actions.pop_front()
     }
 
-    /// A click or a touch on the chip, or on the hint tray's ☰, asked for the map: the run
-    /// loop opens it for the keyboard.
-    pub(crate) fn map_asked(&mut self) -> bool {
-        std::mem::take(&mut self.map_asked)
+    /// Who asked for the map since the last call, by OK on the chip, or by a click or a touch
+    /// there or on the hint tray's ☰: the run loop opens it for them.
+    pub(crate) fn map_asked(&mut self) -> Option<Who> {
+        self.map_asked.take()
+    }
+
+    /// Whose menu events these are: the controller's that acted last, else any that is in use,
+    /// while a controller sends them.
+    fn presses(&self) -> Who {
+        let pad = self.input_source == Some(crate::console::InputSource::Pad);
+        let in_use = |p: &&PadInfo| pad && p.number.is_some() && p.held.is_none();
+        let used = self.pads.iter().filter(in_use);
+        let acts = used.max_by_key(|p| p.acting);
+        acts.and_then(|p| p.id.parse().ok())
+            .map_or(Who::Keyboard, Who::Pad)
     }
 
     /// The map answered a press: any action but a stack closes it. The action waits for the
@@ -2063,8 +2340,13 @@ impl Shell {
     /// Send `cmd`, first opening the slot its answer lands in: an answer can come back before
     /// the next line runs. A `FetchLibrary`, `Wake`, `SpeedTest` or `PadSession` must come
     /// through here. A call for a host's seat names this side's profile there while the screen
-    /// is split.
+    /// is split, and a pick of who plays that this side keeps for itself is not sent.
     pub(crate) fn send_cmd(&mut self, mut cmd: ConsoleCmd) {
+        if let ConsoleCmd::SetProfile { key, profile } = &cmd {
+            if self.keep_person(key, profile) {
+                return;
+            }
+        }
         if let ConsoleCmd::EndGame {
             fp_hex, profile, ..
         }
@@ -2092,16 +2374,15 @@ impl Shell {
                     then_connect: *then_connect,
                 }));
             }
-            // The takeover must be up before the connect blocks, and seeding it on the side
-            // that clears it is what makes a dismissed test's late report a no-op
-            // (`ConsoleShared::advance_speed`).
+            // The page that asks also empties the slot as it goes, so a report that comes after that
+            // is dropped (`ConsoleShared::advance_speed`).
             ConsoleCmd::SpeedTest { key, host_name, .. } => {
                 let status = SpeedStatus::new(key.clone(), host_name.clone());
-                self.console.set_speed(Some(status.clone()));
-                self.speed = Some(status);
+                self.console.set_speed(Some(status));
             }
             // The service holds the pad session only while this slot names its request.
             ConsoleCmd::PadSession { req, host_name, .. } => {
+                self.device.code = None;
                 let status = PadSessionStatus {
                     req: req.clone(),
                     name: host_name.clone(),
@@ -2111,16 +2392,10 @@ impl Shell {
                 self.console.put_pad_session(Some(status.clone()));
                 self.pad_session = Some(status);
             }
+            ConsoleCmd::RequestAccess { .. } => self.device.code = None,
             _ => {}
         }
         self.bus.send(cmd);
-    }
-
-    /// Drop the takeover on both sides. Clearing the shared slot is what makes a late
-    /// phase from the still-running burst a no-op rather than a reopened dialog.
-    fn close_speed(&mut self) {
-        self.console.set_speed(None);
-        self.speed = None;
     }
 
     /// Leave the pad session, or cancel its dial: the takeover goes on both sides, and the
@@ -2130,48 +2405,6 @@ impl Shell {
         if let Some(left) = self.pad_session.take() {
             self.bus.send(ConsoleCmd::LeavePadSession { req: left.req });
         }
-    }
-
-    /// The bitrate Confirm would write, or `None` when there is nothing to write: no answer
-    /// yet, or a bound preset that pins bitrate — see [`Self::speed_pinned_by`].
-    fn speed_recommendation(&self) -> Option<u32> {
-        let sp = self.speed.as_ref()?;
-        let SpeedPhase::Done {
-            recommended_kbps, ..
-        } = sp.phase
-        else {
-            return None;
-        };
-        self.speed_pinned_by(&sp.key)
-            .is_none()
-            .then_some(recommended_kbps)
-    }
-
-    /// Name of the preset this host resolves bitrate from, when that preset PINS one.
-    ///
-    /// The console writes the global default and has no preset editor, so a pinned
-    /// bitrate makes the measurement read-only here: applying the default would leave the
-    /// tested host streaming at the preset's number and quietly retune every other host.
-    /// A preset that inherits bitrate is not pinned, and the default is the right layer.
-    fn speed_pinned_by(&self, key: &str) -> Option<&str> {
-        self.hosts
-            .iter()
-            .find(|h| h.key == key)
-            .and_then(|h| h.bound_preset.as_ref())
-            .filter(|p| p.bitrate_kbps.is_some())
-            .map(|p| p.name.as_str())
-    }
-
-    /// Write a measured bitrate to the global default. Rebase-then-save like the settings
-    /// screen's typed field, and clamped to the same platform ceiling — a 2.5 Gbps LAN
-    /// measures well above what a webOS TV will keep.
-    fn apply_speed_bitrate(&mut self, kbps: u32) -> String {
-        self.settings = self.store.load();
-        let ceiling = crate::screens::settings::rows::bitrate_ceiling_kbps(self.device.platform);
-        self.settings.bitrate_kbps = kbps.min(ceiling);
-        self.store.save(&self.settings);
-        let rate = pf_l10n::common::common_mbits(self.settings.bitrate_kbps / 1_000);
-        pf_l10n::client::speedtest_applied_default(rate)
     }
 
     /// A screen's connect. A sleeping host that OK wakes ([`HostRow::wakes_on_ok`]) is woken
@@ -2190,6 +2423,7 @@ impl Shell {
     }
 
     fn apply(&mut self, fx: Outbox) {
+        self.trying = fx.font.or(self.trying);
         for cmd in fx.cmds {
             if let ConsoleCmd::FetchProfiles { fp_hex, .. } = &cmd {
                 self.events.drop_profiles(&self.console, fp_hex);
@@ -2229,21 +2463,10 @@ impl Shell {
             self.actions.push_back(OverlayAction::Quit);
         }
         if fx.browse {
-            // The menu that asks for this has left by now, and Home stands under no other screen
-            // that raises one. All it asks for is where its focus goes, which it takes itself.
-            let below = match self.ctx_and_top() {
-                (mut ctx, Screen::Home(home)) => {
-                    let to = home::Msg::Browse;
-                    home.tell(to, &mut ctx, &mut Outbox::default()).is_some()
-                }
-                _ => false,
-            };
-            if !below {
-                self.switch_tab(Tab::Games);
-            }
+            self.switch_tab(Tab::Games);
         }
         if let Some(host) = fx.shelf {
-            self.show_shelf(&host);
+            self.use_host(&host);
         }
         if let Some(side) = fx.join {
             self.join_and_close(side);
@@ -2252,11 +2475,11 @@ impl Shell {
 
     /// Spring for the next push/pop. Sampled at nav time so a mid-flight
     /// settings change cannot retune the in-progress transition.
-    /// Reduced motion stays a spring (`REDUCED_NAV`); `render.rs` flattens
+    /// Reduced motion stays a spring ([`springs::NAV_REDUCED`](crate::anim::springs::NAV_REDUCED)); `render.rs` flattens
     /// geometry into the crossfade the setting promises.
     fn nav_spec(&self) -> crate::anim::SpringSpec {
         if self.reduce_motion() {
-            REDUCED_NAV
+            crate::anim::springs::NAV_REDUCED
         } else {
             springs::NAV
         }
@@ -2304,7 +2527,7 @@ impl Shell {
                     self.begin_nav(NavKind::Pop, Some(Box::new(leaving)));
                 } else if !self.strip_focus {
                     // A root screen's Back lifts focus to its tab; the tab's Back asks.
-                    self.strip_focus = true;
+                    self.enter_bar();
                 } else {
                     self.ask_exit();
                 }
@@ -2313,14 +2536,23 @@ impl Shell {
     }
 
     /// Back on the tab strip. The same button backs out of every screen, so exit is a
-    /// question, not a press. Where the device cannot quit the press does nothing, and a TV
-    /// remote's Menu is the system's (`at_root`).
+    /// question, not a press; where the device offers its power, exit is a row of that menu.
+    /// Where the device cannot quit the press does nothing, and a TV remote's Menu is the
+    /// system's (`at_root`).
     fn ask_exit(&mut self) -> Option<MenuPulse> {
+        use crate::screens::{power::PowerMenu, prompt::Question};
+        use crate::view::Hosted;
         if !self.device.can_quit() {
             return Some(MenuPulse::Boundary);
         }
-        let exit = crate::view::Hosted::of(crate::screens::prompt::Question::exit());
-        self.apply_nav(Nav::Push(Box::new(Screen::Prompt(exit))));
+        let actions = self.console.device_actions();
+        let screen = if actions.is_empty() {
+            Screen::Prompt(Hosted::of(Question::exit()))
+        } else {
+            let menu = PowerMenu::new(actions, &self.hosts, &self.settings, self.split.as_ref());
+            Screen::Power(Hosted::of(menu))
+        };
+        self.apply_nav(Nav::Push(Box::new(screen)));
         Some(MenuPulse::Open)
     }
 
@@ -2426,7 +2658,13 @@ impl Shell {
     }
 }
 
-/// The result that the speed card shows. None while the test still runs.
+/// The system's time of day, ms since 1970.
+pub(crate) fn system_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The result of a speed test. None while it still runs.
 fn speed_cue(speed: &Option<SpeedStatus>) -> Option<MenuPulse> {
     match speed.as_ref()?.phase {
         SpeedPhase::Done { .. } => Some(MenuPulse::Success),
@@ -2435,8 +2673,8 @@ fn speed_cue(speed: &Option<SpeedStatus>) -> Option<MenuPulse> {
     }
 }
 
-/// What a press on a legend entry sends: the entries that name an action. Shoulders and
-/// Adjust name a direction already under the pointer.
+/// What a press on a legend entry sends: the entries that name an action. Shoulders, Triggers
+/// and Adjust name two directions, and the pointer has its own way to both.
 fn hint_event(key: crate::glyphs::HintKey) -> Option<MenuEvent> {
     use crate::glyphs::HintKey;
     match key {
@@ -2444,6 +2682,7 @@ fn hint_event(key: crate::glyphs::HintKey) -> Option<MenuEvent> {
         HintKey::Back => Some(MenuEvent::Back),
         HintKey::Secondary => Some(MenuEvent::Secondary),
         HintKey::Tertiary => Some(MenuEvent::Tertiary),
+        HintKey::View => Some(MenuEvent::View),
         _ => None,
     }
 }
@@ -2474,6 +2713,9 @@ fn stand_in_games() -> Vec<crate::library::LibraryGame> {
         developer: None,
         year: None,
         genres: Vec::new(),
+        description: None,
+        players: None,
+        art: Default::default(),
         age_ratings: Vec::new(),
         stats: None,
         running: i == 1,
@@ -2481,6 +2723,7 @@ fn stand_in_games() -> Vec<crate::library::LibraryGame> {
         resumable: false,
         install: None,
         overrides: None,
+        first_seen_unix_ms: None,
     };
     let stores = ["steam", "lutris", "gog", "epic", "custom", "heroic"];
     let mut out: Vec<_> = (0..12)

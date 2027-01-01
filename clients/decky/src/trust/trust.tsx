@@ -93,9 +93,9 @@ export const TrustSheet: FC<{
     setError(null);
     const { host: h, onStream: stream, onChanged: changed } = props.current;
     try {
-      // Step 1: save it with the ADVERTISED fingerprint, pinned but unpaired ("trusted").
+      // Step 1: save it with the ADVERTISED fingerprints, pinned but unpaired ("trusted").
       // Idempotent, so a retry after a declined approval is free.
-      const r = await trustHost(h.addr, h.port, h.advertisedFp, h.name);
+      const r = await trustHost(h.addr, h.port, h.advertisedFp, h.name, h.advertisedPq);
       if (!r.ok) {
         setError(trustErrorBody(r.error, h.name));
         setBusy(false);

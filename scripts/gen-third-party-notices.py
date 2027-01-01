@@ -91,6 +91,10 @@ VENDORED_TREES = [
     ("Vulkan-Headers (vendored, crates/codec/pyrowave-sys)",
      "crates/codec/pyrowave-sys/vendor/pyrowave/Granite/third_party/khronos/vulkan-headers/LICENSE.md",
      "https://github.com/KhronosGroup/Vulkan-Headers"),
+    # The upscale and sharpen shader headers, compiled into the presenter's committed SPIR-V.
+    ("AMD FidelityFX Super Resolution 1.0 (vendored, crates/client/pf-client-video)",
+     "crates/client/pf-client-video/shaders/vendor/fsr1/LICENSE",
+     "https://github.com/GPUOpen-Effects/FidelityFX-FSR", "pf-client-video"),
     # PS VR2 protocol, head tracker and controllers, copied as source into crates/client/pf-psvr2.
     # Halliday's files carry what it took from Monado and GAV PSVR2 Player, so those notices
     # travel too.
@@ -162,6 +166,36 @@ VENDORED_TREES = [
      "assets/launcher-icons/LICENSES/hydra.txt",
      "https://github.com/hydralauncher/hydra"),
 ]
+
+
+# The apps show this file on their licenses page, so the trademark notice travels in it. A mark
+# whose owner is not listed falls under the last line. The "trademarks or registered trademarks"
+# wording follows Fedora's trademark guidelines.
+TRADEMARKS = """\
+Punktfunk is an independent project. It is not affiliated with, endorsed by, or
+sponsored by any company or project whose name or logo it shows. Those names and
+logos only identify the operating system, launcher, controller or protocol they
+belong to.
+
+The following are trademarks or registered trademarks of their owners in the
+United States and/or other countries:
+
+  Apple, macOS — Apple Inc.
+  Windows, Xbox — the Microsoft group of companies
+  Steam, SteamOS and the Steam logo — Valve Corporation
+  PlayStation, DualSense, DualShock — Sony Interactive Entertainment Inc.
+  Nintendo Switch, Joy-Con — Nintendo
+  NVIDIA, GameStream — NVIDIA Corporation
+  Linux — Linus Torvalds
+  Ubuntu — Canonical Ltd.
+  Fedora and the Fedora logo — Red Hat, Inc., or its subsidiaries
+  openSUSE — SUSE LLC
+  Debian — Software in the Public Interest, Inc.
+  Epic Games — Epic Games, Inc.
+  GOG.com — GOG sp. z o.o.
+  Ubisoft — Ubisoft Entertainment
+
+All other names and logos belong to their respective owners."""
 
 
 def main():
@@ -265,6 +299,11 @@ def main():
         w(f"Scope: the Rust crates linked by {args.packages} — not the whole punktfunk workspace.")
     w("")
     w(f"Total third-party crates: {len(pkgs)}")
+    w("")
+    w("-" * 76)
+    w("TRADEMARKS")
+    w("-" * 76)
+    w(TRADEMARKS)
     w("")
     if vendored:
         w("-" * 76)

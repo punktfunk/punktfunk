@@ -1,23 +1,36 @@
-//! What makes a controller show up, as a list: a row for each way, over the line of the foot.
+//! What makes a controller show up, as a list: a row for each way, and beside it what the one in focus
+//! is for.
 
-use super::{grant_text, pad_rows, Grants, Msg};
-use crate::screens::players::{PadAction, PadRow};
-use crate::screens::settings::rows::{self, RowId};
+use super::{detail, Grants, Msg};
+use crate::screens::players::PASSTHROUGH;
 use crate::screens::Ctx;
-use crate::view::kit::{Foot, List};
+use crate::view::kit::{Card, ExplainerProps, ListPage, Row};
 use crate::view::{prelude::*, Drawn};
-use crate::widgets::RowSpec;
 
 #[component]
-pub(crate) fn View(rows: Vec<RowSpec>) -> Element {
+pub(crate) fn View(on: usize) -> Element {
+    let explains = PASSTHROUGH.get(on).map(|(action, label, _)| {
+        ExplainerProps::builder()
+            .title(label())
+            .words(detail(*action))
+            .children(rsx! {})
+            .build()
+    });
     rsx! {
-        List {
-            rows,
-            onpick: |i| send(Msg::Pick(i)),
-            onadjust: |(i, by)| send(Msg::Step(i, by)),
-            onfocus: |i| send(Msg::On(i)),
+        ListPage { explains,
+            Card {
+                for (i, (action, label, verb)) in PASSTHROUGH.into_iter().enumerate() {
+                    Row {
+                        key: "{i}",
+                        id: action.id(),
+                        label: label(),
+                        value: verb(),
+                        onpick: move |()| send(Msg::Pick(i)),
+                        onfocus: move |()| send(Msg::On(i)),
+                    }
+                }
+            }
         }
-        Foot {}
     }
 }
 
@@ -25,27 +38,7 @@ impl Drawn for Grants {
     type Props = ViewProps;
     const COMPONENT: fn(ViewProps) -> Element = View;
 
-    fn props(&self, ctx: &Ctx) -> ViewProps {
-        let rows = pad_rows(ctx).into_iter().map(|r| spec(r, ctx)).collect();
-        ViewProps { rows }
-    }
-}
-
-fn spec(row: PadRow, ctx: &Ctx) -> RowSpec {
-    match row {
-        PadRow::Grant(action) => {
-            let (label, verb) = grant_text(action);
-            RowSpec {
-                id: Some(action.id().into()),
-                label: label().into(),
-                value: Some(verb().into()),
-                ..RowSpec::default()
-            }
-        }
-        PadRow::Sc2Switch => rows::row_spec(RowId::Sc2Passthrough, ctx, &[]),
-        PadRow::AppSettings => RowSpec {
-            id: Some(PadAction::AppSettings.id().into()),
-            ..RowSpec::action(pf_l10n::client::pad_bluetooth_open_settings(), true)
-        },
+    fn props(&self, _: &Ctx) -> ViewProps {
+        ViewProps { on: self.on }
     }
 }

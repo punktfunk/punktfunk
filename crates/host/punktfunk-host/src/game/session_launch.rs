@@ -6,6 +6,7 @@
 
 use crate::events::{Plane, PresetRef};
 use crate::library::LaunchTarget;
+use crate::session_status::WaitingRow;
 #[cfg(not(all(test, any(target_os = "linux", target_os = "macos"))))]
 use crate::vdisplay::session_left;
 use punktfunk_core::quic::LaunchOutcome;
@@ -133,9 +134,40 @@ impl SessionLaunch {
     /// claim adopted it, tells the verdict on `extras`' channel, then ties the game to the
     /// session: its exit ends the session, unless it went down with the box's session or the
     /// host keeps the stream up. A dedicated Steam title, where `extras` says so, ends on the
-    /// atoms of a gamescope that runs with `--steam` instead. Nothing without a title.
+    /// atoms of a gamescope that runs with `--steam` instead. Nothing without a title. A title
+    /// that `at` hides ([`Landed::hides`]) is refused on that channel and not started.
     pub(crate) fn start(self, at: &Landed, extras: LeaseExtras) -> Started {
         let (owner, claim) = (&self.owner, self.claim);
+        #[cfg(target_os = "linux")]
+        if let Some(t) = (self.target.as_ref())
+            .filter(|t| at.hides(t) && claim.as_ref().is_none_or(|c| c.must_spawn()))
+        {
+            tracing::warn!(
+                title = %t.game.title,
+                plane = owner.plane.as_str(),
+                "title not started: the kept gamescope shows only Steam's apps"
+            );
+            // A retry must start the title, not adopt a launch that never happened.
+            if let Some(c) = &claim {
+                c.abandon();
+            }
+            let told = hidden_by_steam(&t.game.title);
+            let _ = extras.outcome.as_ref().map(|tx| tx.send(told));
+            return None;
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        let opens = (self.target.as_ref())
+            .filter(|t| t.launcher && extras.window)
+            .and_then(|t| {
+                crate::gamelease::LauncherWindows::before_launch(
+                    #[cfg(target_os = "linux")]
+                    at.compositor,
+                    &t.detect,
+                )
+            })
+            .map(crate::gamelease::WindowSource::Launcher);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let opens = None;
         let spawned = spawn(
             self.target.as_ref(),
             owner,
@@ -195,7 +227,7 @@ impl SessionLaunch {
         };
         // Gamescope names the app it shows only with `--steam`. A gamescope with a Steam beside it
         // runs without: a wait for the window would keep the client's cover over the game.
-        let window = (extras.window && !beside).then(|| {
+        let window = (extras.window && !beside && !target.launcher).then(|| {
             window_source(
                 #[cfg(target_os = "linux")]
                 at.compositor,
@@ -210,7 +242,9 @@ impl SessionLaunch {
         let watch = LeaseWatch {
             nested: at.nests,
             scope_pid: scope_pid.flatten(),
-            window: window.flatten(),
+            #[cfg(target_os = "linux")]
+            gamescope: at.pid.filter(|_| at.nests),
+            window: window.flatten().or(opens),
             outcome: extras.outcome,
         };
         let lease = lease(
@@ -354,11 +388,11 @@ fn reclaim(owner: &LaunchOwner, id: Option<&str>) {
 
 /// Before the display opens, so a nested gamescope that starts the game with it already
 /// knows whether this session spawns: [`reclaim`] the copy a dropped session left, claim and
-/// name the launch record, wait for a title that isn't installed to
-/// download, run the prep steps (HDR toggle, sink switch), then hold `game.launching` when
-/// this session will spawn, a seat's saves crossing to the owner's plugins and back around it,
-/// and prepare an emulator for `owner`'s pads. `gone` reports the session ending during the
-/// wait. Blocking: prep and holds run operator code, and a download takes as long as it takes.
+/// name the launch record, wait for a missing title or RetroArch core to download, run the
+/// prep steps (HDR toggle, sink switch), then hold `game.launching` when this session will
+/// spawn, a seat's saves crossing to the owner's plugins and back around it, and prepare an
+/// emulator for `owner`'s pads. `gone` reports the session ending during either download.
+/// Blocking: prep and holds run operator code, and a download takes as long as it takes.
 pub(in crate::game) fn prepare(
     target: Option<&LaunchTarget>,
     owner: &LaunchOwner,
@@ -383,7 +417,7 @@ pub(in crate::game) fn prepare(
     // Before prep: an HDR toggle must not stay applied through a download.
     let mut waiting = None;
     if let Some(t) = target.filter(|_| claim.as_ref().is_some_and(|c| c.must_spawn())) {
-        match await_files(t, owner, gone) {
+        match await_files(t, owner, gone).and_then(|row| need_core(t, owner, gone, row)) {
             Ok(row) => waiting = row,
             Err(refusal) => {
                 // A retry must start the title, not adopt a launch that never happened.
@@ -431,7 +465,59 @@ pub(in crate::game) fn prepare(
     }
 }
 
-/// A title that isn't installed downloads now, through the plugin that lists it. `Ok` once
+/// The RetroArch core `t` runs in, downloaded when this host lacks it, under `row` or a
+/// `launching` row of its own. `Err` is the player's refusal, without words when the session
+/// left; the download goes on then.
+fn need_core(
+    t: &LaunchTarget,
+    owner: &LaunchOwner,
+    gone: &dyn Fn() -> bool,
+    row: Option<WaitingRow>,
+) -> Result<Option<WaitingRow>, LaunchOutcome> {
+    let id = t.game.id.clone().unwrap_or_default();
+    let Some(core) = crate::emulators::missing_core(&id) else {
+        return Ok(row);
+    };
+    let row = row.unwrap_or_else(|| waiting_row(t, owner));
+    let refused = punktfunk_core::quic::LaunchOutcomeKind::Refused;
+    let (done, fetched) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(crate::emulators::fetch_core(&id)));
+    loop {
+        match fetched.recv_timeout(std::time::Duration::from_secs(1)) {
+            Ok(true) => return Ok(Some(row)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            _ => break,
+        }
+        if gone() {
+            return Err(LaunchOutcome::new(refused, ""));
+        }
+    }
+    let title = &t.game.title;
+    let sentence =
+        format!("Couldn't start {title} — the RetroArch core {core} didn't download. Start it again to try once more.");
+    let args = [("title", title.as_str()), ("core", core.as_str())];
+    Err(LaunchOutcome::new(refused, &sentence).worded("launch_core_not_downloaded", &args))
+}
+
+/// The `launching` row clients see while `t` waits for a download.
+fn waiting_row(t: &LaunchTarget, owner: &LaunchOwner) -> WaitingRow {
+    crate::session_status::waiting_launch(crate::session_status::GameSnapshot {
+        session_id: None,
+        client: owner.client.clone(),
+        app_id: t.game.id.clone(),
+        title: t.game.title.clone(),
+        store: t.game.store.clone(),
+        plane: owner.plane,
+        state: "launching",
+        awaiting_window: false,
+        trackable: true,
+        grace_remaining_s: None,
+        launched_by: owner.fingerprint.clone(),
+        outcome: None,
+    })
+}
+
+/// A title that isn't installed downloads now ([`crate::library::downloads::start`]). `Ok` once
 /// its files are there, with the `launching` row clients saw meanwhile; `Ok(None)` when
 /// nothing needed fetching. `Err` is the player's refusal, without words when the session
 /// left.
@@ -439,8 +525,8 @@ fn await_files(
     t: &LaunchTarget,
     owner: &LaunchOwner,
     gone: &dyn Fn() -> bool,
-) -> Result<Option<crate::session_status::WaitingRow>, punktfunk_core::quic::LaunchOutcome> {
-    use crate::library::downloads::{self, Action, Refusal, Waited};
+) -> Result<Option<WaitingRow>, LaunchOutcome> {
+    use crate::library::downloads::{self, Refusal, Waited};
     use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind};
     let Some(id) = t.game.id.as_deref() else {
         return Ok(None);
@@ -458,7 +544,8 @@ fn await_files(
         return Ok(None);
     }
     let title = &t.game.title;
-    if let Err(r) = downloads::call(provider, id, external, Action::Start) {
+    let by = Some(owner.client.clone());
+    if let Err(r) = downloads::start(provider, id, external, title, by) {
         tracing::warn!(title = %title, refusal = ?r, "the title's download did not start");
         let refused = |text: String| LaunchOutcome::new(LaunchOutcomeKind::Refused, &text);
         return Err(match r {
@@ -472,20 +559,7 @@ fn await_files(
             .worded("launch_download_no_answer", &[("title", title)]),
         });
     }
-    downloads::begin(id, title, Some(owner.client.clone()));
-    let row = crate::session_status::waiting_launch(crate::session_status::GameSnapshot {
-        session_id: None,
-        client: owner.client.clone(),
-        app_id: Some(id.to_string()),
-        title: title.clone(),
-        store: t.game.store.clone(),
-        plane: owner.plane,
-        state: "launching",
-        awaiting_window: false,
-        grace_remaining_s: None,
-        launched_by: owner.fingerprint.clone(),
-        outcome: None,
-    });
+    let row = waiting_row(t, owner);
     tracing::info!(title = %title, "the launch waits for the title to download");
     match downloads::wait(id, gone) {
         Waited::Done => Ok(Some(row)),
@@ -532,8 +606,8 @@ impl SpawnAt<'static> {
 
 /// What the gamescope a disconnect left running for this session is lit in, `true` for HDR,
 /// while a game that outlives this session's launch runs in it. The session then takes that
-/// display as it runs: a gamescope lit otherwise, or one a Steam launch needs in place of it, is
-/// a new one, which ends every game in the old.
+/// display as it runs: a gamescope lit otherwise, or one the launch needs in place of it, is a
+/// new one, which ends every game in the old.
 /// `None` where none is kept for it, or no such game runs there. `starts` is the title the
 /// client `fingerprint` launches now. Blocking: reads `/proc` and the library.
 #[cfg(target_os = "linux")]
@@ -573,7 +647,8 @@ fn keeps_a_game(
     let ended: Vec<_> = (ends.iter())
         .flat_map(|e| crate::procscan::tree(&e.procs))
         .collect();
-    let app_ends = |pid| !crate::procscan::under(&ended, pid).is_empty();
+    let app_ends =
+        |pid| crate::launchreg::ends_in(pid) || !crate::procscan::under(&ended, pid).is_empty();
     kept.ends_with_app && !kept.pid.is_some_and(app_ends)
         || crate::launchreg::runs_in(kept.pid, &ends)
         || crate::procscan::steam_game_runs(kept.pid, &ended)
@@ -635,6 +710,30 @@ impl Landed {
             joined,
         }
     }
+
+    /// Whether the title `t` would play unseen on this display. A gamescope that this host
+    /// spawned with `--steam` shows only the apps that Steam lists. The display pool keeps one
+    /// while a Steam game runs in it, and a session that returns joins it as it runs. A
+    /// gamescope spawned around `t` already runs it.
+    #[cfg(target_os = "linux")]
+    fn hides(&self, t: &LaunchTarget) -> bool {
+        use crate::vdisplay::AppKind;
+        let other = |cmd| AppKind::of(cmd) == AppKind::Other;
+        let kept_for_steam = self.pid.is_some() && self.names_steam_game && !self.spawned_here;
+        kept_for_steam && t.command.as_deref().is_some_and(other)
+    }
+}
+
+/// What the player is told when [`Landed::hides`] stops the start of `title`.
+#[cfg(target_os = "linux")]
+fn hidden_by_steam(title: &str) -> punktfunk_core::quic::LaunchOutcome {
+    use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind};
+    let text = format!(
+        "Couldn't start {title} — a Steam game is still running on this screen. Quit the Steam \
+         game, then start this one again."
+    );
+    LaunchOutcome::new(LaunchOutcomeKind::Refused, &text)
+        .worded("launch_steam_game_running", &[("title", title)])
 }
 
 /// Where a lease looks for the game's window, as the compositor's row says: its own window
@@ -846,10 +945,15 @@ pub(in crate::game) fn spawn(
     match t.command.as_deref() {
         // The claim belongs to the launch, not to us: go back to the game's workspace rather
         // than opening an empty one beside it.
-        Some(_) if adopt => {
+        Some(cmd) if adopt => {
             out.workspace = claim
                 .and_then(|c| c.workspace())
                 .and_then(|ws| crate::library::adopt_launch_workspace(at.compositor, ws));
+            // Several games can run in one gamescope, and it shows the last one started.
+            if at.compositor.session().is_nested() {
+                let shown = crate::vdisplay::gamescope_show_running_game(cmd, at.seat);
+                tracing::info!(title = %t.game.title, shown, "running title asked onto the screen");
+            }
         }
         Some(cmd) if at.nested_spawn => {
             tracing::info!(command = %cmd, "launch nested into the per-session gamescope");
@@ -944,6 +1048,8 @@ pub(in crate::game) struct LeaseWatch {
     /// A bare-spawn gamescope owns the game.
     pub nested: bool,
     pub scope_pid: Option<u32>,
+    #[cfg(target_os = "linux")]
+    pub gamescope: Option<u32>,
     pub window: Option<crate::gamelease::WindowSource>,
     pub outcome: Option<crate::gamelease::OutcomeTx>,
 }
@@ -977,6 +1083,8 @@ pub(in crate::game) fn lease(
             spec: target.detect.clone(),
             nested: extras.nested,
             scope_pid: extras.scope_pid,
+            #[cfg(target_os = "linux")]
+            gamescope: extras.gamescope,
             launcher: target.launcher,
             child,
             spawned: spawned.pid,
@@ -1324,6 +1432,16 @@ mod tests {
                 .take_while(|l| l != "up")
                 .map(|pid| crate::procscan::resolve(pid.parse().unwrap()).expect("a reaper"))
                 .collect();
+            // A forked reaper carries the outer shell's arguments until it runs its own `sh`.
+            let named = |pid: u32| {
+                std::fs::read(format!("/proc/{pid}/cmdline"))
+                    .is_ok_and(|args| args.split(|b| *b == 0).any(|a| a == b"SteamLaunch"))
+            };
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !reapers.iter().all(|r| named(r.pid)) {
+                assert!(std::time::Instant::now() < end, "the reapers start");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             (child, reapers)
         };
         let kept = |pid, ends_with_app| crate::vdisplay::registry::KeptCompositor {
@@ -1343,6 +1461,7 @@ mod tests {
         let (a, b) = (target("steam:570"), target("steam:730"));
 
         let (mut one, reapers) = gamescope(&[570]);
+        assert!(game_runs_in(one.id()), "seen without a launch record");
         launched("fp-a", "steam:570", one.id(), &reapers);
         let holds = |starts| keeps_a_game(kept(one.id(), false), Some("fp-a"), starts);
         assert!(holds(Some(&b)), "the default keeps A");
@@ -1553,7 +1672,7 @@ mod tests {
                 // The display's own spawn ran the command, so the test starts no Steam.
                 spawned_here: true,
                 seat: None,
-                pid: None,
+                pid: Some(std::process::id()),
                 names_steam_game,
                 joined: false,
             };
@@ -1563,7 +1682,13 @@ mod tests {
                 ..LeaseExtras::default()
             };
             seen::take();
-            let _game = launch.start(&at, extras);
+            let game = launch.start(&at, extras).expect("a lease");
+            let gamescope = game.shared().gamescope;
+            assert_eq!(
+                gamescope.map(|g| g.pid),
+                at.pid,
+                "ending the game closes it"
+            );
             let window = seen::take().into_iter().find_map(|step| match step {
                 seen::Step::Lease { window, .. } => Some(window),
                 _ => None,
@@ -1576,6 +1701,118 @@ mod tests {
         assert_eq!(start(true), (Some("gamescope"), None));
         let exited = Some(crate::events::SessionEndReason::GameExited);
         assert_eq!(start(false), (None, exited));
+    }
+
+    /// The launch hands its lease a launcher's window to wait for, where the entry names what to
+    /// recognize the launcher by.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launcher_s_lease_waits_for_its_window() {
+        const TEST: &str = "a_launcher_s_lease_waits_for_its_window";
+        if !launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let window = |detect| {
+            let launch = SessionLaunch {
+                owner: owner("fp-launcher"),
+                target: Some(LaunchTarget {
+                    launcher: true,
+                    detect,
+                    ..target("custom:launcher")
+                }),
+                claim: None,
+                stamp: None,
+                life: crate::lifecycle::Lifecycle::new(),
+                after_exit: Arc::new(|| {}),
+            };
+            let at = Landed {
+                // Its list reads as empty where none runs.
+                compositor: crate::vdisplay::Compositor::Hyprland,
+                nests: true,
+                spawned_here: true,
+                seat: None,
+                pid: None,
+                names_steam_game: false,
+                joined: false,
+            };
+            let extras = LeaseExtras {
+                window: true,
+                ..LeaseExtras::default()
+            };
+            seen::take();
+            let _lease = launch.start(&at, extras).expect("a lease");
+            let steps = seen::take().into_iter();
+            steps.last().and_then(|step| match step {
+                seen::Step::Lease { window, .. } => window,
+                _ => None,
+            })
+        };
+        let named = crate::library::DetectSpec::exe("/nowhere/launcher");
+        assert_eq!(window(named), Some("launcher"));
+        assert_eq!(window(crate::library::DetectSpec::default()), None);
+    }
+
+    /// A title that Steam doesn't start is refused in a kept gamescope that runs with `--steam`,
+    /// and nothing is started. A Steam title, and any title elsewhere, is not this rule's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_kept_steam_gamescope_refuses_a_title_it_would_hide() {
+        let at = |pid, names_steam_game| Landed {
+            compositor: crate::vdisplay::Compositor::Gamescope,
+            nests: true,
+            spawned_here: false,
+            seat: None,
+            pid,
+            names_steam_game,
+            joined: false,
+        };
+        let title = |command: &str| LaunchTarget {
+            command: Some(command.into()),
+            ..target("custom:rom")
+        };
+        let (rom, steam) = (
+            title("retroarch -L core.so rom.iso"),
+            title("steam steam://rungameid/570"),
+        );
+        assert!(at(Some(7), true).hides(&rom));
+        assert!(!at(Some(7), true).hides(&steam));
+        assert!(
+            !at(Some(7), false).hides(&rom),
+            "a gamescope without --steam"
+        );
+        assert!(!at(None, true).hides(&rom), "not a gamescope of the pool");
+        assert!(
+            !at(Some(7), true).hides(&target("custom:rom")),
+            "no command"
+        );
+        let own = Landed {
+            spawned_here: true,
+            ..at(Some(7), true)
+        };
+        assert!(!own.hides(&rom), "spawned around the title");
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let launch = SessionLaunch {
+            owner: owner("fp-hidden"),
+            target: Some(rom),
+            claim: None,
+            stamp: None,
+            life: crate::lifecycle::Lifecycle::new(),
+            after_exit: Arc::new(|| {}),
+        };
+        let extras = LeaseExtras {
+            outcome: Some(tx),
+            ..LeaseExtras::default()
+        };
+        seen::take();
+        assert!(launch.start(&at(Some(7), true), extras).is_none());
+        assert!(seen::take().is_empty(), "nothing was started or leased");
+        let told = rx.try_recv().expect("the client is told");
+        assert_eq!(told.kind, punktfunk_core::quic::LaunchOutcomeKind::Refused);
+        assert_eq!(told.message_id, "launch_steam_game_running");
+        assert!(told
+            .message
+            .starts_with("Couldn't start Test Title custom:rom — "));
     }
 }
 
@@ -1767,6 +2004,8 @@ pub(crate) mod seen {
             crate::gamelease::WindowSource::Toplevels { .. } => "toplevels",
             #[cfg(target_os = "linux")]
             crate::gamelease::WindowSource::Gamescope { .. } => "gamescope",
+            #[cfg(target_os = "linux")]
+            crate::gamelease::WindowSource::Launcher(_) => "launcher",
         }
     }
 }
@@ -1780,6 +2019,9 @@ pub(crate) mod seen {
 pub(crate) mod launch_rows {
     use super::seen;
     use crate::events::Plane;
+    // Only tests that build on Linux alone reach the second one through here.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+    pub(crate) use crate::test_support::{in_scratch_child, in_scratch_child_with};
     use punktfunk_core::config::GamepadPref;
     use punktfunk_core::quic::LaunchOutcomeKind as Told;
 
@@ -2298,51 +2540,5 @@ pub(crate) mod launch_rows {
     /// window under the guard's fingerprint.
     pub(crate) fn reclaimable(fp: &str, id: Option<&str>) -> bool {
         !crate::gamelease::readopt(Some(fp), id).is_empty()
-    }
-
-    /// Set on the child only.
-    const CHILD: &str = "PF_LAUNCH_ROWS_CHILD";
-
-    /// `true` in a child of this test binary whose config dir is scratch, where the test body
-    /// runs. In the parent it runs that child for `test` of `module` and returns `false`. The
-    /// library, the settings and the launch records are process-wide, and a launch writes play
-    /// time to the config dir.
-    pub(crate) fn in_scratch_child(module: &str, test: &str) -> bool {
-        in_scratch_child_with(module, test, &[])
-    }
-
-    /// [`in_scratch_child`], with `vars` set in the child's environment.
-    pub(crate) fn in_scratch_child_with(module: &str, test: &str, vars: &[(&str, &str)]) -> bool {
-        if std::env::var_os(CHILD).is_some() {
-            return true;
-        }
-        let dir = tempfile::tempdir().expect("scratch config dir");
-        let module = module.split_once("::").expect("crate::module").1;
-        let mut child =
-            std::process::Command::new(std::env::current_exe().expect("this test binary"));
-        child.args(["--exact", &format!("{module}::{test}"), "--nocapture"]);
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("PUNKTFUNK_") {
-                child.env_remove(key);
-            }
-        }
-        // To a file, not a pipe: the games a row starts hold their copy open for 30 s.
-        let log = dir.path().join("child.log");
-        let file = std::fs::File::create(&log).expect("child log");
-        let status = child
-            .env(CHILD, "1")
-            .env("PUNKTFUNK_CONFIG_DIR", dir.path())
-            .envs(vars.iter().copied())
-            .stdout(file.try_clone().expect("child log"))
-            .stderr(file)
-            .status()
-            .expect("run the child");
-        let stdout = std::fs::read_to_string(&log).unwrap_or_default();
-        assert!(status.success(), "{stdout}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child ran no test: {stdout}"
-        );
-        false
     }
 }

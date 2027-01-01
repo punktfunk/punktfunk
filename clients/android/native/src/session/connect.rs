@@ -23,10 +23,17 @@ static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
 /// What the host said with that failure's refusal, beside its token, as [`refusal_json`]
 /// writes it; empty when it said nothing.
 static LAST_REFUSAL: Mutex<String> = Mutex::new(String::new());
-/// The dial `nativeConnect` is blocked on was parked by the host for its operator.
-static DIAL_PENDING: AtomicBool = AtomicBool::new(false);
-/// Ends the dial `nativeConnect` is blocked on once set. `None` while it is blocked on none.
-static DIAL_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+/// The newest `nativeConnect` or `nativeRequestAccess` in flight, until it returns or
+/// [`cancel_waiting`] ends it.
+static WAITING: Mutex<Option<Waiting>> = Mutex::new(None);
+
+/// A call that may wait for the host's operator.
+struct Waiting {
+    /// Ends the call once set.
+    cancel: Arc<AtomicBool>,
+    /// The device code to show, empty until the host asks its operator.
+    code: String,
+}
 
 /// The stable token and what the host said for a failed pair or connect, matched by Kotlin
 /// (`ConnectErrors.kt`). A typed host rejection gives its `RejectReason::as_str()` token
@@ -83,26 +90,64 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeTakeLastRef
         .resolve::<LogErrorAndDefault>()
 }
 
-/// `NativeBridge.nativeDialPending(): Boolean` — the dial `nativeConnect` is blocked on was
-/// parked by the host for its operator's approval; it now waits for that verdict.
+/// `NativeBridge.nativePendingCode(): String` — the device code to show ([`pending_code`]). The
+/// call in flight then waits for the operator's verdict.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeDialPending(
-    _env: EnvUnowned,
-    _this: JObject,
-) -> jboolean {
-    DIAL_PENDING.load(Ordering::Relaxed)
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePendingCode<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+) -> JString<'local> {
+    let code = pending_code();
+    env.with_env(|env| env.new_string(code))
+        .resolve::<LogErrorAndDefault>()
 }
 
-/// `NativeBridge.nativeCancelDial()` — end the dial `nativeConnect` is blocked on, which then
-/// fails with the token "timeout". No effect with none in flight.
+/// The device code of the call in [`WAITING`]: empty with none, and until its host asks.
+fn pending_code() -> String {
+    let waiting = lock_recover(&WAITING);
+    waiting.as_ref().map(|w| w.code.clone()).unwrap_or_default()
+}
+
+/// Ends the call in [`WAITING`] and forgets its code, though the call takes a moment to return.
+/// `false` with none to end.
+fn cancel_waiting() -> bool {
+    let ended = lock_recover(&WAITING).take();
+    if let Some(call) = &ended {
+        call.cancel.store(true, Ordering::SeqCst);
+    }
+    ended.is_some()
+}
+
+/// Runs `call` as the one in [`WAITING`], handing it the flag that ends it and the hook that sets
+/// its code. A call that outlives its cancel changes nothing of a newer one's.
+fn while_waiting<T>(
+    call: impl FnOnce(Arc<AtomicBool>, Arc<dyn Fn(String) + Send + Sync>) -> T,
+) -> T {
+    let mine = Arc::new(AtomicBool::new(false));
+    *lock_recover(&WAITING) = Some(Waiting {
+        cancel: mine.clone(),
+        code: String::new(),
+    });
+    let own = mine.clone();
+    let told = Arc::new(move |code| {
+        let mut waiting = lock_recover(&WAITING);
+        if let Some(w) = waiting.as_mut().filter(|w| Arc::ptr_eq(&w.cancel, &own)) {
+            w.code = code;
+        }
+    });
+    let out = call(mine.clone(), told);
+    lock_recover(&WAITING).take_if(|w| Arc::ptr_eq(&w.cancel, &mine));
+    out
+}
+
+/// `NativeBridge.nativeCancelDial(): Boolean` — end the `nativeConnect` or `nativeRequestAccess`
+/// in flight, which then fails with the token "timeout". `false` with none to end.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeCancelDial(
     _env: EnvUnowned,
     _this: JObject,
-) {
-    if let Some(cancel) = &*lock_recover(&DIAL_CANCEL) {
-        cancel.store(true, Ordering::SeqCst);
-    }
+) -> jboolean {
+    cancel_waiting()
 }
 
 /// `NativeBridge.nativeTakeLastError(): String` — the machine token of the most recent failed
@@ -470,20 +515,23 @@ struct ConnectRequest {
     cert_pem: String,
     #[serde(default)]
     key_pem: String,
-    /// Empty ⇒ TOFU; else 64-hex SHA-256 of the host cert (mismatch ⇒ 0).
+    /// The P-256 fingerprint the host goes by, 64 hex: the saved one, or for a host with no
+    /// saved record its advert's `fp`. Empty ⇒ TOFU, which with an ML-DSA-87 identity reports
+    /// the ML-DSA-87 fingerprint: no advert's `fp` and no probe answers to that one.
     #[serde(default)]
     pin_hex: String,
-    /// This device's ML-DSA-87 identity, both or neither: a connect on `cert_pem` offers it,
-    /// and a host that takes the offer moves this device's pin to it (`nativePqPin`).
+    /// This device's ML-DSA-87 identity, both or neither. With it the connect shows the host
+    /// this certificate alone and asks for the host's ML-DSA-87 one.
     #[serde(default)]
     pq_cert_pem: String,
     #[serde(default)]
     pq_key_pem: String,
-    /// The host's ML-DSA-87 pin as `nativePqPin` gave it, 64 hex, or empty. Dialed first, on
-    /// `pq_cert_pem`.
+    /// The host's ML-DSA-87 pin, 64 hex: the saved one (`nativePqPin`), or for a host with no
+    /// saved record its advert's `pq`. Empty: a host that moved to ML-DSA-87 is `pair-again`.
     #[serde(default)]
     pq_pin_hex: String,
-    /// The saved pin was confirmed: a connect on it that fails does not fall back to `pin_hex`.
+    /// A connect ran on `pq_pin_hex` before. Both kinds are dialed alike, and `nativePqPin`
+    /// reports one that was not confirmed as confirmed.
     #[serde(default)]
     pq_pin_confirmed: bool,
     /// 0 = host default.
@@ -557,7 +605,7 @@ struct ConnectRequest {
     /// The host profile to play as; rides the Hello as `profile`.
     #[serde(default)]
     profile: Option<String>,
-    /// This display shows full-range video as studio (Kotlin's Qualcomm decoder probe): the
+    /// This display needs studio-range SDR (Kotlin's `needsStudioSdr`): the
     /// `FEATURE_STUDIO_RANGE` ask.
     #[serde(default)]
     studio_range: bool,
@@ -633,13 +681,15 @@ fn request_of(env: &jni::Env, request: &JString) -> jni::errors::Result<Option<C
     })
 }
 
-/// `NativeBridge.nativeConnect(requestJson): Long` — see [`ConnectRequest`]. Returns an opaque
-/// handle, or 0 on failure (`nativeTakeLastError` carries the cause).
+/// `NativeBridge.nativeConnect(requestJson, takeOver): Long` — see [`ConnectRequest`]. `takeOver`
+/// is [`ConnectParams::take_over`], for this one dial. Returns an opaque handle, or 0 on failure
+/// (`nativeTakeLastError` carries the cause).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnect<'local>(
     mut env: EnvUnowned<'local>,
     _this: JObject<'local>,
     request: JString<'local>,
+    take_over: jboolean,
 ) -> jlong {
     // The one `Env` scope jni 0.22 grants a native method reads the JSON; everything below is
     // pure Rust over the owned request.
@@ -649,11 +699,11 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnect<'lo
     let Some(req) = req else {
         return 0;
     };
-    jni_guard(0, || connect(req, false, None))
+    jni_guard(0, || connect(req, take_over, false, None))
 }
 
-/// `NativeBridge.nativeConnectWithUnlock(requestJson, promptsUnlock, kind, secret, staySignedIn,
-/// enrollAlg, enrollKey): Long` — `nativeConnect` for a profile on a person's own account.
+/// `NativeBridge.nativeConnectWithUnlock(requestJson, takeOver, promptsUnlock, kind, secret,
+/// staySignedIn, enrollAlg, enrollKey): Long` — `nativeConnect` for a profile on a person's own account.
 /// `promptsUnlock`: this app asks for the profile's password and dials again with it after the
 /// `profile-locked` refusal. `secret` null sends no unlock; else `kind` 1 is the password as
 /// typed (UTF-8) and 2 a key proof, and `enrollKey` is null or the key to enrol. The secret is
@@ -666,6 +716,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnectWith
     mut env: EnvUnowned<'local>,
     _this: JObject<'local>,
     request: JString<'local>,
+    take_over: jboolean,
     prompts_unlock: jboolean,
     kind: jint,
     secret: JByteArray<'local>,
@@ -714,7 +765,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnectWith
             return 0;
         }
     };
-    jni_guard(0, || connect(req, prompts_unlock, unlock))
+    jni_guard(0, || connect(req, take_over, prompts_unlock, unlock))
 }
 
 /// `NativeBridge.nativeProfileUnlockMessage(challenge, seatId, deviceFp, boxFp): ByteArray?` —
@@ -787,7 +838,12 @@ fn unlock_message<'local>(
 
 /// The connect proper, off the JNI seam. `prompts_unlock` and `unlock` are
 /// [`ConnectParams`]'s.
-fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlock>) -> jlong {
+fn connect(
+    req: ConnectRequest,
+    take_over: bool,
+    prompts_unlock: bool,
+    unlock: Option<ProfileUnlock>,
+) -> jlong {
     let ConnectRequest {
         host,
         port,
@@ -906,8 +962,7 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
     // playback.
     let (audio_rate_hz, audio_bits) =
         resolve_requested_audio_format(audio_rate_hz, audio_bits, audio_channels);
-    let cancel = Arc::<AtomicBool>::default();
-    let params = ConnectParams {
+    let mut params = ConnectParams {
         probe_only: delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PROBE_ONLY != 0,
         pad_only: delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PAD_ONLY != 0,
         compositor: CompositorPref::from_u8(compositor_pref),
@@ -952,9 +1007,9 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
         invite,
         preset,
         profile,
-        // An older Qualcomm display HAL (sm8150's `SelectCscType`) shows full-range BT.709 as
-        // studio, so ask for studio SDR. The decode path takes the range from the Welcome either
-        // way.
+        take_over,
+        // The display needs studio SDR (Kotlin's `needsStudioSdr`), so ask for it. The decode
+        // path takes the range from the Welcome either way.
         studio_range,
         view: view_of(view_width.into(), view_height.into()),
         screen_wish: ScreenWish::parse(&host_screen),
@@ -962,21 +1017,17 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
             .then_some((display_width_mm, display_height_mm)),
         monitor_mm: (monitor_width_mm > 0 && monitor_height_mm > 0)
             .then_some((monitor_width_mm, monitor_height_mm)),
-        // Handshake budget from Kotlin: `CONNECT_TIMEOUT_MS`, or `REQUEST_ACCESS_TIMEOUT_MS` for
-        // "request access" (the host parks the connection until the operator approves the device).
-        // Kotlin ends a join the player cancels, whose operator has ten minutes, and a dial at a
-        // silent address once the host answers at another. No other dial starts before it ends.
-        cancel: Some(cancel.clone()),
-        on_pending: Some(Arc::new(|| DIAL_PENDING.store(true, Ordering::Relaxed))),
         prompts_unlock,
         unlock,
         ..ConnectParams::new(&host, port, mode, Duration::from_millis(timeout_ms))
     };
-    DIAL_PENDING.store(false, Ordering::Relaxed);
-    *lock_recover(&DIAL_CANCEL) = Some(cancel);
-    let dialed = NativeClient::connect(params);
-    *lock_recover(&DIAL_CANCEL) = None;
-    DIAL_PENDING.store(false, Ordering::Relaxed);
+    // Kotlin ends a dial the player cancels, and one at a silent address once the host answers at
+    // another. No other dial starts before it ends.
+    let dialed = while_waiting(|cancel, told| {
+        params.cancel = Some(cancel);
+        params.on_pending = Some(told);
+        NativeClient::connect(params)
+    });
     match dialed {
         Ok(client) => {
             let client = Arc::new(client);
@@ -1381,11 +1432,10 @@ fn paired_answer(paired: punktfunk_core::client::PairedHost) -> String {
 }
 
 /// `NativeBridge.nativePair(host, port, certPem, keyPem, pqCertPem, pqKeyPem, pin, name): String`
-/// — run the SPAKE2 PIN ceremony, presenting our persistent identity and offering the
-/// ML-DSA-87 one when both its PEMs are given. Returns [`paired_answer`]: the host's verified
-/// fingerprint to persist and pin, and its ML-DSA-87 pin. `""` on any failure (wrong PIN,
-/// MITM, host reject, unreachable), with the cause in `nativeTakeLastError`. Blocking: Kotlin
-/// calls it off the UI thread.
+/// — run the SPAKE2 PIN ceremony on the ML-DSA-87 identity, or on the P-256 one when either of
+/// its PEMs is empty. Returns [`paired_answer`]: the host's verified fingerprint to persist and
+/// pin, and its ML-DSA-87 pin. `""` on any failure (wrong PIN, MITM, host reject, unreachable),
+/// with the cause in `nativeTakeLastError`. Blocking: Kotlin calls it off the UI thread.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePair<'local>(
@@ -1440,9 +1490,10 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePair<'local
 }
 
 /// `NativeBridge.nativeRequestAccess(host, port, certPem, keyPem, pqCertPem, pqKeyPem, pinHex,
-/// name): String` — ask for access with no PIN and wait for the host's operator, offering the
-/// ML-DSA-87 identity when both its PEMs are given. `pinHex` is the advertised fingerprint.
-/// Returns [`paired_answer`] to persist as paired, or `""` with the cause in
+/// pqPinHex, name): String` — ask for access with no PIN and wait for the host's operator, on the
+/// ML-DSA-87 identity when both its PEMs are given. `pinHex` and `pqPinHex` are the advert's `fp`
+/// and `pq`, the second empty when it has none. `nativePendingCode` has the code to show once
+/// the host asks. Returns [`paired_answer`] to persist as paired, or `""` with the cause in
 /// `nativeTakeLastError`. Never streams. Blocking.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
@@ -1456,6 +1507,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRequestAcce
     pq_cert_pem: JString<'local>,
     pq_key_pem: JString<'local>,
     pin_hex: JString<'local>,
+    pq_pin_hex: JString<'local>,
     name: JString<'local>,
 ) -> JString<'local> {
     env.with_env(|env| -> jni::errors::Result<JString<'local>> {
@@ -1465,24 +1517,29 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRequestAcce
         let host = g(env, &host);
         let cert = g(env, &cert_pem);
         let key = g(env, &key_pem);
-        let pq = identity_of(g(env, &pq_cert_pem), g(env, &pq_key_pem));
+        let pq = (g(env, &pq_cert_pem), g(env, &pq_key_pem));
+        let pq = pq_trust_of(pq, &g(env, &pq_pin_hex), false);
         let pin = punktfunk_core::fp::parse_hex32(&g(env, &pin_hex));
         let name = g(env, &name);
 
         let out = if host.is_empty() || cert.is_empty() || key.is_empty() {
             log::error!("nativeRequestAccess: missing host/identity");
             String::new()
-        } else if let Some(pin) = pin {
-            match NativeClient::request_access(
-                &host,
-                port as u16,
-                (&cert, &key),
-                pq.as_ref().map(|(cert, key)| (cert.as_str(), key.as_str())),
-                pin,
-                &name,
-                pf_client_core::trust::REQUEST_ACCESS_TIMEOUT,
-                None,
-            ) {
+        } else if let (Some(pin), Some(pq)) = (pin, pq) {
+            let asked = while_waiting(|cancel, told| {
+                NativeClient::request_access(
+                    &host,
+                    port as u16,
+                    (&cert, &key),
+                    pq.as_ref(),
+                    pin,
+                    &name,
+                    pf_client_core::trust::REQUEST_ACCESS_TIMEOUT,
+                    Some(cancel),
+                    Some(&*told),
+                )
+            });
+            match asked {
                 Ok(paired) => paired_answer(paired),
                 Err(e) => {
                     log::error!("nativeRequestAccess to {host}:{port} failed: {e}");
@@ -1492,7 +1549,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRequestAcce
             }
         } else {
             // A host that advertised no fingerprint pairs by PIN; the app routes it there.
-            log::error!("nativeRequestAccess: no fingerprint to hold {host}:{port} to");
+            log::error!("nativeRequestAccess: no usable fingerprint to hold {host}:{port} to");
             String::new()
         };
         env.new_string(out)
@@ -1755,6 +1812,17 @@ mod decoder_tests {
         PunktfunkError::Rejected(reason, said)
     }
 
+    /// Only a lost link is redialed, and a takeover is not one.
+    #[test]
+    fn a_stream_another_device_took_over_is_refused_not_lost() {
+        use punktfunk_core::client::{end_class, PunktfunkEndClass, PunktfunkEndReason};
+        for reason in [PunktfunkEndReason::Lost, PunktfunkEndReason::HostError] {
+            let class = end_class(reason, Some(RejectReason::TakenOver));
+            assert_eq!(class, PunktfunkEndClass::Rejected);
+        }
+        assert_eq!(RejectReason::TakenOver.as_str(), "taken-over");
+    }
+
     #[test]
     fn a_failure_maps_to_the_token_kotlin_matches_and_the_hosts_sentence() {
         // (name, error, token, said)
@@ -1840,6 +1908,29 @@ mod decoder_tests {
             let taken = RejectReason::ALL.iter().any(|r| r.as_str() == want);
             assert!(!taken && !TRANSPORT_TOKENS.contains(&want), "{want}");
         }
+    }
+
+    /// The one test that uses `WAITING`. A cancelled call can run on for a while: its code goes
+    /// at once, and neither its host's answer nor its end touches the call that followed.
+    #[test]
+    fn a_cancelled_wait_leaves_the_next_ones_code_alone() {
+        while_waiting(|cancelled, told_first| {
+            assert_eq!(pending_code(), "");
+            told_first("4F2A 91C3".into());
+            assert_eq!(pending_code(), "4F2A 91C3");
+            assert!(cancel_waiting());
+            assert!(cancelled.load(Ordering::SeqCst));
+            assert!(!cancel_waiting());
+            assert_eq!(pending_code(), "");
+            while_waiting(|next, told_next| {
+                told_first("4F2A 91C3".into());
+                assert_eq!(pending_code(), "");
+                told_next("07BE D512".into());
+                assert_eq!(pending_code(), "07BE D512");
+                assert!(!next.load(Ordering::SeqCst));
+            });
+        });
+        assert_eq!(pending_code(), "");
     }
 
     /// The one test that writes `LAST_ERROR` and `LAST_REFUSAL`, so it cannot race another.

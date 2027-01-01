@@ -194,6 +194,11 @@ impl Console {
         Ok(Console { shell, fonts })
     }
 
+    /// Hands the menu's sounds to `sink`. A host that never calls this offers no sound fonts.
+    pub fn play_sounds_on(&mut self, sink: pf_client_core::menu_sound::Sink) {
+        self.shell.play_sounds_on(sink);
+    }
+
     /// The console with the host's own faces for what Geist lacks, ahead of the system's
     /// ([`crate::theme::build_fonts_with`]). A host with no system fonts chains it onto
     /// [`Console::new`], before the first frame.
@@ -333,9 +338,13 @@ impl Console {
         self.shell.editing()
     }
 
-    /// The field [`Self::editing`] has open: label, text so far, and whether it takes digits.
-    pub fn edit_field(&self) -> Option<crate::screens::EditField> {
-        self.shell.edit_field()
+    /// The field [`Self::editing`] has open for the device's own keyboard: label, text so far,
+    /// and whether it takes digits. `None` where the console draws the keyboard, or the host
+    /// would open a second one over it.
+    pub fn system_field(&self) -> Option<crate::screens::EditField> {
+        self.shell
+            .edit_field()
+            .filter(|_| self.shell.device.system_keyboard)
     }
 
     pub fn session_phase(&mut self, phase: SessionPhase) {
@@ -359,8 +368,8 @@ impl Console {
         self.shell.set_sides(sides, this, plays);
     }
 
-    /// Opens the map for `who` over this console: the run loop calls it on ☰ and when
-    /// [`Self::map_asked`] says yes. Until it closes, send this console only `who`'s menu events.
+    /// Opens the map for `who` over this console: the run loop calls it on ☰ and for whom
+    /// [`Self::map_asked`] names. Until it closes, send this console only `who`'s menu events.
     pub fn open_map(&mut self, sides: &Sides, who: Who) {
         self.shell.open_map(sides, who);
     }
@@ -410,8 +419,9 @@ impl Console {
         (self.shell).draw_map_alone(canvas, compact, (w, h), &self.fonts, pads)
     }
 
-    /// A click or a touch on the chip or the hint tray's ☰ asked for the map.
-    pub fn map_asked(&mut self) -> bool {
+    /// Who asked for the map: a controller by OK on the chip, or the keyboard, whose are a click
+    /// and a touch there and on the hint tray's ☰.
+    pub fn map_asked(&mut self) -> Option<Who> {
         self.shell.map_asked()
     }
 
@@ -676,6 +686,29 @@ mod tests {
         );
     }
 
+    /// One keyboard types into a field: a host that opens its own hears of the field, and a
+    /// host whose keyboard the console draws hears only that typing began.
+    #[test]
+    fn a_field_reaches_the_host_only_for_its_own_keyboard() {
+        use crate::bridge::Published;
+        let raised = |system_keyboard: bool| {
+            let (_handles, mut console) = at_home();
+            console.shell.device.system_keyboard = system_keyboard;
+            let store = crate::store::SnapshotStore::new(Default::default(), Vec::new());
+            let mut published = Published::new(&console, &store);
+            let named = crate::screens::preset::PresetName::new(&console.shell.device);
+            let named = Screen::PresetName(crate::view::Hosted::of(named));
+            console.shell.push_screen(named);
+            draw(&mut console);
+            let mut events = Vec::new();
+            published.publish(&mut console, &store, |e| events.push(e.to_json()));
+            let has = |name: &str| events.iter().any(|e| e.starts_with(name));
+            (has(r#"{"edit_text":"#), has(r#"{"editing":true}"#))
+        };
+        assert_eq!(raised(true), (true, true));
+        assert_eq!(raised(false), (false, true));
+    }
+
     /// A screen drawn from a component moves until its tree stands, whatever set it going.
     #[test]
     fn a_screen_says_when_it_moves() {
@@ -695,14 +728,17 @@ mod tests {
             });
             assert!(frames.is_some_and(|n| n > 2), "{what}: {frames:?} frames");
         };
-        stands(&mut console, "the cards arrive");
-        draw(&mut console);
+        let titles = |console: &mut Console, of: Vec<_>| {
+            handles.library.set_games(&handles.library.req(), of);
+            draw(console);
+        };
+        titles(&mut console, vec![title("a:1"), title("a:2")]);
+        (0..60).for_each(|_| draw(&mut console));
         assert!(!now(&console), "a frame in which nothing changed");
-        console.menu(MenuEvent::Move(MenuDir::Right), InputSource::Pad);
+        console.menu(MenuEvent::Move(MenuDir::Down), InputSource::Pad);
         stands(&mut console, "a step");
-        handles.console.set_hosts(vec![row()]);
-        draw(&mut console);
-        stands(&mut console, "a card leaves");
+        titles(&mut console, Vec::new());
+        stands(&mut console, "a row leaves");
         let presets = crate::screens::bind_preset::BindPreset::new(
             "aa".into(),
             "Desk".into(),

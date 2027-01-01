@@ -674,12 +674,16 @@ final class VrStreamSessionTests: XCTestCase {
         let presenter = try XCTUnwrap(rig.presenter), report = try XCTUnwrap(rig.controllers.onReport)
         presenter.show(VrLead.warmup + 700, delayNs: 100 * Self.ms, from: Int64(Psvr2Device.now()) + 600_000_000_000)
         let complete = PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_HEAD | PUNKTFUNK_VR_STATE_RIGHT
-        var judged = false
-        // A run slower than 50 ms passes the moment itself and proves nothing: it goes again.
-        for _ in 0..<5 where !judged {
+        var judged = false, run = 0
+        // A run slower than 50 ms passes the moment itself and proves nothing: it goes again, with
+        // a head of its own, or the last run's state reads as this one's. A busy machine misses
+        // many in a row, so the time ends the tries, not their number.
+        let end = Date() + 60
+        while !judged, Date() < end {
+            run += 1
             let at = Int64(Psvr2Device.now()) + 50 * Self.ms // the stamp is 10 ms in the past
-            presenter.refresh(generation: 1, at: at, x: 3)
-            try rig.waitFor { link.sent.last?.head.position.0 == 3 }
+            presenter.refresh(generation: 1, at: at, x: Float(run))
+            try rig.waitFor { link.sent.last?.head.position.0 == Float(run) }
             let n = link.sent.count
             report()
             try rig.waitFor { link.sent.count == n + 1 }

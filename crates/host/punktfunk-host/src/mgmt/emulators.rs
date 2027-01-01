@@ -9,6 +9,7 @@ use super::auth::{AuthLane, PluginIdentity};
 use super::shared::*;
 use crate::emulators::handover;
 use crate::events::{emit, EventKind};
+use crate::plugins::walks::{self, AccessWalk};
 use axum::Extension;
 
 /// One copy of an emulator on this host.
@@ -51,9 +52,23 @@ pub(crate) struct EmulatorStatus {
     pub offered: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<ManagedEmulator>,
+    /// Whether removing the managed copy can delete its settings and saves too. `false` when they
+    /// aren't this account's alone, as with one save folder for every seat on Windows.
+    #[schema(required = false)]
+    pub purgeable: bool,
     pub detected: Vec<EmulatorCopy>,
     /// The folder a plugin is granted to reach the managed copy.
     pub home: String,
+    /// The install under way, whether the operator or a plugin's request started it, or the
+    /// removal under way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<AccessWalk>,
+    /// Why the operator's last install did not land, until the next try.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_error: Option<String>,
+    /// Why the operator's last removal failed, until the next try.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remove_error: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -91,7 +106,8 @@ pub(crate) struct PreparedStep {
 
 #[derive(Deserialize, ToSchema)]
 pub(crate) struct RemoveEmulatorRequest {
-    /// Also delete the emulator's own data (config, saves).
+    /// Also delete the emulator's own data (config, saves). Refused, with nothing removed, for
+    /// an emulator whose row says `purgeable: false`.
     #[serde(default)]
     pub purge: bool,
 }
@@ -117,22 +133,34 @@ fn hermir_status(e: &hermir::Error) -> StatusCode {
 fn statuses() -> hermir::Result<Vec<EmulatorStatus>> {
     let h = crate::emulators::open()?;
     let rows = h.status(None, false)?;
+    let copies = h.installs()?;
+    let failures = walks::failures_of(walks::OPERATOR);
     Ok(rows
         .into_iter()
         .map(|s| {
+            let home = crate::emulators::home_of(&s.emulator);
+            let home = home.to_string_lossy().into_owned();
             let platforms = h
                 .catalog()
                 .get(&s.emulator)
                 .map(|e| e.platforms.clone())
                 .unwrap_or_default();
+            let failed = |removing| {
+                let mut rows = failures.iter();
+                rows.find(|f| f.path == home && f.removing == removing)
+                    .map(|f| f.error.clone())
+            };
             EmulatorStatus {
-                home: crate::emulators::home_of(&s.emulator)
-                    .to_string_lossy()
-                    .into_owned(),
+                change: walks::changing_at(&home),
+                install_error: failed(false),
+                remove_error: failed(true),
+                home,
                 id: s.emulator,
                 name: s.name,
                 platforms,
                 offered: s.offered,
+                purgeable: (s.managed.as_ref())
+                    .is_some_and(|row| crate::emulators::purgeable(row, &copies)),
                 managed: s.managed.map(|m| ManagedEmulator {
                     channel: m.channel,
                     exe: m.exe.to_string(),
@@ -183,7 +211,9 @@ pub(crate) async fn get_emulators() -> Response {
 ///
 /// Fetches the emulator through its own release channel (Flatpak on Linux, the official
 /// portable build on Windows), verifies it, and places it under the host's emulator prefix.
-/// Reinstalls an existing copy. Admin lane only.
+/// Reinstalls an existing copy. An install that takes longer than a few seconds answers 202 and
+/// runs on: the emulator's row in the list shows it, then its failure if it has one. Admin lane
+/// only.
 #[utoipa::path(
     post,
     path = "/emulators/{id}/install",
@@ -192,35 +222,69 @@ pub(crate) async fn get_emulators() -> Response {
     params(("id" = String, Path, description = "The catalog id, like `pcsx2`")),
     responses(
         (status = OK, description = "Installed", body = ManagedEmulator),
+        (status = ACCEPTED, description = "Still installing; the emulator's row in the list shows it"),
         (status = BAD_REQUEST, description = "Not offered on this OS, or never installed by policy", body = ApiError),
+        (status = FORBIDDEN, description = "A Linux seat's host: the box's owner installs its emulators", body = ApiError),
         (status = NOT_FOUND, description = "Not in the catalog", body = ApiError),
         (status = BAD_GATEWAY, description = "The release could not be fetched or verified", body = ApiError),
-        (status = CONFLICT, description = "Another install holds the prefix", body = ApiError),
+        (status = CONFLICT, description = "Another install or removal of it is under way", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
         (status = INTERNAL_SERVER_ERROR, description = "The files could not be placed", body = ApiError),
     )
 )]
 pub(crate) async fn install_emulator(Path(id): Path<String>) -> Response {
-    let target = id.clone();
-    match blocking("emulator_manager", move || {
-        crate::emulators::install(&target, &hermir::progress::Quiet)
+    if let Some(refused) = made_seat_refusal() {
+        return refused;
+    }
+    answer_or_accept(async move {
+        let home = crate::emulators::home_of(&id);
+        let home = home.to_string_lossy().into_owned();
+        let walk = walks::install(walks::OPERATOR, &home);
+        let (target, meter) = (id.clone(), walk.meter());
+        let done = blocking("emulator_manager", move || {
+            crate::emulators::install(&target, &meter)
+        })
+        .await;
+        if let Ok(Err(e)) = &done {
+            walks::failed(walks::OPERATOR, &home, e.to_string());
+        }
+        drop(walk);
+        match done {
+            Ok(Ok(row)) => {
+                walks::landed(&home);
+                emit(EventKind::EmulatorsChanged { id });
+                Json(ManagedEmulator {
+                    channel: row.channel,
+                    exe: row.exe.to_string(),
+                    version: row.version,
+                    release: row.release,
+                    installed_at: row.installed_at,
+                })
+                .into_response()
+            }
+            Ok(Err(e)) => hermir_err(&e, Code("emulator_not_installed")),
+            Err(r) => r,
+        }
     })
     .await
-    {
-        Ok(Ok(row)) => {
-            emit(EventKind::EmulatorsChanged { id });
-            Json(ManagedEmulator {
-                channel: row.channel,
-                exe: row.exe.to_string(),
-                version: row.version,
-                release: row.release,
-                installed_at: row.installed_at,
-            })
-            .into_response()
-        }
-        Ok(Err(e)) => hermir_err(&e, Code("emulator_not_installed")),
-        Err(r) => r,
+}
+
+/// `work`'s answer, or a 202 once [`ANSWER_WAIT`] is up. `work` runs to its end either way.
+async fn answer_or_accept(
+    work: impl std::future::Future<Output = Response> + Send + 'static,
+) -> Response {
+    match tokio::time::timeout(ANSWER_WAIT, tokio::spawn(work)).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(_)) => worker_stopped("emulator_manager"),
+        Err(_) => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+/// What a made seat on Linux answers an install or removal: its emulators are the box's, and
+/// the seat supervisor changes them for the box's owner alone.
+pub(super) fn made_seat_refusal() -> Option<Response> {
+    (cfg!(target_os = "linux") && pf_paths::seat::made_seat())
+        .then(|| api_error_coded(StatusCode::FORBIDDEN, super::own_account::EMULATORS_YET.0))
 }
 
 /// Prepare an emulator for a launch
@@ -569,7 +633,9 @@ fn moved(op: &'static str, path: &std::path::Path, source: std::io::Error) -> he
 /// Remove a managed emulator
 ///
 /// Takes the release's files away and keeps the emulator's own data unless `purge` is set.
-/// A Flatpak is uninstalled. Grants on its folder stay until the operator forgets them.
+/// A Flatpak is uninstalled. Grants on its folder stay until the operator forgets them. A
+/// removal that takes longer than a few seconds answers 202 and runs on: the emulator's row in
+/// the list shows it, then its failure if it has one.
 #[utoipa::path(
     post,
     path = "/emulators/{id}/remove",
@@ -579,8 +645,10 @@ fn moved(op: &'static str, path: &std::path::Path, source: std::io::Error) -> he
     request_body = RemoveEmulatorRequest,
     responses(
         (status = NO_CONTENT, description = "Removed"),
+        (status = ACCEPTED, description = "Still removing; the emulator's row in the list shows it"),
+        (status = FORBIDDEN, description = "A Linux seat's host: the box's owner removes its emulators", body = ApiError),
         (status = NOT_FOUND, description = "Not in the catalog", body = ApiError),
-        (status = CONFLICT, description = "Another install holds the prefix", body = ApiError),
+        (status = CONFLICT, description = "Another install or removal of it is under way", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
         (status = INTERNAL_SERVER_ERROR, description = "Not installed by the host, or the files could not be removed", body = ApiError),
     )
@@ -589,19 +657,33 @@ pub(crate) async fn remove_emulator(
     Path(id): Path<String>,
     ApiJson(req): ApiJson<RemoveEmulatorRequest>,
 ) -> Response {
-    let target = id.clone();
-    match blocking("emulator_manager", move || {
-        crate::emulators::remove(&target, req.purge)
+    if let Some(refused) = made_seat_refusal() {
+        return refused;
+    }
+    answer_or_accept(async move {
+        let home = crate::emulators::home_of(&id);
+        let home = home.to_string_lossy().into_owned();
+        let walk = walks::removal(&home);
+        let target = id.clone();
+        let done = blocking("emulator_manager", move || {
+            crate::emulators::remove(&target, req.purge)
+        })
+        .await;
+        if let Ok(Err(e)) = &done {
+            walks::not_removed(&home, e.to_string());
+        }
+        drop(walk);
+        match done {
+            Ok(Ok(())) => {
+                walks::landed(&home);
+                emit(EventKind::EmulatorsChanged { id });
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Ok(Err(e)) => hermir_err(&e, Code("emulator_not_removed")),
+            Err(r) => r,
+        }
     })
     .await
-    {
-        Ok(Ok(())) => {
-            emit(EventKind::EmulatorsChanged { id });
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Ok(Err(e)) => hermir_err(&e, Code("emulator_not_removed")),
-        Err(r) => r,
-    }
 }
 
 /// hermir's registry, as hermir writes it; its JSON Schema is hermir's own.
@@ -1605,7 +1687,7 @@ fn spelled_source(spelled: &[(std::path::PathBuf, String)], source: &std::path::
         (status = OK, description = "Adopted, or forgotten", body = Option<EmulatorCopy>),
         (status = BAD_REQUEST, description = "Not a program on this host", body = ApiError),
         (status = NOT_FOUND, description = "Not in the catalog", body = ApiError),
-        (status = CONFLICT, description = "Another install holds the prefix", body = ApiError),
+        (status = CONFLICT, description = "Another install or removal of it is under way", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
         (status = FORBIDDEN, description = "A seat host on a person's own account, from any lane but that person's", body = ApiError),
     )
@@ -1643,6 +1725,31 @@ pub(crate) async fn adopt_emulator(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The console's answer may be a 202, so the row is what tells it how the change ends.
+    #[test]
+    fn a_row_shows_its_change_under_way_then_why_it_failed() {
+        let row = || {
+            let mut rows = statuses().unwrap().into_iter();
+            let row = rows.find(|r| r.id == "melonds").unwrap();
+            let change = row.change.map(|w| w.installing);
+            (change, row.install_error.or(row.remove_error))
+        };
+        let home = crate::emulators::home_of("melonds");
+        let home = home.to_str().unwrap();
+        let walk = walks::install(walks::OPERATOR, home);
+        assert_eq!(row(), (Some(true), None));
+        walks::failed(walks::OPERATOR, home, "no answer".into());
+        drop(walk);
+        assert_eq!(row(), (None, Some("no answer".into())));
+        let walk = walks::removal(home);
+        assert_eq!(row(), (Some(false), None));
+        walks::not_removed(home, "still in use".into());
+        drop(walk);
+        assert_eq!(row(), (None, Some("still in use".into())));
+        walks::landed(home);
+        assert_eq!(row(), (None, None));
+    }
 
     /// A Windows seat host's plugin hands it no emulator file, and the refusal says why; the
     /// operator and every other host stay as they were.

@@ -397,8 +397,9 @@ pub enum EventKind {
     #[serde(rename = "game.launching")]
     GameLaunching {
         game: GameRefPayload,
-        /// On a seat host, which runs no plugins: the launch also waits for the host with the
-        /// plugins to `POST /game/holds/{hold}/release`. Absent everywhere else.
+        /// On a made seat, or on a Windows seat, whose launches wait for the box's plugins: the
+        /// launch also waits for the host with the plugins to `POST /game/holds/{hold}/release`.
+        /// Absent everywhere else, including a seat on a person's own Linux account.
         #[schema(value_type = String, required = false)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hold: Option<String>,
@@ -450,6 +451,10 @@ pub enum EventKind {
     /// Deadline fire on a live session. A device with no session expires silently.
     #[serde(rename = "access.expired")]
     AccessExpired { device: DeviceRef },
+    /// A listed device tried to connect with a P-256 key, which this host no longer accepts. Its
+    /// app needs an update, or it pairs again. Once a device until the host restarts.
+    #[serde(rename = "access.refused")]
+    AccessRefused { device: DeviceRef },
     /// A device asks to be let in through a friend invite, once per device and invite. Its name,
     /// its platform and its fingerprint are its own claims until a handshake proves them.
     #[serde(rename = "invite.knock")]
@@ -501,7 +506,8 @@ pub enum EventKind {
         /// Library id, as `GET /library` lists it.
         app: String,
         title: String,
-        /// The download's state, or `removed` after an uninstall.
+        /// The download's state, or `removed` after an uninstall. On a seat's host `wanted`: a
+        /// launch there waits for the box to download the title.
         state: String,
     },
     #[serde(rename = "plugins.changed")]
@@ -559,6 +565,7 @@ impl EventKind {
             EventKind::AccessGranted { .. } => "access.granted",
             EventKind::AccessChanged { .. } => "access.changed",
             EventKind::AccessExpired { .. } => "access.expired",
+            EventKind::AccessRefused { .. } => "access.refused",
             EventKind::InviteKnock { .. } => "invite.knock",
             EventKind::DisplayCreated { .. } => "display.created",
             EventKind::DisplayReleased { .. } => "display.released",
@@ -609,6 +616,7 @@ impl EventKind {
             | EventKind::AccessGranted { device, .. }
             | EventKind::AccessChanged { device, .. }
             | EventKind::AccessExpired { device }
+            | EventKind::AccessRefused { device }
             | EventKind::InviteKnock { device, .. } => Some(Subject::Device(device)),
             EventKind::ActionInvoked { device, .. } => device.as_ref().map(Subject::Device),
             EventKind::DisplayCreated { .. }
@@ -830,6 +838,17 @@ pub fn bus() -> &'static EventBus {
 /// Non-blocking; safe from any thread, including RAII `Drop` paths.
 pub fn emit(kind: EventKind) {
     bus().emit(kind);
+}
+
+/// How often `access.refused` named the device `fingerprint`.
+#[cfg(test)]
+pub(crate) fn refusals(fingerprint: &str) -> usize {
+    let seen = bus().subscribe(0).catch_up;
+    let named = |e: &&HostEvent| match &e.kind {
+        EventKind::AccessRefused { device } => device.fingerprint == fingerprint,
+        _ => false,
+    };
+    seen.iter().filter(named).count()
 }
 
 #[cfg(test)]
@@ -1321,6 +1340,14 @@ mod tests {
             r#"{"seq":10,"ts_ms":1700000000000,"schema":1,"kind":"invite.knock","device":{"name":"Guest Deck","fingerprint":"ab12","plane":"native"},"code":"4F2A 91C3 07BE D512","platform":"ios","invite":"5f0c9a1e","knock":"0101"}"#
         );
 
+        let refused = EventKind::AccessRefused {
+            device: device.clone(),
+        };
+        assert_eq!(
+            serde_json::to_string(&refused).unwrap(),
+            r#"{"kind":"access.refused","device":{"name":"Guest Deck","fingerprint":"ab12","plane":"native"}}"#
+        );
+
         let expired = EventKind::AccessExpired { device };
         assert_eq!(expired.name(), "access.expired");
         assert!(kind_matches("access.*", expired.name()));
@@ -1632,6 +1659,12 @@ mod tests {
             ),
             (
                 EventKind::AccessExpired {
+                    device: device.clone(),
+                },
+                dev,
+            ),
+            (
+                EventKind::AccessRefused {
                     device: device.clone(),
                 },
                 dev,

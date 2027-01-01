@@ -54,6 +54,25 @@ pub struct Shelf {
     pub profile: Option<String>,
 }
 
+impl Shelf {
+    /// Both are the same host, pinned preset and profile. A host that is renamed or has a new
+    /// address keeps its shelf.
+    fn same_shelf(&self, other: &Shelf) -> bool {
+        self.key == other.key && self.profile == other.profile
+    }
+}
+
+/// A title that a shelf's profile hides or shows again. The player may have selected another shelf
+/// by the time the host answers, or before they press Undo.
+#[derive(Clone, Debug)]
+pub struct HiddenTitle {
+    shelf: Shelf,
+    id: String,
+    title: String,
+    /// The name of the shelf's profile.
+    profile_name: String,
+}
+
 /// A paired host as the Desktops section shows it.
 #[derive(Clone, Debug)]
 pub struct Desktop {
@@ -137,8 +156,10 @@ pub enum LibraryMsg {
     PlayedHere(u64, Option<String>, Vec<RunningGame>),
     /// Hide a title for the shelf's profile, or show one again (`false`).
     SetHidden(String, bool),
+    /// Undo a hide: show the title again on the shelf it was hidden from.
+    Unhide(Box<HiddenTitle>),
     /// What the host made of it, for the shelf of that generation.
-    HiddenSet(u64, String, bool, hide::Outcome),
+    HiddenSet(u64, Box<HiddenTitle>, bool, hide::Outcome),
     /// Show what the shelf's profile hides in its place, or the shelf again.
     ShowHidden(bool),
     HiddenListed(u64, Result<Vec<GameEntry>, LibraryError>),
@@ -169,8 +190,8 @@ pub enum LibraryOutput {
     Connect(ConnectRequest),
     WakeConnect(ConnectRequest),
     Toast(String),
-    /// A title left the shelf: the line, and the title's id that Undo shows again.
-    Hidden(String, String),
+    /// A title left its shelf: the line, and what Undo shows again.
+    Hidden(String, Box<HiddenTitle>),
     ShowHosts,
     Pair(ConnectRequest),
 }
@@ -207,7 +228,8 @@ pub struct LibraryPage {
     /// The page the shelf showed before its hidden titles took its place.
     shelf_page: Option<glib::GString>,
     /// The last details dialog, its title's id, and whether it is still open: an open one
-    /// closes when the title leaves the shelf. Closing a closed one warns.
+    /// closes when the title leaves the shelf or another shelf is selected. Closing a closed
+    /// one warns.
     details: Option<(String, adw::Dialog, Rc<Cell<bool>>)>,
     widgets: Widgets,
 }
@@ -576,16 +598,27 @@ impl SimpleComponent for LibraryPage {
                 }
             }
             LibraryMsg::EndGame(id) => self.confirm_end(&id),
-            LibraryMsg::SetHidden(id, hidden) => self.set_hidden(id, hidden),
-            LibraryMsg::HiddenSet(generation, id, hidden, outcome) => {
-                let name = self.view.hides.borrow().clone().unwrap_or_default();
-                let notice = outcome.notice(hidden, &self.title(&id), &name);
+            LibraryMsg::SetHidden(id, hidden) => {
+                if let Some(shelf) = self.shelf() {
+                    let title = HiddenTitle {
+                        shelf,
+                        title: self.title(&id),
+                        profile_name: self.view.hides.borrow().clone().unwrap_or_default(),
+                        id,
+                    };
+                    self.set_hidden(Box::new(title), hidden);
+                }
+            }
+            LibraryMsg::Unhide(title) => self.set_hidden(title, false),
+            LibraryMsg::HiddenSet(generation, title, hidden, outcome) => {
+                let notice = outcome.notice(hidden, &title.title, &title.profile_name);
                 let done = outcome == hide::Outcome::Done;
-                if done && generation == self.generation {
-                    self.moved(&id, hidden);
+                let shown = self.shelf().is_some_and(|s| s.same_shelf(&title.shelf));
+                if done && shown && generation == self.generation {
+                    self.moved(&title.id, hidden);
                 }
                 out(match done && hidden {
-                    true => LibraryOutput::Hidden(notice, id),
+                    true => LibraryOutput::Hidden(notice, title),
                     false => LibraryOutput::Toast(notice),
                 });
             }
@@ -721,6 +754,7 @@ fn failure(e: &LibraryError, host: &str) -> glib::GString {
     glib::markup_escape_text(&match e {
         LibraryError::PinMismatch => desktop::desktop_lib_failed_pin(host),
         LibraryError::NotPaired => desktop::desktop_lib_failed_not_paired(host),
+        LibraryError::HostNeedsUpdate => pf_l10n::host::reject_host_needs_update().into(),
         LibraryError::Http(code) => desktop::desktop_lib_failed_http(host, code),
         LibraryError::Unreachable(_)
         | LibraryError::Timeout(_)
@@ -953,6 +987,12 @@ impl LibraryPage {
         *self.view.shelves.borrow_mut() = shelves;
         *self.view.desktops.borrow_mut() = desktops;
         *self.view.selected.borrow_mut() = pick.clone();
+        // The buttons in a title's details act on the selected shelf.
+        if let Some(loaded) = &self.loaded {
+            if self.shelf().is_none_or(|s| !s.same_shelf(loaded)) {
+                self.close_details();
+            }
+        }
         *self.view.favorites.borrow_mut() = self
             .shelf()
             .map(|s| layout::favorites(&settings, s.req.host.pin_or_empty()))
@@ -1125,6 +1165,14 @@ impl LibraryPage {
             .expect("spawn running thread");
     }
 
+    fn close_details(&mut self) {
+        if let Some((_, dialog, open)) = self.details.take() {
+            if open.get() {
+                dialog.close();
+            }
+        }
+    }
+
     /// Another shelf takes the page: it plays as its own profile, asked anew, and the titles,
     /// the running set and the posters of the one before go.
     fn clear_for(&mut self, shelf: &Shelf) {
@@ -1169,10 +1217,9 @@ impl LibraryPage {
             // Rows hold indexes into the list, so they are drawn again; the canvas keeps the
             // scroll and the focused title. The details of a title that left close.
             Loaded::Changed(games) => {
-                if let Some((id, dialog, open)) = &self.details {
-                    if open.get() && !games.iter().any(|g| &g.id == id) {
-                        dialog.close();
-                    }
+                let shown = self.details.as_ref().map(|(id, ..)| id);
+                if shown.is_some_and(|id| !games.iter().any(|g| &g.id == id)) {
+                    self.close_details();
                 }
                 *self.view.games.borrow_mut() = games;
                 self.drawn.clear();
@@ -1313,9 +1360,8 @@ impl LibraryPage {
             .unwrap_or_else(|| id.to_string())
     }
 
-    /// The shelf's host as this device reaches its management lane.
-    fn shelf_api(&self) -> Option<(String, library::HostApi)> {
-        let shelf = self.shelf()?;
+    /// `shelf`'s profile, and its host as this device reaches its management lane.
+    fn shelf_api(&self, shelf: Shelf) -> Option<(String, library::HostApi)> {
         let profile = shelf.profile?;
         let pin = shelf.req.host.pin().and_then(crate::trust::parse_hex32);
         let (addr, port) = (&shelf.req.host.addr, shelf.req.host.port);
@@ -1323,18 +1369,18 @@ impl LibraryPage {
         Some((profile, api))
     }
 
-    /// Hide (`hidden`) or show title `id` for the shelf's profile, on a worker. The host's
-    /// answer comes back as [`LibraryMsg::HiddenSet`].
-    fn set_hidden(&self, id: String, hidden: bool) {
-        let Some((profile, api)) = self.shelf_api() else {
+    /// Hide (`hidden`) or show `title` for its shelf's profile, on a worker. The host's answer
+    /// comes back as [`LibraryMsg::HiddenSet`].
+    fn set_hidden(&self, title: Box<HiddenTitle>, hidden: bool) {
+        let Some((profile, api)) = self.shelf_api(title.shelf.clone()) else {
             return;
         };
         let (sender, generation) = (self.view.sender.clone(), self.generation);
         std::thread::Builder::new()
             .name("punktfunk-hide".into())
             .spawn(move || {
-                let outcome = hide::set_hidden(&api, &profile, &id, hidden);
-                let _ = sender.send(LibraryMsg::HiddenSet(generation, id, hidden, outcome));
+                let outcome = hide::set_hidden(&api, &profile, &title.id, hidden);
+                let _ = sender.send(LibraryMsg::HiddenSet(generation, title, hidden, outcome));
             })
             .expect("spawn hide thread");
     }
@@ -1409,7 +1455,7 @@ impl LibraryPage {
 
     /// Ask the host what the shelf's profile hides, on a worker.
     fn load_hidden(&mut self) {
-        let Some((profile, api)) = self.shelf_api() else {
+        let Some((profile, api)) = self.shelf().and_then(|s| self.shelf_api(s)) else {
             return;
         };
         self.widgets.stack.set_visible_child_name("loading");
@@ -1510,7 +1556,42 @@ impl LibraryPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{failure, grid, LibraryError};
+    use super::{failure, grid, ConnectRequest, HostRef, LibraryError, Shelf};
+
+    /// The details stay open over a new address, and close for another host, pinned preset or
+    /// profile.
+    #[test]
+    fn a_new_address_is_the_same_shelf() {
+        let den = Shelf {
+            key: "den".into(),
+            host: HostRef {
+                id: Some("den".into()),
+                addr: "10.0.0.2".into(),
+                port: 9777,
+            },
+            label: "Den".into(),
+            os: String::new(),
+            req: ConnectRequest::default(),
+            mgmt_port: 0,
+            profile: None,
+        };
+        let mut moved = den.clone();
+        moved.host.addr = "10.0.0.3".into();
+        moved.req.host.addr = "10.0.0.3".into();
+        assert!(den.same_shelf(&moved));
+        for key in ["desk", "den/work"] {
+            let other = Shelf {
+                key: key.into(),
+                ..den.clone()
+            };
+            assert!(!den.same_shelf(&other), "{key}");
+        }
+        let other = Shelf {
+            profile: Some("anna".into()),
+            ..den.clone()
+        };
+        assert!(!den.same_shelf(&other));
+    }
 
     /// A host's name reaches the error page as text, not as markup.
     #[test]

@@ -159,9 +159,30 @@ pub fn classify(kind: InputKind) -> GrantClass {
     }
 }
 
+/// Whether `grants` lets an input event of `kind` through. A controller's arrival and removal
+/// always pass: they press nothing, and a controller swapped while the gamepad grant is away
+/// must be known when it comes back. The host only records them until then.
+pub fn input_passes(grants: u32, kind: InputKind) -> bool {
+    matches!(kind, InputKind::GamepadArrival | InputKind::GamepadRemove)
+        || grants & classify(kind).bit() != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only what declares a controller passes without the grant of its class.
+    #[test]
+    fn a_controllers_arrival_and_removal_pass_without_the_grant() {
+        for kind in [InputKind::GamepadArrival, InputKind::GamepadRemove] {
+            assert!(input_passes(0, kind));
+        }
+        for kind in [InputKind::GamepadState, InputKind::GamepadButton] {
+            assert!(!input_passes(GRANT_ALL & !GRANT_GAMEPAD, kind));
+            assert!(input_passes(GRANT_GAMEPAD, kind));
+        }
+        assert!(!input_passes(GRANT_GAMEPAD, InputKind::KeyDown));
+    }
 
     #[test]
     fn bits_are_disjoint_and_all_covers_exactly_them() {

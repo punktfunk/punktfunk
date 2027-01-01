@@ -35,8 +35,10 @@ class Plugin:
     async def device_code(self) -> dict:
         return await client.device_code()
 
-    async def trust_host(self, addr: str, port: int, fp: str, name: str = "") -> dict:
-        return await client.trust_host(addr, port, fp, name)
+    async def trust_host(
+        self, addr: str, port: int, fp: str, name: str = "", pq: str = ""
+    ) -> dict:
+        return await client.trust_host(addr, port, fp, name, pq)
 
     async def library(self, ref: str) -> dict:
         return await client.library(ref)
@@ -111,6 +113,9 @@ class Plugin:
 
     async def check_update(self, force: bool = False) -> dict:
         return await update.check_update(force)
+
+    async def switch_channel(self, channel: str) -> dict:
+        return await update.switch_channel(channel)
 
     # Decky lifecycle.
 

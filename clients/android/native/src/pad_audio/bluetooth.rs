@@ -22,8 +22,6 @@ use std::time::{Duration, Instant};
 const IDLE_WAIT: Duration = Duration::from_millis(10);
 /// Consecutive refused writes, about half a second, that mean the pad is gone.
 const MAX_REFUSED: u32 = 48;
-/// The same for a menu cue, which is over after a few reports.
-const MAX_CUE_REFUSED: u32 = 3;
 
 /// Render on `link`, a Kotlin `DsBtPad`, until the session stops or the pad goes away.
 pub(super) fn render(r: &Render, link: &Global<JObject<'static>>) {
@@ -95,40 +93,41 @@ pub(super) fn play_cues(pad: &Global<JObject<'static>>, cues: &Receiver<Vec<i16>
     }
 }
 
-/// Write each cue on the pad's clock. Nothing is written between cues, which spares its battery.
+/// Write a report each period from the first cue on, silent between cues, as [`pump`] does in a
+/// stream: the pad plays from a buffer, which the two or three reports of one cue may not fill.
+/// Each report mutes the pad's motors, so none goes out while they may still play the cue before
+/// the first.
 fn cue_pump(env: &mut Env, pad: &JObject, cues: &Receiver<Vec<i16>>) -> Result<(), Box<dyn Error>> {
     let mut reports = BtEncoder::new()?;
     let array = env.new_byte_array(MEDIA_REPORT_LEN)?;
-    let mut refused = 0;
-    while let Ok(pcm) = cues.recv() {
-        // An empty cue silences the one before it, which is over.
-        if pcm.is_empty() {
-            continue;
-        }
-        let (mut playing, mut at) = (feel::blocks(&pcm), 0);
-        let mut due = Instant::now();
-        while let Some(block) = playing.get(at..at + feel::BLOCK) {
-            let report = reports.report(block, None)?;
-            refused = if write(env, pad, &array, &report)? {
-                0
-            } else {
-                refused + 1
-            };
-            if refused >= MAX_CUE_REFUSED {
+    let Ok(first) = cues.recv() else {
+        return Ok(());
+    };
+    let rest = feel::blocks(&[]);
+    let (mut playing, mut at) = (feel::blocks(&first), 0);
+    let (mut due, mut refused) = (Instant::now(), 0);
+    loop {
+        let block = playing.get(at..at + feel::BLOCK).unwrap_or(&rest);
+        at += feel::BLOCK;
+        if write(env, pad, &array, &reports.report(block, None)?)? {
+            refused = 0;
+        } else {
+            refused += 1;
+            if refused >= MAX_REFUSED {
                 return Err(format!("the pad refused {refused} reports").into());
             }
-            at += feel::BLOCK;
-            due += BT_REPORT_PERIOD;
-            loop {
-                match cues.recv_timeout(due.saturating_duration_since(Instant::now())) {
-                    Ok(newer) => (playing, at) = (feel::blocks(&newer), 0),
-                    Err(RecvTimeoutError::Timeout) => break,
-                    Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                }
+        }
+        // A late write moves the clock; none is made up for.
+        due = (due + BT_REPORT_PERIOD).max(Instant::now());
+        loop {
+            // An empty cue is silence: it ends the one before it.
+            match cues.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(newer) => (playing, at) = (feel::blocks(&newer), 0),
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
         }
     }
-    Ok(())
 }
 
 /// `DsBtPad.write(byte[])`.

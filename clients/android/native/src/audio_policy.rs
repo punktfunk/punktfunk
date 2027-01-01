@@ -37,9 +37,10 @@ pub(crate) struct OpenRung {
 
 /// AAudio configurations to try, best first.
 ///
-/// Phones prefer Exclusive/LowLatency; TVs start at Shared because some HDMI HALs open MMAP
-/// streams that never route. Every mode is tried at the session's rate before one final
-/// unspecified-rate pass. No rung asks for a different explicit rate.
+/// Phones prefer Exclusive/LowLatency, and a TV never asks for Exclusive. Neither choice leaves
+/// MMAP: a Shared LowLatency stream plays on it too, and only [`takes_session_id`] takes a
+/// stream off it. Every mode is tried at the session's rate before one final unspecified-rate
+/// pass. No rung asks for a different explicit rate.
 ///
 /// `sharing` and `perf` are the raw `debug.punktfunk.audio_sharing` and
 /// `debug.punktfunk.audio_perf` values, which pin the modes for field diagnosis. Nothing pins
@@ -103,21 +104,33 @@ pub(crate) fn ladder_for(
     rungs
 }
 
-/// Whether a device's grant, `(rate, channels, f32)`, plays the session: the rung's rate (the
-/// session's on an unspecified rung), the session's channel count, float samples. The callback
-/// writes `frames × channels` f32, so another layout or format overruns AAudio's buffer, and
-/// another rate is the wrong audio. `Err` names both sides for the log.
+/// Whether an output of `channels` opens with a session ID. AAudio serves one only off MMAP,
+/// through AudioFlinger's mixer, whatever the rung asks for.
+///
+/// Surround always takes one: a shared MMAP endpoint opens at its first stream's layout and
+/// leaves a 5.1 mix to the HAL, while AudioFlinger downmixes it or routes it to a multichannel
+/// output. Stereo takes one when the player turned "Low-latency audio" off, for a device whose
+/// MMAP output plays nothing.
+pub(crate) fn takes_session_id(channels: u8, low_latency_audio: bool) -> bool {
+    channels > 2 || !low_latency_audio
+}
+
+/// Whether a device's grant, `(rate, channels, format is the asked one)`, plays the session: the
+/// rung's rate (the session's on an unspecified rung) and the session's channel count. The
+/// callback writes `frames × channels` samples of the asked format, so another layout or format
+/// overruns AAudio's buffer, and another rate is the wrong audio. `Err` names both sides for the
+/// log.
 pub(crate) fn grant_matches(
     granted: (i32, i32, bool),
     rung_rate: Option<i32>,
     rate_hz: u32,
     channels: u8,
 ) -> Result<(), String> {
-    let (rate, ch, float) = granted;
+    let (rate, ch, format_ok) = granted;
     let want_rate = rung_rate.unwrap_or(rate_hz as i32);
-    if ch != i32::from(channels) || rate != want_rate || !float {
+    if ch != i32::from(channels) || rate != want_rate || !format_ok {
         return Err(format!(
-            "granted rate={rate} ch={ch} f32={float}, needed {want_rate}/{channels}/PCM_Float",
+            "granted rate={rate} ch={ch} format_ok={format_ok}, needed {want_rate}/{channels}",
         ));
     }
     Ok(())
@@ -273,6 +286,12 @@ impl XrunGrowth {
 /// The buffer `step` frames larger, never past `cap`.
 pub(crate) fn grown(size: i32, step: i32, cap: i32) -> i32 {
     (size + step).min(cap)
+}
+
+/// Whether an output took more sound in `elapsed_ms` than any device plays: that time, plus half
+/// a second for the buffers it fills. Such an output discards what it takes.
+pub(crate) fn outruns_the_clock(frames: u64, elapsed_ms: u64, rate_hz: u32) -> bool {
+    frames * 1000 > (elapsed_ms + 500) * u64::from(rate_hz)
 }
 
 /// When the newest frame written plays, ns on the timestamp's clock: the timestamp's time plus
@@ -433,6 +452,22 @@ mod tests {
         }
     }
 
+    /// `(row, channels, low_latency_audio, takes a session ID)`.
+    const SESSION_IDS: &[(&str, u8, bool, bool)] = &[
+        ("stereo is on MMAP with the switch on", 2, true, false),
+        ("stereo leaves MMAP with the switch off", 2, false, true),
+        ("5.1 is off MMAP whatever the switch says", 6, true, true),
+        ("7.1 too", 8, true, true),
+        ("surround with the switch off", 6, false, true),
+    ];
+
+    #[test]
+    fn a_session_id_goes_to_surround_and_to_a_switch_turned_off() {
+        for &(row, channels, low_latency_audio, want) in SESSION_IDS {
+            assert_eq!(takes_session_id(channels, low_latency_audio), want, "{row}");
+        }
+    }
+
     #[test]
     fn every_explicit_rung_asks_for_the_session_rate() {
         let ladder = ladder_for(false, 96_000, true, None, None);
@@ -513,7 +548,7 @@ mod tests {
     fn a_refused_grant_names_both_sides() {
         assert_eq!(
             grant_matches((44_100, 2, true), None, 48_000, 2),
-            Err("granted rate=44100 ch=2 f32=true, needed 48000/2/PCM_Float".into())
+            Err("granted rate=44100 ch=2 format_ok=true, needed 48000/2".into())
         );
     }
 
@@ -673,6 +708,18 @@ mod tests {
         for (row, size, step, cap, want) in rows {
             assert_eq!(grown(size, step, cap), want, "{row}");
         }
+    }
+
+    /// Frames a second as measured on a Xiaomi MiTV-AFMU1, 7.1 at 48 kHz: 48 000 in 16-bit,
+    /// which it plays, and at least 63 000 in float, which stays silent.
+    #[test]
+    fn only_an_output_that_discards_its_sound_outruns_the_clock() {
+        let caught = |per_s: u64, buffered: u64| {
+            (0..=2_000).any(|ms| outruns_the_clock(buffered + per_s * ms / 1000, ms, 48_000))
+        };
+        assert!(!caught(48_000, 4_100), "16-bit, its buffer filled at once");
+        assert!(!caught(48_100, 20_000), "a fast clock and a 400 ms buffer");
+        assert!(caught(63_000, 0), "float");
     }
 
     #[test]

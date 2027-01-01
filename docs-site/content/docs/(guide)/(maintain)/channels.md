@@ -32,7 +32,7 @@ channel lives. `…` stands for `https://git.unom.io/api/packages/unom`.
 | **Decky plugin** | `https://unom.io/pf-decky-canary` | `https://unom.io/pf-decky` |
 | **SteamOS on-device build** | `~/punktfunk` on the `main` branch | `~/punktfunk` on the `stable` branch |
 | **Windows host and client** | `canary/` in the download URL, e.g. `…/generic/punktfunk-host-windows/canary/punktfunk-host-setup.exe` | `latest/` in the URL, the releases page, or winget |
-| **Mac host** | `canary/` in the download URL, when a canary build is published | `…/generic/punktfunk-host-macos/latest/Punktfunk-Host.dmg` |
+| **Mac host** | `…/generic/punktfunk-host-macos/canary/Punktfunk-Host.dmg` | `…/generic/punktfunk-host-macos/latest/Punktfunk-Host.dmg` |
 | **Android** | Google Play open testing, or `…/generic/punktfunk-android/canary/punktfunk-android.apk` | [Google Play](https://play.google.com/store/apps/details?id=io.unom.punktfunk), the [Amazon Appstore](https://punktfunk.unom.io/dl/android-amazon) for Fire TV, or `latest/` |
 | **Apple** | TestFlight | [App Store](https://apps.apple.com/app/id6779991756); for the Mac also the [disk image](https://git.unom.io/api/packages/unom/generic/punktfunk-client-macos/latest/Punktfunk.dmg) |
 
@@ -57,9 +57,10 @@ command that lists what your system can install.
 | **SteamOS on-device build** | `git -C ~/punktfunk checkout v<x.y.z>`, then `bash ~/punktfunk/scripts/steamdeck/update.sh`. Updates stop until you switch back to a branch. |
 | **NixOS** | `sudo nixos-rebuild switch --rollback`, or set the flake input to a `v<x.y.z>` tag and rebuild. |
 
-Your settings, console password and paired devices stay, in both directions. One limit: a device that
-[moved to the new key](/docs/pairing#move-a-device-to-the-new-key) has to pair again with a host older
-than 0.49.
+Your settings, console password and paired devices stay, in both directions. One limit is the
+[new key](/docs/pairing#move-a-device-to-the-new-key) of paired devices. A device on the new key has to
+pair again with a host older than 0.49, and a device on the old key has to pair again with a host on
+1.0.0 or newer.
 
 ## Switch an installed host between channels [#switch-an-installed-box-between-channels]
 
@@ -70,7 +71,8 @@ curl -fsSLO https://punktfunk.unom.io/install.sh
 sh install.sh --channel canary    # or: --channel stable
 ```
 
-Without `--channel` it stays on the channel the host already has. By hand:
+Without `--channel` it stays on the channel the host already has. On a Steam Deck, the plugin
+switches itself and the Flatpak app ([Updating](/docs/steam-deck#updating)). By hand:
 
 ```sh
 # apt

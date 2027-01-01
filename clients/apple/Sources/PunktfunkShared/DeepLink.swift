@@ -1,7 +1,7 @@
-// The `punktfunk://` URL grammar — the single builder/parser shared by the widget (which emits
-// links via `widgetURL`/`Link`), the App Intents (which round-trip through it rather than opening
-// a second connect path) and the app (`ContentView.onOpenURL`, which routes them into the existing
-// connect path). Keeping every side on one type means the wire format can't drift.
+// `punktfunk://` links: what one says, how the widget and the App Intents write one, and which
+// saved host it names. Rust reads them (`crates/client/pf-client-core/src/deeplink.rs`, behind
+// `DeepLink.parse` in PunktfunkKit), as the widget extension must not link it.
+// `clients/shared/deeplink-vectors.json` holds both to the other clients.
 //
 //   punktfunk://connect/<host-ref>[?fp=<64-hex>][&pq=<64-hex>][&host=<addr[:port]>][&launch=<id>]
 //                                 [&preset=<ref>][&as=<profile>][&name=<label>]
@@ -16,24 +16,8 @@
 //
 // `pf://` parses as an alias so a hand-typed or legacy link still works, but nothing ever *emits*
 // or registers it (design/client-deep-links.md §2).
-//
-// This is a port of `crates/client/pf-client-core/src/deeplink.rs`, and Rust, Kotlin and Swift are
-// held together by `clients/shared/deeplink-vectors.json` — cases for every refusal code, run
-// verbatim by all three test suites. Change one parser and the others' suites fail, which is the
-// point: three parsers that drift are three different security postures.
 
 import Foundation
-
-/// Hostile-input caps (design §8). The total is generous for a real link and small enough that a
-/// pasted megabyte never reaches the decoder.
-public enum DeepLinkLimits {
-    public static let url = 2048
-    public static let hostRef = 128
-    public static let launch = 128
-    public static let preset = 64
-    public static let name = 64
-    public static let profile = 64
-}
 
 /// The default native port, as everywhere else in the clients.
 public let punktfunkDefaultPort: UInt16 = 9777
@@ -57,8 +41,7 @@ public struct DeepLinkAddress: Equatable, Sendable {
     }
 }
 
-/// Why a URL was rejected. The `code` strings are the cross-language contract (the vector file
-/// names them) — Rust and Kotlin report the same code for the same input.
+/// Why a URL was rejected. `code` is what Rust and the vector file call it.
 public enum DeepLinkError: Error, Equatable, Sendable {
     /// Neither a `punktfunk://` (or `pf://`) URL nor an invite's web address: the caller should
     /// ignore it, not warn.
@@ -79,13 +62,22 @@ public enum DeepLinkError: Error, Equatable, Sendable {
     case badFingerprint
     /// `host=` that isn't `addr[:port]` with a parsable port.
     case badHostParam
-    /// `launch=` outside the charset `isSafeLaunchID` accepts.
+    /// `launch=` with a space, a quote or another character a shell reads.
     case badLaunchID
     /// An invite link without a valid code, server or `pq`: most often one cut off when it was
     /// sent.
     case incompleteInvite
 
-    /// The stable code shared with the Rust/Kotlin ports and the vector file.
+    /// The refusal Rust names `code`; `detail` is the part of the link it is about.
+    init(code: String?, detail: String) {
+        let all: [DeepLinkError] = [
+            .notOurScheme, .tooLong, .unknownRoute(detail), .pairRefused, .missingHostRef, .badEscape,
+            .controlChar, .paramTooLong(detail), .badFingerprint, .badHostParam, .badLaunchID,
+            .incompleteInvite,
+        ]
+        self = all.first { $0.code == code } ?? .badEscape
+    }
+
     public var code: String {
         switch self {
         case .notOurScheme: return "not-our-scheme"
@@ -246,154 +238,26 @@ public struct DeepLink: Equatable, Sendable {
             preset: (preset?.isEmpty ?? true) ? nil : preset)
     }
 
-    // MARK: - Parsing
+    // MARK: - Reading
 
-    /// Parse an incoming URL. Everything hostile is rejected here, once, for every front-end.
-    public init(url: URL) throws {
-        self = try DeepLink.parse(url.absoluteString)
-    }
-
-    public static func parse(_ text: String) throws -> DeepLink {
-        guard text.utf8.count <= DeepLinkLimits.url else { throw DeepLinkError.tooLong }
-        if let invite = webInvite(text) { return try parse("punktfunk://invite/\(invite)") }
-        guard let separator = text.range(of: "://") else { throw DeepLinkError.notOurScheme }
-        let scheme = text[text.startIndex..<separator.lowerBound].lowercased()
-        guard scheme == "punktfunk" || scheme == "pf" else { throw DeepLinkError.notOurScheme }
-        // A fragment is never part of this grammar; drop it rather than folding it into the last
-        // parameter (where it would smuggle unvalidated text past the caps).
-        let rest = String(text[separator.upperBound...].prefix { $0 != "#" })
-        let path: Substring
-        let query: Substring
-        if let q = rest.firstIndex(of: "?") {
-            path = rest[rest.startIndex..<q]
-            query = rest[rest.index(after: q)...]
-        } else {
-            path = rest[...]
-            query = ""
+    /// The fields Rust read from a link, or the refusal it named.
+    public init(json: Data) throws {
+        struct Fields: Decodable {
+            let error, detail, route, host_ref, fp, pq, host_addr: String?
+            let host_port: UInt16?
+            let launch, preset, `as`, name, code, server: String?
         }
-        var trimmed = String(path)
-        while trimmed.hasSuffix("/") { trimmed.removeLast() }
-
-        let routeWord: String
-        let hostRefRaw: String
-        if let slash = trimmed.firstIndex(of: "/") {
-            routeWord = String(trimmed[trimmed.startIndex..<slash])
-            hostRefRaw = String(trimmed[trimmed.index(after: slash)...])
-        } else if isRouteWord(trimmed) {
-            // A single segment: a bare reference is unambiguous as long as it isn't one of the
-            // route words — those stay routes (with a missing reference), so `punktfunk://pair`
-            // refuses instead of hunting for a host called "pair".
-            routeWord = trimmed
-            hostRefRaw = ""
-        } else {
-            routeWord = "connect"
-            hostRefRaw = trimmed
+        let read = try JSONDecoder().decode(Fields.self, from: json)
+        guard let route = read.route.flatMap(DeepLinkRoute.init(rawValue:)) else {
+            throw DeepLinkError(code: read.error, detail: read.detail ?? "")
         }
-        let lowered = routeWord.lowercased()
-        if lowered == "pair" { throw DeepLinkError.pairRefused }
-        guard let route = DeepLinkRoute(rawValue: lowered) else {
-            throw DeepLinkError.unknownRoute(lowered)
+        self.init(
+            route: route, hostRef: read.host_ref ?? "", fp: read.fp, pq: read.pq,
+            host: read.host_addr.map { DeepLinkAddress($0, read.host_port ?? punktfunkDefaultPort) },
+            launch: read.launch, preset: read.preset, asProfile: read.as, name: read.name)
+        if let code = read.code, let server = read.server {
+            invite = HostInvite(server: server, code: code)
         }
-        if route == .invite { return try parseInvite(code: hostRefRaw, query: query) }
-
-        let hostRef = try decode(hostRefRaw)
-        guard !hostRef.isEmpty else { throw DeepLinkError.missingHostRef }
-        guard hostRef.unicodeScalars.count <= DeepLinkLimits.hostRef else {
-            throw DeepLinkError.paramTooLong("host-ref")
-        }
-
-        var link = DeepLink(route: route, hostRef: hostRef)
-        var legacyPreset: String?
-        for pair in query.split(separator: "&", omittingEmptySubsequences: true) {
-            let rawKey: Substring
-            let rawValue: Substring
-            if let eq = pair.firstIndex(of: "=") {
-                rawKey = pair[pair.startIndex..<eq]
-                rawValue = pair[pair.index(after: eq)...]
-            } else {
-                rawKey = pair
-                rawValue = ""
-            }
-            let key = try decode(String(rawKey)).lowercased()
-            let value = try decode(String(rawValue))
-            // `?launch=` with nothing after it is "not given", not an error.
-            if value.isEmpty { continue }
-            // First occurrence wins, and unknown keys are ignored: a newer emitter's parameter
-            // must not turn an otherwise valid link into a refusal, and appending a second `fp=`
-            // must not be able to override the first.
-            switch key {
-            case "fp" where link.fp == nil:
-                link.fp = try fingerprint(value)
-            case "pq" where link.pq == nil:
-                link.pq = try fingerprint(value)
-            case "host" where link.host == nil:
-                guard let parsed = parseAddressPort(value) else { throw DeepLinkError.badHostParam }
-                link.host = parsed
-            case "launch" where link.launch == nil:
-                guard value.utf8.count <= DeepLinkLimits.launch else {
-                    throw DeepLinkError.paramTooLong("launch")
-                }
-                guard isSafeLaunchID(value) else { throw DeepLinkError.badLaunchID }
-                link.launch = value
-            case "preset" where link.preset == nil:
-                guard value.unicodeScalars.count <= DeepLinkLimits.preset else {
-                    throw DeepLinkError.paramTooLong("preset")
-                }
-                link.preset = value
-            // The pre-rename spelling: `preset` wins wherever it sits.
-            case "profile" where legacyPreset == nil:
-                guard value.unicodeScalars.count <= DeepLinkLimits.preset else {
-                    throw DeepLinkError.paramTooLong("profile")
-                }
-                legacyPreset = value
-            case "as" where link.asProfile == nil:
-                guard value.unicodeScalars.count <= DeepLinkLimits.profile else {
-                    throw DeepLinkError.paramTooLong("as")
-                }
-                link.asProfile = value
-            case "name" where link.name == nil:
-                guard value.unicodeScalars.count <= DeepLinkLimits.name else {
-                    throw DeepLinkError.paramTooLong("name")
-                }
-                link.name = value
-            default:
-                break
-            }
-        }
-        if link.preset == nil { link.preset = legacyPreset }
-        return link
-    }
-
-    /// What an invite's web address says after its `#`: `https://punktfunk.unom.io/invite#<invite>`,
-    /// which the website serves as `/<locale>/invite`. Empty without a `#`; nil for any other
-    /// address, a port or a user name included. The Rust parser refuses this form.
-    private static func webInvite(_ text: String) -> Substring? {
-        let page = #/(?i:https://punktfunk\.unom\.io)(?:/[a-z]{2}(?:-[A-Za-z]{2,4})?)?/invite/?(?:\?[^#]*)?(?:#(.*))?/#
-        return text.wholeMatch(of: page).map { $0.output.1 ?? "" }
-    }
-
-    /// An invite link: `code` as written, which is never percent-encoded, and the three parameters.
-    /// Without one of code, server and pin there is nothing to join. A `fp` is skipped like any
-    /// parameter this parser doesn't know: a join doesn't prove it, so nothing may rest on it.
-    private static func parseInvite(code: String, query: Substring) throws -> DeepLink {
-        var given: [String: String] = [:]
-        for pair in query.split(separator: "&") {
-            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            let key = try decode(String(parts[0])).lowercased()
-            let value = try decode(parts.count == 2 ? String(parts[1]) : "")
-            guard ["server", "pq", "name"].contains(key) else { continue }
-            if !value.isEmpty, given[key] == nil { given[key] = value }
-        }
-        guard (given["name"] ?? "").unicodeScalars.count <= DeepLinkLimits.name else {
-            throw DeepLinkError.paramTooLong("name")
-        }
-        guard let code = HostInvite.cleanCode(code),
-              let server = given["server"], HostInvite.isServer(server),
-              let pq = given["pq"].flatMap({ try? fingerprint($0) })
-        else { throw DeepLinkError.incompleteInvite }
-        var link = DeepLink(route: .invite, hostRef: "", pq: pq, name: given["name"])
-        link.invite = HostInvite(server: server, code: code)
-        return link
     }
 
     // MARK: - Resolution
@@ -467,7 +331,7 @@ public struct DeepLink: Equatable, Sendable {
         case unresolvable
     }
 
-    // MARK: - Grammar helpers (ports of the Rust originals — keep them in step)
+    // MARK: - Helpers
 
     /// Could this reference be a network address (an IP literal or a host name) rather than a
     /// record id or a display name? Only then may an unmatched reference become "an unknown host
@@ -484,12 +348,6 @@ public struct DeepLink: Equatable, Sendable {
         return s.allSatisfy { c in
             c.isASCII && (c.isLetter || c.isNumber || ".-_:[]".contains(c))
         }
-    }
-
-    /// The reserved first path segments — everything the grammar routes on, plus `pair`, which is
-    /// reserved precisely so it can be refused rather than mistaken for a host name.
-    private static func isRouteWord(_ s: String) -> Bool {
-        ["connect", "wake", "browse", "invite", "pair"].contains(s.lowercased())
     }
 
     /// `addr`, `addr:port`, `[v6]`, `[v6]:port` — nil when the port isn't a number. A bare IPv6
@@ -517,46 +375,6 @@ public struct DeepLink: Equatable, Sendable {
         return DeepLinkAddress(head, port)
     }
 
-    /// The launch-id charset the Rust, Kotlin and Swift parsers share: printable, non-space ASCII
-    /// without `"`, `'`, `\`, `$` or a backtick. Decky rides ids through Steam launch options as
-    /// an env token and applies its own, narrower allowlist. Validation only — the id is opaque
-    /// and the host matches it verbatim against its own library.
-    static func isSafeLaunchID(_ id: String) -> Bool {
-        // `"`, `'`, `\`, `$`, backtick — spelled as bytes because a Swift literal holding all five
-        // is its own little escaping puzzle, and this list must read exactly like the Rust one.
-        let forbidden: Set<UInt8> = [0x22, 0x27, 0x5C, 0x24, 0x60]
-        // No leading `-`: the id rides session argv, where `--browse` would read as a flag.
-        return !id.isEmpty && !id.hasPrefix("-") && id.utf8.allSatisfy { (0x21...0x7e).contains($0) && !forbidden.contains($0) }
-    }
-
-    /// Strict percent-decoding: `%` must be followed by exactly two hex digits, the result must be
-    /// UTF-8, and no control character may survive. Lenient decoders are how `%00`, a stray `\n`
-    /// or a half-escape end up inside a filename or a log line.
-    static func decode(_ s: String) throws -> String {
-        let bytes = Array(s.utf8)
-        var out: [UInt8] = []
-        out.reserveCapacity(bytes.count)
-        var i = 0
-        while i < bytes.count {
-            guard bytes[i] == UInt8(ascii: "%") else {
-                out.append(bytes[i])
-                i += 1
-                continue
-            }
-            guard i + 2 < bytes.count,
-                  let hi = Character(UnicodeScalar(bytes[i + 1])).hexDigitValue,
-                  let lo = Character(UnicodeScalar(bytes[i + 2])).hexDigitValue
-            else { throw DeepLinkError.badEscape }
-            out.append(UInt8(hi << 4 | lo))
-            i += 3
-        }
-        guard let text = String(bytes: out, encoding: .utf8) else { throw DeepLinkError.badEscape }
-        if text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-            throw DeepLinkError.controlChar
-        }
-        return text
-    }
-
     /// Percent-encode for emission: letters, digits and `keeping`. By default the unreserved
     /// characters plus `:` (legal in a query value and left alone by `URLComponents`, so the three
     /// emitters agree on `steam:570`). An invite's name keeps what `encodeURIComponent` does.
@@ -571,14 +389,5 @@ public struct DeepLink: Equatable, Sendable {
             }
         }
         return out
-    }
-
-    /// A certificate fingerprint: 64 hex digits, case folded.
-    private static func fingerprint(_ value: String) throws -> String {
-        let hex = value.lowercased()
-        guard hex.count == 64, hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
-            throw DeepLinkError.badFingerprint
-        }
-        return hex
     }
 }

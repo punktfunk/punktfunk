@@ -55,10 +55,10 @@ advanced setting changed**; choose that to see it. While you edit a
 | Category | Advanced settings |
 |---|---|
 | **General** | **Interface size**, **Advanced statistics**, **Statistics position**, **Statistics size**, **Exit hint**, **Reduce interface resolution** |
-| **Display** | **Smoothness buffer**, **Render scale**, **Full chroma (4:4:4)**, **10-bit SDR**, **V-Sync**, **Follow variable refresh**, **Host compositor**, **Video decoder**, **GPU**, **Low-latency mode**, **Keep screen awake**, **Game picture mode** |
+| **Display** | **Smoothness buffer**, **Render scale**, **Upscaling**, **Full chroma (4:4:4)**, **10-bit SDR**, **V-Sync**, **Follow variable refresh**, **Host compositor**, **Video decoder**, **GPU**, **Low-latency mode**, **Keep screen awake**, **Game picture mode** |
 | **Input** | **Raw mouse input** |
-| **Audio** | **Audio quality**, **Play audio on**, **Echo cancellation**, **Audio processing** |
-| **Controllers** | **Forward controllers**, **Guide button**, **Controller haptics**, **Controller speaker**, **Controller microphone**, **Steam Controller 2 passthrough**, **DualSense over USB** |
+| **Audio** | **Audio quality**, **Play audio on**, **Echo cancellation**, **Low-latency audio**, **Audio processing** |
+| **Controllers** | **Forward controllers**, **Guide button**, **Controller haptics**, **Controller speaker**, **Controller microphone**, **DualSense over USB** |
 
 ## Screen
 
@@ -70,7 +70,7 @@ next stream on. Where to find it depends on the app:
 |---|---|
 | Mac, iPhone, iPad, Apple TV, Apple Vision Pro, Windows | The host card's menu, and the host's page |
 | Linux, Android | The host's page: **Host details…** in the host card's menu |
-| Controller interface | **Host details…** in the host card's menu, then the **Screen** tab |
+| Controller interface | **Host details…** in the host's options, then **Stream** |
 | Steam Deck panel | The **▾** beside the host ([Steam Deck](/docs/steam-deck#use-it)) |
 | Browser | The host card's **⋯** menu |
 
@@ -87,7 +87,8 @@ already streaming it.
 
 - **Another device is already streaming.** The first device decides what the monitors do
   ([Two devices at once](/docs/virtual-displays#two-devices-at-once)).
-- **Main screen is missing.** Sway, scroll, Hyprland, niri, Umbriel and mango have no main screen.
+- **Main screen is missing.** Sway, scroll, Hyprland, niri, Umbriel, mango and Aqueous have no main
+  screen.
 - **You see Own screen instead of the first three.** The host is in Steam's Game Mode, has no
   monitors or is an older version, or you stream from a [seat](/docs/profiles#what-a-seat-can-do).
 - **There is nothing to choose.** The host's settings file sets the screen for every device, and the
@@ -145,12 +146,13 @@ the controller interface, only Linux, Windows and the Steam Deck have it.
 | Setting | Default | What it does | Where |
 |---|---|---|---|
 | **Resolution** | Native display | How large, and so how sharp, the picture is. The host creates a screen of exactly this size. **Native display** is the size of the screen the app's window is on. **Aspect ratio** picks which sizes are listed, and **Custom…** takes any width and height. | All. Apple TV: **Stream mode** (Native, or 720p, 1080p or 4K at 60 Hz) and **Custom size**. Android adds **Native display (safe area)**, which keeps the picture clear of the camera cutout. **Native display** there is never larger than the device can decode. |
-| **Match window** | Off | The stream takes the size of the app's window and follows when you resize it. Each resize interrupts the picture for a moment. In fullscreen it uses the screen's own size. On a foldable iPhone it follows folding and rotating ([foldable iPhone](/docs/input#foldable-iphone)). | Linux, Windows, Mac, iPhone, iPad, Apple Vision Pro |
+| **Match window** | Off | The stream takes the size of the app's window and follows when you resize it. On Mac, iPhone, iPad and Apple Vision Pro, turn it off to pick a **Resolution**. Each resize interrupts the picture for a moment. In fullscreen it uses the screen's own size. In Game Mode and in a [dedicated game session](/docs/virtual-displays#dedicated-game-sessions), following a resize needs [`punktfunk-gamescope`](/docs/gamescope#hdr-on-gamescope). On a foldable iPhone it follows folding and rotating ([foldable iPhone](/docs/input#foldable-iphone)). | Linux, Windows, Mac, iPhone, iPad, Apple Vision Pro |
 | **Refresh rate** | Native | How many frames per second the host sends. A higher rate looks smoother and needs a faster device and host. **Native** is your screen's own rate. | All. Apple TV sets it with **Stream mode**. |
-| **Bitrate** | Automatic | How much of your network the stream may use, sound included. Higher is sharper. **Automatic** starts at 20 Mbit/s, then follows what the network carries, down to 2 Mbit/s. A rate you set stays the same for the whole stream. With PyroWave, choose **Automatic** or **Fixed** here and the rate under **PyroWave quality**. | All. Linux and Windows: type any rate. Android, Apple TV and the controller interface: a list, or a rate you type. Mac, iPhone, iPad and Apple Vision Pro: the switch **Automatic bitrate** and a slider. |
+| **Bitrate** | Automatic | How much of your network the stream may use, sound included. Higher is sharper. **Automatic** follows what the network, the host and this device can handle: see [Bitrate](/docs/configuration#bitrate). A rate you set stays the same for the whole stream. With PyroWave, choose **Automatic** or **Fixed** here and the rate under **PyroWave quality**. | All. Linux and Windows: type any rate. Android, Apple TV and the controller interface: a list, or a rate you type. Mac, iPhone, iPad and Apple Vision Pro: the switch **Automatic bitrate** and a slider. |
 | **Render scale** | Native (1×) | Above 1×, the host draws a larger picture and scales it down before it sends it. That is sharper and costs the host's graphics card, not your network. A host that can't scale sends the larger picture, which does cost network speed. Below 1×, the host draws and sends a smaller picture and your device enlarges it, which is lighter on both. Choose a step from 0.5× to 4×, or type 50 to 400 percent. | All |
+| **Upscaling** | Off | Sharpens a stream that is smaller than the screen or window it fills, such as a 1080p stream on a 4K screen. This device's graphics card does the work, so the device uses more power. Nothing changes on the host or the network. On Windows, an NVIDIA or Intel graphics card sharpens an 8-bit SDR stream with its driver's own video upscaler. For NVIDIA's, turn on **Super Resolution** under **RTX Video Enhancement** in the NVIDIA app. | Linux, Windows, Mac, iPhone, iPad, Apple TV, Apple Vision Pro |
 | **Picture fit** | Fit | What you see when the stream and your screen have different shapes. **Fit** adds black bars, **Crop to fill** cuts off the edges and **Stretch to fill** distorts the picture. | All. On Android 9, **Crop to fill** squeezes the picture instead. |
-| **Dual screen** | On | The second screen of a dual-screen handheld, or one half of a half-open foldable, shows statistics, a keyboard and more ([dual-screen handhelds](/docs/input#dual-screen-handhelds)). Turn it off to keep the stream on one screen, for example with a phone connected to a TV. | Android |
+| **Dual screen** | On | The second screen of a dual-screen handheld, or one half of a half-open foldable, shows statistics, a keyboard and more ([dual-screen handhelds](/docs/input#dual-screen-handhelds)). Display glasses or a monitor on a phone take the picture ([glasses and monitors](/docs/input#glasses-and-monitors)). Turn it off to keep the stream on one screen, for example with a phone connected to a TV. | Android |
 | **Screens** | This monitor | With **All monitors**, each monitor of this computer shows a host screen, in the same layout. A monitor you plug in during the stream joins. Close a window to get its monitor back. A host in Steam's Game Mode streams to one monitor only, until it switches to its desktop. | Linux, Windows, Mac |
 | **Video codec** | Automatic | The format the video is sent in. **Automatic** takes the first of HEVC, AV1 and H.264 that the host can encode and this device can decode. Some Android devices take AV1 first. A codec you choose is used if the host can encode it. [PyroWave](/docs/pyrowave) is for a wired network, and you have to choose it yourself. | All. Apple and Android list AV1 and PyroWave only where the device can decode them. |
 | **PyroWave quality** | 1.6 bits per pixel | How sharp a PyroWave stream is. Under the slider you see the network speed it needs, such as `3840×2160 at 120 Hz: 1.6 Gbit/s`, and a warning if this device's connection can't carry that. With **Bitrate** on **Automatic**, a weak network lowers the quality; on **Fixed** it stays. See [Bits per pixel](/docs/pyrowave#bits-per-pixel). | All, while **Video codec** is PyroWave. Apple TV has a list of rates. |
@@ -183,6 +185,7 @@ Windows it is called **Check network…** there.
 | **Play audio on** | This device | Where you hear the host. **This device**: the host's own speakers are silent while you stream. **This device and the host**: both play. **The host**: only the host's speakers play. With several devices connected, the host's speakers play as soon as one device asks for it. | All |
 | **Stream microphone** | Off | Sends this device's microphone to the host, for voice chat in a game. You can [mute it with a shortcut](/docs/shortcuts#muting-your-microphone). | All but Apple TV |
 | **Echo cancellation** | On | Keeps the sound from your speakers out of your microphone, so friends don't hear the game twice. Turn it off if your microphone removes echo itself. See [Why do I hear myself](/docs/echo). | All but Apple TV |
+| **Low-latency audio** | On | Plays stereo sound with less delay. Turn it off if you hear no sound. | Android |
 | **Audio processing** | Software | **Offload** lets the TV decode the sound, which saves processor time. Not every TV supports it. | LG TV |
 | **Spatial audio** | On | When on, the sound comes from the window. When off, you hear the game's own mix as it is. | Apple Vision Pro |
 | **Speaker**, **Microphone** | System default | Which speakers or headphones play the stream, and which microphone is sent. | Linux, Windows, Mac. A Mac also has **Microphone channel**. |
@@ -197,16 +200,15 @@ Windows it is called **Check network…** there.
 | Setting | Default | What it does | Where |
 |---|---|---|---|
 | **Controller type** | Automatic | Which controller games on the host see. **Automatic** matches the one you hold. An Xbox controller has no gyro: for motion controls, choose DualSense, DualShock 4 or Steam Deck. See [Controller types](/docs/controller-types). | All |
-| **Controller rumble** | On | When off, controllers never vibrate, in a stream or in the menus. A DualSense's fine haptics have a setting of their own, **Controller haptics**. On a Mac they follow this one. A Steam Controller 2 follows Steam on the host. | All |
+| **Controller rumble** | On | When off, controllers never vibrate, in a stream or in the menus. A DualSense's fine haptics have a setting of their own, **Controller haptics**. On a Mac and a PS5 they follow this one. A Steam Controller 2 follows Steam on the host, unless you play it as another **Controller type**. | All |
 | **Forward controllers** | On | Sends this device's controllers to the host. Turn it off if they reach the host another way, such as [USB passthrough](/docs/plugin-setup#recipe-full-controller-passthrough-virtualhere). On Linux and Windows, you then [leave a stream](/docs/shortcuts#leaving-with-a-controller) with the keyboard. | All |
 | **Guide button** | Automatic | What the Xbox, PS or Steam button does while you stream: **Send to host** opens the host's menu, **This device** your own. **Automatic** keeps it on this device only in Steam's Game Mode. See [the guide button](/docs/shortcuts#the-guide-button-xbox--ps--steam-and-quick-access). | All |
 | **Controller haptics** | On | Plays a DualSense's fine-grained haptics on the controller, over USB or Bluetooth, in games and in the menus. See [Controller audio](/docs/controller-audio). | Linux, Windows, Android, LG TV |
-| **Controller speaker** | On (Android: off) | Plays the sound a game sends to a DualSense's speaker on the controller. The menus use the speaker too. | Linux, Windows, Android, LG TV |
-| **Speaker volume** | 100 % | How loud one controller's speaker plays. Set it on that controller's card under **Controllers**. 100 % is what the game sends. | Controller interface on Linux, Windows, Android and LG TV |
+| **Controller speaker** | On | Plays the sound a game sends to a DualSense's speaker on the controller. With **Menu sounds** on **Original**, the menus use the speaker too. | Linux, Windows, Android, LG TV |
+| **Speaker volume** | 100 % | How loud one controller's speaker plays. Set it in that controller's column under **Controllers**. 100 % is what the game sends. | Controller interface on Linux, Windows, Android and LG TV |
 | **Controller microphone** | Off | Sends the microphone of a DualSense connected by cable to the host. Muting it on the controller stops it. | LG TV |
-| **Steam Controller 2 passthrough** | Off | Passes a Steam Controller 2 or a 2015 Steam Controller straight to a Linux or Windows host. Its trackpads, gyro and haptics then work as if it were connected there. | iPhone, iPad and Apple TV: over Bluetooth. Mac: also over USB or with its dongle. Linux, Windows and Android always do this and have no switch. |
 | **DualSense over USB** | On | Makes rumble, adaptive triggers, the light bar and the gyro work on a DualSense or DualShock 4 connected by cable. | Android, LG TV |
-| **Rumble on this device** | Off | This device also vibrates when controller 1 rumbles. For a clip-on controller without a motor. | Android phones and tablets, iPhone, if they can vibrate |
+| **Rumble on this device** | Off | This device also vibrates when controller 1 rumbles, and with a controller's feedback in the menus. For a clip-on controller without a motor. | Android phones and tablets, iPhone, if they can vibrate |
 | **Gyro from this device** | Off | Tilting this device works as the gyro of controller 1 if that controller has none. | Android phones and tablets, iPhone, iPad, if they have a gyro |
 
 ### Keyboard, mouse and touch
@@ -250,9 +252,9 @@ microphone and so on. It also lists what touch and a TV remote do on this device
 
 | Setting | Default | What it does | Where |
 |---|---|---|---|
-| **Start in** | Host list | What you see when you open the app: the **Host list**, the **Library** of your default host, or its desktop as a **Stream**. With several paired hosts, choose one with **Default host** on its page (controller interface: **Host details…** → **Connection**) or with `punktfunk default-host`. | All |
+| **Start in** | Host list | What you see when you open the app: the **Host list** (controller interface: **Home**), the **Library** of your default host, or its desktop as a **Stream**. With several paired hosts, choose one with **Default host** on its page or with `punktfunk default-host`. In the controller interface it is the host you use in the bar at the top. | All |
 | **Auto-wake on connect** | On | Wakes a sleeping host with [Wake-on-LAN](/docs/wake-on-lan) when you connect, and waits for it. Turn it off if hosts you reach over a VPN show as offline. | All |
-| **Stay on one Wi-Fi access point** | Off | Prevents a stutter every few minutes, which comes from the Wi-Fi scanning for networks. See [below](#stay-on-one-wi-fi-access-point). | Linux and Steam Deck |
+| **Stay on one Wi-Fi access point** | Off | Prevents a stutter of a few seconds, which comes from the Wi-Fi scanning for networks. See [below](#stay-on-one-wi-fi-access-point). | Linux and Steam Deck |
 | **Start streams fullscreen** | On | Streams open fullscreen instead of in a window. **F11** or **Alt+Enter** leaves fullscreen. | Windows. Linux and Mac call it **Fullscreen** and add **Always**, which keeps the app fullscreen between streams. |
 | **Stream in background** | Off | Sound and connection stay when you switch to another app. The video pauses. | iPhone, iPad, Apple TV, Apple Vision Pro, Android phones and tablets |
 | **Disconnect after** | 10 minutes | How long a stream may stay in the background: 1, 5, 10, 30 or 60 minutes. If you come back within 30 minutes of the end, [the app connects again](/docs/when-a-game-ends#switch-apps-on-a-phone-or-tablet). | The same devices, while **Stream in background** is on |
@@ -262,15 +264,15 @@ microphone and so on. It also lists what touch and a TV remote do on this device
 
 On Linux, a device's Wi-Fi can scan for networks while you stream. Until the scan is over, the stream
 stutters and shows **This device's Wi-Fi is scanning for networks. The stream stutters until it
-finishes.** Turn on **Stay on one Wi-Fi access point** under **General** to stop these scans during a
-stream.
+finishes.** After the first such scan the app keeps the device on its access point, and no further scan
+follows. Turn on **Stay on one Wi-Fi access point** under **General** to avoid the first one too.
 
-- Starting a stream then takes about eight seconds longer, because the device reconnects to its Wi-Fi
+- Starting a stream then takes up to eight seconds longer, because the device reconnects to its Wi-Fi
   first.
 - The device stays on the access point it is using until it next connects to Wi-Fi, for example after
   sleep. Your saved network doesn't change.
-- After a stream that stuttered this way, the controller interface asks you once. Choose **Stay on
-  one access point** or **Not now**.
+- If the app couldn't stop the scans by itself, it asks you once after the stream. Choose **Stay on one
+  access point**, or **Not now** to leave the Wi-Fi alone from then on.
 - The setting shows only where NetworkManager runs the device's Wi-Fi and lets the app change it
   without a password. A cable avoids the scans too.
 
@@ -283,10 +285,12 @@ These settings change the app itself, not the stream.
 | **Controller interface** | On | The app switches to the controller interface when you use a controller. When off, you keep the ordinary windows or touch screens. | Linux, Windows, Apple, Android phones and tablets. An Android TV always uses it. |
 | **Show it** | With a controller | **Always** opens the controller interface without a controller too, for example on a tablet in a dock. | The same devices, while **Controller interface** is on |
 | **Background** | Violet | The colors behind the controller interface: 20 dark ones, then 16 light ones. **Eclipse** is true black, for OLED screens. | Controller interface. Apple TV also has it under **Controllers**. |
+| **Menu sounds** | Original | The sounds as you move and select. **Original** ticks quietly on the speaker of a DualSense, and is silent without one. **Click** is the same tick where your stream plays. **Tape**, **Chimes**, **Bells**, **Bowls**, **Nebula**, **Eternal** and **Signal** play there too. | Controller interface, except on Samsung TVs and in the browser |
 | **Reduce motion** | Off | Stops the moving background and replaces animations with simple fades. Apple devices, Windows, GNOME and KDE Plasma have this choice in their own settings; the app follows it and hides the row. | Controller interface |
 | **Reduce interface resolution** | On for a TV, off for a phone or tablet | Draws the menus at 1080p. They move much more smoothly on a 4K TV and look a little softer. The stream isn't affected. | Controller interface on Android and LG TV |
 | **Library view** | Grid (Apple: Shelf) | How your games are shown. **Shelf** is one row of large covers. **Grid** shows more at once. | Controller interface, Apple |
-| **Library sections** | All shown | Which sections the **Games** tab shows, and in what order. | Controller interface |
+| **Home layout** | Rows | **Rows** shows your games in rows. **Picture** fills the screen with the picture of the game you select. | Controller interface |
+| **Home rows** | All shown | Which rows **Home** shows, and in what order. An empty row stays hidden. | Controller interface |
 | **Host order** | Date added | The order of your hosts: **Date added**, **Name** or **Last connected**. | Controller interface |
 | **Group hosts by** | None | Splits your hosts into groups by **Preset**, or by **Status**: online hosts first, then offline ones. | Controller interface |
 | **Follow system theme** | On | The app takes its colors from your Omarchy theme and changes with it. | Linux on Omarchy |
@@ -315,17 +319,20 @@ have fewer settings than the apps above. The ones they have do the same and are 
 | **PyroWave quality** | — | Yes | Yes | — | — |
 | **10-bit HDR** | Yes ¹ | Yes | — | — | Yes |
 | **10-bit SDR** | Yes ¹ | Yes | — | — | — |
-| **Prioritize**, **Smoothness buffer**, **Host compositor** | Yes | Yes | Yes | — | — |
+| **Prioritize**, **Smoothness buffer**, **Render scale**, **Host compositor** | Yes | Yes | Yes | — | — |
+| **Sharpening** | — | — | Yes | — | — |
 | **Audio channels** | Yes ¹ | Yes | — | — | Automatic |
 | **Mouse input**, **Invert scroll direction** | Yes | — | — | — | Yes |
 | **Controller type** | Yes ² | Yes ² | Yes ² | — | — |
+| **Controller rumble** | Yes | Yes | Yes | — | — |
 | **Quick actions** | Yes | Yes | Yes | — | — |
 | **Shortcuts** | Yes | Yes | Yes | — | Yes |
 | **Statistics overlay**, **Advanced statistics** | Yes | Yes | Yes | — | Yes |
 | **Statistics position**, **Statistics size** | Yes | — | — | — | Yes |
 | **Exit hint** | Yes | Yes | Yes | — | Yes |
 | **Interface size** | Yes | Yes | Yes | — | — |
-| **Start in**, **Background**, **Reduce motion**, **Library view**, **Library sections**, **Host order**, **Group hosts by** | Yes | Yes | Yes | Yes | ³ |
+| **Start in**, **Background**, **Reduce motion**, **Library view**, **Home layout**, **Home rows**, **Host order**, **Group hosts by** | Yes | Yes | Yes | Yes | ³ |
+| **Menu sounds** | Yes | Yes | Yes | — | — |
 | **Auto-wake on connect** | Yes | Yes | Yes | — | ³ |
 | **Presets** | Yes | Yes | Yes | — | — |
 
@@ -336,11 +343,17 @@ have fewer settings than the apps above. The ones they have do the same and are 
 ### LG TV
 
 - **For 120 Hz, choose it yourself.** **Native** under **Refresh rate** is 60 Hz, on a 120 Hz TV too.
-- **Bitrate** goes up to 200 Mbit/s.
+- **Bitrate** goes up to 400 Mbit/s when you set it yourself.
 - **Mouse input** starts as **Desktop (absolute)**, and the statistics sit at the top right.
 - The LG app also has **Game picture mode**, **Audio processing**, **Long press to right-click**,
   **Reduce interface resolution**, **DualSense over USB**, **Controller haptics**, **Controller
   speaker**, **Speaker volume** and **Controller microphone**, all explained above.
+
+### Switch
+
+- **Sharpening**, an advanced setting under **Display**, sharpens the stream's picture. It starts
+  off, and when on, the console uses more power.
+- Docked, a stream smaller than the TV's picture is also upscaled before it is sharpened.
 
 ### Samsung TV
 
@@ -383,7 +396,7 @@ while you edit one.
 | Video | **Video decoder**, **GPU**, **Keep screen awake**, **Game picture mode**, **Screen curve** |
 | Audio | **Spatial audio**, **Speaker**, **Microphone**, **Audio processing** |
 | Keyboard, mouse and touch | **Capture pointer for games**, **Raw mouse input**, **Long press to right-click** |
-| Controllers | **Controller rumble**, **Controller haptics**, **Controller speaker**, **Speaker volume**, **Controller microphone**, **Steam Controller 2 passthrough**, **DualSense over USB**, **Rumble on this device**, **Gyro from this device** |
+| Controllers | **Controller rumble**, **Controller haptics**, **Controller speaker**, **Speaker volume**, **Controller microphone**, **DualSense over USB**, **Rumble on this device**, **Gyro from this device** |
 | The app itself | **Show advanced**, **Advanced statistics**, **Statistics position**, **Interface size**, **Exit hint** and everything under [Interface](#interface) |
 
 **Share clipboard** isn't in **Settings**. You turn it on for each host, on the host's page: see

@@ -28,8 +28,8 @@ use std::collections::HashMap;
 use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 
 const CONVERT_SPV: &[u8] = include_bytes!("../convert_img.spv");
-/// Push constants of `convert_img.comp`: twelve 32-bit words.
-const PUSH_BYTES: u32 = 48;
+/// Push constants of `convert_img.comp`: thirteen 32-bit words.
+const PUSH_BYTES: u32 = 52;
 /// Cursor bitmaps larger than this (in bytes) are refused; 256² RGBA8 is the capture cap.
 const CURSOR_MAX_BYTES: u64 = 256 * 256 * 4;
 /// Passes in flight before a command buffer's reuse waits. Each pass lands before the encoder
@@ -100,6 +100,8 @@ pub(super) struct ConvertState {
     cursor: Option<CursorBuf>,
     /// `(width, height)` of the bitmap in `cursor`; `None` until one is uploaded.
     cursor_dims: Option<(u32, u32)>,
+    /// The bitmap is PQ-encoded. It goes only over a picture that is too.
+    cursor_pq: bool,
     cursor_serial: u64,
 }
 
@@ -178,6 +180,7 @@ impl VkBridge {
                 slots: HashMap::new(),
                 cursor: None,
                 cursor_dims: None,
+                cursor_pq: false,
                 cursor_serial: u64::MAX,
             };
             if let Err(e) = self.build_convert(&mut st) {
@@ -329,7 +332,9 @@ impl VkBridge {
     }
 
     /// Import the host's NVENC slot (an OPAQUE_FD export of its Vulkan memory) as a storage
-    /// buffer. Replaces an earlier import under the same id. Takes the fd.
+    /// buffer. Replaces an earlier import under the same id. Takes the fd. The buffer is created
+    /// as the exporter's: `size` and [`SLOT_USAGE`](crate::imp::vkslot::SLOT_USAGE) give the same
+    /// requirements, so the allocation size and the memory type match the export.
     pub fn register_slot(&mut self, id: u32, fd: OwnedFd, size: u64) -> Result<()> {
         // SAFETY: raw Vulkan on this bridge's own device: every info struct is a local that
         // outlives the call, each fallible step destroys what it created, and `device_wait_idle`
@@ -343,11 +348,7 @@ impl VkBridge {
                 .create_buffer(
                     &vk::BufferCreateInfo::default()
                         .size(size)
-                        // TRANSFER_DST: a producer NV12/P010 is copied in, not converted.
-                        .usage(
-                            vk::BufferUsageFlags::STORAGE_BUFFER
-                                | vk::BufferUsageFlags::TRANSFER_DST,
-                        )
+                        .usage(crate::imp::vkslot::SLOT_USAGE)
                         .push_next(&mut ext),
                     None,
                 )
@@ -412,8 +413,16 @@ impl VkBridge {
         }
     }
 
-    /// Upload a straight-alpha RGBA8 cursor bitmap (tight rows). Kept until the next serial.
-    pub fn set_cursor(&mut self, serial: u64, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
+    /// Upload a straight-alpha RGBA8 cursor bitmap (tight rows). `pq`: it and the pictures it
+    /// goes over are PQ-encoded, so the pass mixes light. Kept until the next upload.
+    pub fn set_cursor(
+        &mut self,
+        serial: u64,
+        width: u32,
+        height: u32,
+        pq: bool,
+        rgba: &[u8],
+    ) -> Result<()> {
         // SAFETY: raw Vulkan on this bridge's own device. The copy reads `need` bytes of `rgba`
         // (length checked first) into a buffer of at least `need`, after `quiesce_convert` retired
         // every submitted pass.
@@ -432,6 +441,7 @@ impl VkBridge {
             let c = st.cursor.as_ref().expect("capacity ensured");
             std::ptr::copy_nonoverlapping(rgba.as_ptr(), c.map, need as usize);
             st.cursor_dims = Some((width, height));
+            st.cursor_pq = pq;
             st.cursor_serial = serial;
             Ok(())
         }
@@ -673,7 +683,8 @@ impl VkBridge {
                 return self.copy_planar(src, slot, out, need);
             }
             if let Some(c) = cursor {
-                match self.conv.as_ref().expect("state").cursor_dims {
+                let st = self.conv.as_ref().expect("state");
+                match st.cursor_dims {
                     None => bail!("cursor rect without an uploaded bitmap"),
                     // The shader indexes the bitmap with `c.w` as its row length.
                     Some(dims) if dims != (c.w, c.h) => bail!(
@@ -682,6 +693,12 @@ impl VkBridge {
                         c.h,
                         dims.0,
                         dims.1
+                    ),
+                    // One flag tells the shader how both are encoded.
+                    Some(_) if st.cursor_pq != src.pq => bail!(
+                        "cursor bitmap (pq={}) over a picture of another encoding (pq={})",
+                        st.cursor_pq,
+                        src.pq
                     ),
                     Some(_) => {}
                 }
@@ -812,7 +829,7 @@ impl VkBridge {
                 None => (0, 0, 0, 0),
             };
             let (lin_fmt, lin_off_w, lin_pitch_w) = lin.unwrap_or((0, 0, 0));
-            let push: [u32; 12] = [
+            let push: [u32; 13] = [
                 out.mode,
                 out.width,
                 out.height,
@@ -825,6 +842,7 @@ impl VkBridge {
                 lin_fmt,
                 lin_off_w,
                 lin_pitch_w,
+                u32::from(src.pq),
             ];
             let bytes: Vec<u8> = push.iter().flat_map(|w| w.to_ne_bytes()).collect();
             d.cmd_push_constants(cmd, st.playout, vk::ShaderStageFlags::COMPUTE, 0, &bytes);
@@ -1046,8 +1064,7 @@ fn planar_regions(src: &ConvertSrc, out: &ConvertOut) -> Result<Vec<vk::BufferCo
 }
 
 /// Refuse a layout whose rows `convert_img.comp` or the plane copy would write past: a row
-/// pitch shorter than the row, fewer plane rows than picture rows, or an unknown mode. Mode 5
-/// is a producer's P010, which only the plane copy writes.
+/// pitch shorter than the row, fewer plane rows than picture rows, or an unknown mode.
 fn check_layout(out: &ConvertOut) -> Result<()> {
     let row_bytes = match out.mode {
         0 | 3 | 4 => u64::from(out.width) * 4,
@@ -1116,6 +1133,7 @@ mod tests {
             width: 1690,
             height: 1056,
             plane1: None,
+            pq: false,
         };
         assert_eq!(linear_words(&src(0, 0, 6760)), Some((1, 0, 1690)));
         assert_eq!(linear_words(&src(0, 64, 6912)), Some((1, 16, 1728)));
@@ -1142,6 +1160,7 @@ mod tests {
             width: 100,
             height: 5,
             plane1: Some((64 + stride * 5, stride)),
+            pq: false,
         };
         let out = ConvertOut {
             mode: 1,
@@ -1246,26 +1265,10 @@ mod tests {
         assert!(check_layout(&out(6, 1000, 1000)).is_err(), "unknown mode");
     }
 
-    /// The BT.709 bytes `convert_img.comp` writes for RGB in [0,1] at either range, in f32 like
-    /// the shader.
-    fn yuv([r, g, b]: [f32; 3], full_range: bool) -> (u8, u8, u8) {
-        let q = |v: f32| v.clamp(0.0, 255.0) as u8;
-        let (y_off, y_scale, c_scale) = if full_range {
-            (0.0, 255.0, 255.0)
-        } else {
-            (16.0, 219.0, 224.0)
-        };
-        (
-            q(y_off + y_scale * (0.2126 * r + 0.7152 * g + 0.0722 * b) + 0.5),
-            q(128.0 + c_scale * (-0.1146 * r - 0.3854 * g + 0.5000 * b) + 0.5),
-            q(128.0 + c_scale * (0.5000 * r - 0.4542 * g - 0.0458 * b) + 0.5),
-        )
-    }
-
     /// Hardware: a tiled dmabuf with a known pattern and a solid cursor goes through the
     /// fused pass into a real NVENC slot (Vulkan-allocated, CUDA-mapped); the slot read back
-    /// through CUDA matches the CPU reference for NV12 and packed ARGB within one LSB, at both
-    /// ranges.
+    /// through CUDA rounds to the CPU reference for NV12, chroma averaged in light, and equals
+    /// it for packed ARGB, at both ranges.
     #[test]
     #[ignore = "requires an NVIDIA GPU + driver — run on the RTX box (.21)"]
     fn fused_convert_matches_the_cpu_reference() {
@@ -1276,19 +1279,19 @@ mod tests {
     fn fused_convert_at(full_range: bool) {
         use crate::imp::tiled_pattern::TiledPattern;
         use crate::imp::vkslot::{SlotFormat, VkSlotBlend};
-        use crate::imp::{cuda, proto};
+        use crate::imp::{cuda, nv12_errors, proto, NV12_TOLERANCE};
         const W: u32 = 128;
         const H: u32 = 64;
         cuda::make_current().expect("shared CUDA context current");
         let mut slots = VkSlotBlend::new(full_range).expect("Vulkan slot device");
         let mut bridge = VkBridge::new(full_range).expect("Vulkan bridge");
-        let src_img = TiledPattern::new(W, H).expect("tiled pattern");
+        let src_img = TiledPattern::new(W, H, false).expect("tiled pattern");
         let (cx, cy, cw, ch) = (10i32, 10i32, 8u32, 8u32);
         let cursor: Vec<u8> = std::iter::repeat_n([255u8, 0, 0, 255], (cw * ch) as usize)
             .flatten()
             .collect();
         bridge
-            .set_cursor(7, cw, ch, &cursor)
+            .set_cursor(7, cw, ch, false, &cursor)
             .expect("cursor upload");
         let sem = cuda::ExternalSemaphore::import_timeline_fd(
             bridge.convert_timeline_fd().expect("timeline fd"),
@@ -1305,21 +1308,6 @@ mod tests {
                 TiledPattern::rgb(x, y)
             }
         };
-        // Chroma as the shader sites it (H.273 type 0, left): [1 2 1] over columns x0-1..x0+1
-        // of both rows.
-        let chroma_site = |x0: u32, y0: u32| -> [f32; 3] {
-            let mut acc = [0f32; 3];
-            for (dx, w) in [(-1i32, 1.0f32), (0, 2.0), (1, 1.0)] {
-                let x = (x0 as i32 + dx).max(0) as u32;
-                for dy in 0..2 {
-                    let c = reference(x, y0 + dy);
-                    for i in 0..3 {
-                        acc[i] += c[i] as f32 / 255.0 * w * 0.125;
-                    }
-                }
-            }
-            acc
-        };
         let src = ConvertSrc {
             fd: src_img.fd.as_raw_fd(),
             fourcc: drm::XR24,
@@ -1329,6 +1317,7 @@ mod tests {
             width: W,
             height: H,
             plane1: None,
+            pq: false,
         };
         let rect = Some(proto::CursorRect {
             x: cx,
@@ -1373,34 +1362,18 @@ mod tests {
                 .convert(&src, slot.id as u32, &out, rect)
                 .expect("fused convert after a rebuild");
             sem.wait(value).expect("wait the pass after a rebuild");
-            let mut worst = 0u8;
             if mode == 1 {
-                let y_plane =
-                    cuda::read_plane_to_host(slot.ptr, slot.pitch, W as usize, H as usize)
-                        .expect("read Y");
-                let uv = cuda::read_plane_to_host(
-                    slot.ptr + (slot.pitch * H as usize) as u64,
-                    slot.pitch,
-                    W as usize,
-                    (H / 2) as usize,
-                )
-                .expect("read UV");
-                for y in 0..H {
-                    for x in 0..W {
-                        let rgb = reference(x, y).map(|v| v as f32 / 255.0);
-                        let (ly, _, _) = yuv(rgb, full_range);
-                        let got = y_plane[(y * W + x) as usize];
-                        worst = worst.max(ly.abs_diff(got));
-                    }
-                }
-                for by in 0..H / 2 {
-                    for bx in 0..W / 2 {
-                        let (_, u, v) = yuv(chroma_site(bx * 2, by * 2), full_range);
-                        let off = (by * W + bx * 2) as usize;
-                        worst = worst.max(u.abs_diff(uv[off])).max(v.abs_diff(uv[off + 1]));
-                    }
-                }
+                let plane = |ptr, rows: u32| {
+                    cuda::read_plane_to_host(ptr, slot.pitch, W as usize, rows as usize)
+                        .expect("read a plane")
+                };
+                let y = plane(slot.ptr, H);
+                let uv = plane(slot.ptr + (slot.pitch * H as usize) as u64, H / 2);
+                let errors = nv12_errors((&y, &uv), (W, H), full_range, reference);
+                println!("fused convert NV12 full_range={full_range}: worst errors {errors:.2?}");
+                assert!(errors.iter().all(|&e| e <= NV12_TOLERANCE), "{errors:.2?}");
             } else {
+                let mut worst = 0u8;
                 let argb =
                     cuda::read_plane_to_host(slot.ptr, slot.pitch, (W * 4) as usize, H as usize)
                         .expect("read ARGB");
@@ -1416,10 +1389,312 @@ mod tests {
                             .max(255u8.abs_diff(got[3]));
                     }
                 }
+                assert_eq!(worst, 0, "{fmt:?}: worst delta");
             }
-            println!("fused convert {fmt:?} full_range={full_range}: worst LSB delta {worst}");
-            assert!(worst <= 1, "{fmt:?}: worst delta {worst} exceeds one LSB");
         }
         slots.free_slots();
+    }
+
+    /// Hardware: a pointer of every alpha over a PQ picture, through the fused pass and through
+    /// `cursor_blend.comp` over the same words. Both mix light, so they agree to one code.
+    #[test]
+    #[ignore = "requires an NVIDIA GPU + driver"]
+    fn a_pq_pointer_mixes_as_the_slot_blend_does() {
+        use crate::imp::tiled_pattern::TiledPattern;
+        use crate::imp::vkslot::{SlotFormat, VkSlotBlend};
+        use crate::imp::{cuda, proto};
+        const W: u32 = 128;
+        const H: u32 = 64;
+        const FMT: SlotFormat = SlotFormat::X2Bgr10;
+        cuda::make_current().expect("shared CUDA context current");
+        let mut slots = VkSlotBlend::new(true).expect("Vulkan slot device");
+        let mut bridge = VkBridge::new(true).expect("Vulkan bridge");
+        // The pattern's bytes, read as 10-bit words.
+        let picture = TiledPattern::new(W, H, true).expect("linear pattern");
+        let words: Vec<u8> = (0..W * H)
+            .flat_map(|i| {
+                let [r, g, b] = TiledPattern::rgb(i % W, i / W);
+                [b, g, r, 0xff]
+            })
+            .collect();
+        let pointer: Vec<u8> = (0..W * H)
+            .flat_map(|i| {
+                [
+                    i as u8,
+                    (i >> 3) as u8,
+                    (i >> 5) as u8,
+                    (i % W * 2 + 1) as u8,
+                ]
+            })
+            .collect();
+        bridge
+            .set_cursor(1, W, H, true, &pointer)
+            .expect("cursor upload");
+        slots.upload_cursor(&pointer, W, H, true);
+
+        let fused = slots.alloc_slot(FMT, W, H).expect("slot");
+        let (fd, size) = slots.slot_fd(fused.id).expect("slot fd");
+        bridge
+            .register_slot(fused.id as u32, fd, size)
+            .expect("register slot");
+        let sem = cuda::ExternalSemaphore::import_timeline_fd(
+            bridge.convert_timeline_fd().expect("timeline fd"),
+        )
+        .expect("convert timeline into CUDA");
+        let src = ConvertSrc {
+            fd: picture.fd.as_raw_fd(),
+            fourcc: drm::XB30,
+            modifier: picture.modifier,
+            offset: picture.offset,
+            stride: picture.stride,
+            width: W,
+            height: H,
+            plane1: None,
+            pq: true,
+        };
+        let out = ConvertOut {
+            mode: FMT.mode(),
+            width: W,
+            height: H,
+            pitch_w: (fused.pitch / 4) as u32,
+            plane_rows: fused.height,
+        };
+        let rect = proto::CursorRect {
+            x: 0,
+            y: 0,
+            w: W,
+            h: H,
+        };
+        let value = bridge
+            .convert(&src, fused.id as u32, &out, Some(rect))
+            .expect("fused convert");
+        sem.wait(value).expect("wait the pass on the copy stream");
+
+        let blended = slots.alloc_slot(FMT, W, H).expect("slot");
+        let (row, rows) = (W as usize * 4, H as usize);
+        // SAFETY: `blended` is the live slot above, `rows` rows of `pitch >= row`; the test made
+        // the shared context current.
+        unsafe { cuda::write_plane_from_host(blended.ptr, blended.pitch, &words, row, rows) }
+            .expect("paint the slot");
+        slots
+            .blend_ref(&blended, FMT, W, W, H, 0, 0)
+            .expect("blend");
+
+        let read = |s: &crate::imp::vkslot::VkSlotRef| {
+            cuda::read_plane_to_host(s.ptr, s.pitch, row, rows).expect("read a slot")
+        };
+        let (a, b) = (read(&fused), read(&blended));
+        let mut worst = 0;
+        for (a, b) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+            let [a, b] = [a, b].map(|px| u32::from_le_bytes(px.try_into().unwrap()));
+            for shift in [0, 10, 20] {
+                worst = worst.max(((a >> shift) & 0x3ff).abs_diff((b >> shift) & 0x3ff));
+            }
+        }
+        println!("fused PQ pointer against the slot blend: worst {worst}");
+        assert!(worst <= 1, "worst {worst}");
+        slots.free_slots();
+    }
+
+    /// Signal in [0, 1] to light in [0, 1] and back: PQ (ST 2084), or sRGB.
+    fn light(e: f64, pq: bool) -> f64 {
+        if pq {
+            let p = e.powf(1.0 / 78.84375);
+            return ((p - 0.8359375).max(0.0) / (18.8515625 - 18.6875 * p))
+                .powf(1.0 / 0.1593017578125);
+        }
+        if e <= 0.04045 {
+            e / 12.92
+        } else {
+            ((e + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn signal(l: f64, pq: bool) -> f64 {
+        if pq {
+            let p = l.powf(0.1593017578125);
+            return ((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p)).powf(78.84375);
+        }
+        if l <= 0.0031308 {
+            l * 12.92
+        } else {
+            1.055 * l.powf(1.0 / 2.4) - 0.055
+        }
+    }
+
+    /// Y, Cb and Cr of `rgb` in 10-bit codes, from the standards' luma weights: BT.2020 for a PQ
+    /// picture, BT.709 for an SDR one.
+    fn ycc10([r, g, b]: [f64; 3], pq: bool, full_range: bool) -> [f64; 3] {
+        let (kr, kb) = if pq {
+            (0.2627, 0.0593)
+        } else {
+            (0.2126, 0.0722)
+        };
+        let (y_off, y_scale, c_scale) = if full_range {
+            (0.0, 1023.0, 1023.0)
+        } else {
+            (64.0, 876.0, 896.0)
+        };
+        let y = kr * r + (1.0 - kr - kb) * g + kb * b;
+        [
+            y_off + y_scale * y,
+            512.0 + c_scale * (b - y) / (2.0 * (1.0 - kb)),
+            512.0 + c_scale * (r - y) / (2.0 * (1.0 - kr)),
+        ]
+        .map(|code| code.min(1023.0))
+    }
+
+    /// The largest Y, Cb and Cr error of tight P010 planes, `w` luma samples a row, against
+    /// picture `rgb` in signal: luma from the codes, chroma from the left-sited [1 2 1] footprint
+    /// averaged in light.
+    fn p010_errors(
+        (luma, chroma): (&[u16], &[u16]),
+        w: u32,
+        full_range: bool,
+        pq: bool,
+        rgb: impl Fn(u32, u32) -> [f64; 3],
+    ) -> [f64; 3] {
+        assert!(
+            luma.iter().chain(chroma).all(|v| v & 63 == 0),
+            "a code outside the high ten bits"
+        );
+        let mut worst = [0f64; 3];
+        let mut note = |plane: usize, got: u16, want: f64| {
+            worst[plane] = worst[plane].max((f64::from(got >> 6) - want.round()).abs());
+        };
+        for (i, &got) in (0u32..).zip(luma) {
+            note(0, got, ycc10(rgb(i % w, i / w), pq, full_range)[0]);
+        }
+        for (i, got) in (0u32..).zip(chroma.chunks_exact(2)) {
+            let (x, y) = (i % (w / 2) * 2, i / (w / 2) * 2);
+            let mut mean = [0f64; 3];
+            for (x, weight) in [(x.saturating_sub(1), 0.125), (x, 0.25), (x + 1, 0.125)] {
+                for tap in [rgb(x, y), rgb(x, y + 1)] {
+                    mean = std::array::from_fn(|c| mean[c] + weight * light(tap[c], pq));
+                }
+            }
+            let want = ycc10(mean.map(|l| signal(l, pq)), pq, full_range);
+            note(1, got[0], want[1]);
+            note(2, got[1], want[2]);
+        }
+        worst
+    }
+
+    /// Hardware: a packed 10-bit picture with a pointer over it goes through the fused pass into
+    /// a P010 slot, tiled and LINEAR, PQ and SDR, at both ranges. Every sample rounds to within
+    /// one code of the reference: luma on codes, left-sited chroma averaged in light.
+    #[test]
+    #[ignore = "requires an NVIDIA GPU + driver"]
+    fn a_packed_10bit_picture_becomes_p010() {
+        use crate::imp::tiled_pattern::TiledPattern;
+        use crate::imp::vkslot::{SlotFormat, VkSlotBlend};
+        use crate::imp::{cuda, proto};
+        const W: u32 = 128;
+        const H: u32 = 64;
+        // Noise from the left edge on, a flat area, thin coloured lines, noise again.
+        let pixel = |x: u32, y: u32| -> [u32; 3] {
+            let h = x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663);
+            match x / 32 {
+                1 => [700, 300, 100],
+                2 => [[0, 0, 0], [769, 0, 0], [0, 520, 769]][(x % 3) as usize],
+                _ => [h & 1023, (h >> 10) & 1023, (h >> 20) & 1023],
+            }
+        };
+        // Over all three, from an odd column: clear, opaque and two mixes.
+        let rect = proto::CursorRect {
+            x: 27,
+            y: 5,
+            w: 48,
+            h: 10,
+        };
+        let pointer = |x: u32, y: u32| {
+            let alpha = [0, 255, 128, 40][(x % 7 % 4) as usize];
+            [(x * 5) as u8, (255 - y * 20) as u8, 90, alpha]
+        };
+        let bitmap: Vec<u8> = (0..rect.w * rect.h)
+            .flat_map(|i| pointer(i % rect.w, i / rect.w))
+            .collect();
+        let shown = |x: u32, y: u32, pq: bool| -> [f64; 3] {
+            let c = pixel(x, y).map(|v| f64::from(v) / 1023.0);
+            let (px, py) = (x.wrapping_sub(rect.x as u32), y.wrapping_sub(rect.y as u32));
+            if px >= rect.w || py >= rect.h {
+                return c;
+            }
+            let k = pointer(px, py).map(|v| f64::from(v) / 255.0);
+            std::array::from_fn(|i| match k[3] {
+                0.0 => c[i],
+                1.0 => k[i],
+                a if pq => signal(light(c[i], pq) * (1.0 - a) + light(k[i], pq) * a, pq),
+                a => c[i] * (1.0 - a) + k[i] * a,
+            })
+        };
+        cuda::make_current().expect("shared CUDA context current");
+        for full_range in [true, false] {
+            let mut slots = VkSlotBlend::new(full_range).expect("Vulkan slot device");
+            let mut bridge = VkBridge::new(full_range).expect("Vulkan bridge");
+            let slot = slots.alloc_slot(SlotFormat::P010, W, H).expect("slot");
+            let (fd, size) = slots.slot_fd(slot.id).expect("slot fd");
+            bridge
+                .register_slot(slot.id as u32, fd, size)
+                .expect("register slot");
+            let sem = cuda::ExternalSemaphore::import_timeline_fd(
+                bridge.convert_timeline_fd().expect("timeline fd"),
+            )
+            .expect("convert timeline into CUDA");
+            for (linear, fourcc) in [(false, drm::XR30), (true, drm::XB30)] {
+                let picture = TiledPattern::of(W, H, linear, |x, y| {
+                    let [r, g, b] = pixel(x, y);
+                    let (high, low) = if fourcc == drm::XR30 { (r, b) } else { (b, r) };
+                    (high << 20 | g << 10 | low).to_le_bytes()
+                })
+                .expect("10-bit picture");
+                for pq in [true, false] {
+                    bridge
+                        .set_cursor(1, rect.w, rect.h, pq, &bitmap)
+                        .expect("cursor upload");
+                    let src = ConvertSrc {
+                        fd: picture.fd.as_raw_fd(),
+                        fourcc,
+                        modifier: picture.modifier,
+                        offset: picture.offset,
+                        stride: picture.stride,
+                        width: W,
+                        height: H,
+                        plane1: None,
+                        pq,
+                    };
+                    let out = ConvertOut {
+                        mode: SlotFormat::P010.mode(),
+                        width: W,
+                        height: H,
+                        pitch_w: (slot.pitch / 4) as u32,
+                        plane_rows: slot.height,
+                    };
+                    let value = bridge
+                        .convert(&src, slot.id as u32, &out, Some(rect))
+                        .expect("fused convert");
+                    sem.wait(value).expect("wait the pass on the copy stream");
+                    let plane = |ptr, rows: u32| -> Vec<u16> {
+                        cuda::read_plane_to_host(ptr, slot.pitch, W as usize * 2, rows as usize)
+                            .expect("read a plane")
+                            .chunks_exact(2)
+                            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                            .collect()
+                    };
+                    let planes = (
+                        plane(slot.ptr, H),
+                        plane(slot.ptr + (slot.pitch * H as usize) as u64, H / 2),
+                    );
+                    let worst = p010_errors((&planes.0, &planes.1), W, full_range, pq, |x, y| {
+                        shown(x, y, pq)
+                    });
+                    println!(
+                        "fused P010 linear={linear} pq={pq} full_range={full_range}: worst {worst:?}"
+                    );
+                    assert!(worst.iter().all(|&e| e <= 1.0), "{worst:?}");
+                }
+            }
+            slots.free_slots();
+        }
     }
 }

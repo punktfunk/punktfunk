@@ -207,6 +207,12 @@ impl WindowsBackend {
         enable::keep_rdp_local();
     }
 
+    /// Lets the Steam of each seat run beside the one at the desk, until `stop`. For a thread of
+    /// the service's own, from its start: the links it makes should be older than any Steam.
+    pub fn keep_steams_apart(&self, stop: &AtomicBool) {
+        super::steam_sessions::watch(stop);
+    }
+
     /// Deletes the profiles of removed seat accounts this install made whose profile was still
     /// loaded at the removal. For the service's start.
     pub fn delete_owed_profiles(&self) {
@@ -478,6 +484,7 @@ impl WindowsBackend {
             pin,
             steam_box,
             steam_registered,
+            steam_older: super::steam_sessions::desk_steam_is_older(),
             seat_sound: seat_sound(),
             has_seats: !ledger.seats.is_empty(),
         });

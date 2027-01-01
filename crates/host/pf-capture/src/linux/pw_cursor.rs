@@ -290,11 +290,33 @@ pub(super) fn dst_offsets(fmt: PixelFormat) -> Option<(usize, usize, usize, usiz
     })
 }
 
-/// Alpha-blend the cached cursor into a packed 10-bit (`X2Rgb10`/`X2Bgr10`)
-/// CPU frame: unpack, blend 8-bit channels scaled to 10 (`v<<2 | v>>6`),
-/// repack. The frame is PQ, so the bitmap is re-encoded as PQ first.
-/// `r_shift` is R's bit offset (20 for x:R:G:B, 0 for x:B:G:R); G is always
-/// at 10 and B mirrors R.
+/// PQ (ST 2084) signal in 0..1 to light in nits. `f32`, step for step the `pqToNits` of
+/// `cursor_blend.comp`.
+fn pq_to_nits(e: f32) -> f32 {
+    let p = e.max(0.0).powf(1.0 / PQ_M2);
+    let light = (p - PQ_C1).max(0.0) / (PQ_C2 - PQ_C3 * p);
+    10000.0 * light.powf(1.0 / PQ_M1)
+}
+
+/// The inverse of [`pq_to_nits`], and `cursor_blend.comp`'s `nitsToPq`.
+fn nits_to_pq(n: f32) -> f32 {
+    let p = (n / 10000.0).clamp(0.0, 1.0).powf(PQ_M1);
+    ((PQ_C1 + PQ_C2 * p) / (1.0 + PQ_C3 * p)).powf(PQ_M2)
+}
+
+// ST 2084's constants, as the fractions it defines them by. Each is exact in `f32`.
+const PQ_M1: f32 = 2610.0 / 16384.0;
+const PQ_M2: f32 = 2523.0 / 32.0;
+const PQ_C1: f32 = 3424.0 / 4096.0;
+const PQ_C2: f32 = 2413.0 / 128.0;
+const PQ_C3: f32 = 2392.0 / 128.0;
+
+/// Alpha-blend the cached cursor into a packed 10-bit (`X2Rgb10`/`X2Bgr10`) CPU frame, as
+/// `cursor_blend.comp` does on the GPU: the bitmap re-encoded as PQ and scaled to 10 bits
+/// (`v<<2 | v>>6`), then mixed as light. An opaque texel keeps its code. The frame is PQ: the
+/// one source of 10-bit SDR frames sends its pointer apart from them, never as the bitmap here.
+/// `r_shift` is R's bit offset (20 for x:R:G:B, 0 for x:B:G:R); G is always at 10 and B
+/// mirrors R.
 pub(super) fn composite_cursor_rgb10(
     tight: &mut [u8],
     w: usize,
@@ -325,7 +347,15 @@ pub(super) fn composite_cursor_rgb10(
             let (sr, sg, sb) = (up10(rgba[s]), up10(rgba[s + 1]), up10(rgba[s + 2]));
             let di = (dy as usize * w + dx as usize) * 4;
             let px = u32::from_le_bytes(tight[di..di + 4].try_into().unwrap());
-            let blend = |dst: u32, src: u32| (src * a + dst * (255 - a)) / 255;
+            let blend = |dst: u32, src: u32| {
+                if a == 255 {
+                    return src;
+                }
+                let light = |code: u32| pq_to_nits(code as f32 / 1023.0);
+                let k = a as f32 / 255.0;
+                let mixed = light(dst) * (1.0 - k) + light(src) * k;
+                (nits_to_pq(mixed) * 1023.0 + 0.5) as u32
+            };
             let dr = blend((px >> r_shift) & 0x3ff, sr);
             let dg = blend((px >> 10) & 0x3ff, sg);
             let db = blend((px >> b_shift) & 0x3ff, sb);
@@ -335,8 +365,8 @@ pub(super) fn composite_cursor_rgb10(
     }
 }
 
-/// Alpha-blend the cached cursor into the tightly-packed CPU frame, clipped
-/// to the frame. Bitmap cap is 1024×1024.
+/// Alpha-blend the cached cursor into the tightly-packed CPU frame, clipped to the frame: codes
+/// rounded to nearest, or light for a 10-bit one. Bitmap cap is 1024×1024.
 pub(super) fn composite_cursor(
     tight: &mut [u8],
     w: usize,
@@ -378,7 +408,7 @@ pub(super) fn composite_cursor(
                 cursor.rgba[s + 2] as u32,
             );
             let di = (dy as usize * w + dx as usize) * bpp;
-            let blend = |dst: u8, src: u32| ((src * a + dst as u32 * (255 - a)) / 255) as u8;
+            let blend = |dst: u8, src: u32| ((src * a + dst as u32 * (255 - a) + 127) / 255) as u8;
             tight[di + ri] = blend(tight[di + ri], sr);
             tight[di + gi] = blend(tight[di + gi], sg);
             tight[di + bi] = blend(tight[di + bi], sb);
@@ -684,6 +714,93 @@ mod tests {
         let mut buf = vec![255u8; w * h * 4];
         composite_cursor(&mut buf, w, h, fmt, &cursor(0, 0, 1, 1, (0, 0, 0), 128));
         assert_eq!(px_rgb(&buf, w, 0, 0, fmt), (127, 127, 127));
+        // 100 at 254/255 over black is 99.6: the nearest code, not the one below.
+        let mut buf = vec![0u8; w * h * 4];
+        let c = cursor(0, 0, 1, 1, (100, 100, 100), 254);
+        composite_cursor(&mut buf, w, h, fmt, &c);
+        assert_eq!(px_rgb(&buf, w, 0, 0, fmt), (100, 100, 100));
+    }
+
+    /// Half of a 203-nit white over black is 102 nits, PQ code 522. The mean of the codes is 298,
+    /// which shows 9 nits.
+    #[test]
+    fn the_10bit_path_mixes_light() {
+        let mut buf = pack_x2rgb10(0, 0, 0).to_vec();
+        let c = cursor(0, 0, 1, 1, (255, 255, 255), 128);
+        composite_cursor(&mut buf, 1, 1, PixelFormat::X2Rgb10, &c);
+        assert_eq!(buf, pack_x2rgb10(522, 522, 522));
+    }
+
+    /// Hardware: every alpha over spread picture codes, through `cursor_blend.comp` and through
+    /// this file. SDR bytes are equal. The PQ mix goes through two `pow` implementations, so
+    /// there a value on a rounding step may land one code apart.
+    #[test]
+    #[ignore = "requires an NVIDIA GPU + driver"]
+    fn the_gpu_blend_matches_the_cpu_twin() {
+        use pf_zerocopy::cuda;
+        use pf_zerocopy::vkslot::{SlotFormat, VkSlotBlend};
+        const N: usize = 256;
+        let spread = |i: usize, k: usize| (i.wrapping_mul(k) >> 7) as u8;
+        let mut c = cursor(0, 0, N as u32, N as u32, (0, 0, 0), 0);
+        c.rgba = Arc::new(
+            (0..N * N)
+                .flat_map(|i| {
+                    [
+                        spread(i, 2851),
+                        spread(i, 7919),
+                        spread(i, 104_729),
+                        i as u8,
+                    ]
+                })
+                .collect(),
+        );
+        let picture: Vec<u8> = (0..N * N)
+            .flat_map(|i| (i as u32).wrapping_mul(2_654_435_761).to_le_bytes())
+            .collect();
+        cuda::make_current().expect("shared CUDA context current");
+        let mut vk = VkSlotBlend::new(true).expect("Vulkan slot device");
+        for (slot_fmt, fmt) in [
+            (SlotFormat::Argb, PixelFormat::Bgrx),
+            (SlotFormat::X2Rgb10, PixelFormat::X2Rgb10),
+            (SlotFormat::X2Bgr10, PixelFormat::X2Bgr10),
+        ] {
+            let pq = fmt.is_ten_bit();
+            let n = N as u32;
+            let slot = vk.alloc_slot(slot_fmt, n, n).expect("slot");
+            // SAFETY: `slot` is the live slot above, `N` rows of `pitch >= N * 4`; the test made
+            // the shared context current.
+            unsafe { cuda::write_plane_from_host(slot.ptr, slot.pitch, &picture, N * 4, N) }
+                .expect("paint the slot");
+            let rgba = match pq {
+                true => pf_frame::hdr::pq_rgba_cached(&c.rgba),
+                false => c.rgba.clone(),
+            };
+            vk.upload_cursor(&rgba, n, n, pq);
+            vk.blend_ref(&slot, slot_fmt, n, n, n, 0, 0).expect("blend");
+            let gpu = cuda::read_plane_to_host(slot.ptr, slot.pitch, N * 4, N).expect("read");
+            let mut cpu = picture.clone();
+            composite_cursor(&mut cpu, N, N, fmt, &c);
+
+            let codes = |px: &[u8]| {
+                let v = u32::from_le_bytes(px.try_into().unwrap());
+                match pq {
+                    true => [v & 0x3ff, (v >> 10) & 0x3ff, (v >> 20) & 0x3ff, v >> 30],
+                    false => v.to_le_bytes().map(u32::from),
+                }
+            };
+            let (mut worst, mut apart) = (0, 0);
+            for (g, c) in gpu.chunks_exact(4).zip(cpu.chunks_exact(4)) {
+                for (g, c) in codes(g).into_iter().zip(codes(c)) {
+                    worst = worst.max(g.abs_diff(c));
+                    apart += u32::from(g != c);
+                }
+            }
+            println!(
+                "{fmt:?}: {apart} of {} codes apart, worst {worst}",
+                N * N * 3
+            );
+            assert!(worst <= u32::from(pq), "{fmt:?}: worst {worst}");
+        }
     }
 
     #[test]

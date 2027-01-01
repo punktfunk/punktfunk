@@ -159,14 +159,15 @@ pub static PAD_KINDS: [PadKind; 17] = [
         family: Family::SteamDeck,
         vid: 0x28DE,
         pid: 0x1205,
-        version: 0x0100,
-        bcd_hid: 0x0100,
+        // A physical Deck's `bcdDevice`, `bcdHID` and product string.
+        version: 0x0300,
+        bcd_hid: 0x0110,
         rdesc: &deck::RDESC,
         input_id: 0x01,
         input_len: 64,
         neutral: deck::NEUTRAL_REPORT,
         manufacturer: VALVE,
-        product: "Steam Deck Controller",
+        product: "Steam Controller",
         period_us: REPORT_PERIOD_US,
         clock: Clock::PacketNumber,
     },
@@ -373,8 +374,8 @@ pub static PAD_KINDS: [PadKind; 17] = [
         family: Family::SteamController,
         vid: 0x28DE,
         pid: 0x1102,
-        version: 0x0100,
-        bcd_hid: 0x0100,
+        version: 0x0300,
+        bcd_hid: 0x0110,
         rdesc: &deck::SC_RDESC,
         input_id: 0x01,
         input_len: 64,
@@ -382,7 +383,8 @@ pub static PAD_KINDS: [PadKind; 17] = [
         manufacturer: VALVE,
         product: "Wired Controller",
         period_us: REPORT_PERIOD_US,
-        clock: Clock::PacketNumber,
+        // The host numbers its own reports, and a mirrored one keeps its pad's number.
+        clock: Clock::None,
     },
 ];
 
@@ -646,7 +648,7 @@ mod tests {
     /// The driver revision the table was last pinned at, and the table's hash then. A table
     /// change is a driver change the host must be able to see: bump `GAMEPAD_DRIVER_REV`, then
     /// pin the new pair here.
-    const PINNED: (u32, u64) = (7, 0xc2aa_7c75_66a0_5613);
+    const PINNED: (u32, u64) = (8, 0x8fd2_9fff_35e4_91c7);
 
     #[test]
     fn a_table_change_bumps_the_driver_revision() {

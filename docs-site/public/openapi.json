@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.49.0"
+    "version": "1.0.0"
   },
   "paths": {
     "/api/v1/actions": {
@@ -951,7 +951,7 @@
           "diagnostics"
         ],
         "summary": "Export a session's diagnostics",
-        "description": "One zip to attach to a bug report, under 10 MB: the host's debug log, its log files and the\nsystem's, gamescope's, the logs the device sent since the session began, the session's\nbitrate record and performance recording, the checks and the settings. `about.txt` in it says\nwhat was cut or unreadable. The file names devices, addresses and games.\n\n`session` is an `id` from `GET /session/last`. Without one the zip is about the host.",
+        "description": "One zip to attach to a bug report, under 10 MB: the host's debug log, its log files and the\nsystem's, gamescope's, the logs the device sent since the session began, the session's\nbitrate record and performance recording, the checks and the settings. `about.txt` in it says\nwhat was cut or unreadable. The file names devices, addresses and games.\n\n`session` is an `id` from `GET /session/last`. Without one the zip is about the host, with the\nlog of each seat that runs. `seat` is the profile whose seat host the session ran on, for an\n`id` from that host's own list.",
         "operationId": "exportDiagnostics",
         "parameters": [
           {
@@ -963,6 +963,15 @@
               "type": "integer",
               "format": "int64",
               "minimum": 0
+            }
+          },
+          {
+            "name": "seat",
+            "in": "query",
+            "description": "The profile whose seat host is asked",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -984,7 +993,17 @@
             }
           },
           "404": {
-            "description": "No finished session with that id",
+            "description": "No finished session, or no profile, with that id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The profile has no seat",
             "content": {
               "application/json": {
                 "schema": {
@@ -995,6 +1014,16 @@
           },
           "500": {
             "description": "Couldn't put the export together",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The seat's host doesn't answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -1967,7 +1996,7 @@
             }
           },
           "409": {
-            "description": "Another install holds the prefix",
+            "description": "Another install or removal of it is under way",
             "content": {
               "application/json": {
                 "schema": {
@@ -2172,7 +2201,7 @@
           "emulators"
         ],
         "summary": "Install an emulator",
-        "description": "Fetches the emulator through its own release channel (Flatpak on Linux, the official\nportable build on Windows), verifies it, and places it under the host's emulator prefix.\nReinstalls an existing copy. Admin lane only.",
+        "description": "Fetches the emulator through its own release channel (Flatpak on Linux, the official\nportable build on Windows), verifies it, and places it under the host's emulator prefix.\nReinstalls an existing copy. An install that takes longer than a few seconds answers 202 and\nruns on: the emulator's row in the list shows it, then its failure if it has one. Admin lane\nonly.",
         "operationId": "installEmulator",
         "parameters": [
           {
@@ -2196,6 +2225,9 @@
               }
             }
           },
+          "202": {
+            "description": "Still installing; the emulator's row in the list shows it"
+          },
           "400": {
             "description": "Not offered on this OS, or never installed by policy",
             "content": {
@@ -2216,6 +2248,16 @@
               }
             }
           },
+          "403": {
+            "description": "A Linux seat's host: the box's owner installs its emulators",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Not in the catalog",
             "content": {
@@ -2227,7 +2269,7 @@
             }
           },
           "409": {
-            "description": "Another install holds the prefix",
+            "description": "Another install or removal of it is under way",
             "content": {
               "application/json": {
                 "schema": {
@@ -2363,7 +2405,7 @@
           "emulators"
         ],
         "summary": "Remove a managed emulator",
-        "description": "Takes the release's files away and keeps the emulator's own data unless `purge` is set.\nA Flatpak is uninstalled. Grants on its folder stay until the operator forgets them.",
+        "description": "Takes the release's files away and keeps the emulator's own data unless `purge` is set.\nA Flatpak is uninstalled. Grants on its folder stay until the operator forgets them. A\nremoval that takes longer than a few seconds answers 202 and runs on: the emulator's row in\nthe list shows it, then its failure if it has one.",
         "operationId": "removeEmulator",
         "parameters": [
           {
@@ -2387,11 +2429,24 @@
           "required": true
         },
         "responses": {
+          "202": {
+            "description": "Still removing; the emulator's row in the list shows it"
+          },
           "204": {
             "description": "Removed"
           },
           "401": {
             "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A Linux seat's host: the box's owner removes its emulators",
             "content": {
               "application/json": {
                 "schema": {
@@ -2411,7 +2466,7 @@
             }
           },
           "409": {
-            "description": "Another install holds the prefix",
+            "description": "Another install or removal of it is under way",
             "content": {
               "application/json": {
                 "schema": {
@@ -2845,7 +2900,7 @@
           "events"
         ],
         "summary": "Relay an event from the box's door",
-        "description": "The door pairs and places, so `pairing.*`, `access.*`, `host.*`, `action.*` and `update.*`\nhappen there; this host's hooks run on them from here. A seat's `game.*` keeps its `seat`:\nthis host's plugins hear it, its hooks don't, and a `game.launching` with a `hold` answers\nonce the plugins that hold the stage are done. Admin lane only: the door holds this host's\ntoken. The event joins this host's bus as new.",
+        "description": "The door pairs and places, so `pairing.*`, `access.*`, `invite.*`, `host.*`, `action.*` and\n`update.*` happen there; this host's hooks run on them from here. `invite_knocks` alone, with\nno event, updates what this host's status icon shows. A seat's `game.*` keeps its `seat`:\nthis host's plugins hear it, its hooks don't, and a `game.launching` with a `hold` answers\nonce the plugins that hold the stage are done. Admin lane only: the door holds this host's\ntoken. The event joins this host's bus as new.",
         "operationId": "relayEvent",
         "requestBody": {
           "content": {
@@ -2891,7 +2946,7 @@
           "session"
         ],
         "summary": "End a launched game",
-        "description": "Ends games nobody is streaming: those waiting out the reconnect window and launches left\nrunning after their session ended (`detached` in `GET /status`). With `streaming`, also ends\ngames still on a live session; the session itself stays up (`DELETE /session` plus\n`game_on_session_end`). `app_id` narrows it to one title. A game this host started on its\nown screen (`local`) ends only when `app_id` names it. A paired device ends only games it\nlaunched, and a `local` game when it holds the launch grant and calls from this device.",
+        "description": "Ends games nobody is streaming: those waiting out the reconnect window and launches left\nrunning after their session ended (`detached` in `GET /status`). With `streaming`, also ends\ngames still on a live session; the session itself stays up (`DELETE /session` plus\n`game_on_session_end`). A game still streaming in a gamescope of its own ends only if its\nsession leaves within 10 seconds. `app_id` narrows it to one title. A game this host started\non its own screen (`local`) ends only when `app_id` names it. A paired device ends only games\nit launched, and a `local` game when it holds the launch grant and calls from this device.",
         "operationId": "endGame",
         "requestBody": {
           "content": {
@@ -3084,7 +3139,7 @@
           "session"
         ],
         "summary": "Release a seat's held launch",
-        "description": "A seat host runs no plugins, so its `game.launching` carries a `hold` token and the launch\nwaits, up to the longest plugin hold plus 10 s, for the host with the plugins to call this\nonce they are done. Admin lane only: the door, or the Windows box host, holds the token.",
+        "description": "A made seat (or any Windows seat) relays launch holds to the box's plugins, so its\n`game.launching` carries a `hold` token and the launch waits, up to the longest plugin hold\nplus 10 s, for the host with the plugins to call this once they are done. A seat on a person's\nown Linux account runs its own plugins and emits no hold token. Admin lane only: the door, or\nthe Windows box host, holds the token.",
         "operationId": "releaseGameHold",
         "parameters": [
           {
@@ -3247,7 +3302,7 @@
           "gpu"
         ],
         "summary": "Set the GPU preference",
-        "description": "`auto` = env pin else max VRAM on Windows, NVIDIA else the encode render node on Linux;\n`manual` pins capture+encode. Applies to the next session.\nAn absent preferred GPU falls back to auto rather than failing the session.",
+        "description": "`auto` = env pin else max VRAM on Windows, NVIDIA else the encode render node on Linux;\n`manual` pins capture+encode. Applies to the next session.\nAn absent preferred GPU falls back to auto rather than failing the session. A seat's host\nfollows the box's preference and refuses one of its own.",
         "operationId": "setGpuPreference",
         "requestBody": {
           "content": {
@@ -3282,6 +3337,16 @@
           },
           "401": {
             "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A seat's host: the box picks the GPU",
             "content": {
               "application/json": {
                 "schema": {
@@ -4127,6 +4192,159 @@
         "x-scope": "profile-data"
       }
     },
+    "/api/v1/library/accounts": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Launcher accounts, and the ones a profile plays as",
+        "description": "Each source whose plugin reported accounts, with the ones `as` chose; no `as` is the owner's.\nEmpty for a profile with a desktop of its own, whose own sign-in is its account. The\noperator's alone.",
+        "operationId": "getLibraryAccounts",
+        "parameters": [
+          {
+            "name": "as",
+            "in": "query",
+            "description": "Profile id; absent for the owner",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sources with accounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SourceAccounts"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`as` names no profile on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/library/accounts/{source}": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Choose the accounts a profile plays as",
+        "description": "The profile's library then lists and starts the titles of `chosen`, and those every account\nhas. The owner's choice also says which non-Steam games a seat gets. It never narrows another\nprofile's library. The operator's alone. Emits `library.changed` on a real change.",
+        "operationId": "chooseLibraryAccounts",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "The source, as `GET /library/accounts` names it",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as",
+            "in": "query",
+            "description": "Profile id; absent for the owner",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountChoice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored: every source, as `GET /library/accounts` answers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SourceAccounts"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`as` names no profile, or the source no such account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The profile has a desktop of its own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Couldn't save the choice",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
     "/api/v1/library/age-limit": {
       "get": {
         "tags": [
@@ -4195,7 +4413,7 @@
           "library"
         ],
         "summary": "Set a profile's age limit",
-        "description": "The profile's library then lists and starts only titles rated up to `limit`. The limit's own\nboard decides where it rated a title, else the strictest age another board gave. A title with\nno known rating, a launcher and a title of the profile's own are held back until allowed\n(`PUT /library/allowed/{id}`). It limits the library, not what the profile's desktop reaches.\nThe operator's alone. Emits `library.changed` on a real change.",
+        "description": "The profile's library then lists and starts only titles rated up to `limit`. The limit's own\nboard decides where it rated a title, else the strictest age another board gave. A title with\nno known rating, a launcher and a title added by hand on the profile's desktop are held back\nuntil allowed (`PUT /library/allowed/{id}`). It limits the library, not what the profile's\ndesktop reaches. The operator's alone. Emits `library.changed` on a real change.",
         "operationId": "setAgeLimit",
         "parameters": [
           {
@@ -4550,7 +4768,7 @@
           "library"
         ],
         "summary": "Create a custom title",
-        "description": "A user-curated entry. The host assigns a stable id, returned in the body. On a seat host it is\nthat host's own title, under an `own:` id, kept in its own config folder and run as its\naccount; the box lists its name and picture for the seat's profile. On a profile that uses an\nexisting account only that person adds one, from their own session.",
+        "description": "A user-curated entry. The host assigns a stable id, returned in the body. On a seat host it is\nthat host's own title, under an `own:` id, kept in its own config folder and run as its\naccount; the box lists its name, details and picture for the seat's profile. On a profile that\nuses an existing account only that person adds one, from their own session.",
         "operationId": "createCustomGame",
         "requestBody": {
           "content": {
@@ -6033,7 +6251,7 @@
           "library"
         ],
         "summary": "A seat host's own titles, as the box may see them",
-        "description": "The custom entries this seat host keeps in its own config folder, each by its `own:` id,\ntitle, platform and art: never how it starts. A cover on its disk goes as this host's art path\nfor it, never the file's. The box asks when the seat's library changes and when the seat comes\nup, and lists them for the seat's profile. A host that keeps none answers an empty list.",
+        "description": "The custom entries this seat host keeps in its own config folder, each by its `own:` id,\ntitle, art and details such as its publisher and age ratings: never how it starts. A cover on\nits disk goes as this host's art path for it, never the file's. An answer over 2 MiB leaves the\ndescriptions out. The box asks when the seat's library changes and when the seat comes\nup, and lists them for the seat's profile. A host that keeps none answers an empty list.",
         "operationId": "listOwnTitles",
         "responses": {
           "200": {
@@ -6067,7 +6285,7 @@
           "library"
         ],
         "summary": "Store a seat's own titles for its profile",
-        "description": "What a seat host's `GET /library/own` answered, for the profile `as` names, on the host that\nwrites the library: the door hands it here, and a Windows box stores its seats' itself. Rows\nare checked as an Art & Metadata source's are: a row with a bad id or title, a cover that is\nneither `http(s)` nor the seat's art path for that slot, and a bad platform are dropped. An\nanswer that isn't a list, lists more than 500 or names an id twice is refused, and the stored\ntitles stay. Emits `library.changed` on a change.",
+        "description": "What a seat host's `GET /library/own` answered, for the profile `as` names, on the host that\nwrites the library: the door hands it here, and a Windows box stores its seats' itself. Rows\nare checked as an Art & Metadata source's are: a row with a bad id or title, a cover that is\nneither `http(s)` nor the seat's art path for that slot, and a bad detail are dropped. An\nanswer that isn't a list, lists more than 500 or names an id twice is refused, and the stored\ntitles stay. Emits `library.changed` on a change.",
         "operationId": "storeOwnTitles",
         "parameters": [
           {
@@ -6549,6 +6767,83 @@
           },
           "401": {
             "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Couldn't save the catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "profile-exec"
+      }
+    },
+    "/api/v1/library/provider/{provider}/accounts": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Report a launcher's accounts",
+        "description": "The whole list, not a delta. The console offers them per profile, and an entry of `PUT\n/library/provider/{provider}` names the ones it belongs to in `accounts` and the ones that\nhide it in `hidden_by`. Send it before the entries. Emits `library.changed` on a change.",
+        "operationId": "reportProviderAccounts",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "The provider id ([a-z0-9._-], `manual` reserved)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderAccountsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Stored"
+          },
+          "400": {
+            "description": "Invalid provider id or payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A plugin reported another plugin's accounts",
             "content": {
               "application/json": {
                 "schema": {
@@ -9081,7 +9376,7 @@
           "profiles"
         ],
         "summary": "List the controllers plugged into this PC",
-        "description": "Every game controller plugged into the PC that can be given to a profile, and every one a\nprofile holds, plugged in or not. A keyboard, a mouse or any other device is never listed.\nA host that can't give controllers away answers `supported: false`. Admin lane only.",
+        "description": "Every game controller plugged into the PC or connected to it over Bluetooth that can be given\nto a profile, and every one a profile holds, connected or not. A keyboard, a mouse or any\nother device is never listed.\nA host that can't give controllers away answers `supported: false`. Admin lane only.",
         "operationId": "listDeskPads",
         "responses": {
           "200": {
@@ -9124,7 +9419,7 @@
           "profiles"
         ],
         "summary": "Give a controller to a profile, or back to this PC",
-        "description": "With a profile: only that profile's seat sees the controller, from its next start or at once\nwhen it runs, and this PC's own desktop and every other seat stop seeing it. With `null`: it\nplays at this PC's desktop again. Either way the controller reconnects once. A controller a\nprofile holds stays that profile's while it is unplugged; giving one away needs it plugged\nin. Answers the list as it is after. Admin lane only.",
+        "description": "With a profile: only that profile's seat sees the controller, from its next start or at once\nwhen it runs, and this PC's own desktop and every other seat stop seeing it. With `null`: it\nplays at this PC's desktop again. Either way the controller reconnects once. A controller a\nprofile holds stays that profile's while it is unplugged or off; giving one away needs it\nplugged in or connected. Answers the list as it is after. Admin lane only.",
         "operationId": "setDeskPadHolder",
         "parameters": [
           {
@@ -10869,7 +11164,19 @@
           {
             "name": "reason",
             "in": "query",
-            "description": "Why the host stops. `power` closes every session the way a power action does, so clients\nread that the host is going down; the box's door sends it to its seat hosts. A host that\npredates it, and any other value, stop plainly.",
+            "description": "Why the host stops. `power` closes every session the way a power action does, so clients\nread that the host is going down. `taken` ends them as a steal does: another device took\nthis seat over, and the desktop and its game stay. The box's door sends both to its seat\nhosts. A host that predates them, and any other value, stop plainly.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "by",
+            "in": "query",
+            "description": "With `taken`, the fingerprint of the device that took the seat over, absent for one that\nhas none. This host reads the device's name in its own pairing store and tells it to\neach device whose stream ends.",
             "required": false,
             "schema": {
               "type": [
@@ -12853,7 +13160,7 @@
     "schemas": {
       "AccessFailure": {
         "type": "object",
-        "description": "An install a row asked for that did not land, until the row's next try.",
+        "description": "An install a row asked for that did not land, until the row's next try or until another\ninstall of the same thing lands.",
         "required": [
           "path",
           "error"
@@ -12989,6 +13296,30 @@
             "minimum": 0
           }
         }
+      },
+      "AccountChoice": {
+        "type": "object",
+        "required": [
+          "chosen"
+        ],
+        "properties": {
+          "chosen": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The account ids to play as; empty shows every account's titles.",
+            "uniqueItems": true
+          }
+        }
+      },
+      "AccountStanding": {
+        "type": "string",
+        "description": "Why the accounts of the profile in view leave a title out.",
+        "enum": [
+          "other",
+          "hidden"
+        ]
       },
       "ActionInfo": {
         "type": "object",
@@ -13126,7 +13457,7 @@
               "string",
               "null"
             ],
-            "description": "On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it."
+            "description": "To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy\nreaches it. Absent for a row of the host that answers."
           },
           "session_id": {
             "type": "integer",
@@ -13788,7 +14119,7 @@
           },
           "id": {
             "type": "string",
-            "description": "Stable id (`kwin` | `gamescope` | `mutter` | `wlroots` | `hyprland` | `niri` | `umbriel` | `mango`);\npass to `--compositor`."
+            "description": "Stable id (`kwin` | `gamescope` | `mutter` | `wlroots` | `hyprland` | `niri` | `umbriel` | `mango` |\n`aqueous`); pass to `--compositor`."
           },
           "label": {
             "type": "string"
@@ -14605,7 +14936,7 @@
               "string",
               "null"
             ],
-            "description": "On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it."
+            "description": "To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy\nreaches it. Absent for a row of the host that answers."
           },
           "shared_pad_slot": {
             "type": "integer",
@@ -14679,6 +15010,9 @@
       },
       "CustomEntry": {
         "allOf": [
+          {
+            "$ref": "#/components/schemas/TitleAccounts"
+          },
           {
             "$ref": "#/components/schemas/GameMeta"
           },
@@ -14981,16 +15315,21 @@
       },
       "DeskPad": {
         "type": "object",
-        "description": "A game controller plugged into this PC, or one a profile holds.",
+        "description": "A game controller plugged into this PC or connected over Bluetooth, or one a profile holds.",
         "required": [
           "key",
           "name",
           "vendor_id",
           "product_id",
+          "bluetooth",
           "present",
           "state"
         ],
         "properties": {
+          "bluetooth": {
+            "type": "boolean",
+            "description": "Connected over Bluetooth, with no cable or receiver."
+          },
           "key": {
             "type": "string",
             "description": "Names the controller in `PUT /profiles/pads/{key}`. Stable across a replug and a restart.",
@@ -15011,7 +15350,7 @@
           },
           "present": {
             "type": "boolean",
-            "description": "Plugged in now. A controller a profile holds stays listed while it is unplugged."
+            "description": "Plugged in or connected now. A controller a profile holds stays listed while it isn't."
           },
           "product_id": {
             "type": "integer",
@@ -15772,6 +16111,17 @@
           "home"
         ],
         "properties": {
+          "change": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccessWalk",
+                "description": "The install under way, whether the operator or a plugin's request started it, or the\nremoval under way."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "detected": {
             "type": "array",
             "items": {
@@ -15784,6 +16134,13 @@
           },
           "id": {
             "type": "string"
+          },
+          "install_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the operator's last install did not land, until the next try."
           },
           "managed": {
             "oneOf": [
@@ -15808,6 +16165,17 @@
               "type": "string"
             },
             "description": "Platform ids the emulator plays."
+          },
+          "purgeable": {
+            "type": "boolean",
+            "description": "Whether removing the managed copy can delete its settings and saves too. `false` when they\naren't this account's alone, as with one save folder for every seat on Windows."
+          },
+          "remove_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the operator's last removal failed, until the next try."
           }
         }
       },
@@ -16049,7 +16417,7 @@
               },
               "hold": {
                 "type": "string",
-                "description": "On a seat host, which runs no plugins: the launch also waits for the host with the\nplugins to `POST /game/holds/{hold}/release`. Absent everywhere else."
+                "description": "On a made seat, or on a Windows seat, whose launches wait for the box's plugins: the\nlaunch also waits for the host with the plugins to `POST /game/holds/{hold}/release`.\nAbsent everywhere else, including a seat on a person's own Linux account."
               },
               "kind": {
                 "type": "string",
@@ -16270,6 +16638,25 @@
           },
           {
             "type": "object",
+            "description": "A listed device tried to connect with a P-256 key, which this host no longer accepts. Its\napp needs an update, or it pairs again. Once a device until the host restarts.",
+            "required": [
+              "device",
+              "kind"
+            ],
+            "properties": {
+              "device": {
+                "$ref": "#/components/schemas/DeviceRef"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "access.refused"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "A device asks to be let in through a friend invite, once per device and invite. Its name,\nits platform and its fingerprint are its own claims until a handshake proves them.",
             "required": [
               "device",
@@ -16463,7 +16850,7 @@
               },
               "state": {
                 "type": "string",
-                "description": "The download's state, or `removed` after an uninstall."
+                "description": "The download's state, or `removed` after an uninstall. On a seat's host `wanted`: a\nlaunch there waits for the box to download the title."
               },
               "title": {
                 "type": "string"
@@ -16776,6 +17163,12 @@
                 "propertyNames": {
                   "type": "string"
                 }
+              },
+              "first_seen_unix_ms": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Unix ms this host first listed the title, kept when it leaves and returns. 0 for one\nlisted before the host kept the time. Absent on the Game Mode tile.",
+                "minimum": 0
               },
               "icon": {
                 "type": [
@@ -17824,12 +18217,16 @@
             ],
             "description": "Whether hooks and prep steps marked `elevated` run as administrator: `true` once an\nadministrator ran `punktfunk-host hooks elevated on` here. `null` where commands can't\nelevate (every OS but Windows), and for every lane but the admin one."
           },
+          "encoder": {
+            "type": "string",
+            "description": "The encoder of the running session, else of the last one since the host started, such as\n`nvenc`, `vaapi-native` or `software`. Absent before the first."
+          },
           "fingerprint": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Hex SHA-256 of this host's leaf certificate — what a client pins. Public by\nconstruction: every client reads it off the handshake. Carried here so a connect link\ncan name it, and a first connect over an untrusted path is verified rather than blind.\n`null` only if the identity could not be parsed.",
+            "description": "Hex SHA-256 of this host's P-256 certificate, the name its clients save it under.\nCarried here so a connect link can name the host. `null` only if the identity could not\nbe parsed.",
             "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
           },
           "gamestream": {
@@ -17840,6 +18237,10 @@
             "type": "string",
             "description": "GFE version advertised to Moonlight clients."
           },
+          "gpu": {
+            "type": "string",
+            "description": "Name of the GPU: the one a running session encodes on, else the one the next opens on.\nAbsent on a door and on a box with none."
+          },
           "hostname": {
             "type": "string"
           },
@@ -17849,7 +18250,7 @@
           },
           "local_play": {
             "type": "boolean",
-            "description": "This host has a screen of its own and starts games there for a client on the same\ndevice (`POST /game/launch`). `false` on a seat and on the door."
+            "description": "This host starts games on a screen of its own for a client on the same device\n(`POST /game/launch`). A door says so too: the owner's host takes that launch, and names\nits own reason when it has no screen. `false` on a seat."
           },
           "os": {
             "type": "string",
@@ -17863,6 +18264,14 @@
           },
           "ports": {
             "$ref": "#/components/schemas/PortMap"
+          },
+          "pq_fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hex SHA-256 of this host's ML-DSA-87 certificate, which an app holds the host to on every\nconnection. Public by construction: every client reads it off the handshake. A connect\nlink carries it, so a first connect over an untrusted path is verified rather than blind.\n`null` only if the identity could not be parsed.",
+            "example": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
           },
           "uniqueid": {
             "type": "string",
@@ -18001,6 +18410,34 @@
               "$ref": "#/components/schemas/ImportUnit"
             },
             "description": "Rows of one name go to the first of their kinds with a place for it."
+          }
+        }
+      },
+      "InUse": {
+        "type": "object",
+        "description": "Who uses a profile's seat, and whether the asking device may take it over.",
+        "required": [
+          "by",
+          "last_used_s",
+          "may_take"
+        ],
+        "properties": {
+          "by": {
+            "$ref": "#/components/schemas/UsedBy"
+          },
+          "last_used_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds since the seat's last input. `null` when its host doesn't say.",
+            "example": 720,
+            "minimum": 0
+          },
+          "may_take": {
+            "type": "boolean",
+            "description": "The asking device may ask its person whether to play there instead, and connect with\n`take_over` once they agree. Without that a connect is refused."
           }
         }
       },
@@ -18317,6 +18754,8 @@
           "platform",
           "code",
           "state",
+          "grants",
+          "shares_screen",
           "first_unix"
         ],
         "properties": {
@@ -18330,6 +18769,12 @@
             "format": "int64",
             "description": "When it first knocked, in host unix seconds."
           },
+          "grants": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The `GRANT_*` mask it has once you approve: the invite's, or its own when it was paired by\nhand.",
+            "minimum": 0
+          },
           "id": {
             "type": "string",
             "description": "The host's name for this request. It stays while the device keeps knocking.",
@@ -18341,6 +18786,10 @@
           "platform": {
             "type": "string",
             "example": "ios"
+          },
+          "shares_screen": {
+            "type": "boolean",
+            "description": "Whether it then shares your screen, by the same rule."
           },
           "state": {
             "$ref": "#/components/schemas/KnockState"
@@ -18667,6 +19116,25 @@
           "host",
           "steam"
         ]
+      },
+      "LauncherAccount": {
+        "type": "object",
+        "description": "One account a plugin's launcher knows on this host.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The launcher's own stable id for it.",
+            "example": "76561"
+          },
+          "name": {
+            "type": "string",
+            "description": "What the console calls it."
+          }
+        }
       },
       "Layer": {
         "type": "string",
@@ -19003,14 +19471,14 @@
         "properties": {
           "audio_streaming": {
             "type": "boolean",
-            "description": "True while audio is streaming on either plane (same rule as `video_streaming`)."
+            "description": "True while audio is streaming (same rule as `video_streaming`)."
           },
           "client_name": {
             "type": [
               "string",
               "null"
             ],
-            "description": "First live session's display name (trust-store, else connect-time). `null` when idle or\nnameless."
+            "description": "First live session's display name (trust-store, else connect-time), else a seat's. `null`\nwhen idle or nameless."
           },
           "conflicts": {
             "type": "array",
@@ -19024,7 +19492,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Compact labels (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes."
+            "description": "Compact labels, the seats' games included (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes."
           },
           "invite_knocks": {
             "type": "integer",
@@ -19064,7 +19532,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SessionInfo",
-                "description": "GameStream launch if present, else the first live native session. `null` when idle."
+                "description": "GameStream launch if present, else the first live native session, else a seat's. `null`\nwhen idle."
               },
               {
                 "type": "null"
@@ -19084,7 +19552,7 @@
           },
           "video_streaming": {
             "type": "boolean",
-            "description": "Video streaming on either plane. The GameStream flag alone misses native sessions."
+            "description": "Video streaming on either plane or on a seat. The GameStream flag alone misses native\nsessions."
           }
         }
       },
@@ -19460,7 +19928,7 @@
           },
           "key_algorithm": {
             "type": "string",
-            "description": "The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A\ndevice on `p256` moves off it on its next connect from an app or page of 0.49 or newer;\none that has not moved by 1.0.0 pairs again. Always sent; a host before 0.49 sends none.",
+            "description": "The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A\nhost of 1.0 or newer refuses a device on `p256`, which pairs again. Always sent; a host\nbefore 0.49 sends none.",
             "example": "mldsa87"
           },
           "last_seen_unix": {
@@ -19766,11 +20234,29 @@
           {
             "type": "object",
             "properties": {
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The names of the launcher accounts the title belongs to. Absent when every account on this\nhost has it."
+              },
               "age_limit": {
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/AgeStanding",
                     "description": "With a profile in view that has an age limit: `held` back by it, or `allowed` past it.\nAbsent for a title within the limit."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "by_account": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AccountStanding",
+                    "description": "Why the accounts the profile in view plays as leave the title out. Absent when it shows."
                   },
                   {
                     "type": "null"
@@ -20000,33 +20486,53 @@
         }
       },
       "OwnTitle": {
-        "type": "object",
-        "description": "One of a profile's own titles as its seat host publishes it to the box: what a shelf shows,\nnever what starts it. Built field by field, so a field added to [`CustomEntry`] stays on the\nseat until it is added here.",
-        "required": [
-          "id",
-          "title"
-        ],
-        "properties": {
-          "art": {
-            "$ref": "#/components/schemas/Artwork",
-            "description": "An `http(s)` URL, or for a cover on the seat's disk the seat's own art path: the box asks\nthe seat's host for that one."
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GameMeta"
           },
-          "id": {
-            "type": "string",
-            "description": "`own:` and 12 lowercase hex, minted by the seat host.",
-            "example": "own:3f9a0c1b2d4e"
-          },
-          "platform": {
-            "type": [
-              "string",
-              "null"
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "title"
             ],
-            "example": "PC"
-          },
-          "title": {
-            "type": "string"
+            "properties": {
+              "art": {
+                "$ref": "#/components/schemas/Artwork",
+                "description": "An `http(s)` URL, or for a cover on the seat's disk the seat's own art path: the box asks\nthe seat's host for that one."
+              },
+              "id": {
+                "type": "string",
+                "description": "`own:` and 12 lowercase hex, minted by the seat host.",
+                "example": "own:3f9a0c1b2d4e"
+              },
+              "ids": {
+                "type": "object",
+                "description": "Its ids in the stores (`steam`, `gog`, `epic`), by which an Art & Metadata source on the box\nfinds the game.",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "role": {
+                "$ref": "#/components/schemas/GameRole"
+              },
+              "start": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "A hash of the plugin that found the title and how it starts. The box leaves the title out\nbeside one of its own with the same hash. Absent for a title added by hand."
+              },
+              "title": {
+                "type": "string"
+              }
+            }
           }
-        }
+        ],
+        "description": "One of a profile's own titles as its seat host publishes it to the box: what a shelf shows,\nnever what starts it. A field added to [`CustomEntry`] stays on the seat until it is added\nhere; one added to [`GameMeta`] leaves it."
       },
       "PadFrame": {
         "type": "object",
@@ -21337,8 +21843,26 @@
           }
         }
       },
+      "ProviderAccountsInput": {
+        "type": "object",
+        "required": [
+          "accounts"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LauncherAccount"
+            },
+            "description": "Every account the launcher knows on this host. At most 32; a row with a bad or repeated id\nis dropped."
+          }
+        }
+      },
       "ProviderEntryInput": {
         "allOf": [
+          {
+            "$ref": "#/components/schemas/TitleAccounts"
+          },
           {
             "$ref": "#/components/schemas/GameMeta"
           },
@@ -21497,13 +22021,22 @@
       "RelayedEvent": {
         "type": "object",
         "description": "One event as another host's `GET /events` framed it. Wrapped, because a tagged union is no\nrequest body for every client generator.",
-        "required": [
-          "event"
-        ],
         "properties": {
           "event": {
-            "type": "object",
+            "type": [
+              "object",
+              "null"
+            ],
             "description": "A `HostEvent`, as the `data:` of one frame."
+          },
+          "invite_knocks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How many devices wait at the door's friend invites, for this host's status icon.",
+            "minimum": 0
           }
         }
       },
@@ -21583,7 +22116,7 @@
         "properties": {
           "purge": {
             "type": "boolean",
-            "description": "Also delete the emulator's own data (config, saves)."
+            "description": "Also delete the emulator's own data (config, saves). Refused, with nothing removed, for\nan emulator whose row says `purgeable: false`."
           }
         }
       },
@@ -21703,6 +22236,12 @@
             "type": "integer",
             "format": "int32",
             "description": "The calling device's live access grants (`GRANT_*` bits); 0 once expired. Absent for\nthe operator, who may do everything.",
+            "minimum": 0
+          },
+          "last_input_s": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since a device last sent input to this host, a stream's start counted as one.\nAbsent before the first, and to a paired device.",
             "minimum": 0
           },
           "native_paired_clients": {
@@ -22107,6 +22646,10 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "in_use": {
+            "$ref": "#/components/schemas/InUse",
+            "description": "Who uses it, other than the asking device. Absent when nobody does."
           },
           "kind": {
             "$ref": "#/components/schemas/SeatKind",
@@ -22567,7 +23110,7 @@
               "string",
               "null"
             ],
-            "description": "On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it."
+            "description": "To the operator, for a row of a seat: the profile whose seat host runs it, whose proxy\nreaches it. Absent for a row of the host that answers."
           },
           "shared_pad_slot": {
             "type": "integer",
@@ -23057,6 +23600,39 @@
           "added",
           "key"
         ]
+      },
+      "SourceAccounts": {
+        "type": "object",
+        "description": "One source's accounts and the ones the profile in view plays as.",
+        "required": [
+          "source",
+          "label",
+          "accounts",
+          "chosen"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LauncherAccount"
+            }
+          },
+          "chosen": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The chosen account ids. Empty: every account's titles show."
+          },
+          "label": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "The plugin that reported them.",
+            "example": "steam"
+          }
+        }
       },
       "SourceInput": {
         "type": "object",
@@ -23597,6 +24173,28 @@
           }
         }
       },
+      "TitleAccounts": {
+        "type": "object",
+        "description": "Whose a title is, in the ids its plugin reports. Empty on both: every account's. Only a\nprovider sets them, and a bad id is dropped.",
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The accounts the title belongs to. Absent: all of them.",
+            "uniqueItems": true
+          },
+          "hidden_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The accounts that hide the title in the launcher.",
+            "uniqueItems": true
+          }
+        }
+      },
       "TokenGrant": {
         "type": "object",
         "required": [
@@ -23741,13 +24339,19 @@
         "type": "object",
         "description": "`POST /profiles/{id}/unlock-challenge`: `seat` for a profile on a person's own Linux account,\n`profile` for a locked one, never both.",
         "required": [
-          "challenge"
+          "challenge",
+          "device"
         ],
         "properties": {
           "challenge": {
             "type": "string",
             "description": "32 random bytes, lowercase hex: good for one proof within two minutes.",
             "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          },
+          "device": {
+            "type": "string",
+            "description": "The fingerprint this host knows the calling device by, 64 lowercase hex characters, as\nthe signed message names the device. It is that of the certificate the device paired\nwith, which isn't the one it calls with once it moved to ML-DSA-87.",
+            "example": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
           },
           "profile": {
             "type": "string",
@@ -24064,6 +24668,14 @@
             "description": "One-click apply is possible but not opted in — command to run\n(Linux: join `punktfunk-update`)."
           }
         }
+      },
+      "UsedBy": {
+        "type": "string",
+        "description": "A client that doesn't know a word reads the seat as in use and asks nothing.",
+        "enum": [
+          "device",
+          "desk"
+        ]
       },
       "WebTransportInfo": {
         "type": "object",

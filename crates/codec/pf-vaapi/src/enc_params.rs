@@ -122,7 +122,8 @@ pub struct SessionParams {
     /// Long-term slots the session keeps — how far back a recovery anchor can be.
     /// The SPS declares one more: the room a decoder needs for the short-term
     /// placeholder it makes for a lost picture (8.2.5.3), or the recovery it was
-    /// kept for fails to store.
+    /// kept for fails to store. One slot is a client that holds one reference: that
+    /// is all the SPS declares, and the H.264 reference is the short-term one before.
     pub slots: u8,
     /// The reorder bound this stream actually uses. Zero for the low-delay P-only
     /// shape every punktfunk host emits.
@@ -167,7 +168,7 @@ impl SessionParams {
             .chroma_format_idc(1)
             .bit_depth_luma(8)
             .bit_depth_chroma(8)
-            .max_num_ref_frames(self.slots + 1)
+            .max_num_ref_frames(self.slots + u8::from(self.slots > 1))
             .frame_mbs_only_flag(true)
             .direct_8x8_inference_flag(true)
             // Type 2 is display order == decode order, which is what a P-only
@@ -403,7 +404,8 @@ pub fn packed_parameter_sets(sps: &Sps, pps: &Pps) -> (Vec<u8>, Vec<u8>) {
 /// Every picture is a reference and every reference is long-term, in a slot: the
 /// `LongTermFrameIdx` it is marked into. A P picture names its reference by slot,
 /// so a recovery anchor stays addressable however many pictures were lost between
-/// — `frame_num` arithmetic never enters it.
+/// — `frame_num` arithmetic never enters it. With one slot nothing is addressed: each
+/// picture is short-term and the next predicts from it.
 #[derive(Clone, Copy, Debug)]
 pub struct PictureSlice {
     pub is_idr: bool,
@@ -462,6 +464,7 @@ pub fn packed_slice_header(
         "an IDR is long-term index 0"
     );
     debug_assert!(slice.is_idr || slice.reference_slot.is_some());
+    let long_term = slice.max_slots > 1;
     let mut buf = Vec::new();
     let write = |w: &mut NaluWriter<&mut Vec<u8>>| -> NaluWriterResult<()> {
         if slice.is_idr {
@@ -481,19 +484,23 @@ pub fn packed_slice_header(
         } else {
             w.write_f(1, 1u32)?; // num_ref_idx_active_override_flag
             w.write_ue(0u32)?; // num_ref_idx_l0_active_minus1: one reference
-                               // The list starts as every long-term picture by index; put ours first.
-            w.write_f(1, 1u32)?; // ref_pic_list_modification_flag_l0
-            w.write_ue(2u32)?; // modification_of_pic_nums_idc: long_term_pic_num
-            w.write_ue(u32::from(slice.reference_slot.unwrap_or(0)))?;
-            w.write_ue(3u32)?; // end of modifications
+            w.write_f(1, u32::from(long_term))?; // ref_pic_list_modification_flag_l0
+            if long_term {
+                // The list starts as every long-term picture by index; put ours first.
+                w.write_ue(2u32)?; // modification_of_pic_nums_idc: long_term_pic_num
+                w.write_ue(u32::from(slice.reference_slot.unwrap_or(0)))?;
+                w.write_ue(3u32)?; // end of modifications
+            }
         }
         // dec_ref_pic_marking: this picture becomes the long-term reference in its
-        // slot, replacing whatever held it.
+        // slot, replacing whatever held it. A short-term one replaces the oldest unasked.
         if slice.is_idr {
             w.write_f(1, 0u32)?; // no_output_of_prior_pics_flag
-            w.write_f(1, 1u32)?; // long_term_reference_flag: LongTermFrameIdx 0
+            w.write_f(1, u32::from(long_term))?; // long_term_reference_flag: LongTermFrameIdx 0
         } else {
-            w.write_f(1, 1u32)?; // adaptive_ref_pic_marking_mode_flag
+            w.write_f(1, u32::from(long_term))?; // adaptive_ref_pic_marking_mode_flag
+        }
+        if long_term && !slice.is_idr {
             w.write_ue(4u32)?; // MMCO 4: max_long_term_frame_idx_plus1
             w.write_ue(u32::from(slice.max_slots))?;
             w.write_ue(6u32)?; // MMCO 6: mark the current picture long-term
@@ -832,6 +839,42 @@ mod tests {
         assert_eq!(ops, vec![(4, 4), (6, 2)]);
         assert_eq!(bits, driver_bits(&header));
         assert_ne!(bits % 8, 0, "this header is not byte-aligned, by design");
+    }
+
+    /// One slot is a client that holds one reference: the SPS says so, and no slice asks for a
+    /// long-term picture or for another order.
+    #[test]
+    fn one_slot_is_one_plain_reference() {
+        let mut p = params();
+        p.slots = 1;
+        let sps = p.sps();
+        let pps = p.pps(Rc::clone(&sps));
+        assert_eq!(sps.max_num_ref_frames, 1);
+        assert_eq!(sps.vui_parameters.max_dec_frame_buffering, 1);
+        let idr = PictureSlice {
+            is_idr: true,
+            frame_num: 0,
+            idr_pic_id: 1,
+            slot: 0,
+            max_slots: 1,
+            reference_slot: None,
+        };
+        let next = PictureSlice {
+            is_idr: false,
+            frame_num: 7,
+            reference_slot: Some(0),
+            ..idr
+        };
+        for picture in [idr, next] {
+            let (bytes, bits) = packed_slice_header(&sps, &pps, picture, 0);
+            let header = parse_slice(&p, &bytes);
+            assert_eq!(header.frame_num, picture.frame_num);
+            assert!(!header.ref_pic_list_modification_flag_l0);
+            let marking = &header.dec_ref_pic_marking;
+            assert!(!marking.long_term_reference_flag);
+            assert!(!marking.adaptive_ref_pic_marking_mode_flag);
+            assert_eq!(bits, driver_bits(&header));
+        }
     }
 
     /// 15 bytes is the longest escaped header iHD can count. A longer one loses its emulation

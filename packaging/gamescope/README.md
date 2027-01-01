@@ -58,6 +58,11 @@ The patches here add the missing half, and nothing else. See
 | `0065-rendervulkan-ask-for-high-not-realtime-queues-on-NVI.patch` | With `CAP_SYS_NICE` gamescope asks for realtime GPU queues. When a second process opens realtime queues on NVIDIA, the driver can fault (Xid 51) and refuse every new Vulkan device until the GPU is reset. A seat's gamescope beside the owner's Game Mode is that second process. On NVIDIA the queues ask for high priority; other vendors keep realtime. |
 | `0066-rendervulkan-filter-a-picture-larger-than-the-captur.patch` | A game that renders above the output size, through Steam's per-game resolution or `-w`/`-h`, goes through two Lanczos-3 passes in the capture, the kernel the host's encoders and the clients shrink with. The blit takes one tap per pixel, so at half size it shows one texel of four, with jagged lines and text. Automatic; the Nearest and Pixel filters keep hard texels | **Yes** — but `vulkan_composite`, which paints a real screen, would need it too |
 | `0067-steamcompmgr-let-a-client-keep-the-X-focus-on-its-ow.patch` | The FocusOut handler takes the X focus back when it leaves the keyboard target's window, and counts a menu of that same window as elsewhere. Steam's desktop client focuses each menu as it maps and closes one that loses focus, so its menus closed at once. The focus now stays on an override-redirect window of the same app and is taken back when the menu closes. Overlays, `GAMESCOPE_NO_FOCUS` windows (`0008`) and Proton's windows (`_WINE_HWND_STYLE`) keep upstream's rule | **Yes** — any client that focuses its own menus is affected |
+| `0068-pipewire-paint-a-first-frame-for-a-consumer-that-att.patch` | The capture pushes a frame when a commit it shows changed since its last push, whoever that push went to. A host that came back to a kept session whose app stood still got no frame, took the display for dead and closed it, and the app with it. Each start of a stream now repaints once | **Yes** — upstream keeps the same memory across consumers |
+| `0069-wlserver-scroll-at-the-pointer-after-Steam-s-cursor-.patch` | gamescope tells Steam the pointer is in the corner of its window when the cursor hides, so a scroll without a motion landed there and moved nothing. A wheel turn over Steam now gives it the real position first and shows the cursor, and scrolling keeps a visible cursor from hiding. A cursor hidden over a game stays hidden | **Yes** — upstream sends the wheel to that corner too |
+| `0070-shaders-average-P010-capture-chroma-as-light.patch` | The P010 passes averaged a chroma sample's taps as the codes the composite holds. The mean of two PQ codes is far darker than the mean of their light, so thin coloured detail in an HDR stream lost its colour and coloured text got fringes. The taps are now decoded, averaged and encoded once, as the NV12 passes do through their sRGB view. The curve is the composite's own: PQ for HDR, sRGB for 10-bit SDR. A flat area keeps its codes | **Yes** — with `0015`, whose pass it corrects |
+| `0071-rendervulkan-centre-BT.709-capture-chroma-on-the-mid.patch` | The BT.709 capture matrices centred chroma on 0.5, half a code below the neutral code: a grey in an SDR stream came out with a chroma of 127 or 128 as the driver rounds, and 127 decodes slightly green. The centre is now code 128, and 512 for 10-bit SDR at full range, which gets a matrix of its own | **Yes** — any consumer of the NV12 capture gets the same half code |
+| `0072-steamcompmgr-space-the-frames-of-a-game-the-limiter-.patch` | Since `0059` a frame-limited game is latched when its frame is ready, one render time after the limiter started it. With no refresh grid, as on the headless output with adaptive sync, a render time that varies from frame to frame became the interval between frames: 7 to 15 ms at a 60 fps limit gave intervals of 8 to 25 ms, and a client shows them as they come. The layer tells the compositor when each paced frame is due: one cycle after the limiter let it start, which is the last present's release or the release of the present the game waited for. The compositor learns how long before that time a frame is ready and latches each no sooner than the eighth latest of the last 64 were. No latch falls in the last eighth of the cycle, so a game that waits for presentation starts its next frame on time, and no frame waits a cycle. A steady game is held a fraction of a millisecond, and a frame that is not ready when it is due not at all. On a refresh grid the request is ignored | **No** — needs `0059` |
 
 ### Why the headless patch matters
 
@@ -190,10 +195,14 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr54` | …and a shown mangoapp no longer adds frames to the capture; on `+pfhdr53` each game frame goes out twice, up to the client's refresh rate, and a VRR client cannot follow the game (no new capability) |
 | `+pfhdr55` | …and a game that renders above the output size is filtered down in the capture; `+pfhdr54` takes one sample per pixel, with jagged lines and text (no new capability) |
 | `+pfhdr56` | …and a client keeps the X keyboard focus on its own menu; on `+pfhdr55` the menus of Steam's desktop window close as they open (no new capability) |
+| `+pfhdr57` | …and a capture that attaches again gets a frame of a window that stands still; on `+pfhdr56` a host coming back to a kept display could close the app in it (no new capability) |
+| `+pfhdr58` | …and a scroll over Steam's interface reaches the page under the pointer after the cursor hid; on `+pfhdr57` it stops until the pointer moves (no new capability) |
+| `+pfhdr59` | …and P010 chroma averages light, and a grey in a BT.709 capture is neutral; on `+pfhdr58` coloured text in an HDR stream has fringes and an SDR grey can turn slightly green (no new capability) |
+| `+pfhdr60` | …and a frame-limited game is shown at even intervals when its render time varies; on `+pfhdr59` a 60 fps limit can show intervals of 8 to 25 ms (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.3.pfhdr56-1`; its build checks the complete upstream version and capability level.
+`3.17.3.pfhdr60-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 The stamp is in `0005` alone: edit its `version_tag` line and add the level's comment line there.
@@ -398,6 +407,19 @@ waiting, at 200 fps under a 120 Hz limit. It needs a C++ compiler and no GPU. A 
 sh "$PF/packaging/gamescope/check-present-pace.sh" /path/to/patched/gamescope
 ```
 
+### Paced latch regression
+
+`check-paced-latch.sh` runs the WSI layer's limiter clock and the compositor's latch together,
+both cut from a patched gamescope tree, on made-up render times at a 60 and a 120 fps limit:
+games that do not wait for presentation, and games that wait with a frame latency of 1 and 3.
+It fails when a varied render time still shows as uneven intervals, when a steady game is held,
+when a frame waits a cycle, or when the latch slows a game that runs near the limit. It needs a
+C++ compiler and no GPU. A tree below `+pfhdr60` has no such latch and fails at once.
+
+```sh
+sh "$PF/packaging/gamescope/check-paced-latch.sh" /path/to/patched/gamescope
+```
+
 ### Overlay capture rate regression
 
 `check-overlay-capture-rate.sh` captures a 40 fps game with mangoapp hidden, then shown, then stops
@@ -465,6 +487,45 @@ PATH="$STAGE/usr/lib/punktfunk/gamescope:$PATH" "$STAGE/usr/bin/punktfunk-gamesc
 
 Every build without `0067` fails it, those on upstream 3.17.0 included. Run it five times after a
 rebase: the switches are a race, and one run can miss a loss.
+
+### Capture reattach regression
+
+`check-capture-reattach.py` maps a window that never draws again, then lets five readers in turn
+take one frame from the capture node. Its last line is `FAIL` when a reader gets none within
+2.5 s, `ok` otherwise. It needs python-xlib, `pw-dump` and GStreamer's `pipewiresrc`, and runs as
+the child of a headless gamescope:
+
+```sh
+"$STAGE/usr/bin/punktfunk-gamescope" --backend headless -W 1280 -H 720 -- \
+    python3 "$PF/packaging/gamescope/check-capture-reattach.py"
+```
+
+### Scroll after the cursor hid
+
+`check-scroll-hidden-cursor.py` scrolls over a window with Steam's app id, and over one with a game's,
+without moving the pointer: first past the hide delay, then once after the cursor hid. Its last line
+is `FAIL` when a wheel turn arrives anywhere else than under the pointer, when a visible cursor hides
+meanwhile, or when the scroll brings back a cursor that was hidden over the game. It needs libei and
+python-xlib, and runs as the child of a headless gamescope:
+
+```sh
+PATH="$STAGE/usr/lib/punktfunk/gamescope:$PATH" "$STAGE/usr/bin/punktfunk-gamescope" \
+    --backend headless -W 1280 -H 720 --hide-cursor-delay 1000 -- \
+    python3 "$PF/packaging/gamescope/check-scroll-hidden-cursor.py"
+```
+
+`+pfhdr57`, and Bazzite's own gamescope, send the wheel to (1279, 719).
+
+### Capture chroma regression
+
+`check-capture-chroma.sh` cuts the capture's matrices, the chroma average and its curves out of a
+patched gamescope tree and runs them on the CPU in float32. It fails when a grey misses the neutral
+chroma code, when P010 chroma is not the average of light, or when a flat area changes its code. It
+needs a C++ compiler and no GPU:
+
+```sh
+sh "$PF/packaging/gamescope/check-capture-chroma.sh" /path/to/patched/gamescope
+```
 
 ## Rebase policy
 

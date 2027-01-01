@@ -15,7 +15,7 @@ internal object SettingsFields {
 
     /** The console's stored spellings, by wire byte. */
     val GAMEPAD_NAMES = io.unom.punktfunk.kit.Gamepad.PREFS.map { it.name }
-    val COMPOSITOR_NAMES = listOf("auto", "kwin", "wlroots", "mutter", "gamescope", "hyprland", "windows", "niri", "umbriel", "mango")
+    val COMPOSITOR_NAMES = listOf("auto", "kwin", "wlroots", "mutter", "gamescope", "hyprland", "windows", "niri", "umbriel", "mango", "aqueous")
 
     val ALL: List<Field<*>> = listOf(
         field("width", "width", IntKind, { it.width }, { s, v -> s.copy(width = v) },
@@ -70,6 +70,8 @@ internal object SettingsFields {
             overlay({ it.echoCancel }, { o, v -> o.copy(echoCancel = v) })),
         field("audioOutput", "audio_output", AudioOutputKind, { it.audioOutput }, { s, v -> s.copy(audioOutput = v) },
             overlay({ it.audioOutput }, { o, v -> o.copy(audioOutput = v) })),
+        field("lowLatencyAudio", "android.low_latency_audio", BoolKind, { it.lowLatencyAudio },
+            { s, v -> s.copy(lowLatencyAudio = v) }, prefsKey = "low_latency_audio"),
         // A preset's alone: the host card holds the default. Pinning it empty clears the pin.
         field("hostScreen", "host_screen", StrKind, { it.hostScreen }, { s, v -> s.copy(hostScreen = v) },
             overlay({ it.hostScreen }, { o, v -> o.copy(hostScreen = v?.ifEmpty { null }) }), global = false),
@@ -116,8 +118,10 @@ internal object SettingsFields {
         field("dsCapture", "android.ds_capture", BoolKind, { it.dsCapture }, { s, v -> s.copy(dsCapture = v) },
             prefsKey = "ds_capture"),
         field("padHaptics", "pad_haptics", BoolKind, { it.padHaptics }, { s, v -> s.copy(padHaptics = v) }),
+        // Prefs key `pad_speaker_v2`: a save writes every field, so an "off" under the old key is
+        // the old default, not a choice.
         field("padSpeaker", "pad_speaker", BoolKind, { it.padSpeaker }, { s, v -> s.copy(padSpeaker = v) },
-            console = Console(PadSpeakerKind)),
+            prefsKey = "pad_speaker_v2", console = Console(PadSpeakerKind)),
         field("mouseMode", "mouse_mode", MouseModeKind, { it.mouseMode }, { s, v -> s.copy(mouseMode = v) },
             overlay({ it.mouseMode }, { o, v -> o.copy(mouseMode = v) })),
         field("invertScroll", "invert_scroll", BoolKind, { it.invertScroll }, { s, v -> s.copy(invertScroll = v) },

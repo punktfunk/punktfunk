@@ -1,5 +1,6 @@
 //! The opening of a session whose rate the host's rule decides: a train of packets the client
-//! times, sent while the pipeline builds, and no video until its report.
+//! times, sent while the pipeline builds, and no video until its report. Video starts after a
+//! pause ([`super::pause`]) in the same way.
 
 use crate::native::abr::{Decided, Recorder};
 use crate::send_pacing::HandOff;
@@ -10,8 +11,8 @@ use std::time::{Duration, Instant};
 /// Longest the video waits for the train's report, from when the train left.
 const HOLD: Duration = Duration::from_micros(punktfunk_core::abr::frame_rule::TRAIN_WAIT_US as u64);
 
-/// Sends the opening train on a bound data plane that carries nothing yet. Does nothing for a
-/// session with no `decided`.
+/// Sends the train on a bound data plane that carries no video now. Does nothing for a session
+/// with no `decided`.
 pub(in crate::native) fn send(
     session: &mut Session,
     record: Option<&Recorder>,
@@ -24,7 +25,7 @@ pub(in crate::native) fn send(
     let start = Instant::now();
     let (packets, refused) = match session.submit_train(super::now_ns()) {
         Ok((offered, refused)) => (offered as usize, refused as usize),
-        Err(error) => return tracing::warn!(?error, "opening train not sent"),
+        Err(error) => return tracing::warn!(?error, "train not sent"),
     };
     decided.train_left(start);
     if let Some(record) = record {
@@ -53,8 +54,21 @@ pub(super) fn wait(decided: Option<&Decided>, stop: &AtomicBool) {
         reported = decided.opened(),
         target_kbps = decided.ask_kbps(),
         pace_kbps = decided.pace_kbps(),
-        "video starts after the opening train"
+        "video starts after the train"
     );
+}
+
+/// Measures the link anew before video leaves again: a pause may have been long, and the client
+/// on another network since. `leave` has the send thread send the train, and is not called for a
+/// session with no `decided`, which goes on at the rate it had.
+pub(super) fn again(decided: Option<&Decided>, stop: &AtomicBool, leave: impl FnOnce() -> bool) {
+    let Some(decided) = decided else {
+        return;
+    };
+    decided.measure_again();
+    if leave() {
+        wait(Some(decided), stop);
+    }
 }
 
 #[cfg(test)]

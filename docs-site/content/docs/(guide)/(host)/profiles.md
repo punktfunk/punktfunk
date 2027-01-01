@@ -28,7 +28,7 @@ added.
 |---|---|---|
 | **Shares Alex's desktop** | Your desktop, Steam and games, under another name | Every host. A Mac host has only this one |
 | **Own account (take turns)** | Their own Windows account, Steam and saves. One person plays at a time | [Every edition of Windows](#on-windows) |
-| **Own desktop** | A seat, with their own Steam and controllers, that plays at the same time as the others | [Linux](#on-linux) and [Windows Server](#on-windows-server) |
+| **Own desktop** | A seat, with their own Steam and controllers, that plays at the same time as the others | [Linux](#on-linux) and [Windows Server](#on-windows-server). On Windows 11, only after you [lift Microsoft's limit](/docs/windows-seats#windows-11) yourself |
 
 A host holds up to 8 profiles, and each needs a different name.
 
@@ -62,11 +62,15 @@ Kid's Windows account on the host computer first.`
 - **Each person needs their own Steam account.**
   [Steam Families](https://store.steampowered.com/families) shares the games between them.
 
-## Own desktops on Windows Server [#on-windows-server]
+## Own desktops on Windows [#on-windows-server]
 
 A profile with **Own desktop** signs in to a Windows account of its own beside yours, so two people
 can play at the same time. [Seats on Windows](/docs/windows-seats) has what you need, the setup, and
 Steam on a seat.
+
+The supported way is Windows Server. Microsoft limits Windows 11 to one desktop at a time, and
+Punktfunk doesn't lift that limit. Seats work there if you lift it yourself: see
+[Windows 11](/docs/windows-seats#windows-11).
 
 ## Own desktops on Linux [#on-linux]
 
@@ -84,14 +88,39 @@ ends the stream and leaves the seat running.
 - **It has one screen of its own.** A seat's screen is as large as the player's device asks for. It
   never appears on this PC's monitors and never turns one off. So for a seat, the
   [**Screen** setting](/docs/client-settings#screen) in the app offers only **Own screen**.
-- **A second device can join.** It shares the seat's screen when **A second device connects** is set
-  to **Shares the screen**, either on **Displays** or in that device's own **Display settings…**.
-  Otherwise it is told that someone is already playing.
+- **A second device can take it over or join.** See
+  [When another device is playing](#when-another-device-is-playing).
 - **Most display settings don't apply.** The rest of **Displays** is for your own desktop. From a
   device's own **Display settings…**, a seat also uses **Largest screen this device gets**, the scale
   and, on Linux, **Remember display settings**.
 - **A browser can play on it too**, when **Browser streaming** is on. Each seat has a
   [port](/docs/ports) of its own for this.
+
+### When another device is playing
+
+You play as Kid on the tablet, then sit down at the living room TV and pick Kid there. A seat has one
+screen, so what the TV gets depends on **A second device connects**. Set it for every device on
+**Displays**, or for one device in its own **Display settings…**.
+
+| **A second device connects** | What the second device gets |
+|---|---|
+| **Gets its own screen** (the default) | The app asks **Play on this device instead?** If you agree, it takes the profile over |
+| **Takes over** | It takes the profile over without asking |
+| **Shares the screen** | Both devices show the seat's screen |
+| **Is told it's busy** | It is told that someone is already playing |
+
+When a device takes a profile over, the game keeps running and moves to it. The other device's stream
+ends, and it reads `Living room TV took over this profile.` A device that is only a controller there
+stays connected.
+
+A profile that asks for a password or PIN asks for it first. Nobody's stream ends until it is right.
+
+A device that came in through [an invite](/docs/friends-over-the-internet) never takes a profile over.
+It joins under **Shares the screen**, and otherwise is told that someone is already playing.
+
+To stop devices from ending each other's streams on seats, turn off **Allow profile takeover** on the
+**Host** page. A second device then joins under **Shares the screen**, and otherwise is told that
+someone is already playing. An app too old to ask is told the same under **Gets its own screen**.
 
 ### Settings for all seats
 
@@ -104,6 +133,7 @@ On the **Host** page, the **Seats** settings apply to every seat. They appear wh
 | **Stop an idle seat after** | 240 minutes | Stops a seat that nobody plays on. 0 never stops one |
 | **End a seat's stream when its game exits** | On | When off, the stream shows the seat's desktop after the game. A profile can [set its own](#change-or-remove-a-profile) |
 | **Highest mode per seat** | No limit | The highest resolution and refresh rate, such as `2560x1440@120`. A device's own limit takes priority |
+| **Allow profile takeover** | On | Lets a device continue a profile that another device is playing. See [When another device is playing](#when-another-device-is-playing) |
 | **Seats update your games** (Linux) | On | When off, seats play your installed games but can't update them or install into your libraries |
 | **Players keep their controllers** (Windows) | On | Lets each game keep its controller when someone else switches apps |
 
@@ -118,7 +148,7 @@ profile** refuses another **Own desktop**. Click **Restart Punktfunk** to apply 
 All seats share the one graphics card. The limit says how many seats can exist, not how many can
 play a demanding game smoothly at the same time.
 
-| | Linux | Windows Server |
+| | Linux | Windows |
 |---|---|---|
 | Where to set the limit | The **Host** page. A line in `host.env` doesn't reach the seats | The **Host** page, or `PUNKTFUNK_SEAT_LIMIT` in [`host.env`](/docs/configuration#hostenv) |
 | What counts | Every seat and your own desktop | Every seat. Your own desktop doesn't count |
@@ -140,7 +170,7 @@ On a host with two or more profiles, most apps ask **Who's playing on Living Roo
 | Where you play | When it asks | How to change it |
 |---|---|---|
 | Apple and Android apps, browser client | On every connect, until you turn on **Remember on this device** | **Switch profile…** in the host's menu, which also has **Ask every time** |
-| Controller interface | On every connect, until you turn on **Remember on this device** | The button under the host, **Playing as Kid** or **Who's playing?**, which also has **Always ask** |
+| Controller interface | On every connect, until you turn on **Remember on this device** | The person's name in the bar at the top, which also has **Always ask** |
 | Linux and Windows apps | On the first connect. The app remembers your answer for that host | **Switch profile…** in the host's menu |
 | [Decky plugin](/docs/steam-deck) | It doesn't ask | The **▾** menu of the host lists the profiles. Your pick counts for one stream |
 | [Moonlight](/docs/moonlight) | It doesn't ask. It plays as the owner | It can't be changed |
@@ -148,8 +178,8 @@ On a host with two or more profiles, most apps ask **Who's playing on Living Roo
 An app that names no profile, such as an older version, plays as the **default profile**. That is the
 owner until you choose **Make default** in another profile's menu on **Profiles**.
 
-On **Games** in the controller interface, the button with the host's name opens **Host and
-profile**. There you pick which host's games you see and who plays them.
+In the controller interface, the bar at the top shows the host in use and who plays there. Select
+either one to change it. **Home** and **Games** then show that person's games.
 
 A [`punktfunk://` link](/docs/punktfunk-links) with `as=`, or
 [`--as`](/docs/clients#scripting-the-punktfunk-cli) on the command line, plays as a profile for one

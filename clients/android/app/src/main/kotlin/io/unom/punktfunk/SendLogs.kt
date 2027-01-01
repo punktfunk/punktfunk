@@ -27,12 +27,16 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * Blocking — call it off the main thread.
  */
 object SendLogs {
-    /** `punktfunk-android <ver> (android <rel>; <abi>) — client log bundle`, the desktop's shape. */
+    /**
+     * `punktfunk-android <ver> (android <rel>; <maker> <model> <device>; <abi>) — client log
+     * bundle`, the desktop's shape. `<device>` tells apart boxes sold under one model name.
+     */
     fun header(context: Context): String {
         val version = runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull() ?: "?"
         return "punktfunk-android $version (android ${android.os.Build.VERSION.RELEASE}; " +
+            "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} ${android.os.Build.DEVICE}; " +
             "${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "?"}) — client log bundle"
     }
 

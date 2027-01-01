@@ -99,6 +99,9 @@ public enum HostText {
         "launch_closed_at_once": { p in
             pair(p, "title", "seconds").map { L10n.launchClosedAtOnce(title: $0, seconds: $1) }
         },
+        "launch_core_not_downloaded": { p in
+            pair(p, "title", "core").map { L10n.launchCoreNotDownloaded(title: $0, core: $1) }
+        },
         "launch_download_failed_reason": { p in
             pair(p, "title", "reason").map { L10n.launchDownloadFailedReason(title: $0, reason: $1) }
         },

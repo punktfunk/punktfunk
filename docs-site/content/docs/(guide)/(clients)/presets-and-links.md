@@ -73,8 +73,9 @@ The [stats overlay](/docs/stats) shows the name of the preset a stream uses.
 ## Good to know
 
 - **Presets don't sync.** Make them again on each device.
-- **When you delete a preset**, the app says how many hosts and pinned cards use it. Those hosts go
-  back to **Default settings**, and those cards disappear.
+- **When you delete a preset**, the app says how many hosts, pinned cards and games use it. Those hosts
+  go back to **Default settings**, those cards disappear, and those games use their host's
+  settings again. The controller interface shows no numbers and only asks you to press again.
 - **Two presets can't have the same name**, not even with other capital letters.
 - **To open a stream with a preset from a shortcut or a script**, see
   [Punktfunk links](/docs/punktfunk-links).

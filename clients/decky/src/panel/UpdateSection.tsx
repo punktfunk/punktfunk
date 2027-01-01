@@ -1,12 +1,19 @@
 // The update row at the top while an update waits, and About at the bottom: the version and the
 // explicit check. Both read the one check `useUpdate` runs per panel open.
-import { ButtonItem, Field, PanelSection, PanelSectionRow } from "@decky/ui";
+import {
+  ButtonItem,
+  ConfirmModal,
+  Field,
+  PanelSection,
+  PanelSectionRow,
+  showModal,
+} from "@decky/ui";
 import { FC, useState } from "react";
 import { FaDownload } from "react-icons/fa";
 import type { UpdateInfo } from "../backend";
 import { t } from "../i18n";
-import { applyUpdate, checkForUpdatesNow } from "../update/actions";
-import { updateBanner } from "../update/model";
+import { applyUpdate, checkForUpdatesNow, switchToChannel } from "../update/actions";
+import { switchTarget, updateBanner } from "../update/model";
 
 type Check = (force: boolean) => Promise<UpdateInfo | null>;
 
@@ -70,31 +77,69 @@ export const UpdateSection: FC<{ info: UpdateInfo | null; check: Check }> = ({ i
   );
 };
 
+/** The switch to the other release channel, behind a confirm that says what the channel is.
+ *  Only a flatpak app moves with the plugin, so any other install is told the app stays. */
+const ChannelSwitch: FC<{ info: UpdateInfo; target: "latest" | "canary"; check: Check }> = ({
+  info,
+  target,
+  check,
+}) => {
+  const [busy, setBusy] = useState(false);
+  const toCanary = target === "canary";
+  const label = toCanary ? t("decky_channel_canary") : t("decky_channel_stable");
+  const what = toCanary ? t("decky_channel_canary_body") : t("decky_channel_stable_body");
+  const confirm = () => {
+    showModal(
+      <ConfirmModal
+        strTitle={label}
+        strDescription={
+          info.client_install === "flatpak" ? what : `${what} ${t("decky_channel_plugin_only")}`
+        }
+        onOK={() => {
+          setBusy(true);
+          void switchToChannel(info, target, check).finally(() => setBusy(false));
+        }}
+      />,
+    );
+  };
+  return (
+    <PanelSectionRow>
+      <ButtonItem layout="below" disabled={busy} onClick={confirm}>
+        {label}
+      </ButtonItem>
+    </PanelSectionRow>
+  );
+};
+
 export const AboutSection: FC<{ info: UpdateInfo | null; checking: boolean; check: Check }> = ({
   info,
   checking,
   check,
-}) => (
-  <PanelSection title={t("decky_section_about")}>
-    <PanelSectionRow>
-      <Field
-        focusable={false}
-        label={t("about_version")}
-        description={
-          !info
-            ? "…"
-            : info.channel === "canary"
-              ? t("decky_version_canary", { version: info.current })
-              : info.channel
-                ? t("decky_version_stable", { version: info.current })
-                : t("decky_version_dev", { version: info.current })
-        }
-      />
-    </PanelSectionRow>
-    <PanelSectionRow>
-      <ButtonItem layout="below" disabled={checking} onClick={() => void checkForUpdatesNow(check)}>
-        {checking ? t("decky_checking") : t("decky_check_updates")}
-      </ButtonItem>
-    </PanelSectionRow>
-  </PanelSection>
-);
+}) => {
+  const target = switchTarget(info);
+  return (
+    <PanelSection title={t("decky_section_about")}>
+      <PanelSectionRow>
+        <Field
+          focusable={false}
+          label={t("about_version")}
+          description={
+            !info
+              ? "…"
+              : info.channel === "canary"
+                ? t("decky_version_canary", { version: info.current })
+                : info.channel
+                  ? t("decky_version_stable", { version: info.current })
+                  : t("decky_version_dev", { version: info.current })
+          }
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ButtonItem layout="below" disabled={checking} onClick={() => void checkForUpdatesNow(check)}>
+          {checking ? t("decky_checking") : t("decky_check_updates")}
+        </ButtonItem>
+      </PanelSectionRow>
+      {info && target && <ChannelSwitch info={info} target={target} check={check} />}
+    </PanelSection>
+  );
+};

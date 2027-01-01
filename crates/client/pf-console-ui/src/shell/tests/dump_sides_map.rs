@@ -924,6 +924,9 @@ fn the_map_opens_settled() {
             ..Case::new(2, 2)
         }
         .open(&rig);
+        // The console under the card still moves, and shows through one that is not opaque.
+        let reduced = m.s.device.platform.facts().reduce_ui_key;
+        (m.s.settings.extra).insert(reduced.into(), (!stream).into());
         // Without the backdrop nothing paints the ground: clear it, or the scrim stacks up.
         // The sheet's card is the largest rounded shape of the frame.
         let frame = |m: &mut Open, n: usize| {
@@ -957,7 +960,8 @@ fn the_map_opens_settled() {
     crate::textprobe::set_bare(false);
 }
 
-/// The compact map's rise, each word's top per frame from the frame it is asked for.
+/// The compact map's rise at the foot of a window full of streams, each word's top per frame from the
+/// frame it is asked for.
 fn rise(rig: &Rig, reduce: bool) -> Vec<Vec<(String, i32)>> {
     let w = world(2, 4);
     let mut pads = w.pads(2);
@@ -967,7 +971,10 @@ fn rise(rig: &Rig, reduce: bool) -> Vec<Vec<(String, i32)>> {
         side: None,
         ..w.pad(3)
     });
-    let list = [(w.ids[0], plays("Battlestation", Some("Aurora Drift")))];
+    let list = [
+        (w.ids[0], plays("Battlestation", Some("Aurora Drift"))),
+        (w.ids[1], plays("Office Tower", None)),
+    ];
     let mut s = console();
     s.settings.reduce_motion = reduce;
     s.set_sides(&w.sides, w.ids[0], |side| plays_in(&list, side));

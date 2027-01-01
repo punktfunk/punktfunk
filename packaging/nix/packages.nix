@@ -101,8 +101,8 @@ let
       outputHashes = {
         "git+https://github.com/microsoft/windows-rs?rev=58217a690#58217a690d6256ee229044a174de67d72d28bc35" =
           "sha256-zarqTTlHYV0NYyBbVhe8UNHYpn8RFcfl8uBQF1T5Nqc=";
-        "git+https://github.com/unom-io/hermir?rev=3b32c2d82dd34ea511989252c69aa9ee93d6f1d8#3b32c2d82dd34ea511989252c69aa9ee93d6f1d8" =
-          "sha256-QwNlLTuWSpxn3d69eQrO4Lx/r+mRtto7Q5DD0QwWNL0=";
+        "git+https://github.com/unom-io/hermir?rev=c3dbd6aca93729ebaed06223f5fa0d27d9b4cb97#c3dbd6aca93729ebaed06223f5fa0d27d9b4cb97" =
+          "sha256-P/TfDUbWq1rwLMUxePtFYEiWEncgS4Z5wI7dEbzdy9E=";
         "git+https://github.com/unom-io/omur?rev=18981af0cd66380b06cbf520ce340f51a195cc8c#18981af0cd66380b06cbf520ce340f51a195cc8c" =
           "sha256-RKpiC4Wod7drx9m+8Fsju8yUdcMqSpcjs4Yg6whN9kM=";
         "git+https://github.com/unom-io/usbfs-iso?rev=cb838399ad63c4c34bf47d8f1a920d9042274831#cb838399ad63c4c34bf47d8f1a920d9042274831" =
@@ -370,6 +370,8 @@ in
           substituteInPlace "$out/lib/systemd/system/$f" \
             --replace-fail /usr/libexec/punktfunk "$out/libexec/punktfunk"
         done
+        # Its host is another package's: the module sets the store path.
+        install -Dm0644 scripts/punktfunk-seat-desk@.service "$out/lib/systemd/user/punktfunk-seat-desk@.service"
         install -Dm0644 packaging/linux/punktfunk-seats.tmpfiles "$out/lib/tmpfiles.d/punktfunk-seats.conf"
         # A seat's pads: the rule runs `punktfunk-seats node-owner` from this store path.
         install -Dm0644 packaging/linux/65-punktfunk-seats.rules "$out/lib/udev/rules.d/65-punktfunk-seats.rules"

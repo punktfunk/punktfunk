@@ -2,24 +2,28 @@
 //! walked once from its root, drawing.
 //!
 //! A scroll keeps the focused node where its [`Follow`] says. One that runs down draws its
-//! children through soft edges. The focus plate goes under everything in the focused node's
-//! scroll, so it covers no neighbour. It travels from node to node; the node it is on or on its way
-//! to takes it along. What lies wholly outside its scroll is not drawn.
+//! children through soft edges, or on a dark card under trays. The focus plate goes under
+//! everything in the focused node's scroll, so it covers no neighbour. It travels from node to
+//! node; the node it is on or on its way to takes it along. What lies wholly outside its scroll is
+//! not drawn.
 //!
 //! What stands over the shell's trays ([`super::Attr::Over`]) is walked apart, once the shell has
 //! drawn those over the rest.
 
-use super::motion::{stands, Recoil};
+use super::flight::{landed, lent, Flight};
+use super::motion::{laid_out, stands, Former, Recoil};
 use super::places::{GroupBox, Placed};
 use super::scope::{FadesAs, Mounted, ScopeKey};
 use super::tree::{id, Carried, Follow, Kind, Node, Page, Scope, Scrolled, Seen, Surface, Tree};
-use super::{Axis, Fire, Group, Id, Look, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
+use super::{Axis, Fire, Group, Id, Look, Painted, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::anim::{approach, Spring, BUMP_C, BUMP_K, TRAY_C, TRAY_K};
-use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
+use crate::theme::{fade, layer_flags, save_layer_alpha, Fonts, Frame, HAIRLINE};
 use crate::widgets::{
-    fade_above, rest, soft_across, soft_inside, soft_scroll, soft_scroll_by, whip, PLATE_AIR,
+    end_trays, fade_above, rest, soft_across, soft_inside, soft_scroll, soft_scroll_by, whip,
+    PLATE_AIR,
 };
-use skia_safe::{Canvas, IRect, Matrix, RRect, Rect, RoundOut};
+use skia_safe::canvas::SaveLayerRec;
+use skia_safe::{BlendMode, Canvas, IRect, Matrix, RRect, Rect, RoundOut};
 use std::ops::Range;
 use taffy::{NodeId, TaffyTree, TraversePartialTree};
 
@@ -108,14 +112,14 @@ impl Tree {
         fire: Fire,
     ) {
         self.age += dt;
-        self.reduced = ui.reduce_motion;
+        (self.reduced, self.trays) = (ui.reduce_motion, ui.trays.get());
         self.origin = self.corner(rect);
         self.layout(ui, fonts, (rect.width(), rect.height()), k);
         self.reseat(fire);
         // A plate that fades out has no focus to keep it on its row, and goes along with that.
         let off = std::mem::take(&mut self.plate_off);
         if (self.shows_focus()).is_none_or(|on| self.node(on).bare) {
-            self.plate.carry(-off);
+            self.plate.carry([0.0, f64::from(-off)]);
         }
         self.land(fire);
         // A carousel hears of a step before it moves, so that it starts in the step's own frame,
@@ -135,9 +139,14 @@ impl Tree {
     /// Steps `scroll` by `dt` seconds, and says so where a finger took it past an end
     /// ([`Tree::take_past_end`]).
     fn glide(&mut self, scroll: NodeId, dt: f64) {
+        let reduced = self.reduced;
         let s = self.scrolled(scroll).expect("a scroll");
-        let out = s.scroll.pulled_out();
+        let mut out = s.scroll.pulled_out();
         s.scroll.tick(dt as f32);
+        if reduced {
+            out |= s.scroll.pulled_out();
+            s.scroll.stop_at_ends();
+        }
         s.scroll.clamp();
         for side in [&mut s.start, &mut s.end] {
             side.step(0.0, TRAY_K, TRAY_C, dt);
@@ -176,6 +185,7 @@ impl Tree {
     /// The first part of [`Self::draw`]: steps what moves in this scope by `dt` seconds. Each scope
     /// that this frame shows has to have this before the one around it is painted.
     pub(crate) fn advance(&mut self, k: f64, dt: f64) {
+        self.drawn_at = self.age;
         self.arrive();
         self.step(dt);
         self.run(k, dt, self.fresh);
@@ -282,8 +292,10 @@ impl Tree {
         let whole = |n: NodeId| self.node(n).whole.map(|more| (n, more));
         let (on, more) = inside.filter_map(whole).last().unwrap_or((focus, 0.0));
         let (at, view) = (self.exact(on), self.exact(scroll));
-        let above = more * self.scale() as f32 + air;
-        let down = from.max(at.bottom + air - view.bottom);
+        // Where a tray lies over the end it stays clear of that.
+        let [top, foot] = self.leads(scroll);
+        let above = (more * self.scale() as f32 + air.max(top)).max(top);
+        let down = from.max(at.bottom + air.max(foot) - view.bottom);
         down.min(at.top - above - view.top)
     }
 
@@ -431,9 +443,10 @@ impl Tree {
         }
     }
 
-    /// Draws this scope and each one that is mounted in it, as they stand: the second part of
-    /// [`Self::draw`].
+    /// Draws this scope and each one that is mounted in it, as they stand, and what is on its way from
+    /// one to another ([`Tree::fly`]): the second part of [`Self::draw`].
     pub(crate) fn paint(&mut self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, k: f64, dt: f64) {
+        self.fly(ui, k, dt);
         self.walk(canvas, ui, fonts, k, dt, false);
     }
 
@@ -442,15 +455,23 @@ impl Tree {
         let here = self.entered();
         let mounts = self.order.as_ref().map_or(&[][..], |o| &o.mounts);
         let of = |n: &NodeId| match self.node(*n).kind {
-            Kind::Mount(of) => of.map(Mounted::key),
+            Kind::Mount(of) => of,
             _ => None,
         };
-        let held = mounts.iter().filter_map(of).filter(|key| self.holds(*key));
-        let held: Vec<_> = held.collect();
-        for key in held.into_iter().chain([here]) {
+        let held = mounts.iter().filter_map(of);
+        let held: Vec<_> = held.filter(|of| self.holds(of.key())).collect();
+        for key in held.iter().map(|of| of.key()).chain([here]) {
             self.enter(key).look_around();
         }
         let light = ui.on_dark();
+        let Tree {
+            nodes,
+            now,
+            others,
+            flights,
+            ..
+        } = self;
+        let whole = |of: &&Mounted| matches!(of, Mounted::Whole(_));
         let pass = Pass {
             canvas,
             ui,
@@ -458,10 +479,10 @@ impl Tree {
             fonts,
             k,
             dt,
+            air: &flights.air,
+            top: held.iter().rfind(whole).copied(),
+            over: 0.0,
         };
-        let Tree {
-            nodes, now, others, ..
-        } = self;
         pass.scope(nodes, now, others, over);
         if let Some(caret) = light.and_then(|l| l.caret.get()) {
             ui.caret.set(Some(caret));
@@ -474,18 +495,21 @@ impl Tree {
         let holds = |n: &NodeId| {
             let on = self.node(*n);
             let drawn = !self.up(*n).any(|n| self.node(n).gone());
-            drawn && (on.dark || matches!(on.kind, Kind::Scroll(_)))
+            drawn && on.is_ground()
         };
         let place = |f: &NodeId| self.targets().iter().position(|t| t == f);
         let focus = self.shows_focus();
         self.seen = Seen {
             focus: focus.zip(focus.as_ref().and_then(place)),
             lost: self.under_plate().filter(holds).map(id),
-            covered: self.covered() > 0.0,
+            covered: self.covered() as f32,
             modal: self.modal().is_some(),
         };
     }
 }
+
+/// How many blurs may lie on one point of the screen. A TV-class GPU has no time for a third.
+const MOST_BLURS: f32 = 2.0;
 
 /// What every scope of a frame is drawn with.
 #[derive(Clone, Copy)]
@@ -497,12 +521,19 @@ struct Pass<'a> {
     fonts: &'a Fonts,
     k: f64,
     dt: f64,
+    /// The pictures on their way from one scope to another, and the mount that they are drawn over: of
+    /// all whole ones the last.
+    air: &'a [Flight],
+    top: Option<Mounted>,
+    /// How many blurs lie over all of the scope, in the sheets of the scope around it.
+    over: f32,
 }
 
 impl Pass<'_> {
     /// Draws `scope` without what stands `over` the shell's trays, or that alone. A scope whose root
     /// comes or leaves is one picture: it fades as a whole, and what is over the trays fades with it
-    /// and stays in its place.
+    /// and stays in its place. A picture on its way in it does not fade: it is drawn under the layer
+    /// too, and shows through as much as it fades in it.
     fn scope(
         self,
         nodes: &TaffyTree<Node>,
@@ -528,9 +559,14 @@ impl Pass<'_> {
         scope.canvas = (canvas.local_clip_bounds()).map(|c| c.with_offset((-left, -top)));
         let all = root.rect.with_offset(scope.origin);
         let place = root.moved.place(all).filter(|_| !over);
-        let faded = root.moved.opacity < 0.999;
-        let layered = faded || place.is_some();
+        let faded = root.moved.opacity < 0.999 && !scope.sheet;
+        let layered = faded || (place.is_some() && !scope.sheet);
         if faded {
+            let held = self.air.iter().filter(|f| !over && f.is_in(scope.root));
+            for f in held {
+                let t = scope.time.unwrap_or(scope.age);
+                f.draw(canvas, ([self.ui, self.dark], self.fonts), k, t, all);
+            }
             save_layer_alpha(canvas, None, root.moved.opacity);
         } else {
             canvas.save();
@@ -540,6 +576,7 @@ impl Pass<'_> {
         }
         // What copies the surface finds none of this layer there.
         let around = self.ui.in_layer.replace(layered || self.ui.in_layer.get());
+        self.dark.in_layer.set(self.ui.in_layer.get());
         let apart = scope.order.as_ref().map_or(&[][..], |o| &o.over);
         let Seen {
             focus,
@@ -569,6 +606,9 @@ impl Pass<'_> {
             focus,
             lifted: &scope.lifted,
             apart,
+            sheets: scope.order.as_ref().map_or(&[], |o| &o.modals),
+            mounts: scope.order.as_ref().map_or(&[], |o| &o.mounts),
+            over: 0.0,
             covered,
             lost,
             recoil: scope.bump.pos,
@@ -578,12 +618,14 @@ impl Pass<'_> {
             push: (0.0, 0.0),
             targets: 0,
             leaves: false,
+            list: None,
             canvas,
             ui: self.ui,
             fonts: self.fonts,
             k,
             dt: self.dt,
         };
+        walk.over = walk.blurs_over();
         let mut view = View {
             at: scope.origin,
             // Places count from the scope's corner, so the plate goes where that goes.
@@ -595,7 +637,7 @@ impl Pass<'_> {
             round: None,
             group: None,
             moved: Matrix::new_identity(),
-            strength: 1.0,
+            strength: if scope.sheet { root.moved.opacity } else { 1.0 },
         };
         if let Some(m) = &place {
             view = view.inside(m);
@@ -606,16 +648,21 @@ impl Pass<'_> {
                 walk.still(scope.root, all, &view, Look::STILL);
             }
             true => {
+                let top = scope.order.as_ref().and_then(|o| Some(o.modal.as_ref()?.0));
                 for (node, held) in apart {
                     let n = walk.get(*node);
                     if !n.gone() {
-                        (walk.targets, walk.leaves) = (held.start, modal || n.leaves());
+                        // A modal node takes the input of all but the part that it stands in.
+                        let holds = std::iter::successors(top, |up| nodes.parent(*up));
+                        let under = modal && !{ holds }.any(|up| up == *node);
+                        (walk.targets, walk.leaves) = (held.start, under || n.leaves());
                         walk.node(*node, &view, Look::STILL);
                     }
                 }
             }
         }
         self.ui.in_layer.set(around);
+        self.dark.in_layer.set(around);
         canvas.restore();
         scope.places.remember(scope.focus.map(id));
     }
@@ -633,8 +680,7 @@ struct View {
     room: Rect,
     clip: Option<Rect>,
     scroll: Option<NodeId>,
-    /// What the focus plate lies on here: the innermost scroll or dark plate ([`super::Attr::Dark`]),
-    /// or the tree.
+    /// What the focus plate lies on here: the innermost [`Node::is_ground`], or the tree.
     ground: Option<NodeId>,
     /// What cuts the focus plate: the dark plate around it ([`super::Attr::Cut`]).
     round: Option<RRect>,
@@ -713,8 +759,14 @@ struct Walk<'a> {
     /// What stands over the shell's trays, each with which of the targets are in it. The walk of the
     /// tree passes it by.
     apart: &'a [(NodeId, Range<usize>)],
-    /// A modal node has some of the room ([`Tree::covered`]).
-    covered: bool,
+    /// The modal nodes that are drawn after what the walk is at, and lie over it.
+    sheets: &'a [NodeId],
+    /// Each mount, in the order that they are drawn in.
+    mounts: &'a [NodeId],
+    /// How many blurs those lay over it ([`Self::blurs_over`]).
+    over: f32,
+    /// How much of the room a modal node has, 0–1 ([`Tree::covered`]).
+    covered: f32,
     /// The scroll in whose content a plate without a target fades out, or the tree's own.
     lost: Option<Id>,
     recoil: f64,
@@ -729,6 +781,8 @@ struct Walk<'a> {
     /// The walk is in something that leaves, or that a modal node lies over: it is drawn, and stands
     /// in the way of nothing.
     leaves: bool,
+    /// The list that runs on to the edges of the card that is drawn now ([`Self::list_on`]).
+    list: Option<NodeId>,
     canvas: &'a Canvas,
     /// What the walk draws with here.
     ui: &'a Frame,
@@ -762,8 +816,9 @@ impl<'a> Walk<'a> {
     /// painter by painter, so that one that lies on another shows it through, or as one
     /// ([`super::Attr::FadesWhole`]).
     fn node(&mut self, node: NodeId, view: &View, look: Look<'a>) {
+        self.flies(|f| f.is_at(node), &view.moved);
         let moved = self.get(node).moved;
-        let rect = self.get(node).rect.with_offset(view.at);
+        let rect = self.get(node).drawn().with_offset(view.at);
         let place = moved.place(rect);
         if let Some(m) = &place {
             self.canvas.save();
@@ -774,10 +829,16 @@ impl<'a> Walk<'a> {
             None => View { ..*view },
         };
         inner.strength *= moved.opacity * self.fades(node);
+        let with = self.get(node).lands_with.as_ref();
+        inner.strength *= landed(self.pass.air, with, inner.on_screen(rect));
         let faded = inner.strength < 0.999;
         let whole = faded && self.get(node).fades_whole;
-        let faded = faded && self.leaf(node);
+        let faded = faded && self.leaf(node) && !self.fades_itself(node);
         if whole {
+            // As in a page that fades ([`Pass::scope`]). What leaves its page fades with the picture.
+            if !self.get(node).leaves() {
+                self.flies(|f| f.is_in(node), &inner.moved);
+            }
             save_layer_alpha(self.canvas, None, inner.strength);
             inner.strength = 1.0;
         }
@@ -806,6 +867,10 @@ impl<'a> Walk<'a> {
     /// Draws `node` at `rect`, where `view` has it.
     fn still(&mut self, node: NodeId, rect: Rect, view: &View, mut look: Look<'a>) {
         let n = self.get(node);
+        if let Some(i) = self.sheets.iter().position(|s| n.modal && *s == node) {
+            self.sheets = &self.sheets[i + 1..];
+            self.over = self.blurs_over();
+        }
         if n.modal && !self.leaves {
             // An input finds nothing of what it lies over.
             self.placed.clear();
@@ -828,11 +893,14 @@ impl<'a> Walk<'a> {
         let exact = n.exact(rect);
         look.room = Rect::from_ltrb(exact.left, rect.top, exact.right, rect.bottom);
         look.view = view.room;
+        look.strength = view.strength;
         look.number = n.moved.number.or(look.number);
         look.numbers = n.motion.as_ref().map_or(&[], |m| m.numbers());
+        look.lent = lent(self.pass.air, n.lends.as_ref());
         let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
         look.swap = setting.and_then(|s| s.swap());
         look.arrived = n.moved.arrived.unwrap_or(look.arrived);
+        look.line = n.moved.line.or(look.line);
         (look.t, look.age) = (0.0, 0.0);
         let ticks = matches!(&n.kind, Kind::Paint(Some(p)) if p.painter.reads_clock(self.reduced));
         if ticks {
@@ -845,10 +913,22 @@ impl<'a> Walk<'a> {
             if !view.clip.is_none_or(|c| shows.intersect(c)) {
                 shows = Rect::new_empty();
             }
+            let (rect, (low, small)) = (view.on_screen(lies), n.moved.comes);
+            let mut stands = laid_out(self.nodes, node, rect);
+            if (low, small) != (0.0, 1.0) {
+                let (w, h, mid) = (stands.width(), stands.height(), stands.center());
+                let (w, h) = (w / small, h / small);
+                stands = Rect::from_xywh(mid.x - w / 2.0, mid.y - low - h / 2.0, w, h);
+            }
+            if stands != rect {
+                // On whole pixels, as at rest: else two of a row are not as far down.
+                stands = stands.round().into();
+            }
             self.note(Placed {
                 id: id(node),
                 name: self.called(node),
-                rect: view.on_screen(lies),
+                rect,
+                stands,
                 visible: view.on_screen(shows),
                 clip: view.clip.map(|c| view.on_screen(c)),
                 axis: None,
@@ -880,28 +960,42 @@ impl<'a> Walk<'a> {
             self.canvas.clip_rrect(round, None, true);
         }
         let ink = self.ui;
-        let on_plate = n.dark.then_some(View {
+        let ground = n.dark || n.ground;
+        let on_plate = ground.then_some(View {
             ground: Some(node),
-            round: round.or(view.round),
+            round: round.filter(|_| n.dark).or(view.round),
             ..*view
         });
         let view = on_plate.as_ref().unwrap_or(view);
         if n.dark {
             self.ui = self.pass.dark;
+        }
+        let list = self.list;
+        if n.dark && round.is_some() {
+            self.list = self.list_on(node);
+        }
+        if ground {
             self.plate(view);
         }
         // What is lifted looks and is typed into as where it stands in the tree.
         let lifted = self.lifted.iter().any(|l| l.0 == node);
         let lifts = self.lifted.iter().find(|l| l.1 == node);
         let own = lifts.map_or(n, |l| self.get(l.0));
+        let air = self.pass.air;
+        let flies = (n.flies_as.as_ref()).is_some_and(|key| air.iter().any(|f| f.replaces(key)));
         if lifts.is_some() {
             look.focus = own.lit;
+            look.to_sheet = self.sheets.first().map(|sheet| {
+                let [row, sheet] = [node, *sheet].map(|n| stands(self.nodes, n, None).0);
+                sheet.top - row.bottom
+            });
         }
-        // A press dips the focused node with its plate.
-        let dip = match self.focus {
-            Some((on, _)) if on == node => self.plate.press_scale(),
-            _ => 1.0,
+        // A press dips the focused node with its plate, and a field that opens while that fades out.
+        let dips = match self.focus {
+            Some((on, _)) => on == node,
+            None => self.plate.visible() && self.plate.goes_to(id(node)),
         };
+        let dip = if dips { self.plate.press_scale() } else { 1.0 };
         if dip < 1.0 {
             self.canvas.save();
             let mid = (rect.center_x(), rect.center_y());
@@ -925,7 +1019,7 @@ impl<'a> Walk<'a> {
                 Axis::Vertical => (0.0, by),
             };
         }
-        if shown && self.leaf(node) {
+        if shown && !flies && self.leaf(node) {
             self.drew(view.within(rect.with_offset(self.push)));
         }
         // Only the painter's drawing goes: what cuts it stays.
@@ -935,17 +1029,42 @@ impl<'a> Walk<'a> {
             self.canvas.translate(self.push);
         }
         match &n.kind {
-            Kind::Paint(Some(p)) if shown && !lifted => {
+            Kind::Paint(Some(p)) if shown && !lifted && !flies => {
                 *self.clock_shows |= ticks && self.seen(visible, view);
-                (p.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look);
+                self.leave_blurs(MOST_BLURS);
+                // What lifts a node turns from what that one showed until now, as it sets out.
+                let turns = Some(own).filter(|_| lifts.is_none() || !self.leaves);
+                let former = turns.and_then(|n| n.motion.as_ref()?.former.as_ref());
+                if let Some(former) = former {
+                    let mut was = look;
+                    was.focus = look.focus.max(1.0 - former.left);
+                    let under = &former.painter.painter;
+                    under.ground(self.canvas, self.ui, rect, self.k, &was);
+                }
+                (p.painter).ground(self.canvas, self.ui, rect, self.k, &look);
+                match former {
+                    Some(former) => {
+                        let size = match lifts {
+                            Some(_) => (rect.width(), rect.height()),
+                            None => former.size,
+                        };
+                        self.crossfade(former, size, p, rect, &look);
+                    }
+                    None => {
+                        (p.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look)
+                    }
+                }
             }
             Kind::Str(words, style, tone) if shown => {
                 let (font, ink) = (self.fonts.at(*style, self.k), self.ui.ink(*tone));
                 let (x, y) = (f64::from(rect.left), f64::from(rect.top));
                 font.leading(self.canvas, words, ink, x, y, look.room.width().into());
             }
-            Kind::Scroll(s) => self.scroll(node, s, rect, view, look),
-            Kind::Mount(Some(of)) => self.mount(*of),
+            Kind::Scroll(s) => {
+                let clip = self.scroll(node, s, rect, view, look);
+                self.past_scroll(node, clip, view);
+            }
+            Kind::Mount(Some(of)) => self.mount(node, *of),
             _ => self.children(node, view, look),
         }
         if own.input.is_some() && !lifted && !self.leaves && self.typing.is_none() {
@@ -958,6 +1077,7 @@ impl<'a> Walk<'a> {
         }
         self.push = stood;
         self.ui = ink;
+        self.list = list;
         if cuts.is_some() {
             self.canvas.restore();
         }
@@ -968,6 +1088,50 @@ impl<'a> Walk<'a> {
             self.canvas.restore();
         }
         self.pushed = was;
+    }
+
+    /// Draws `now` at `rect` and what is left of the painter before it, `w` by `h` px large. Where the two
+    /// draw the same it stays as strong as it is, so that only the difference fades.
+    fn crossfade(
+        &self,
+        former: &Former,
+        (w, h): (f32, f32),
+        now: &Painted,
+        rect: Rect,
+        look: &Look<'a>,
+    ) {
+        let was = Rect::from_xywh(rect.left, rect.top, w, h);
+        let mut before = *look;
+        before.room.right = before.room.left + w;
+        let left = former.left as f32;
+        let mut adds = crate::theme::layer();
+        adds.set_alpha_f(1.0 - left);
+        adds.set_blend_mode(BlendMode::Plus);
+        let draw = |painter: &Painted, rect, look: &Look| {
+            let mut look = *look;
+            // The two fade in the layers here.
+            if painter.painter.fades() {
+                look.strength = 1.0;
+            }
+            (painter.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look);
+        };
+        let reach = PLATE_SHADOW_REACH * self.k as f32;
+        let all = Rect::join2(rect, was).with_outset((reach, reach));
+        self.fonts.in_layer(true);
+        save_layer_alpha(self.canvas, all, 1.0);
+        save_layer_alpha(self.canvas, all, left);
+        draw(&former.painter, was, &before);
+        self.canvas.restore();
+        let flags = layer_flags(self.canvas);
+        let layer = SaveLayerRec::default()
+            .bounds(&all)
+            .paint(&adds)
+            .flags(flags);
+        self.canvas.save_layer(&layer);
+        draw(now, rect, look);
+        self.canvas.restore();
+        self.canvas.restore();
+        self.fonts.in_layer(false);
     }
 
     /// How strong the scopes that `node` belongs to stand ([`super::Attr::FadesAs`]).
@@ -981,15 +1145,42 @@ impl<'a> Walk<'a> {
         there.map(|root| root.moved.opacity).sum::<f32>().min(1.0)
     }
 
-    /// Draws another scope here. One that was dropped since shows nothing.
-    fn mount(&mut self, of: Mounted) {
+    /// Draws another scope here, and over the last whole one what is on its way between them and is not
+    /// drawn in one ([`Flight::is_over_all`]). One that was dropped since shows nothing.
+    fn mount(&mut self, node: NodeId, of: Mounted) {
         let key = of.key();
+        let over = self.over + self.blurs_after(node);
         let Some(mut scope) = self.others.get_mut(key.at()).and_then(Option::take) else {
             return;
         };
-        let over = matches!(of, Mounted::Over(_));
-        self.pass.scope(self.nodes, &mut scope, self.others, over);
+        let pass = Pass { over, ..self.pass };
+        let apart = matches!(of, Mounted::Over(_));
+        pass.scope(self.nodes, &mut scope, self.others, apart);
         self.others[key.at()] = Some(scope);
+        if self.pass.top == Some(of) {
+            let air = self.pass.air.iter();
+            air.filter(|f| f.is_over_all()).for_each(|f| self.fly(f));
+        }
+    }
+
+    /// Draws each picture on its way that is one `of` those, on a canvas that `moved` it.
+    fn flies(&mut self, of: impl Fn(&Flight) -> bool, moved: &Matrix) {
+        for f in self.pass.air.iter().filter(|f| of(f)) {
+            let Some(back) = moved.invert() else {
+                return;
+            };
+            self.canvas.save();
+            self.canvas.concat(&back);
+            self.fly(f);
+            self.canvas.restore();
+        }
+    }
+
+    /// Draws a picture on its way, on a canvas that no node around it has moved.
+    fn fly(&mut self, f: &Flight) {
+        let with = ([self.pass.ui, self.pass.dark], self.fonts);
+        f.draw(self.canvas, with, self.k, self.time, self.all);
+        self.drew(f.rect());
     }
 
     /// Where the target `n`, laid out at `rect`, lies ([`super::Painter::lies`]).
@@ -1033,9 +1224,72 @@ impl<'a> Walk<'a> {
         matches!(self.get(node).kind, Kind::Paint(_) | Kind::Str(..))
     }
 
+    /// [`super::Painter::fades`], also of the painter that it had before, while that still shows.
+    fn fades_itself(&self, node: NodeId) -> bool {
+        let n = self.get(node);
+        let own = matches!(&n.kind, Kind::Paint(Some(p)) if p.painter.fades());
+        own && n.motion.as_ref().is_none_or(|m| m.former.is_none())
+    }
+
+    /// The list in `card` that has more than its place there shows. It runs on to the edges of the
+    /// card, under what stands over and under it.
+    fn list_on(&self, card: NodeId) -> Option<NodeId> {
+        let held = (0..self.nodes.child_count(card)).map(|i| self.nodes.child_at_index(card, i));
+        held.map(|n| n.expect("a child"))
+            .filter(|n| !self.get(*n).gone())
+            .find_map(|n| match &self.get(n).kind {
+                Kind::Scroll(s) => (s.axis == Axis::Vertical
+                    && s.scroll.max > 0.0
+                    && s.page.is_none()
+                    && s.deep.is_none()
+                    && crate::blur::active())
+                .then_some(n),
+                _ => self.list_on(n),
+            })
+    }
+
+    /// How many blurs lie over what is drawn now: the frost of each sheet, and the trays of the list in
+    /// it. One that comes or goes counts for as much of it as is there.
+    fn blurs_over(&self) -> f32 {
+        self.pass.over + self.blurs_of(self.sheets)
+    }
+
+    fn blurs_of(&self, sheets: &[NodeId]) -> f32 {
+        let of = |n: &NodeId| {
+            let there = self.get(*n).motion.as_ref().map_or(1.0, |m| m.there()) as f32;
+            there * if self.list_on(*n).is_some() { 2.0 } else { 1.0 }
+        };
+        sheets.iter().map(of).sum()
+    }
+
+    /// The same for the scopes that are drawn after the one at `mount`.
+    fn blurs_after(&self, mount: NodeId) -> f32 {
+        let later = self.mounts.iter().skip_while(|n| **n != mount).skip(1);
+        let of = |n: &NodeId| match self.get(*n).kind {
+            Kind::Mount(Some(Mounted::Whole(key))) => self.others.get(key.at())?.as_deref(),
+            _ => None,
+        };
+        let blurs = |s: &Scope| {
+            let there = self.get(s.root).moved.opacity;
+            there * s.order.as_ref().map_or(0.0, |o| self.blurs_of(&o.modals))
+        };
+        later.filter_map(of).map(blurs).sum()
+    }
+
+    /// Has what is drawn next blur only as far as that and what lies over it make `most` in one point.
+    fn leave_blurs(&self, most: f32) {
+        self.ui.blurs.set((most - self.over).clamp(0.0, 1.0));
+    }
+
+    /// Draws what `node` holds. A list that runs on to the edges of its card comes first: the rest of
+    /// the card stands on the trays of that.
     fn children(&mut self, node: NodeId, view: &View, look: Look<'a>) {
-        for i in 0..self.nodes.child_count(node) {
-            let child = self.nodes.child_at_index(node, i).expect("a child");
+        let nodes = self.nodes;
+        let up = |n: &NodeId| nodes.parent(*n);
+        let first = std::iter::successors(self.list, up).find(|n| up(n) == Some(node));
+        let held = (0..nodes.child_count(node)).map(|i| nodes.child_at_index(node, i));
+        let held = held.map(|n| n.expect("a child"));
+        for child in first.into_iter().chain(held.filter(|n| Some(*n) != first)) {
             if let Some((_, held)) = self.apart.iter().find(|a| a.0 == child) {
                 self.targets = held.end;
                 continue;
@@ -1053,23 +1307,41 @@ impl<'a> Walk<'a> {
     /// viewport holds the plate's outset around the focused node; past an end it does only while the
     /// scroll rests on that end. A sideways scroll is cut there, a list fades, and so does a sideways
     /// one of words ([`super::Tight`]). A list that runs on under the shell's trays
-    /// ([`super::Attr::Under`]) is cut where the canvas ends. At the tree's own side a page and a
-    /// sideways one are not cut in view: a push shows the whole screen smaller than it is. A sideways
-    /// one cuts nothing above or below it: a plate's shadow falls there.
-    fn scroll(&mut self, node: NodeId, s: &Scrolled, mut rect: Rect, view: &View, look: Look<'a>) {
+    /// ([`super::Attr::Under`]) is cut where the canvas ends, and one on a dark card where the card
+    /// does, under trays of its own ([`end_trays`]). At the tree's own side a page and a
+    /// sideways one are not cut in view: a push shows the whole screen smaller than it is. Whatever comes
+    /// to that side goes on to where the canvas ends: the side is that of the safe area. A sideways one
+    /// cuts nothing above or below it: a plate's shadow falls there. Answers with what it was cut to.
+    fn scroll(
+        &mut self,
+        node: NodeId,
+        s: &Scrolled,
+        mut rect: Rect,
+        view: &View,
+        look: Look<'a>,
+    ) -> Rect {
         rect.top += s.start.pos as f32;
         rect.bottom += s.end.pos as f32;
         let (offset, max) = (s.scroll.offset, s.scroll.max);
         let air = (PLATE_AIR * self.k) as f32;
         let past = |hidden: f32| if hidden > 0.5 { 0.0 } else { air };
         let blurs = crate::blur::active();
-        let runs_on = s.under.is_some() && !self.covered;
+        // How far it runs on. Its ends come in from outside the canvas as a modal node comes, and are
+        // soft from there on: the trays give way to that node.
+        let out = s.under.map_or(0.0, |_| 1.0 - self.covered);
+        let deep = if out < 1.0 { s.soft } else { 0.0 };
         let tree = self.get(self.root).rect.with_offset(view.at);
         let more = |at_side: bool| if at_side { tree.width() * BESIDE } else { 0.0 };
         let (left, right) = (rect.left <= tree.left, rect.right >= tree.right);
+        let all = self.canvas.local_clip_bounds().unwrap_or(rect);
+        let shows = Rect::from_ltrb(
+            rect.left,
+            rect.top + (all.top.min(rect.top - air) - deep - rect.top) * out,
+            rect.right,
+            rect.bottom + (all.bottom.max(rect.bottom + air) + deep - rect.bottom) * out,
+        );
         let mut clip = match s.axis {
             Axis::Vertical if s.page.is_some() => {
-                let all = self.canvas.local_clip_bounds().unwrap_or(rect);
                 let top = match blurs {
                     true => rect.top.min(all.top),
                     false => rect.top,
@@ -1078,20 +1350,11 @@ impl<'a> Walk<'a> {
                 let (left, right) = (air.max(more(left)), air.max(more(right)));
                 Rect::from_ltrb(rect.left - left, top, rect.right + right, bottom)
             }
-            Axis::Vertical if runs_on => {
-                let all = self.canvas.local_clip_bounds().unwrap_or(rect);
-                Rect::from_ltrb(
-                    rect.left - air,
-                    all.top.min(rect.top - air),
-                    rect.right + air,
-                    all.bottom.max(rect.bottom + air),
-                )
-            }
             Axis::Vertical => Rect::from_ltrb(
                 rect.left - air,
-                rect.top - past(offset),
+                shows.top - past(offset) * (1.0 - out),
                 rect.right + air,
-                rect.bottom + past(max - offset),
+                shows.bottom + past(max - offset) * (1.0 - out),
             ),
             Axis::Horizontal if s.beyond.is_some() => {
                 let more = s.beyond.unwrap_or(0.0) * self.k as f32;
@@ -1104,13 +1367,31 @@ impl<'a> Walk<'a> {
                 rect.bottom + air,
             ),
         };
+        // Each side is on a whole pixel by itself, so two that meet can be 1 px apart.
+        if clip.left <= tree.left + 1.0 {
+            clip.left = clip.left.min(all.left);
+        }
+        if clip.right >= tree.right - 1.0 {
+            clip.right = clip.right.max(all.right);
+        }
         clip = view.within(clip);
         let sides = clip;
+        let card = view.round.filter(|_| self.list == Some(node));
+        if let Some(card) = card.map(|c| *c.rect()) {
+            clip = view.within(Rect::from_ltrb(
+                clip.left,
+                card.top,
+                clip.right,
+                card.bottom,
+            ));
+        }
+        let found = (self.placed.len(), self.surfaces.len());
         self.note(Placed {
             id: id(node),
             name: self.called(node),
-            rect: view.on_screen(clip),
-            visible: view.on_screen(clip),
+            rect: view.on_screen(sides),
+            stands: view.on_screen(sides),
+            visible: view.on_screen(sides),
             clip: view.clip.map(|c| view.on_screen(c)),
             axis: Some(s.axis),
             focus: None,
@@ -1143,13 +1424,48 @@ impl<'a> Walk<'a> {
             self.drew(clip);
         }
         let (canvas, ui, k) = (self.canvas, self.ui, self.k);
+        // The frost of a sheet over the list takes the place of its own blur.
+        let soft = (s.soft, 1.0 - self.covered.max(self.pass.over).min(1.0));
+        // The layer that the ends fade in is hardly larger than the viewport: it would cut a plate that
+        // is on its way in, so that one is drawn under it.
+        let mut plate = self.step_plate(&inner);
+        if self.plate.arriving() {
+            self.draw_plate(&inner, plate.take());
+        }
         let mut inside = || {
-            self.plate(&inner);
+            self.draw_plate(&inner, plate);
             canvas.save();
             canvas.clip_rect(clip, None, true);
             self.children(node, &inner, look);
             canvas.restore();
         };
+        if let Some(card) = card {
+            // The card's edge is a line inside it, and stays whole.
+            let line = ((HAIRLINE * k) as f32).max(1.0);
+            let card = card.with_inset((line, line));
+            canvas.save();
+            canvas.clip_rrect(card, None, true);
+            inside();
+            canvas.restore();
+            let there = (s.soft, view.strength);
+            // It lies on the frost of its own card.
+            self.leave_blurs(MOST_BLURS - 1.0);
+            end_trays(canvas, ui, &card, rect, (offset, max), there, k);
+            // A pointer finds a row only where nothing stands over it.
+            let place = view.on_screen(sides);
+            let cut = |r: &mut Rect| {
+                if !r.intersect(place) {
+                    *r = Rect::new_empty();
+                }
+            };
+            for at in self.placed.iter_mut().skip(found.0) {
+                cut(&mut at.visible);
+                at.clip.iter_mut().for_each(cut);
+            }
+            let heard = self.surfaces.iter_mut().skip(found.1);
+            heard.for_each(|at| cut(&mut at.visible));
+            return clip;
+        }
         match s.axis {
             Axis::Vertical if s.page.is_some() => match s.page {
                 Some(Page::Fades(over)) if blurs => {
@@ -1158,12 +1474,12 @@ impl<'a> Walk<'a> {
                 _ if blurs => inside(),
                 _ => soft_scroll(canvas, ui, clip, clip, (offset, max), k, inside),
             },
-            Axis::Vertical if runs_on => inside(),
+            Axis::Vertical if out >= 1.0 => inside(),
             Axis::Vertical if s.deep.is_some() => {
-                soft_inside(canvas, rect, (offset, max), s.soft.max(1.0), inside);
+                soft_inside(canvas, shows, (offset, max), s.soft.max(1.0), inside);
             }
             Axis::Vertical => {
-                soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, inside);
+                soft_scroll_by(canvas, ui, clip, shows, (offset, max), soft, k, inside);
             }
             Axis::Horizontal if s.tight.is_some() => {
                 let band = Rect::from_ltrb(rect.left, clip.top, rect.right, clip.bottom);
@@ -1171,23 +1487,54 @@ impl<'a> Walk<'a> {
             }
             Axis::Horizontal => inside(),
         }
+        clip
+    }
+
+    /// Draws what the scroll `node` cut off, at `clip`, of a plate on its way into a scroll in it. That
+    /// one drew the plate, and what is in there is cut here too.
+    fn past_scroll(&mut self, node: NodeId, clip: Rect, view: &View) {
+        let space = self.plate.space().filter(|_| self.plate.arriving());
+        let Some(space) = space.map(|id| NodeId::from(id.0)).filter(|n| *n != node) else {
+            return;
+        };
+        let mut up = std::iter::successors(Some(space), |n| self.nodes.parent(*n));
+        if self.nodes.get_node_context(space).is_none() || !up.any(|n| n == node) {
+            return;
+        }
+        let ui = &self.ui.dim(self.carried.shown);
+        let later = self.left_later(view);
+        (self.plate).draw_past(self.canvas, clip, later, self.k as f32, ui);
+        self.drew_plate();
     }
 
     /// What the focus plate on `node` lies on ([`View::ground`]).
     fn ground(&self, node: NodeId) -> Option<NodeId> {
-        let holds = |n: &NodeId| self.get(*n).dark || matches!(self.get(*n).kind, Kind::Scroll(_));
+        let holds = |n: &NodeId| self.get(*n).is_ground();
         std::iter::successors(self.nodes.parent(node), |n| self.nodes.parent(*n)).find(holds)
     }
 
-    /// Steps and draws the focus plate in the view that the focused node stands in. With no focus
-    /// it fades out in the view it was in, and goes where that one's content goes.
+    /// Steps and draws the focus plate where it lies on what is in `view`.
     fn plate(&mut self, view: &View) {
+        let plate = self.step_plate(view);
+        self.draw_plate(view, plate);
+    }
+
+    /// Steps the focus plate in the view that the focused node stands in, and says what cuts it there
+    /// and how strong it is. With no focus it fades out in the view it was in, and goes where that
+    /// one's content goes. The surface it left draws what of it still lies there.
+    fn step_plate(&mut self, view: &View) -> Option<(Option<Rect>, f32)> {
         let on = self.focus.filter(|_| !self.rests);
         let on = on.map(|(on, _)| on).filter(|on| !self.get(*on).bare);
+        // What is lifted has a plate of its own with it.
+        let on = on.filter(|on| self.lifted.iter().all(|l| l.0 != *on));
         let (canvas, ui, k) = (self.canvas, self.pass.ui, self.k as f32);
         let space = view.ground.map(id);
         if space != on.map_or(self.lost, |on| self.ground(on).map(id)) {
-            return;
+            if let Some(card) = view.round.filter(|_| space == self.plate.from()) {
+                let ui = &self.ui.dim(self.carried.shown);
+                self.plate.draw_part(canvas, card, k, ui.reduced_ui, ui);
+            }
+            return None;
         }
         let mut strength = view.strength;
         // Where the content of what it lies on starts on screen, and how far that went.
@@ -1203,6 +1550,7 @@ impl<'a> Walk<'a> {
             true => (gone.0 / dt, gone.1 / dt),
             false => (0.0, 0.0),
         };
+        let sets_out = on.is_some_and(|on| !self.plate.goes_to(id(on))) && self.plate.visible();
         match on {
             Some(on) => {
                 let content = (view.at.0 + view.shift.0, view.at.1 + view.shift.1);
@@ -1229,7 +1577,9 @@ impl<'a> Walk<'a> {
                     strength *= moved.opacity;
                     speed = (speed.0 + moved.glides.0, speed.1 + moved.glides.1);
                 }
-                self.plate.set_flush(self.get(on).flush);
+                let ((x, y), grows) = (speed, self.get(on).moved.grows);
+                let speed = [x, y, x + grows.0, y + grows.1];
+                self.plate.set_form(self.get(on).form());
                 self.plate.ride(id(on), to, corner, speed);
                 if self.plate.space() != space {
                     // On screen it goes on from where it is, as fast and as strong.
@@ -1242,33 +1592,87 @@ impl<'a> Walk<'a> {
             }
             None => (self.plate).lose(self.dt, stays.then_some(view.shift), ui),
         }
-        // A plate still coming in from outside its viewport would be cut at its edge, and one that
-        // was whole elsewhere stays whole, also once it has landed on what still fades in.
+        // A plate still coming in from outside its viewport would be cut at its edge. One stays as
+        // strong as it was, also on what is weaker and still fades in, and fades out with what it is on.
         let (clip, shown) = match self.plate.arriving() {
             true => (None, 1.0),
-            false if stays && left.shown > left.strength && left.strength > 0.0 => {
-                let shown = left.shown * strength / left.strength;
-                (view.clip, shown.min(1.0).max(strength))
+            false if stays && left.shown > left.strength || sets_out => {
+                let fell = !sets_out && strength < left.strength;
+                let falls = if fell { strength / left.strength } else { 1.0 };
+                (view.clip, (left.shown * falls).max(strength))
             }
             false => (view.clip, strength),
         };
-        let (speed, ui) = (goes, &self.ui.dim(shown));
         *self.carried = Carried {
             at,
-            speed,
+            speed: goes,
             strength,
             shown,
         };
+        Some((clip, shown))
+    }
+
+    /// Draws the focus plate in `view` as [`Self::step_plate`] said.
+    fn draw_plate(&mut self, view: &View, plate: Option<(Option<Rect>, f32)>) {
+        let Some((clip, shown)) = plate else {
+            return;
+        };
+        let (canvas, ui, k) = (self.canvas, &self.ui.dim(shown), self.k as f32);
         let round = view.round.filter(|_| !self.plate.arriving());
         if let Some(round) = round {
             canvas.save();
             canvas.clip_rrect(round, None, true);
         }
-        self.plate.draw(canvas, clip, k, ui.reduced_ui, ui);
+        let later = self.left_later(view);
+        self.plate.draw(canvas, clip, later, k, ui.reduced_ui, ui);
         if round.is_some() {
             canvas.restore();
         }
         self.drew_plate();
+    }
+
+    /// The dark plate that the focus plate comes from, in what the canvas draws in now, where that is
+    /// drawn after what is in `view` and would cover the focus plate.
+    fn left_later(&self, view: &View) -> Option<RRect> {
+        let from = NodeId::from(self.plate.from()?.0);
+        self.nodes.get_node_context(from)?;
+        let up = std::iter::successors(Some(from), |n| self.nodes.parent(*n));
+        let up: Vec<NodeId> = up.collect();
+        if up.last() != Some(&self.root) || up.iter().any(|n| self.get(*n).gone()) {
+            return None;
+        }
+        let card = *up
+            .iter()
+            .find(|n| self.get(**n).dark && self.get(**n).cut.is_some())?;
+        if self.turn(card) <= self.turn(view.ground.unwrap_or(self.root)) {
+            return None;
+        }
+        let (rect, scale) = stands(self.nodes, card, None);
+        let round = (self.get(card).cut? * self.k) as f32 * scale;
+        let rect = rect.with_offset((self.all.left, self.all.top));
+        RRect::new_rect_xy(rect, round, round).transform(&view.moved.invert()?)
+    }
+
+    /// When `node` is drawn: before each node whose turn is greater, and before what it holds.
+    fn turn(&self, node: NodeId) -> Vec<usize> {
+        let mut turn = Vec::new();
+        let mut at = node;
+        loop {
+            // What stands over the trays is drawn after all of the tree.
+            if let Some(i) = self.apart.iter().position(|a| a.0 == at) {
+                turn.push(i + 1);
+                break;
+            }
+            let Some(up) = self.nodes.parent(at) else {
+                turn.push(0);
+                break;
+            };
+            let all = 0..self.nodes.child_count(up);
+            turn.extend(all.filter(|i| self.nodes.child_at_index(up, *i) == Ok(at)));
+            at = up;
+        }
+        turn.reverse();
+        turn
     }
 
     /// The parts that the painter of `n` tells apart, drawn with `look`.
@@ -1277,7 +1681,7 @@ impl<'a> Walk<'a> {
             return Vec::new();
         };
         let long = |px: f32| f64::from(px) / self.k;
-        let size = (long(n.rect.width()), long(n.rect.height()));
+        let size = (long(n.drawn().width()), long(n.drawn().height()));
         p.painter.parts(self.fonts, self.k, size, look)
     }
 
@@ -1289,6 +1693,7 @@ impl<'a> Walk<'a> {
         Look {
             focus: n.lit,
             arrived: around.arrived,
+            line: around.line,
             number: around.number,
             recoil,
             ..Look::STILL

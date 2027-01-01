@@ -135,7 +135,7 @@ const Request: FC<{
 	ask: Ask;
 	busy: boolean;
 	onAnswer: (approve: boolean) => void;
-}> = ({ ask: { invite, knock }, busy, onAnswer }) => {
+}> = ({ ask: { knock }, busy, onAnswer }) => {
 	const platform = platformName(knock.platform);
 	const id = useId();
 	return (
@@ -160,8 +160,8 @@ const Request: FC<{
 				</p>
 			</div>
 			<InviteFacts
-				grants={invite.grants}
-				sharesScreen={invite.shares_screen}
+				grants={knock.grants}
+				sharesScreen={knock.shares_screen}
 				className="text-xs text-muted-foreground"
 			/>
 			<div className="flex gap-2 *:flex-1 sm:*:flex-none">

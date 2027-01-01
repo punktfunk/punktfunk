@@ -913,6 +913,11 @@ impl Session {
         Ok(sent)
     }
 
+    /// Host: [`Transport::follow_frame`], a moment after a frame's last packet has left.
+    pub fn follow_frame(&self) {
+        self.transport.follow_frame();
+    }
+
     /// Host: seal and send one access unit in one batched send. [`seal_frame`](Self::seal_frame)
     /// plus [`send_sealed`](Self::send_sealed) for callers that do not pace (synthetic, probe).
     pub fn submit_frame(&mut self, data: &[u8], pts_ns: u64, user_flags: u32) -> Result<()> {
@@ -939,9 +944,10 @@ impl Session {
         self.submit_probe(data, pts_ns, 0)
     }
 
-    /// Host: seal and send the session's opening train, [`TRAIN_PACKETS`] packets of the shard
-    /// size back to back, for a client that measures it: call it once, before the first video
-    /// frame. No parity goes with it. Returns what [`Self::submit_probe_frame`] does.
+    /// Host: seal and send an opening train, [`TRAIN_PACKETS`] packets of the shard size back to
+    /// back, for a client that measures it: once before the first video frame, and once before
+    /// the first after a video pause. No parity goes with it. Returns what
+    /// [`Self::submit_probe_frame`] does.
     pub fn submit_train(&mut self, pts_ns: u64) -> Result<(u32, u32)> {
         let filler = vec![0u8; TRAIN_PACKETS * self.packetizer.shard_payload()];
         let fec_percent = self.fec_percent();
@@ -1065,8 +1071,8 @@ impl Session {
         self.reassembler.set_note_arrivals(on);
     }
 
-    /// Client: measure the session's opening train, for [`Self::take_train`]. Arrivals must be
-    /// noted too.
+    /// Client: measure the next opening train, for [`Self::take_train`]. Arrivals must be noted
+    /// too.
     pub fn set_measure_train(&mut self, on: bool) {
         self.reassembler.set_measure_train(on);
     }

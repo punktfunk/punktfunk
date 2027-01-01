@@ -11,8 +11,9 @@
 //! band. Pinned by `a_band_blurs_more_toward_its_edge`.
 
 use skia_safe::{
-    runtime_effect::ChildPtr, Canvas, Color4f, Contains, Data, FilterMode, IPoint, IRect, Image,
-    Matrix, Paint, Rect, RuntimeEffect, SamplingOptions, Shader, Surface, TileMode,
+    runtime_effect::ChildPtr, BlendMode, Canvas, Color4f, Contains, Data, FilterMode, IPoint,
+    IRect, Image, Matrix, Paint, RRect, Rect, RuntimeEffect, SamplingOptions, Shader, Surface,
+    TileMode,
 };
 use std::cell::OnceCell;
 use std::ops::Range;
@@ -59,6 +60,48 @@ half4 main(float2 p) {
 }
 "#;
 
+/// The copy of a card without what lies around it: a pixel past the card's shape takes the nearest
+/// one inside. `p` is a pixel of the copy, and so is `card`: left, top, right, bottom.
+const HOLD_SKSL: &str = r#"
+uniform shader src;
+uniform float4 card;
+uniform float corner;
+
+half4 main(float2 p) {
+    float2 core = clamp(p, card.xy + corner, card.zw - corner);
+    float2 out_by = p - core;
+    float far = length(out_by);
+    // The last pixel is the card's own edge, half of it what is around.
+    float reach = max(corner - 1.0, 0.0);
+    return src.eval(far > reach ? core + out_by * (reach / far) : p);
+}
+"#;
+
+/// A card's band: the copy `src` and its blur `soft`, mixed by the ramp of [`BLUR_SKSL`] inside the
+/// card's shape. It takes the place of what is there: laid over it, a card that lets a stream through
+/// would let less through where it is blurred. `down` is the size of `soft` over the copy's.
+const MIX_SKSL: &str = r#"
+uniform shader src;
+uniform shader soft;
+uniform float4 card;
+uniform float corner;
+uniform float edge;
+uniform float clear;
+uniform float sigma;
+uniform float fade;
+uniform float full;
+uniform float2 down;
+
+half4 main(float2 p) {
+    float2 q = p * down;
+    float t = clamp((clear - q.y) / (clear - edge), 0.0, 1.0);
+    float s = sigma * min(t / full, 1.0);
+    float far = length(p - clamp(p, card.xy + corner, card.zw - corner));
+    float inside = clamp(corner + 0.5 - far, 0.0, 1.0);
+    return mix(src.eval(p), soft.eval(q), half(inside * smoothstep(0.1, fade, s)));
+}
+"#;
+
 /// The pixel styles: the band snaps to blocks instead of blurring — one read a pixel,
 /// straight onto the canvas. Stepped, blocks grow in power-of-two tiers toward the edge;
 /// flat, one block size covers the band.
@@ -83,22 +126,20 @@ half4 main(float2 p) {
 }
 "#;
 
+type Compiled = OnceCell<Option<RuntimeEffect>>;
+
 thread_local! {
-    static BLUR: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
-    static PIXEL: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
+    static BLUR: Compiled = const { OnceCell::new() };
+    static PIXEL: Compiled = const { OnceCell::new() };
+    static HOLD: Compiled = const { OnceCell::new() };
+    static MIX: Compiled = const { OnceCell::new() };
     static OVERRIDE: std::cell::Cell<Option<Style>> = const { std::cell::Cell::new(None) };
 }
 
-fn blur_effect() -> Option<RuntimeEffect> {
-    BLUR.with(|e| {
-        e.get_or_init(|| RuntimeEffect::make_for_shader(BLUR_SKSL, None).ok())
-            .clone()
-    })
-}
-
-fn pixel_effect() -> Option<RuntimeEffect> {
-    PIXEL.with(|e| {
-        e.get_or_init(|| RuntimeEffect::make_for_shader(PIXEL_SKSL, None).ok())
+/// The effect of `sksl`, compiled once a thread.
+fn effect(kept: &'static std::thread::LocalKey<Compiled>, sksl: &str) -> Option<RuntimeEffect> {
+    kept.with(|e| {
+        e.get_or_init(|| RuntimeEffect::make_for_shader(sksl, None).ok())
             .clone()
     })
 }
@@ -120,6 +161,9 @@ pub fn set_style_override(style: Option<Style>) {
     OVERRIDE.with(|o| o.set(style));
 }
 
+/// The share of a band, as long as it notionally is, that its ramp takes.
+const RAMP: f32 = 0.6;
+
 /// Where the band is and how hard it blurs, device px.
 #[derive(Clone, Copy, Debug)]
 pub struct Band {
@@ -130,15 +174,22 @@ pub struct Band {
     /// Full-strength σ asked for; `Band::peak` holds it to what the band's depth carries.
     pub sigma: f32,
     /// How far past `edge` the band notionally runs on. The ramp reaches full strength
-    /// 60 % into that longer span, a gentler rise than a ramp cut at the glass.
+    /// 60 % into that longer span, a gentler rise than a ramp cut at the glass. Under 0 the
+    /// span ends before `edge`, and the rest of the band is at full strength.
     pub over: f32,
 }
 
 impl Band {
+    /// The band with a ramp of `ramp` px, however deep it is.
+    pub(crate) fn ramped(self, ramp: f32) -> Band {
+        let over = ramp / RAMP - (self.clear - self.edge).abs();
+        Band { over, ..self }
+    }
+
     /// The depth, as a fraction of the visible band, where σ peaks.
     fn full(self) -> f32 {
         let depth = (self.clear - self.edge).abs().max(1.0);
-        0.6 * (depth + self.over) / depth
+        RAMP * (depth + self.over) / depth
     }
 
     /// The σ the band reaches at full strength: `sigma`, held to a third of the depth where
@@ -172,19 +223,87 @@ pub fn active() -> bool {
 /// Soften what `canvas` already holds under `rect` by `band`. Inside a transition layer
 /// the surface holds none of the screen, so the band is left off for those frames.
 pub fn backdrop(canvas: &Canvas, ui: &crate::theme::Frame, rect: Rect, band: Band) {
-    if ui.in_layer.get() {
+    backdrop_on(canvas, ui, rect, band, None);
+}
+
+/// [`backdrop`] on a `card`, whose shape it keeps to: nothing around the card gets into the blur, and
+/// the card lets as much through there as beside it.
+pub(crate) fn backdrop_on(
+    canvas: &Canvas,
+    ui: &crate::theme::Frame,
+    rect: Rect,
+    band: Band,
+    card: Option<&RRect>,
+) {
+    let sigma = band.sigma * ui.blurs.get();
+    if ui.in_layer.get() || sigma <= 0.0 {
         return;
     }
+    let band = Band { sigma, ..band };
+    #[cfg(test)]
+    note(canvas, ui.part, rect, band, card);
     #[cfg(test)]
     if crate::textprobe::bare() {
         return;
     }
     match style() {
         Style::Off => {}
-        Style::Blur => blur(canvas, ui.part, rect, band),
+        Style::Blur => blur(canvas, ui.part, rect, band, card),
         Style::Pixel => pixel(canvas, ui.part, rect, band, true),
         Style::PixelFlat => pixel(canvas, ui.part, rect, band, false),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Each blur of this thread's window frame, and where it lies, device px.
+    static DREW: std::cell::RefCell<Vec<(IRect, Band)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn note(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band, card: Option<&RRect>) {
+    let mut on = rect;
+    if card.is_some_and(|card| !on.intersect(card.rect())) {
+        return;
+    }
+    let dev = place(canvas, part, on).map(|at| at.0);
+    let dev = dev.and_then(|dev| IRect::intersect(&dev, &canvas.device_clip_bounds()?));
+    if let Some(dev) = dev {
+        DREW.with_borrow_mut(|all| all.push((dev, band)));
+    }
+}
+
+/// A window frame begins: the blurs of the one before are forgotten.
+#[cfg(test)]
+pub(crate) fn frame_begins() {
+    DREW.with_borrow_mut(Vec::clear);
+}
+
+/// The most blurs of this window frame that lie on one point.
+#[cfg(test)]
+pub(crate) fn stacked() -> usize {
+    DREW.with_borrow(|all| {
+        let corners = (all.iter()).flat_map(|a| all.iter().map(|b| (a.0.left, b.0.top)));
+        let on = |at| all.iter().filter(|(r, _)| holds(r, at)).count();
+        corners.map(on).max().unwrap_or(0)
+    })
+}
+
+#[cfg(test)]
+fn holds(r: &IRect, (x, y): (i32, i32)) -> bool {
+    (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)
+}
+
+/// The strongest blur of this window frame on the point `at`, its σ, px. The frame is drawn at its own
+/// size.
+#[cfg(test)]
+pub(crate) fn sigma_at(at: (i32, i32)) -> f32 {
+    DREW.with_borrow(|all| {
+        let on = all.iter().filter(|(r, _)| holds(r, at));
+        let sigma = |(_, band): &(IRect, Band)| band.strength(at.1 as f32) * band.peak();
+        on.map(sigma).fold(0.0, f32::max)
+    })
 }
 
 /// The device rect the band covers, inside the console's `part` of the surface, and the
@@ -278,7 +397,7 @@ fn blur_pass(
     fade: f32,
     full: f32,
 ) -> Option<Image> {
-    let effect = blur_effect()?;
+    let effect = effect(&BLUR, BLUR_SKSL)?;
     let child = ChildPtr::Shader(image_shader(src, FilterMode::Nearest)?);
     let data = uniforms(&[dir.0, dir.1, edge, clear, sigma, fade, full]);
     let shader = effect.make_shader(data, &[child], None)?;
@@ -526,7 +645,7 @@ fn lay_over(
     }
 }
 
-fn blur(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band) {
+fn blur(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band, card: Option<&RRect>) {
     let Some((dev, scale)) = place(canvas, part, rect) else {
         return;
     };
@@ -536,6 +655,10 @@ fn blur(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band) {
     let lines = (to_q(band.edge), to_q(band.clear));
     let sigma = band.peak() * scale / DOWN;
     let full = band.full();
+    if let Some(card) = card {
+        blur_on(canvas, dev, card, lines, sigma, full);
+        return;
+    }
     if soften(canvas, dev, lines, sigma, full) {
         return;
     }
@@ -553,12 +676,70 @@ fn blur(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band) {
     }
 }
 
-/// The band's copy at quarter size, blurred across and then down.
+/// The band `dev` of a `card`, blurred within the card's shape. `None`, a shader did not compile.
+fn blur_on(
+    canvas: &Canvas,
+    dev: IRect,
+    card: &RRect,
+    lines: (f32, f32),
+    sigma: f32,
+    full: f32,
+) -> Option<()> {
+    let (image, dst) = snap(canvas, dev)?;
+    let (w, h) = (image.width(), image.height());
+    // The card in the copy's own pixels.
+    let mut to_copy = canvas.local_to_device_as_3x3();
+    to_copy.post_translate((-dev.left as f32, -dev.top as f32));
+    let (at, corner) = (to_copy.map_rect(card.rect()).0, card.simple_radii().x);
+    let corner = corner * to_copy.scale_y();
+    let shape = [at.left, at.top, at.right, at.bottom, corner];
+    let copy = ChildPtr::Shader(image_shader(&image, FilterMode::Nearest)?);
+    let mut paint = carrier();
+    let hold = effect(&HOLD, HOLD_SKSL)?;
+    paint.set_shader(hold.make_shader(uniforms(&shape), std::slice::from_ref(&copy), None)?);
+    let mut held = offscreen(canvas, w, h)?;
+    held.canvas().draw_paint(&paint);
+    let soft = softened(canvas, &held.image_snapshot(), lines, sigma, 0.0, full)?;
+    let down = (
+        soft.width() as f32 / w as f32,
+        soft.height() as f32 / h as f32,
+    );
+    let ramp = [lines.0, lines.1, sigma, FADE, full, down.0, down.1];
+    let soft = ChildPtr::Shader(image_shader(&soft, FilterMode::Linear)?);
+    let whole = Rect::from_iwh(w, h);
+    let mut local = Matrix::translate((dst.left, dst.top));
+    local.pre_scale(
+        (dst.width() / whole.width(), dst.height() / whole.height()),
+        None,
+    );
+    let mix = effect(&MIX, MIX_SKSL)?;
+    let data = uniforms(&[&shape[..], &ramp].concat());
+    paint.set_shader(mix.make_shader(data, &[copy, soft], Some(&local))?);
+    paint.set_blend_mode(BlendMode::Src);
+    paint.set_anti_alias(false);
+    canvas.draw_rect(dst, &paint);
+    Some(())
+}
+
+/// The band's copy at quarter size, blurred, with nothing left of it where it is hardly blurred.
 fn soften_in_shaders(
     canvas: &Canvas,
     image: &Image,
     lines: (f32, f32),
     sigma: f32,
+    full: f32,
+) -> Option<Image> {
+    softened(canvas, image, lines, sigma, FADE, full)
+}
+
+/// The band's copy at quarter size, blurred across and then down. It fades out under the σ `fade`,
+/// and nowhere at 0.
+fn softened(
+    canvas: &Canvas,
+    image: &Image,
+    lines: (f32, f32),
+    sigma: f32,
+    fade: f32,
     full: f32,
 ) -> Option<Image> {
     let (w, h) = (image.width(), image.height());
@@ -569,7 +750,7 @@ fn soften_in_shaders(
     let half = scaled(canvas, image, (w + 1) / 2, (h + 1) / 2)?;
     let small = scaled(canvas, &half, q.0, q.1)?;
     let across = blur_pass(canvas, &small, q, (1.0, 0.0), lines, sigma, 0.0, full)?;
-    blur_pass(canvas, &across, q, (0.0, 1.0), lines, sigma, FADE, full)
+    blur_pass(canvas, &across, q, (0.0, 1.0), lines, sigma, fade, full)
 }
 
 /// A pixel style straight onto the canvas: local coordinates map 1:1 onto the copy's
@@ -581,7 +762,7 @@ fn pixel(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band, stepped: 
     let Some((image, dst)) = snap(canvas, dev) else {
         return;
     };
-    let Some(effect) = pixel_effect() else {
+    let Some(effect) = effect(&PIXEL, PIXEL_SKSL) else {
         return;
     };
     let Some(src) = image_shader(&image, FilterMode::Nearest) else {

@@ -720,20 +720,17 @@ fn a_host_without_a_second_seat_joins_the_side_that_plays_on_it() {
     assert_eq!(s.take_map_action(), None, "the keyboard stays on the left");
 }
 
-/// The card of a host another side plays on names that side first, whether OK joins it or the
+/// The desktop of a host another side plays on names that side first, whether OK joins it or the
 /// host's list offers this device a second seat. With one side no card names any.
 #[test]
-fn a_host_card_names_the_side_that_plays_on_it() {
-    let (mut s, _console, _bus, row) = asking(None);
+fn a_desktop_names_the_side_that_plays_on_its_host() {
+    let (mut s, _console, _bus, _row) = asking(None);
     let said = |s: &mut Shell| {
         draw(s);
         s.focus_announcement().unwrap_or_default()
     };
     let alone = said(&mut s);
-    assert!(
-        alone.starts_with(&format!("{}, Online", row.name)),
-        "{alone}"
-    );
+    assert_eq!(alone, "Desktop, Online");
     split_beside_kid(&mut s);
     let named = alone.replacen(", ", ", Left side \u{b7} ", 1);
     assert_eq!(said(&mut s), named);
@@ -744,14 +741,14 @@ fn a_host_card_names_the_side_that_plays_on_it() {
 
 /// A side plays from its host's answer, which is when the run loop tells the other sides: its
 /// connect card is still up then, waiting for the first picture.
-#[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
 #[test]
 fn a_side_plays_from_the_hosts_answer() {
     use pf_client_core::connect::ConnectOutcome;
     use pf_client_core::console::SessionPhase;
     let (mut s, console, _bus, row) = asking(pick("own", "Ben"));
     s.pictures = true;
-    s.start_connect(ConnectIntent::to_host(&row, None));
+    let game = Some(("steam:1", "Aurora Drift"));
+    s.start_connect(ConnectIntent::to_host(&row, game));
     console.set_profiles("aa11", listed(&[("kid", "Kid"), ("own", "Ben")]));
     s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("own".into())));
@@ -761,6 +758,8 @@ fn a_side_plays_from_the_hosts_answer() {
     let plays = s.plays().expect("it plays");
     assert_eq!(plays.fp_hex, "aa11");
     assert_eq!(plays.profile_id.as_deref(), Some("own"));
+    assert_eq!(plays.game.as_deref(), Some("Aurora Drift"));
+    assert_eq!(plays.app_id.as_deref(), Some("steam:1"), "its picture");
     s.session_ended(ConnectOutcome::Ended(None));
     assert!(s.plays().is_none(), "the stream is over");
 }

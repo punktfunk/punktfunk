@@ -262,7 +262,7 @@ internal fun HostDetailScreen(
                             },
                         ),
                         // Enough of the fingerprint to compare with the host's own.
-                        host.fpHex.takeIf { it.length > 12 }?.let { "${it.take(8)}…${it.takeLast(4)}" }.orEmpty(),
+                        host.pins.heldTo.takeIf { it.length > 12 }?.let { "${it.take(8)}…${it.takeLast(4)}" }.orEmpty(),
                     )
                     ActRow(stringResource(R.string.hostcard_pair_with_pin), onClick = acts.pair)
                     if (host.paired) {

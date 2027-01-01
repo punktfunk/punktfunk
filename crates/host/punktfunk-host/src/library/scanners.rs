@@ -89,11 +89,15 @@ pub(crate) fn left_out(provider: &str, reach: Reach) -> bool {
 }
 
 /// What [`source_off`] reads once per listing of a view: the sources switched off there, how its
-/// host plays, and on a seat the Steam shortcuts the seat service put into that seat's Steam.
+/// host plays, and on a seat the Steam shortcuts the seat service put into that seat's Steam, what
+/// the seat's own plugins found, and the accounts the owner plays as.
 pub(crate) struct Gate {
     off: HashSet<String>,
-    reach: Reach,
+    view: View,
     shared: Option<std::collections::BTreeSet<u32>>,
+    /// [`own_starts`], read for the first shortcut that `shared` doesn't name.
+    found: std::cell::OnceCell<HashSet<String>>,
+    accounts: Option<Accounts>,
 }
 
 impl Gate {
@@ -105,35 +109,50 @@ impl Gate {
         });
         Self {
             off: disabled_scanners(view),
-            reach: view.reach,
+            view: view.clone(),
             shared,
+            found: Default::default(),
+            accounts: view.reach.own_host.then(|| Accounts::load(view)),
         }
     }
 
-    /// Whether `e` is a Steam shortcut this seat's Steam doesn't have.
+    /// Whether `e` is kept from this seat: a Steam shortcut its Steam doesn't have, or a title
+    /// the owner's choice of accounts leaves out. Any other host lists that title for the
+    /// operator, and leaves it out in [`Withheld`].
     fn unshared(&self, e: &CustomEntry) -> bool {
         let shared = self.shared.as_ref();
-        shared.is_some_and(|shared| shortcut(e).is_some_and(|id| !shared.contains(&id)))
+        let accounts = self.accounts.as_ref();
+        shared.is_some_and(|shared| {
+            shortcut(e.launch.as_ref()).is_some_and(|id| !shared.contains(&id))
+                && !self.found_there(e)
+        }) || accounts.is_some_and(|a| a.of_entry(e).is_some())
+    }
+
+    /// Whether a plugin on the seat found `e` too. For a shortcut that proves the seat's Steam has
+    /// it: on Linux the seat service can't write its list where the owner's host reads.
+    fn found_there(&self, e: &CustomEntry) -> bool {
+        let found = self.found.get_or_init(|| own_starts(&self.view));
+        start_key(e).is_some_and(|key| found.contains(&key))
     }
 }
 
 /// Whether `e` is out of every library surface in a view that `gate` reads: its source is
 /// switched off, its provider's titles are one account's and the host is a seat, the host is a
-/// Linux seat and `e` doesn't play there, `e` is a shortcut the seat's Steam doesn't have, or `e`
+/// Linux seat and `e` doesn't play there, `e` is kept from the seat ([`Gate::unshared`]), or `e`
 /// starts the operator's own command and the host is on a person's own account.
 pub(crate) fn source_off(e: &CustomEntry, gate: &Gate) -> bool {
     source_id_for(e).is_some_and(|src| gate.off.contains(src))
         || e.provider
             .as_deref()
-            .is_some_and(|p| left_out(p, gate.reach))
-        || (!plays_on_a_seat(e) && gate.reach.linux_seat)
+            .is_some_and(|p| left_out(p, gate.view.reach))
+        || (!plays_on_a_seat(e) && gate.view.reach.linux_seat)
         || gate.unshared(e)
-        || (starts_a_box_command(e) && gate.reach.own_account)
+        || (starts_a_box_command(e) && gate.view.reach.own_account)
 }
 
-/// The appid of the Steam shortcut `e` starts, `None` for any other title.
-fn shortcut(e: &CustomEntry) -> Option<u32> {
-    let launch = e.launch.as_ref().filter(|l| l.kind == "steam_appid")?;
+/// The appid of the Steam shortcut `launch` starts, `None` for any other title.
+pub(super) fn shortcut(launch: Option<&LaunchSpec>) -> Option<u32> {
+    let launch = launch.filter(|l| l.kind == "steam_appid")?;
     shortcuts::appid_of_game_id(launch.value.parse().ok()?)
 }
 
@@ -158,7 +177,7 @@ pub(crate) fn linux_seat() -> bool {
 /// `exec` title needs its plugin's manifest, which the owner's host holds.
 fn plays_on_a_seat(e: &CustomEntry) -> bool {
     e.launch.as_ref().is_some_and(|l| match l.kind.as_str() {
-        "steam_appid" => l.value.parse::<u32>().is_ok() || shortcut(e).is_some(),
+        "steam_appid" => l.value.parse::<u32>().is_ok() || shortcut(Some(l)).is_some(),
         "steam_ui" | "emulator" => true,
         _ => false,
     })
@@ -202,8 +221,8 @@ pub(crate) fn disabled_scanners(view: &View) -> HashSet<String> {
 /// providers that have entries but never claimed a store (rom-manager, playnite), then
 /// plugins with nothing published yet whose folder requests wait for the operator — the
 /// source line is where those requests are shown. Sorted by id for the console. A seat lists no
-/// per-account source, a Linux seat only those with a title it plays, and no seat a shortcut its
-/// Steam doesn't have.
+/// per-account source, a Linux seat only those with a title it plays, and no seat a title kept
+/// from it ([`Gate::unshared`]).
 pub fn list_scanners(view: &View) -> Vec<ScannerInfo> {
     let (by_box, by_profile) = disabled_layers(view);
     let claims = crate::library::claimed_stores();

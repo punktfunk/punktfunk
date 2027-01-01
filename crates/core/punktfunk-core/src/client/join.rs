@@ -163,10 +163,7 @@ async fn knock_and_punch(
     let knock_id = <[u8; 16]>::generate();
 
     let server_by = deadline.min(Instant::now() + SERVER_WAIT);
-    let server = match timeout_at(server_by, server_addr(&invite.server)).await {
-        Ok(Ok(addr)) if addr.is_ipv4() => addr,
-        _ => return Err(InviteError::ServerUnreachable.into()),
-    };
+    let server = resolved(server_by, || server_addr(&invite.server)).await?;
     // What the join waits for now ends then, with this error.
     let mut wait = (server_by, InviteError::ServerUnreachable.into());
     let mut cookie = None;
@@ -297,6 +294,24 @@ async fn knock_and_punch(
 /// A verdict of the host's operator, as a connect over QUIC reports it.
 fn refused(reason: RejectReason) -> PunktfunkError {
     PunktfunkError::Rejected(reason, Default::default())
+}
+
+/// The first IPv4 address `look_up` finds until `by`. A device whose network just came up can't
+/// resolve a name for a moment, so a lookup that failed is asked again.
+async fn resolved<F>(by: Instant, look_up: impl Fn() -> F) -> Result<SocketAddr>
+where
+    F: std::future::Future<Output = Result<SocketAddr>>,
+{
+    let found = async {
+        loop {
+            match look_up().await {
+                Ok(addr) if addr.is_ipv4() => return addr,
+                _ => tokio::time::sleep(KNOCK_EVERY).await,
+            }
+        }
+    };
+    let found = timeout_at(by, found).await;
+    found.map_err(|_| InviteError::ServerUnreachable.into())
 }
 
 /// The address of the invite server `host[:port]`.
@@ -870,6 +885,21 @@ mod tests {
                 "{e:?}"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_name_that_resolves_a_moment_later_is_found() {
+        let server = SocketAddr::from(([192, 0, 2, 1], SERVER_PORT));
+        let asked = std::cell::Cell::new(0);
+        let late = || async {
+            asked.set(asked.get() + 1);
+            match asked.get() {
+                1 => Err(std::io::Error::other("no network").into()),
+                _ => Ok(server),
+            }
+        };
+        let by = Instant::now() + SERVER_WAIT;
+        assert_eq!(resolved(by, late).await.unwrap(), server);
     }
 
     /// The operator never decides: the paused clock runs through the 10 minutes.

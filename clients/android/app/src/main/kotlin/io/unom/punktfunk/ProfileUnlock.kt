@@ -86,13 +86,14 @@ interface UnlockKeys {
 
 /**
  * What a dial to a profile on a person's own account or a locked one needs from its shell: the
- * keys, this device's certificate SHA-256, the prompt, the profile's fresh `enumerate` row, the
- * host's challenge, the message of a key proof for a seat (152 bytes) or a locked profile (187),
- * and the biometric sheet that releases a [Signature].
+ * keys, [ownFps] (the SHA-256 of this device's P-256 certificate, then its ML-DSA-87 one), the
+ * prompt, the profile's fresh `enumerate` row, the host's challenge, the message of a key proof
+ * for a seat (152 bytes) or a locked profile (187), and the biometric sheet that releases a
+ * [Signature].
  */
 class UnlockHooks(
     val keys: UnlockKeys,
-    val deviceFp: ByteArray,
+    val ownFps: List<ByteArray>,
     val askPassword: suspend (PasswordAsk) -> PasswordAnswer?,
     val challenge: suspend (profileId: String) -> UnlockChallenge?,
     val message: (challenge: ByteArray, seat: String, deviceFp: ByteArray, boxFp: ByteArray) -> ByteArray?,
@@ -183,16 +184,17 @@ private suspend fun prompt(hooks: UnlockHooks, fp: String, profile: ListedProfil
 
 /**
  * A signature over the message the host's challenge names, a seat's or this profile's, or `null`
- * when there is no key, the challenge names another profile, or it didn't sign.
+ * when there is no key, the challenge names another profile or another device, or it didn't sign.
  */
 private suspend fun keyProof(hooks: UnlockHooks, fp: String, box: ByteArray, profile: ListedProfile): Unlock? {
     val keys = hooks.keys
     val signer = io { if (keys.has(fp, profile.id)) keys.signer(fp, profile.id) else null } ?: return null
     val c = hooks.challenge(profile.id) ?: return null
+    val device = c.nameAmong(hooks.ownFps) ?: return null
     val seat = c.seat
     val message = when {
-        seat != null -> hooks.message(c.challenge, seat, hooks.deviceFp, box)
-        c.profile == profile.id -> hooks.profileMessage(c.challenge, profile.id, hooks.deviceFp, box)
+        seat != null -> hooks.message(c.challenge, seat, device, box)
+        c.profile == profile.id -> hooks.profileMessage(c.challenge, profile.id, device, box)
         else -> null
     } ?: return null
     val signed = hooks.authenticate(signer, profile.displayName, profile.unlock.pin) ?: return null

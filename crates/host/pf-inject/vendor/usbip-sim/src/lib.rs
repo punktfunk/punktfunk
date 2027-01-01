@@ -322,10 +322,11 @@ async fn serve<R: AsyncReadExt + Unpin>(
                                 Some(EndpointAttributes::Interrupt | EndpointAttributes::Bulk)
                             ) =>
                     {
-                        let period = device.service_interval(ep);
-                        let due = (device.absolute_interrupt_pacing
-                            && matches!(ep.transfer_type(), Some(EndpointAttributes::Interrupt)))
-                        .then(|| device.next_deadline(ep, period));
+                        let paced = device.interrupt_report_period.filter(|_| {
+                            matches!(ep.transfer_type(), Some(EndpointAttributes::Interrupt))
+                        });
+                        let period = paced.unwrap_or_else(|| device.service_interval(ep));
+                        let due = paced.map(|_| device.next_deadline(ep, period));
                         let setup = SetupPacket::parse(&setup);
                         let (intf, tx, in_flight_task) =
                             (intf.clone(), tx.clone(), in_flight.clone());
@@ -654,6 +655,48 @@ mod concurrency_tests {
         assert_eq!(reply(&mut host).await, (4, 4, -104, vec![]));
         let late = tokio::time::timeout(Duration::from_millis(100), host.read_u8()).await;
         assert!(late.is_err(), "the unlinked poll answered anyway");
+    }
+
+    /// A device polled every 1 ms that has a report every 4 ms answers on the 4 ms grid.
+    #[tokio::test(start_paused = true)]
+    async fn a_report_period_outlasts_the_poll_interval() {
+        let poll = UsbEndpoint {
+            address: 0x81,
+            attributes: EndpointAttributes::Interrupt as u8,
+            max_packet_size: 8,
+            interval: 1,
+        };
+        let handler_box: Box<dyn UsbInterfaceHandler + Send> = Box::new(Probe);
+        let mut dev = UsbDevice::new(0).with_interface(
+            0x03,
+            0x00,
+            0x00,
+            None,
+            vec![poll],
+            Arc::new(Mutex::new(handler_box)),
+        );
+        dev.speed = UsbSpeed::Full as u32;
+        dev.interrupt_report_period = Some(Duration::from_millis(4));
+        let server = Arc::new(UsbIpServer::new_simulated(vec![dev]));
+        let (mut host, mut sim) = tokio::io::duplex(4096);
+        tokio::spawn(async move { handler(&mut sim, server).await });
+
+        let mut busid = [0u8; 32];
+        busid[..5].copy_from_slice(b"0-0-0");
+        let import = UsbIpCommand::OpReqImport { status: 0, busid };
+        host.write_all(&import.to_bytes()).await.unwrap();
+        host.read_exact(&mut [0u8; 320]).await.unwrap();
+
+        let start = tokio::time::Instant::now();
+        for seq in 1..=250 {
+            host.write_all(&submit(seq, 1)).await.unwrap();
+            reply(&mut host).await;
+        }
+        let took = start.elapsed();
+        assert!(
+            took.abs_diff(Duration::from_secs(1)) < Duration::from_millis(2),
+            "250 reports took {took:?}"
+        );
     }
 }
 

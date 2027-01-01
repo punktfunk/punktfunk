@@ -83,9 +83,10 @@ from systemd; seats keep running meanwhile.
 | `/var/lib/punktfunk-seats/seats/password-failures.json` | Each account's recent wrong passwords, kept across a restart | root |
 | `/var/lib/punktfunk-seats/seats/<id>/` | A made seat's home and private folders | That seat |
 | `/var/lib/punktfunk-seats/trust/<id>/` | The seat's read-only copy of the box's pairing store and profiles | That seat |
-| `/var/lib/punktfunk-seats/library/` | Root's copy of the owner's game library | The door, every seat's copy |
+| `/var/lib/punktfunk-seats/library/` | Root's copy of the owner's game library, of the owner's first-seen times, and of the owner's and every seat's play stats | The door. Every seat's copy, without the times and the play stats |
 | `/var/lib/punktfunk-seats/games/` | One Steam library every seat shares | Every seat |
 | `/run/punktfunk/seats/<account>.env` | The environment a seat host starts with | That seat |
+| `/run/punktfunk/seats/<seat id>.env` | The same for the host in a person's own login at the desk (`punktfunk-seat-desk@<seat id>`), there only while that host runs | That person |
 | `/run/punktfunk/seats.sock`, `pads.sock` | The supervisor's sockets | The door; running seats |
 
 ## Windows
@@ -138,6 +139,8 @@ actions out. `windows/supervisor.rs` performs the actions. Start with `step.rs`.
 ## Running the tests
 
 - `cargo test -p pf-seats` runs the portable tests and the Linux tables on any Unix.
-- The tests that start a seat for real need root and are `#[ignore]`d:
-  `cargo test -p pf-seats --lib -- --ignored start_tests` in a Linux container as root.
+- The root-only Linux tests (start, PAM/login, mounts, ACLs) are `#[ignore]`d: build
+  `punktfunk-seats`, then run `cargo test -p pf-seats --lib -- --ignored linux::` in a Linux
+  container as root (or `sh scripts/seats-root-tests.sh` on a btrfs Linux box for trusted code).
+  With SELinux enforcing, three login tests fail in the script's container; its header says why.
 - `crates/host/punktfunk-seats` builds on Linux only.

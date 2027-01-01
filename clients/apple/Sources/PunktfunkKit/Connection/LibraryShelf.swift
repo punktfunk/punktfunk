@@ -137,7 +137,9 @@ public enum LibraryShelf {
     public struct State: Equatable {
         public var games: [GameEntry] = []
         public var loading = false
-        public var errorText: String?
+        public var errorText: String? { didSet { pairsAgain = false } }
+        /// `errorText` asks for a new pairing, so the shelf offers it.
+        public internal(set) var pairsAgain = false
         /// The host didn't answer and auto-wake is off: the shelf offers a wake.
         public var wakeOffered = false
         /// When the titles on screen were fetched, while they come from disk, not the host.
@@ -208,7 +210,10 @@ public enum LibraryShelf {
             next.artRound += 1
         case .failed(let error, _):
             // Titles on screen outrank the error; the staleness note carries the situation.
-            if next.games.isEmpty { next.errorText = LibraryLoad.failure(error) }
+            if next.games.isEmpty {
+                next.errorText = LibraryLoad.failure(error)
+                next.pairsAgain = error.pairsAgain
+            }
             if case .unreachable = error, !autoWake, canWake { next.wakeOffered = true }
         case .status(let answer):
             next = next.applying(answer)

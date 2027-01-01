@@ -106,7 +106,7 @@ fn framed(value: u16, req: &[u8]) -> Vec<u8> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct InputReport {
     data: [u8; 64],
     len: u8,
@@ -125,9 +125,10 @@ impl Default for InputReport {
 const STALE: Duration = Duration::from_millis(500);
 
 /// Sparse reports (battery/RSSI/wireless) queue; `0x42`/`0x45` state is newest-wins and served
-/// once. An id the descriptor lacks (`0x47`) is dropped. A poll with nothing new waits, as on
-/// the real pad; after [`STALE`] without a write the pad reads neutral once. The host
-/// heartbeat keeps writing, so a quiet client is [`TritonState::report`]'s to neutralize.
+/// once, though the host's heartbeat writes a held one again. An id the descriptor lacks (`0x47`)
+/// is dropped. A poll with nothing new waits, as on the real pad; after [`STALE`] without a write
+/// the pad reads neutral once. The host heartbeat keeps writing, so a quiet client is
+/// [`TritonState::report`]'s to neutralize.
 #[derive(Debug)]
 struct InputReports {
     latest_state: InputReport,
@@ -165,8 +166,8 @@ impl InputReports {
     fn write(&mut self, report: InputReport) {
         match report.data[0] {
             0x42 | 0x45 => {
+                self.fresh |= report != self.latest_state;
                 self.latest_state = report;
-                self.fresh = true;
                 self.written = Some(Instant::now());
             }
             id if pf_driver_proto::triton::input_len(id).is_none() => {}
@@ -190,7 +191,8 @@ impl InputReports {
         }
         if self.written.is_some_and(|t| now.duration_since(t) >= STALE) {
             self.written = None;
-            return Some(neutral_report());
+            self.latest_state = neutral_report();
+            return Some(self.latest_state);
         }
         None
     }
@@ -372,7 +374,6 @@ impl UsbInterfaceHandler for TritonHandler {
 struct IdleHandler {
     class_descriptor: Vec<u8>,
     report_descriptor: &'static [u8],
-    input_report: &'static [u8],
 }
 
 impl UsbInterfaceHandler for IdleHandler {
@@ -395,7 +396,7 @@ impl UsbInterfaceHandler for IdleHandler {
         {
             Ok(self.report_descriptor.to_vec())
         } else if !ep.is_ep0() && matches!(ep.direction(), Direction::In) {
-            Ok(self.input_report.to_vec())
+            Err(std::io::ErrorKind::WouldBlock.into())
         } else {
             Ok(vec![])
         }
@@ -422,14 +423,17 @@ impl UsbInterfaceHandler for CdcControlHandler {
     fn handle_urb(
         &mut self,
         _interface: &UsbInterface,
-        _ep: UsbEndpoint,
+        ep: UsbEndpoint,
         _len: u32,
         setup: SetupPacket,
         _req: &[u8],
     ) -> std::io::Result<Vec<u8>> {
+        if !ep.is_ep0() {
+            return Err(std::io::ErrorKind::WouldBlock.into()); // no serial-state change to tell
+        }
         Ok(match (setup.request_type, setup.request) {
             (0xA1, 0x21) => vec![0x00, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08], // 115200 8N1
-            _ => vec![], // SET_LINE_CODING / SET_CONTROL_LINE_STATE / endpoint polls
+            _ => vec![], // SET_LINE_CODING / SET_CONTROL_LINE_STATE
         })
     }
 
@@ -468,7 +472,10 @@ impl UsbInterfaceHandler for PuckManagementHandler {
         req: &[u8],
     ) -> std::io::Result<Vec<u8>> {
         if !ep.is_ep0() {
-            return Ok(vec![]);
+            return match ep.direction() {
+                Direction::In => Err(std::io::ErrorKind::WouldBlock.into()),
+                Direction::Out => Ok(vec![]),
+            };
         }
         Ok(match (setup.request_type, setup.request) {
             (0x81, 0x06) if (setup.value >> 8) == 0x22 => PUCK_MANAGEMENT_RDESC.to_vec(),
@@ -592,7 +599,6 @@ fn build_puck_device(serial: &str, slots: &[PuckSlot; 4], out: Outputs) -> UsbDe
         boxed(IdleHandler {
             class_descriptor: vec![],
             report_descriptor: &[],
-            input_report: &[],
         }),
     );
 
@@ -1009,12 +1015,18 @@ mod tests {
         held.data[10] = 0xFF;
         reports.write(held);
         assert_eq!(reports.read(now).unwrap().data[10], 0xFF);
-        assert!(reports.read(now + STALE / 2).is_none());
+        reports.write(held);
+        assert!(
+            reports.read(now + STALE / 2).is_none(),
+            "the host's heartbeat is no new report"
+        );
         let neutral = reports
             .read(now + STALE * 2)
             .expect("neutral after the stall");
         assert_eq!(neutral.data[10], 0);
         assert!(reports.read(now + STALE * 4).is_none());
+        reports.write(held);
+        assert_eq!(reports.read(now).unwrap().data[10], 0xFF, "it resumes");
     }
 
     #[test]

@@ -209,7 +209,7 @@ struct FenceEntry {
     _keep: [Arc<SlotHandle>; 2],
 }
 
-/// Imported ring slots: six per generation, imported on first sight, and a fenced
+/// Imported ring slots, each imported on first sight, and a fenced
 /// generation's fence pair. Nothing here is destroyed while a submit may use it —
 /// [`ImportCache::retire_stale`] runs after the in-flight fence and
 /// [`ImportCache::destroy_all`] after a device wait-idle.
@@ -478,8 +478,8 @@ fn import(
                 .image_type(vk::ImageType::TYPE_2D)
                 .format(mp_format)
                 .extent(vk::Extent3D {
-                    width: frame.width,
-                    height: frame.height,
+                    width: frame.extent.0,
+                    height: frame.extent.1,
                     depth: 1,
                 })
                 .mip_levels(1)
@@ -495,7 +495,7 @@ fn import(
     .with_context(|| {
         format!(
             "create {}x{} {mp_format:?} external image",
-            frame.width, frame.height
+            frame.extent.0, frame.extent.1
         )
     })?;
 

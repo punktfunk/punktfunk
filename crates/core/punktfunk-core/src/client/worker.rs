@@ -85,8 +85,9 @@ pub(crate) struct ClientShared {
     pub(crate) reconnect: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Ends the data pump's wait between datagrams ([`Self::wake_pump`]). Every dial replaces it.
     pub(crate) pump_wake: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
-    /// The host answered `Pending`: its operator is deciding about this device.
-    pub(crate) pending: AtomicBool,
+    /// Set once the host answers `Pending`, usually because its operator is deciding about this
+    /// device: the device code to show.
+    pub(crate) pending: std::sync::OnceLock<String>,
     /// Keyframe asks sent; the pump drains them per report window as the ABR recovery signal.
     pub(crate) recovery_kf: AtomicU32,
     /// Keyframe asks no lost frame stands behind: a starved, rebuilt or shed decoder's.
@@ -102,6 +103,9 @@ pub(crate) struct ClientShared {
     pub(crate) draining: AtomicBool,
     /// This dial asked for probes only ([`crate::quic::EXT_DELIVERY_PROBE_ONLY`]).
     pub(crate) probe_only: AtomicBool,
+    /// The embedder wants no video ([`super::NativeClient::set_video_paused`]). The pump follows
+    /// it.
+    pub(crate) video_paused: AtomicBool,
     /// A clone of the data socket: the same socket as the pump's, so its receive drops and
     /// buffer grant can be read on demand without touching the pump.
     pub(crate) data_sock: Mutex<Option<std::net::UdpSocket>>,
@@ -175,6 +179,8 @@ pub(crate) struct ClientShared {
     pub(crate) end_reject_code: AtomicU32,
     /// What the host said with that close. Set once, only when it said something.
     pub(crate) end_reject_said: std::sync::OnceLock<crate::quic::Refused>,
+    /// A whole video frame arrived, whether or not a decoder exists.
+    pub(crate) frame_arrived: AtomicBool,
     /// A frame reached the embedder: the host got as far as streaming.
     pub(crate) streamed: AtomicBool,
     /// AU memory the embedder installed and the pump has not yet handed its session
@@ -216,7 +222,7 @@ impl ClientShared {
             pts_index: Mutex::default(),
             reconnect: Mutex::new(None),
             pump_wake: Mutex::new(None),
-            pending: AtomicBool::new(false),
+            pending: std::sync::OnceLock::new(),
             recovery_kf: AtomicU32::new(0),
             starved_kf: AtomicU32::new(0),
             client_link: Mutex::default(),
@@ -224,6 +230,7 @@ impl ClientShared {
             wake_shape: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             probe_only: AtomicBool::new(false),
+            video_paused: AtomicBool::new(false),
             data_sock: Mutex::default(),
             demux: Mutex::default(),
             local_ip: Mutex::default(),
@@ -256,6 +263,7 @@ impl ClientShared {
             host_caps: Mutex::default(),
             end_reject_code: AtomicU32::new(0),
             end_reject_said: std::sync::OnceLock::new(),
+            frame_arrived: AtomicBool::new(false),
             streamed: AtomicBool::new(false),
             au_memory: Mutex::default(),
             screens: Default::default(),
@@ -388,6 +396,20 @@ impl ClientShared {
     pub(crate) fn ask_nack(&self, nack: crate::quic::v2::dgram::Nack) {
         let ask = self.feedback.lock().unwrap().nack(nack, Instant::now());
         self.send_feedback(&ask);
+    }
+
+    /// Tell recovery which frames the all-intra drain skipped, before the embedder reports
+    /// the frame it was handed. They arrived: the embedder still hears of the gap, and the
+    /// host is not asked for them.
+    pub(crate) fn note_drained(&self) {
+        let drained = self.frames.take_drained();
+        if drained.is_empty() {
+            return;
+        }
+        let mut recovery = self.recovery.lock().unwrap();
+        for index in drained {
+            recovery.skipped(index);
+        }
     }
 
     /// The decoder took frame `index`. A whole AU decoded clean is acknowledged, unless the
@@ -532,6 +554,71 @@ pub(crate) fn sanitize_reason(bytes: &[u8]) -> String {
         cut -= 1;
     }
     text[..cut].to_string()
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use super::super::frame_channel::FramePop;
+    use super::super::recovery::{FrameOrder, RecoveryAsk};
+    use super::ClientShared;
+    use crate::session::Frame;
+    use std::time::{Duration, Instant};
+
+    fn frame(i: u32) -> Frame {
+        Frame {
+            data: Vec::new().into(),
+            frame_index: i,
+            pts_ns: 0,
+            flags: 0,
+            epoch: 0,
+            stream: 0,
+            complete: true,
+            part: None,
+            received_ns: 0,
+            new_format: None,
+        }
+    }
+
+    /// The newest of `waiting` after a frame 1 the decoder took, with the drain's skips noted.
+    fn drained_to_newest(waiting: &[u32]) -> (ClientShared, u32) {
+        let shared = ClientShared::new(crate::config::Mode::default());
+        shared.frames.set_all_intra(true);
+        shared.recovery.lock().unwrap().set_all_intra(true);
+        shared.recovery.lock().unwrap().observe(1, Instant::now());
+        for &i in waiting {
+            shared.frames.push(frame(i));
+        }
+        let FramePop::Frame(f) = shared.frames.pop(Duration::ZERO) else {
+            panic!("frames wait");
+        };
+        shared.note_drained();
+        (shared, f.frame_index)
+    }
+
+    /// The drain skips two frames that arrived. The decoder hears of the gap, since it never
+    /// takes them, and the host is asked for nothing.
+    #[test]
+    fn a_frame_the_drain_skipped_is_not_asked_of_the_host() {
+        let (shared, newest) = drained_to_newest(&[2, 3, 4]);
+        let seen = shared
+            .recovery
+            .lock()
+            .unwrap()
+            .observe(newest, Instant::now());
+        assert_eq!(seen, (FrameOrder::Gap(2), RecoveryAsk::None));
+    }
+
+    /// Frame 2 never arrived and frame 3 was skipped: only frame 2 is asked for.
+    #[test]
+    fn a_frame_lost_ahead_of_a_skipped_one_is_still_asked() {
+        let (shared, newest) = drained_to_newest(&[3, 4]);
+        let seen = shared
+            .recovery
+            .lock()
+            .unwrap()
+            .observe(newest, Instant::now());
+        assert_eq!(seen, (FrameOrder::Gap(2), RecoveryAsk::Rfi(2, 2)));
+    }
 }
 
 #[cfg(test)]

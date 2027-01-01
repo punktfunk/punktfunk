@@ -1,5 +1,5 @@
 // What a refresh does with the newest frame: turn it to the head's newest pose, hold it as drawn,
-// or leave the waiting room alone. The lens shader's `framed` does the same sums per pixel; these
+// or leave the waiting room alone. `framed` in `VrShader.scene` does the same sums per pixel; these
 // are the reference the tests hold it to.
 //
 // Rotation only. Turning a frame for the head's movement as well needs each pixel's depth, which
@@ -7,7 +7,7 @@
 //
 // A frame may be squeezed towards its rim. `VrShape` holds that curve, which is undone after the turn.
 
-#if os(macOS)
+#if os(macOS) || os(visionOS)
 import simd
 
 enum VrReprojection {
@@ -26,7 +26,13 @@ enum VrReprojection {
     /// Outside 0...1 the frame does not reach; nil is behind the frame's eye.
     static func frameUV(_ uv: SIMD2<Float>, tangents t: SIMD4<Float>, toFrame m: simd_float3x3,
                         shape k: SIMD2<Float> = VrShape.flat) -> SIMD2<Float>? {
-        let f = m * ray(uv, tangents: t)
+        frameUV(ray: ray(uv, tangents: t), tangents: t, toFrame: m, shape: k)
+    }
+
+    /// `frameUV` along a ray in the eye's axes, whose picture covers `t`.
+    static func frameUV(ray: SIMD3<Float>, tangents t: SIMD4<Float>, toFrame m: simd_float3x3,
+                        shape k: SIMD2<Float>) -> SIMD2<Float>? {
+        let f = m * ray
         guard f.z < -1e-4 else { return nil }
         let window = VrShape.window(t, k)
         return (VrShape.squeeze(SIMD2(f.x, -f.y) / -f.z, k) - window.lowHalf) / window.highHalf

@@ -63,6 +63,8 @@ pub mod sides;
 // Menu-event synthesizer and pad descriptors. Desktop `gamepad` re-exports them; Android feeds the same synthesizer from Kotlin samples (`design/android-skia-console-port.md`).
 #[cfg(portable)]
 pub mod menu_nav;
+#[cfg(portable)]
+pub mod menu_sound;
 // Audio-format vocabulary (`session` re-exports). Split out so the platform-bound modules stay platform-bound.
 #[cfg(portable)]
 pub mod audio_format;
@@ -192,6 +194,13 @@ pub mod hide;
 // The unlock of a profile on a person's own account: prompt, device key, refusal.
 #[cfg(portable)]
 pub mod unlock;
+// Terminal unlock prompt for `--as` on Linux, shared by `punktfunk` and `punktfunk-session`.
+#[cfg(desktop)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "only Linux prompts")
+)]
+pub mod unlock_prompt;
 // The `host_sort` / `host_grouping` order every shell on a device shares.
 #[cfg(portable)]
 pub mod host_order;
@@ -202,6 +211,9 @@ pub mod host_status;
 pub mod library_layout;
 #[cfg(portable)]
 pub mod library_rows;
+// The wide pictures and logos a console page asks for, answered the same way by every shell.
+#[cfg(portable)]
+pub mod picture_desk;
 // The client's own update check and install, on Linux and Windows. The Mac client updates
 // through `clients/apple`.
 #[cfg(desktop)]
@@ -220,10 +232,14 @@ pub use pf_client_video::video_pyrowave;
 #[cfg(all(desktop, target_os = "linux"))]
 pub use pf_client_video::video_vaapi_native;
 #[cfg(any(desktop, all(feature = "d3d11va", windows)))]
-pub use pf_client_video::{video_color, video_csc_spv, video_types, video_vk};
+pub use pf_client_video::{video_color, video_csc_spv, video_types, video_upscale, video_vk};
 #[cfg(all(feature = "d3d11va", windows))]
 pub use pf_client_video::{video_d3d11, video_d3d11_native};
 
+#[cfg(all(desktop, target_os = "linux"))]
+pub mod nvidia_flatpak;
+#[cfg(all(desktop, target_os = "linux"))]
+pub mod screen_hold;
 #[cfg(all(desktop, target_os = "linux"))]
 pub mod wifi_lock;
 pub mod wol;

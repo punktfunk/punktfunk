@@ -1,7 +1,8 @@
 use super::*;
-use crate::library::Section as LibrarySection;
-use crate::screens::library::Spot;
+use crate::screens::home::tests::gallery;
+use crate::screens::library::{Filter, Msg};
 use crate::screens::settings::rows::{RowId, Section};
+use pf_client_core::library::{ArtKind, Artwork, GameStats};
 
 /// Ignored eyeball dump of every console screen, as `scripts/console-dump.sh` runs it.
 /// `PF_CONSOLE_DUMP=<dir>` is the output folder, `PF_DUMP_SIZE=<W>x<H>` the surface in pixels
@@ -77,15 +78,27 @@ pub(super) fn dump_walk(
     short: &mut dyn FnMut(&mut Shell, &str),
 ) {
     let (mut s, console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.sync();
+    library.set_games(&library.req(), gallery::games(&[]));
+    gallery::covers(&library);
+    let (left, right) = (
+        MenuEvent::Move(MenuDir::Left),
+        MenuEvent::Move(MenuDir::Right),
+    );
     dump(&mut s, 40, 8, "01-home", true);
-    // The focus plate between two tiles, then landed with the sweep on its rim.
-    focus_tile(&mut s, Some("bb22"));
+    // The focus plate between two covers, then landed with the sweep on its rim.
+    s.handle_menu(right);
     dump(&mut s, 6, 8, "01c-home-plate-travel", true);
     dump(&mut s, 44, 8, "01d-home-plate-sweep", true);
-    focus_tile(&mut s, Some("aa11"));
+    press_until(&mut s, left, "the desktop", |s| {
+        let Some(Screen::Home(h)) = s.stack.last() else {
+            return false;
+        };
+        (h.peek().focused()).is_some_and(|on| on.0.contains("desktop"))
+    });
     dump(&mut s, 40, 8, "_settle-plate", true);
 
-    // Y on the focused saved tile. Eyeball with 01-home: that frame carries the Options hint.
+    // Y on the desktop: the host's options.
     s.handle_menu(MenuEvent::Secondary);
     dump(&mut s, 40, 8, "01b-host-options", true);
     press_until(&mut s, MenuEvent::Move(MenuDir::Down), "Details", |s| {
@@ -98,15 +111,15 @@ pub(super) fn dump_walk(
     dump(&mut s, 40, 8, "01f-host-details", true);
     s.handle_menu(MenuEvent::Back);
     dump(&mut s, 20, 8, "_settle0", true);
-    // Up from the row: the plate on the Hosts pill.
+    // Up from the first row: the plate on the current tab.
     s.handle_menu(MenuEvent::Move(MenuDir::Up));
-    assert!(s.strip_focus, "Up from the row reaches the Hosts pill");
+    assert!(s.strip_focus, "Up from the first row reaches the tabs");
     dump(&mut s, 40, 8, "01e-strip", true);
     s.handle_menu(MenuEvent::Move(MenuDir::Down));
     dump(&mut s, 20, 8, "_settle-strip", true);
 
     // A few fast frames land around p ≈ 0.4 — both layers visible.
-    s.handle_menu(MenuEvent::Tertiary);
+    s.switch_tab(Tab::Settings);
     dump(&mut s, 3, 25, "02-transition", true);
     dump(&mut s, 40, 8, "03-settings", true);
 
@@ -146,31 +159,29 @@ pub(super) fn dump_walk(
     }
     s.settings.ui_palette = "violet".to_string();
     dump(&mut s, 20, 8, "_settle2", true);
-    s.handle_menu(MenuEvent::Tertiary);
-    dump(&mut s, 20, 8, "_settle3", true);
 
-    // Add Host with the keyboard tray; no pad so the glyphs are keyboard-style.
-    s.switch_tab(Tab::Hosts);
-    dump(&mut s, 40, 8, "_back", true);
-    focus_tile(&mut s, None);
-    s.handle_menu(MenuEvent::Confirm);
-    dump(&mut s, 40, 8, "04-addhost", false);
-    s.handle_menu(MenuEvent::Confirm); // open the Name keyboard
+    // The first start: a host that was found, and Add host with the keyboard tray. No pad there, so
+    // the glyphs are the keyboard's.
+    let (mut first, found, _) = shell(vec![Screen::Home(HomeScreen::new())]);
+    found.set_hosts(hosts().split_off(2));
+    dump(&mut first, 40, 8, "01i-home-first-start", true);
+    first.handle_menu(MenuEvent::Secondary);
+    dump(&mut first, 40, 8, "04-addhost", false);
+    first.handle_menu(MenuEvent::Confirm); // open the Name keyboard
     for ev in [
         MenuEvent::Move(MenuDir::Down),
         MenuEvent::Confirm,
         MenuEvent::Confirm,
     ] {
-        s.handle_menu(ev);
+        first.handle_menu(ev);
     }
-    dump(&mut s, 40, 8, "05-addhost-keyboard", false);
+    dump(&mut first, 40, 8, "05-addhost-keyboard", false);
 
-    s.handle_menu(MenuEvent::Back); // close keyboard
-    s.handle_menu(MenuEvent::Back); // leave add-host
-    dump(&mut s, 40, 8, "_back2", true);
-    focus_tile(&mut s, Some("10.0.0.30:9777"));
-    s.handle_menu(MenuEvent::Confirm);
-    dump(&mut s, 40, 8, "06-pair", true);
+    first.handle_menu(MenuEvent::Back); // close keyboard
+    first.handle_menu(MenuEvent::Back); // leave add-host
+    dump(&mut first, 40, 8, "_back2", true);
+    first.handle_menu(MenuEvent::Confirm);
+    dump(&mut first, 40, 8, "06-pair", true);
 
     library.set_games(
         &library.req(),
@@ -193,22 +204,23 @@ pub(super) fn dump_walk(
         })
         .collect(),
     );
-    // The combined home: the resting card's games under the row, then focus on them.
+    // Two rows down.
     {
         let console7 = ConsoleShared::default();
         console7.set_hosts(hosts());
         let home = vec![Screen::Home(HomeScreen::new())];
         let bus7 = ConsoleBus::default();
-        let mut s7 = Shell::new(console7, library.clone(), bus7, test_options(), home).unwrap();
-        dump(&mut s7, 80, 8, "01g-home-games", true);
+        let titles = LibraryShared::default();
+        let mut s7 = Shell::new(console7, titles.clone(), bus7, test_options(), home).unwrap();
+        s7.sync();
+        titles.set_games(&titles.req(), gallery::games(&[]));
+        gallery::covers(&titles);
+        dump(&mut s7, 80, 8, "_01g-settle", true);
         let down = MenuEvent::Move(MenuDir::Down);
-        press_until(
-            &mut s7,
-            down,
-            "the games under the row",
-            |s| matches!(s.stack.last(), Some(Screen::Home(h)) if h.shelf().is_some()),
-        );
-        dump(&mut s7, 40, 8, "01h-home-games-focus", true);
+        s7.handle_menu(down);
+        dump(&mut s7, 40, 8, "01g-home-second-row", true);
+        s7.handle_menu(down);
+        dump(&mut s7, 40, 8, "01h-home-third-row", true);
     }
 
     // Fresh shell per scene: entrance and bar focus are per-shell and cannot be rewound.
@@ -235,14 +247,9 @@ pub(super) fn dump_walk(
         MenuEvent::Move(MenuDir::Down),
         MenuEvent::Move(MenuDir::Right),
     );
-    let cover = |id: &str| Spot::Title(id.to_string());
-    let in_field = |p: &Spot| matches!(p, Spot::Title(_));
-    // 80 frames, not 40: no art means the 400 ms art-wait deadline, and 40×8 ms can
-    // finish inside it and dump the spinner as the coverflow. Focus arrives on Desktops.
     let mut s2 = shelf_shell();
     dump(&mut s2, 80, 8, "_07-settle", true);
-    on_shelf(&mut s2, down, "the coverflow", in_field);
-    on_shelf(&mut s2, right, "Hollow Knight", |p| *p == cover("steam:2"));
+    on_shelf(&mut s2, right, "Hollow Knight", |on| on == "steam:2");
     dump(&mut s2, 40, 8, "07-library", true);
 
     // The launch hold, mid-flight and settled. Confirm on a settled shelf raises it, so
@@ -251,8 +258,7 @@ pub(super) fn dump_walk(
     {
         let mut s5 = shelf_shell();
         dump(&mut s5, 80, 8, "_07d-arrive", true);
-        on_shelf(&mut s5, down, "the coverflow", in_field);
-        on_shelf(&mut s5, right, "Elden Ring", |p| *p == cover("steam:1"));
+        on_shelf(&mut s5, right, "Elden Ring", |on| on == "steam:1");
         dump(&mut s5, 80, 8, "_07d-settle", true);
         s5.handle_menu(MenuEvent::Confirm);
         assert!(
@@ -266,31 +272,24 @@ pub(super) fn dump_walk(
         dump(&mut s5, 20, 16, "07f-launch-hold-streaming", true);
     }
 
-    // Sort/view bar focused: the only state that draws the accent wash. Both palette
-    // poles — `accent(0.14)` reads differently over dark than pale.
+    // Focus on a pill over the titles, on both palette poles.
     for (name, palette) in [
         ("07c-library-bar", "violet"),
         ("07c-library-bar-sky", "sky"),
     ] {
         let mut s4 = shelf_shell();
         s4.settings.ui_palette = palette.to_string();
-        // Settle the shelf first (same 400 ms art-wait). Up before the field exists is swallowed.
         dump(&mut s4, 80, 8, "_07c-settle", true);
-        on_shelf(&mut s4, up, "the sort and view pills", |p| *p == Spot::Pill);
+        on_shelf(&mut s4, up, "the filters", |on| on.starts_with('\0'));
         dump(&mut s4, 20, 8, name, true);
     }
 
-    // The Games tab with every section full: two played titles, a favorite, a launcher.
-    // Then Customize, a row picked up.
+    // The Games tab's grid: two played titles, a favorite, a launcher. Then Home rows, a row picked up.
     {
         let games_lib = LibraryShared::default();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
         let played = |ago: u64| {
             Some(pf_client_core::library::GameStats {
-                last_played_unix_ms: now - ago,
+                last_played_unix_ms: *crate::screens::NOW_MS - ago,
                 ..Default::default()
             })
         };
@@ -334,33 +333,36 @@ pub(super) fn dump_walk(
         .unwrap();
         crate::library::toggle_favorite(&mut s6.settings, &hosts()[0].fp_hex, "steam:4");
         dump(&mut s6, 80, 8, "_07g-settle", true);
-        let recent = Spot::Band(LibrarySection::Recent);
-        on_shelf(&mut s6, down, "Recently played", |p| *p == recent);
         dump(&mut s6, 40, 8, "07g-games-tab", true);
-        on_shelf(&mut s6, up, "the host pill", |p| *p == Spot::HostPill);
-        on_shelf(&mut s6, right, "Customize", |p| *p == Spot::Customize);
-        s6.handle_menu(MenuEvent::Confirm);
+        let rows = crate::screens::library::Customize::default();
+        s6.push_screen(Screen::Customize(Hosted::of(rows)));
         finish_motion(&mut s6);
-        let row = LibrarySection::Recent.id();
-        press_until(&mut s6, down, "Recently played in Customize", |s| {
+        draw(&mut s6);
+        press_until(&mut s6, down, "Favorites in Home rows", |s| {
             let Some(Screen::Customize(c)) = s.stack.last_mut() else {
                 return false;
             };
-            c.tree().focused().is_some_and(|(id, _)| id == row)
+            c.tree().focused().is_some_and(|(id, _)| id == "favorites")
         });
         s6.handle_menu(MenuEvent::Confirm); // pick it up
         dump(&mut s6, 40, 8, "07h-customize", true);
     }
 
+    let collections = |s: &mut Shell| {
+        let (mut ctx, top) = s.ctx_and_top();
+        let Screen::Library(l) = top else {
+            panic!("Games is on top");
+        };
+        let mut fx = crate::screens::Outbox::default();
+        l.tell(Msg::Narrow(Filter::Collections), &mut ctx, &mut fx);
+    };
     // Covers are shared across screens by host and title, so this scene runs before any scene
-    // pushes art. Nothing decoded: ghost slots and the monogram badge, as art-less ROM entries
-    // always look. Pale, where a badge with a hard-coded color loses its initials.
-    let collections = Spot::Band(LibrarySection::Collections);
+    // pushes art: the tiles as titles without a picture leave them.
     {
         let (mut s3, _c3, _l3) = collections_shell_no_art();
         s3.settings.ui_palette = "sky".to_string();
         dump(&mut s3, 12, 8, "_noart-settle", true);
-        on_shelf(&mut s3, down, "Collections", |p| *p == collections);
+        collections(&mut s3);
         dump(&mut s3, 40, 8, "07b-collections-noart", true);
     }
     // Art goes in before the list, as the fake-library hook does, and the settle frames
@@ -372,7 +374,7 @@ pub(super) fn dump_walk(
         let (mut s3, _c3, _l3) = collections_shell();
         s3.settings.ui_palette = palette.to_string();
         dump(&mut s3, 12, 8, &format!("_{name}-decode"), true);
-        on_shelf(&mut s3, down, "Collections", |p| *p == collections);
+        collections(&mut s3);
         dump(&mut s3, 40, 8, name, true);
     }
 
@@ -406,42 +408,13 @@ pub(super) fn dump_walk(
     dump(&mut s, 10, 8, "10-toast", true);
 
     // Android + keys: OK/↩ badges, section pointer, hidden Y/X, remote chip. Platform
-    // flip is legends-only; the stack was built desktop. Back leaves pairing for the row.
-    s.handle_menu(MenuEvent::Back);
-    dump(&mut s, 30, 8, "_remote-settle", true);
-    assert!(
-        matches!(s.stack.as_slice(), [Screen::Home(_)]),
-        "Back from pairing reaches the host row"
-    );
+    // flip is legends-only; the stack was built desktop.
+    assert!(matches!(s.stack.as_slice(), [Screen::Home(_)]));
     s.device.platform = crate::platform::Platform::Android;
     s.note_input_source(crate::console::InputSource::Keys);
     dump(&mut s, 40, 8, "11-home-remote", false);
-    s.handle_menu(MenuEvent::Tertiary);
-    assert_eq!(s.tab, Tab::Settings, "X on the host row opens Settings");
+    s.switch_tab(Tab::Settings);
     dump(&mut s, 40, 8, "11b-settings-remote", false);
-}
-
-/// Walks the home row to the tile `key` names, or to Add Host for `None`.
-pub(super) fn focus_tile(s: &mut Shell, key: Option<&str>) {
-    let place = |s: &Shell, k: Option<&str>| {
-        (k.and_then(|k| s.hosts.iter().position(|h| h.key == k))).unwrap_or(s.hosts.len())
-    };
-    let focused = match s.stack.last() {
-        Some(Screen::Home(h)) => h.key.as_deref().map(str::to_owned),
-        _ => None,
-    };
-    let dir = if place(s, key) > place(s, focused.as_deref()) {
-        MenuDir::Right
-    } else {
-        MenuDir::Left
-    };
-    let target = key.unwrap_or("the Add Host tile");
-    press_until(s, MenuEvent::Move(dir), target, |s| match s.stack.last() {
-        Some(Screen::Home(h)) => {
-            key.map_or(h.on_add_tile_for_test(), |k| h.key.as_deref() == Some(k))
-        }
-        _ => false,
-    });
 }
 
 /// Walks Settings to row `id` of `section`, through the section strip when another shows.
@@ -485,7 +458,7 @@ fn focus_palette(
     want: impl Fn(&crate::palette::Palette) -> bool,
 ) {
     let focused = |s: &mut Shell| match s.stack.last_mut() {
-        Some(Screen::Palette(p)) => {
+        Some(Screen::Style(p)) => {
             let on = p.tree().focused().expect("a card has focus").0;
             let mut all = crate::palette::PALETTES.iter();
             all.find(|p| p.id == on).expect("a palette's card")
@@ -517,11 +490,13 @@ fn focus_palette(
     assert!(want(focused(s)), "{target} is on no background card");
 }
 
-/// Presses `ev` until the shelf on top stands on what `want` accepts.
-fn on_shelf(s: &mut Shell, ev: MenuEvent, target: &str, want: impl Fn(&Spot) -> bool) {
+/// Presses `ev` until what has focus on Games is called what `want` accepts.
+fn on_shelf(s: &mut Shell, ev: MenuEvent, target: &str, want: impl Fn(&str) -> bool) {
     press_until(s, ev, target, |s| {
-        let (ctx, top) = s.ctx_and_top();
-        matches!(top, Screen::Library(l) if want(&l.spot_for_test(&ctx)))
+        let Some(Screen::Library(l)) = s.stack.last() else {
+            return false;
+        };
+        l.peek().focused().is_some_and(|(id, _)| want(&id))
     });
 }
 
@@ -668,7 +643,7 @@ fn dump_profiles() {
         s8.handle_menu(MenuEvent::Confirm);
         dump(&mut s8, 40, "12d-profiles-switch");
 
-        // The Games tab's host pill, then Host and profile behind it.
+        // Who plays over the Games tab.
         let mut s9 = Shell::new(
             console8.clone(),
             library.clone(),
@@ -679,14 +654,9 @@ fn dump_profiles() {
         .unwrap();
         s9.profiles.learn("aa11", &answer);
         dump(&mut s9, 60, "_13-settle");
-        if let Some(Screen::Library(l)) = s9.stack.first_mut() {
-            l.focus_pill();
-        }
-        dump(&mut s9, 40, "13-games-host-pill");
-        s9.handle_menu(MenuEvent::Confirm);
-        dump(&mut s9, 40, "13b-host-and-profile");
-        s9.handle_menu(MenuEvent::Move(MenuDir::Down));
-        dump(&mut s9, 40, "13c-host-and-profile-faces");
+        let who = crate::screens::profiles::ProfilesScreen::switch(&rows[0], &s9.profiles);
+        s9.push_screen(Screen::Profiles(Hosted::of(who.unwrap())));
+        dump(&mut s9, 40, "13b-profiles-over-games");
 
         // A locked profile's PIN, two digits in, on its number pad; then at 800×600, where the
         // console's scale bottoms out.
@@ -809,7 +779,7 @@ fn dump_hide_for_me() {
         MenuEvent::Move(MenuDir::Right),
     );
     dump(&mut s, 90, "_h-settle");
-    press(&mut s, &[down, right, right, MenuEvent::Secondary]);
+    press(&mut s, &[right, right, MenuEvent::Secondary]);
     dump(&mut s, 40, "_h-menu-settle");
     press(&mut s, &[down, down]);
     dump(&mut s, 40, "H1-game-menu-hide");
@@ -827,7 +797,10 @@ fn dump_hide_for_me() {
     console.set_hide_answer(answer("steam:2", "Hollow Knight", true));
     dump(&mut s, 20, "H2-hidden-neighbour-focused");
 
-    press(&mut s, &[up, up, right, right]);
+    // Up lands on it or, where the page is not wide, on the options at the end of its line.
+    press(&mut s, &[up]);
+    let left = MenuEvent::Move(MenuDir::Left);
+    on_shelf(&mut s, left, "what is hidden", |on| on == "\0hidden");
     dump(&mut s, 40, "H3-hidden-chip");
     press(&mut s, &[MenuEvent::Confirm]);
     let hidden = vec![
@@ -849,41 +822,48 @@ fn dump_hide_for_me() {
     dump(&mut s, 90, "H6-hidden-none");
 }
 
-/// A title's details over Home: its cover, its facts and its rows, at `PF_DUMP_SIZE` (1280x800
-/// when unset) and `PF_DUMP_SCALE`. The title has no play stats, which read the wall clock.
-/// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_title_details`.
+/// The device's power menu over Home, at `PF_DUMP_SIZE` (1280x800 when unset) and
+/// `PF_DUMP_SCALE`: with a host in use that sleeps too and a refused restart, then with Shut
+/// down armed.
+/// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_power`.
 #[test]
 #[ignore]
-fn dump_title_details() {
-    use crate::screens::card_menu::{CardMenu, Cover};
+fn dump_power() {
     let d = Dump::from_env((1280, 800));
     let fonts = crate::theme::build_fonts().unwrap();
-    let game = crate::library::LibraryGame {
-        id: "steam:1".into(),
-        title: "Hades II".into(),
-        store: "steam".into(),
-        platform: Some("PC".into()),
-        developer: Some("Supergiant Games".into()),
-        year: Some(2024),
-        genres: vec!["Roguelike".into(), "Action".into()],
-        age_ratings: Vec::new(),
-        ..Default::default()
-    };
-    let cover = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&poster_png(1)));
-    let details = CardMenu::title_details_for_test(&hosts()[0], &game, cover.map(Cover));
-    let stack = vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::CardMenu(crate::view::Hosted::of(details)),
-    ];
-    let (mut s, _console, _library) = shell(stack);
+    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let mut host = hosts().remove(0);
+    host.actions = vec![crate::model::HostAction {
+        id: "power.sleep".into(),
+        label: pf_l10n::host::host_power_sleep().into(),
+        danger: false,
+        available: true,
+        unavailable_reason: String::new(),
+    }];
+    console.set_hosts(vec![host]);
+    console.set_device_actions(crate::screens::power::actions_for_test());
     s.fake_clock = Some((0.0, 1.0 / 60.0));
     let mut surface = d.surface();
-    for _ in 0..40 {
-        let pad = Some("Xbox Wireless Controller");
-        let pref = Some(GamepadPref::Xbox360);
-        s.render_in(surface.canvas(), &d.viewport(), &fonts, pad, pref, &[]);
-    }
-    d.save(&mut surface, "title-details");
+    let mut draw = |s: &mut Shell, name: &str| {
+        for _ in 0..40 {
+            let pad = Some("Xbox Wireless Controller");
+            let pref = Some(GamepadPref::Xbox360);
+            s.render_in(surface.canvas(), &d.viewport(), &fonts, pad, pref, &[]);
+        }
+        d.save(&mut surface, name);
+    };
+    draw(&mut s, "_home");
+    s.handle_menu(MenuEvent::Back);
+    s.handle_menu(MenuEvent::Back);
+    draw(&mut s, "power-menu");
+    press_until(&mut s, MenuEvent::Move(MenuDir::Down), "Shut down", |s| {
+        let Some(Screen::Power(menu)) = s.stack.last_mut() else {
+            return false;
+        };
+        menu.tree().focused().is_some_and(|on| on.0 == "ShutDown")
+    });
+    s.handle_menu(MenuEvent::Confirm);
+    draw(&mut s, "power-shut-down-armed");
 }
 
 /// A 2:3 poster, PNG-encoded, colour from `seed`. Real bytes: `LibraryScreen` feeds
@@ -1013,8 +993,23 @@ impl Rig {
                 Some(self.pref),
                 &self.pads,
             );
+            for (id, kind) in s.library.take_picture_asks() {
+                let i = id.strip_prefix("steam:").and_then(|i| i.parse().ok());
+                let wide = i.filter(|_| kind == ArtKind::Wide);
+                let bytes = wide.map(|i| store_art(i, 1600, None));
+                s.library.push_picture(&id, kind, bytes);
+            }
         }
         surface
+    }
+
+    /// Frames until every picture that a page waits for is decoded, which a worker does in its
+    /// own time.
+    fn settled(&self, s: &mut Shell) {
+        for _ in 0..6 {
+            self.frames(s, 12);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
     }
 
     fn save(&self, mut surface: skia_safe::Surface, name: &str) {
@@ -1040,6 +1035,7 @@ impl Rig {
         .unwrap();
         s.device.platform = self.platform;
         s.settings.ui_palette = "violet".into();
+        s.settings.default_host = store_hosts()[2].id.clone();
         s.fake_clock = Some((0.0, 1.0 / 60.0));
         s
     }
@@ -1053,35 +1049,35 @@ impl Rig {
         library.set_games(&library.req(), store_games());
     }
 
-    fn library(&self) -> LibraryShared {
-        let library = LibraryShared::default();
-        self.answer(&library);
-        library
-    }
-
-    /// Battlestation focused. The home draws its games under the row, so it needs the catalog.
+    /// Home on Battlestation, the title that runs in focus and its cover open. On a wide screen
+    /// Not played yet is its last row: the bottom edge cuts the heading of a third.
     fn home(&self) -> Shell {
-        let mut s = self.shell(vec![Screen::Home(HomeScreen::new())], self.library());
-        self.frames(&mut s, 30);
-        s.handle_menu(MenuEvent::Move(MenuDir::Right));
-        s.handle_menu(MenuEvent::Move(MenuDir::Right));
+        use pf_client_core::library_layout::{stored_home_rows, HomeRow};
+        let stack = vec![Screen::Home(HomeScreen::new())];
+        let mut s = self.shell(stack, LibraryShared::default());
+        if self.viewport.width * 3 > self.viewport.height * 4 {
+            let rows = HomeRow::ALL.map(|row| (row, row == HomeRow::NotPlayed));
+            s.settings.library_sections = stored_home_rows("", &rows);
+        }
+        self.frames(&mut s, 2);
+        assert_eq!(s.library.req().host, store_hosts()[2].fp_hex);
+        self.answer(&s.library);
+        self.settled(&mut s);
         s
     }
 
-    /// Down past the Desktops, Launchers and Collections bands onto the first title.
+    /// The Games tab on Battlestation, past the launcher onto the first title.
     fn shelf(&self) -> Shell {
-        let host = store_hosts()[2].clone();
-        let mut s = self.shell(
-            vec![
-                Screen::Home(HomeScreen::new()),
-                Screen::Library(LibraryScreen::new(&host)),
-            ],
-            self.library(),
+        let mut s = self.home();
+        s.switch_tab(Tab::Games);
+        self.settled(&mut s);
+        on_shelf(
+            &mut s,
+            MenuEvent::Move(MenuDir::Right),
+            "Aurora Drift",
+            |on| on == "steam:0",
         );
-        self.frames(&mut s, 60);
-        for _ in 0..3 {
-            s.handle_menu(MenuEvent::Move(MenuDir::Down));
-        }
+        self.settled(&mut s);
         s
     }
 }
@@ -1134,7 +1130,7 @@ fn store_shots_in_language() {
     (s.settings.width, s.settings.height, s.settings.refresh_hz) = (1920, 1080, 60);
     s.settings.bitrate_kbps = 50_000;
     rig.frames(&mut s, 30);
-    s.handle_menu(MenuEvent::Tertiary);
+    s.switch_tab(Tab::Settings);
     rig.save(rig.frames(&mut s, 90), "tv-console-settings");
 
     // Name filled, the address mid-entry on the keyboard tray.
@@ -1247,15 +1243,15 @@ fn ps5_shots() {
     });
 }
 
-/// Website captures, each device at its panel size and the scale its client passes, bar the
-/// Android phone and tablet.
+/// Website captures, each device at its panel size and the scale its client passes.
 /// `PF_CONSOLE_STORE=<dir> cargo test -p pf-console-ui -- --ignored website_shots`.
 /// Apple scales are `ConsoleView.designScale`: iOS is screen scale × 0.75 on a phone and × 1
 /// on an iPad; macOS is max(short side px / 800, backing × 0.75). webOS passes none, so a
 /// panel takes the couch k = height / 800: 1.35 at 1080p, 2.7 at 4K. The Deck is twice its
-/// 1280×800 panel: k = 2 draws its 1× layout sharp enough for a close render. The phone and
-/// tablet rows pass none and take the couch k; the Android client passes its own scale
-/// there (`SkiaConsoleShell.kt`). No safe-area insets: the backdrop runs edge to edge.
+/// 1280×800 panel: k = 2 draws its 1× layout sharp enough for a close render. The phone is a
+/// Pixel 9 Pro XL at the density floor its client passes (`SkiaConsoleShell.kt`); a tablet's
+/// floor is under the couch k. `mac` is 6 px short of its 3024: the next cover shows 4 px there.
+/// `mac-1610` is a full screen below a MacBook's notch.
 #[test]
 #[ignore]
 fn website_shots() {
@@ -1270,11 +1266,12 @@ fn website_shots_in_language() {
     for (device, width, height, scale, platform) in [
         ("iphone", 2868, 1320, Some(3.0 * 0.75), Apple),
         ("ipad", 2752, 2064, Some(2.0 * 1.0), Apple),
-        ("mac", 3024, 1964, Some(1964.0 / 800.0), Apple),
+        ("mac", 3018, 1964, Some(1964.0 / 800.0), Apple),
+        ("mac-1610", 3024, 1890, Some(1890.0 / 800.0), Apple),
         ("tv", 1920, 1080, None, WebOS),
         ("tv-4k", 3840, 2160, None, WebOS),
         ("deck", 2560, 1600, None, Desktop),
-        ("phone", 2400, 1080, None, Android),
+        ("phone", 2992, 1344, Some(3.0 * 0.75), Android),
         ("tablet", 2560, 1600, None, Android),
     ] {
         if only.as_deref().is_some_and(|o| o != device) {
@@ -1291,11 +1288,11 @@ fn website_shots_in_language() {
             rig.pads[0].name = "Steam Deck".into();
             rig.pads[0].pref = GamepadPref::SteamDeck;
         }
-        // The settled row fetches Battlestation's games, and nothing answers in a test.
+        // The safe area keeps a page clear of the Dynamic Island, 62 pt on each side.
+        if device == "iphone" {
+            (rig.viewport.insets.left, rig.viewport.insets.right) = (186.0, 186.0);
+        }
         let mut s = rig.home();
-        rig.frames(&mut s, 60);
-        assert_eq!(s.library.req().host, store_hosts()[2].fp_hex);
-        rig.answer(&s.library);
         rig.save(rig.frames(&mut s, 90), &format!("{device}-console-home"));
         let mut s = rig.shelf();
         rig.save(rig.frames(&mut s, 90), &format!("{device}-console-library"));
@@ -1313,10 +1310,7 @@ fn quest_shots() {
             crate::console::Viewport::plain(2560, 1440),
             crate::platform::Platform::Android,
         );
-        // The settled row fetches Battlestation's games, and nothing answers in a test.
         let mut s = rig.home();
-        rig.frames(&mut s, 60);
-        rig.answer(&s.library);
         rig.save(rig.frames(&mut s, 90), "quest-console-home");
 
         let mut s = rig.shelf();
@@ -1327,6 +1321,22 @@ fn quest_shots() {
         s.handle_menu(MenuEvent::Confirm);
         rig.save(rig.frames(&mut s, 120), "quest-console-launch");
     });
+}
+
+/// The store titles' pictures as files, for the captures of the apps that draw their own
+/// library: `<dir>/art/<i>.png` is title `i`'s poster, `<i>-wide.png` its wide picture.
+/// `PF_CONSOLE_STORE=<dir> cargo test -p pf-console-ui --lib -- --ignored store_art_files`.
+#[test]
+#[ignore]
+fn store_art_files() {
+    let dir = std::env::var("PF_CONSOLE_STORE").expect("set PF_CONSOLE_STORE to an output dir");
+    let fonts = crate::theme::build_fonts().unwrap();
+    std::fs::create_dir_all(format!("{dir}/art")).unwrap();
+    for (i, (title, ..)) in STORE_TITLES.iter().enumerate() {
+        let poster = store_poster(i, title, &fonts);
+        std::fs::write(format!("{dir}/art/{i}.png"), poster).unwrap();
+        std::fs::write(format!("{dir}/art/{i}-wide.png"), store_art(i, 1600, None)).unwrap();
+    }
 }
 
 /// Battlestation sits third so the focused tile has neighbours on both sides.
@@ -1395,7 +1405,7 @@ fn store_pads() -> Vec<PadInfo> {
 }
 
 /// Fictional titles and studios only: these ship in store listings.
-const STORE_TITLES: [(&str, &str, u16, [&str; 2]); 7] = [
+const STORE_TITLES: [(&str, &str, u16, [&str; 2]); 15] = [
     ("Aurora Drift", "Lumen Forge", 2025, ["Racing", "Arcade"]),
     (
         "Starfall Vale",
@@ -1413,6 +1423,41 @@ const STORE_TITLES: [(&str, &str, u16, [&str; 2]); 7] = [
     ),
     ("Glacier Run", "Northwind", 2022, ["Platformer", "Speedrun"]),
     ("Echo Station", "Signal Hill", 2025, ["Puzzle", "Sci-fi"]),
+    ("Velvet Engine", "Relay Nine", 2024, ["Racing", "Sci-fi"]),
+    (
+        "The Lamplighter",
+        "Hollowpine",
+        2023,
+        ["Adventure", "Mystery"],
+    ),
+    (
+        "Night Ferry",
+        "Tidewater Games",
+        2025,
+        ["Adventure", "Story"],
+    ),
+    ("Salt Road", "Emberlight", 2022, ["Strategy", "Trading"]),
+    (
+        "Tin Astronaut",
+        "Signal Hill",
+        2024,
+        ["Platformer", "Sci-fi"],
+    ),
+    ("Glass Orchard", "Northwind", 2023, ["Puzzle", "Cozy"]),
+    ("Moss & Iron", "Hollowpine", 2025, ["Action", "Fantasy"]),
+    ("Quiet Rivers", "Lumen Forge", 2024, ["Exploration", "Cozy"]),
+];
+
+/// Hours since each of the first of [`STORE_TITLES`] was played, and hours played. Nobody has
+/// started the rest.
+const STORE_PLAYED: [(u64, u64); 7] = [
+    (1, 41),
+    (22, 18),
+    (50, 27),
+    (75, 63),
+    (120, 9),
+    (170, 14),
+    (290, 6),
 ];
 
 fn store_games() -> Vec<crate::library::LibraryGame> {
@@ -1439,6 +1484,17 @@ fn store_games() -> Vec<crate::library::LibraryGame> {
                     year: Some(*year),
                     genres: genres.iter().map(|g| (*g).into()).collect(),
                     age_ratings: Vec::new(),
+                    art: Artwork {
+                        portrait: Some(format!("/{i}")),
+                        hero: Some(format!("/{i}")),
+                        ..Default::default()
+                    },
+                    stats: STORE_PLAYED.get(i).map(|(ago, hours)| GameStats {
+                        last_played_unix_ms: *crate::screens::NOW_MS - ago * 3_600_000,
+                        play_time_ms: hours * 3_600_000,
+                        launch_count: 3,
+                        ..Default::default()
+                    }),
                     ..game(format!("steam:{i}"), title, false)
                 },
             ),
@@ -1448,7 +1504,8 @@ fn store_games() -> Vec<crate::library::LibraryGame> {
 
 /// Answers the fetch `s` sends for its focused host with the store's titles and a poster each,
 /// as a host would. A focus on another online host asks again, and needs this again. The
-/// posters are drawn once per process.
+/// posters are drawn once per process. No title has a play time or a wide picture: the least
+/// side has no room for the line on when one was last played.
 pub(super) fn answered(s: &mut Shell, library: &LibraryShared) {
     static ART: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
     let art = ART.get_or_init(|| {
@@ -1461,15 +1518,28 @@ pub(super) fn answered(s: &mut Shell, library: &LibraryShared) {
     for (i, poster) in art.iter().enumerate() {
         library.push_art(format!("steam:{i}"), poster.clone());
     }
-    library.set_games(&library.req(), store_games());
+    let mut games = store_games();
+    for game in &mut games {
+        (game.art, game.stats) = Default::default();
+    }
+    library.set_games(&library.req(), games);
 }
 
 /// 600×900 poster in the Apple harness's style (`ShotPosterArt.swift`): dark sky, glowing
 /// strokes, the title over a soft floor. Deterministic per `i`.
 fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
+    store_art(i, 600, Some((title, fonts)))
+}
+
+/// Title `i`'s picture, `w` wide and 900 high: its poster at 600, its wide picture at 1600, which
+/// carries no name because the page writes it.
+fn store_art(i: usize, w: i32, name: Option<(&str, &crate::theme::Fonts)>) -> Vec<u8> {
     use crate::theme::W;
     use skia_safe::{gradient, BlendMode, Canvas, Color4f, MaskFilter, Path, PathBuilder, Point};
     use std::f32::consts::PI;
+    let wf = w as f32;
+    let wider = wf / 600.0;
+    let many = |n: usize| (n as f32 * wider) as usize;
 
     fn rgb(hex: u32, a: f32) -> Color4f {
         let ch = |s: u32| ((hex >> s) & 0xff) as f32 / 255.0;
@@ -1485,7 +1555,10 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
             ),
             None,
         ));
-        c.draw_rect(skia_safe::Rect::from_ltrb(0.0, y0, 600.0, y1), &p);
+        c.draw_rect(
+            skia_safe::Rect::from_ltrb(0.0, y0, c.base_layer_size().width as f32, y1),
+            &p,
+        );
     }
     /// Wide-faint to thin-bright, screen-blended: the neon trick every poster leans on.
     fn glow(c: &Canvas, path: &Path, width: f32, color: Color4f) {
@@ -1521,12 +1594,13 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         c.draw_circle((x, y), r, &p);
     }
     fn ridge(c: &Canvas, rnd: &mut dyn FnMut(f32, f32) -> f32, base: f32, color: Color4f) {
+        let steps = c.base_layer_size().width / 60 + 1;
         let mut p = PathBuilder::new();
         p.move_to((0.0, 900.0));
-        for s in 0..=10 {
+        for s in 0..=steps {
             p.line_to((s as f32 * 60.0, base + rnd(-36.0, 36.0)));
         }
-        p.line_to((600.0, 900.0));
+        p.line_to((steps as f32 * 60.0, 900.0));
         p.close();
         c.draw_path(&p.detach(), &crate::theme::fill(color));
     }
@@ -1551,16 +1625,11 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         lo + (seed >> 40) as f32 / (1u64 << 24) as f32 * (hi - lo)
     };
 
-    let mut surface = skia_safe::surfaces::raster_n32_premul((600, 900)).unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((w, 900)).unwrap();
     let c = surface.canvas();
     vertical(c, 0.0, 900.0, &[sky, rgb(horizon, 1.0)]);
-    for _ in 0..40 {
-        let (x, y, r, a) = (
-            rnd(0.0, 600.0),
-            rnd(0.0, 520.0),
-            rnd(1.5, 3.5),
-            rnd(0.3, 0.9),
-        );
+    for _ in 0..many(40) {
+        let (x, y, r, a) = (rnd(0.0, wf), rnd(0.0, 520.0), rnd(1.5, 3.5), rnd(0.3, 0.9));
         dot(c, x, y, r, rgb(0xFFFFFF, a));
     }
     match i % 5 {
@@ -1575,8 +1644,8 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
                 for s in 0..=60 {
                     let t = s as f32 / 60.0;
                     let pt = (
-                        t * 600.0,
-                        base + amp * (t * PI * freq + phase).sin() - 40.0 * t,
+                        t * wf,
+                        base + amp * (t * PI * freq * wider.sqrt() + phase).sin() - 40.0 * t,
                     );
                     if s == 0 {
                         p.move_to(pt);
@@ -1591,8 +1660,8 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         }
         // Falling stars.
         1 => {
-            for _ in 0..6 {
-                let (x, y, len) = (rnd(80.0, 560.0), rnd(140.0, 540.0), rnd(90.0, 170.0));
+            for _ in 0..many(6) {
+                let (x, y, len) = (rnd(80.0, wf - 40.0), rnd(140.0, 540.0), rnd(90.0, 170.0));
                 let mut p = PathBuilder::new();
                 p.move_to((x, y));
                 p.line_to((x - 0.55 * len, y - 0.83 * len));
@@ -1604,15 +1673,23 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         }
         // Circuit: a ring and right-angle traces on a 40 px grid.
         2 => {
-            glow(c, &Path::circle((300.0, 380.0), 105.0, None), 10.0, glow_c);
-            for t in 0..9 {
+            glow(
+                c,
+                &Path::circle((wf / 2.0, 380.0), 105.0, None),
+                10.0,
+                glow_c,
+            );
+            for t in 0..many(9) {
                 let (mut x, mut y) = if t < 4 {
                     (
-                        300.0 + [-105.0, 105.0, 0.0, 0.0][t],
+                        wf / 2.0 + [-105.0, 105.0, 0.0, 0.0][t],
                         380.0 + [0.0, 0.0, -105.0, 105.0][t],
                     )
                 } else {
-                    (40.0 * rnd(1.0, 14.0).round(), 40.0 * rnd(1.0, 21.0).round())
+                    (
+                        40.0 * rnd(1.0, wf / 40.0 - 1.0).round(),
+                        40.0 * rnd(1.0, 21.0).round(),
+                    )
                 };
                 let mut p = PathBuilder::new();
                 p.move_to((x, y));
@@ -1621,7 +1698,7 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
                     let step =
                         40.0 * rnd(1.0, 4.0).round() * if rnd(0.0, 1.0) > 0.5 { 1.0 } else { -1.0 };
                     if horizontal {
-                        x = (x + step).clamp(20.0, 580.0);
+                        x = (x + step).clamp(20.0, wf - 20.0);
                     } else {
                         y = (y + step).clamp(20.0, 880.0);
                     }
@@ -1634,13 +1711,13 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         }
         // Sun behind a keep.
         3 => {
-            dot(c, 300.0, 470.0, 190.0, Color4f { a: 0.85, ..glow_c });
+            dot(c, wf / 2.0, 470.0, 190.0, Color4f { a: 0.85, ..glow_c });
             ridge(c, &mut rnd, 600.0, shade(3.0));
             let keep = crate::theme::fill(shade(1.8));
             for (x, y, w) in [
-                (250.0, 520.0, 100.0),
-                (205.0, 590.0, 45.0),
-                (350.0, 590.0, 45.0),
+                (wf / 2.0 - 50.0, 520.0, 100.0),
+                (wf / 2.0 - 95.0, 590.0, 45.0),
+                (wf / 2.0 + 50.0, 590.0, 45.0),
             ] {
                 c.draw_rect(skia_safe::Rect::from_xywh(x, y, w, 900.0 - y), &keep);
                 for m in 0..(w / 20.0) as usize {
@@ -1649,9 +1726,9 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
                 }
             }
             ridge(c, &mut rnd, 720.0, shade(1.2));
-            for _ in 0..20 {
+            for _ in 0..many(20) {
                 let (x, y, r, a) = (
-                    rnd(30.0, 570.0),
+                    rnd(30.0, wf - 30.0),
                     rnd(300.0, 700.0),
                     rnd(2.5, 6.0),
                     rnd(0.35, 0.9),
@@ -1661,14 +1738,14 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         }
         // Moon over rolling waves.
         _ => {
-            dot(c, 420.0, 230.0, 170.0, Color4f { a: 0.35, ..glow_c });
-            dot(c, 420.0, 230.0, 58.0, rgb(0xFFFFFF, 0.95));
+            dot(c, wf * 0.7, 230.0, 170.0, Color4f { a: 0.35, ..glow_c });
+            dot(c, wf * 0.7, 230.0, 58.0, rgb(0xFFFFFF, 0.95));
             for w in 0..6 {
                 let (base, amp) = (480.0 + w as f32 * 56.0, 22.0 - w as f32 * 2.0);
                 let mut p = PathBuilder::new();
                 for s in 0..=60 {
                     let t = s as f32 / 60.0;
-                    let pt = (t * 600.0, base + amp * (t * PI * 3.0 + w as f32).sin());
+                    let pt = (t * wf, base + amp * (t * PI * 3.0 * wider + w as f32).sin());
                     if s == 0 {
                         p.move_to(pt);
                     } else {
@@ -1679,6 +1756,14 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
             }
         }
     }
+    let png = |mut surface: skia_safe::Surface| {
+        let image = surface.image_snapshot();
+        let data = image.encode(None, skia_safe::EncodedImageFormat::PNG, 100);
+        data.unwrap().as_bytes().to_vec()
+    };
+    let Some((title, fonts)) = name else {
+        return png(surface);
+    };
     // Soft floor under the caption keeps it legible over any art.
     vertical(c, 620.0, 900.0, &[rgb(0x000000, 0.0), rgb(0x000000, 0.75)]);
     let caption = title.to_uppercase();
@@ -1693,10 +1778,5 @@ fn store_poster(i: usize, title: &str, fonts: &crate::theme::Fonts) -> Vec<u8> {
         size,
         rgb(0xFFFFFF, 0.94),
     );
-    surface
-        .image_snapshot()
-        .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-        .unwrap()
-        .as_bytes()
-        .to_vec()
+    png(surface)
 }

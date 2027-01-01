@@ -12,13 +12,16 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use pf_client_core::library::GameEnd;
 use pf_client_core::overlay_actions::{OverlayConfig, RingPlatform, SlotId};
 use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
 use pf_client_core::shortcuts::{key_events, resolve, Action, Client, Device, Phase, Shortcuts};
 use pf_console_ui::theme;
 use pf_console_ui::widgets::KeyMsg;
 use pf_console_ui::{StreamFacts, StreamUi};
+use punktfunk_core::audio::pad_mix::set_speaker_volume;
 use punktfunk_core::client::{NativeClient, PunktfunkEndReason, Redial};
+use punktfunk_core::config::Mode;
 use punktfunk_core::hud::StatsVerbosity;
 use punktfunk_core::input::{InputEvent, InputKind, PadMouseMode};
 use punktfunk_core::quic::v2::hello::{ScreenEcho, ScreenWish};
@@ -26,19 +29,20 @@ use punktfunk_core::quic::v2::hello::{ScreenEcho, ScreenWish};
 use super::connect::{self, ConnectOutcome};
 use super::keys::KeyRouter;
 use super::motion::MotionRouter;
-use super::pads::{has_touchpad, resolve_kind, PadRouter, Routed, SLOTS};
+use super::pads::{has_touchpad, pad_id, resolve_kind, PadRouter, Routed, SLOTS};
 use super::rich::RichPads;
 use super::rumble::Rumble;
 use super::stats::Stats;
 use super::testrun::Scenario;
 use super::touch::{Screen, TouchRouter};
 use super::{App, StreamOutcome};
-use crate::core::model::GamepadType;
+use crate::core::model::{ConnectTarget, GamepadType};
 use crate::core::perf::Uplink;
 use crate::core::settings::ConsoleSettings;
 use crate::platform::{
     Fit, KeyMouse, PadFeedback, PadKind, PadSample, Pads, SystemEvent, TouchPoint,
 };
+use crate::services::{library, store};
 use crate::session::{Connected, InputSender};
 
 /// Input thread cadence: 250 Hz, under the pad's own report rate.
@@ -88,6 +92,7 @@ struct InputStart {
     input: InputSender,
     kind: GamepadType,
     output: (u32, u32),
+    rumble: Rumble,
     uplink: Arc<Uplink>,
 }
 
@@ -129,12 +134,12 @@ fn input_loop(
         input,
         mut kind,
         mut output,
+        mut rumble,
         uplink,
     } = start;
     let input = &input;
     let mut motion = MotionRouter::default();
     let mut touch = TouchRouter::default();
-    let mut rumble = Rumble::default();
     let mut coils = Coils::default();
     let mut rich_pads = RichPads::default();
     let mut batch: Vec<PadSample> = Vec::new();
@@ -469,8 +474,8 @@ fn redial_until<C>(
 /// ended.
 fn redial(
     app: &mut App,
-    target: &mut crate::core::model::ConnectTarget,
-    settings: &crate::services::store::Settings,
+    target: &mut ConnectTarget,
+    settings: &store::Settings,
     wait: Duration,
 ) -> Option<Connected> {
     app.display.set_stream(false, Fit::Contain);
@@ -479,6 +484,7 @@ fn redial(
         let _ = app.display.frame(&mut |_| {});
     }
     let native = super::menu::native_mode(app);
+    target.take_over = false;
     let pending = connect::spawn(app, target.clone(), settings.clone(), native, false).ok()?;
     while !pending.is_finished() {
         let _ = app.display.frame(&mut |_| {});
@@ -566,8 +572,8 @@ fn over<'a>(
 fn stream(
     app: &mut App,
     connected: &Connected,
-    settings: &crate::services::store::Settings,
-    target: &crate::core::model::ConnectTarget,
+    settings: &store::Settings,
+    target: &ConnectTarget,
 ) -> Next {
     let Some(mut pads) = app.pads.take() else {
         tracing::error!("stream: the pads are still held by another loop");
@@ -594,6 +600,13 @@ fn stream(
     let router = PadRouter::new(&shortcuts, &actions, app.title.face);
     let keys = KeyRouter::new(&shortcuts, &actions);
     pads.stream_starts(settings);
+    for slot in 0..SLOTS as u8 {
+        let pad = pad_id(&PadSample {
+            slot,
+            ..PadSample::default()
+        });
+        set_speaker_volume(slot, settings.pad_speaker_volume(&pad));
+    }
     // The start line names the chords of the device in hand: a pad's where one is connected.
     let mut in_hand = Vec::new();
     pads.poll(&mut in_hand);
@@ -610,6 +623,7 @@ fn stream(
             input: connected.input(),
             kind: pad_type,
             output: app.display.size(),
+            rumble: Rumble::new(settings.pad_rumble),
             uplink: perf.uplink.clone(),
         },
     );
@@ -636,10 +650,8 @@ fn stream(
         stats_tier: settings.stats_verbosity().label().into(),
         mode: (mode.width, mode.height, mode.refresh_hz),
         native_mode: (output_w, output_h, app.display.refresh().hz()),
-        addr: target.host.clone(),
-        fp_hex: pf_client_core::trust::hex(&target.fingerprint),
         pad_type: settings.gamepad_type().to_core(),
-        ..RingFacts::default()
+        ..connect::names(target)
     };
     if touch_screen {
         // The screen passes touches straight through; the trackpad model is not here yet.
@@ -668,6 +680,8 @@ fn stream(
         tracing::info!("stream: start notice: {line}");
     }
     let mut launch_told = None;
+    // Set while the host has yet to answer for a game that is to end.
+    let mut ending: Option<Receiver<Option<String>>> = None;
     // Core samples for the whole session: the log takes a window every ten seconds.
     connected.set_hud_enabled(true);
     let decoder = app.media.video.lane_name(client.codec);
@@ -675,6 +689,7 @@ fn stream(
     let mut scale = chrome_scale(height, size);
     let period = Duration::from_nanos(app.display.refresh().period_ns());
     app.display.set_stream(true, Fit::Contain);
+    app.display.set_sharpen(settings.sharpen);
 
     let started = Instant::now();
     ui.begin(started);
@@ -701,6 +716,7 @@ fn stream(
             (width, height) = app.display.ui_size();
             scale = chrome_scale(height, size);
             let _ = input.to.send(ToInput::Output(fitted));
+            facts.native_mode = (fitted.0, fitted.1, app.display.refresh().hz());
             follow_output(app, connected, settings, target);
         }
         let fired = take_routed(&input, &mut ui, &mut opener, connected, (width, height));
@@ -724,6 +740,9 @@ fn stream(
             to_input: &input.to,
             own_pads: app.title.own_pads,
             system_keyboard: app.lifecycle.has_keyboard(),
+            native: super::menu::native_mode(app),
+            target,
+            ending: &mut ending,
         };
         if let Some(n) = commands.run_all(fired, client) {
             break n;
@@ -751,9 +770,20 @@ fn stream(
         if keyboard {
             type_text(app, client, &input);
         }
-        if let Some(line) = launch_line(&mut launch_told, client.launch_outcome()) {
+        let told = client.launch_outcome();
+        if told.as_ref().is_some_and(started_nothing) {
+            facts.streamed_game = None;
+        }
+        if let Some(line) = launch_line(&mut launch_told, told) {
             tracing::info!("stream: launch notice: {line}");
             notice = Some((line, Instant::now()));
+        }
+        if let Some(stays) = ending.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            ending = None;
+            match stays {
+                None => break Next::End(StreamOutcome::ReturnToMenu(None)),
+                Some(line) => notice = Some((line, Instant::now())),
+            }
         }
         if connected.stats.decoder_dead.load(Ordering::Relaxed) {
             break Next::End(StreamOutcome::ReturnToMenu(Some(
@@ -774,6 +804,9 @@ fn stream(
             let snap = connected.hud_snapshot(decoder);
             (snap, connected.client().hud().history())
         });
+        if let Some((snap, _)) = &window {
+            facts.measured = snap.into();
+        }
         if let Some(core) = window.and_then(|(snap, minute)| stats.take(snap, minute)) {
             let clocks = app.clocks_window(&mut slow_cpu);
             tracing::info!("stats: {} | {core}{clocks}", perf.take_window());
@@ -871,34 +904,83 @@ fn launch_line(
         .and_then(pf_client_core::host_text::launch_notice)
 }
 
+/// The host started nothing for this stream, or it was gone again at once.
+fn started_nothing(told: &punktfunk_core::quic::LaunchOutcome) -> bool {
+    use punktfunk_core::quic::LaunchOutcomeKind;
+    matches!(
+        told.kind,
+        LaunchOutcomeKind::Refused | LaunchOutcomeKind::Failed
+    )
+}
+
+/// Asks the host to end the game that `target` plays, on a thread of its own: the host answers once
+/// the game is gone, and the picture goes on meanwhile. What comes back is [`stays`].
+fn ask_end(
+    client: &NativeClient,
+    target: &ConnectTarget,
+    app_id: String,
+    title: String,
+) -> Receiver<Option<String>> {
+    let (tx, rx) = mpsc::channel();
+    let (addr, profile) = (target.host.clone(), target.profile.clone());
+    let mgmt = match client.mgmt_port() {
+        0 => library::DEFAULT_MGMT_PORT,
+        told => told,
+    };
+    let certs = store::mgmt_certs(target.fingerprint, target.pq);
+    let asks = std::thread::Builder::new()
+        .name("pf-end-game".into())
+        .spawn(move || {
+            let answer = library::end_game((&addr, mgmt), certs, &app_id, profile.as_deref());
+            tracing::info!(app = %app_id, ?answer, "dial: end game");
+            let _ = tx.send(stays(&title, &answer));
+        });
+    if let Err(e) = asks {
+        tracing::warn!("dial: end game: {e}");
+    }
+    rx
+}
+
+/// Why the stream goes on after its game was to end: a line for the player. `None` ends it, as the
+/// game is gone.
+fn stays(title: &str, answer: &GameEnd) -> Option<String> {
+    match answer {
+        GameEnd::Ended | GameEnd::NotRunning => None,
+        _ => Some(answer.notice(title)),
+    }
+}
+
 /// Docked or undocked: a session on "Native" asks the host for the display's new mode, with the
 /// game's own lines and rate fitted to it, without a redial. A refused ask streams on at the old
 /// size, scaled by the presenter.
 fn follow_output(
     app: &App,
     connected: &Connected,
-    settings: &crate::services::store::Settings,
-    target: &crate::core::model::ConnectTarget,
+    settings: &store::Settings,
+    target: &ConnectTarget,
 ) {
     if !connect::follows_output(settings) {
         return;
     }
-    let want = connect::launch_mode(
+    let (want, view) = connect::launch_mode(
         settings,
         super::menu::native_mode(app),
         target.overrides.as_ref(),
     );
     let client = connected.client();
-    if want == client.mode() {
+    let picture = client.picture_mode();
+    let shown = view.unwrap_or((want.width, want.height));
+    if want == client.mode() && shown == (picture.width, picture.height) {
         return;
     }
     tracing::info!(
+        ?view,
         "operation mode: asking for {}x{}@{}",
         want.width,
         want.height,
         want.refresh_hz
     );
-    if let Err(e) = client.request_mode(want) {
+    if let Err(e) = client.request_mode_view(want, view) {
         tracing::warn!("operation mode: the mode request did not go out: {e:#}");
     }
 }
@@ -963,6 +1045,11 @@ struct Commands<'a> {
     own_pads: &'a [GamepadType],
     /// The platform shows a system keyboard; without one the one over the stream types.
     system_keyboard: bool,
+    /// The screen's own mode, whose rate may be a fraction of a hertz.
+    native: Mode,
+    target: &'a ConnectTarget,
+    /// The answer for a game that is to end.
+    ending: &'a mut Option<Receiver<Option<String>>>,
 }
 
 impl Commands<'_> {
@@ -977,6 +1064,9 @@ impl Commands<'_> {
         match cmd {
             RingCommand::EndStream | RingCommand::DisconnectLinger => {
                 return Some(Next::End(StreamOutcome::ReturnToMenu(None)));
+            }
+            RingCommand::EndGame { app_id, title } => {
+                *self.ending = Some(ask_end(client, self.target, app_id, title));
             }
             RingCommand::CycleStats => self.stats.cycle(),
             RingCommand::CyclePadMouse => {
@@ -1003,10 +1093,30 @@ impl Commands<'_> {
                 let pad = self.opener;
                 let _ = self.to_input.send(ToInput::Tap { pad, bit });
             }
+            RingCommand::RequestMode {
+                width,
+                height,
+                refresh_hz,
+            } => {
+                let mode = picked_mode(self.native, (width, height, refresh_hz));
+                if let Err(e) = client.request_mode(mode) {
+                    tracing::warn!("dial: the mode request did not go out: {e:#}");
+                }
+            }
             other => tracing::info!("dial: {other:?} does nothing on this console"),
         }
         None
     }
+}
+
+/// The mode a pick on the dial asks the host for. The rate of the screen, `native`, goes out with
+/// its fraction of a hertz. Every other rate the dial offers is whole hertz.
+fn picked_mode(native: Mode, (width, height, hz): (u32, u32, u32)) -> Mode {
+    let mhz = match hz == native.refresh_hz {
+        true => native.millihz(),
+        false => hz.saturating_mul(1000),
+    };
+    Mode::exact(width, height, mhz)
 }
 
 /// The dial's Controller type step: Automatic, then `own`, the kinds this console's pads are,
@@ -1081,9 +1191,11 @@ fn type_text(app: &mut App, client: &NativeClient, input: &InputThread) {
 }
 
 /// What the dial shows of the session: the pointer grant, the controller mouse of the pads it
-/// acts on, the mute and the scroll direction.
+/// acts on, the mute, the scroll direction, the mode and how often the host turned one down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SessionFacts {
+    mode: (u32, u32, u32),
+    mode_refusals: u32,
     pointer_granted: bool,
     pad_mouse_target: u16,
     pad_mouse: PadMouseMode,
@@ -1094,7 +1206,10 @@ struct SessionFacts {
 impl SessionFacts {
     /// The session as it is now, with the controller mouse of the pads in `target`.
     fn read(client: &NativeClient, target: u16) -> Self {
+        let mode = client.mode();
         Self {
+            mode: (mode.width, mode.height, mode.refresh_hz),
+            mode_refusals: client.mode_refusals(),
             pointer_granted: client.access_grants() & punktfunk_core::quic::GRANT_POINTER != 0,
             pad_mouse_target: target,
             pad_mouse: client.pad_mouse_mode(target),
@@ -1106,6 +1221,8 @@ impl SessionFacts {
     /// Writes these into `facts`; whether anything changed.
     fn onto(self, facts: &mut RingFacts) -> bool {
         let shown = Self {
+            mode: facts.mode,
+            mode_refusals: facts.mode_refusals,
             pointer_granted: facts.pointer_granted,
             pad_mouse_target: facts.pad_mouse_target,
             pad_mouse: facts.pad_mouse,
@@ -1115,6 +1232,8 @@ impl SessionFacts {
         if shown == self {
             return false;
         }
+        facts.mode = self.mode;
+        facts.mode_refusals = self.mode_refusals;
         facts.pointer_granted = self.pointer_granted;
         facts.pad_mouse_target = self.pad_mouse_target;
         facts.pad_mouse = self.pad_mouse;
@@ -1289,6 +1408,8 @@ mod tests {
     fn the_dial_shows_the_sessions_mute_and_scroll_direction() {
         let mut facts = RingFacts::default();
         let live = SessionFacts {
+            mode: (1920, 1080, 60),
+            mode_refusals: 0,
             pointer_granted: true,
             pad_mouse_target: 0b1,
             pad_mouse: PadMouseMode::Off,
@@ -1305,6 +1426,26 @@ mod tests {
         };
         assert!(unmuted.onto(&mut facts));
         assert_eq!(facts.audio_mute, 0);
+        let refused = SessionFacts {
+            mode_refusals: 1,
+            ..unmuted
+        };
+        assert!(
+            refused.onto(&mut facts),
+            "a mode the host turned down is news"
+        );
+        assert_eq!((facts.mode, facts.mode_refusals), ((1920, 1080, 60), 1));
+    }
+
+    /// A pick at the screen's own rate asks for that rate to the millihertz, and any other for
+    /// whole hertz.
+    #[test]
+    fn a_picked_mode_keeps_the_screens_own_rate() {
+        let native = Mode::exact(1280, 800, 59_940);
+        assert_eq!(picked_mode(native, (1920, 1080, 60)).millihz(), 59_940);
+        assert_eq!(picked_mode(native, (1280, 800, 120)).millihz(), 120_000);
+        let size = picked_mode(native, (1920, 1080, 60));
+        assert_eq!((size.width, size.height), (1920, 1080));
     }
 
     /// A pad in hand reads its own chords when a stream starts. Without one the keyboard's are
@@ -1340,6 +1481,26 @@ mod tests {
         assert_eq!(launch_line(&mut told, None), None);
         let started = LaunchOutcome::new(LaunchOutcomeKind::Spawned, "");
         assert_eq!(launch_line(&mut None, Some(started)), None);
+    }
+
+    /// The stream ends with its game, also where that was gone before. A host that keeps the game keeps
+    /// the stream, and the picture says why.
+    #[test]
+    fn a_stream_ends_with_its_game() {
+        assert_eq!(stays("Ember Keep", &GameEnd::Ended), None);
+        assert_eq!(stays("Ember Keep", &GameEnd::NotRunning), None);
+        let kept = GameEnd::Failed("the host is busy".into());
+        let line = stays("Ember Keep", &kept).expect("the stream goes on");
+        assert!(line.contains("Ember Keep") && line.contains("the host is busy"));
+    }
+
+    /// The menu names no game, and offers no End game, once the host said that it started none.
+    #[test]
+    fn a_refused_game_is_not_the_streams() {
+        use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind as Kind};
+        let none = |kind| started_nothing(&LaunchOutcome::new(kind, ""));
+        assert!(none(Kind::Refused) && none(Kind::Failed));
+        assert!(!none(Kind::Spawned) && !none(Kind::Adopted) && !none(Kind::SignInNeeded));
     }
 
     /// A lost link redials after 0, 1, 2, 4 and 8 s, and a dial that fails asks for the next

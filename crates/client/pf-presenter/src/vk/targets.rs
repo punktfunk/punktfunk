@@ -7,7 +7,7 @@
 
 use super::overlay_pipe::OverlayTargets;
 use super::OverlayPipe;
-use anyhow::{anyhow, Result};
+use anyhow::{Context as _, Result};
 use ash::vk;
 
 #[derive(Default)]
@@ -34,6 +34,7 @@ impl Targets {
     /// the queue and drained the present waiter.
     pub(super) unsafe fn build(
         device: &ash::Device,
+        mem_props: &vk::PhysicalDeviceMemoryProperties,
         swap_d: &ash::khr::swapchain::Device,
         info: &vk::SwapchainCreateInfoKHR,
         overlay: &OverlayPipe,
@@ -41,9 +42,9 @@ impl Targets {
     ) -> Result<Targets> {
         // SAFETY: CREATE — `device` and `info.surface` are live, `info` outlives the call; the
         // caller's contract makes retiring `info.old_swapchain` legal.
-        let swapchain = unsafe { swap_d.create_swapchain(info, None) }.map_err(|e| {
-            anyhow!(
-                "vkCreateSwapchainKHR: {e} ({}x{}, {:?} / {:?}, {:?}, {} images){}",
+        let swapchain = unsafe { swap_d.create_swapchain(info, None) }.with_context(|| {
+            format!(
+                "vkCreateSwapchainKHR ({}x{}, {:?} / {:?}, {:?}, {} images){}",
                 info.image_extent.width,
                 info.image_extent.height,
                 info.image_format,
@@ -63,7 +64,7 @@ impl Targets {
             ..Targets::default()
         };
         // SAFETY: `t.swapchain` was created above on `device`.
-        match unsafe { t.fill(device, swap_d, overlay) } {
+        match unsafe { t.fill(device, mem_props, swap_d, overlay) } {
             Ok(()) => Ok(t),
             Err(e) => {
                 // SAFETY: never submitted or presented: nothing in flight names any of it.
@@ -81,6 +82,7 @@ impl Targets {
     unsafe fn fill(
         &mut self,
         device: &ash::Device,
+        mem_props: &vk::PhysicalDeviceMemoryProperties,
         swap_d: &ash::khr::swapchain::Device,
         overlay: &OverlayPipe,
     ) -> Result<()> {
@@ -88,6 +90,7 @@ impl Targets {
         self.images = unsafe { swap_d.get_swapchain_images(self.swapchain) }?;
         self.overlay.fill(
             device,
+            mem_props,
             overlay,
             &self.images,
             self.format.format,

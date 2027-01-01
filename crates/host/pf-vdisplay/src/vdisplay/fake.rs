@@ -113,10 +113,10 @@ pub(crate) struct Script {
     pub(crate) hdr: bool,
     /// `ends_with_app`.
     pub(crate) ends_with_app: bool,
-    /// `needs_steam_mode`: what the next acquire asks for.
-    pub(crate) needs_steam_mode: Option<bool>,
-    /// `steam_mode`.
-    pub(crate) steam_mode: Option<bool>,
+    /// `launches`: what the next acquire starts.
+    pub(crate) launches: Option<crate::AppKind>,
+    /// `made_for`.
+    pub(crate) made_for: crate::AppKind,
     /// `kept_display_alive`.
     pub(crate) alive: bool,
     /// `can_resize_kept`.
@@ -226,8 +226,8 @@ impl FakeDisplay {
                     sole_instance: false,
                     hdr: false,
                     ends_with_app: false,
-                    needs_steam_mode: None,
-                    steam_mode: None,
+                    launches: None,
+                    made_for: crate::AppKind::Other,
                     alive: true,
                     can_resize: false,
                     resizes: false,
@@ -451,12 +451,12 @@ impl VirtualDisplay for FakeDisplay {
         self.log(Call::SetGameKept(on));
     }
 
-    fn needs_steam_mode(&self) -> Option<bool> {
-        self.answer(|s| s.needs_steam_mode)
+    fn launches(&self) -> Option<crate::AppKind> {
+        self.answer(|s| s.launches)
     }
 
-    fn steam_mode(&self) -> Option<bool> {
-        self.answer(|s| s.steam_mode)
+    fn made_for(&self) -> crate::AppKind {
+        self.answer(|s| s.made_for)
     }
 
     fn set_hw_cursor(&mut self, on: bool) {
@@ -621,6 +621,11 @@ impl VirtualDisplay for FakeDisplay {
         self.answer(|s| s.resizes)
     }
 
+    fn resize_live(&mut self, seat: Option<&str>, screen: &crate::Screen) -> Option<u32> {
+        self.resize_kept(seat, screen)
+            .then(|| screen.mode().millihz())
+    }
+
     fn rejoin_kept(&mut self, seat: Option<&str>, screen: &crate::Screen) {
         self.log(Call::RejoinKept(seat.map(str::to_string)));
         self.shared().glass = Some(screen.glass());
@@ -716,12 +721,16 @@ pub(crate) fn logged<T>(body: impl FnOnce() -> T) -> (T, String) {
 /// for the caller to remove, and the `PATH` that puts it first.
 #[cfg(target_os = "linux")]
 pub(crate) fn fake_tool(test: &str, tool: &str, script: &str) -> (std::path::PathBuf, String) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("pf-{tool}-{test}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("fake bin dir");
     let bin = dir.join(tool);
-    std::fs::write(&bin, format!("#!/bin/sh\n{script}")).expect("write the fake");
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    // `install` writes the file that runs. A fork in another test's thread copies every file open
+    // for writing here, and the kernel starts none that is (`ETXTBSY`).
+    let text = dir.join(format!("{tool}.text"));
+    std::fs::write(&text, format!("#!/bin/sh\n{script}")).expect("write the fake");
+    let mut install = std::process::Command::new("install");
+    let made = install.args(["-m", "755"]).args([&text, &bin]).status();
+    assert!(made.expect("run install").success());
     let path = format!(
         "{}:{}",
         dir.display(),

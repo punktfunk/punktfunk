@@ -166,7 +166,7 @@ fn seen<S: Drawn>(bed: &mut Testbed<Hosted<S>>) -> (Vec<Run>, Option<Rect>) {
 /// `top` on. The words of the first tab begin on the margin. The space between two of them gives way
 /// down to [`TAB_LEAST`] of it, and past that the strip `scrolls`, with the current tab whole in
 /// view. The plate lies round the current one, on whole pixels, as a strip that scrolls does.
-pub(crate) fn the_strip_stands<S: Drawn>(
+fn the_strip_stands<S: Drawn>(
     mut bed: Testbed<Hosted<S>>,
     top: f32,
     labels: &[&str],
@@ -174,7 +174,6 @@ pub(crate) fn the_strip_stands<S: Drawn>(
 ) {
     let (k, all) = (bed.k, bed.rect);
     let on = format!("{at} of {labels:?} at {k} in {all:?}, focus {focused}");
-    bed.draw_over();
     bed.settle();
     let (words, plate) = seen(&mut bed);
 
@@ -236,15 +235,6 @@ pub(crate) fn the_strip_stands<S: Drawn>(
         );
     }
 }
-
-/// The rooms the console is judged in: scale, width and height, px.
-pub(crate) const ROOMS: [(f64, f32, f32); 5] = [
-    (1.0, 1280.0, 800.0),
-    (1.0, 710.0, 800.0),
-    (0.9, 960.0, 540.0),
-    (2.0, 780.0, 1688.0),
-    (3.0, 2130.0, 2400.0),
-];
 
 /// The strip begins on the margin where it has room, where its space gives way and where it scrolls.
 #[test]

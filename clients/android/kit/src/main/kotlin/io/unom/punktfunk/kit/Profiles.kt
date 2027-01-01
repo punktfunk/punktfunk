@@ -78,6 +78,16 @@ enum class UnlockNeed {
     }
 }
 
+/** Who uses a seat now, as the host judges it for this device. */
+data class InUse(
+    /** `device` or `desk`. A word a newer host adds asks nothing. */
+    val by: String? = null,
+    /** Seconds since the seat's last input. */
+    val lastUsedS: Long? = null,
+    /** This device may take it over, if the player says yes. */
+    val mayTake: Boolean = false,
+)
+
 /** A profile's own seat. Absent for one that plays on the box's own session. */
 data class Seat(
     val state: SeatState = SeatState.READY,
@@ -91,6 +101,8 @@ data class Seat(
     val occupant: String? = null,
     /** Its Steam has no account yet. `null` where the host can't tell. */
     val steamSignIn: Boolean? = null,
+    /** Absent while nobody else uses it, and from a host without takeover. */
+    val inUse: InUse? = null,
 ) {
     /** [detail] in the app's language when the host names its message, else as the host said it. */
     val line: Say?
@@ -120,6 +132,7 @@ data class ListedProfile(
     fun note(): Say? {
         val seat = seat ?: return null
         return when {
+            seat.inUse?.by == "desk" -> say(R.string.profile_at_desk)
             seat.state == SeatState.OCCUPIED ->
                 seat.occupant?.let { say(R.string.profile_in_use_by, it) } ?: say(R.string.profile_in_use)
             seat.state == SeatState.STARTING -> seat.line ?: say(R.string.profile_getting_ready)
@@ -146,6 +159,13 @@ data class ListedProfile(
                     detailParams = HostText.paramsOf(it.optJSONObject("detail_params")),
                     occupant = str(it, "occupant"),
                     steamSignIn = if (it.isNull("steam_sign_in")) null else it.optBoolean("steam_sign_in"),
+                    inUse = it.optJSONObject("in_use")?.let { use ->
+                        InUse(
+                            by = str(use, "by"),
+                            lastUsedS = (use.opt("last_used_s") as? Number)?.toLong(),
+                            mayTake = use.optBoolean("may_take", false),
+                        )
+                    },
                 )
             },
             legacySeat = j.optBoolean("legacy_seat", false),
@@ -250,6 +270,36 @@ fun seatGate(p: ListedProfile): SeatGate {
         SeatState.STARTING -> SeatGate.Wait(seat.line)
         SeatState.UNAVAILABLE -> SeatGate.Refuse(seat.line ?: say(R.string.reject_seat_unavailable))
     }
+}
+
+/** What a card and a pick say about who uses a seat. */
+data class Takeover(
+    /** The body of "Play on this device instead?"; `null` asks nothing. */
+    val question: Say? = null,
+    /** The card's line under its state line. */
+    val lastUsed: Say? = null,
+)
+
+/** The [Takeover] for [p]'s seat, as `enumerate` lists it. */
+fun takeover(p: ListedProfile): Takeover {
+    val seat = p.seat ?: return Takeover()
+    val use = seat.inUse ?: return Takeover()
+    val question = when {
+        !use.mayTake -> null
+        use.by == "desk" -> say(R.string.profile_take_desk_body, p.displayName)
+        use.by != "device" -> null
+        seat.occupant != null -> say(R.string.profile_take_over_body, seat.occupant, p.displayName)
+        else -> say(R.string.profile_take_over_body_unnamed, p.displayName)
+    }
+    val lastUsed = use.lastUsedS?.let { s ->
+        when {
+            s < 60 -> say(R.string.profile_last_used_just_now)
+            s < 3_600 -> say(R.string.profile_last_used_minutes, s / 60)
+            s < 86_400 -> say(R.string.profile_last_used_hours, s / 3_600)
+            else -> say(R.string.profile_last_used_days, s / 86_400)
+        }
+    }
+    return Takeover(question, lastUsed)
 }
 
 /** The line while a seat comes up: `Getting Kid's desktop ready…`. */

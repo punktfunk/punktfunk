@@ -17,13 +17,13 @@
 use crate::glyphs;
 use crate::icons::{self, Icon};
 use crate::theme::{
-    corner, fill, panel, space, stroke, CardState, Fonts, Frame, PanelStroke, Tone, Type, EDGE,
-    ERROR, FLOAT_RAISED, HAIRLINE, HALF_CAP, W,
+    corner, fill, panel, size, space, stroke, surface, CardState, Fonts, Frame, PanelStroke, Tone,
+    Type, ERROR, FLOAT_RAISED, HAIRLINE, HALF_CAP, W,
 };
 use pf_client_core::menu_nav::PadBattery;
 use skia_safe::{Canvas, Color4f, PathEffect, RRect, Rect};
 
-use super::{switch, SWITCH_W};
+use super::switch;
 
 /// A pill's numbers in design units: its height, its text and its air.
 #[derive(Clone, Copy)]
@@ -42,20 +42,30 @@ struct Metrics {
 
 /// An action, and a pill of its caller's height.
 const CONTROL: Metrics = Metrics {
-    h: 38.0,
+    h: size::BUTTON_H,
     text: Type::CONTROL,
     air: 18.0,
     mark: 16.0,
-    mark_air: 13.0,
+    mark_air: 18.0,
     gap: space::MARK_GAP,
 };
-/// One of a row of choices. Its icon is the bar's mark.
-const FILTER: Metrics = Metrics {
-    h: 32.0,
-    air: 13.0,
+/// A page's first action, and what stands beside it.
+const LARGE: Metrics = Metrics {
+    h: size::BUTTON_LARGE_H,
+    text: Type::ROW,
+    air: 24.0,
     mark: 18.0,
-    mark_air: 10.0,
-    ..CONTROL
+    mark_air: 24.0,
+    gap: space::MARK_GAP,
+};
+/// One of a row of choices.
+const FILTER: Metrics = Metrics {
+    h: size::PILL_H,
+    text: Type::STRONG,
+    air: 14.0,
+    mark: 16.0,
+    mark_air: 14.0,
+    gap: space::MARK_GAP,
 };
 /// What the device has: a value it reports, in Medium. A pad's silhouette fills its box.
 const CHIP: Metrics = Metrics {
@@ -80,12 +90,12 @@ const BADGE: Metrics = Metrics {
 };
 /// A message on a float, at its caller's height.
 const RAISED: Metrics = Metrics {
-    text: Type::NOTE,
-    air: 16.0,
-    mark: 13.0,
-    mark_air: 13.0,
-    gap: 9.0,
-    ..CONTROL
+    h: size::TOAST_H,
+    text: Type::STRONG,
+    air: 18.0,
+    mark: 18.0,
+    mark_air: 14.0,
+    gap: 10.0,
 };
 /// Over the stream: one line of Geist, 1.3 em high, in 14 by 8 of air. A pad's mark takes the
 /// chip's box and air, so the stream's chip is the console's.
@@ -100,11 +110,13 @@ const VIDEO: Metrics = Metrics {
     mark_air: CHIP.mark_air,
     gap: space::MARK_GAP,
 };
-/// Over the stream the picture is the ground: a dark plate and white text on any palette. A
-/// white edge keeps the plate whole over a black letterbox bar.
-const VIDEO_FILL: Color4f = Color4f::new(0.0, 0.0, 0.0, 0.62);
-const VIDEO_INK: Color4f = Color4f::new(1.0, 1.0, 1.0, 0.92);
-const VIDEO_EDGE: Color4f = Color4f::new(1.0, 1.0, 1.0, EDGE);
+/// How strong a pill's plate covers the stream's picture, and a panel's, which holds more words.
+const VIDEO_PILL: f32 = 0.66;
+const VIDEO_PANEL: f32 = 0.80;
+/// How many a choice holds, after its label: its weight and its share of the label's ink.
+const COUNT: W = W::Medium;
+const COUNT_SHARE: f32 = 0.6;
+const COUNT_GAP: f64 = 6.0;
 /// A dot's side, a share of its label's size.
 const DOT: f64 = 0.55;
 /// The chevron's box, design units.
@@ -147,7 +159,9 @@ const LOW_RING: f64 = 0.075;
 pub enum Size {
     /// 38: an action.
     Control,
-    /// 32: one of a row of choices.
+    /// 46: a page's first action, and what stands beside it.
+    Large,
+    /// 34: one of a row of choices. Its text is second rank.
     Filter,
     /// 24: what the device has, in the title band. Its text is second rank.
     Chip,
@@ -163,6 +177,7 @@ impl Size {
     pub const fn h(self) -> f64 {
         match self {
             Size::Control => CONTROL.h,
+            Size::Large => LARGE.h,
             Size::Filter => FILTER.h,
             Size::Chip => CHIP.h,
             Size::Badge => BADGE.h,
@@ -174,16 +189,21 @@ impl Size {
 /// What a pill is made of: what lies under it, its outline and its text's ink.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Look {
-    /// In the flow: the quiet outline, nothing under it.
+    /// In the flow: the rest surface ([`surface::rest`]).
     Quiet,
+    /// The one main action of a page: filled with ink ([`surface::first_action`]).
+    First,
+    /// The chosen one of a row of choices: filled with ink, without a shadow.
+    Chosen,
+    /// On a cover or on a game's art ([`surface::on_picture`]), with light ink on any palette.
+    Picture,
     /// Over the flow, staying put: the float outline, nothing under it.
     Float,
-    /// A message that arrives and leaves: the raised wash under the float outline, in the
-    /// note style with 16 of air.
+    /// A message that arrives and leaves ([`surface::toast`]).
     Raised,
     /// A colour of the caller's under the float outline, with black or white on it.
     Fill(Color4f),
-    /// Over the stream's picture: a dark plate with a white edge under white text. One set of
+    /// Over the stream's picture ([`surface::tag`]), with light ink on any palette. One set of
     /// text, air and height over video, whatever the size.
     Video,
 }
@@ -229,6 +249,8 @@ pub enum Trail<'a> {
     Switch(f64),
     /// Player numbers, one tag each.
     Tags(&'a [Tag]),
+    /// How many the choice holds.
+    Count(&'a str),
 }
 
 /// A player's number and the player's colour, and whether its controller's battery is low.
@@ -300,6 +322,7 @@ impl<'a> Pill<'a> {
     fn metrics(&self) -> Metrics {
         let sized = match self.size {
             Size::Control => CONTROL,
+            Size::Large => LARGE,
             Size::Filter => FILTER,
             Size::Chip => CHIP,
             Size::Badge => BADGE,
@@ -324,7 +347,7 @@ impl<'a> Pill<'a> {
     /// is its lead and its trail with one gap between them, and round with no trail.
     pub fn measure(&self, fonts: &Fonts, k: f64) -> f64 {
         let (m, bare) = (self.metrics(), self.label.is_empty());
-        let trail = self.trail_box(&m);
+        let trail = self.trail_box(&m, fonts, k);
         if bare && trail.is_none() {
             return m.h * k;
         }
@@ -346,36 +369,39 @@ impl<'a> Pill<'a> {
 
     /// The capsule alone: what lies under it and its outline.
     pub fn capsule(&self, canvas: &Canvas, ui: &Frame, r: Rect, k: f64) {
-        let c = match self.tagged() {
-            true => self.corner(r, k) * k as f32,
-            false => r.height() / 2.0,
-        };
-        let under = match self.look {
-            Look::Video => return video_plate(canvas, ui, r, c, k),
-            Look::Quiet | Look::Float => None,
-            Look::Raised => Some(ui.shade(FLOAT_RAISED)),
-            Look::Fill(c) => Some(c),
-        };
-        let outline = match (self.look, self.size) {
-            (Look::Quiet, _) => Some(PanelStroke::QUIET),
-            (Look::Fill(_), Size::Badge) => None,
-            _ => Some(PanelStroke::FLOAT),
-        };
-        match (outline, under) {
-            (Some(line), _) => panel(canvas, ui, r, self.corner(r, k), under, line, k as f32),
-            (None, Some(under)) => {
-                canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(under));
+        let corner = self.corner(r, k);
+        let plate = f64::from(corner);
+        let (under, line) = match self.look {
+            Look::Quiet => return surface::rest(canvas, ui, r, plate, k),
+            Look::First => return surface::first_action(canvas, ui, r, plate, k),
+            Look::Chosen => {
+                let c = corner * k as f32;
+                canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(ui.ink(Tone::FULL)));
+                return;
             }
-            (None, None) => {}
-        }
+            Look::Picture => return surface::on_picture(canvas, ui, r, plate, k),
+            Look::Raised => return surface::toast(canvas, ui, r, plate, k),
+            Look::Video => return surface::tag(canvas, ui, r, plate, VIDEO_PILL, k),
+            Look::Fill(under) if self.size == Size::Badge => {
+                let c = corner * k as f32;
+                canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(under));
+                return;
+            }
+            Look::Fill(under) => (Some(under), PanelStroke::FLOAT),
+            Look::Float => (None, PanelStroke::FLOAT),
+        };
+        panel(canvas, ui, r, corner, under, line, k as f32);
     }
 
     /// The lead, the label and the trail, without the capsule.
     pub fn content(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, r: Rect, k: f64) {
+        let on_picture = matches!(self.look, Look::Picture | Look::Video);
+        let light = ui.on_dark().filter(|_| on_picture);
+        let ui = light.as_ref().unwrap_or(ui);
         let m = self.metrics();
         let ink = self.ink.unwrap_or_else(|| self.look_ink(ui));
         let cy = f64::from(r.center_y());
-        let (lead, trail) = (self.lead_box(&m), self.trail_box(&m));
+        let (lead, trail) = (self.lead_box(&m), self.trail_box(&m, fonts, k));
         if self.label.is_empty() && trail.is_none() {
             if let Some((_, side, _)) = lead {
                 let at = f64::from(r.center_x()) - side * k / 2.0;
@@ -402,7 +428,7 @@ impl<'a> Pill<'a> {
         let end = match trail {
             Some((gap, side, air)) => {
                 let at = right - (air + side) * k;
-                self.paint_trail(canvas, ui, fonts, (at, cy), side * k, k);
+                self.paint_trail(canvas, ui, fonts, (at, cy), side * k, k, ink);
                 at - gap * k
             }
             None => right - m.air * k,
@@ -422,8 +448,10 @@ impl<'a> Pill<'a> {
     fn look_ink(&self, ui: &Frame) -> Color4f {
         match (self.look, self.size) {
             (Look::Fill(c), _) => ui.on(c),
-            (Look::Video, _) => faded(VIDEO_INK, ui),
-            (_, Size::Chip) => ui.ink(Tone::SECOND),
+            (Look::First | Look::Chosen, _) => surface::on_ink(ui),
+            (Look::Raised, _) => ui.ink(Tone::FULL),
+            (Look::Video, _) => ui.ink(Tone::TEXT),
+            (_, Size::Chip | Size::Filter) => ui.ink(Tone::SECOND),
             _ => ui.ink(Tone::TEXT),
         }
     }
@@ -472,13 +500,17 @@ impl<'a> Pill<'a> {
     }
 
     /// The gap after the label, the trail's box and the air on its side, design units.
-    fn trail_box(&self, m: &Metrics) -> Option<(f64, f64, f64)> {
+    fn trail_box(&self, m: &Metrics, fonts: &Fonts, k: f64) -> Option<(f64, f64, f64)> {
         Some(match self.trail {
             Trail::None => return None,
             Trail::Tags([]) => return None,
             Trail::Chevron => (m.gap, CHEVRON, m.air),
             Trail::Battery(_) => (m.gap, BATTERY, m.air),
-            Trail::Switch(_) => (SWITCH_GAP, SWITCH_W, SWITCH_AIR),
+            Trail::Switch(_) => (SWITCH_GAP, size::SWITCH_W, SWITCH_AIR),
+            Trail::Count(n) => {
+                let words = fonts.at(counted(m), k);
+                (COUNT_GAP, f64::from(words.measure(n)) / k, m.air)
+            }
             Trail::Tags(tags) => {
                 let side = tag_side(m.h);
                 let n = tags.len() as f64;
@@ -518,11 +550,13 @@ impl<'a> Pill<'a> {
             Lead::Mark(Mark::Paint(f)) => f(canvas, cx, cy),
             Lead::Face(f) => f(canvas, cx, cy, side / 2.0),
             Lead::Tag(t) => tag(canvas, ui, fonts, t, square(x, cy, side)),
-            Lead::Spinner(t) => crate::theme::spinner(canvas, ui, cx, cy, side / 2.0, t),
+            Lead::Spinner(t) => surface::spinner_in(canvas, ink, (cx, cy), side / 2.0, t),
         }
     }
 
-    /// The trail in a box of `side` px whose left edge is `x`, centred on `cy`.
+    /// The trail in a box of `side` px whose left edge is `x`, centred on `cy`. `ink` is the
+    /// label's.
+    #[allow(clippy::too_many_arguments)]
     fn paint_trail(
         &self,
         canvas: &Canvas,
@@ -531,16 +565,26 @@ impl<'a> Pill<'a> {
         (x, cy): (f64, f64),
         side: f64,
         k: f64,
+        ink: Color4f,
     ) {
         match self.trail {
             Trail::None => {}
             Trail::Chevron => {
-                let (cx, ink) = ((x + side / 2.0) as f32, ui.ink(Tone::SECOND));
-                let chevron = icons::CHEVRON_DOWN;
+                let ink = self.ink.unwrap_or(ui.ink(Tone::SECOND));
+                let (cx, chevron) = ((x + side / 2.0) as f32, icons::CHEVRON_DOWN);
                 icons::draw_icon(canvas, chevron, cx, cy as f32, side as f32, k as f32, ink);
             }
             Trail::Battery(b) => glyphs::battery_pip(canvas, ui, x, cy, side, k, b),
             Trail::Switch(glide) => switch(canvas, ui, (x + side, cy), glide, true, k),
+            Trail::Count(n) => {
+                let ink = Color4f {
+                    a: ink.a * COUNT_SHARE,
+                    ..ink
+                };
+                fonts
+                    .at(counted(&self.metrics()), k)
+                    .mid(canvas, n, x, cy, ink);
+            }
             Trail::Tags(tags) => {
                 let one = tag_side(self.metrics().h) * k;
                 for (i, t) in tags.iter().enumerate() {
@@ -552,16 +596,18 @@ impl<'a> Pill<'a> {
     }
 }
 
-/// What lies under a pill or a panel over the stream's picture, its corner `c` px. The edge lies
-/// inside `r`, so the plate touches no pixel past its rectangle.
+/// The style of a count beside a label of this size.
+fn counted(m: &Metrics) -> Type {
+    Type {
+        weight: COUNT,
+        ..m.text
+    }
+}
+
+/// What lies under a panel over the stream's picture, its corner `c` px. It touches no pixel past
+/// its rectangle.
 pub(crate) fn video_plate(canvas: &Canvas, ui: &Frame, r: Rect, c: f32, k: f64) {
-    canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(faded(VIDEO_FILL, ui)));
-    let w = (k as f32).max(1.0);
-    let (edge, c) = (r.with_inset((w / 2.0, w / 2.0)), c - w / 2.0);
-    canvas.draw_rrect(
-        RRect::new_rect_xy(edge, c, c),
-        &stroke(faded(VIDEO_EDGE, ui), w),
-    );
+    surface::tag(canvas, ui, r, f64::from(c) / k, VIDEO_PANEL, k);
 }
 
 /// The tag a pill `h` design units high holds: a line's in a short pill, a stream's in a tall.

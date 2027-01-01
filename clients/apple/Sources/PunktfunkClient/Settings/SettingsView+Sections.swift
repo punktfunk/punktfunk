@@ -25,39 +25,30 @@ import PunktfunkKit
 import SwiftUI
 
 extension SettingsView {
-    /// The SC2 passthrough toggle's caption: one clause of what it does + one of what it costs
-    /// (the caption rule). macOS also names Input Monitoring, which `Sc2UsbLink` needs to open a
-    /// wired pad. Only the iOS string (visionOS shares it) names browsing: GameController never
-    /// sees a Bluetooth pad there, so `Sc2MenuPad` reads it for the menus.
-    static var sc2CaptureCaption: String {
-        #if os(macOS)
-        return String(localized: L10n.applePlayerSc2CaptureMacHint)
-        #elseif os(tvOS)
-        return String(localized: L10n.playerSc2CaptureHint)
-        #else
-        return String(localized: L10n.applePlayerSc2CaptureIosHint)
-        #endif
-    }
-
     // MARK: - Display: Resolution
 
     @ViewBuilder var resolutionSection: some View {
         Section(L10n.prefsGroupResolution) {
             #if os(iOS) || os(visionOS) || os(macOS)
-            // Match window follows the window, renegotiating the host mode on a resize; off, the
-            // mode below. Its marker sits under the size control: the toggle, width and height
-            // are one override.
+            // Match window streams the window's size, never a picked one, so the size rows show
+            // only while it is off. The toggle, width and height are one override: its marker
+            // sits under the size control, or here while that is hidden.
             described(effective.matchWindow
                 ? L10n.appleMatchWindowOnHint
-                : L10n.appleMatchWindowOffHint) {
+                : L10n.appleMatchWindowOffHint,
+                field: effective.matchWindow ? OverlayField.resolution : nil) {
                 Toggle(L10n.appleMatchWindow, isOn: scoped(SettingsFields.matchWindow))
             }
             #endif
             #if os(iOS) || os(visionOS)
-            iosResolutionWheel
-            overrideMarker([OverlayField.resolution])
+            if !effective.matchWindow {
+                iosResolutionWheel
+                overrideMarker([OverlayField.resolution])
+            }
             iosRefreshRows
-            Button(L10n.appleUseDisplayMode) { fillFromMainScreen() }
+            if !effective.matchWindow {
+                Button(L10n.appleUseDisplayMode) { fillFromMainScreen() }
+            }
             #elseif os(macOS)
             macResolutionRows
             #elseif os(tvOS)
@@ -132,9 +123,10 @@ extension SettingsView {
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    /// Custom W×H(+Hz) fields, a segmented refresh picker, or a static single-rate row.
+    /// Custom W×H(+Hz) fields, a segmented refresh picker, or a static single-rate row. Match
+    /// window has a rate and no size, so it never shows the fields.
     @ViewBuilder private var iosRefreshRows: some View {
-        if isCustomResolution {
+        if isCustomResolution, !effective.matchWindow {
             // Arbitrary entry: type the exact width × height (and refresh) the host should drive.
             HStack {
                 TextField(L10n.playerResolutionWidth, value: customSide(width: true),
@@ -182,27 +174,30 @@ extension SettingsView {
     #if os(macOS)
     /// The desktop layout, as on Linux and Windows: the aspect switch over Native, this display's
     /// notch-safe mode, the family's sizes and Custom…, which shows the typed width and height.
+    /// Match window leaves only the rate.
     @ViewBuilder private var macResolutionRows: some View {
-        Picker(L10n.playerResolutionAspect, selection: aspectSelection) {
-            ForEach(Array(SettingsOptions.families().enumerated()), id: \.offset) { i, family in
-                Text(family.label).tag(i)
-            }
-        }
-        described(L10n.playerResolutionHint, field: OverlayField.resolution) {
-            Picker(L10n.playerResolution, selection: resolutionSelection) {
-                ForEach(resolutionChoices, id: \.tag) { choice in
-                    Text(choice.label).tag(choice.tag)
+        if !effective.matchWindow {
+            Picker(L10n.playerResolutionAspect, selection: aspectSelection) {
+                ForEach(Array(SettingsOptions.families().enumerated()), id: \.offset) { i, family in
+                    Text(family.label).tag(i)
                 }
             }
-        }
-        if isCustomResolution {
-            HStack {
-                TextField(L10n.playerResolutionWidth, value: customSide(width: true),
-                          format: .number.grouping(.never))
-                Text("×")
-                TextField(L10n.playerResolutionHeight, value: customSide(width: false),
-                          format: .number.grouping(.never))
-                    .labelsHidden()
+            described(L10n.playerResolutionHint, field: OverlayField.resolution) {
+                Picker(L10n.playerResolution, selection: resolutionSelection) {
+                    ForEach(resolutionChoices, id: \.tag) { choice in
+                        Text(choice.label).tag(choice.tag)
+                    }
+                }
+            }
+            if isCustomResolution {
+                HStack {
+                    TextField(L10n.playerResolutionWidth, value: customSide(width: true),
+                              format: .number.grouping(.never))
+                    Text("×")
+                    TextField(L10n.playerResolutionHeight, value: customSide(width: false),
+                              format: .number.grouping(.never))
+                        .labelsHidden()
+                }
             }
         }
         described(L10n.playerRefreshHzHint, field: "refresh_hz") {
@@ -212,8 +207,10 @@ extension SettingsView {
                 }
             }
         }
-        LabeledContent("") {
-            displayModeControl
+        if !effective.matchWindow {
+            LabeledContent("") {
+                displayModeControl
+            }
         }
     }
     #endif
@@ -471,6 +468,9 @@ extension SettingsView {
                 }
             }
             renderScaleRow
+            described(L10n.playerUpscaleHint, field: "upscale") {
+                Toggle(L10n.playerUpscale, isOn: scoped(SettingsFields.upscale))
+            }
             pictureDepthRows
             presentationRows
             described(L10n.playerCompositorHint, field: "compositor") {
@@ -488,8 +488,8 @@ extension SettingsView {
     }
 
     private static let displayAdvancedFields = [
-        "smooth_buffer", "render_scale", "enable_444", "ten_bit_sdr", "vsync", "allow_vrr",
-        "compositor",
+        "smooth_buffer", "render_scale", "upscale", "enable_444", "ten_bit_sdr", "vsync",
+        "allow_vrr", "compositor",
     ]
 
     /// Advanced display rows away from their defaults, for the collapsed section's count.
@@ -497,7 +497,7 @@ extension SettingsView {
         let e = effective, d = EffectiveSettings()
         var changed = [
             e.presentPriority == "smooth" && e.smoothBuffer != d.smoothBuffer,
-            e.renderScale != d.renderScale, e.enable444 != d.enable444,
+            e.renderScale != d.renderScale, e.upscale != d.upscale, e.enable444 != d.enable444,
             e.tenBitSdr != d.tenBitSdr, e.compositor != d.compositor, !keepAwake,
         ]
         #if os(macOS)
@@ -1453,21 +1453,24 @@ extension SettingsView {
                 if gamepads.controllers.isEmpty {
                     Text(L10n.padNoneDetected)
                         .foregroundStyle(.secondary)
-                    if sc2Surfaced && !sc2TypeChosen { sc2CaptureRows }
                 } else {
                     ForEach(gamepads.controllers) { controller in
                         controllerRow(controller)
                     }
                 }
+                #if !os(macOS)
+                if gamepads.bluetoothRefused, gamepads.controllers.isEmpty || sc2TypeChosen {
+                    bluetoothRefusedRows
+                }
+                #endif
             }
-            described(padTypeCaption, field: "gamepad") {
+            described(L10n.playerGamepadHint, field: "gamepad") {
                 settingPicker(
                     L10n.playerGamepad,
                     options: SettingsOptions.padTypes(current: effective.gamepadType),
                     selection: scoped(SettingsFields.gamepadType))
                     .disabled(!effective.gamepadForwarding)
             }
-            if sc2TypeChosen { sc2CaptureRows }
             if !inPresetScope {
                 described(L10n.playerPadRumbleHint) {
                     Toggle(L10n.playerPadRumble, isOn: $padRumble)
@@ -1562,60 +1565,30 @@ extension SettingsView {
                 selection: scoped(SettingsFields.systemButtons))
                 .disabled(!effective.gamepadForwarding)
         }
-        // Steam Controller 2 as-is passthrough: device tier (EffectiveSettings.sc2Capture is not
-        // presetable). It engages at the next stream; the in-stream badge announces it.
-        if !inPresetScope && !sc2Surfaced { sc2CaptureRows }
     }
 
-    /// The Steam Controller switch is offered above Advanced, where a missing controller is
-    /// looked for. Not on the Mac, whose system lists a Steam Controller without it.
-    private var sc2Offered: Bool {
-        #if os(macOS)
-        return false
-        #else
-        return !inPresetScope
-        #endif
-    }
-
-    /// Controller type is Steam Controller 2: the switch sits under it, and stays once on.
+    #if !os(macOS)
     private var sc2TypeChosen: Bool {
-        let sc2 = Int(PunktfunkConnection.GamepadType.steamController2.rawValue)
-        return sc2Offered && effective.gamepadType == sc2
+        effective.gamepadType == Int(PunktfunkConnection.GamepadType.steamController2.rawValue)
     }
 
-    /// The switch shows under the type, or under "No controllers detected".
-    private var sc2Surfaced: Bool { sc2TypeChosen || (sc2Offered && gamepads.controllers.isEmpty) }
-
-    /// The type's caption names the switch while a Steam Controller needs it.
-    private var padTypeCaption: String {
-        let hint = String(localized: L10n.playerGamepadHint)
-        guard sc2TypeChosen, !sc2Capture else { return hint }
-        return hint + " " + String(localized: L10n.padSc2CaptureNeeded)
-    }
-
-    /// The switch is on and the system refuses Bluetooth, so it reveals nothing.
-    private var sc2Refused: Bool { sc2Capture && gamepads.bluetoothRefused }
-
-    /// The switch, and on iPhone and iPad a way into Settings while Bluetooth is refused.
-    @ViewBuilder private var sc2CaptureRows: some View {
-        let caption = sc2Refused
-            ? String(localized: L10n.padBluetoothAccessOff) : Self.sc2CaptureCaption
-        described(caption) {
-            Toggle(L10n.playerSc2Capture, isOn: $sc2Capture)
-                .disabled(!effective.gamepadForwarding)
-        }
+    /// Why a Steam Controller is missing while the system refuses this app Bluetooth, and on
+    /// iPhone and iPad the way to allow it. A Mac's system lists the controller either way.
+    @ViewBuilder private var bluetoothRefusedRows: some View {
+        Text(L10n.padSc2BluetoothOff)
+            .foregroundStyle(.secondary)
         #if os(iOS)
-        if sc2Refused, let url = URL(string: UIApplication.openSettingsURLString) {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
             Button(L10n.padBluetoothOpenSettings) { UIApplication.shared.open(url) }
         }
         #endif
     }
+    #endif
 
     private var controllersChanged: Int {
         let e = effective, d = EffectiveSettings()
         return [
             e.gamepadForwarding != d.gamepadForwarding, e.systemButtons != d.systemButtons,
-            sc2Capture && !sc2Surfaced,
         ].filter { $0 }.count
     }
 

@@ -121,7 +121,10 @@
     "console_keyboard_prompt": "client-switch",
     "console_notice_reconnecting_attempt": "client-webos",
     "console_notice_recovering": "client-webos",
-    "console_webos_": "client-webos"
+    "console_webos_": "client-webos",
+    "profile_at_desk": "client-web",
+    "profile_last_": "client-web",
+    "profile_take_": "client-web"
   },
   "twins": {
     "browser_ring_stats_off": "a state, keyed by its setting (writing.md 4d)",

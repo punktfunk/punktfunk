@@ -37,7 +37,7 @@ import {
 	type WatchDir,
 } from "../sync-engine.js";
 import { serveUi } from "../ui-server.js";
-import type { ProviderEntry } from "../wire.js";
+import type { LauncherAccount, ProviderEntry } from "../wire.js";
 import {
 	diffParity,
 	formatParityReport,
@@ -81,6 +81,15 @@ export interface LibraryPluginDef<S extends Schema.Top> {
 		cfg: S["Type"],
 	) => Effect.Effect<ReadonlyArray<ProviderEntry>>;
 	/**
+	 * Every account the launcher knows on this host. The console offers them per profile, and a
+	 * profile that picked some lists only their titles: name each title's in
+	 * `ProviderEntry.accounts` and `hidden_by`. A host without accounts gets no title that has a
+	 * `hidden_by`.
+	 */
+	readonly accounts?: (
+		cfg: S["Type"],
+	) => Effect.Effect<ReadonlyArray<LauncherAccount>>;
+	/**
 	 * Entries that open the LAUNCHER itself (design D4) — Steam Big Picture, Heroic, … Appended to
 	 * every reconcile, so toggling one in config takes effect on the next sync. Emit them with
 	 * `role: "launcher"`; the kit does not stamp it for you, because a plugin may legitimately want
@@ -89,6 +98,9 @@ export interface LibraryPluginDef<S extends Schema.Top> {
 	 * Give each one an `icon` too — the token for its brand mark (`ProviderEntry.icon`). Without it
 	 * the tile falls back to the launcher's name on a flat accent face, which is legible but is the
 	 * blandest thing in the grid.
+	 *
+	 * Name the launcher's program in `detect.process_name`: a client's opening screen then lasts
+	 * until its window is up, instead of a fixed moment.
 	 */
 	readonly launchers?: (cfg: S["Type"]) => ReadonlyArray<ProviderEntry>;
 	/** Launcher data dirs to watch, so a newly installed game appears without waiting for a poll. */
@@ -305,6 +317,32 @@ export const defineLibraryPlugin = <S extends Schema.Top>(
 				Effect.asVoid,
 			);
 
+	/**
+	 * Report the accounts, then hand on what the host may list: a host that refuses them can't
+	 * leave a title out per account, so one an account hides stays away.
+	 */
+	const withAccounts =
+		(
+			provider: ProviderClientService,
+			load: Effect.Effect<S["Type"], unknown>,
+			apply: (
+				entries: ReadonlyArray<ProviderEntry>,
+			) => Effect.Effect<void, unknown>,
+		) =>
+		(entries: ReadonlyArray<ProviderEntry>): Effect.Effect<void, unknown> => {
+			const accounts = def.accounts;
+			if (!accounts) return apply(entries);
+			return load.pipe(
+				Effect.flatMap(accounts),
+				Effect.flatMap((all) => provider.reportAccounts(def.name, all)),
+				Effect.as(entries),
+				Effect.catch(() =>
+					Effect.succeed(entries.filter((e) => !e.hidden_by?.length)),
+				),
+				Effect.flatMap(apply),
+			);
+		};
+
 	const main = Effect.gen(function* () {
 		const cfgService = yield* config;
 		const provider = yield* ProviderClient;
@@ -322,7 +360,11 @@ export const defineLibraryPlugin = <S extends Schema.Top>(
 			HostClient
 		>({
 			compute,
-			apply: applyEntries(provider, state),
+			apply: withAccounts(
+				provider,
+				cfgService.load,
+				applyEntries(provider, state),
+			),
 			// The host IS the state: a full-replace reconcile is idempotent, so there is nothing to
 			// persist between runs. No fingerprint is ever remembered, so every sync pushes — which
 			// also covers a host reinstalled underneath us.

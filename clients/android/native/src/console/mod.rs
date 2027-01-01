@@ -55,6 +55,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleCrea
     mut env: EnvUnowned,
     _this: JObject,
     options: JString,
+    assets: JObject,
 ) -> jlong {
     env.with_env(|env| -> jni::errors::Result<jlong> {
         let Some(mut opts) = json_arg::<CreateOptions>(env, &options) else {
@@ -64,7 +65,10 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleCrea
         // row cannot offer a picture this GPU would never decode. Cached per process.
         opts.device.pyrowave_ok = crate::pyro::available();
         let (console_opts, entry, store) = opts.into_console(Platform::Android);
-        let host = match ConsoleHost::start(console_opts, entry, store) {
+        let sounds = crate::menu_sound::sink(env, &assets)
+            .inspect_err(|e| log::warn!("console: no menu sounds: {e:#}"))
+            .ok();
+        let host = match ConsoleHost::start(console_opts, entry, store, sounds) {
             Ok(host) => host,
             Err(e) => {
                 log::error!("console: render thread spawn failed: {e}");
@@ -109,6 +113,21 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePlayers<'lo
             .unwrap_or_else(|_| r#"{"event":"tick"}"#.into());
         let board = pf_client_core::players::table::step_json(&event);
         env.new_string(board)
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// `NativeBridge.nativeParseLink(url)`: a `punktfunk://` link's fields as JSON, or why it was
+/// refused (`pf_client_core::deeplink::parse_json` names both).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeParseLink<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    url: JString<'local>,
+) -> JString<'local> {
+    env.with_env(|env| {
+        let url = url.try_to_string(env)?;
+        env.new_string(pf_client_core::deeplink::parse_json(&url))
     })
     .resolve::<LogErrorAndDefault>()
 }
@@ -194,11 +213,11 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleSetV
     })
 }
 
-/// `NativeBridge.nativeConsolePadSample(handle, buttons, lx, ly, dpad)` — the raw pad, whenever
-/// it changes: `buttons` bit i = a, b, x, y, l1, r1, ☰ held; `lx`/`ly` the left stick in wire
-/// units (±32767, +y = down); `dpad` bit i = up, down, left, right held. The shared
-/// `MenuNav` turns it into menu events with the same dead zone, repeat cadence and hysteresis
-/// as the desktop.
+/// `NativeBridge.nativeConsolePadSample(handle, buttons, lx, ly, dpad, lt, rt)` — the raw pad,
+/// whenever it changes: `buttons` bit i = a, b, x, y, l1, r1, ☰, ⧉ held; `lx`/`ly` the left stick
+/// in wire units (±32767, +y = down); `dpad` bit i = up, down, left, right held; `lt`/`rt` how far
+/// down L2 and R2 are (0..32767). The shared `MenuNav` turns it into menu events with the same
+/// dead zone, repeat cadence and hysteresis as the desktop.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePadSample(
     _env: EnvUnowned,
@@ -208,6 +227,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePadS
     lx: jint,
     ly: jint,
     dpad: jint,
+    lt: jint,
+    rt: jint,
 ) {
     jni_guard((), || {
         if let Some(h) = CONSOLES.get(handle) {
@@ -221,7 +242,9 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePadS
                     bit(buttons, 4),
                     bit(buttons, 5),
                     bit(buttons, 6),
+                    bit(buttons, 7),
                 ],
+                triggers: [lt, rt].map(|v| v.clamp(0, 32767) as i16),
                 lx: lx.clamp(-32767, 32767) as i16,
                 ly: ly.clamp(-32767, 32767) as i16,
                 dpad: [bit(dpad, 0), bit(dpad, 1), bit(dpad, 2), bit(dpad, 3)],
@@ -234,7 +257,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePadS
 /// already an event on the Kotlin side (a TV remote's D-pad `KeyEvent`s, the touch escape hatch):
 /// 0..3 = move up/down/left/right, 4 confirm, 5 back, 6 secondary (Y), 7 tertiary (X),
 /// 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up (acts on release, held
-/// it is the card's menu), 12 ☰.
+/// it is the card's menu), 12 ☰, 13 ⧉, 14 page back (L2), 15 page forward (R2).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleMenu(
     _env: EnvUnowned,
@@ -422,8 +445,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePush
 /// `{"action": <OverlayAction>}`, `{"feel": …}` (a cue, as `bridge::feel_json` writes it),
 /// `{"editing": bool}`, `{"edit_text": <EditField>}`, `{"announce": "…"}`,
 /// `{"settings": <Settings>}` (persist it), `{"cmds": [<ConsoleCmd>]}` (run them),
-/// `{"gles": 2|3}`, `{"dead": "<why>"}`. Empty string for an unknown handle. Run from a
-/// Kotlin thread of its own.
+/// `{"pictures": [{"id", "kind"}]}` (answer each with `nativeConsolePicture`), `{"gles": 2|3}`,
+/// `{"dead": "<why>"}`. Empty string for an unknown handle. Run from a Kotlin thread of its own.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleNextEvent<'local>(
     mut env: EnvUnowned<'local>,
@@ -499,6 +522,30 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleLibr
         let id = id.try_to_string(env)?;
         let bytes = env.convert_byte_array(&bytes)?;
         h.handles.library.push_art(id, bytes);
+        Ok(())
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// `NativeBridge.nativeConsolePicture(handle, id, kind, bytes)` — the answer to one entry of a
+/// `pictures` event: the picture, encoded, or no bytes where there is none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePicture(
+    mut env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+    id: JString,
+    kind: JString,
+    bytes: JByteArray,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let Some(h) = CONSOLES.get(handle) else {
+            return Ok(());
+        };
+        let id = id.try_to_string(env)?;
+        let kind = kind.try_to_string(env)?;
+        let bytes = env.convert_byte_array(&bytes)?;
+        bridge::push_picture(&h.handles.library, &id, &kind, bytes);
         Ok(())
     })
     .resolve::<LogErrorAndDefault>()

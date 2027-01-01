@@ -15,6 +15,8 @@ you. If you haven't built a plugin yet, start with
 | A console page | `definePluginKit` with `serveUi({ title, icon, staticDir, api })` |
 | A tab on each game's page | `serveUi({ title, game })`: [below](#a-tab-on-each-games-page) |
 | Art or details for every game | `defineMetadataPlugin`: [below](#a-source-of-art-and-details) |
+| Games that belong to one account of the launcher | `defineLibraryPlugin({ accounts })`: [below](#tell-accounts-apart) |
+| A tile that opens the launcher itself | `defineLibraryPlugin({ launchers })`: [below](#open-the-launcher-itself) |
 | Work before a game starts | `serveUi({ title, holds })`: [below](#hold-a-launch) |
 | Titles that download before they play | `serveUi({ title, install })`: [below](#install-a-title) |
 | Reacting to events only | `definePlugin({ name, main: async (pf) => … })` from `@punktfunk/host` |
@@ -115,7 +117,7 @@ export default plugin.def;
 
 | Topic | Rule |
 |---|---|
-| Which games | The kit looks up a game only when it lacks something in `offers`, and never a launcher tile. A game that already has the art keeps it unless the operator ticks **Use for every game**. |
+| Which games | The kit looks up a game only when it lacks something in `offers`, and never a launcher tile. A game that already has the art keeps it unless the operator ticks **Use for every game**. The games that [a seat keeps of its own](/docs/developers/multi-seat-contract/seat-host#a-profiles-own-titles) are among them, marked `own`. |
 | Matching | `entry.ids` holds the ids that the plugin which lists the game knows (`steam`, `gog`, `epic`, `libretro`, `sgdb`). `matching: "exact"` says you match only by those; exact sources rank before `"search"` ones by default. |
 | Pins | The operator's **Wrong game?** stores a `key` from your `search`, which reaches `match` as `pin`. |
 | Art | An `http(s)` URL. The host fetches and keeps it; anything else is dropped. |
@@ -125,6 +127,73 @@ export default plugin.def;
 
 Add `"network": true` to the manifest. List the plugin in the catalog's `metadata` category so the
 console offers it under **Library** → **Sources** → **Art & Metadata**.
+
+## Tell accounts apart
+
+Several people can be signed in to one launcher on the same host. Report the accounts, and name each
+title's. The console then offers them on every profile, and a profile that picked some lists only their
+titles:
+
+```ts title="src/plugin.ts"
+export const plugin = defineLibraryPlugin({
+  name: "hello",
+  configSchema: Schema.Struct({}),
+  detect: () => Effect.succeed(true),
+  accounts: () => Effect.succeed([{ id: "1001", name: "Ann" }, { id: "1002", name: "Ben" }]),
+  scan: () =>
+    Effect.succeed([
+      { external_id: "a", title: "Ann's game", accounts: ["1001"] },
+      { external_id: "b", title: "Everyone's game" },
+      { external_id: "c", title: "Ben put this away", hidden_by: ["1002"] },
+    ]),
+});
+```
+
+- `id` is the launcher's own stable id. The profile stores it, so it must stay the same when the person
+  changes their name.
+- A title without `accounts` belongs to every account. Leave it off when you can't tell.
+- `hidden_by` names the accounts that hide the title in the launcher. A profile that picked no account
+  sees no title that any account hides.
+- An id you no longer report counts for nothing. When none of a profile's accounts is left, it sees
+  every account's titles again.
+- On a [seat](/docs/developers/multi-seat-contract), the plugin runs as the seat's own user and finds
+  the launcher that this user signed in to. The seat has no choice of accounts. A title that starts the
+  same way as one of the box's shows once, as the box's.
+
+The kit reports the accounts before the titles. A host that can't store accounts answers 404, and the
+kit then leaves out every title with a `hidden_by`.
+
+## Open the launcher itself
+
+A tile for the launcher, beside its games, is an entry with `role: "launcher"`:
+
+```ts title="src/plugin.ts"
+export const plugin = defineLibraryPlugin({
+  name: "heroic",
+  configSchema: Schema.Struct({}),
+  detect: () => Effect.succeed(true),
+  scan: () => Effect.succeed([]),
+  launchers: () => [
+    {
+      external_id: "launcher",
+      title: "Heroic",
+      role: "launcher",
+      icon: "heroic",
+      launch: { kind: "launcher_ui", value: "heroic" },
+      detect: { process_name: "heroic" },
+    },
+  ],
+});
+```
+
+A client covers the stream with the tile's card and **Opening Heroic…** while the launcher opens:
+
+- `icon` names the brand mark on the card. Without it the card shows a name.
+- `detect.process_name` is the file name of the launcher's own program, without `.exe`. The card then
+  stays until that program has a new window, for up to 60 seconds. Without `detect`, or on a desktop
+  that doesn't tell the host its windows, the card stays for about 2.5 seconds.
+
+The host doesn't follow a launcher after that: closing it never ends the session.
 
 ## Hold a launch
 

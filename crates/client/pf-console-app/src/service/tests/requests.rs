@@ -3,7 +3,7 @@
 //! says what the player sees. A sentence is compared to its message, never to its wording.
 use std::time::Duration;
 
-use pf_client_core::library::{agent_within, fetch_host_art, HostApi};
+use pf_client_core::library::{agent_within, fetch_host_art, GameEnd, HostApi};
 use pf_client_core::profiles::start_seat;
 use pf_client_core::trust;
 use pf_console_ui::SnapshotStore;
@@ -12,7 +12,7 @@ use punktfunk_core::quic::endpoint::{fingerprint_of_pem, generate_identity};
 use serde_json::json;
 
 use super::*;
-use crate::services::library::{host_api, phrase, IMAGE_TYPES};
+use crate::services::library::{end_game, host_api, phrase, IMAGE_TYPES};
 use crate::services::test_host::{json, reply, Asked, TestHost};
 use crate::services::{budget, power, store};
 
@@ -44,13 +44,19 @@ impl Paired {
         hex(&self.host.pin)
     }
 
+    /// The certificate a management call shows.
     fn device(&self) -> [u8; 32] {
-        fingerprint_of_pem(&self.me.0).expect("this console's fingerprint")
+        fingerprint_of_pem(&store::pq_identity().0).expect("this console's fingerprint")
+    }
+
+    /// The row a screen pick writes, named by this console's P-256 certificate.
+    fn row(&self) -> String {
+        trust::hex(&fingerprint_of_pem(&self.me.0).expect("this console's name"))
     }
 
     /// The host's management API as this console's workers call it.
     fn management(&self) -> (HostApi, ureq::Agent) {
-        let (identity, pin) = store::mgmt_certs(&self.me, self.host.pin, None);
+        let (identity, pin) = store::mgmt_certs(self.host.pin, None);
         let limits = budget::limits(budget::REQUEST);
         let https = agent_within(identity, pin, limits).expect("an agent");
         (host_api("127.0.0.1", self.host.port, identity, pin), https)
@@ -86,6 +92,10 @@ impl Paired {
     }
 
     fn fetch_library(&mut self) {
+        self.fetch_library_as(None);
+    }
+
+    fn fetch_library_as(&mut self, profile: Option<&str>) {
         let req = RequestKey {
             host: self.fp(),
             epoch: 1,
@@ -97,6 +107,7 @@ impl Paired {
             mgmt: self.host.port,
             fp_hex: self.fp(),
             req,
+            profile: profile.map(str::to_owned),
         };
         self.run.send(cmd);
     }
@@ -118,6 +129,7 @@ impl Paired {
                     title,
                     body,
                     can_retry,
+                    ..
                 } => Some((title, body, can_retry)),
                 _ => None,
             }
@@ -289,6 +301,27 @@ fn a_host_without_the_paged_route_is_asked_for_the_whole_library() {
     }
 }
 
+/// The library is asked for as the person this console acts as, and each title has that person's play
+/// numbers.
+#[test]
+fn a_persons_library_has_their_play_numbers() {
+    let mut desk = Paired::with(TestHost::start(|_| {
+        let mut mine = title("a", json!({}));
+        mine["stats"] = json!({"launch_count": 4, "mine": {"launch_count": 1}});
+        let mut others = title("b", json!({}));
+        others["stats"] = json!({"launch_count": 3});
+        page(vec![mine, others], None)
+    }));
+    desk.fetch_library_as(Some("a1b2c3d4e5f6"));
+    assert_eq!(desk.titles(), ["a", "b"]);
+    let (_, shelf) = desk.run.handles.library.shelf_for_test();
+    let shelf = shelf.iter().filter(|g| !g.id.starts_with('\0'));
+    let launches: Vec<_> = shelf.map(|g| g.stats.map(|s| s.launch_count)).collect();
+    assert_eq!(launches, [Some(1), None]);
+    let asked = "GET /api/v1/library/page?limit=200&as=a1b2c3d4e5f6";
+    assert_eq!(desk.host.lines(), [asked]);
+}
+
 /// A cover on a public address is fetched there, by a client that presents no certificate.
 #[test]
 fn a_public_cover_never_sees_this_consoles_certificate() {
@@ -439,7 +472,7 @@ fn a_screen_pick_is_put_then_the_screens_are_read_back() {
     let labels: Vec<_> = rows.targets.iter().map(|t| t.label.as_str()).collect();
     assert_eq!(labels, ["Own", "Left"]);
     let asked = desk.host.asked();
-    let row = trust::hex(&desk.device());
+    let row = desk.row();
     let put = format!("PUT /api/v1/display/clients/{row}");
     assert_eq!(
         desk.host.lines(),
@@ -519,6 +552,11 @@ fn each_failure_kind_has_its_sentence() {
             client::dial_fingerprint_changed(),
             false,
         ),
+        (
+            LibraryError::HostNeedsUpdate,
+            pf_l10n::host::reject_host_needs_update(),
+            false,
+        ),
         (LibraryError::Http(418), http.as_str(), false),
         (
             LibraryError::Unreachable(cause()),
@@ -549,18 +587,21 @@ fn each_failure_kind_has_its_sentence() {
     for (kind, sentence, retry) in kinds {
         let mut run = Run::new(hosts(vec![paired("Desk", "192.0.2.7", PIN)]));
         let why = format!("{kind:?}");
+        let pairs = matches!(kind, LibraryError::NotPaired | LibraryError::PinMismatch);
         run.load_library(PIN, Err(kind));
         let (phase, _) = run.handles.library.shelf_for_test();
         let LibraryPhase::Error {
             title,
             body,
             can_retry,
+            pair,
         } = phase
         else {
             panic!("{why} is not an error");
         };
         assert_eq!(title, client::lib_load_failed(), "{why}");
         assert_eq!((body.as_str(), can_retry), (sentence, retry), "{why}");
+        assert_eq!(pair, pairs, "{why}");
     }
 }
 
@@ -591,7 +632,7 @@ fn an_answer_that_fails_reads_as_its_kind() {
 }
 
 /// What can fail before a host answers, and the sentence the player reads for it: nobody
-/// listens, another certificate answers, no TLS answers, or this console's identity is broken.
+/// listens, another certificate answers or no TLS answers.
 #[test]
 fn a_connection_that_fails_reads_as_its_kind() {
     let nothing = || TestHost::start(|_| Vec::new());
@@ -630,13 +671,31 @@ fn a_connection_that_fails_reads_as_its_kind() {
         (body.as_str(), can_retry),
         (console::console_lib_tls(), false)
     );
+}
 
-    let mut desk = Paired::with(nothing());
-    desk.run.service.identity = ("junk".into(), "junk".into());
-    desk.fetch_library();
-    let (_, body, can_retry) = desk.library_error();
-    let identity = console::console_lib_identity();
-    assert_eq!((body.as_str(), can_retry), (identity, false));
+/// The game of a stream is ended by its id, for the profile that plays, and a host that does not end
+/// it says why in the sentence of any other request.
+#[test]
+fn a_streams_game_is_ended_on_its_host() {
+    let desk = Paired::with(TestHost::start(|_| json(200, "{}")));
+    let certs = store::mgmt_certs(desk.host.pin, None);
+    let end = |port, profile| end_game(("127.0.0.1", port), certs, "steam:1", profile);
+    assert_eq!(end(desk.host.port, Some("p1")), GameEnd::Ended);
+    assert_eq!(end(desk.host.port, None), GameEnd::Ended);
+    let asked = desk.host.asked();
+    let lines: Vec<_> = asked.iter().map(|a| a.line.as_str()).collect();
+    assert_eq!(
+        lines,
+        ["POST /api/v1/game/end?as=p1", "POST /api/v1/game/end"]
+    );
+    let said: serde_json::Value = serde_json::from_str(&asked[0].body).expect("JSON");
+    assert_eq!(said["app_id"], "steam:1");
+    assert_eq!(asked[0].device, Some(desk.device()));
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = gone.local_addr().expect("its number").port();
+    drop(gone);
+    let why = phrase(console::console_lib_unreachable());
+    assert_eq!(end(port, None), GameEnd::Failed(why));
 }
 
 /// Every request a console makes of a host goes to the management port. The stream port of the
@@ -670,10 +729,10 @@ fn no_request_dials_the_stream_port() {
     desk.asked(9);
     desk.send_logs();
     desk.asked(10);
-    let (identity, pin) = store::mgmt_certs(&desk.me, desk.host.pin, None);
+    let (identity, pin) = store::mgmt_certs(desk.host.pin, None);
     power::probe_rights("127.0.0.1", desk.host.port, identity, pin).expect("the actions");
 
-    let row = trust::hex(&desk.device());
+    let row = desk.row();
     assert_eq!(
         desk.host.lines(),
         [

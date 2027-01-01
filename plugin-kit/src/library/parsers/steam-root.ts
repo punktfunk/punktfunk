@@ -1,5 +1,8 @@
 // Where Steam lives on this host, and which `steamapps` dirs hold installed titles.
 //
+// A Windows seat has a Steam copy of its own, and `PUNKTFUNK_SEAT_STEAM` names its `steam.exe`:
+// that folder is the seat's only root, whose accounts and library list are its own.
+//
 // Two choices follow from the Windows runner's account:
 //
 //   * READ: HKLM `Valve\Steam\InstallPath` (and its `WOW6432Node` twin), so a non-default Steam
@@ -36,7 +39,10 @@ const realRoot = (p: string): string => {
  */
 export const steamRoots = (): string[] => {
 	const candidates: string[] = [];
-	if (process.platform === "win32") {
+	const seat = process.env.PUNKTFUNK_SEAT_STEAM;
+	if (process.platform === "win32" && seat) {
+		candidates.push(path.dirname(seat));
+	} else if (process.platform === "win32") {
 		for (const v of ["ProgramFiles(x86)", "ProgramFiles", "ProgramW6432"]) {
 			const pf = process.env[v];
 			if (pf) candidates.push(path.join(pf, "Steam"));

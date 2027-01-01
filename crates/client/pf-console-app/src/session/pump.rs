@@ -90,7 +90,7 @@ pub struct VideoPump {
     audio_rides_plane: bool,
     /// The AU core refused last: its later pieces are dropped with its head.
     refused: Option<u32>,
-    /// The mode core reported at the last delivery: what the open decoder runs at.
+    /// The picture mode core reported at the last delivery: what the open decoder runs at.
     mode: Mode,
     heartbeat: Tick,
     video_log: Tick,
@@ -122,7 +122,7 @@ impl VideoPump {
             is_hdr,
             audio_rides_plane,
             refused: None,
-            mode: client.mode(),
+            mode: client.picture_mode(),
             client,
             heartbeat: Tick::new(HEARTBEAT),
             video_log: Tick::new(VIDEO_LOG_INTERVAL),
@@ -170,8 +170,9 @@ impl VideoPump {
     /// Feed `frame`, after moving the decoder to the stream's mode. `false` ends the pump: the
     /// frame was handed over for a new decoder.
     fn deliver(&mut self, frame: Frame, stop: &AtomicBool) -> bool {
-        // Core points `mode()` at a delivered switch before that switch's first frame arrives.
-        let live = self.client.mode();
+        // Core points `picture_mode()` at a delivered switch before that switch's first frame
+        // arrives.
+        let live = self.client.picture_mode();
         let step = mode_step(self.mode, live, frame.new_format.is_some());
         self.mode = live;
         let frame = if step.reopen {
@@ -484,7 +485,8 @@ impl VideoPump {
     }
 }
 
-/// What a delivery asks of the decoder, from the mode it runs at and the mode core reports now.
+/// What a delivery asks of the decoder, from the picture mode it runs at and the one core
+/// reports now.
 #[derive(Debug, PartialEq, Eq)]
 struct ModeStep {
     /// A new decoder from this frame on: the format moved, or the picture's size did, which a
@@ -570,7 +572,7 @@ fn audio_step(
     tally.packets = tally.packets.wrapping_add(1);
     // ~15 s, matching the video heartbeat (packets are 5 ms each).
     if tally.packets % 3_000 == 0 {
-        tracing::debug!("audio: {}, {}", feed.sink_name(), feed.status());
+        tracing::info!("audio: {}, {}", feed.sink_name(), feed.status());
     }
     true
 }

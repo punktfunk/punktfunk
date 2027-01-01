@@ -1,12 +1,12 @@
 // Saved hosts + their pinned identities, persisted as JSON in UserDefaults.
 //
-// Trust model (client side of punktfunk/1): the host serves a persistent certificate and
-// logs its SHA-256 fingerprint at startup. The pin lands here one of two ways — the
-// trust-on-first-use prompt (user compares the observed fingerprint against the host's
-// log) or the SPAKE2 PIN pairing ceremony (PairSheet; mutually verified, and the host
-// stores our identity from ClientIdentityStore in return). Every later connect passes
-// the pin into punktfunk-core, which refuses a host whose identity changed. A host admits only
-// paired clients unless started with --open, so for it pairing is the only way in.
+// Trust model (client side of punktfunk/1): a record holds the host's name, its P-256
+// fingerprint, and the pin of its ML-DSA-87 certificate (`HostPins`). They land here through the
+// trust-on-first-use prompt (the user compares the certificate's fingerprint with the host's),
+// the SPAKE2 PIN pairing ceremony (PairSheet; mutually verified, and the host stores this
+// device's identity from ClientIdentityStore in return), or an approved request for access. Every
+// later connect passes both into punktfunk-core, which refuses a host whose identity changed. A
+// host admits only paired clients unless started with --open.
 
 import Foundation
 import PunktfunkKit
@@ -60,6 +60,9 @@ final class HostStore: ObservableObject {
     /// counterpart to discovery presence, OR'd into the "online" pip so a routed/VPN host that
     /// never advertises still reads Online. Not persisted (it's live reachability, not config).
     @Published var probedOnline: Set<StoredHost.ID> = []
+    /// Hosts a probe has answered for, up or down, since the app started. One not in it is not
+    /// known to be asleep yet.
+    @Published var probedAsked: Set<StoredHost.ID> = []
 
     /// The App-Group suite — shared with the Widget/Live-Activity extension so a launcher widget
     /// sees the same saved hosts. A process without the group entitlement gets a suite private
@@ -213,14 +216,6 @@ final class HostStore: ObservableObject {
         hosts[i] = host
     }
 
-    /// The ML-DSA-87 pin a connect that is not a session learned (`PunktfunkConnection.pqPin`).
-    /// Only a paired record keeps one; nil leaves the saved pin; no write when unchanged.
-    func keepPQPin(_ hostID: UUID, _ pin: PQPin?) {
-        guard let pin, let i = hosts.firstIndex(where: { $0.id == hostID }),
-              hosts[i].pinnedSHA256 != nil, hosts[i].pqPin != pin else { return }
-        hosts[i].pqPin = pin
-    }
-
     /// Is `host` reachable RIGHT NOW — the one definition of online, used by the pip, the
     /// auto-wake gate and the wake-wait alike.
     ///
@@ -276,6 +271,14 @@ final class HostStore: ObservableObject {
         guard let at = await Self.firstAnswering(asks, pin: pin), at != asks.first else { return nil }
         updateAddress(host.id, address: at.address, port: at.port)
         return hosts.first { $0.id == host.id }
+    }
+
+    /// Whether `host` answers as itself at an address this device paired with it at, invite or
+    /// not. A host only ever joined has no pin to compare, and is asked nowhere.
+    static func answersWithoutInvite(_ host: StoredHost) async -> Bool {
+        guard !host.address.isEmpty, let pin = host.pinnedSHA256 else { return false }
+        let order = host.probeOrder(advert: nil)
+        return await firstAnswering(order.first + order.rest, pin: pin) != nil
     }
 
     /// The first of `candidates`, in order, that the host pinned to `pin` answers at — all
@@ -342,9 +345,12 @@ final class HostStore: ObservableObject {
             for host in hosts {
                 group.addTask { (host.id, await self.isReachable(host, discovery: discovery)) }
             }
-            for await (id, up) in group where up {
-                online.insert(id)
-                if !probedOnline.contains(id) { probedOnline.insert(id) }
+            for await (id, up) in group {
+                if up {
+                    online.insert(id)
+                    if !probedOnline.contains(id) { probedOnline.insert(id) }
+                }
+                if !probedAsked.contains(id) { probedAsked.insert(id) }
             }
         }
         // An unchanged set publishes nothing: every screen watching the store redraws on a publish.
@@ -392,13 +398,13 @@ final class HostStore: ObservableObject {
     func debugSetProbedOnline(_ ids: Set<StoredHost.ID>) {
         probePinned = true
         probedOnline = ids
+        probedAsked = Set(hosts.map(\.id))
     }
     #endif
 
-    /// Pair, or trust, this host's certificate, with the ML-DSA-87 pin the pairing gave. One that
-    /// gave none starts the pin over, as the host does with this device's: the next connect
-    /// offers and learns it anew. A record that already holds this certificate is the same
-    /// host, so the paired record folds into it. The record that now holds the pin.
+    /// Pair, or trust, this host's certificate, with the ML-DSA-87 pin the host proved (nil when
+    /// its record has that one, confirmed). A record that already holds this certificate is the
+    /// same host, so the paired record folds into it. The record that now holds the pin.
     @discardableResult
     func pin(_ hostID: UUID, fingerprint: Data, pqPin: PQPin? = nil) -> StoredHost? {
         var all = hosts

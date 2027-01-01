@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::platform::Platform;
-use crate::screens::players::{can_rumble, can_test, targets, Target};
+use crate::screens::players::{can_rumble, can_test, missing, rows_for, Missing, Row};
 use crate::screens::{Device, Pairs, TextEntry};
 use pf_client_core::settings::Label;
 use pf_l10n::client as m;
@@ -172,16 +172,6 @@ fn every_platform_answers_as_pinned() {
             })
             .vsync)
         }),
-        row("fresh sc2 capture", |p| {
-            let s = fresh_settings(&Device {
-                platform: p,
-                ..Device::test()
-            });
-            match s.extra.get(device_keys::SC2) {
-                None => "unset".into(),
-                Some(v) => v.to_string(),
-            }
-        }),
         row("fresh otherwise shared", |p| {
             let mut s = fresh_settings(&Device {
                 platform: p,
@@ -191,7 +181,6 @@ fn every_platform_answers_as_pinned() {
             s.pad_speaker = shared.pad_speaker.clone();
             s.mouse_mode = shared.mouse_mode.clone();
             s.vsync = shared.vsync;
-            s.extra.remove(device_keys::SC2);
             yes(s == shared)
         }),
         // A hint names a key chord ("key", a Mac's "mac-key"), a pad chord, or none.
@@ -296,7 +285,7 @@ fn every_platform_answers_as_pinned() {
         }),
         row(
             "grants card",
-            in_ctx(|ctx| yes(targets(ctx, &[], &[]).contains(&Target::Grants))),
+            in_ctx(|ctx| yes(missing(ctx) == Some(Missing::Grants))),
         ),
         row("add card says", |platform| {
             let said = crate::screens::add_controller::where_text(Pairs::Elsewhere, platform);
@@ -331,8 +320,7 @@ fn every_platform_answers_as_pinned() {
                 device: &device,
                 ..Ctx::test(&mut settings, &library)
             };
-            yes(crate::screens::pad_menu::rows_for(&pads[0], &ctx)
-                .contains(&crate::screens::pad_menu::Row::TurnOff))
+            yes(rows_for(&pads[0], &ctx).contains(&Row::TurnOff))
         }),
         row("steam chord", |platform| {
             let device = Device {
@@ -364,7 +352,7 @@ fn every_platform_answers_as_pinned() {
         "keys: Keyboard Remote Remote Keyboard Remote Remote Remote Remote Remote".into(),
         "stats corner: TopLeft TopLeft TopRight TopRight TopRight TopRight TopLeft TopLeft TopLeft"
             .into(),
-        "bitrate ceiling: 2000000 2000000 200000 2000000 2000000 2000000 2000000 2000000 2000000"
+        "bitrate ceiling: 2000000 2000000 400000 2000000 2000000 2000000 2000000 2000000 2000000"
             .into(),
         format!(
             "codecs: {all5} {all5} auto/hevc/h264/av1 {all5} {all5} auto/hevc/h264 \
@@ -378,11 +366,10 @@ fn every_platform_answers_as_pinned() {
         "reduce with a fallback: no no yes no no yes no no yes".into(),
         "safe area: no yes no no no no no no no".into(),
         "typed size clears safe area: no yes no no no no no no no".into(),
-        "fresh pad speaker: pad off pad pad pad pad pad pad pad".into(),
+        "fresh pad speaker: pad pad pad pad pad pad pad pad pad".into(),
         "fresh mouse mode: capture desktop capture capture capture capture capture capture capture"
             .into(),
         "fresh vsync: yes yes yes yes no yes yes yes yes".into(),
-        "fresh sc2 capture: unset unset unset unset false unset unset unset unset".into(),
         "fresh otherwise shared: yes yes yes yes yes yes yes yes yes".into(),
         format!("mouse hint: key none none key {mac_mouse} none none none none"),
         format!("stats hint: key pad none key {mac_stats} none none none none"),

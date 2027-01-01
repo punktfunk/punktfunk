@@ -135,6 +135,14 @@ data class Settings(
     /** Where the stream's sound plays: the cross-client `audio_output` ([AudioOutput]). */
     val audioOutput: AudioOutput = AudioOutput.CLIENT,
     /**
+     * "Low-latency audio": stereo plays on AAudio's MMAP output, past the system mixer. Off, it
+     * plays through the mixer, as surround always does: the way out for a device whose MMAP
+     * output stays silent. Native holds it for the whole process
+     * ([io.unom.punktfunk.kit.NativeBridge.nativeSetLowLatencyAudio]), so the console's sounds
+     * follow it too.
+     */
+    val lowLatencyAudio: Boolean = true,
+    /**
      * The screen a preset asks the host for, as the cross-client `host_screen` spells it: `only`,
      * `main`, `second` or `monitor:<connector>`. Empty is the pick on the host's card. Only a
      * preset sets it: no global value is stored ([SettingsFields.Field.global]).
@@ -317,11 +325,9 @@ data class Settings(
 
     /**
      * Render the pad's **built-in speaker**, over either link. Independent of [padHaptics] —
-     * the host sends the two as separate streams and either can play alone. Off by default: the
-     * speaker is a small, easily-startling loudspeaker in the user's hands, and unlike haptics it
-     * duplicates audio they are already hearing.
+     * the host sends the two as separate streams and either can play alone.
      */
-    val padSpeaker: Boolean = false,
+    val padSpeaker: Boolean = true,
 
     /**
      * How a physical mouse drives the host — the cross-client mouse model (see [MouseMode]).
@@ -532,12 +538,13 @@ fun nativeRefreshMilliHz(context: Context, secondScreen: Boolean = true): Int {
 /**
  * The Aspect row's Screen and Safe area sizes, in the panel's own pixels
  * ([Resolutions.panelScreens]). A phone set to a lower resolution renders below its panel, and
- * [nativeDisplayMode] reads what it renders.
+ * [nativeDisplayMode] reads what it renders. With [secondScreen] off the sizes are this screen's.
  */
-fun panelScreens(context: Context): Pair<Pair<Int, Int>, Pair<Int, Int>> {
-    val (w, h, _) = nativeDisplayMode(context)
-    val (sw, sh, _) = safeDisplayMode(context)
-    val modes = probeDisplay(context)?.supportedModes.orEmpty().map { it.physicalWidth to it.physicalHeight }
+fun panelScreens(context: Context, secondScreen: Boolean = true): Pair<Pair<Int, Int>, Pair<Int, Int>> {
+    val (w, h, _) = nativeDisplayMode(context, secondScreen = secondScreen)
+    val (sw, sh, _) = safeDisplayMode(context, secondScreen = secondScreen)
+    val modes = probeDisplay(context, secondScreen)?.supportedModes.orEmpty()
+        .map { it.physicalWidth to it.physicalHeight }
     return Resolutions.panelScreens(w to h, sw to sh, modes)
 }
 
@@ -597,11 +604,11 @@ object SafeArea {
  * the calling context's rotation and can read wider than the window does. A second screen the
  * picture was swapped onto has no window here to ask, so its cutout comes from the display. Rounded
  * corners are not charged: clearing a corner of radius `r` costs `r` on every row to uncover two
- * small arcs.
+ * small arcs. With [secondScreen] off the picture's display is this one.
  */
-fun displayCutoutInset(context: Context): Int {
+fun displayCutoutInset(context: Context, secondScreen: Boolean = true): Int {
     val own = ContextCompat.getDisplayOrDefault(context).displayId
-    val swapped = probeDisplay(context)?.let { it.displayId != own } == true
+    val swapped = probeDisplay(context, secondScreen)?.let { it.displayId != own } == true
     if (!swapped && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val i = runCatching {
             context.getSystemService(WindowManager::class.java).currentWindowMetrics.windowInsets
@@ -610,7 +617,7 @@ fun displayCutoutInset(context: Context): Int {
         return SafeArea.landscapeInset(i.left, i.top, i.right, i.bottom)
     }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
-    val c = probeDisplay(context)?.cutout ?: return 0
+    val c = probeDisplay(context, secondScreen)?.cutout ?: return 0
     return SafeArea.landscapeInset(c.safeInsetLeft, c.safeInsetTop, c.safeInsetRight, c.safeInsetBottom)
 }
 
@@ -625,7 +632,7 @@ fun safeDisplayMode(
     secondScreen: Boolean = true,
 ): Triple<Int, Int, Int> {
     val (w, h, hz) = nativeDisplayMode(context, spanned, secondScreen)
-    return Triple(SafeArea.insetWidth(w, displayCutoutInset(context)), h, hz)
+    return Triple(SafeArea.insetWidth(w, displayCutoutInset(context, secondScreen)), h, hz)
 }
 
 /** What the picture's display does with an HDR10 stream. */
@@ -668,9 +675,12 @@ fun Settings.hdrOn(display: DisplayHdr): Boolean = hdrEnabled && when (display) 
 internal fun Settings.allowingHdrWithoutHeadroom(inPreset: Boolean): Settings =
     copy(hdrWithoutHeadroom = true, hdrEnabled = !inPreset)
 
-/** [displayHdr] for the display the picture is on; an unreachable display reads as [DisplayHdr.None]. */
-fun displayHdr(context: Context): DisplayHdr {
-    val display = probeDisplay(context)
+/**
+ * [displayHdr] for the display the picture is on, which is this one with [secondScreen] off. An
+ * unreachable display reads as [DisplayHdr.None].
+ */
+fun displayHdr(context: Context, secondScreen: Boolean = true): DisplayHdr {
+    val display = probeDisplay(context, secondScreen)
     if (display == null) {
         // Its own line, so the log tells this apart from a display that lists no HDR.
         Log.w("punktfunk", "display HDR probe: no display reachable — advertising SDR")
@@ -1282,6 +1292,7 @@ val COMPOSITOR_OPTIONS: List<Pair<Int, OptionLabel>> = listOf(
     7 to OptionLabel.Name("niri"),
     8 to OptionLabel.Name("Umbriel"),
     9 to OptionLabel.Name("mango"),
+    10 to OptionLabel.Name("Aqueous"),
     2 to OptionLabel.Name("wlroots (Sway)"),
     4 to OptionLabel.Name("gamescope"),
 )

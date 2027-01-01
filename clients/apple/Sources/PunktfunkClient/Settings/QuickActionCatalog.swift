@@ -35,7 +35,7 @@ let builtinGroups: [SlotGroup] = [
         .init(id: "pad", label: String(localized: L10n.ringPad),
               note: noTouchNote ?? String(localized: L10n.ringPadNote)),
         .init(id: "send_text", label: String(localized: L10n.ringSendText),
-              note: String(localized: L10n.ringSendTextNote)),
+              note: SlotId.sendText.runsHere ? nil : String(localized: L10n.ringSendTextNote)),
         .init(id: "guide", label: String(localized: L10n.ringGuide),
               note: String(localized: L10n.ringGuideNote)),
         .init(id: "qam", label: String(localized: L10n.ringQam),
@@ -57,6 +57,8 @@ let builtinGroups: [SlotGroup] = [
     ]),
     .init(id: "audio", title: String(localized: L10n.ringGroupAudio), options: [
         .init(id: "mic", label: String(localized: L10n.ringMic), note: micNote),
+        .init(id: "stream_mute", label: String(localized: L10n.ringStreamMute),
+              note: String(localized: L10n.ringStreamMuteNote)),
     ]),
     .init(id: "host", title: String(localized: L10n.ringGroupHost), options: [
         .init(id: "host:power.sleep", label: String(localized: L10n.hostPowerSleep),

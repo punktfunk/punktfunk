@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::sync::mpsc;
 
 use crate::files::{read_file, Pace, Source};
@@ -50,7 +51,7 @@ pub fn plain_name(name: &str) -> bool {
 pub type SharedPace = Arc<tokio::sync::Mutex<Pace>>;
 
 /// The items of one copy, each under the name it is listed by.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Copied {
     items: Vec<(String, PathBuf)>,
 }
@@ -74,6 +75,11 @@ impl Copied {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// How many items it holds.
+    pub fn len(&self) -> usize {
+        self.items.len()
     }
 
     /// Where `path` is on this disk: a copied item, or something below one. `None` for a
@@ -172,6 +178,12 @@ impl Copies {
     pub fn of(&self, seq: u32) -> Option<Arc<Copied>> {
         let found = self.0.iter().find(|(kept, _)| *kept == seq);
         found.map(|(_, copied)| copied.clone())
+    }
+
+    /// The number of the newest copy, when it holds the same items as `copied`.
+    pub fn newest_is(&self, copied: &Copied) -> Option<u32> {
+        let (seq, newest) = self.0.back()?;
+        (**newest == *copied).then_some(*seq)
     }
 
     pub fn clear(&mut self) {
@@ -307,6 +319,26 @@ pub async fn ask(
     }
 }
 
+/// Fills `chunk` from `from`, and tells `heard` how much of it is there. [`STALL`] counts
+/// from the last byte that came: beside a video that fills the link a file crosses at 4 KiB
+/// a second, and one chunk takes longer than that.
+async fn fill(
+    from: &mut (impl AsyncRead + Unpin),
+    chunk: &mut [u8],
+    mut heard: impl FnMut(usize),
+) -> io::Result<()> {
+    let mut here = 0;
+    while here < chunk.len() {
+        let read = tokio::time::timeout(STALL, from.read(&mut chunk[here..])).await;
+        match read.map_err(|_| io::ErrorKind::TimedOut)?? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            read => here += read,
+        }
+        heard(here);
+    }
+    Ok(())
+}
+
 /// What grows beside a pull's destination, removed again unless the pull ends well.
 struct Part(PathBuf);
 
@@ -334,7 +366,7 @@ impl Drop for Part {
 
 /// Copies what the other side has at `path` to `dest` on this disk: a file, or a folder
 /// with what is in it. `ask` asks the other side for a list or a file's bytes. `on_got`
-/// hears the bytes written so far and the bytes of the whole pull.
+/// hears the bytes that came so far and the bytes of the whole pull.
 ///
 /// Nothing is at `dest` unless the pull ends well: the copy grows beside it under another
 /// name. A `dest` that exists fails the pull, as does a tree of more files than a send may
@@ -353,17 +385,22 @@ where
         let listed = tokio::time::timeout(STALL, entries(&mut recv, &tell)).await;
         listed.map_err(|_| io::ErrorKind::TimedOut)?
     };
-    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let top = list(parent).await?.into_iter().find(|e| e.name == name);
-    let top = top.ok_or(io::ErrorKind::NotFound)?;
-
     // What to write, each by its path over there and its place below `dest`.
     let (mut files, mut folders) = (Vec::new(), Vec::new());
     let mut open = Vec::new();
-    match top.kind {
-        FILE_KIND_FOLDER => open.push((path.to_owned(), PathBuf::new())),
-        _ => files.push((path.to_owned(), PathBuf::new(), top.size)),
-    }
+    // Most pulls are of one file, whose folder may hold thousands more. So its bytes are asked
+    // for first, and only a folder, which has none, is listed.
+    let mut answer = match ask(FILE_ASK_READ, path.to_owned(), 0).await {
+        Ok(answer) => {
+            files.push((path.to_owned(), PathBuf::new(), answer.0.size));
+            Some(answer)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            open.push((path.to_owned(), PathBuf::new()));
+            None
+        }
+        Err(e) => return Err(e),
+    };
     while let Some((remote, below)) = open.pop() {
         for entry in list(&remote).await? {
             if !plain_name(&entry.name) {
@@ -396,7 +433,10 @@ where
             true => part.0.clone(),
             false => part.0.join(below),
         };
-        let (tell, mut recv) = ask(FILE_ASK_READ, remote, 0).await?;
+        let (tell, mut recv) = match answer.take() {
+            Some(answer) => answer,
+            None => ask(FILE_ASK_READ, remote, 0).await?,
+        };
         let (chunk_tx, mut chunks) = mpsc::channel::<Vec<u8>>(4);
         let writing = tokio::task::spawn_blocking(move || {
             // A new file is no program: it gets no executable bit.
@@ -412,16 +452,14 @@ where
         let mut left = tell.size;
         while left > 0 {
             let mut chunk = vec![0; left.min(PULL_CHUNK as u64) as usize];
-            let read = tokio::time::timeout(STALL, recv.read_exact(&mut chunk)).await;
-            read.map_err(|_| io::ErrorKind::TimedOut)?
-                .map_err(io::Error::other)?;
+            let heard = |bytes: usize| on_got(got + bytes as u64, total.max(got + bytes as u64));
+            fill(&mut recv, &mut chunk, heard).await?;
             left -= chunk.len() as u64;
             got += chunk.len() as u64;
             // A writer that stopped says why below.
             if chunk_tx.send(chunk).await.is_err() {
                 break;
             }
-            on_got(got, total.max(got));
         }
         drop(chunk_tx);
         writing.await.map_err(io::Error::other)??;
@@ -439,6 +477,32 @@ pub fn asked(ty: u64, body: &[u8]) -> Option<FileAsk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt as _;
+
+    /// A chunk may take longer than [`STALL`] as long as bytes come. Silence for that long
+    /// ends the read, and so does a sender that leaves early.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_chunk_fills_and_a_silent_one_ends() {
+        let (mut from, mut to) = tokio::io::duplex(64);
+        let sending = tokio::spawn(async move {
+            for byte in 0..4 {
+                tokio::time::sleep(STALL * 2 / 3).await;
+                to.write_all(&[byte]).await.unwrap();
+            }
+            to
+        });
+        let (mut chunk, mut heard) = ([9; 4], Vec::new());
+        let filled = fill(&mut from, &mut chunk, |here| heard.push(here)).await;
+        filled.expect("bytes came all the time");
+        assert_eq!((chunk, heard), ([0, 1, 2, 3], vec![1, 2, 3, 4]));
+
+        let to = sending.await.unwrap();
+        let silent = fill(&mut from, &mut chunk, |_| {}).await.unwrap_err();
+        assert_eq!(silent.kind(), io::ErrorKind::TimedOut);
+        drop(to);
+        let left = fill(&mut from, &mut chunk, |_| {}).await.unwrap_err();
+        assert_eq!(left.kind(), io::ErrorKind::UnexpectedEof);
+    }
 
     /// A folder to copy from, removed when the test ends.
     struct Disk(PathBuf);

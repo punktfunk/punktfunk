@@ -14,7 +14,7 @@
 //!
 //! Pinned by the table tests below.
 
-use crate::present_pace::{Cadence, PresentGate};
+use crate::present_pace::{Cadence, PresentGate, SourcePacer};
 use crate::slot_pick::{Departure, Pick, SlotPick};
 use crate::vk::BusyOn;
 use std::time::Duration;
@@ -224,10 +224,24 @@ fn gated(f: &PaceFacts) -> bool {
         && f.verdict != Cadence::Variable
 }
 
+/// The pick waits until the GPU has drawn the last present: a latency frame is due on a
+/// variable panel, where no slot holds it. Picked before that wait, the frame ages through it
+/// while newer ones land. On a grid the slot pick holds the frame in its store. `fifo`: the
+/// present mode queues, and its pick does not wait.
+pub(crate) fn waits_for_gpu(
+    fifo: bool,
+    pacer: &SourcePacer,
+    front_due_ns: Option<u64>,
+    now_ns: u64,
+) -> bool {
+    let off_grid = pacer.paces_latency() && pacer.free_running();
+    !fifo && off_grid && front_due_ns.is_some_and(|due| due <= now_ns)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::present_pace::{FrameStore, SourcePacer};
+    use crate::present_pace::{pull_in, FrameStore};
 
     const US: u64 = 1_000;
     /// A 100 Hz grid anchored at 0, as `LatchClock::next_slot_after` reckons it.
@@ -684,6 +698,104 @@ mod tests {
         }
     }
 
+    /// 120 fps on a variable panel at 9 ms of GPU a frame, through the shell's order: intake,
+    /// the wait for the GPU, intake, the step, the present's own wait. The GPU never rests,
+    /// and each frame goes out before its successor lands.
+    #[test]
+    fn a_slow_gpu_gets_the_newest_frame_on_a_variable_panel() {
+        const SOURCE: u64 = 8_333 * US;
+        const DRAW: u64 = 9_000 * US;
+        let mut pacer = SourcePacer::new(false, true);
+        pacer.follow(Cadence::Variable, true, false);
+        let mut store: FrameStore<Frame> = FrameStore::new(0);
+        store.set_paced(pacer.paces_latency());
+        let (mut pace, mut slots) = (PaceState::default(), SlotPick::default());
+        let mut gate = PresentGate::default();
+        let lands = |id: u32| u64::from(id) * SOURCE;
+        let mut next = 0;
+        let mut intake = |store: &mut FrameStore<Frame>, now: u64| {
+            while lands(next) <= now {
+                store.submit((next, lands(next) as i64));
+                next += 1;
+            }
+            next
+        };
+        let front_due = |s: &FrameStore<Frame>| s.front().map(|f| f.1 as u64);
+        // When the GPU is done with the last present, and each frame's age as it goes out.
+        let (mut now, mut drawn, mut ages) = (0, 0, Vec::new());
+        while now < 120 * SOURCE {
+            let mut ahead = intake(&mut store, now);
+            if waits_for_gpu(false, &pacer, front_due(&store), now) {
+                now = now.max(drawn);
+                ahead = intake(&mut store, now);
+            }
+            let facts = PaceFacts {
+                now_ns: now,
+                period_ns: SOURCE,
+                outstanding: 2,
+                pacing: true,
+                fifo: false,
+                glass: true,
+                estimated: false,
+                anchored: true,
+                verdict: Cadence::Variable,
+            };
+            let side = SideFacts {
+                front_due_ns: front_due(&store),
+                source_period_ns: SOURCE,
+                smoothing: false,
+                paces_latency: pacer.paces_latency(),
+                free_running: pacer.free_running(),
+            };
+            let mut take = taker(&mut store, side.on_grid(true), now);
+            let mut sides = [SideStep {
+                facts: side,
+                take: &mut take,
+                frame: None,
+            }];
+            pace.step(&mut slots, &mut gate, &facts, &mut sides, slot_after);
+            let [SideStep { frame, .. }] = sides;
+            let Some((id, _)) = frame else {
+                now = lands(ahead);
+                continue;
+            };
+            now = now.max(drawn);
+            ages.push(now - lands(id));
+            drawn = now + DRAW;
+        }
+        let oldest_us = ages.iter().max().map(|age| age / US);
+        assert!(
+            oldest_us < Some(SOURCE / US),
+            "a frame {oldest_us:?} us old"
+        );
+        assert!(ages.len() as u64 >= 120 * SOURCE / DRAW, "{}", ages.len());
+    }
+
+    /// The grid, FIFO, smoothness and a frame not yet due keep the pick ahead of the GPU wait.
+    #[test]
+    fn only_a_due_latency_frame_off_the_grid_waits_for_the_gpu() {
+        use Cadence::*;
+        // (verdict, smoothing, fifo, due) → waits, at 10.
+        for (verdict, smoothing, fifo, due, want) in [
+            (Variable, false, false, Some(10), true),
+            (Variable, false, false, Some(11), false),
+            (Variable, false, false, None, false),
+            (Variable, false, true, Some(10), false),
+            (Variable, true, false, Some(10), false),
+            (Fixed, false, false, Some(10), false),
+            (Fixed, true, false, Some(10), false),
+            (Unknown, false, false, Some(10), false),
+        ] {
+            let mut pacer = SourcePacer::new(false, true);
+            pacer.follow(verdict, true, smoothing);
+            assert_eq!(
+                waits_for_gpu(fifo, &pacer, due, 10),
+                want,
+                "{verdict:?}, smoothing {smoothing}, fifo {fifo}, due {due:?}"
+            );
+        }
+    }
+
     /// With several sides, a front frame overdue past a lead is aimed at the next latch it
     /// can still make, not at one already gone.
     #[test]
@@ -726,6 +838,66 @@ mod tests {
             _ => panic!("the overdue frame goes out"),
         }
         assert_eq!(sides.map(|s| s.frame), [Some((0, 0)), None]);
+    }
+
+    /// 60 fps on a 60 Hz grid. For a second and a half the frames land only in batches
+    /// 130 ms apart, and their due times run out past every store's depth. In the second
+    /// after, most refreshes still get a frame at every depth and arrival phase. A store
+    /// that only drops its oldest frame shows none.
+    #[test]
+    fn after_late_batches_every_store_keeps_the_picture_moving() {
+        const P60: u64 = 16_666_667;
+        const BATCH: u64 = 130_000 * US;
+        let slot_after = |t: u64| (t / P60 + 1) * P60;
+        let late = 2_000_000 * US..3_500_000 * US;
+        let lands = |k: u32, phase: u64| {
+            let on_beat = u64::from(k) * P60 + phase + u64::from(k * 7 % 5) * 1_000 * US;
+            match late.contains(&on_beat) {
+                true => (on_beat / BATCH + 1) * BATCH,
+                false => on_beat,
+            }
+        };
+        for (capacity, phase) in (0..=3).flat_map(|c| (0..16).map(move |ms| (c, ms * 1_000 * US))) {
+            let smoothing = capacity > 0;
+            let mut pacer = SourcePacer::new(true, true);
+            pacer.follow(Cadence::Fixed, true, smoothing);
+            let mut store: FrameStore<Frame> = FrameStore::new(capacity);
+            store.set_paced(pacer.paces_latency());
+            let mut slots = SlotPick::default();
+            let (mut k, mut now, mut aims) = (0u32, 0, Vec::<u64>::new());
+            while now < 4_700_000 * US {
+                while lands(k, phase) <= now {
+                    let pts = u64::from(k) * P60;
+                    let due = pacer.due_ns(smoothing, pts, lands(k, phase), P60 as i64);
+                    store.submit_paced((k, due.unwrap()), |f| {
+                        pull_in(&mut f.1, now as i64, P60 as i64)
+                    });
+                    k += 1;
+                }
+                // An ideal panel: a present is on glass at its aim.
+                let departure = match smoothing {
+                    true => Departure::AtLead,
+                    false => Departure::Early {
+                        in_flight: aims.iter().filter(|&&aim| aim > now).count(),
+                        source_period_ns: P60,
+                    },
+                };
+                let front = store.front().map(|f| f.1.max(0) as u64);
+                let take = taker(&mut store, !smoothing, now);
+                if let Pick::Vend(_) = slots.pick(now, P60, front, departure, slot_after, take) {
+                    aims.push(slots.last_target_ns());
+                }
+                now += 250 * US;
+            }
+            // A frame that took over its predecessor's latch shows in its place.
+            aims.dedup();
+            let after = late.end + 100_000 * US..late.end + 1_100_000 * US;
+            let shown = aims.iter().filter(|aim| after.contains(aim)).count();
+            assert!(
+                shown > 30,
+                "buffer {capacity}, phase {phase}: {shown} of 60"
+            );
+        }
     }
 
     /// Two sides at 60 and 40 fps on a fixed 60 Hz grid, under either intent. Every refresh

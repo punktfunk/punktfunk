@@ -24,6 +24,7 @@ public struct EffectiveSettings: Equatable, Sendable {
     /// PyroWave quality, bits per pixel (`DefaultsKey.pyrowaveBpp`).
     public var pyrowaveBpp = SettingDefault.pyrowaveBpp
     public var renderScale = SettingDefault.renderScale
+    public var upscale = SettingDefault.upscale
     /// A `VideoFit` raw value; unknown reads as fit.
     public var videoFit = SettingDefault.videoFit
     /// `"all"`: a host screen on each display; anything else is this one.
@@ -53,10 +54,6 @@ public struct EffectiveSettings: Equatable, Sendable {
     public var inhibitShortcuts = SettingDefault.inhibitShortcuts
     public var gamepadType = SettingDefault.gamepadType
     public var gamepadForwarding = SettingDefault.gamepadForwarding
-    /// Steam Controller 2 as-is passthrough (`DefaultsKey.sc2Capture`). Read at connect beside
-    /// `gamepadForwarding`. Deliberately NOT presetable (no overlay field): the toggle is about
-    /// hardware this device captures, not about how a host is streamed.
-    public var sc2Capture = SettingDefault.sc2Capture
     /// Cross-client `system_buttons`: "auto" | "forward" | "local".
     public var systemButtons = SettingDefault.systemButtons
     /// The retired `guide_gesture` ("auto" | "on" | "off"): it decides the Hold Select row of
@@ -113,6 +110,7 @@ public struct EffectiveSettings: Equatable, Sendable {
         bitrateKbps = int(DefaultsKey.bitrateKbps, bitrateKbps)
         pyrowaveBpp = dbl(DefaultsKey.pyrowaveBpp, pyrowaveBpp)
         renderScale = dbl(DefaultsKey.renderScale, renderScale)
+        upscale = bool(DefaultsKey.upscale, upscale)
         videoFit = str(DefaultsKey.videoFit, videoFit)
         screens = str(DefaultsKey.screens, screens)
         codec = str(DefaultsKey.codec, codec)
@@ -131,7 +129,6 @@ public struct EffectiveSettings: Equatable, Sendable {
         inhibitShortcuts = bool(DefaultsKey.inhibitShortcuts, inhibitShortcuts)
         gamepadType = int(DefaultsKey.gamepadType, gamepadType)
         gamepadForwarding = bool(DefaultsKey.gamepadForwarding, gamepadForwarding)
-        sc2Capture = bool(DefaultsKey.sc2Capture, sc2Capture)
         systemButtons = str(DefaultsKey.systemButtons, systemButtons)
         guideGesture = str(DefaultsKey.guideGesture, guideGesture)
         statsVerbosity = Self.storedStatsVerbosity(defaults)
@@ -228,6 +225,7 @@ public struct EffectiveSettings: Equatable, Sendable {
         if let v = overlay.bitrateKbps { s.bitrateKbps = v }
         if let v = overlay.pyrowaveBpp { s.pyrowaveBpp = v }
         if let v = overlay.renderScale { s.renderScale = v }
+        if let v = overlay.upscale { s.upscale = v }
         if let v = overlay.videoFit { s.videoFit = v }
         if let v = overlay.screens { s.screens = v }
         if let v = overlay.hostScreen { s.hostScreen = v }
@@ -282,11 +280,15 @@ public struct EffectiveSettings: Equatable, Sendable {
                 return (catalog ?? PresetCatalog.load()).binding(for: host, launch: launch)
             }
         }()
-        guard let preset else { return base }
-        var out = base.applying(preset.overrides)
-        out.presetID = preset.id
-        out.presetName = preset.name
-        out.presetAccent = preset.accent
+        var out = base
+        if let preset {
+            out = base.applying(preset.overrides)
+            out.presetID = preset.id
+            out.presetName = preset.name
+            out.presetAccent = preset.accent
+        }
+        // Settings hides the picked size under Match window, so a connect never asks for it.
+        if out.matchWindow { (out.width, out.height) = (0, 0) }
         return out
     }
 }
@@ -442,6 +444,17 @@ extension EffectiveSettings {
             maxDimension: RenderScale.maxDimension(codec: codec))
         let hz = refreshHz == 0 ? max(native.hz, 30) : refreshHz
         return (mode.width, mode.height, UInt32(clamping: hz))
+    }
+
+    /// These settings with the size a session starts at. Match window starts at `window`'s
+    /// pixels, the size `MatchWindowFollower` keeps from there: a host that can't resize a
+    /// running stream shows no other. nil, a picture off the window, changes nothing: `resolve`
+    /// left the size at Native.
+    public func starting(in window: (width: Int, height: Int)?) -> EffectiveSettings {
+        guard matchWindow, let window, window.width > 0, window.height > 0 else { return self }
+        var s = self
+        (s.width, s.height) = window
+        return s
     }
 
     /// The mode a session takes when its picture moves from a screen whose Native is `old` to

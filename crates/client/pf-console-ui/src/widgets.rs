@@ -6,6 +6,7 @@
 
 pub(crate) mod avatar;
 pub(crate) mod cover;
+pub(crate) mod framed;
 pub mod heading;
 mod keyboard;
 mod list;

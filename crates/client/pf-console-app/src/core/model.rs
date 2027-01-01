@@ -13,14 +13,19 @@ pub struct ConnectTarget {
     /// The pinned host fingerprint, the host's name. Always present: the pin *is* the pair
     /// state, and every launch path bails on an unpaired host before building one of these.
     pub fingerprint: [u8; 32],
-    /// The host's ML-DSA-87 pin as its record holds it; a dial that changes it updates this.
+    /// The ML-DSA-87 pin the host is held to: its record's, or its advert's when it has no
+    /// record. A dial that changes it updates this.
     pub pq: Option<PqPin>,
-    /// A saved, paired record names the host, so a pin the dial brings back has a place to go.
-    pub saved: bool,
+    /// The host's name in the console's list.
+    pub host_name: String,
     /// Library entry id to launch, or `None` for desktop.
     pub launch: Option<String>,
+    /// What was picked: the game that `launch` names, else the host.
+    pub title: String,
     /// The host profile to play as; `None` lets the host choose.
     pub profile: Option<String>,
+    /// The dial takes the profile over. A redial of a lost link clears it.
+    pub take_over: bool,
     /// What the host set for the launched game: its size, rate, HDR and pad.
     pub overrides: Option<pf_client_core::library::GameOverrides>,
 }
@@ -588,34 +593,8 @@ impl Default for Persisted {
     }
 }
 
-/// Cover-art paths for a title (host-relative, fetched via mTLS). Covers prefer
-/// `portrait` then `header` then `hero`.
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct Artwork {
-    pub portrait: Option<String>,
-    pub hero: Option<String>,
-    pub header: Option<String>,
-}
-
-/// One title in the host's unified library. `id` is store-qualified (`steam:<appid>`,
-/// `custom:<id>`) and doubles as the launch handle `session::connect`'s `launch`
-/// parameter takes — the host resolves the actual launch spec itself from `id`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct GameEntry {
-    pub id: String,
-    pub title: String,
-    #[serde(default)]
-    pub art: Artwork,
-    /// Packaged brand mark token, such as `steam`, for art-less launcher cards.
-    #[serde(default)]
-    pub icon: Option<String>,
-    /// The host's display string for the game's platform, such as `PC` or `PS2`.
-    #[serde(default)]
-    pub platform: Option<String>,
-    /// What the host set for this game, applied at the connect that launches it.
-    #[serde(default)]
-    pub overrides: Option<pf_client_core::library::GameOverrides>,
-}
+/// A title of the host's library, as every Rust client reads it.
+pub use pf_client_core::library::{Artwork, GameEntry};
 
 #[cfg(test)]
 mod tests {

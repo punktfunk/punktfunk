@@ -44,7 +44,7 @@ of a copy that the host found, or **Not installed**.
 | Install an emulator | Press **Install**. |
 | Use a copy the host didn't find | Choose **Use my copy** in the **⋯** menu and enter the **Path to the emulator's program**. The console asks for its password, because the host then runs that program for every game that uses this emulator. |
 | Repair an installed emulator | Choose **Reinstall** in the **⋯** menu. |
-| Remove an installed emulator | Choose **Remove** in the **⋯** menu. Its saves and settings stay, unless you tick **Also delete its settings and saves**. |
+| Remove an installed emulator | Choose **Remove** in the **⋯** menu. Its saves and settings stay, unless you tick **Also delete its settings and saves**. The console offers that only when the host can delete them without touching anyone else's. |
 
 Some emulators need the firmware of their console. The line says **Firmware found**, **Firmware
 missing** or **Firmware isn't a known good dump**, and names the files.

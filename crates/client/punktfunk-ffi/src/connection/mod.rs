@@ -543,6 +543,8 @@ pub const PUNKTFUNK_COMPOSITOR_NIRI: u32 = 7;
 pub const PUNKTFUNK_COMPOSITOR_UMBRIEL: u32 = 8;
 /// mango, a dwl-based wlroots compositor, which creates named headless outputs.
 pub const PUNKTFUNK_COMPOSITOR_MANGO: u32 = 9;
+/// Aqueous, a River fork on wlroots, which creates virtual outputs at runtime.
+pub const PUNKTFUNK_COMPOSITOR_AQUEOUS: u32 = 10;
 
 /// Gamepad-backend preference for [`punktfunk_connect_ex2`]: which virtual pad
 /// the host creates. Precedence: client choice > `PUNKTFUNK_GAMEPAD` env > X-Box 360.
@@ -658,6 +660,7 @@ mod compositor_constants {
                 CompositorPref::Niri => PUNKTFUNK_COMPOSITOR_NIRI,
                 CompositorPref::Umbriel => PUNKTFUNK_COMPOSITOR_UMBRIEL,
                 CompositorPref::Mango => PUNKTFUNK_COMPOSITOR_MANGO,
+                CompositorPref::Aqueous => PUNKTFUNK_COMPOSITOR_AQUEOUS,
             };
             assert_eq!(constant, u32::from(pref.to_u8()), "{pref:?}");
         }

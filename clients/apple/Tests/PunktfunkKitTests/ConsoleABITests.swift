@@ -122,6 +122,30 @@ final class ConsoleABITests: XCTestCase {
         }
     }
 
+    /// What the console raised since the last call.
+    private func raised() -> [String] {
+        var events: [String] = []
+        while let raw = punktfunk_console_next_event(console) {
+            events.append(String(cString: raw))
+            punktfunk_console_string_free(raw)
+        }
+        return events
+    }
+
+    /// ⧉ and the triggers do nothing on a page with no use for them, as an unknown code does.
+    /// None of them is the system's. All that a new console raises over them is what has focus,
+    /// once, for VoiceOver.
+    func testAKeyThePageHasNoUseForIsStillTheConsoles() {
+        let page: [ConsoleBridge.Menu] = [.view, .pageBack, .pageForward]
+        for code in page.map(\.rawValue) + [99] {
+            XCTAssertTrue(punktfunk_console_menu(console, code, 1), "code \(code)")
+        }
+        let events = raised()
+        XCTAssertEqual(events.count, 1, "events: \(events)")
+        XCTAssertTrue(events.allSatisfy { $0.hasPrefix(#"{"announce":"#) }, "events: \(events)")
+        XCTAssertFalse(punktfunk_console_at_root(console), "focus stays on the card")
+    }
+
     /// A pad's Back on a card climbs to its tab, and Back there raises no Quit: where the app
     /// can quit the console asks first, and where it cannot the press is the system's
     /// (`at_root` hands Menu to tvOS).
@@ -129,11 +153,7 @@ final class ConsoleABITests: XCTestCase {
         XCTAssertTrue(punktfunk_console_menu(console, 5, 1), "Back on a card is the console's")
         XCTAssertTrue(punktfunk_console_at_root(console), "and lands on the tab")
         XCTAssertTrue(punktfunk_console_menu(console, 5, 1))
-        var events: [String] = []
-        while let raw = punktfunk_console_next_event(console) {
-            events.append(String(cString: raw))
-            punktfunk_console_string_free(raw)
-        }
+        let events = raised()
         XCTAssertFalse(events.contains(#"{"action":"Quit"}"#), "events: \(events)")
     }
 
@@ -173,7 +193,7 @@ final class ConsoleABITests: XCTestCase {
     }
 
     /// A map over a stream hears only the controller it was opened for, by its wire pad; a
-    /// map for the keyboard, or one whose controller rests, hears none.
+    /// map for the keyboard hears any Back, and one whose controller rests hears nothing.
     func testAMapHearsOnlyTheControllerItWasOpenedFor() {
         let rows: [(ConsoleBridge.MapWho, UInt32?, UInt32?, Bool)] = [
             (.pad(7), 1, 1, true),
@@ -186,6 +206,8 @@ final class ConsoleABITests: XCTestCase {
         for (who, press, index, hears) in rows {
             XCTAssertEqual(who.hears(press: press, index: index), hears, "\(who) \(String(describing: press))")
         }
+        XCTAssertTrue(ConsoleBridge.MapWho.keyboard.hears(press: 1, index: nil, back: true))
+        XCTAssertFalse(ConsoleBridge.MapWho.pad(7).hears(press: 0, index: 1, back: true))
     }
 
     /// With nothing typed into its prompt, the console hands over nothing and writes nothing;

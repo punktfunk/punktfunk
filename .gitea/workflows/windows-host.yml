@@ -77,6 +77,7 @@ on:
       - 'crates/core/pf-filemount/**'
       - 'crates/core/pf-installer-fetch/**'
       - 'crates/core/pf-invite/**'
+      - 'crates/core/pf-power/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
@@ -130,6 +131,7 @@ on:
       - 'crates/core/pf-filemount/**'
       - 'crates/core/pf-installer-fetch/**'
       - 'crates/core/pf-invite/**'
+      - 'crates/core/pf-power/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
@@ -257,11 +259,12 @@ jobs:
         # pf-encode-core, pf-encode-win, pf-inject, pf-audio, pf-win-display, pf-clipboard, pf-frame
         # and display-disturb are here because no other workflow's -p list type-checks their
         # Windows code or tests.
+        # The host's tests are linted, not run: a run takes five minutes of this shared runner.
         # The encode crates take pyrowave with nvenc,qsv, the set the host's default gives them, so
         # the first run has built the PyroWave C++ tree. No other lane compiles the tests of that
         # backend. Two runs, not eight: every extra feature set re-checks the crates the runs share.
         run: |
-          cargo clippy --release --locked -p punktfunk-host -p punktfunk-tray --features nvenc,qsv --target x86_64-pc-windows-msvc -- -D warnings; if ($LASTEXITCODE) { throw "host clippy" }
+          cargo clippy --release --locked -p punktfunk-host -p punktfunk-tray --all-targets --features nvenc,qsv --target x86_64-pc-windows-msvc -- -D warnings; if ($LASTEXITCODE) { throw "host clippy" }
           cargo clippy --release --locked -p pf-encode -p pf-encode-core -p pf-encode-win -p pf-encode-session -p pf-capture -p pf-vdisplay -p pf-win-display -p pf-inject -p pf-audio -p pf-seats -p pf-seat-audio -p pf-clipboard -p pf-frame -p display-disturb --all-targets --features nvenc,qsv,pyrowave --target x86_64-pc-windows-msvc -- -D warnings; if ($LASTEXITCODE) { throw "subsystem clippy" }
           # The seat keeper is its own workspace (IronRDP's lockfile); see its Cargo.toml.
           cargo clippy --release --locked --manifest-path crates/host/pf-seat-keeper/Cargo.toml --all-targets --target x86_64-pc-windows-msvc -- -D warnings; if ($LASTEXITCODE) { throw "seat keeper clippy" }
@@ -310,7 +313,7 @@ jobs:
     # Never on a pull request: every step below this job's tests packages, signs or publishes, and
     # the PR lane above covers the compile question without touching a secret.
     if: github.event_name != 'pull_request'
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       # Every binary the installer ships links the C runtime statically: a fresh Windows Server
       # has no Visual C++ runtime, and setup itself has to start there. Opus still compiles
@@ -533,6 +536,7 @@ jobs:
       - name: Cache web console output
         id: webconsole
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: web/.output
           key: web-console-win-${{ hashFiles('web/**', 'sdk/**', 'l10n/messages/**') }}
@@ -883,11 +887,14 @@ jobs:
           else
             echo "no arm64 installer for ${VER} - publishing the x64 leg only"; A64_URL=""; A64_SHA=""
           fi
-          # The client builds in a workflow of its own, on fewer pushes: take its newest build.
+          # The client and the Mac host build in workflows of their own: take each one's newest build.
+          newest() { # package
+            curl -fsS -H "Authorization: token ${REGISTRY_TOKEN}" \
+              "https://${REGISTRY}/api/v1/packages/${OWNER}?type=generic&q=$1&limit=50" \
+              | python3 scripts/ci/newest-package.py "$1"
+          }
           CLIENT_PKG=punktfunk-client-windows
-          CLIENT_BUILD="$(curl -fsS -H "Authorization: token ${REGISTRY_TOKEN}" \
-            "https://${REGISTRY}/api/v1/packages/${OWNER}?type=generic&q=${CLIENT_PKG}&limit=50" \
-            | python3 scripts/ci/newest-package.py "$CLIENT_PKG")"
+          CLIENT_BUILD="$(newest "$CLIENT_PKG")"
           client_asset() { # arch -> "<url> <sha256>", empty when that build has none
             [ -n "$CLIENT_BUILD" ] || return 0
             local url="https://${REGISTRY}/api/packages/${OWNER}/generic/${CLIENT_PKG}/${CLIENT_BUILD}/punktfunk-client-setup-${CLIENT_BUILD}_$1.exe"
@@ -897,12 +904,21 @@ jobs:
           CLIENT="$(client_asset x64)"
           CLIENT_A64="$(client_asset arm64)"
           echo "newest canary client: ${CLIENT_BUILD:-none}"
+          MAC_BUILD="$(newest punktfunk-host-macos)"
+          MAC_URL="https://${REGISTRY}/api/packages/${OWNER}/generic/punktfunk-host-macos/${MAC_BUILD}/Punktfunk-Host-${MAC_BUILD}.dmg"
+          if [ -n "$MAC_BUILD" ] && curl -fsSL "$MAC_URL" -o /tmp/host.dmg; then
+            MAC_SHA="$(sha256sum /tmp/host.dmg | awk '{print $1}')"
+          else
+            MAC_URL=""; MAC_SHA=""
+          fi
+          echo "newest canary Mac host: ${MAC_BUILD:-none}"
           CHANNEL=canary VERSION="$VER" CI_RUN="${GITHUB_RUN_NUMBER}" COMMIT="${GITHUB_SHA}" \
             WINDOWS_CLIENT_VERSION="${CLIENT_BUILD%.0}" \
             WINDOWS_CLIENT_URL="${CLIENT% *}" WINDOWS_CLIENT_SHA256="${CLIENT#* }" \
             WINDOWS_CLIENT_ARM64_URL="${CLIENT_A64% *}" WINDOWS_CLIENT_ARM64_SHA256="${CLIENT_A64#* }" \
             WINDOWS_URL="$URL" WINDOWS_SHA256="$SHA" \
             WINDOWS_ARM64_URL="$A64_URL" WINDOWS_ARM64_SHA256="$A64_SHA" \
+            MACOS_ARM64_VERSION="$MAC_BUILD" MACOS_ARM64_URL="$MAC_URL" MACOS_ARM64_SHA256="$MAC_SHA" \
             NOTES_URL="https://git.unom.io/unom/punktfunk/releases" \
             bash scripts/ci/publish-update-manifest.sh
 

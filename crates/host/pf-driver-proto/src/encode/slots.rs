@@ -120,6 +120,8 @@ pub struct Slots {
     /// The acquired surface is the encoder's. One at a time.
     held: bool,
     owed: BypassHold,
+    /// The newest composed picture is in no list and the encoder never took it.
+    unsent: bool,
     dropped: u64,
 }
 
@@ -135,6 +137,7 @@ impl Slots {
             live: false,
             held: false,
             owed: BypassHold::default(),
+            unsent: false,
             dropped: 0,
         }
     }
@@ -145,12 +148,24 @@ impl Slots {
         self.dropped
     }
 
+    /// The newest picture went into no list: unsent, and one counted drop.
+    fn miss(&mut self) -> u64 {
+        self.unsent = true;
+        self.drop_one()
+    }
+
+    /// Whether the newest composed picture still has to reach the encoder ([`Self::retained`]).
+    #[must_use]
+    pub fn unsent(&self) -> bool {
+        self.unsent
+    }
+
     /// Where the next surface goes. While one is held the new one is dropped, so a hold never
     /// nests. A live pool with no debt holds it when `may_bypass` says the encoder can read it
     /// in place; otherwise a free slot wins, then the oldest queued frame ([`offer_slot`]).
     pub fn offer(&mut self, may_bypass: impl FnOnce() -> bool) -> Place {
         if self.held {
-            return Place::Drop(self.drop_one());
+            return Place::Drop(self.miss());
         }
         if self.live && self.owed.may_hold() && may_bypass() {
             return Place::Direct;
@@ -173,14 +188,14 @@ impl Slots {
                     recycled_drop,
                 }
             }
-            None => Place::Drop(self.drop_one()),
+            None => Place::Drop(self.miss()),
         }
     }
 
     /// The pass into `slot` failed: the slot is free again and the frame is a counted drop.
     pub fn pass_failed(&mut self, slot: usize) -> u64 {
         self.free.push(slot);
-        self.drop_one()
+        self.miss()
     }
 
     /// Queue `slot` as the newest frame, taking it out of `free` if it sat there idle.
@@ -192,12 +207,13 @@ impl Slots {
             self.free.retain(|&s| s != slot);
         }
         self.full.push_back((slot, qpc, seq));
+        self.unsent = false;
     }
 
-    /// Whether a composed frame is queued.
+    /// How many frames are queued for the encoder.
     #[must_use]
-    pub fn has_full(&self) -> bool {
-        !self.full.is_empty()
+    pub fn queued(&self) -> usize {
+        self.full.len()
     }
 
     /// The newest queued frame's source sequence: what a new session opens on.
@@ -217,10 +233,15 @@ impl Slots {
         }
     }
 
-    /// `slot` now holds the still picture at source `seq`: it becomes the stash and stays idle
-    /// in `free`. QPC 0: the drive stamps a re-encode with now.
+    /// `slot` now holds the still picture at source `seq`. One the encoder never took is queued:
+    /// no later compose would replace it on the client. Any other becomes the stash and stays
+    /// idle in `free`. QPC 0: the drive stamps it with now.
     pub fn retained(&mut self, slot: usize, seq: u64) {
-        self.stash = Some((slot, 0, seq));
+        if self.unsent {
+            self.queue(slot, 0, seq);
+        } else {
+            self.stash = Some((slot, 0, seq));
+        }
     }
 
     /// The encode thread starts (`true`: only the newest queued frame is kept) or stops
@@ -242,8 +263,8 @@ impl Slots {
 
     /// The oldest queued frame within `budget`, now the encoder's and the stash, after the
     /// frames past the budget are shed oldest first. With no budget the slots wait for credit,
-    /// but a held surface is shed: the drain worker must not wait on credit. Returns the frame,
-    /// the shed count and whether a hold ended.
+    /// but a held surface is shed: the drain worker must not wait on credit. That picture is then
+    /// [`Self::unsent`]. Returns the frame, the shed count and whether a hold ended.
     pub fn take_within(&mut self, budget: usize) -> (Option<Queued>, u64, bool) {
         let mut shed = 0;
         let mut unhold = false;
@@ -348,9 +369,12 @@ impl Slots {
         Some(self.drop_one())
     }
 
-    /// Give the hold up with the queue entry that names it. `true` when one was held.
+    /// Give the hold up with the queue entry that names it. `true` when one was held. An entry
+    /// still queued is a picture the encoder never took.
     fn unhold(&mut self) -> bool {
+        let queued = self.full.len();
         self.full.retain(|f| f.0 != DIRECT);
+        self.unsent |= self.full.len() != queued;
         core::mem::take(&mut self.held)
     }
 }
@@ -595,6 +619,57 @@ mod tests {
         let seqs: Vec<u64> = s.full.iter().map(|f| f.2).collect();
         assert_eq!(seqs, [1], "the queued slot stays");
         assert!(!s.held);
+    }
+
+    // Pins "fix(vdisplay/driver): send the last picture of a still desktop": a surface given up
+    // before the encoder took it is sent from the still copy, unless a newer frame came.
+    #[test]
+    fn a_still_picture_the_encoder_never_took_is_queued() {
+        // One keystroke, two composes a panel tick apart: the second finds no credit.
+        let mut s = live();
+        compose(&mut s, true, 1);
+        s.take_within(1);
+        s.release(DIRECT);
+        assert!(!s.unsent());
+        compose(&mut s, true, 2);
+        assert_eq!(s.take_within(0), (None, 1, true));
+        assert!(s.unsent());
+        let slot = s.still_slot().expect("a free slot");
+        s.retained(slot, 2);
+        assert!(!s.unsent());
+        assert_eq!(s.take_within(0).0, None, "it waits for credit");
+        assert_eq!(s.take_within(1).0, Some((slot, 0, 2)));
+        conserved(&s);
+        s.release(slot);
+        // The same picture again is only the stash.
+        s.retained(slot, 2);
+        assert_eq!(s.queued(), 0);
+
+        // In motion the next frame carries it.
+        compose(&mut s, true, 3);
+        s.take_within(0);
+        compose(&mut s, true, 4);
+        assert!(!s.unsent());
+        s.take_within(1);
+        s.release(DIRECT);
+
+        // A hold timeout leaves it unsent only where the encoder had not taken the surface.
+        compose(&mut s, true, 5);
+        s.hold_timed_out();
+        assert!(s.unsent());
+        compose(&mut s, true, 6);
+        s.take_within(1);
+        s.hold_timed_out();
+        assert!(!s.unsent());
+
+        // So does a frame that found no place.
+        let slot = match s.offer(|| false) {
+            Place::Slot { slot, .. } => slot,
+            other => panic!("a free slot, not {other:?}"),
+        };
+        s.pass_failed(slot);
+        assert!(s.unsent());
+        conserved(&s);
     }
 
     // Pins "feat(vdisplay/driver): ENCODE_CTL with detach on reset": a detached encoder's slots

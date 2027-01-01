@@ -119,19 +119,15 @@ final class PresetStore: ObservableObject {
         catalog.presets.removeAll { $0.id == id }
     }
 
-    /// How the delete warning counts what it is about to change: hosts bound to this preset and
-    /// pinned cards that will disappear.
-    func usage(of id: String) -> (bound: Int, pinned: Int) {
+    /// How the delete warning counts what it is about to change: hosts bound to this preset,
+    /// pinned cards that will disappear, and games that always stream with it.
+    func usage(of id: String) -> (bound: Int, pinned: Int, games: Int) {
         let hosts = Self.savedHosts()
         return (
             hosts.filter { $0.presetID == id }.count,
-            hosts.filter { ($0.pinnedPresetIDs ?? []).contains(id) }.count
+            hosts.filter { ($0.pinnedPresetIDs ?? []).contains(id) }.count,
+            hosts.gameCount(presetID: id)
         )
-    }
-
-    /// Whether a game on any host streams with this preset.
-    func usedByGame(_ id: String) -> Bool {
-        Self.savedHosts().contains { $0.gamePresets?.values.contains(id) == true }
     }
 
     /// Saved hosts straight from the shared store. The settings surface owns no `HostStore` — it

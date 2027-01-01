@@ -21,9 +21,7 @@ pub(super) const LAUNCHER_UI_STORES: &[&str] = &[];
 /// No command ⇒ nothing to launch; same `None` as an unknown id. Every Linux launch of a library
 /// title gets its command here, whichever session it then runs in.
 pub(super) fn launch_target(entry: GameEntry, game: GameRef) -> Option<LaunchTarget> {
-    let command = exec_recipe(&entry)
-        .map(|r| r.shell_command())
-        .or_else(|| entry.launch.as_ref().and_then(command_for))?;
+    let command = command_of(&entry)?;
     #[cfg(target_os = "linux")]
     let command = for_this_namespace(command);
     Some(LaunchTarget {
@@ -34,6 +32,14 @@ pub(super) fn launch_target(entry: GameEntry, game: GameRef) -> Option<LaunchTar
         own_workspace: entry.on_window.own_workspace(),
         on_window: entry.on_window,
     })
+}
+
+/// The command that starts `entry`, before [`for_this_namespace`]. An `exec` entry resolves
+/// against the installed manifest, which is on disk and needs no running plugin.
+fn command_of(entry: &GameEntry) -> Option<String> {
+    exec_recipe(entry)
+        .map(|r| r.shell_command())
+        .or_else(|| entry.launch.as_ref().and_then(command_for))
 }
 
 /// `command` as this host can run it. A made seat's document portal mounts in the namespace of
@@ -81,23 +87,15 @@ pub(super) fn launcher_ui_installed(value: &str) -> bool {
     true
 }
 
-/// Cheap "will this launch" bit for handshake routing. An `exec` entry resolves against the
-/// installed manifest, which is on disk and needs no running plugin.
-pub fn launch_is_resolvable(id: &str) -> bool {
-    let Some(entry) = find_game_for(&View::here(), id) else {
-        return false;
-    };
-    let Some(spec) = entry.launch.as_ref() else {
-        return false;
-    };
-    if matches!(spec.kind.as_str(), "exec" | "emulator") {
-        return exec_recipe(&entry).is_some();
-    }
-    command_for(spec).is_some()
+/// What a launch of the title `id` starts, for the route both planes pick before they resolve the
+/// launch. `None` when it starts nothing.
+pub fn launch_kind(id: &str) -> Option<crate::vdisplay::AppKind> {
+    let entry = find_game_for(&View::here(), id)?;
+    command_of(&entry).map(|command| crate::vdisplay::AppKind::of(&command))
 }
 
-/// Whether Steam runs the title `id`: its recipe is a Steam app id. Read as
-/// [`launch_is_resolvable`] reads, for the same handshake routing.
+/// Whether Steam runs the title `id`: its recipe is a Steam app id. Read as [`launch_kind`]
+/// reads, for the same handshake routing.
 #[cfg(target_os = "linux")]
 pub fn launch_is_steam_title(id: &str) -> bool {
     find_game_for(&View::here(), id)
@@ -602,6 +600,34 @@ mod tests {
             None
         );
     }
+    /// The route of a launch reads what its command starts: a Steam title and Big Picture run
+    /// under Steam, and every other store's title doesn't.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_titles_command_says_whether_steam_starts_it() {
+        use crate::vdisplay::AppKind::{self, *};
+        for (kind, value, starts) in [
+            ("steam_appid", "570", Some(SteamMode)),
+            ("steam_ui", "bigpicture", Some(SteamMode)),
+            ("steam_ui", "desktop", Some(SteamWindow)),
+            ("lutris_id", "42", Some(Other)),
+            (
+                "command",
+                "retroarch -L snes9x '/roms/a b.sfc'",
+                Some(Other),
+            ),
+            ("lutris_id", "no id", None),
+        ] {
+            let command = command_for(&LaunchSpec {
+                kind: kind.into(),
+                value: value.into(),
+                ..Default::default()
+            });
+            let found = command.as_deref().map(AppKind::of);
+            assert_eq!(found, starts, "{kind} {value}: {command:?}");
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn command_for_lutris_and_heroic_guards() {

@@ -183,7 +183,8 @@ struct HostActions {
     var screenPreset: BoundPreset?
     /// Writes the row's pick on the host; a row without one does nothing.
     var pickScreen: (ScreenRow) -> Void = { _ in }
-    /// Starts the host in VR; nil unless this Mac has seen a headset and the host offers VR.
+    /// Starts the host in VR; nil unless the host offers VR and this Mac has seen a headset, or this device
+    /// is a Vision Pro.
     var startVr: (() -> Void)?
     /// Makes this device a controller for the host; nil unless a paired host answers.
     var useAsController: (() -> Void)?
@@ -207,19 +208,23 @@ struct HostActionSurface {
     var screenRefused: (String) -> Void = { _ in }
     /// The link is on the clipboard: the surface says so, where it has a place to.
     var linkCopied: () -> Void = {}
-    /// Starts the host in VR (the Mac's `VrLauncher`); surfaces that can't leave it empty.
+    /// Starts the host in VR (`VrLauncher`, `VisionVrLauncher`); surfaces that can't leave it empty.
     var startVr: (PresetSelection) -> Void = { _ in }
     /// Starts a pad session with the host.
     var useAsController: () -> Void
 }
 
 extension HostActionSurface {
-    /// This surface with Start in VR on the Mac, and as it is elsewhere. `asking` is shown by the
-    /// surface's `VrGazeQuestion`.
+    /// This surface with Start in VR on the Mac and a Vision Pro, and as it is elsewhere. `asking` is shown
+    /// by the surface's `VrGazeQuestion`, on the Mac alone: visionOS tells no app where the wearer looks.
     @MainActor func startingVr(_ host: StoredHost, asking: Binding<VrGazeAsk?>) -> HostActionSurface {
         #if os(macOS)
         var surface = self
         surface.startVr = { VrLauncher.start(host, preset: $0, asking: asking) }
+        return surface
+        #elseif os(visionOS)
+        var surface = self
+        surface.startVr = { VisionVrLauncher.shared.start(host, preset: $0) }
         return surface
         #else
         self
@@ -233,7 +238,8 @@ extension HostActions {
     /// pick it streams; the pinned or bound preset's `host_screen` may decide it. `profiles` is how
     /// many profiles the host listed (`HostProfileStore`). Copy Link tells `surface` once it copied.
     /// Start in VR needs a Mac that has seen a headset (`VrStreamDriver.canStart`) and a host no
-    /// window dials or streams, and waits while this Mac is a controller for one.
+    /// window dials or streams, and waits while this Mac is a controller for one. On a Vision Pro
+    /// `VisionVrLauncher.canStart` decides.
     @MainActor init(
         host: StoredHost, pinned: StreamPreset?, online: Bool, store: HostStore,
         presets: [StreamPreset], power: [HostAction], screens: DisplayTargets?,
@@ -244,6 +250,8 @@ extension HostActions {
         #if os(macOS)
         let vrReady = VrStreamDriver.shared.canStart && !SessionModel.isStreaming(host.id)
             && SessionModel.controllerHost == nil
+        #elseif os(visionOS)
+        let vrReady = VisionVrLauncher.shared.canStart
         #else
         let vrReady = false
         #endif

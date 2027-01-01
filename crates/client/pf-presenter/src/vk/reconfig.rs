@@ -225,8 +225,16 @@ impl Presenter {
         let drm_card = self.knobs.drm_card.as_deref();
         let hint = || kmsdrm_swapchain_hint(drm_card);
         // SAFETY: the drains above: nothing in flight names the old swapchain.
-        let built =
-            unsafe { Targets::build(&self.device, &self.swap_d, &info, &self.overlay_pipe, hint) };
+        let built = unsafe {
+            Targets::build(
+                &self.device,
+                &self.mem_props,
+                &self.swap_d,
+                &info,
+                &self.overlay_pipe,
+                hint,
+            )
+        };
         // The create retired the old swapchain either way: the old targets go on a failure too.
         let (old, failed) = match built {
             Ok(new) => {
@@ -344,6 +352,12 @@ impl Presenter {
             flags |= super::timing_ext::SWAPCHAIN_FLAG;
         }
         let format = self.targets.format;
+        // TRANSFER_DST is clear + blit; COLOR_ATTACHMENT is the overlay, scale and direct
+        // passes. The PQ overlay pass copies the video it draws over out of the image.
+        let mut usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST;
+        if self.overlay_pipe.pq {
+            usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+        }
         vk::SwapchainCreateInfoKHR::default()
             .flags(flags)
             .surface(self.surface)
@@ -352,9 +366,7 @@ impl Presenter {
             .image_color_space(format.color_space)
             .image_extent(extent)
             .image_array_layers(1)
-            // TRANSFER_DST is clear + blit; COLOR_ATTACHMENT is the overlay, scale and
-            // direct passes.
-            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST)
+            .image_usage(usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(caps.current_transform)
             .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)

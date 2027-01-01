@@ -1,5 +1,6 @@
 //! Everything that swaps the pipeline under a running stream: a Gaming↔Desktop session switch,
-//! a client mode switch, a codec ask, content that turned HDR or SDR, a pointer the encoder
+//! a mirror set to another monitor, a client mode switch, a codec ask, content that turned HDR
+//! or SDR, a pointer the encoder
 //! can't draw, the Windows topology re-assert, capture loss, a source that changed size with no
 //! client Reconfigure, and a rate the encoder cannot take in place.
 //! Each site drains its ask into [`StreamState::rebuild`], the one performer: it plans the
@@ -8,9 +9,9 @@
 
 #[cfg(target_os = "linux")]
 use super::cursor::settle_portal_cursor;
-#[cfg(target_os = "linux")]
-use super::pipeline::reattach_pipeline;
 use super::pipeline::{build_pipeline, build_pipeline_with_retry, BuildRequest, Pipeline};
+#[cfg(target_os = "linux")]
+use super::pipeline::{display_mode_for, reattach_pipeline};
 use super::rebuild_plan::{
     self, Build, DisplayChange, Rate, RebuildAsk, RebuildFacts, RebuildPlan, Screens, Tell,
 };
@@ -200,6 +201,7 @@ impl StreamState {
             rate_kbps: self.live.bitrate_kbps,
             plan: self.plan,
             compositor: self.display.compositor,
+            mode_fixed: self.mode_fixed(),
             bitrate_auto: self.facts.terms.bitrate_auto(),
             pyrowave_max_kbps: self.facts.knobs.pyrowave_max_kbps,
             seen_reassert_gen: self.seen_reassert_gen,
@@ -212,6 +214,22 @@ impl StreamState {
             connect_caps: self.facts.terms.hello.video_caps,
             runs_exact: crate::native::handshake::runs_exact_rate,
         }
+    }
+
+    /// Whether the live display keeps its mode: its route does ([`mode_is_fixed`]), or its
+    /// gamescope is not this session's alone to move. Read before a capture is stopped for a
+    /// move that would be refused.
+    ///
+    /// [`mode_is_fixed`]: crate::native::caps::mode_is_fixed
+    fn mode_fixed(&self) -> bool {
+        let d = &self.display;
+        #[cfg(target_os = "linux")]
+        if d.compositor.output().is_the_game()
+            && self.live.lease.as_ref().is_some_and(|l| !l.moves_alone())
+        {
+            return true;
+        }
+        crate::native::caps::mode_is_fixed(Some(d.compositor), d.vd_params.route.as_ref())
     }
 
     /// Plan `ask` and perform it: prepare (snapshot what it changes, apply the display change),
@@ -311,6 +329,19 @@ impl StreamState {
                 }
                 prep.launch = sw.launch;
             }
+            RebuildAsk::Monitor(to) => {
+                tracing::info!(from = ?self.mirrored(), to = %to,
+                    "the streamed monitor moved — rebuilding on it");
+                let hdr = self.follow_monitor(&to, plan.intent.mode());
+                let route = self.display.vd_params.route.clone();
+                let hw_cursor = self.retarget_cursor_plan(self.display.compositor, route.as_ref());
+                prep.params = Some(crate::vdisplay::SessionParams {
+                    screen: Some(crate::vdisplay::policy::DisplayTarget::Monitor(to)),
+                    hdr,
+                    hw_cursor,
+                    ..self.display.vd_params.clone()
+                });
+            }
             RebuildAsk::Mode(asked) => {
                 let (new_mode, view) = (asked.mode(), plan.intent.view());
                 tracing::info!(?new_mode, ?view, "rebuilding pipeline for mode switch");
@@ -352,7 +383,8 @@ impl StreamState {
         }
         match plan.display.filter(|_| prep.refused.is_none()) {
             Some(DisplayChange::Switch(to)) => {
-                let route = crate::vdisplay::resolve_gamescope_route(to, false);
+                let own = crate::vdisplay::OwnGamescope::Never;
+                let route = crate::vdisplay::resolve_gamescope_route(to, own);
                 if to.settles_env() {
                     crate::vdisplay::settle_desktop_portal(to);
                 }
@@ -414,7 +446,8 @@ impl StreamState {
                     "the encoder draws no pointer — rebuilding with the compositor's in the picture"
                 );
             }
-            None => {}
+            // The ask carried the monitor into the request above.
+            Some(DisplayChange::Monitor) | None => {}
         }
         prep
     }
@@ -500,6 +533,26 @@ impl StreamState {
             .display_hdr
     }
 
+    /// [`Self::follow_to`] for a mirror on its way to the monitor `to`: the format rule reads
+    /// that monitor from here on.
+    fn follow_monitor(&mut self, to: &str, mode: punktfunk_core::Mode) -> bool {
+        self.facts.format_facts.mirrored = Some(to.to_owned());
+        if !self.facts.format_facts.follows || self.rebuild_facts().hold != Hold::Alone {
+            return self.display.vd_params.hdr;
+        }
+        self.resolve_live(self.plan.codec, mode).display_hdr
+    }
+
+    /// The connector of the monitor this session's display mirrors now.
+    pub(super) fn mirrored(&self) -> Option<String> {
+        if self.vr.is_some() || !self.display.vd.kind().mirrors() {
+            return None;
+        }
+        let wanted = self.display.vd_params.screen.clone();
+        let wanted = wanted.and_then(crate::vdisplay::policy::DisplayTarget::into_monitor);
+        wanted.or_else(|| self.facts.terms.mirrored().map(str::to_owned))
+    }
+
     /// The plan's build: in place first where it says, else its pipeline or encoder.
     fn build(
         &mut self,
@@ -515,6 +568,9 @@ impl StreamState {
                     vd: None,
                 });
             }
+            if self.end_on_game_exit() {
+                anyhow::bail!("resize a gamescope whose game exited");
+            }
         }
         match (&plan.build, plan.display) {
             // A VR test's buffers are no GPU's.
@@ -527,10 +583,21 @@ impl StreamState {
                 let pipe = self.build_after_loss(prep.keepalive.take())?;
                 Ok(Built::pipeline(pipe, None))
             }
-            (build, Some(DisplayChange::Switch(to))) => {
+            (build, Some(change @ (DisplayChange::Switch(_) | DisplayChange::Monitor))) => {
                 let client = prep.params.as_ref().unwrap_or(&self.display.vd_params);
-                let mut vd =
-                    crate::vdisplay::open_for(to, client.client_fp, client.screen.clone())?;
+                let (who, screen) = (client.client_fp, client.screen.clone());
+                let mut vd = match change {
+                    DisplayChange::Switch(to) => crate::vdisplay::open_for(to, who, screen)?,
+                    _ => {
+                        let monitor = crate::vdisplay::policy::DisplayTarget::into_monitor;
+                        let to = screen
+                            .and_then(monitor)
+                            .context("the ask names no monitor")?;
+                        let from = self.mirrored().context("the session mirrors no monitor")?;
+                        let c = self.display.compositor;
+                        crate::vdisplay::open_monitor(c, who, &from, &to)?
+                    }
+                };
                 let params = crate::vdisplay::SessionParams {
                     launch: prep.launch.take(),
                     ..prep
@@ -657,8 +724,44 @@ impl StreamState {
         Some((next, rate_kbps))
     }
 
-    /// Only a Windows IDD-push display is mode-set in place.
-    #[cfg(not(target_os = "windows"))]
+    /// Move the gamescope this session streams to the plan's mode, then attach the capture
+    /// again. The running capture stops first: gamescope's node feeds one link, and changes
+    /// size here. One that refuses the mode is captured at the mode it has, which the commit
+    /// tells the client. `None` = no picture came back, and the plan's build runs.
+    #[cfg(target_os = "linux")]
+    fn in_place(&mut self, plan: &RebuildPlan, trace: &Trace) -> Option<(Next, u32)> {
+        let mut lease = self.live.lease.clone()?;
+        let keepalive = self.live.capturer.feed()?.take_keepalive()?;
+        let params = &self.display.vd_params;
+        let vd = &mut self.display.vd;
+        let mode = display_mode_for(plan.intent.mode(), vd.kind());
+        let (who, glass) = (params.client_fp, params.glass());
+        let moved =
+            crate::vdisplay::registry::resize_live(&mut **vd, lease.pool_gen(), mode, who, glass);
+        let (mut intent, mut rate_kbps) = (self.live.geometry.intent(), self.live.bitrate_kbps);
+        match moved {
+            Some(mhz) => {
+                trace.mark("display_resized");
+                lease = lease.moved_to(mode, mhz);
+                (intent, rate_kbps) = (plan.intent, plan.rate_kbps);
+            }
+            None => tracing::warn!(?mode, "gamescope kept its mode"),
+        }
+        let req = self.build_request(intent, rate_kbps);
+        match reattach_pipeline(&mut self.display.vd, lease, keepalive, &req) {
+            Ok(pipe) => {
+                let rate_kbps = pipe.bitrate_kbps;
+                Some((Next::Pipeline(pipe), rate_kbps))
+            }
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "no picture after the resize");
+                None
+            }
+        }
+    }
+
+    /// Nothing is moved in place here.
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     fn in_place(&mut self, _plan: &RebuildPlan, _trace: &Trace) -> Option<(Next, u32)> {
         None
     }
@@ -701,10 +804,6 @@ impl StreamState {
         if moved_or_rerouted || reopened {
             let d = &self.display;
             let mirrors = d.vd.kind().mirrors();
-            // A monitor wanted, else the main display a macOS session without its own streams.
-            let wanted = d.vd_params.screen.clone();
-            let wanted = wanted.and_then(crate::vdisplay::policy::DisplayTarget::into_monitor);
-            let monitor = wanted.or_else(|| self.facts.terms.mirrored().map(str::to_owned));
             let route = d.vd_params.route.as_ref();
             crate::vdisplay::admission::publish_display(
                 self.facts.life.stop_flag(),
@@ -712,7 +811,7 @@ impl StreamState {
                 crate::vdisplay::GamescopeRoute::captured(route, mirrors),
                 d.vd_params.hdr,
                 format,
-                monitor.filter(|_| mirrors),
+                self.mirrored(),
             );
         }
         if e.input {
@@ -775,7 +874,8 @@ impl StreamState {
     /// follows it hears of the pen and the touchpad once the compositor said it reads them.
     fn tell_caps(&self) {
         let compositor = Some(self.display.compositor);
-        let caps = crate::native::caps::LiveCaps::on(compositor, self.plan.cursor_forward);
+        let route = self.display.vd_params.route.as_ref();
+        let caps = crate::native::caps::LiveCaps::on(compositor, route, self.plan.cursor_forward);
         self.ends.caps.send(caps);
         #[cfg(target_os = "linux")]
         if self.facts.terms.follows_caps {
@@ -840,6 +940,51 @@ impl StreamState {
 /// Every rebuild site but the rate's ([`StreamState::on_bitrate_request`]): each drains its ask
 /// and hands it to [`StreamState::rebuild`].
 impl StreamState {
+    /// Follow the monitor this mirror is set to, once [`crate::vdisplay::screen_news`] says it
+    /// may have moved: rebuild on the one policy names since, or the one the stream it shares
+    /// moved to. A monitor that does not open keeps the stream where it is, and the next news
+    /// asks again.
+    pub(super) fn on_screen_news(&mut self) {
+        let news = crate::vdisplay::screen_news();
+        if self
+            .followed
+            .as_ref()
+            .is_some_and(|(seen, _)| *seen == news)
+        {
+            return;
+        }
+        let client = self.display.vd_params.client_fp;
+        let may_choose = crate::session_status::may_choose_screen(self.live_session.id);
+        let stop = self.facts.life.stop_flag();
+        let now = crate::vdisplay::Followed::now(client, may_choose, stop);
+        let Some((_, was)) = self.followed.replace((news, now.clone())) else {
+            return;
+        };
+        let Some(mirrored) = self.mirrored() else {
+            return;
+        };
+        let fp = crate::vdisplay::policy::fp_hex(client);
+        let shares = crate::vdisplay::policy::prefs()
+            .get()
+            .shares_monitor(fp.as_deref());
+        let Some(to) = was.moved(&now, shares, &mirrored) else {
+            return;
+        };
+        match self.rebuild(RebuildAsk::Monitor(to.clone())) {
+            Ok(Rebuilt::Built) => {
+                tracing::info!(from = %mirrored, to = %to, "streamed monitor switched");
+            }
+            Ok(Rebuilt::Unchanged) => {}
+            Ok(Rebuilt::Kept(e)) | Err(e) => {
+                tracing::warn!(from = %mirrored, to = %to, error = %format!("{e:#}"),
+                    "the stream stays on its monitor — the other one did not open");
+                // The policy write or the open aimed absolute input at the other monitor.
+                crate::vdisplay::aim_input_at(self.display.compositor, &mirrored);
+                self.followed = Some((news, was));
+            }
+        }
+    }
+
     /// Follow the latest session switch, the watcher's or the seat's: rebuild the backend in
     /// place, with the session's display request, the switch's launch and the cursor plan of the
     /// compositor it switches to, and keep streaming. A launched game the old session takes
@@ -889,22 +1034,33 @@ impl StreamState {
         }
     }
 
-    /// The client's latest accepted mode and view: in place on Windows IDD-push, else a full
-    /// rebuild; a new view alone reopens the encoder; the mode and view the session already runs
-    /// rebuild nothing. A failed rebuild stays on what runs and tells the client so. PyroWave
-    /// re-resolves its pin for the new picture. What the asks say of the glass goes into the
-    /// session's parameters first, so the rebuild's acquire hands the display that glass.
-    pub(super) fn on_mode_switch(&mut self) {
+    /// The client's latest accepted mode and view: in place on Windows IDD-push and gamescope,
+    /// else a full rebuild; a new view alone reopens the encoder; the mode and view the session
+    /// already runs rebuild nothing. A failed rebuild stays on what runs and tells the client
+    /// so; `Err` is a gamescope whose capture did not come back up. PyroWave re-resolves its pin
+    /// for the new picture. What the asks say of the glass goes into the session's parameters
+    /// first, so the rebuild hands the display that glass.
+    pub(super) fn on_mode_switch(&mut self) -> Result<()> {
         let Some(asked) = self.ends.reconfig.try_iter().last() else {
-            return;
+            return Ok(());
         };
         let params = &mut self.display.vd_params;
         crate::native::wiring::SizesOnGlass::settle(self.ends.glass.try_iter(), params);
         let new_mode = asked.mode();
-        if let Ok(Rebuilt::Kept(e)) | Err(e) = self.rebuild(RebuildAsk::Mode(asked)) {
+        // Held until the new mode is published: a join in between reads neither.
+        let moves = self.display.compositor.output().is_the_game();
+        let _claim =
+            moves.then(|| crate::vdisplay::admission::move_format(self.facts.life.stop_flag()));
+        let rebuilt = self.rebuild(RebuildAsk::Mode(asked));
+        // The game quit during the resize, or the client left.
+        if self.facts.life.stopping() {
+            return Ok(());
+        }
+        if let Rebuilt::Kept(e) = rebuilt.context("capture gamescope again after a resize")? {
             tracing::warn!(error = %format!("{e:#}"), ?new_mode,
                 "mode-switch rebuild failed — staying on the current mode");
         }
+        Ok(())
     }
 
     /// The client's codec or HDR ask, vetted by the control task: rebuild at the current mode
@@ -1170,7 +1326,8 @@ impl StreamState {
             return;
         };
         crate::vdisplay::apply_session_env(&active);
-        let rebuilt_route = crate::vdisplay::resolve_gamescope_route(c, false);
+        let rebuilt_route =
+            crate::vdisplay::resolve_gamescope_route(c, crate::vdisplay::OwnGamescope::Never);
         let mut reopened = false;
         if c != self.display.compositor {
             if c.settles_env() {
@@ -1270,7 +1427,7 @@ pub(crate) mod tests {
                 f.st.ends.reconfig = rx;
                 tx.send(ask(f.st.live.geometry.intent().mode(), None))
                     .expect("the loop's end is open");
-                f.st.on_mode_switch();
+                f.st.on_mode_switch().expect("the stream goes on");
             },
             gap: Some(false),
             corrects: true,
@@ -1284,7 +1441,7 @@ pub(crate) mod tests {
                 let (tx, rx) = std::sync::mpsc::channel();
                 f.st.ends.reconfig = rx;
                 tx.send(ask(wide(), None)).expect("the loop's end is open");
-                f.st.on_mode_switch();
+                f.st.on_mode_switch().expect("the stream goes on");
             },
             gap: Some(true),
             corrects: true,
@@ -3075,6 +3232,52 @@ pub(crate) mod tests {
         }
     }
 
+    /// A mirror set to another monitor opens on that monitor from then on, the format rule reads
+    /// it, and the next joiner is told. A build that fails leaves all three as they were.
+    #[test]
+    fn a_monitor_rebuild_moves_the_request_and_a_failed_one_keeps_it() {
+        use crate::vdisplay::{admission, policy::DisplayTarget, DisplayKind};
+        struct Mirror;
+        impl crate::vdisplay::VirtualDisplay for Mirror {
+            fn kind(&self) -> DisplayKind {
+                DisplayKind::Mirror(crate::vdisplay::Compositor::Kwin)
+            }
+            fn create(
+                &mut self,
+                _: &crate::vdisplay::Screen,
+            ) -> Result<crate::vdisplay::VirtualOutput> {
+                anyhow::bail!("the test opens no display")
+            }
+        }
+        let mut f = super::super::swap::tests::fake();
+        f.st.display.vd = Box::new(Mirror);
+        f.st.display.vd_params.screen = Some(DisplayTarget::Monitor("DP-1".into()));
+        f.st.facts.format_facts.mirrored = Some("DP-1".into());
+        let stop = f.st.facts.life.stop_flag().clone();
+        let at = (SMALL.0, SMALL.1, 60);
+        let _row = admission::register(None, at, stop, "o".into(), Default::default(), None);
+        let move_to_dp2 = |f: &mut Session, built: Script| {
+            let ask = RebuildAsk::Monitor("DP-2".into());
+            let plan = rebuild_plan::plan(&ask, &f.st.rebuild_facts()).expect("a rebuild");
+            f.st.perform(plan, ask, |_, plan, _, _| {
+                let built = script(built, plan, &Arc::default())?;
+                let vd = Some(Box::new(Mirror) as Box<_>);
+                Ok(Built { vd, ..built })
+            })
+        };
+        let runs = |f: &Session| (f.st.mirrored(), f.st.facts.format_facts.mirrored.clone());
+
+        let kept = move_to_dp2(&mut f, Script::Fails);
+        assert!(matches!(kept, Ok(Rebuilt::Kept(_))), "the stream goes on");
+        assert_eq!(runs(&f), (Some("DP-1".into()), Some("DP-1".into())));
+
+        let built = move_to_dp2(&mut f, Script::Pipeline(SMALL, 20_000));
+        assert!(matches!(built, Ok(Rebuilt::Built)));
+        assert_eq!(runs(&f), (Some("DP-2".into()), Some("DP-2".into())));
+        let (_, read) = admission::join_target(&Arc::default()).expect("the owner's row");
+        assert_eq!(read.screen(), DisplayTarget::Monitor("DP-2".into()));
+    }
+
     /// A mode ask whose picture changed size on the glass makes that the display's size, the
     /// newest one winning, and glass of no known size clears it. The monitor's size goes the
     /// same way, by itself. Any other ask leaves the sizes the session holds.
@@ -3091,7 +3294,7 @@ pub(crate) mod tests {
                 mm_tx.send(s).expect("the loop's end is open");
             }
             tx.send(ask(wide(), None)).expect("the loop's end is open");
-            f.st.on_mode_switch();
+            f.st.on_mode_switch().expect("the stream goes on");
             let p = &f.st.display.vd_params;
             (p.display_mm, p.monitor_mm)
         };
@@ -3128,7 +3331,7 @@ pub(crate) mod tests {
         };
         mm_tx.send(sizes).expect("the loop's end is open");
         tx.send(ask(wide(), None)).expect("the loop's end is open");
-        f.st.on_mode_switch();
+        f.st.on_mode_switch().expect("the stream goes on");
         let asks = f.display.lock().unwrap();
         assert!(asks.creates > 0, "the rebuild reached the display");
         let glass = crate::vdisplay::Glass {

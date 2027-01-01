@@ -192,5 +192,9 @@
 	"desktop_shortcut_description": "Stream from {label}",
 	"desktop_session_identity_failed": "Couldn't load this device's identity",
 	"desktop_session_settings_failed": "Couldn't load this stream's settings",
-	"desktop_session_unlock_failed": "Couldn't pass the profile's sign-in to the stream"
+	"desktop_session_unlock_failed": "Couldn't pass the profile's sign-in to the stream",
+	"desktop_nvidia_flatpak_title": "Can't use your NVIDIA graphics card",
+	"desktop_nvidia_flatpak_body": "Flatpak has no copy of your NVIDIA driver ({version}), so streams will be slow or won't start. Run “{command}” in a terminal, then open Punktfunk again.",
+	"desktop_nvidia_flatpak_later_hint": "If the command finds no update, the copy isn't ready yet. Try again tomorrow.",
+	"desktop_nvidia_flatpak_copy": "Copy command"
 }

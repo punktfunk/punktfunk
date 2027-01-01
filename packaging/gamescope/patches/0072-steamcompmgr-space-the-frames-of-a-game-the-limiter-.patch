@@ -1,0 +1,286 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Wed, 30 Dec 2026 23:30:00 +0100
+Subject: [PATCH] steamcompmgr: space the frames of a game the limiter paces
+
+Since 0059 the frame limiter paces a game where its frame starts, and the
+compositor latches the commit when it arrives. A frame is ready one render
+time after its start. With no refresh grid, as on a headless output with
+adaptive sync, it is shown then, so a render time that varies from frame
+to frame shows as uneven frames. 7 to 15 ms at a 60 fps limit gives
+intervals of 8 to 25 ms.
+
+The layer now tells the compositor when a paced frame is due: one cycle
+after the limiter let it start, which is the last present's release, or
+the release of the present the game waited for. It rides on a present
+timing request with a new flag. The compositor measures how long before
+that time each frame is ready, and latches a frame no sooner than the
+eighth latest of the last 64 were. A steady game is held a fraction of a
+millisecond. A slow frame now and then goes out late and holds no other
+back. No latch falls in the last eighth of the cycle, so a game that
+waits for presentation still starts its next frame on time, and no frame
+waits a cycle. A frame that is not ready when it is due sends nothing and
+is latched on arrival.
+
+On a refresh grid the display spaces the frames and the request is
+ignored. A compositor without the flag ignores the request on a swapchain
+without present timing, and the layer sends it on no other.
+---
+ layer/VkLayer_FROG_gamescope_wsi.cpp | 29 +++++++++++++---
+ protocol/gamescope-swapchain.xml     |  6 ++++
+ src/Utils/PresentTiming.h            | 50 ++++++++++++++++++++++++++++
+ src/WaylandServer/SwapchainTiming.h  |  3 ++
+ src/steamcompmgr.cpp                 |  8 +++++
+ src/wlserver.cpp                     |  5 ++-
+ 6 files changed, 95 insertions(+), 6 deletions(-)
+
+diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope_wsi.cpp
+index bfd271e6..cf51894f 100644
+--- a/layer/VkLayer_FROG_gamescope_wsi.cpp
++++ b/layer/VkLayer_FROG_gamescope_wsi.cpp
+@@ -835,6 +835,10 @@ namespace GamescopeWSILayer {
+     uint64_t presents = 0;
+     // `presents` at the last vkWaitForPresent call, zero before the first.
+     uint64_t waitedAt = 0;
++    // The release of the present the last vkWaitForPresent call waited for: where the limiter
++    // lets the game start its next frame. Zero for a call that timed out before it, and once
++    // a present has taken it.
++    uint64_t waitedFor = 0;
+     std::array<std::pair<uint64_t, uint64_t>, 8> ids = {}; // present id, its release
+   };
+ 
+@@ -875,15 +879,20 @@ namespace GamescopeWSILayer {
+   // zero. A game that waits for presentation is held in that wait instead, so its own frame
+   // queue stays empty. A wait that holds nothing, a poll or a present the ring has dropped,
+   // lets the clock run ahead, and then the present call sleeps off what is over the lead.
+-  static uint64_t takePresentRelease(GamescopeSwapchainData& swapchain, uint64_t presentId) {
++  // `due` gets the time one cycle after the limiter let this frame start: the release its wait
++  // was for, or the last present's. Zero for a frame that is not ready by then.
++  static uint64_t takePresentRelease(GamescopeSwapchainData& swapchain, uint64_t presentId, uint64_t *due = nullptr) {
+     PresentPace& pace = *swapchain.pace;
+     std::lock_guard lock(pace.mutex);
+     const uint64_t now = getTimeMonotonic();
+-    pace.release = std::max(now, pace.release + swapchain.refreshCycle);
+     pace.presents++;
++    const bool waits = pace.waitedAt && pace.presents - pace.waitedAt <= 4;
++    const uint64_t start = waits ? std::exchange(pace.waitedFor, 0) : pace.release;
++    if (due)
++      *due = start && now <= start + swapchain.refreshCycle ? start + swapchain.refreshCycle : 0;
++    pace.release = std::max(now, pace.release + swapchain.refreshCycle);
+     if (presentId)
+       pace.ids[pace.presents % pace.ids.size()] = { presentId, pace.release };
+-    const bool waits = pace.waitedAt && pace.presents - pace.waitedAt <= 4;
+     if (!waits)
+       return pace.release;
+     const uint64_t lead = s_maxPaceLead * swapchain.refreshCycle;
+@@ -895,6 +904,7 @@ namespace GamescopeWSILayer {
+     if (result != VK_SUCCESS)
+       return result;
+     uint64_t release = 0;
++    const uint64_t deadline = timeout > UINT64_MAX - start ? UINT64_MAX : start + timeout;
+     if (auto gamescopeSwapchain = gamescopeSwapchains.find(swapchain)) {
+       PresentPace& pace = *gamescopeSwapchain->pace;
+       std::lock_guard lock(pace.mutex);
+@@ -903,11 +913,11 @@ namespace GamescopeWSILayer {
+         if (id == presentId)
+           release = idRelease;
+       }
++      pace.waitedFor = release <= deadline ? release : 0;
+     }
+     if (!release)
+       return result;
+     // The swapchain may be gone after the sleep.
+-    const uint64_t deadline = timeout > UINT64_MAX - start ? UINT64_MAX : start + timeout;
+     sleepUntilMonotonic(std::min(release, deadline));
+     return release <= deadline ? VK_SUCCESS : VK_TIMEOUT;
+   }
+@@ -2381,7 +2391,16 @@ namespace GamescopeWSILayer {
+             // The limiter paces the game here, so the compositor latches each commit on arrival.
+             if (forceFifo) {
+               presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+-              presentRelease = std::max(presentRelease, takePresentRelease(*gamescopeSwapchain, presentId(i)));
++              uint64_t due = 0;
++              presentRelease = std::max(presentRelease, takePresentRelease(*gamescopeSwapchain, presentId(i), &due));
++              // The compositor spaces its latches from this time. Not on a swapchain with
++              // present timing: a compositor that does not know the flag would hold each frame
++              // until then, and ignores the request on any other swapchain.
++              const bool appTimes = gamescopeSwapchain->presentTimingEnabled || (pPresentTimes && pPresentTimes->pTimes);
++              if (due && !appTimes && gamescope_swapchain_get_version(gamescopeSwapchain->object) >= GAMESCOPE_SWAPCHAIN_SET_PRESENT_TIMING_SINCE_VERSION) {
++                gamescope_swapchain_set_present_timing(gamescopeSwapchain->object, 0, 1, due >> 32, uint32_t(due),
++                  GAMESCOPE_SWAPCHAIN_PRESENT_TIMING_FLAGS_PACED_FRAME);
++              }
+             }
+             gamescope_swapchain_set_present_mode(gamescopeSwapchain->object, uint32_t(presentMode));
+           }
+diff --git a/protocol/gamescope-swapchain.xml b/protocol/gamescope-swapchain.xml
+index 48c2dbaa..57e805bb 100644
+--- a/protocol/gamescope-swapchain.xml
++++ b/protocol/gamescope-swapchain.xml
+@@ -209,6 +209,7 @@
+     <enum name="present_timing_flags" bitfield="true" since="2">
+       <entry name="relative" value="1" summary="target is a duration after this swapchain's previous expected scanout"/>
+       <entry name="nearest_refresh_cycle" value="2" summary="allow presentation less than half an effective refresh cycle early"/>
++      <entry name="paced_frame" value="0x80000000" summary="target is one frame limiter cycle after the limiter let this frame start, and the compositor chooses the time"/>
+     </enum>
+ 
+     <request name="set_present_timing" since="2">
+@@ -223,6 +224,11 @@
+         including one that recommits the current buffer. Replacing an armed
+         serial reports the old serial as dropped. A zero serial clears any
+         armed request and is never reported.
++
++        With paced_frame the request is accepted on every swapchain and is
++        never reported. The target is one frame limiter cycle after the
++        limiter let the game start this frame. A compositor that latches on
++        arrival spaces such frames from it.
+       </description>
+       <arg name="serial_hi" type="uint" summary="high part of the client timing serial"/>
+       <arg name="serial_lo" type="uint" summary="low part of the client timing serial"/>
+diff --git a/src/Utils/PresentTiming.h b/src/Utils/PresentTiming.h
+index 350b8638..c59bb589 100644
+--- a/src/Utils/PresentTiming.h
++++ b/src/Utils/PresentTiming.h
+@@ -1,13 +1,19 @@
+ #pragma once
+ 
+ #include <algorithm>
++#include <array>
++#include <cstddef>
+ #include <cstdint>
++#include <functional>
+ #include <optional>
++#include <utility>
+ 
+ namespace gamescope
+ {
+     constexpr uint32_t k_uPresentTimingRelative = 1;
+     constexpr uint32_t k_uPresentTimingNearest = 2;
++    // The target is one limiter cycle after the limiter let the frame start, from the WSI layer.
++    constexpr uint32_t k_uPresentTimingPaced = 1u << 31;
+ 
+     inline uint64_t SaturatingPresentAdd( uint64_t a, uint64_t b )
+     {
+@@ -63,6 +69,50 @@ namespace gamescope
+         return std::max( SaturatingPresentAdd( now, offset ), SaturatingPresentAdd( last, interval ) );
+     }
+ 
++    // Spaces the latches of a game that the frame limiter paces at its frame start. Such a frame
++    // is ready one render time after its start, and with no refresh grid it would be shown
++    // then: a render time that varies shows as uneven frames. Each frame is latched a fixed
++    // time from its start instead, as late as the latest of recent frames were ready.
++    struct PacedLatch
++    {
++        // 64 frames is a second at 60 fps: long enough to know the spread, short enough to
++        // follow a scene. No target before 16.
++        static constexpr size_t k_nWindow = 64;
++        static constexpr size_t k_nNeed = 16;
++        // The frames of a window that may be later than the latch. A slow frame now and then
++        // goes out late and holds no other back; from one in eight on, they set the latch.
++        static constexpr size_t k_nLate = 8;
++        // The part of a cycle before `due` that no latch enters. A game that waits for
++        // presentation starts its next frame at `due`, and must see this one shown by then.
++        static constexpr uint64_t k_nGuard = 8;
++
++        // When recent frames were first seen ready, each from its `due`.
++        std::array<int64_t, k_nWindow> ready = {};
++        size_t count = 0;
++        uint64_t cycle = 0;
++
++        // The time to latch a frame at, or zero for no hold. `due` is one limiter cycle after
++        // the frame's start, `now` when the frame is first seen ready, `limit` the limiter's
++        // cycle. A frame waits less than one cycle.
++        uint64_t Target( uint64_t due, uint64_t now, uint64_t limit )
++        {
++            if ( std::exchange( cycle, limit ) != limit )
++                count = 0;
++            uint64_t target = 0;
++            const size_t n = std::min( count, k_nWindow );
++            if ( n >= k_nNeed )
++            {
++                auto sorted = ready;
++                const auto late = sorted.begin() + ( k_nLate - 1 );
++                std::nth_element( sorted.begin(), late, sorted.begin() + n, std::greater<>() );
++                const int64_t at = int64_t( due ) + std::min( *late, -int64_t( limit / k_nGuard ) );
++                target = std::min( uint64_t( std::max<int64_t>( at, 0 ) ), SaturatingPresentAdd( now, limit ) );
++            }
++            ready[ count++ % k_nWindow ] = int64_t( now ) - int64_t( due );
++            return target;
++        }
++    };
++
+     // A hold was predicted before its pass ran, so a wake already due must still fire to re-predict.
+     inline std::optional<uint64_t> PresentTargetWake( uint64_t target, uint64_t offset )
+     {
+diff --git a/src/WaylandServer/SwapchainTiming.h b/src/WaylandServer/SwapchainTiming.h
+index 429dfca6..7a7d841c 100644
+--- a/src/WaylandServer/SwapchainTiming.h
++++ b/src/WaylandServer/SwapchainTiming.h
+@@ -2,6 +2,7 @@
+ 
+ #include <cstdint>
+ #include "gamescope-swapchain-protocol.h"
++#include "../Utils/PresentTiming.h"
+ 
+ namespace gamescope
+ {
+@@ -13,6 +14,8 @@ namespace gamescope
+ 		uint64_t last_expected_present_time = 0;
+ 		// Vblank spacing of the grid that prediction sits on, zero under VRR. steamcompmgr only.
+ 		uint64_t last_expected_refresh_grid = 0;
++		// When this swapchain's paced frames were ready. steamcompmgr only.
++		PacedLatch paced_latch;
+ 		const bool timing_events = false;
+ 
+ 		bool SendPresentTiming( uint64_t serial, uint64_t queueEnd, uint64_t dequeued, uint64_t pixelOut ) const
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index 1b59f88f..900dfb06 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -9211,6 +9211,10 @@ static bool hold_done_commit( CommitDoneEntry_t &entry, steamcompmgr_win_t *w, c
+ 	{
+ 		entry.earliestPresentTime = predicted;
+ 		entry.earliestLatchTime = now;
++		// On a refresh grid the display spaces the frames, and a hold would cost a refresh.
++		if ( entry.timingFlags & gamescope::k_uPresentTimingPaced )
++			entry.desiredPresentTime = entry.route && !s_PredictedRefreshGrid
++				? entry.route->paced_latch.Target( entry.desiredPresentTime, now, window_refresh_cycle( w ) ) : 0;
+ 		entry.presentAnchor = entry.timingFlags & gamescope::k_uPresentTimingRelative && entry.route
+ 			? entry.route->last_expected_present_time : 0;
+ 		entry.presentAnchorGrid = entry.presentAnchor ? entry.route->last_expected_refresh_grid : 0;
+@@ -9221,6 +9225,10 @@ static bool hold_done_commit( CommitDoneEntry_t &entry, steamcompmgr_win_t *w, c
+ 	// Only FIFO is paced by the limiter, mailbox frames can land on any vblank.
+ 	const uint64_t cycle = entry.fifo ? window_refresh_cycle( w ) : g_SteamCompMgrAppRefreshCycle;
+ 	uint64_t target = gamescope::PresentTargetThreshold( entry.desiredPresentTime, entry.timingFlags, cycle );
++	// A paced frame's target is a latch time. The wake offset moves with the compositor's own
++	// submit time, so it is added here, where the prediction and the wake below use the same one.
++	if ( target && entry.timingFlags & gamescope::k_uPresentTimingPaced )
++		target += GetVBlankTimer().VRRWakeupOffset();
+ 	if ( gamescope::PresentTargetReached( target, predicted, entry.presentAnchor, entry.presentAnchorGrid, s_PredictedRefreshGrid ) )
+ 		return false;
+ 
+diff --git a/src/wlserver.cpp b/src/wlserver.cpp
+index 8045c192..480b972b 100644
+--- a/src/wlserver.cpp
++++ b/src/wlserver.cpp
+@@ -1124,6 +1124,7 @@ static void gamescope_swapchain_destroy_co( struct wl_resource *resource )
+ 
+ static_assert( gamescope::k_uPresentTimingRelative == GAMESCOPE_SWAPCHAIN_PRESENT_TIMING_FLAGS_RELATIVE );
+ static_assert( gamescope::k_uPresentTimingNearest == GAMESCOPE_SWAPCHAIN_PRESENT_TIMING_FLAGS_NEAREST_REFRESH_CYCLE );
++static_assert( gamescope::k_uPresentTimingPaced == GAMESCOPE_SWAPCHAIN_PRESENT_TIMING_FLAGS_PACED_FRAME );
+ 
+ 
+ static void gamescope_swapchain_handle_resource_destroy( struct wl_resource *resource )
+@@ -1266,7 +1267,9 @@ static void gamescope_swapchain_set_present_timing( struct wl_client *client, st
+ 	uint32_t serial_hi, uint32_t serial_lo, uint32_t target_hi, uint32_t target_lo, uint32_t flags )
+ {
+ 	auto route = s_PresentTimingRoutes.find( resource );
+-	if ( route == s_PresentTimingRoutes.end() || !route->second->timing_events )
++	// A frame the limiter paced needs no timing events: it is never reported.
++	const bool paced = flags & gamescope::k_uPresentTimingPaced;
++	if ( route == s_PresentTimingRoutes.end() || ( !route->second->timing_events && !paced ) )
+ 		return;
+ 	auto *info = static_cast<wlserver_wl_surface_info *>( wl_resource_get_user_data( resource ) );
+ 	if ( info )
+-- 
+2.54.0 (Apple Git-157)
+

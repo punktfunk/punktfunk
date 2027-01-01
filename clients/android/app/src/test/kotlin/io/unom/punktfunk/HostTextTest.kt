@@ -95,6 +95,15 @@ class HostTextTest {
         assertEquals("Quit Quail first.", InstallOutcome.fromReply(409, refused.apiError).notice(InstallAction.Remove, "Quail").words(res))
     }
 
+    /** What the device that lost its stream is told, in the shape the typed close crosses in. */
+    @Test
+    fun aTakeoverNamesTheDeviceThatTookOver() {
+        val said = """{"id":"close_taken_over_by","message":"Living room TV took over this profile.",""" +
+            """"params":{"device":"Living room TV"}}"""
+        assertEquals("Living room TV took over this profile.", HostText.message(said)!!.words(res))
+        assertEquals(R.string.reject_taken_over, ConnectErrors.connectMessage("taken-over", requestAccess = false))
+    }
+
     /** A seat line the host names reads as its message; the supervisor's own text stays as sent. */
     @Test
     fun aSeatLineIsWordedByItsId() {
@@ -166,7 +175,7 @@ class HostTextTest {
             "not-armed", "bound-other", "rate-limited", "identity-required", "denied", "approval-timeout",
             "superseded", "wire-version", "busy", "setup-failed", "access-expired", "launch-not-permitted",
             "host-power", "profile-unknown", "no-seat", "seat-occupied", "seat-unavailable", "profile-locked",
-            "pair-again", "host-needs-update",
+            "pair-again", "host-needs-update", "taken-over",
         )
         for (token in tokens) {
             val id = ConnectErrors.connectMessage(token, requestAccess = false)

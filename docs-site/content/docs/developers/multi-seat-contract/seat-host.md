@@ -20,6 +20,7 @@ A host decides its role once, from the environment and `--door`, in `pf_paths::s
 | Console host | None of the variables below | The machine's own, under its display settings |
 | Door | `serve --door`, without `PUNKTFUNK_SEAT_SESSION` | None: it never streams |
 | Contract seat | `PUNKTFUNK_SEAT_SESSION=1` | One virtual screen, under the seat contract below |
+| Person's row, at the desk | `PUNKTFUNK_SEAT_SESSION=1` and `PUNKTFUNK_SEAT_DESK=1` | The login that the person has [open at the desk](/docs/developers/multi-seat-contract/own-account#the-monitor-wins), on one virtual screen under the seat contract below. Game Mode and the gamescope session are the login's own |
 | Owner's row, at the desk | `PUNKTFUNK_SEAT_SESSION=1` and `PUNKTFUNK_SEAT_OWNER=1` | The owner's own, under the owner's display settings |
 | Owner's row, headless | Those two and `PUNKTFUNK_SEAT_HEADLESS=1` | A session with no monitor, whose Game Mode the host starts. The stream's screen is the only one, whatever the owner's display settings say about monitors |
 
@@ -32,9 +33,10 @@ one virtual screen, at the resolution and refresh rate of the device that plays 
 
 - The seat host never mirrors a real monitor, keeps one lit, powers one off or disables one in
   Device Manager. It never starts a game in a session separate from the seat's desktop.
-- A second device joins the first one's screen when its own `mode_conflict` setting, or else the
-  box's, is `join`. Otherwise it is refused as busy. The door refuses it the same way, before a
-  redirect.
+- A second device joins the first one's screen, takes the seat over or is refused as busy. The
+  door's [table](/docs/developers/multi-seat-contract/door#a-second-device-on-a-seat) decides, so a
+  device that dials the seat directly gets the door's answer. Nobody's stream ends before the
+  profile is open to that device.
 - Four of the display settings that the web console keeps per device follow the device onto a seat:
   the largest mode, the scale, `mode_conflict`, and on Linux the display identity.
 - How long the screen stays after a disconnect (linger), and the choice of which screens stay on
@@ -45,6 +47,9 @@ one virtual screen, at the resolution and refresh rate of the device that plays 
 - `GET /display/settings` lists nothing in `enforced`, and per device only `max_mode`, `scale`,
   `mode_conflict`, and on Linux `identity`. Every display settings or session settings write
   answers 409.
+- The graphics card picked in the box's web console is every seat's too: `gpu-settings.json` in
+  `PUNKTFUNK_TRUST_DIR`. A change reaches the seat's next session, and `PUT /gpus/preference` on a
+  seat answers 409.
 
 ## The Seat defaults
 
@@ -56,8 +61,10 @@ seat re-reads the file when it changes, so a change reaches the seat's next sess
 |---|---|
 | `end_on_game_exit` | A seat's stream ends when its game exits. |
 | `max_mode` | The largest mode a seat grants a device that has no cap of its own. |
+| `takeover` | A device may end another device's stream on a seat, by the rule above. |
 | `library_writable` | Linux: seats update games and install them into the owner's Steam libraries. The daemon reads this from the box's copy when a seat starts. |
 | `dualsense_usbip` | The box's own **DualSense over USB/IP** switch. When it is on, a seat's virtual DualSense is a USB/IP device with a sound card, as the box's is. |
+| `clipboard` | The box's **Shared clipboard** policy (`off`, `text` or `files`), applied to each seat's next session. |
 | `browser`, `browser_origins` | Each seat has a listener of its own for browser clients (its *browser plane*), and admits pages from those origins. |
 | `background_input` | Windows: every app a seat starts reads GameInput in the background. |
 | `ipv6`, `ipv6_public` | Each seat listens on IPv6, and answers public IPv6 addresses, when the box does. |
@@ -78,6 +85,9 @@ The seat never writes the pairing store or the profiles.
   console applies at the seat's next check, and within about three seconds to a running session. A
   lower access level takes effect there, and an unpaired device, an expired pairing or a removed
   profile ends the session.
+- A player number picked in the web console for a session on a seat goes to the seat's host, which
+  applies it to that session. The box then stores it with the device's pairing, if its own records
+  place that device on that seat, so the device's next session starts as the same player.
 - The seat creates its own certificate and key, and keeps them in `PUNKTFUNK_CONFIG_DIR`. It never
   uses the box's. While the seat runs, the supervisor records the SHA-256 of its certificate in the
   ledger.
@@ -100,7 +110,11 @@ user, and answers every change to the box's library with 409.
   own, with `seat` naming the profile. The box's plugins hear them. The box's hooks don't.
 - When a plugin holds a launch until it has finished its own work, a seat's launch waits for the
   box's plugins. The box's host runs them, then releases the launch on the seat. The door does the
-  same on Linux ([Events](/docs/developers/multi-seat-contract/door#events)).
+  same for made seats on Linux ([Events](/docs/developers/multi-seat-contract/door#events)); a seat
+  on a person's own Linux account runs its own plugins and waits for those only.
+- When a launch on a seat needs a title that isn't installed, the box's host asks the plugin that lists
+  it, and repeats that plugin's progress to the seat's host. The seat's host takes those reports and no
+  other write under `library/provider/`. The door does the same on Linux.
 - The box host's routes for saves and firmware take `?profile=<id>` for a profile with a seat. They
   read and write that seat account's copies, in its Windows profile folder. A seat host answers those
   routes with 409.
@@ -114,7 +128,7 @@ start as its own user, by the title's launch `kind`:
 | `kind` | Listed on a seat |
 |---|---|
 | `steam_appid`, a Steam game | Yes. The seat's own Steam starts it. |
-| `steam_appid`, a non-Steam game (a Steam *shortcut*, whose id is longer than 32 bits) | Only one that the supervisor added to this seat's Steam ([The owner's non-Steam games](/docs/developers/multi-seat-contract/linux#the-owners-non-steam-games)) |
+| `steam_appid`, a non-Steam game (a Steam *shortcut*, whose id is longer than 32 bits) | Only one that this seat's Steam has: the supervisor added it, or a plugin on the seat found it ([The owner's non-Steam games](/docs/developers/multi-seat-contract/linux#the-owners-non-steam-games)) |
 | `steam_ui`, Steam itself | Yes |
 | `emulator` | Yes. It starts when the seat has a copy of the emulator that it can run, and its user can read the game file. |
 | Any other | No: another launcher starts it from the owner's home, or it needs the owner's plugins |
@@ -143,7 +157,7 @@ of its own, apart from the box's. A title that a plugin there publishes with
 - On the box, a plugin can claim a whole store with `?store=`. The seat host ignores that claim, so
   no title from a seat's plugin hides one of the box's.
 - The plugin's reports of running games and downloads refer to these titles. The box learns their
-  names and pictures as it does for the profile's other own titles.
+  names, details and pictures as it does for the profile's other own titles.
 - On a person's own account, only that person's session and their plugins write these titles. A
   plugin's title that neither of them wrote isn't listed.
 
@@ -182,8 +196,10 @@ files:
 | `library-overrides.json` | Its overrides per game and per source | Yes |
 | `library-picks.json` | Its choices of cover art | Yes |
 | `session-settings.json` | Its session settings. Only a profile with a seat of its own has them. | Yes |
+| `library-accounts.json` | The [launcher accounts](/docs/developers/writing-plugins/recipes#tell-accounts-apart) the profile plays as. It doesn't add to the box's file, which is the owner's choice. A profile with a seat has none: its seat lists every game installed on the box, and of the owner's Steam shortcuts those the owner's choice shows. | Yes |
 | `library-age-limit.json` | The strictest age rating the profile sees, and the titles allowed past it. When the file can't be read, the mildest rating is the limit. | No |
-| `own-titles.json` | The names of [its own titles](#a-profiles-own-titles) | No |
+| `own-titles.json` | The names and details of [its own titles](#a-profiles-own-titles) | No |
+| `own-metadata.json` | What the box's Art & Metadata sources found for its own titles | No |
 
 - Only a profile id that the host made (12 lowercase hex characters) names a folder.
 - Nothing in a layer runs: it holds no custom entry, command, `prep` step or hook.
@@ -218,24 +234,42 @@ keeps them in `library.json` in its own config directory, with their launch comm
 - The seat's list shows them after the box's titles, marked `own`. They start, run their `prep` steps
   and serve their art as the seat's user. The rules for which of the box's titles a seat lists don't
   apply to them.
+- The box's games are in the seat's launchers too, so a plugin on the seat finds them again. A title
+  that the same plugin published on the box, with the same launch, shows once: as the box's title, so
+  a hide there holds. That holds for a Steam shortcut too: when a plugin on the seat found it, the
+  seat's Steam has it. A title that its account hides in the launcher isn't listed.
 
 The box keeps a copy of the list so it can show these titles too:
 
-1. `GET library/own` on the seat answers each title's id, name, platform and art, and never how it
-   starts. The art is an `http(s)` address. For a cover on the seat's disk it is the seat's own art
-   route, and the box fetches the picture from the seat's host.
+1. `GET library/own` on the seat answers each title's id, name, art, store ids and details
+   (platform, publisher, age ratings and the like), and never how it starts. For a plugin's title,
+   `start` is a hash of the plugin and the launch, by which the box leaves its own titles' twins
+   out. An answer over 2 MiB leaves the descriptions out. The art is an `http(s)` address. For a
+   cover on the seat's disk it is the seat's own art route, and the box fetches the picture from the
+   seat's host.
 2. The box asks for this list when a seat's host comes up, and again on each `library.changed` that
    the seat sends.
 3. The host that writes the library stores it: the box's host on Windows, the owner's host behind a
    door. The door hands it over with `PUT library/own?as=<profile id>`.
 4. That host keeps the list as `own-titles.json` in the layer of the profile whose seat it is. It
-   drops a title with a bad id or name, and a cover or platform that isn't valid. An answer that
+   drops a title with a bad id or name, and a cover or detail that isn't valid. An answer that
    isn't a list, lists more than 500 titles, is larger than 2 MiB or repeats an id leaves the stored
    list as it was.
 
 The box lists these titles, marked `own` and without a launch, when an admin names the profile with
 `?as=` and when a device reads its library from the door. The box refuses to start one, with the
 sentence it uses for any title that its own desktop can't start.
+
+The box's [Art & Metadata sources](/docs/developers/writing-plugins/recipes#a-source-of-art-and-details)
+fill these titles as they fill the box's, so a seat needs no source of its own:
+
+- A plugin on the box reads each profile's own titles in the box's library list, marked `own`. A
+  title that the profile hides isn't among them.
+- The host that writes the library keeps the result as `own-metadata.json` in that profile's layer.
+  On Linux, no other seat gets that file.
+- An age limit goes by the rating of an own title that a plugin on the seat found, whether the
+  plugin or a source on the box gave the rating. A title without `start` was added by hand, so the
+  limit counts it as not rated: the person may have typed its name and its rating.
 
 ## A path for an invited device
 

@@ -43,6 +43,7 @@ See [Monitors and virtual displays](/docs/virtual-displays).
 | niri (biri) | ✅ ⁷ | ✅ | ✅ ⁸ |
 | Umbriel | ✅ ⁹ | ✅ | ⚠️ ¹⁰ |
 | mango | ✅ ¹¹ | ✅ | ⚠️ ¹² |
+| Aqueous | ✅ ¹⁷ | ✅ | ⚠️ ¹² |
 | Cinnamon (Mint · LMDE) | ❌ ¹³ | ❌ | ❌ |
 | COSMIC (Pop!_OS) | ❌ ¹⁶ | ❌ | ❌ |
 | River, dwl, others | ❌ ¹⁴ | ❌ | ❌ |
@@ -75,6 +76,7 @@ See [Monitors and virtual displays](/docs/virtual-displays).
     nobody sits at. See [macOS host](/docs/macos-host).
 16. COSMIC can't create a virtual display. Its games can still stream, each in a gamescope of its
     own: see [COSMIC and Pop!_OS](/docs/cosmic).
+17. Needs a graphics card that can encode video. See [Aqueous](/docs/aqueous).
 
 ### Input, cursor and HDR
 
@@ -90,6 +92,7 @@ See [Monitors and virtual displays](/docs/virtual-displays).
 | niri (biri) | wlroots virtual pointer + keyboard | none | ❌ ¹² | ❌ ⁵ |
 | Umbriel | wlroots virtual pointer + keyboard | none | ❌ ¹² | ❌ ⁵ |
 | mango | wlroots virtual pointer + keyboard | none | ❌ ¹² | ❌ ⁵ |
+| Aqueous | wlroots virtual pointer + keyboard | none | ❌ ¹² | ❌ ⁵ |
 
 1. The host has to run in the Windows session of the person who is signed in. The installed service
    does that. A host you start over SSH can't: see [Windows host](/docs/windows-host).
@@ -140,6 +143,7 @@ See [Monitors and virtual displays](/docs/virtual-displays).
 | **biri** from 2026-09-04 | Older builds can crash niri when a virtual display is removed. See [niri](/docs/niri#get-biri). |
 | **Umbriel** from 2026-09-28 | Older builds can't create virtual displays. See [Umbriel](/docs/umbriel#install). |
 | **mango 0.17.1** | The host refuses older versions, because they don't name the displays they create. |
+| **Aqueous 1.8.0** | Older versions can't create virtual displays. See [Aqueous](/docs/aqueous). |
 | **gamescope 3.16.22** | With an older version and PipeWire 1.6 or newer, the stream shows no picture when gamescope runs without a screen. |
 | **gamescope 3.16.23** | With an older version, you don't see the Steam overlay in the stream. The host warns, and streams. |
 
@@ -240,6 +244,7 @@ Only Linux and Windows can also decode in software. No app or host contains FFmp
 | [Samsung TV](/docs/samsung-tv) | The TV's decoder, up to 1080p at 60 Hz | H.264, HEVC | ❌ | ❌ |
 | [PlayStation 5](/docs/ps5) | The console's decoder and graphics chip, up to 4K at 120 Hz ¹² | H.264, HEVC, PyroWave | ⚠️ ⁷ | ❌ |
 | [Nintendo Switch](/docs/nintendo-switch) | The console's decoder and graphics chip, up to 1080p at 60 Hz ¹² | H.264, HEVC, PyroWave | ❌ | ❌ |
+| [Kodi](/docs/kodi) on CoreELEC | The box's Amlogic decoder, up to 1080p at 60 Hz | H.264, HEVC | ❌ | ❌ |
 | [Browser](/docs/browser-client) | The browser's decoder | H.264, HEVC, AV1 ¹⁴ | ⚠️ ¹⁴ | ❌ |
 | [Moonlight](/docs/moonlight) | Your Moonlight app's | What it and the host agree on | ⚠️ ¹¹ | ⚠️ ¹³ |
 
@@ -252,7 +257,9 @@ Only Linux and Windows can also decode in software. No app or host contains FFmp
    Snapdragon X, the app uses Direct3D 11 for everything.
 2. HEVC, AV1 and 10-bit need a graphics card that decodes them. Software covers H.264, and AV1 in
    8-bit if the card's decoder fails. If every HEVC decoder fails, the app reconnects with another
-   codec. PyroWave needs a graphics card that can run it.
+   codec. PyroWave needs a graphics card that can run it. On Linux with Intel graphics, also install
+   `intel-media-driver`: some Mesa versions leave HEVC out of Vulkan Video, and without that driver
+   the stream is then H.264 without HDR.
 3. On by default. Linux shows HDR where the desktop offers it and converts the picture to SDR
    elsewhere. Windows asks for HDR only when the monitor is in HDR mode. For 10-bit SDR, the host has
    to [allow it](/docs/hdr#10-bit-sdr).
@@ -332,8 +339,7 @@ iPhone, iPad, Apple TV and Apple Vision Pro share one app, and so do Android and
 | Moonlight | ✅ | ✅ | ⚠️ ¹³ | ⚠️ ¹⁴ | ⚠️ ¹⁵ | — |
 
 1. Several at once. What each one arrives as on the host: [Controller types](/docs/controller-types).
-   A 2015 Steam Controller reaches a Linux or Windows host as itself. On Apple devices, turn on
-   **Steam Controller 2 passthrough** for that.
+   A 2015 Steam Controller reaches a Linux or Windows host as itself.
 2. The touchpad and motion of a DualSense or DualShock 4 reach the host. Adaptive triggers and the
    light bar work on a DualSense. Other controllers with a gyro send their motion too, but the game
    gets it only if the host's virtual controller has a gyro. An Xbox type has none. Set
@@ -416,7 +422,8 @@ Keyboard chords are in [Shortcuts and quick actions](/docs/shortcuts).
     [Browser client](/docs/browser-client#4-stream).
 
 Windows, Linux, Mac and iPad send files to the host when you drop them on the stream, and phones
-when you pick them. Copied files paste between a Mac or a Linux device and a Linux host. See
+when you pick them. Copied files paste between a Mac or a Linux device and a Linux host. A Mac
+takes files that you drag out of a Linux host's desktop. See
 [Shared clipboard](/docs/clipboard#send-files-to-the-host).
 
 ### Things both ends have to agree on
@@ -431,9 +438,9 @@ These need something from the host and from the app. If one doesn't work, check 
 
   | Host | What it can type |
   |---|---|
-  | Windows, macOS, gamescope, sway, scroll, Hyprland, niri, Umbriel, mango | Any text |
+  | Windows, macOS, gamescope, sway, scroll, Hyprland, niri, Umbriel, mango, Aqueous, GNOME 50.1 and newer | Any text |
   | KDE Plasma 6.5 and newer | Every character of the host's keyboard layout. On Plasma 6.8 with an input method running, any text |
-  | GNOME, older KDE Plasma | Characters where a US keyboard has them. With another layout on the host, some come out wrong |
+  | Older GNOME, older KDE Plasma | Characters where a US keyboard has them. With another layout on the host, some come out wrong |
 
 - **A pointer your device draws itself.** It follows your mouse without delay. It needs **Mouse input**
   set to **Desktop (absolute)**, and a host that sends the pointer separately
@@ -456,18 +463,20 @@ These need something from the host and from the app. If one doesn't work, check 
 | **[LG TV](/docs/lg-tv) app** | Released, through the Homebrew Channel. |
 | **[Nintendo Switch](/docs/nintendo-switch) app** | Released, for a console that runs homebrew. |
 | **[PlayStation 5](/docs/ps5) app** | An early release, for a console that runs homebrew. |
+| **[Kodi](/docs/kodi) add-on** | Released, from Punktfunk's own Kodi repository, for TV boxes on CoreELEC. |
 | **[Samsung TV](/docs/samsung-tv) app**, **[Browser client](/docs/browser-client)** | Previews. |
 | **Web console** | Released with the host. It has no speed test and no bitrate setting: those are in the apps. |
 | **Plugins** | Plugins for launchers, emulators and USB devices, installed from the web console. See [Plugins](/docs/plugins). |
 
 ## Mixing versions
 
-Update the host first, then the apps. Paired devices stay paired. If only one of the two knows a
+Before you update a host to 1.0.0, [move each device to the new key](/docs/pairing#move-a-device-to-the-new-key). After that, update the host first, then the apps. Devices that moved stay paired. If only one of the two knows a
 feature, the stream runs without it.
 
 | What | Current | What works together |
 |---|---|---|
-| Stream protocol | `punktfunk/2` | Every host and app from 0.44 on. To an app from 0.44 on, an older host looks offline: update it. With PyroWave, an app older than 0.45 drops more pictures when the network loses packets. |
+| Stream protocol | `punktfunk/2` | Every host and app from 0.44 on, within the limits of the device key. To an app from 0.44 on, an older host looks offline: update it. With PyroWave, an app older than 0.45 drops more pictures when the network loses packets. |
+| Device key | ML-DSA-87 | A host from 1.0.0 on takes apps from 0.49 on, once the device [has the new key](/docs/pairing#move-a-device-to-the-new-key). An app from 1.0.0 on needs a host from 0.49 on, and one from 1.0.0 on for **Request access**. A browser can use a P-384 key too. |
 | Core library, for developers | `PUNKTFUNK_ABI_VERSION` in the header | An app and the library it ships with. Compare the two at start: [Embedding](/docs/developers/embedding#lifecycle). |
 | Windows display driver | Protocol 11 | The host works with a driver from protocol 9 on. With one below 11, refresh rates are whole numbers. The installer updates host and driver together. |
 | Windows controller drivers | Protocol 3 | The host and the driver have to be the same. The installer updates both together. |

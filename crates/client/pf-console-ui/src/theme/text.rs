@@ -4,6 +4,8 @@
 //! screen's layout; callers pass both.
 
 use super::paint::fill;
+#[cfg(test)]
+use super::tokens::pitch;
 use super::tokens::{Type, HALF_CAP};
 use anyhow::{anyhow, Result};
 use skia_safe::textlayout::{
@@ -56,6 +58,8 @@ pub struct Fonts {
     frame: Cell<u64>,
     /// What is drawn now goes into a layer ([`Fonts::in_layer`]).
     layer: Cell<bool>,
+    /// Where the letters of that go. `Own` but for a name that turns into another weight.
+    letters: RefCell<Letters>,
 }
 
 /// Faces found for chars Geist lacks, under one UI language: the language picks among the
@@ -116,6 +120,18 @@ fn sized(face: &Typeface, size: f64) -> Font {
     f.set_subpixel(true);
     f.set_linear_metrics(true);
     f
+}
+
+/// What becomes of the letters that go into a layer.
+#[derive(Default)]
+enum Letters {
+    /// Each is drawn where its words have it.
+    #[default]
+    Own,
+    /// None is drawn: where each would be is noted, px across the device.
+    Noted(Vec<f32>),
+    /// Each is drawn at the next one of these.
+    At(Vec<f32>),
 }
 
 /// Draws the `glyphs` of a run from `at`, each where it stands on `canvas` outside of any layer.
@@ -192,6 +208,8 @@ struct ParaKey {
     max_w: u32,
     /// ARGB, as `[a, r, g, b]`.
     color: [u8; 4],
+    /// [`Styled::pitch`], where it is set.
+    pitch: Option<u64>,
     /// The UI language: it picks the Han face.
     lang: &'static str,
 }
@@ -222,6 +240,12 @@ fn shape(collection: &FontCollection, families: &[String], key: &ParaKey) -> Par
     let [a, r, g, b] = key.color;
     ts.set_color(skia_safe::Color::from_argb(a, r, g, b));
     ts.set_font_style(font_style(key.weight));
+    if let Some(pitch) = key.pitch {
+        ts.set_height(f64::from_bits(pitch) as f32);
+        ts.set_height_override(true);
+        // The air is as much over the letters as under them.
+        ts.set_half_leading(true);
+    }
     style.set_text_style(&ts);
     let mut builder = ParagraphBuilder::new(&style, collection.clone());
     builder.add_text(&key.text);
@@ -298,6 +322,7 @@ fn build(fallback: &[&[u8]], mgr: FontMgr, system: FontMgr) -> Result<Fonts> {
         digits: Default::default(),
         frame: Cell::new(0),
         layer: Cell::new(false),
+        letters: RefCell::default(),
     };
     fonts.add_fallback(fallback)?;
     Ok(fonts)
@@ -445,6 +470,57 @@ impl Fonts {
         self.layer.set(on);
     }
 
+    /// Where `draw` has each letter of its words in a layer, px across the device. It draws nothing.
+    pub(crate) fn note_letters(&self, draw: impl FnOnce()) -> Vec<f32> {
+        #[cfg(test)]
+        let runs = crate::textprobe::pause();
+        let layer = self.layer.replace(true);
+        self.letters.replace(Letters::Noted(Vec::new()));
+        draw();
+        self.layer.set(layer);
+        #[cfg(test)]
+        crate::textprobe::resume(runs);
+        match self.letters.take() {
+            Letters::Noted(places) => places,
+            _ => Vec::new(),
+        }
+    }
+
+    /// Has `draw` put the letters of its words at `places`, as [`Self::note_letters`] has them.
+    pub(crate) fn letters_at(&self, places: Vec<f32>, draw: impl FnOnce()) {
+        self.letters.replace(Letters::At(places));
+        draw();
+        self.letters.take();
+    }
+
+    /// Draws the `glyphs` of a run into a layer ([`draw_steady`]), or does with them as [`Letters`] says.
+    fn in_layer_from(
+        &self,
+        canvas: &Canvas,
+        glyphs: &[GlyphId],
+        offsets: &[Point],
+        at: Point,
+        font: &Font,
+        paint: &Paint,
+    ) {
+        let m = canvas.local_to_device_as_3x3();
+        match &mut *self.letters.borrow_mut() {
+            Letters::Own => draw_steady(canvas, glyphs, offsets, at, font, paint),
+            Letters::Noted(places) => {
+                let across = |o: &Point| (at.x + o.x) * m.scale_x() + m.translate_x();
+                places.extend(offsets.iter().map(across));
+            }
+            Letters::At(places) => {
+                let own = places.drain(..glyphs.len().min(places.len()));
+                let across = own.map(|x| (x - m.translate_x()) / m.scale_x() - at.x);
+                let put = |(o, x): (&Point, f32)| Point::new(x, o.y);
+                let offsets: Vec<Point> = offsets.iter().zip(across).map(put).collect();
+                let glyphs = &glyphs[..offsets.len()];
+                canvas.draw_glyphs_at(glyphs, &offsets[..], at, font, paint);
+            }
+        }
+    }
+
     /// One face's run of [`Self::put`].
     fn run(&self, canvas: &Canvas, text: &str, at: Point, font: &Font, paint: &Paint) {
         if !self.layer.get() {
@@ -454,7 +530,7 @@ impl Fonts {
         let glyphs = font.str_to_glyphs_vec(text);
         let mut offsets = vec![Point::default(); glyphs.len()];
         font.get_pos(&glyphs, &mut offsets, None);
-        draw_steady(canvas, &glyphs, &offsets, at, font, paint);
+        self.in_layer_from(canvas, &glyphs, &offsets, at, font, paint);
     }
 
     /// The glyphs that [`Self::figures`] draws 0 to 9 with. Geist has digits of one width under
@@ -528,7 +604,8 @@ impl Fonts {
                 let left = offsets.first().map_or(pen as f32, |o| o.x);
                 let run = (at.x + left, pen as f32 - left);
                 let rows = (at.y - size as f32 * 0.8, at.y + size as f32 * 0.25);
-                crate::textprobe::run(canvas, part, run, rows, None, glyphs.contains(&0));
+                let missing = glyphs.contains(&0);
+                crate::textprobe::run(canvas, part, run, rows, color.a, None, missing);
             }
         }
         pen as f32
@@ -555,6 +632,7 @@ impl Fonts {
             fonts: self,
             weight: style.weight,
             size: style.size * k,
+            pitch: None,
         }
     }
 
@@ -608,6 +686,7 @@ impl Fonts {
                     (baseline - size * 0.8) as f32,
                     (baseline + size * 0.25) as f32,
                 ),
+                color.a,
                 boxed.map(|b| b as f32),
                 missing,
             );
@@ -628,8 +707,8 @@ impl Fonts {
         self.frame.get()
     }
 
-    /// Draw a cached paragraph and return its laid-out height. `at` is top-left and
-    /// is not part of the key. With no canvas it only shapes, for a caller placing
+    /// Draw a cached paragraph and return the width of its longest line and its laid-out height. `at` is
+    /// top-left and is not part of the key. With no canvas it only shapes, for a caller placing
     /// a block by a title's height before drawing it. A shape no face completes adds its
     /// chars to [`Self::take_missing`].
     #[allow(clippy::too_many_arguments)]
@@ -642,8 +721,9 @@ impl Fonts {
         size: f64,
         color: Color4f,
         max_w: f64,
+        pitch: Option<f64>,
         at: Point,
-    ) -> f64 {
+    ) -> (f64, f64) {
         let frame = self.frame.get();
         // Owned key: a hit still allocates a `String`. Cheap next to a reshape.
         let key = ParaKey {
@@ -658,6 +738,7 @@ impl Fonts {
                 let c = color.to_color();
                 [c.a(), c.r(), c.g(), c.b()]
             },
+            pitch: pitch.map(f64::to_bits),
             lang: pf_l10n::language(),
         };
         let mut cache = self.paragraphs.borrow_mut();
@@ -677,7 +758,8 @@ impl Fonts {
                 entry.para.visit(|_, run| {
                     if let Some(run) = run {
                         let (at, font) = (at + run.origin(), run.font());
-                        draw_steady(canvas, run.glyphs(), run.positions(), at, font, &paint);
+                        let (glyphs, places) = (run.glyphs(), run.positions());
+                        self.in_layer_from(canvas, glyphs, places, at, font, &paint);
                     }
                 });
             } else {
@@ -694,15 +776,26 @@ impl Fonts {
                 let rows = (at.y, at.y + entry.para.height());
                 let missing = entry.para.unresolved_glyphs().is_some_and(|n| n > 0);
                 let run = (at.x + lead, line);
-                crate::textprobe::run(canvas, text, run, rows, Some(max_w as f32), missing);
+                crate::textprobe::run(
+                    canvas,
+                    text,
+                    run,
+                    rows,
+                    color.a,
+                    Some(max_w as f32),
+                    missing,
+                );
             }
         }
-        let height = f64::from(entry.para.height());
+        let size = (
+            f64::from(entry.para.longest_line()),
+            f64::from(entry.para.height()),
+        );
         // Reap entries not drawn this frame or the last (`used + 1 >= frame`).
         if cache.len() > PARA_CACHE_MAX {
             cache.retain(|_, c| c.used + 1 >= frame);
         }
-        height
+        size
     }
 
     /// Centered wrapping paragraph; `y` is the top edge (CJK fallback).
@@ -727,6 +820,7 @@ impl Fonts {
             size,
             color,
             max_w,
+            None,
             at,
         );
     }
@@ -747,7 +841,18 @@ impl Fonts {
         max_w: f64,
     ) -> f64 {
         let at = Point::new(x as f32, y as f32);
-        self.draw_paragraph(Some(canvas), text, Para::Leading, w, size, color, max_w, at)
+        self.draw_paragraph(
+            Some(canvas),
+            text,
+            Para::Leading,
+            w,
+            size,
+            color,
+            max_w,
+            None,
+            at,
+        )
+        .1
     }
 
     /// Left-aligned title at `(x, y)` top edge, at most three lines then an ellipsis.
@@ -765,14 +870,26 @@ impl Fonts {
         max_w: f64,
     ) -> f64 {
         let at = Point::new(x as f32, y as f32);
-        self.draw_paragraph(Some(canvas), text, Para::Title, w, size, color, max_w, at)
+        self.draw_paragraph(
+            Some(canvas),
+            text,
+            Para::Title,
+            w,
+            size,
+            color,
+            max_w,
+            None,
+            at,
+        )
+        .1
     }
 
     /// The height [`title`](Self::title) draws at `max_w`, without drawing it. Same
     /// cache entry, so measuring before drawing shapes once.
     pub fn title_height(&self, text: &str, w: W, size: f64, color: Color4f, max_w: f64) -> f64 {
         let at = Point::new(0.0, 0.0);
-        self.draw_paragraph(None, text, Para::Title, w, size, color, max_w, at)
+        self.draw_paragraph(None, text, Para::Title, w, size, color, max_w, None, at)
+            .1
     }
 
     /// Left-aligned heading at `(x, y)`, one ellipsized line at `max_w`. A wrap would
@@ -790,7 +907,17 @@ impl Fonts {
         max_w: f64,
     ) {
         let at = Point::new(x as f32, y as f32);
-        self.draw_paragraph(Some(canvas), text, Para::Heading, w, size, color, max_w, at);
+        self.draw_paragraph(
+            Some(canvas),
+            text,
+            Para::Heading,
+            w,
+            size,
+            color,
+            max_w,
+            None,
+            at,
+        );
     }
 
     /// One line, ellipsized to `max_w`, at a baseline. For titles that exceed their tile.
@@ -844,9 +971,21 @@ pub struct Styled<'f> {
     weight: W,
     /// Device px.
     size: f64,
+    /// [`Self::pitch`]
+    pitch: Option<f64>,
 }
 
 impl Styled<'_> {
+    /// The same with its paragraphs' lines `em` of the size apart, for [`centered`](Self::centered)
+    /// and [`leading`](Self::leading): [`pitch`](super::pitch) has the shares. Without it they are as
+    /// far apart as the face says.
+    pub(crate) fn pitch(self, em: f64) -> Self {
+        Styled {
+            pitch: Some(em),
+            ..self
+        }
+    }
+
     /// The size, device px.
     pub fn size(&self) -> f64 {
         self.size
@@ -914,8 +1053,8 @@ impl Styled<'_> {
         y: f64,
         max_w: f64,
     ) {
-        self.fonts
-            .centered(canvas, text, self.weight, self.size, color, cx, y, max_w);
+        let at = Point::new((cx - max_w / 2.0) as f32, y as f32);
+        self.paragraph(Some(canvas), text, Para::Centered, color, max_w, at);
     }
 
     pub fn leading(
@@ -927,22 +1066,71 @@ impl Styled<'_> {
         y: f64,
         max_w: f64,
     ) -> f64 {
-        self.fonts
-            .leading(canvas, text, self.weight, self.size, color, x, y, max_w)
+        let at = Point::new(x as f32, y as f32);
+        self.paragraph(Some(canvas), text, Para::Leading, color, max_w, at)
+            .1
+    }
+
+    /// [`leading`](Self::leading) in one line, which an ellipsis ends where `max_w` does.
+    pub(crate) fn one_line(&self, canvas: &Canvas, text: &str, color: Color4f, max_w: f64) {
+        let at = Point::default();
+        self.paragraph(Some(canvas), text, Para::Heading, color, max_w, at);
     }
 
     /// The height [`leading`](Self::leading) draws at `max_w` in `color`, without drawing it.
     /// Same cache entry, so measuring before drawing shapes once.
     pub fn leading_height(&self, text: &str, color: Color4f, max_w: f64) -> f64 {
-        let (w, size, at) = (self.weight, self.size, Point::new(0.0, 0.0));
+        self.leading_size(text, color, max_w).1
+    }
+
+    /// The width of the longest line that [`leading`](Self::leading) draws, and
+    /// [`leading_height`](Self::leading_height).
+    pub(crate) fn leading_size(&self, text: &str, color: Color4f, max_w: f64) -> (f64, f64) {
+        self.paragraph(None, text, Para::Leading, color, max_w, Point::default())
+    }
+
+    /// [`Fonts::draw_paragraph`] at this weight, size and pitch.
+    fn paragraph(
+        &self,
+        canvas: Option<&Canvas>,
+        text: &str,
+        kind: Para,
+        color: Color4f,
+        max_w: f64,
+        at: Point,
+    ) -> (f64, f64) {
+        let (w, size, pitch) = (self.weight, self.size, self.pitch);
         self.fonts
-            .draw_paragraph(None, text, Para::Leading, w, size, color, max_w, at)
+            .draw_paragraph(canvas, text, kind, w, size, color, max_w, pitch, at)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Words that are drawn at the places noted for others have each letter where those have it.
+    #[test]
+    fn letters_go_to_the_places_that_were_noted() {
+        let fonts = build_fonts().unwrap();
+        let shot = |draw: &dyn Fn(&Canvas)| {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((300, 40)).unwrap();
+            fonts.in_layer(true);
+            draw(surface.canvas());
+            fonts.in_layer(false);
+            let map = surface.image_snapshot();
+            map.peek_pixels().unwrap().bytes().unwrap().to_vec()
+        };
+        let ink = Color4f::new(1.0, 1.0, 1.0, 1.0);
+        let at = |c: &Canvas, x: f64| fonts.draw(c, "Harbour Lights", x, 30.0, W::Bold, 24.0, ink);
+        let there = shot(&|c| at(c, 40.0));
+        assert!(there != shot(&|c| at(c, 10.0)));
+        let moved = shot(&|c| {
+            let places = fonts.note_letters(|| at(c, 40.0));
+            fonts.letters_at(places, || at(c, 10.0));
+        });
+        assert!(there == moved);
+    }
 
     /// A bad embedded face takes out every console screen at init.
     #[test]
@@ -988,6 +1176,21 @@ mod tests {
         let size = 17.0 * 1.5;
         assert_eq!(tile.size(), size);
         assert_eq!(tile.measure("Ready"), fonts.measure("Ready", W::Bold, size));
+    }
+
+    /// A paragraph with a set pitch has its lines that far apart, and one without keeps the face's own.
+    #[test]
+    fn a_paragraph_takes_the_pitch_it_is_given() {
+        let (fonts, ink) = (test_fonts(&[]), Color4f::new(1.0, 1.0, 1.0, 1.0));
+        let own = fonts.at(Type::GUIDE, 1.0);
+        let set = own.pitch(pitch::BODY);
+        let high = |style: Styled, lines| {
+            let text = vec!["A line"; lines].join("\n");
+            style.leading_height(&text, ink, 400.0)
+        };
+        assert_eq!([1, 3].map(|n| high(set, n)), [22.0, 66.0]);
+        assert!(high(own, 3) < high(set, 3));
+        assert_eq!(set.pitch(1.0).measure("A line"), own.measure("A line"));
     }
 
     /// Each weight has ten more digits, all of one width, and its plain 1 is not one of them. A

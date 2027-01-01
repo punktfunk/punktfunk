@@ -33,7 +33,7 @@ What creates the display depends on the host:
 | **KDE Plasma** | KWin, the program that draws the Plasma desktop |
 | **GNOME** | Mutter, the program that draws the GNOME desktop |
 | **Steam's Game Mode** (SteamOS, Bazzite) | [gamescope](/docs/gamescope), in a session at the device's size |
-| **[Hyprland](/docs/hyprland)**, **[sway, scroll](/docs/sway)**, **[mango](/docs/mango)**, **[Umbriel](/docs/umbriel)** | The desktop itself |
+| **[Hyprland](/docs/hyprland)**, **[sway, scroll](/docs/sway)**, **[mango](/docs/mango)**, **[Umbriel](/docs/umbriel)**, **[Aqueous](/docs/aqueous)** | The desktop itself |
 | **[niri](/docs/niri)** | The desktop itself. It needs biri, a changed version of niri |
 
 ## From the game to your device

@@ -137,6 +137,10 @@ export interface HostProfile {
   owner: boolean;
   /** The one line under it: `Sign in to Steam on the first stream`, `In use by Ben's Apple TV`. */
   note?: string | null;
+  /** The body of the take-over question, sent only when a stream as this profile must ask. */
+  take_over?: string | null;
+  /** When its seat was last used, in words: the row's second line. */
+  last_used?: string | null;
   /** Its picture as a data URL. A client older than this field sends none. */
   picture?: string | null;
 }
@@ -181,6 +185,7 @@ export interface UpdateInfo {
   client_applier: string;
   client_command: string; // one copy-pastable line that updates this install by hand
   client_opt_in: string; // set when one-tap WOULD work after `usermod -aG punktfunk-update`
+  client_channel: string; // a flatpak client's channel, "latest" | "canary"; "" otherwise
   // The client check couldn't complete — NEVER rendered as "up to date". "client-outdated" |
   // "client-unavailable" | "no-origin" | "fetch-failed" (flatpak: the remote was unreachable).
   client_error?: string;
@@ -228,13 +233,13 @@ export const deviceCode = callable<
   { ok: true; code: string } | { ok: false; error: string }
 >("device_code");
 /**
- * Step 1 of request access: save the host with its ADVERTISED fingerprint, pinned but unpaired.
- * The launch that follows pins the same fingerprint, which is the only thing standing between
- * the wait for approval and an impostor answering for the host. Idempotent; a host already
- * saved under a DIFFERENT fingerprint comes back `refused` rather than being overwritten.
+ * Step 1 of request access: save the host with its ADVERTISED fingerprints, pinned but unpaired.
+ * The connect that follows holds the host to `pq`, which is the only thing standing between the
+ * wait for approval and an impostor answering for the host. Idempotent; a host already saved
+ * under a DIFFERENT `fp` comes back `refused` rather than being overwritten.
  */
 export const trustHost = callable<
-  [addr: string, port: number, fp: string, name: string],
+  [addr: string, port: number, fp: string, name: string, pq: string],
   CliResult
 >("trust_host");
 /**
@@ -398,6 +403,13 @@ export const hostAction = callable<[action: string], { ok: boolean; error?: stri
 // `outcome` is `ended`, `not_running`, `unsupported`, `expired` or `failed`.
 export const endGame = callable<[ref: string, gameId: string], CliResult & Said>("end_game");
 export const checkUpdate = callable<[force: boolean], UpdateInfo>("check_update");
+// Move this Deck to the other release channel. The backend moves a flatpak client to that
+// channel's branch and names the channel's plugin build, for Decky's install RPC. `error` is
+// "fetch-failed" (offline), "switch-failed" (the flatpak step) or "update-channel-unknown".
+export const switchChannel = callable<
+  [channel: "latest" | "canary"],
+  { ok: boolean; version?: string; artifact?: string; hash?: string; error?: string }
+>("switch_channel");
 // Update the client by whichever route its install supports: `flatpak update` in its scope for
 // the flatpak, `punktfunk-client --apply-update` (the packaged root helper) for a one-tap-capable
 // native install. Everything else comes back `ok: false, error: "manual"` with `command` — the

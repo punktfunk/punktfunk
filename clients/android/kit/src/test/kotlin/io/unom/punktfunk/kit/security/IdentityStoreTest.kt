@@ -8,15 +8,25 @@ import org.junit.Test
 class IdentityStoreTest {
     private val identity = ClientIdentity("cert", "key")
 
-    /** The vector `punktfunk_core::fp::device_code` is tested against. */
+    /**
+     * An identity saved without its ML-DSA-87 pair gets one, a pair another call made meanwhile
+     * is taken, and one that can't be made or read is no identity: no host would let it in.
+     */
     @Test
-    fun deviceCodeSpellsTheCoresVector() {
-        val fingerprint = ByteArray(32)
-        intArrayOf(0x4f, 0x2a, 0x91, 0xc3, 0x07, 0xbe, 0xd5, 0x12)
-            .forEachIndexed { i, b -> fingerprint[i] = b.toByte() }
-
-        assertEquals("4F2A 91C3 07BE D512", deviceCodeOf(fingerprint))
-        assertEquals(null, identity.deviceCode())
+    fun anIdentityIsNeverAnsweredWithoutItsMldsa87Pair() {
+        val whole = identity.copy(pqCertPem = "pq", pqKeyPem = "pqkey")
+        var mints = 0
+        val mint = { id: ClientIdentity -> mints++; id.copy(pqCertPem = "pq", pqKeyPem = "pqkey") }
+        assertEquals(whole, withMldsa87({ IdentityLoad.Ok(identity) }, mint))
+        assertEquals(1, mints)
+        assertSame(whole, withMldsa87({ IdentityLoad.Ok(whole) }, mint))
+        assertThrows(IdentityUnrecoverableException::class.java) {
+            withMldsa87({ IdentityLoad.Unrecoverable("pair is unreadable", null) }, mint)
+        }
+        assertEquals(1, mints)
+        assertThrows(IllegalStateException::class.java) {
+            withMldsa87({ IdentityLoad.Ok(identity) }) { throw IllegalStateException("not saved") }
+        }
     }
 
     /** `nativeGenerateIdentityMldsa87` answers a joined pair, or an empty string when it could not make one. */
@@ -27,9 +37,6 @@ class IdentityStoreTest {
         assertEquals("key", pair.privateKeyPem)
         assertEquals("", pair.pqCertPem)
         assertEquals(null, splitGenerated(""))
-        // An identity made before the rollover has no ML-DSA-87 pair, and every connect says so.
-        assertEquals("", identity.pqCertPem)
-        assertEquals("", identity.pqKeyPem)
     }
 
     @Test

@@ -117,9 +117,7 @@ pub fn push(
                 canned(progress)
             } else {
                 pf_client_core::speed::run_network_check_with(
-                    &req.host.addr,
-                    req.host.port,
-                    req.host.pin(),
+                    &req.host,
                     identity,
                     pf_client_core::video::decodable_codecs(),
                     progress,

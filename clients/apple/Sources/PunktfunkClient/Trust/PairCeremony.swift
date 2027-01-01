@@ -45,12 +45,12 @@ final class PairCeremony: ObservableObject {
         Task.detached(priority: .userInitiated) {
             // Identity load + the ceremony both block — keep them off the main actor.
             // loadForPairing is the strict variant: the host durably trusts this
-            // identity, so it must have made it into the Keychain.
+            // device, so its identities must have made it into the Keychain.
             let result = Result {
-                let identity = try ClientIdentityStore.shared.loadForPairing()
-                return try PunktfunkKit.pair(
-                    host: address, port: port, identity: identity,
-                    pq: ClientIdentityStore.pqIdentity(),
+                try PunktfunkKit.pair(
+                    host: address, port: port,
+                    identity: ClientIdentityStore.shared.loadForPairing(),
+                    pq: ClientIdentityStore.postQuantum.loadForPairing(),
                     pin: pin, name: name.isEmpty ? DeviceName.current : name)
             }
             await MainActor.run {

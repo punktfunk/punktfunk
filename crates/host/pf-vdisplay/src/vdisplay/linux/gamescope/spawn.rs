@@ -204,6 +204,21 @@ pub(super) fn mangoapp_file(log: &std::path::Path) -> std::path::PathBuf {
     log.with_extension("mangohud.conf")
 }
 
+/// Extra host paths Steam's runtime container shows a game, read-only, separated by colons.
+const CONTAINER_SHARES: &str = "PRESSURE_VESSEL_FILESYSTEMS_RO";
+
+/// [`CONTAINER_SHARES`] with `file` after the paths the box already lists. The container shares
+/// the home directory, not the runtime directory, and a game's own MangoHud that cannot open
+/// its `MANGOHUD_CONFIGFILE` shows the default layout.
+fn container_shares(box_shares: Option<&str>, file: &std::path::Path) -> std::ffi::OsString {
+    let mut shares = std::ffi::OsString::from(box_shares.unwrap_or_default());
+    if !shares.is_empty() {
+        shares.push(":");
+    }
+    shares.push(file);
+    shares
+}
+
 /// Paint-on-commit + `--framerate-limit` at [`game_hz`], the whole-hertz form of `-r`. The two
 /// travel together: VRR stops pacing to the refresh grid, so a FIFO game would otherwise run
 /// unbounded. Gated on the probe so argv means what it says. `PUNKTFUNK_GAMESCOPE_VRR=0` opts out.
@@ -324,10 +339,10 @@ pub(super) fn resolved_spawn_app(cmd: Option<&str>) -> Option<String> {
 /// The WSI layer stays out of gamescope's own Vulkan process. Every launch gets [`GDK_X11`]. Only
 /// a direct flatpak launch sees gamescope's Wayland socket ([`shape_flatpak_command`]); a nested
 /// Steam sees no Wayland at all ([`steam_runtime_dir_script`]). An installed mangoapp
-/// runs hidden ([`mangoapp_config`], [`mangoapp_file_wanted`]); with `--steam`
-/// ([`wants_steam_mode`]) gamescope tells the nested Steam it is there. Gamescope and the game
-/// write to [`spawn_log_path`] of `inst`, kept under [`LOG_CAP`]. Gamescope starts unraised
-/// ([`pf_frame::thread_qos::unraised`]): the nested game is its child and takes its nice.
+/// runs hidden ([`mangoapp_config`], [`mangoapp_file_wanted`], [`container_shares`]); with
+/// `--steam` ([`wants_steam_mode`]) gamescope tells the nested Steam it is there. Gamescope and
+/// the game write to [`spawn_log_path`] of `inst`, kept under [`LOG_CAP`]. Gamescope starts
+/// unraised ([`pf_frame::thread_qos::unraised`]): the nested game is its child and takes its nice.
 pub(super) fn spawn(
     gpu: Option<&pf_gpu::session::SessionGpu>,
     mode: Mode,
@@ -386,6 +401,8 @@ pub(super) fn spawn(
         match std::fs::write(&file, MANGOAPP_FILE_HIDDEN) {
             Ok(()) => {
                 cmd.env("MANGOHUD_CONFIGFILE", &file);
+                let shared = crate::with_env_lock(|| std::env::var(CONTAINER_SHARES).ok());
+                cmd.env(CONTAINER_SHARES, container_shares(shared.as_deref(), &file));
             }
             Err(e) => tracing::warn!(error = %e, "gamescope: mangoapp config not written"),
         }
@@ -1323,6 +1340,18 @@ mod tests {
         assert_eq!(
             mangoapp_file(log),
             std::path::Path::new("/run/user/1000/punktfunk-gamescope-7.mangohud.conf")
+        );
+    }
+
+    /// A Proton game reads the hidden file too, beside the paths the box already shares.
+    #[test]
+    fn the_hidden_file_is_shared_with_the_runtime_container() {
+        let file = std::path::Path::new("/run/user/1000/punktfunk-gamescope-7.mangohud.conf");
+        assert_eq!(container_shares(None, file), file.as_os_str());
+        assert_eq!(container_shares(Some(""), file), file.as_os_str());
+        assert_eq!(
+            container_shares(Some("/etc/vkBasalt.conf"), file),
+            "/etc/vkBasalt.conf:/run/user/1000/punktfunk-gamescope-7.mangohud.conf"
         );
     }
 

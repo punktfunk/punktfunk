@@ -22,6 +22,8 @@ pub(super) struct ControlTask {
     pub(super) events: PumpTx,
     /// ClipState/ClipOffer share the fetch-data event plane.
     pub(super) clip_event_tx: std::sync::mpsc::SyncSender<ClipEventCore>,
+    /// The host's answer to a drag ask joins the events of sends and pulls.
+    pub(super) file_event_tx: std::sync::mpsc::Sender<crate::files::FileEvent>,
     /// Host [`CursorShape`] → [`NativeClient::next_cursor_shape`].
     pub(super) cursor_shape_tx: crate::client::planes::ShapeSender,
     /// Access updates → [`NativeClient::next_access_update`]. try_send: a
@@ -46,6 +48,7 @@ impl ControlTask {
             shared,
             events,
             clip_event_tx,
+            file_event_tx,
             cursor_shape_tx,
             access_tx,
             follows_caps,
@@ -146,7 +149,10 @@ impl ControlTask {
                         CtrlRequest::AudioWanted(wanted) => {
                             v2msg::AudioWanted { wanted }.encode_v2()
                         }
+                        CtrlRequest::VideoPause(paused) => v2msg::VideoPause { paused }.encode_v2(),
                         CtrlRequest::Screens(screens) => v2msg::Screens { screens }.encode_v2(),
+                        CtrlRequest::DragAsk(ask) => ask.encode_v2(),
+                        CtrlRequest::DragEnd(end) => end.encode_v2(),
                     };
                     if v2io::write_frame(&mut ctrl_send, &frame).await.is_err() {
                         break;
@@ -376,6 +382,12 @@ impl ControlTask {
                         let _ = clip_event_tx.try_send(ClipEventCore::RemoteOffer {
                             seq: offer.seq,
                             kinds: offer.kinds,
+                        });
+                    } else if let Ok(files) = decode::<crate::quic::DragFiles>(ty, &body) {
+                        let _ = file_event_tx.send(crate::files::FileEvent::Dragged {
+                            ask: files.ask,
+                            seq: files.seq,
+                            count: files.count,
                         });
                     } else if let Ok(chg) = decode::<crate::quic::ShardPayloadChanged>(ty, &body) {
                         // Mid-session shard re-key (design/shard-payload-reneg.md).

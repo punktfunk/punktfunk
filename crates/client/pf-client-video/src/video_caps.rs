@@ -247,6 +247,31 @@ pub fn decode_pinned_to_software(pref: &str) -> bool {
     resolve_decoder_pref(std::env::var("PUNKTFUNK_DECODER").ok().as_deref(), pref) == "software"
 }
 
+/// Whether `resolved` (from [`resolve_decoder_pref`]) lets the ladder fall back off Vulkan Video
+/// on `os`. Matches [`crate::video::Decoder::new`] and `video_ladder::ladder`: migrates legacy
+/// pins (`"vulkan"`, `"vaapi"`, `"d3d11va"`), and only `"software"` or a rung pinned on `os`
+/// opts out.
+fn allows_vulkan_fallback(os: crate::video_ladder::Os, resolved: &str) -> bool {
+    let migrated = punktfunk_core::decoder_pref::migrate_decoder_pref(resolved);
+    migrated != "software" && !os.pins().iter().any(|r| r.name() == migrated)
+}
+
+/// Whether the resolved decoder preference allows retrying without Vulkan Video after
+/// `VK_ERROR_DEVICE_LOST`, taking `env` (`PUNKTFUNK_DECODER`) explicitly.
+pub fn allows_vulkan_fallback_for(env: Option<&str>, pref: &str) -> bool {
+    allows_vulkan_fallback(
+        crate::video_ladder::Os::HOST,
+        &resolve_decoder_pref(env, pref),
+    )
+}
+
+/// Whether the resolved decoder preference explicitly pins Vulkan Video decode (`"vulkan"` or
+/// `"native-vulkan"`).
+pub fn decode_pinned_to_vulkan_for(env: Option<&str>, pref: &str) -> bool {
+    punktfunk_core::decoder_pref::migrate_decoder_pref(&resolve_decoder_pref(env, pref))
+        == NativeRung::Vulkan.name()
+}
+
 /// `PUNKTFUNK_DECODER` if it carries a value, else the stored setting. Pure
 /// and shared so [`Decoder::new`](crate::video::Decoder::new) and
 /// [`decode_pinned_to_software`] cannot drift.
@@ -868,6 +893,7 @@ pub(crate) mod tests {
             d3d11_p010: false,
             d3d11_present: false,
             d3d11_fence: false,
+            d3d11_upscale: None,
             #[cfg(windows)]
             d3d11_device: None,
             adapter_luid: None,
@@ -1147,6 +1173,38 @@ pub(crate) mod tests {
             "native-vaapi"
         );
         assert_eq!(resolve_decoder_pref(None, "native-vaapi"), "native-vaapi");
+        use crate::video_ladder::Os;
+        for os in [Os::Linux, Os::Windows] {
+            assert!(allows_vulkan_fallback(os, "auto"));
+            assert!(allows_vulkan_fallback(os, ""));
+            assert!(allows_vulkan_fallback(os, "hardware"));
+            assert!(allows_vulkan_fallback(os, "unknown-pref"));
+            assert!(!allows_vulkan_fallback(os, "native-vulkan"));
+            assert!(!allows_vulkan_fallback(os, "vulkan"));
+            assert!(!allows_vulkan_fallback(os, "software"));
+        }
+        assert!(!allows_vulkan_fallback(Os::Linux, "native-vaapi"));
+        assert!(!allows_vulkan_fallback(Os::Linux, "vaapi"));
+        assert!(!allows_vulkan_fallback(Os::Linux, "native-v4l2"));
+        assert!(allows_vulkan_fallback(Os::Linux, "native-d3d11va"));
+        assert!(allows_vulkan_fallback(Os::Linux, "d3d11va"));
+        assert!(!allows_vulkan_fallback(Os::Windows, "native-d3d11va"));
+        assert!(!allows_vulkan_fallback(Os::Windows, "d3d11va"));
+        assert!(allows_vulkan_fallback(Os::Windows, "native-vaapi"));
+        assert!(allows_vulkan_fallback(Os::Windows, "vaapi"));
+        // Pure env precedence check (independent of process env).
+        assert!(allows_vulkan_fallback_for(None, "auto"));
+        assert!(!allows_vulkan_fallback_for(Some("native-vulkan"), "auto"));
+        assert!(!allows_vulkan_fallback_for(Some("vulkan"), "auto"));
+        assert!(allows_vulkan_fallback_for(Some("auto"), "native-vulkan"));
+        assert!(!allows_vulkan_fallback_for(Some("   "), "native-vulkan"));
+        assert!(decode_pinned_to_vulkan_for(None, "native-vulkan"));
+        assert!(decode_pinned_to_vulkan_for(None, "vulkan"));
+        assert!(decode_pinned_to_vulkan_for(Some("native-vulkan "), "auto"));
+        assert!(!decode_pinned_to_vulkan_for(Some("auto"), "native-vulkan"));
+        assert!(!decode_pinned_to_vulkan_for(None, "auto"));
+        assert!(!decode_pinned_to_vulkan_for(None, "software"));
+        assert!(!decode_pinned_to_vulkan_for(None, "native-vaapi"));
         // The trimmed value is what the gate admits.
         assert!(
             native_vulkan_gate(

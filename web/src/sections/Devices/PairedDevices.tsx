@@ -371,7 +371,7 @@ export const PairedRowView: FC<{
 			</div>
 			{stillOnP256(r) && (
 				<div className="text-xs text-amber-600 dark:text-amber-500">
-					{m.devices_key_p256_hint()}
+					{m.devices_key_p256_refused()}
 				</div>
 			)}
 		</div>

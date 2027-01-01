@@ -15,6 +15,9 @@ In the [web console](/docs/web-console), open **Diagnostics** → **Performance*
 4. Click **Download** next to the recording, and attach the `.json` file to your
    [report](/docs/report-an-issue).
 
+On a host with seats, first pick the seat you stream on in the list at the top right. Each seat keeps
+its own recordings. A seat is in the list while it is running.
+
 ## Read the graphs
 
 **Latency by stage** stacks the time that each stage on the host takes per frame. The dashed line is the

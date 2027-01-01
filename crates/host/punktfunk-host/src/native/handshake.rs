@@ -16,6 +16,7 @@ use crate::native::bitrate::{
 use crate::native::caps::{pen_reaches, LiveCaps};
 use crate::native::geometry::{Intent, Tenure};
 use crate::vdisplay::policy::{DisplayTarget, Topology};
+use crate::vdisplay::{AppKind, OwnGamescope};
 use punktfunk_core::abr::budget::FEC_ADAPTIVE_START;
 use punktfunk_core::quic::v2::hello::{Role, RoleEcho, RoleReason, ScreenEcho, ScreenWish};
 use punktfunk_core::quic::CodecPreference;
@@ -529,7 +530,8 @@ pub(crate) async fn redirect(
 
 /// Tell the client to dial again with its ML-DSA-87 certificate, pinned to `host_pq`: the
 /// `Rollover` frame, then the client's close. A client that does not know the frame stays, and
-/// the caller's close answers it.
+/// the caller's close answers it. Sent only while the host admits P-256, which `REFUSE_P256`
+/// ends.
 pub(crate) async fn rollover(
     conn: &super::link::SessionLink,
     send: &mut super::link::CtlSend,
@@ -603,6 +605,8 @@ pub(in crate::native) struct SessionTerms {
     pub(in crate::native) pyrowave_bpp: f64,
     /// `PUNKTFUNK_PYROWAVE_MAX_MBPS`, kbps, over every PyroWave pin of the session.
     pub(in crate::native) pyrowave_max_kbps: Option<u32>,
+    /// The minimum QP of [`SessionKnobs::min_qp`]. `plan_for` says which sessions take it.
+    pub(in crate::native) min_qp: crate::encode::MinQp,
     /// H.264/HEVC slices per frame ([`crate::session_plan::client_slices`]); 1 = single-slice.
     /// Amlogic decoders (Chromecast with Google TV) are reported to wedge on multi-slice.
     pub(in crate::native) slices: u32,
@@ -704,11 +708,15 @@ pub(super) async fn negotiate(
     #[cfg(target_os = "linux")]
     let mut encoder = {
         let routed = matches!(n.source, Punktfunk1Source::Virtual) && !super::plays_seat_mode();
-        let spawns = routed && dedicated_launch(&n, &hello, launch_game_mode_pref(&n, &hello));
+        let own = match routed {
+            true => own_gamescope(&n, &hello, launch_game_mode_pref(&n, &hello)),
+            false => OwnGamescope::Never,
+        };
         tokio::task::spawn_blocking(move || {
-            use crate::session_gpu::{encoder_on, observe_live, takes_over_game_mode};
+            use crate::session_gpu::{encoder_on, observe_live, replaces_game_mode};
             observe_live();
-            probed(encoder_on(spawns || (routed && takes_over_game_mode())))
+            let spawns = own == OwnGamescope::Always;
+            probed(encoder_on(spawns || (routed && replaces_game_mode(own))))
         })
         .await
         .context("session GPU task")?
@@ -720,11 +728,15 @@ pub(super) async fn negotiate(
         .await
         .context("GPU task")?;
     // A test source or a network check encodes nothing on a GPU, so a box with no encoder serves
-    // it, as H.264.
-    let encodes = matches!(n.source, Punktfunk1Source::Virtual) && !n.first.probe_only;
-    let offered = |on: &crate::encode::Resolved| match on.wire_caps() {
-        0 if !encodes => punktfunk_core::quic::CODEC_H264,
-        caps => caps,
+    // it, as H.264. The software source encodes H.264 only, so it offers H.264 alone even when
+    // the box's GPU advertises HEVC or AV1.
+    let is_vr = n
+        .first
+        .features
+        .has(punktfunk_core::quic::v2::registry::FEATURE_VR)
+        && n.first.vr.is_some();
+    let offered = |on: &crate::encode::Resolved| {
+        offered_codecs(n.source, n.first.probe_only, is_vr, on.wire_caps())
     };
     // Pairing ran before this future: a client here is paired, or the host is `--open`.
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
@@ -944,9 +956,11 @@ pub(super) async fn negotiate(
     // AC-3 codes 7.1 as 5.1: Welcome, capture and encoder all take the plane's count.
     let (audio_plane, audio_channels) =
         negotiate_audio_plane(&n, &hello, audio_channels, held_rate, bitrate_kbps).await?;
-    let (display_mm, monitor_mm) = (n.first.display_mm, n.first.monitor_mm);
+    let display_mm = n.conn.picture_mm(n.first.display_mm);
+    let monitor_mm = n.first.monitor_mm;
     let caps = LiveCaps::on(
         compositor,
+        gamescope_route.as_ref(),
         cursor_forward(
             hello.client_caps,
             compositor,
@@ -973,6 +987,7 @@ pub(super) async fn negotiate(
         studio_asked,
         pyrowave_bpp,
         pyrowave_max_kbps: n.knobs.pyrowave_max_kbps,
+        min_qp: n.knobs.min_qp,
         slices,
         bitrate_kbps,
         shard_payload,
@@ -1404,6 +1419,15 @@ fn server_hello(
     if t.host_decides {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_HOST_DECIDES);
     }
+    // Where the video loop follows a pause ([`Pause`](super::wiring::Pause)). A headset draws
+    // the video for as long as it is worn, and a browser asks for no pause.
+    let pauses = matches!(
+        n.source,
+        Punktfunk1Source::Virtual | Punktfunk1Source::SyntheticAbr(_)
+    );
+    if pauses && n.conn.as_quic().is_some() && vr.is_none() && !n.first.probe_only {
+        offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_VIDEO_PAUSE);
+    }
     // The bit the audio plane resolved on ([`pcm_parts`]): the sender reads it back.
     if !n.conn.is_web() {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS);
@@ -1414,6 +1438,10 @@ fn server_hello(
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_FILES);
         if pf_clipboard::takes_files() {
             offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_FILES_OPEN);
+        }
+        let target = super::clip_target(t.compositor, &Default::default());
+        if super::shows_drags(&target) {
+            offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_FILE_DRAG);
         }
     }
     // A client remembers it per host and offers its headset only where it was set. It waits for
@@ -1501,6 +1529,26 @@ async fn wait_released_within(
     let deadline = tokio::time::Instant::now() + cap;
     while !crate::vdisplay::admission::all_gone(stops) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// Codec bitmask this source offers a client: the GPU's probed caps for a live capture or VR
+/// session, H.264 alone for non-VR [`Punktfunk1Source::Software`] (which encodes only H.264 even
+/// when a GPU advertises HEVC or AV1), and H.264 fallback when a non-encoding test/probe source
+/// runs on a box with no hardware encoder.
+pub(super) fn offered_codecs(
+    source: Punktfunk1Source,
+    probe_only: bool,
+    vr: bool,
+    wire_caps: u8,
+) -> u8 {
+    if matches!(source, Punktfunk1Source::Software) && !vr {
+        return punktfunk_core::quic::CODEC_H264;
+    }
+    let encodes = (matches!(source, Punktfunk1Source::Virtual) || vr) && !probe_only;
+    match wire_caps {
+        0 if !encodes => punktfunk_core::quic::CODEC_H264,
+        caps => caps,
     }
 }
 
@@ -1781,16 +1829,19 @@ async fn open_vr(
     Ok(Some(opened))
 }
 
-/// Another client's VR session holds the driver (its stop flag `live`): steal it under this
-/// client's `mode_conflict: steal`, which frees the slot at once, else refuse this connect as
-/// busy.
+/// Another client's VR session holds the driver (its stop flag `live`): steal it where this
+/// client's rule takes over ([`conflict_for`]), which frees the slot at once, else refuse this
+/// connect as busy.
+///
+/// [`conflict_for`]: crate::vdisplay::policy::DisplayPolicyStore::conflict_for
 async fn admit_vr(
     n: &Negotiation<'_>,
     host: &super::stream::vr::VrHost,
     live: Arc<AtomicBool>,
 ) -> Result<()> {
-    use crate::vdisplay::policy::ModeConflict;
-    let conflict = crate::vdisplay::admission::effective_conflict(n.conn.peer_fingerprint());
+    use crate::vdisplay::policy::{fp_hex, prefs, ModeConflict};
+    let fp = fp_hex(n.conn.peer_fingerprint());
+    let conflict = prefs().conflict_for(fp.as_deref(), n.first.take_over);
     if conflict != ModeConflict::Steal {
         tracing::warn!(
             ?conflict,
@@ -1799,7 +1850,7 @@ async fn admit_vr(
         return Err(refuse_vr_busy(n).await);
     }
     tracing::info!("mode-conflict: STEAL — preempting the live vr session");
-    crate::session_status::stolen(std::slice::from_ref(&live));
+    crate::session_status::taken(std::slice::from_ref(&live), fp.as_deref());
     host.steal(&live);
     Ok(())
 }
@@ -1818,8 +1869,10 @@ async fn refuse_vr_busy(n: &Negotiation<'_>) -> anyhow::Error {
 /// ([`JOIN_WAIT`](crate::vdisplay::admission::JOIN_WAIT)). `Some` = joined: the owner's display
 /// and the size this client shows it at, its kept `view` or else the mode it asked for. That
 /// display names a monitor only where this client streams the monitor itself, at its own mode.
-/// Same-client reconnect never conflicts. The reservation is this connect's place in the live
-/// set from here on: a later client conflicts with it, and a steal raises this session's `stop`.
+/// Same-client reconnect never conflicts. On a seat a hello that asked to take over steals where
+/// the device's own rule has no screen to give it. The reservation is this connect's place in the
+/// live set from here on: a later client conflicts with it, and a steal raises this session's
+/// `stop`. A pad session has no row there, so no steal reaches it.
 async fn admit_mode(
     n: &Negotiation<'_>,
     hello: &mut Hello,
@@ -1830,12 +1883,13 @@ async fn admit_mode(
     Option<(crate::vdisplay::admission::LiveDisplay, (u32, u32))>,
     crate::vdisplay::admission::Reservation,
 )> {
-    use crate::vdisplay::admission::{admit, Admission};
+    use crate::vdisplay::admission::{admit_asking, Admission};
     let peer_fp = n.conn.peer_fingerprint();
     let mode = (hello.mode.width, hello.mode.height, hello.mode.refresh_hz);
     // `join` may wait out another connect's bring-up: off the runtime's workers.
-    let stop = n.stop.clone();
-    let (decision, reservation) = tokio::task::spawn_blocking(move || admit(peer_fp, mode, stop))
+    let (stop, asked) = (n.stop.clone(), n.first.take_over);
+    let admitted = move || admit_asking(peer_fp, mode, stop, asked);
+    let (decision, reservation) = tokio::task::spawn_blocking(admitted)
         .await
         .context("admission task")?;
     let joined = match decision {
@@ -1883,9 +1937,10 @@ async fn admit_mode(
                 victims = victims.len(),
                 "mode-conflict: STEAL — preempting the live session(s)"
             );
-            // The registry names the end first; the flag alone also reaches a victim
-            // still in bring-up, and the compat plane's own flag.
-            crate::session_status::stolen(&victims);
+            // The registry names the end and this device first; the flag alone also reaches a
+            // victim still in bring-up, and the compat plane's own flag.
+            let by = crate::vdisplay::policy::fp_hex(peer_fp);
+            crate::session_status::taken(&victims, by.as_deref());
             for v in &victims {
                 v.store(true, Ordering::SeqCst);
             }
@@ -1923,9 +1978,8 @@ fn welcome_host_caps(n: &Negotiation<'_>, t: &SessionTerms) -> u8 {
     );
     // Sequence-gated gamepad snapshots; capable clients send those, not per-transition events.
     punktfunk_core::quic::HOST_CAP_GAMEPAD_STATE
-        // Clipboard only when operator policy and a platform backend both exist, and never to a
-        // browser: its transfers ride quinn streams.
-        | if pf_clipboard::cap_advertised() && n.conn.as_quic().is_some() {
+        // Clipboard when operator policy and a platform backend both exist.
+        | if pf_clipboard::cap_advertised() {
             punktfunk_core::quic::HOST_CAP_CLIPBOARD
         } else {
             0
@@ -2053,13 +2107,11 @@ async fn negotiate_compositor(
                 );
             }
             let pref = game_mode.unwrap_or(hello.compositor);
-            let dedicated = dedicated_launch(n, hello, game_mode);
+            let own = own_gamescope(n, hello, game_mode);
             Some(
-                tokio::task::spawn_blocking(move || {
-                    resolve_compositor(pref, dedicated, true, true)
-                })
-                .await
-                .context("resolve compositor task")??,
+                tokio::task::spawn_blocking(move || resolve_compositor(pref, own, true, true))
+                    .await
+                    .context("resolve compositor task")??,
             )
         }
         Punktfunk1Source::Synthetic
@@ -2083,25 +2135,31 @@ async fn negotiate_compositor(
     Ok((compositor, gamescope_route))
 }
 
-/// Whether a virtual-display connect gets a dedicated gamescope. Only a launch id that resolves
+/// When a virtual-display connect gets a gamescope of its own. Only a launch id that resolves
 /// to a command does: an unknown id must not spawn a blank "sleep infinity" gamescope.
-/// `launch_is_resolvable`, not `resolve_launch`: a plugin command is loopback I/O and this is
-/// the async path. A seat profile's bare connect opens its home, which is a launch too. A
-/// launch into Game Mode (`game_mode`, [`launch_game_mode_pref`]) is never a dedicated spawn.
-fn dedicated_launch(n: &Negotiation<'_>, hello: &Hello, game_mode: Option<CompositorPref>) -> bool {
+/// `launch_kind`, not `resolve_launch`: a plugin command is loopback I/O and this is the async
+/// path. A seat profile's bare connect opens its home, which is a launch too. A launch into
+/// Game Mode (`game_mode`, [`launch_game_mode_pref`]) never gets one.
+fn own_gamescope(
+    n: &Negotiation<'_>,
+    hello: &Hello,
+    game_mode: Option<CompositorPref>,
+) -> OwnGamescope {
+    if game_mode.is_some() {
+        return OwnGamescope::Never;
+    }
     let profile = &n.resolved;
-    let has_resolvable_launch = hello
-        .launch
-        .as_deref()
-        .is_some_and(crate::library::launch_is_resolvable)
-        || (hello.launch.is_none() && super::opens_big_picture(profile));
+    let launch = match hello.launch.as_deref() {
+        Some(id) => crate::library::launch_kind(id),
+        None => super::opens_big_picture(profile).then_some(AppKind::SteamMode),
+    };
     let seat_profile = matches!(profile.os_account, crate::profiles::OsAccount::Seat { .. });
-    game_mode.is_none()
-        && crate::vdisplay::wants_dedicated_game_session(
-            has_resolvable_launch,
-            n.conn.peer_fingerprint(),
-            seat_profile,
-        )
+    let dedicated = crate::vdisplay::wants_dedicated_game_session(
+        launch.is_some(),
+        n.conn.peer_fingerprint(),
+        seat_profile,
+    );
+    OwnGamescope::of(dedicated, launch)
 }
 
 /// What a launch into Game Mode asks for: gamescope, which the routing ladder takes over where
@@ -2619,8 +2677,8 @@ async fn negotiate_audio_plane(
     Ok((AudioPlane { layout, ..plane }, audio_channels))
 }
 
-/// Whether this session may send a PCM frame as `0xD5` parts: the client joins them, and
-/// the carrier reports its datagram buffer space, which the browser plane does not.
+/// Whether this session may send a PCM frame as `0xD5` parts: native plane only (the browser
+/// plane leaves `datagram_space` as `None`) and the client joins them.
 fn pcm_parts(n: &Negotiation<'_>) -> bool {
     !n.conn.is_web()
         && n.first
@@ -2632,6 +2690,58 @@ fn pcm_parts(n: &Negotiation<'_>) -> bool {
 pub(crate) mod tests {
     use super::*;
     use punktfunk_core::audio::pcm;
+
+    /// The software source offers H.264 alone even when the host's GPU advertises HEVC and AV1,
+    /// except for VR sessions which stream from the headset driver.
+    #[test]
+    fn software_source_offers_h264_even_when_gpu_advertises_av1_and_hevc() {
+        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+        let gpu_all = CODEC_AV1 | CODEC_HEVC | CODEC_H264;
+        assert_eq!(
+            offered_codecs(Punktfunk1Source::Software, false, false, gpu_all),
+            CODEC_H264
+        );
+        assert_eq!(
+            offered_codecs(
+                Punktfunk1Source::Software,
+                false,
+                false,
+                CODEC_AV1 | CODEC_HEVC
+            ),
+            CODEC_H264
+        );
+        assert_eq!(
+            offered_codecs(Punktfunk1Source::Software, false, true, gpu_all),
+            gpu_all
+        );
+        assert_eq!(
+            offered_codecs(Punktfunk1Source::Virtual, false, false, gpu_all),
+            gpu_all
+        );
+        assert_eq!(
+            offered_codecs(Punktfunk1Source::Virtual, true, false, 0),
+            CODEC_H264
+        );
+        assert_eq!(
+            offered_codecs(Punktfunk1Source::Synthetic, false, false, 0),
+            CODEC_H264
+        );
+        let mut hello = hello_at(punktfunk_core::Mode {
+            width: 1280,
+            height: 720,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        });
+        hello.video_codecs = gpu_all;
+        hello.preferred_codec = CodecPreference::Known(crate::encode::Codec::Av1);
+        let picked = pick_codec(
+            &hello,
+            offered_codecs(Punktfunk1Source::Software, false, false, gpu_all),
+            0,
+        )
+        .unwrap();
+        assert_eq!(picked, crate::encode::Codec::H264);
+    }
 
     /// A stopped session's wait ends when its row leaves the live set, and at the cap when it
     /// never does. The test sets the cap: a minute where the release has to win, 50 ms where
@@ -2891,6 +3001,7 @@ pub(crate) mod tests {
             studio_asked: Default::default(),
             pyrowave_bpp: 1.6,
             pyrowave_max_kbps: None,
+            min_qp: Default::default(),
             slices: 1,
             bitrate_kbps: 20_000,
             shard_payload: 1200,

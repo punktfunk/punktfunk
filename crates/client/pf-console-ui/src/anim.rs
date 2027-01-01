@@ -9,7 +9,9 @@
 //! A screen holds one and asks it per item; there is no per-item state.
 //! Evidence: `spring_spec_matches_the_tray_constants`, `entrance_envelope`.
 
-// Semi-implicit Euler, not eased: velocity carries across retargets.
+/// The time step that every spring's `k` and `c` in this console is tuned for, seconds. No spring takes
+/// such steps: [`spring_advance`] computes where they lead.
+const STEP: f64 = 1.0 / 180.0;
 /// Cursor chase: ζ ≈ 0.85 — settles in ~0.3 s with a whisker of overshoot.
 pub const SPRING_K: f64 = 200.0;
 pub const SPRING_C: f64 = 24.0;
@@ -18,26 +20,58 @@ pub const SPRING_C: f64 = 24.0;
 pub const BUMP_K: f64 = 260.0;
 pub const BUMP_C: f64 = 13.0;
 
-fn spring_step(pos: f64, vel: f64, target: f64, k: f64, c: f64, dt: f64) -> (f64, f64) {
-    let vel = vel + (k * (target - pos) - c * vel) * dt;
-    (pos + vel * dt, vel)
-}
-
-/// One frame of a damped spring, in ≤ 8 ms substeps so a stalled frame stays inside the integrator's stability bound.
-pub fn spring_advance(
-    mut pos: f64,
-    mut vel: f64,
-    target: f64,
-    k: f64,
-    c: f64,
-    dt: f64,
-) -> (f64, f64) {
-    let n = (dt / 0.008).ceil().max(1.0) as usize;
-    let h = dt / n as f64;
-    for _ in 0..n {
-        (pos, vel) = spring_step(pos, vel, target, k, c, h);
-    }
-    (pos, vel)
+/// Where a damped spring is after `dt` seconds, and how fast it moves then. It is at `pos` now, moves at
+/// `vel` a second and is pulled to `target`. `k` is its stiffness and `c` its damping.
+///
+/// The answer is where steps of [`STEP`] seconds would have the spring after `dt`, where one step is
+/// `vel += (k * (target - pos) - c * vel) * STEP` and then `pos += vel * STEP`. It is computed in one
+/// go, so a long frame ends where several short ones do. It runs half a step behind such steps, because
+/// each of them moves at the speed that it ends with.
+///
+/// One step multiplies the distance to the target and the speed by the same 2×2 matrix each time. The
+/// logarithm of an eigenvalue of that matrix, over `STEP`, is a rate a second: how fast the spring
+/// settles and how fast it swings. These rates go into the formula of a damped spring.
+pub fn spring_advance(pos: f64, vel: f64, target: f64, k: f64, c: f64, dt: f64) -> (f64, f64) {
+    // The share of its speed that a step takes from the spring.
+    let braked = c * STEP;
+    debug_assert!(braked < 1.0, "a spring too stiff for its step");
+    // The matrix's eigenvalues are `middle` plus and minus the square root of `under_root`. Where that is
+    // negative the spring swings past its target and back.
+    let middle = 1.0 - (braked + k * STEP * STEP) / 2.0;
+    let under_root = middle * middle - (1.0 - braked);
+    let ratio = under_root.abs().sqrt() / middle;
+    let settle_rate = -(1.0 - braked).ln() / 2.0 / STEP;
+    // The formula's cosine at `dt` and its sine over the swing's rate, both shrunk by how far the spring
+    // has settled, and the stiffness that belongs to these rates.
+    let (cosine, sine, stiffness) = if ratio < 1e-6 {
+        // It settles just without a swing.
+        let settled = (-settle_rate * dt).exp();
+        (settled, settled * dt, settle_rate * settle_rate)
+    } else if under_root < 0.0 {
+        let swing_rate = ratio.atan() / STEP;
+        let settled = (-settle_rate * dt).exp();
+        let (sin, cos) = (swing_rate * dt).sin_cos();
+        (
+            settled * cos,
+            settled * sin / swing_rate,
+            settle_rate * settle_rate + swing_rate * swing_rate,
+        )
+    } else {
+        // It does not swing: it settles as the sum of a slow part and a fast one.
+        let apart = ratio.atanh() / STEP;
+        let slow = ((apart - settle_rate) * dt).exp();
+        let fast = ((-apart - settle_rate) * dt).exp();
+        (
+            (slow + fast) / 2.0,
+            (slow - fast) / 2.0 / apart,
+            settle_rate * settle_rate - apart * apart,
+        )
+    };
+    let away = pos - target;
+    (
+        target + cosine * away + sine * (vel + settle_rate * away),
+        cosine * vel - sine * (stiffness * away + settle_rate * vel),
+    )
 }
 
 /// Refused-move recoil: the kick against the push, design units/s. A velocity, not a
@@ -90,11 +124,28 @@ pub mod springs {
         response: 0.42,
         damping: 0.88,
     };
+    /// A push or a pop under Reduce Motion, which is a crossfade: short, and it lands without a bounce.
+    pub const NAV_REDUCED: SpringSpec = SpringSpec {
+        response: 0.22,
+        damping: 1.0,
+    };
     /// Focus travel: the plate, and the scrolls that follow focus. Damping 0.78 leaves a
     /// slight overshoot on arrival; that is the pop.
     pub const FOCUS: SpringSpec = SpringSpec {
         response: 0.32,
         damping: 0.78,
+    };
+    /// The leading edge of the focus plate, quicker than [`FOCUS`]: it covers most of the hop first.
+    pub const LEAD: SpringSpec = SpringSpec {
+        response: 0.18,
+        damping: 0.85,
+    };
+    /// The trailing edge, softer: it lags, then runs a little past its target into the front.
+    /// One motion stretches the plate on the way and squashes it on arrival: on a one-card hop
+    /// about 1.35× at 50 ms, 0.92× at 220 ms, settled by 0.55 s.
+    pub const TRAIL: SpringSpec = SpringSpec {
+        response: 0.36,
+        damping: 0.62,
     };
     /// OK down: the pressed element dips to [`super::PRESS_SCALE`] and springs back. Damping
     /// 0.65 so a press reads as a press, not a fade.
@@ -113,17 +164,47 @@ pub mod springs {
         response: 0.38,
         damping: 0.72,
     };
-    /// The launch hold's cover leaving its shelf tile. Long and loose next to the
-    /// rest: it crosses the whole screen and turns once on the way, and a tighter
-    /// spring finishes both before the eye has followed either.
-    pub const LAUNCH: SpringSpec = SpringSpec {
-        response: 0.75,
-        damping: 0.72,
+    /// A title's page arriving, and a cover on its way there or to the wait for a launch: the two land
+    /// together. It sets off as [`FOCUS`] does: 69 % of the way in 0.1 s, 97 % in 0.2 s, at rest in
+    /// 0.4 s. It runs 0.2 % past its goal, a pixel on 600: a large picture settles and does not swing.
+    pub const ARRIVE: SpringSpec = SpringSpec {
+        response: 0.30,
+        damping: 0.85,
     };
 }
 
 /// How far a press dips the pressed element.
 pub const PRESS_SCALE: f64 = 0.97;
+
+/// How long focus stays on one thing before what a press on it would show is fetched, seconds. A held
+/// direction steps every 0.16 s ([`MENU_REPEAT_INTERVAL`]), and stops at nothing for this long.
+///
+/// [`MENU_REPEAT_INTERVAL`]: pf_client_core::menu_nav::MENU_REPEAT_INTERVAL
+pub const FOCUS_RESTS: f64 = 0.2;
+
+/// How long a page about a title has its name's line empty for a logo that is on its way, seconds. Then
+/// the name stands there in type.
+pub const LOGO_WAITS: f64 = 0.25;
+
+/// A scroll that a finger let go of.
+pub mod coast {
+    /// The speed of a released fling falls to 1/e every this many seconds.
+    pub const FLING_TAU: f32 = 0.4;
+    /// Past an end, a pan moves the content at most this fraction of the finger...
+    pub const RUBBER: f32 = 0.5;
+    /// ...halving again once the stretch reaches this fraction of the viewport.
+    pub const RUBBER_SPAN: f32 = 0.25;
+}
+
+/// What goes round for as long as it shows, turns a second.
+pub mod ambient {
+    /// The arc of a spinner.
+    pub const SPINNER: f64 = 5.0 / 6.0;
+    /// The part of a bar that runs along it while nobody knows how much is done.
+    pub const BAR: f64 = 0.6;
+    /// The ring that spreads from the newest point of a live curve.
+    pub const PULSE: f64 = 1.4;
+}
 
 /// `k`/`c` come from [`SPRING_K`]/[`SPRING_C`], [`BUMP_K`]/[`BUMP_C`], [`TRAY_K`]/[`TRAY_C`]
 /// or [`SpringSpec::kc`].
@@ -180,22 +261,29 @@ pub fn ease_out_back(t: f64) -> f64 {
 /// Fraction of `window` spent fading. 0.34 so the card is solid before it stops moving.
 const FADE_SHARE: f64 = 0.34;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct EntranceSpec {
     /// Seconds for one item to arrive.
     pub window: f64,
-    /// Seconds of delay per step from the anchor.
+    /// Seconds from the anchor to the item beside it.
     pub stagger: f64,
-    /// Seconds, ceiling on delay. `cap / stagger` is how many steps ever fan;
-    /// raise `stagger` alone and the far half of a shelf lands in one block.
+    /// Seconds that the delay comes near to and never passes. Each gap is smaller than the one before it
+    /// by the share `stagger / cap`, so the far items close up and none of them land in one block.
     pub cap: f64,
+}
+
+impl EntranceSpec {
+    /// Seconds that an item so many `steps` from the anchor waits.
+    fn delay(&self, steps: usize) -> f64 {
+        self.cap * (1.0 - (1.0 - self.stagger / self.cap).powf(steps as f64))
+    }
 }
 
 pub mod entrances {
     use super::EntranceSpec;
 
-    /// Cards, posters and coverflow: 40 ms apart, a ripple rather than a sequence. Six steps
-    /// fan; the rest of a long row lands with the sixth.
+    /// Cards, posters and coverflow: 40 ms from the first to the second, a ripple rather than a
+    /// sequence. Each gap after that is a sixth smaller.
     pub const CARDS: EntranceSpec = EntranceSpec {
         window: 0.5,
         stagger: 0.04,
@@ -215,6 +303,13 @@ pub mod entrances {
         stagger: 0.055,
         cap: 0.33,
     };
+    /// The words of a page about one title: its name, the facts, the buttons, the blocks. As [`ROWS`],
+    /// but short enough that the fourth stands within 0.45 s of the press.
+    pub const PARTS: EntranceSpec = EntranceSpec {
+        window: 0.29,
+        stagger: 0.045,
+        cap: 0.135,
+    };
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -233,7 +328,7 @@ impl EntranceAt {
 
 /// Pure function of the shell clock. A screen holds one and asks it per item;
 /// there is no per-card state. Arm once per mount, not per frame.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Entrance {
     spec: EntranceSpec,
     anchor: usize,
@@ -262,7 +357,7 @@ impl Entrance {
                 fade: (elapsed / self.spec.window).clamp(0.0, 1.0),
             };
         }
-        let delay = (self.anchor.abs_diff(i) as f64 * self.spec.stagger).min(self.spec.cap);
+        let delay = self.spec.delay(self.anchor.abs_diff(i));
         let w = ((elapsed - delay) / self.spec.window).clamp(0.0, 1.0);
         EntranceAt {
             travel: ease_out_back(w),
@@ -294,6 +389,77 @@ mod tests {
             p.is_finite() && v.is_finite() && p > 0.0 && p < 2.0,
             "{p}/{v}"
         );
+    }
+
+    /// Where a spring from 0 to 1 is `later` than 50, 100, 220 and 400 ms, in `frames`, which repeat.
+    fn walk((k, c): (f64, f64), frames: &[f64], later: f64) -> [f64; 4] {
+        [0.05, 0.1, 0.22, 0.4].map(|end| {
+            let (mut s, mut t) = (Spring::rest(0.0), 0.0);
+            for dt in frames.iter().cycle() {
+                let dt = dt.min(end + later - t);
+                if dt < 1e-9 {
+                    break;
+                }
+                s.step(1.0, k, c, dt);
+                t += dt;
+            }
+            s.pos
+        })
+    }
+
+    /// A spring is in one place at one time whatever the frames are, and the path is the one that its
+    /// numbers were picked for: `at` is where steps of [`STEP`] have it, half a step ahead.
+    #[test]
+    fn a_spring_takes_one_path_at_every_frame_rate() {
+        let spec = |response, damping| SpringSpec { response, damping }.kc();
+        let (focus, press) = (springs::FOCUS.kc(), springs::PRESS.kc());
+        let (ahead, behind) = (spec(0.18, 0.85), spec(0.36, 0.62));
+        let springs = [
+            ("the plate", focus, [0.323635, 0.702416, 1.005090, 1.001545]),
+            ("its front", ahead, [0.626766, 0.931819, 1.000258, 1.000001]),
+            ("its back", behind, [0.291863, 0.703309, 1.073207, 0.997836]),
+            ("a press", press, [0.803132, 1.045008, 0.998310, 0.999997]),
+            (
+                "the tray",
+                (TRAY_K, TRAY_C),
+                [0.311335, 0.665325, 0.975952, 1.000975],
+            ),
+        ];
+        let even = [60.0, 30.0, 40.0, 90.0, 120.0, 144.0, 240.0].map(|hz: f64| vec![1.0 / hz]);
+        let uneven = vec![0.011, 0.023, 0.016, 0.009];
+        let apart =
+            |a: [f64; 4], b: [f64; 4]| (0..4).map(|i| (a[i] - b[i]).abs()).fold(0.0, f64::max);
+        for (name, kc, at) in springs {
+            let by = apart(walk(kc, &even[0], STEP / 2.0), at);
+            assert!(by < 0.005, "{name} is {by} off its path");
+            let first = walk(kc, &even[0], 0.0);
+            for frames in even.iter().chain([&uneven]) {
+                let by = apart(walk(kc, frames, 0.0), first);
+                assert!(by < 0.002, "{name} is {by} off in frames of {frames:?}");
+            }
+        }
+    }
+
+    /// A long frame does what short ones do, from any place at any speed, whether the spring swings,
+    /// creeps or neither, and its speed is what its place changes by. A frame of no time is none.
+    #[test]
+    fn a_long_frame_is_as_good_as_short_ones() {
+        let critical = 20.0 * (2.0 - 20.0 * STEP);
+        for (k, c) in [
+            (200.0, 24.0),
+            (260.0, 13.0),
+            (400.0, critical),
+            (200.0, 90.0),
+        ] {
+            let go = |(pos, vel), dt| spring_advance(pos, vel, 7.0, k, c, dt);
+            let from = (3.0, -40.0);
+            let (pos, vel) = go(from, 0.05);
+            let (p, v) = [0.02, 0.001, 0.029].into_iter().fold(from, go);
+            assert!((p - pos).abs() < 1e-6 && (v - vel).abs() < 1e-6, "{k}/{c}");
+            let on = go((pos, vel), 1e-6).0;
+            assert!(((on - pos) / 1e-6 - vel).abs() < 1e-2, "{k}/{c}: {vel}");
+            assert_eq!(go(from, 0.0), from);
+        }
     }
 
     #[test]
@@ -362,10 +528,9 @@ mod tests {
             assert_eq!(e.at(3, t), e.at(7, t));
         }
 
-        // Past `cap / stagger` steps, everything starts together. Derived so a
-        // re-tune re-aims the probe.
-        let beyond = (entrances::CARDS.cap / entrances::CARDS.stagger).ceil() as usize + 1;
-        assert_eq!(e.at(5 + beyond, 0.3), e.at(5 + 250, 0.3));
+        // Past `cap / stagger` steps one item still comes after the other.
+        let far = (entrances::CARDS.cap / entrances::CARDS.stagger).ceil() as usize + 1;
+        assert!(e.at(5 + far, 0.3).fade > e.at(6 + far, 0.3).fade);
 
         let mut last = 0.0;
         for step in 0..=120 {
@@ -380,6 +545,33 @@ mod tests {
         assert!(!e.done(over - 0.01));
         for i in [5, 9, 400] {
             assert_eq!(e.at(i, over), EntranceAt::SETTLED, "item {i} never landed");
+        }
+    }
+
+    /// The items of a long list follow each other more and more closely, and no two come at once. The
+    /// list is over when the farthest one has arrived.
+    #[test]
+    fn the_gaps_of_an_entrance_shrink_with_distance() {
+        for (name, spec) in [
+            ("CARDS", entrances::CARDS),
+            ("GRID", entrances::GRID),
+            ("ROWS", entrances::ROWS),
+            ("PARTS", entrances::PARTS),
+        ] {
+            let gaps = (0..40).map(|i| spec.delay(i + 1) - spec.delay(i));
+            let gaps: Vec<f64> = gaps.collect();
+            assert!((gaps[0] - spec.stagger).abs() < 1e-12, "{name}: {gaps:?}");
+            for (i, pair) in gaps.windows(2).enumerate() {
+                let shrinks = 0.0 < pair[1] && pair[1] < pair[0];
+                assert!(shrinks, "{name}, step {}: {pair:?}", i + 2);
+            }
+            let e = Entrance::new(spec, 0, 0.0, false);
+            let over = spec.cap + spec.window;
+            for i in [1, 40, 4000] {
+                assert!(spec.delay(i) <= spec.cap, "{name}: {}", spec.delay(i));
+                assert_eq!(e.at(i, over), EntranceAt::SETTLED, "{name} {i}");
+            }
+            assert!(e.done(over));
         }
     }
 
@@ -405,8 +597,8 @@ mod tests {
             ("GRID", entrances::GRID, 1.25),
             ("ROWS", entrances::ROWS, 0.8),
         ] {
-            // `cap / stagger` is how many steps ever fan. Drop this and a wider
-            // `stagger` buys more offset across fewer steps, which is worse.
+            // Where a gap is less than three quarters of the one before it, the
+            // third item already comes with the rest.
             let steps = spec.cap / spec.stagger;
             assert!(steps >= 4.0, "{name} fans only {steps} steps");
             // Cursor delay is 0, so this budget is peripheral polish. Fail here

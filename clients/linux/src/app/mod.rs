@@ -7,6 +7,7 @@
 //! shell never touches video.
 
 mod connect;
+pub mod driver;
 pub mod gate;
 mod host_ops;
 mod profile;
@@ -15,7 +16,7 @@ mod unlock;
 mod updates;
 
 use crate::hosts::{self, ConnectRequest, HostsMsg, HostsOutput, HostsPage, Phase};
-use crate::library::{LibraryInit, LibraryMsg, LibraryOutput, LibraryPage};
+use crate::library::{HiddenTitle, LibraryInit, LibraryMsg, LibraryOutput, LibraryPage};
 use crate::store::{Changed, Store};
 use crate::trust;
 use adw::prelude::*;
@@ -64,6 +65,11 @@ pub struct AppModel {
     flights: connect::Flights,
     /// Controllers attached at the last poll — the edge Controller-optimized UI opens on.
     pads: usize,
+    /// The link this process was started with has not been routed yet.
+    link_due: bool,
+    /// The console while it runs, and the link it was asked to leave for.
+    console: Option<orchestrate::CancelHandle>,
+    link_held: orchestrate::HeldLink,
     /// Fullscreen Always put the window there, so turning it off may take it back out.
     fullscreen_by_setting: bool,
     /// "Streaming from …" on both pages, with Disconnect.
@@ -76,11 +82,21 @@ pub struct AppModel {
     updates: updates::Updates,
 }
 
+/// A link's URL. An invite's holds its secret, and relm4 writes every message's `Debug` into the
+/// span each log line of its handling carries.
+pub struct LinkUrl(pub String);
+
+impl std::fmt::Debug for LinkUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LinkUrl(..)")
+    }
+}
+
 #[derive(Debug)]
 pub enum AppMsg {
     /// A `punktfunk://` URL arrived (scheme handler, a shortcut, or a second invocation
     /// forwarded to this instance by GApplication) — design/client-deep-links.md §4.1.
-    DeepLink(String),
+    DeepLink(LinkUrl),
     /// A click: the connect and the trust gate in front of it (see `AppModel::connect`).
     Connect(ConnectRequest),
     /// A click on a saved host read as asleep: with auto-wake on, the magic packet goes out
@@ -119,6 +135,13 @@ pub enum AppMsg {
     },
     /// A circle in the picker was chosen. `connect`: it dials. `saves`: it becomes the host's
     /// saved pick, as the picker read it when it opened.
+    /// The player said yes to "Play on this device instead?".
+    TakeOver {
+        req: ConnectRequest,
+        fp_hex: String,
+        row: Box<ProfileRow>,
+        redial: bool,
+    },
     ProfilePicked {
         req: ConnectRequest,
         fp_hex: String,
@@ -227,16 +250,19 @@ pub enum AppMsg {
     /// End this card key's stream the way its window does, or every stream with `None`.
     Disconnect(Option<pf_client_core::connect::CardKey>),
     Toast(String),
-    /// A title left the Library's shelf: the line, with Undo for the title's id.
-    Hidden(String, String),
-    /// A plain connect the host parked for its operator: show the session's waiting dialog.
-    AwaitingApproval(connect::SessionKey),
+    /// A title left a shelf of the Library: the line, with Undo for that title on that shelf.
+    Hidden(String, Box<HiddenTitle>),
+    /// A plain connect the host parked for its operator: show the session's waiting dialog,
+    /// with the code that operator sees.
+    AwaitingApproval(connect::SessionKey, String),
     /// The app's own update.
     Update(updates::UpdateMsg),
 }
 
 pub struct AppInit {
     pub gamepad: crate::gamepad::GamepadService,
+    /// The NVIDIA driver version this Flatpak has no copy of.
+    pub missing_driver: Option<String>,
 }
 
 pub struct AppWidgets {}
@@ -369,6 +395,7 @@ impl SimpleComponent for AppModel {
                     danger,
                 },
                 HostsOutput::Toast(msg) => AppMsg::Toast(msg),
+                HostsOutput::Link(url) => AppMsg::DeepLink(LinkUrl(url)),
             });
 
         let library = LibraryPage::builder()
@@ -382,7 +409,7 @@ impl SimpleComponent for AppModel {
                 LibraryOutput::Connect(req) => AppMsg::Play { req, asleep: false },
                 LibraryOutput::WakeConnect(req) => AppMsg::Play { req, asleep: true },
                 LibraryOutput::Toast(msg) => AppMsg::Toast(msg),
-                LibraryOutput::Hidden(msg, id) => AppMsg::Hidden(msg, id),
+                LibraryOutput::Hidden(msg, title) => AppMsg::Hidden(msg, title),
                 LibraryOutput::ShowHosts => AppMsg::ShowView("hosts"),
                 LibraryOutput::Pair(req) => AppMsg::Pair(req),
             });
@@ -433,6 +460,9 @@ impl SimpleComponent for AppModel {
             views,
             flights: connect::Flights::default(),
             pads: 0,
+            link_due: crate::cli::deep_link_arg().is_some(),
+            console: None,
+            link_held: Default::default(),
             streaming,
             sound,
             awake: Default::default(),
@@ -472,6 +502,9 @@ impl SimpleComponent for AppModel {
         }
         window.present();
         model.apply_fullscreen();
+        if let Some(version) = &init.missing_driver {
+            driver::present_missing(&model.window, version);
+        }
         if crate::shots::shot_scene().is_none() {
             model.update_startup();
         }
@@ -519,7 +552,7 @@ impl SimpleComponent for AppModel {
             }
         }
         for url in parked {
-            sender.input(AppMsg::DeepLink(url));
+            sender.input(AppMsg::DeepLink(LinkUrl(url)));
         }
 
         ComponentParts {
@@ -530,7 +563,14 @@ impl SimpleComponent for AppModel {
 
     fn update(&mut self, msg: AppMsg, sender: ComponentSender<Self>) {
         match msg {
-            AppMsg::DeepLink(url) => self.open_deep_link(&url, &sender),
+            AppMsg::DeepLink(LinkUrl(url)) => {
+                self.link_due = false;
+                // The console covers this window, and the link's question stands in it.
+                let console = self.console.as_ref();
+                if !console.is_some_and(|c| self.link_held.hold(c, &url)) {
+                    self.open_deep_link(&url, &sender)
+                }
+            }
             AppMsg::Connect(req) => self.connect(req, false, &sender),
             AppMsg::WakeConnect(req) => self.connect(req, true, &sender),
             AppMsg::Play { req, asleep } => self.play(req, asleep, &sender),
@@ -553,6 +593,12 @@ impl SimpleComponent for AppModel {
                 switch,
                 listed,
             } => self.profile_asked(req, fp_hex, switch, listed, &sender),
+            AppMsg::TakeOver {
+                req,
+                fp_hex,
+                row,
+                redial,
+            } => self.take_over(req, fp_hex, *row, redial, &sender),
             AppMsg::ProfilePicked {
                 req,
                 fp_hex,
@@ -644,7 +690,12 @@ impl SimpleComponent for AppModel {
             AppMsg::OpenConsole => self.open_console(&sender, false),
             AppMsg::Pads(n) => {
                 let prev = std::mem::replace(&mut self.pads, n);
+                // The console covers the window, so a link's question or a pairing keeps it out.
+                let asks =
+                    (self.window.visible_dialog()).is_some_and(|d| d.is::<adw::AlertDialog>());
                 if !self.flights.any()
+                    && !self.link_due
+                    && !asks
                     && orchestrate::console_opens(self.store.settings().gamepad_ui(), prev, n)
                 {
                     self.open_console(&sender, true);
@@ -665,6 +716,10 @@ impl SimpleComponent for AppModel {
                     self.hosts.emit(HostsMsg::ShowError(e));
                 }
                 self.hosts.emit(HostsMsg::Refresh);
+                self.console = None;
+                if let Some(url) = self.link_held.release() {
+                    sender.input(AppMsg::DeepLink(LinkUrl(url)));
+                }
             }
             AppMsg::ShowPreferences => sender.input(AppMsg::ShowPreferencesScoped(
                 crate::settings::Scope::Defaults,
@@ -681,16 +736,16 @@ impl SimpleComponent for AppModel {
             }
             AppMsg::Toast(msg) => self.toast(&msg),
             AppMsg::Update(msg) => self.on_update(msg, &sender),
-            AppMsg::Hidden(msg, id) => {
+            AppMsg::Hidden(msg, title) => {
                 let toast = plain_toast(&msg);
                 toast.set_button_label(Some(pf_l10n::common::common_undo()));
                 let library = self.library.sender().clone();
                 toast.connect_button_clicked(move |_| {
-                    library.emit(LibraryMsg::SetHidden(id.clone(), false));
+                    library.emit(LibraryMsg::Unhide(title.clone()));
                 });
                 self.toasts.add_toast(toast);
             }
-            AppMsg::AwaitingApproval(key) => {
+            AppMsg::AwaitingApproval(key, code) => {
                 let Some(flight) = self.flights.sessions.get(&key) else {
                     return;
                 };
@@ -719,7 +774,7 @@ impl SimpleComponent for AppModel {
                                     &self.window,
                                     &flight.waiting,
                                     host,
-                                    &self.identity,
+                                    Some(code),
                                     cancel,
                                 );
                             }
@@ -792,7 +847,7 @@ thread_local! {
 fn deliver_deep_link(url: String) {
     let queued = LINK_TX.with_borrow(|tx| match tx {
         Some(tx) => {
-            let _ = tx.send(AppMsg::DeepLink(url.clone()));
+            let _ = tx.send(AppMsg::DeepLink(LinkUrl(url.clone())));
             false
         }
         None => true,
@@ -871,6 +926,10 @@ pub fn run() -> glib::ExitCode {
         return crate::cli::exec_session();
     }
     set_language();
+    let missing_driver = pf_client_core::nvidia_flatpak::missing();
+    if missing_driver.is_some() {
+        driver::draw_without_gpu();
+    }
     // X11's WM_CLASS is the program name; a desktop entry matches the window by it.
     glib::set_prgname(Some(APP_ID));
 
@@ -917,7 +976,10 @@ pub fn run() -> glib::ExitCode {
     glib::idle_add_once(|| {
         glib::timeout_add_once(std::time::Duration::from_millis(50), || {});
     });
-    app.run::<AppModel>(AppInit { gamepad });
+    app.run::<AppModel>(AppInit {
+        gamepad,
+        missing_driver,
+    });
     glib::ExitCode::SUCCESS
 }
 

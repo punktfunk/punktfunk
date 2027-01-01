@@ -61,6 +61,9 @@ pub const PAIR_AGAIN_CLOSE_CODE: u32 = 0x75;
 /// A client's own verdict, never sent: the host shows no ML-DSA-87 certificate to a client
 /// that holds an ML-DSA-87 pin for it. A pin the host never confirmed tries P-256 first.
 pub const HOST_NEEDS_UPDATE_CLOSE_CODE: u32 = 0x76;
+/// The host ends this device's stream because another device took the profile over. Reason
+/// bytes carry the sentence, which names that device.
+pub const TAKEN_OVER_CLOSE_CODE: u32 = 0x77;
 
 /// One row per [`RejectReason`]: variant, close code, FFI token, sentence. Every
 /// table below comes from these rows, so a new reason cannot miss one.
@@ -167,6 +170,8 @@ reject_reasons! {
         "this device and the host no longer hold each other's key";
     HostNeedsUpdate = HOST_NEEDS_UPDATE_CLOSE_CODE, "host-needs-update",
         "the host runs an older version";
+    TakenOver = TAKEN_OVER_CLOSE_CODE, "taken-over",
+        "another device took over this profile";
 }
 
 /// How long a host that answers but can't stream yet is dialed again, from its first refusal.

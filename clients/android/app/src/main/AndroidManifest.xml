@@ -96,12 +96,13 @@
              the app never follows the system theme. `smallestScreenSize`: a fold, an unfold or a
              window resize. `fontScale`, `fontWeightAdjustment`, `locale`, `layoutDirection`: the
              font size, bold text and language settings.
-             launchMode: a link equal to the one that started the task reaches a running `standard`
-             activity by no callback at all. `singleTop` always gets it in onNewIntent. -->
+             launchMode: `singleTask` keeps the activity in this app's own task and hands every
+             link to onNewIntent. Started into a frontend's task, the activity ends when the
+             frontend removes that task, which some do right after a launch. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboard|keyboardHidden|screenLayout|density|navigation|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection"
             android:theme="@style/Theme.PunktfunkAndroid">
             <intent-filter>

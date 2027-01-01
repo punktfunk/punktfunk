@@ -1,13 +1,15 @@
 //! Per-transfer clipboard fetch streams (`design/clipboard-and-file-transfer.md`).
 //!
 //! Bulk clipboard / file bytes never ride the control stream or datagrams (lossy,
-//! single-packet). The requester opens a fresh QUIC bi-stream of type transfer and writes a
-//! [`ClipFetch`] frame; the holder replies with a [`ClipFetchHdr`] frame then raw chunks until
-//! FIN. One transfer per stream: flow control, `RESET_STREAM` cancel, no head-of-line blocking
-//! against control or other transfers.
+//! single-packet). The requester opens a fresh QUIC or WebTransport bi-stream of type transfer
+//! and writes a [`ClipFetch`] frame; the holder replies with a [`ClipFetchHdr`] frame then raw
+//! chunks until FIN. One transfer per stream: flow control, `RESET_STREAM` cancel, no head-of-line
+//! blocking against control or other transfers.
 //!
 //! Transport only — no clipboard state. Host and client-core share these helpers;
 //! each side runs its own accept loop because they own the connection differently.
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::v2::{io as v2io, msg::V2Message, registry};
 use super::{ClipFetch, ClipFetchHdr};
@@ -24,6 +26,15 @@ pub fn cancelled_code() -> quinn::VarInt {
     quinn::VarInt::from_u32(CLIP_CANCELLED_CODE)
 }
 
+/// Write a transfer stream's type header and its [`ClipFetch`] frame.
+pub async fn write_fetch_request<W: AsyncWrite + Unpin>(
+    send: &mut W,
+    req: &ClipFetch,
+) -> std::io::Result<()> {
+    v2io::write_stream_type(send, registry::STREAM_TRANSFER).await?;
+    v2io::write_frame(send, &req.encode_v2()).await
+}
+
 /// Send is for `reset`/`finish`; recv sits at [`ClipFetchHdr`] ([`read_fetch_hdr`]).
 pub async fn open_fetch(
     conn: &quinn::Connection,
@@ -34,13 +45,12 @@ pub async fn open_fetch(
     // head-of-line-block input/audio/control on this connection.
     let _ = send.set_priority(-1);
     // quinn: the opener must write before the peer's `accept_bi()` can return.
-    v2io::write_stream_type(&mut send, registry::STREAM_TRANSFER).await?;
-    v2io::write_frame(&mut send, &req.encode_v2()).await?;
+    write_fetch_request(&mut send, req).await?;
     Ok((send, recv))
 }
 
 /// A stream of another type is an error; the caller `stop`s the stream.
-pub async fn read_stream_header(recv: &mut quinn::RecvStream) -> std::io::Result<()> {
+pub async fn read_stream_header<R: AsyncRead + Unpin>(recv: &mut R) -> std::io::Result<()> {
     match v2io::read_stream_type(recv).await? {
         registry::STREAM_TRANSFER => Ok(()),
         _ => Err(std::io::Error::new(
@@ -50,41 +60,51 @@ pub async fn read_stream_header(recv: &mut quinn::RecvStream) -> std::io::Result
     }
 }
 
-pub async fn read_fetch(recv: &mut quinn::RecvStream) -> std::io::Result<ClipFetch> {
+pub async fn read_fetch<R: AsyncRead + Unpin>(recv: &mut R) -> std::io::Result<ClipFetch> {
     let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "bad ClipFetch");
     let (ty, body) = v2io::read_one_frame(recv).await?;
     super::v2::msg::decode::<ClipFetch>(ty, &body).map_err(|_| bad())
 }
 
 /// Header must precede any data chunks.
-pub async fn write_fetch_hdr(
-    send: &mut quinn::SendStream,
+pub async fn write_fetch_hdr<W: AsyncWrite + Unpin>(
+    send: &mut W,
     hdr: &ClipFetchHdr,
 ) -> std::io::Result<()> {
     v2io::write_frame(send, &hdr.encode_v2()).await
 }
 
 /// Call only after [`super::CLIP_FETCH_OK`]. FIN so [`read_data`] terminates.
-pub async fn write_data(send: &mut quinn::SendStream, data: &[u8]) -> std::io::Result<()> {
+pub async fn write_data<W: AsyncWrite + Unpin>(send: &mut W, data: &[u8]) -> std::io::Result<()> {
     for chunk in data.chunks(CLIP_CHUNK) {
-        send.write_all(chunk).await.map_err(std::io::Error::other)?;
+        send.write_all(chunk).await?;
     }
-    send.finish().map_err(std::io::Error::other)?;
+    send.shutdown().await?;
     Ok(())
 }
 
 /// One frame and no further: the data follows it on the stream.
-pub async fn read_fetch_hdr(recv: &mut quinn::RecvStream) -> std::io::Result<ClipFetchHdr> {
+pub async fn read_fetch_hdr<R: AsyncRead + Unpin>(recv: &mut R) -> std::io::Result<ClipFetchHdr> {
     let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "bad ClipFetchHdr");
     let (ty, body) = v2io::read_one_frame(recv).await?;
     super::v2::msg::decode::<ClipFetchHdr>(ty, &body).map_err(|_| bad())
 }
 
 /// `max_bytes` is the requester size cap. A breach errors; the caller resets the stream.
-pub async fn read_data(recv: &mut quinn::RecvStream, max_bytes: usize) -> std::io::Result<Vec<u8>> {
-    recv.read_to_end(max_bytes)
-        .await
-        .map_err(std::io::Error::other)
+pub async fn read_data<R: AsyncRead + Unpin>(
+    recv: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    recv.take(limit).read_to_end(&mut buf).await?;
+    if buf.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "clipboard fetch exceeds size cap",
+        ));
+    }
+    Ok(buf)
 }
 
 #[cfg(test)]

@@ -91,12 +91,17 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     var fetchReq: (fp: String, req: Any) = ("", ConsoleJSON.unasked)
     /// The console's `Wake` in flight: the row it woke and its `req`.
     var wakeReq: (key: String, req: Any)?
+    /// What the Pair screen the app last raised (`pair`) says of its host: the console hands back
+    /// only the name.
+    private(set) var pairPins: HostPins?
     /// The pad session the console asked for. It outlives a failed dial until `failed` said why.
     var pad: ConsolePadSession?
     /// The posters of the last list fetch; a new fetch cancels it.
     var artTask: Task<Void, Never>?
     /// Titles the current list fetch already has a poster for.
     var artShown = Set<String>()
+    /// Where the open shelf's picture asks are fetched from, and each title's art by its id.
+    var shelfArt: (loader: LibraryArtLoader, titles: [String: Artwork])?
     /// The titles the last hidden list held: a title shown again joins the cached catalog as
     /// that list had it.
     var hiddenSeen: [GameEntry] = []
@@ -198,11 +203,11 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     }
 
     /// Open the console's Pair screen for `host`: a pairing the app was asked for elsewhere.
-    /// `fingerprint` is the certificate a request for access must be answered as.
-    func pair(_ host: StoredHost, fingerprint: Data? = nil) {
+    /// `pins` are what a request for access must be answered as; without them it offers the PIN.
+    func pair(_ host: StoredHost, pins: HostPins? = nil) {
+        pairPins = pins
         bridge.push(
-            .navigate,
-            ConsoleJSON.pairEntry(host, fingerprint: fingerprint, presets: presets.presets))
+            .navigate, ConsoleJSON.pairEntry(host, pins: pins, presets: presets.presets))
     }
 
     /// Ask in the console instead of a system alert a pad cannot answer. `answer` gets the
@@ -224,19 +229,36 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         bridge.phase(phase, message: message)
     }
 
-    /// The host holds the dial for its operator.
-    func awaitingApproval() {
+    func firstPicture() { bridge.push(.firstPicture, "true") }
+
+    /// The code the host's operator sees this device as. The console shows the last one pushed on
+    /// every approval wait, so it goes out before the wait does.
+    func show(deviceCode: String) {
+        bridge.push(.deviceCode, ConsoleJSON.string(deviceCode))
+    }
+
+    /// The host holds the dial for its operator, who sees this device as `code`.
+    func awaitingApproval(code: String) {
+        show(deviceCode: code)
         guard let pad else { return session(.awaitingApproval) }
         bridge.push(.padSession, pad.push(.connecting, approval: true))
     }
 
     /// Why the dial failed. A launch says it on its card. A pad session's card goes, and the
-    /// console says it as a notice.
-    func failed(_ message: String) {
-        guard let pad else { return session(.failed, message: message) }
-        bridge.push(.padSession, pad.push(.idle))
-        self.pad = nil
-        notice(message)
+    /// console says it as a notice. `pairs`: the host to pair again with, whose Pair screen opens
+    /// under the message.
+    func failed(_ message: String, pairs host: StoredHost? = nil) {
+        if let pad {
+            bridge.push(.padSession, pad.push(.idle))
+            self.pad = nil
+            notice(message)
+        } else if host != nil {
+            bridge.push(.dialEnd, ConsoleJSON.dialRefused("pair-again", said: message))
+        } else {
+            session(.failed, message: message)
+        }
+        // The console opens it only for a dial it raised itself; a link's or a shelf's lands here.
+        if let host { pair(host) }
     }
 
     /// Tells the console how its pad session goes. `app`'s phase is heard here and not by a view:
@@ -254,6 +276,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     func consoleDidDrawFrame() {
         while let raw = bridge.nextEvent() { handle(event: raw) }
         drainCommands()
+        answerPictureAsks()
         report(holding: bridge.holdsLaunch)
         followMap()
     }
@@ -268,17 +291,14 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     }
 
     /// What the map asked, carried out on the window's sides. An open map hears only who it is
-    /// open for: one controller, or none for the keyboard.
+    /// open for: one controller, or for the keyboard any controller's Back and no other press.
     private func followMap() {
         guard let sides, let shared = sides.bridge else { return }
         if let board = bridge.takeMap(shared) { sides.apply(board) }
-        let only: Set<Int32>? =
-            switch bridge.mapWho {
-            case .none: nil
-            case .keyboard: []
-            case .pad(let pad): [pad]
-            }
+        let who = bridge.mapWho
+        let only: Set<Int32>? = if case .pad(let pad) = who { [pad] } else { nil }
         if pads.only != only { pads.only = only }
+        pads.backAlone = who == .keyboard
     }
 
     private func report(holding now: Bool) {
@@ -320,6 +340,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     ) -> String {
         var options: [String: Any] = [
             "device_name": DeviceName.current,
+            "version": ClientLogRing.appVersion,
             // The console speaks the first of these it ships.
             "languages": Locale.preferredLanguages,
             "gpu_cache_bytes": gpuCacheBytes,
@@ -342,10 +363,6 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
             "settings": settings(hosts),
             "presets": presets.map { ["id": $0.id, "name": $0.name, "overrides": [:] as [String: Any]] },
         ]
-        // Shown while a request waits; the host's web console shows the same code.
-        if let code = (try? ClientIdentityStore.shared.load())?.identity.deviceCode {
-            options["device_code"] = code
-        }
         if let screen = screenSize {
             options["screen"] = [screen.0, screen.1]
             options["safe_area"] = [screen.0, screen.1]
@@ -415,7 +432,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
             ConsoleJSON.hostRows(
                 saved: store.hosts, discovered: discovery.hosts, online: store.probedOnline,
                 presets: presets.presets, autoWake: autoWake, actions: actions, running: running,
-                resume: resume, screens: offered))
+                resume: resume, screens: offered, asked: store.probedAsked))
     }
 
     private func pushPresets() { bridge.push(.presets, ConsoleJSON.presets(presets.presets)) }
@@ -532,6 +549,10 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         pads.onShoulder = { [weak self] forward in
             self?.fromPad(forward ? .jumpForward : .jumpBack)
         }
+        pads.onView = { [weak self] in self?.fromPad(.view) }
+        pads.onTrigger = { [weak self] forward in
+            self?.fromPad(forward ? .pageForward : .pageBack)
+        }
         // In a window with sides ☰ opens their map for that controller.
         pads.onMenu = { [weak self] pad in
             guard let self else { return }
@@ -548,7 +569,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     /// of the controller it is open for, and another's only once that one left (`MapWho.ignores`).
     func nav(_ press: RingNav, pad: UInt32) {
         let who = bridge.mapWho
-        guard !who.ignores(press: pad, on: GamepadManager.shared.board), let event = press.mapEvent,
+        guard let event = press.mapEvent,
+            !who.ignores(press: pad, on: GamepadManager.shared.board, back: event == .back),
             who != .none || event == .confirm || event == .back
         else { return }
         fromPad(event)
@@ -636,9 +658,9 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         }
     }
 
-    /// The console's `Launch`, with the password its prompt typed: only a dial to a saved host
-    /// carries it, and a launch that dials without it drops it, wiped. A `ProfileLocked` close
-    /// and the unlock's wait go back to the console.
+    /// The console's `Launch`, with its `take_over` answer and the password its prompt typed: only
+    /// a dial to a saved host carries the password, and a launch that dials without it drops it,
+    /// wiped. A `ProfileLocked` close and the unlock's wait go back to the console.
     private func launch(_ a: [String: Any]) {
         pad = nil
         let unlock = bridge.takeUnlock()
@@ -648,9 +670,10 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         let preset: PresetSelection = (a["preset"] as? String).map { .preset($0) } ?? .inherit
         let profile = ConnectFlow.ProfileChoice.send(
             a["profile"] as? String, unlock: unlock,
+            takeOver: a["take_over"] as? Bool ?? false,
             console: ConnectFlow.ConsoleDial(
                 locked: { [weak bridge = self.bridge] said in
-                    bridge?.push(.dialEnd, ConsoleJSON.profileLocked(said))
+                    bridge?.push(.dialEnd, ConsoleJSON.dialRefused("profile-locked", said: said))
                 },
                 starting: { [weak bridge = self.bridge] in bridge?.phase(.awaitingApproval) }))
         guard let host = host(fp: fp, addr: addr, port: port) else {

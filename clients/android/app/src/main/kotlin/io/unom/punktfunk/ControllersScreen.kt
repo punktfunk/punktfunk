@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import io.unom.punktfunk.console.ConsoleJson
 import io.unom.punktfunk.kit.DsBluetooth
 import io.unom.punktfunk.kit.DsDevice
+import io.unom.punktfunk.kit.FeelPlayer
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.Sc2BleLink
@@ -64,6 +65,7 @@ import io.unom.punktfunk.kit.Sc2Capture
 import io.unom.punktfunk.kit.bodyRumbleFor
 import io.unom.punktfunk.kit.deviceBodyVibrator
 import io.unom.punktfunk.kit.padHasMotor
+import io.unom.punktfunk.kit.rumble
 import kotlinx.coroutines.delay
 
 /**
@@ -367,8 +369,6 @@ private fun rememberInputTest(
     // in the key probe, so that release never reaches the menu.
     DisposableEffect(testing) {
         if (!testing) return@DisposableEffect onDispose {}
-        val window = activity?.window?.decorView
-        window?.grabForPadTest(true)
         var bSince = 0L
         activity?.sc2TestSink = { r ->
             applySc2Reading(test, r)
@@ -387,7 +387,6 @@ private fun rememberInputTest(
             }
         }
         onDispose {
-            window?.grabForPadTest(false)
             activity?.sc2TestSink = null
         }
     }
@@ -938,11 +937,13 @@ internal fun padInfoOf(dev: InputDevice, body: Vibrator?): PadInfo = PadInfo(
  * A short pulse on the motor that plays the pad's rumble: its own, or [body] for a built-in pad
  * without one ([bodyRumbleFor]). Also the console's `PadAction::Rumble`. `false` when nothing
  * was pulsed — no motor, or the platform refused — so the caller can say so instead of leaving
- * "Test" indistinguishable from a pad that has no motor.
+ * "Test" indistinguishable from a pad that has no motor. A menu cue's lane is closed first: its
+ * reports mute a Bluetooth DualSense's motors.
  */
 internal fun testRumble(dev: InputDevice, body: Vibrator?): Boolean = runCatching {
+    FeelPlayer.release()
     bodyRumbleFor(dev, body)?.let {
-        it.vibrate(VibrationEffect.createOneShot(300, 200))
+        it.rumble(VibrationEffect.createOneShot(300, 200))
         return true
     }
     if (Build.VERSION.SDK_INT >= 31) {

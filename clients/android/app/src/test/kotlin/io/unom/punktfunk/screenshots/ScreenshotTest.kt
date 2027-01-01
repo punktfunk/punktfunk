@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import io.unom.punktfunk.StatsPanel
@@ -37,6 +38,10 @@ class ScreenshotTest {
 
     private val lowBattery = StatsPanel.Battery(18, low = true)
 
+    @androidx.compose.runtime.Composable
+    private fun PixelFrame(content: @androidx.compose.runtime.Composable () -> Unit) =
+        ShotStatusFrame(bar = 50.dp, handle = true, content = content)
+
     // Pausing the animation clock before composing (then advancing once past the entrance animation
     // and freezing) is what makes a text-field-bearing scene capturable: a focused field blinks its
     // cursor via an infinite animation that otherwise keeps Compose perpetually "busy", so
@@ -55,7 +60,7 @@ class ScreenshotTest {
         content: @androidx.compose.runtime.Composable () -> Unit,
     ) {
         compose.mainClock.autoAdvance = false
-        compose.setContent { ShotTheme { if (statusBar) ShotStatusFrame(content) else content() } }
+        compose.setContent { ShotTheme { if (statusBar) ShotStatusFrame(content = content) else content() } }
         compose.mainClock.advanceTimeBy(800)
         compose.onRoot().captureRoboImage("$out/$device-$name.png")
     }
@@ -64,13 +69,14 @@ class ScreenshotTest {
     private fun shootScreen(
         name: String,
         statusBar: Boolean = true,
+        device: String = "phone",
         content: @androidx.compose.runtime.Composable () -> Unit,
     ) {
         compose.mainClock.autoAdvance = false
-        compose.setContent { ShotTheme { if (statusBar) ShotStatusFrame(content) else content() } }
+        compose.setContent { ShotTheme { if (statusBar) ShotStatusFrame(content = content) else content() } }
         // 1.6 s, not 0.8: a ModalBottomSheet's entrance spring is still mid-rise at 0.8 s.
         compose.mainClock.advanceTimeBy(1600)
-        captureScreenRoboImage("$out/phone-$name.png")
+        captureScreenRoboImage("$out/$device-$name.png")
     }
 
     @Test
@@ -265,6 +271,39 @@ class ScreenshotTest {
     @Config(sdk = [36], qualifiers = "w411dp-h915dp-420dpi")
     fun addHost() = shootScreen("add-host") { AddHostScene() }
 
+    // The store's phone frames at a Pixel 9 Pro XL's size: 448×997 dp at xxhdpi is 1344×2991 px,
+    // one row short of its panel. Its status bar is 50 dp there, and the tab bar stands on the
+    // gesture handle.
+    @Test
+    @Config(sdk = [36], qualifiers = "w448dp-h997dp-xxhdpi")
+    fun pixelHosts() = shootRoot("hosts", statusBar = false, device = "pixel") { PixelFrame { HostsScene() } }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w448dp-h997dp-xxhdpi")
+    fun pixelLibrary() = shootRoot("library", statusBar = false, device = "pixel") {
+        PixelFrame { TouchLibraryScene() }
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w448dp-h997dp-xxhdpi")
+    fun pixelPair() = shootScreen("pair", statusBar = false, device = "pixel") {
+        PixelFrame { HostsScene() }
+        PairDialog()
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w997dp-h448dp-xxhdpi")
+    fun pixelStreamClean() = shootRoot("stream-clean", statusBar = false, device = "pixel") {
+        StreamScene(io.unom.punktfunk.StatsVerbosity.OFF, loss = false)
+    }
+
+    // The desktop a stream shows: `PUNKTFUNK_SHOT_DESKTOP` names the frame.
+    @Test
+    @Config(sdk = [36], qualifiers = "w997dp-h448dp-xxhdpi")
+    fun pixelDesktop() = shootRoot("desktop", statusBar = false, device = "pixel") {
+        StreamScene(io.unom.punktfunk.StatsVerbosity.OFF, loss = false, frame = System.getenv("PUNKTFUNK_SHOT_DESKTOP"))
+    }
+
     // Play's 7" and 10" tablet slots at their exact sizes: xhdpi is 2 px per dp, so 600×960 dp
     // is 1200×1920 px and 800×1280 dp is 1600×2560 px. Grids portrait, stream and pads landscape.
     @Test
@@ -306,11 +345,25 @@ class ScreenshotTest {
     @Config(sdk = [36], qualifiers = "w1280dp-h800dp-xhdpi")
     fun tablet10LibraryLandscape() = shootRoot("library-landscape", device = "tablet10") { TouchLibraryScene() }
 
+    // The store's tablet library at a Galaxy Tab S9 Ultra's size: 1480×924 dp at xhdpi is its
+    // 2960×1848 px panel.
+    @Test
+    @Config(sdk = [36], qualifiers = "w1480dp-h924dp-xhdpi")
+    fun galaxyTabLibrary() = shootRoot("library", statusBar = false, device = "galaxytab") {
+        ShotStatusFrame(handleOver = true) { TouchLibraryScene() }
+    }
+
     // The picture alone at a 16:10 tablet's size, for a store frame on a rendered tablet.
     @Test
     @Config(sdk = [36], qualifiers = "w1280dp-h800dp-xhdpi")
     fun tablet10StreamClean() = shootRoot("stream-clean", statusBar = false, device = "tablet10") {
         StreamScene(io.unom.punktfunk.StatsVerbosity.OFF, loss = false)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w1280dp-h800dp-xhdpi")
+    fun tablet10Desktop() = shootRoot("desktop", statusBar = false, device = "tablet10") {
+        StreamScene(io.unom.punktfunk.StatsVerbosity.OFF, loss = false, frame = System.getenv("PUNKTFUNK_SHOT_DESKTOP"))
     }
 
     @Test

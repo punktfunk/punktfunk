@@ -123,8 +123,10 @@ impl Shell {
                 ..Default::default()
             },
             &knobs,
+            false,
         )?;
         presenter.set_video_fit(SideId::FIRST, opts.video_fit);
+        presenter.set_upscale(opts.upscale);
         // A valid black frame immediately — the window is honest while the connect runs.
         presenter.present(&window, &mut [SidePicture::whole(FrameInput::Redraw)], None)?;
 
@@ -191,6 +193,8 @@ impl Shell {
             menu_rx,
             shortcut_rx,
             screen_held: true,
+            #[cfg(target_os = "linux")]
+            screen_hold: pf_client_core::screen_hold::take(),
             let_go: false,
             pump,
             gamepad,
@@ -201,8 +205,9 @@ impl Shell {
             clock: WindowClock::new(native.refresh_hz),
             knobs,
             backend,
+            vulkan_decode_disabled: false,
             present_priority,
-            presenter,
+            presenter: PresenterSlot::new(presenter),
             scroll_routing,
             window,
             sdl_events: events,
@@ -265,6 +270,178 @@ impl Shell {
         #[cfg(target_os = "linux")]
         {
             self.overlay_focus = pf_client_core::overlay_focus::OverlayFocus::start();
+        }
+        Ok(())
+    }
+
+    /// Whether the user already asked `st` to stop (`canceled` dial, `request_quit`, or
+    /// `DisconnectLinger`). Deliberately does NOT inspect `st.handle.stop`, because the session
+    /// pump sets `stop` itself in `end_session` right before emitting `SessionEvent::DeviceLost`.
+    fn stream_stopping(st: &StreamState) -> bool {
+        stream_user_stopping(st.canceled, st.user_stopping)
+    }
+
+    /// How `VK_ERROR_DEVICE_LOST` should be handled given the current shell and stream state.
+    pub(super) fn vulkan_device_lost_action(
+        &self,
+        sides: &[Side],
+        from_vk_decode: bool,
+    ) -> super::restart::VulkanDeviceLostAction {
+        let vk_video_enabled = self
+            .presenter
+            .as_ref()
+            .and_then(|p| p.vulkan_decode())
+            .is_some_and(|v| v.video_decode);
+        vulkan_device_lost_action_for(
+            sides,
+            self.vulkan_decode_disabled,
+            vk_video_enabled,
+            self.browse,
+            from_vk_decode,
+        )
+    }
+
+    /// Whether `VK_ERROR_DEVICE_LOST` can be handled by the shell (recovery or clean user exit)
+    /// rather than propagating a fatal GPU error.
+    pub(super) fn can_recover_vulkan(&self, sides: &[Side], from_vk_decode: bool) -> bool {
+        self.vulkan_device_lost_action(sides, from_vk_decode)
+            != super::restart::VulkanDeviceLostAction::Propagate
+    }
+
+    /// Rebuild the presenter on the same SDL window with Vulkan Video decode disabled, re-init
+    /// the overlay (keeping `--browse` console state intact), and redial active streams.
+    pub(super) fn recover_vulkan_device_lost(
+        &mut self,
+        sides: &mut [Side],
+        err: &anyhow::Error,
+    ) -> Result<()> {
+        tracing::warn!(
+            error = %format!("{err:#}"),
+            "GPU device lost while Vulkan Video decode was active — rebuilding presenter without Vulkan Video"
+        );
+        let mut saved = Vec::new();
+        for (idx, side) in sides.iter_mut().enumerate() {
+            let Some(mut st) = side.stream.take() else {
+                continue;
+            };
+            self.release_stream(side.id, &mut st);
+            self.ring_keyboard = events::ring_keyboard_ended(self.ring_keyboard, side.id);
+            let canceled = st.canceled;
+            let stopping = Self::stream_stopping(&st);
+            let mut params = st.params.clone();
+            if let Some(c) = &st.connector {
+                params.mode = c.mode();
+            }
+            params.redial_wait = Duration::ZERO;
+            params.sdr = !st.handle.wants_hdr();
+            let redial = st.redial.clone();
+            let chosen = st.chosen;
+            st.shutdown(&mut self.presenter, side.id);
+            if let Some(o) = self.overlay.as_mut() {
+                let phase = if canceled {
+                    SessionPhase::Ended(pf_client_core::connect::ConnectOutcome::Cancelled)
+                } else if stopping {
+                    SessionPhase::Ended(pf_client_core::connect::ConnectOutcome::Ended(None))
+                } else {
+                    SessionPhase::Reconnecting(pf_l10n::client::notice_reconnecting())
+                };
+                o.session_phase(side.id, phase);
+            }
+            if !stopping {
+                saved.push((idx, params, redial, chosen));
+            }
+        }
+
+        // Quiesce the old device before releasing overlay GPU allocations and rebuilding.
+        self.presenter.wait_idle();
+        self.overlay_frame = None;
+        self.overlay_damage = OverlayDamage::default();
+        self.screen = Default::default();
+        self.clock = WindowClock::new(self.native.refresh_hz);
+        if let Some(o) = self.overlay.as_mut() {
+            o.release_gpu();
+        }
+        self.vulkan_decode_disabled = true;
+        let pref = crate::vk::PresentPref {
+            vsync: self.opts.vsync,
+            allow_vrr: self.opts.allow_vrr,
+            fullscreen: self.fullscreen,
+            ..Default::default()
+        };
+        let backend = self.backend;
+        let window = &self.window;
+        let knobs = &self.knobs;
+        self.presenter
+            .rebuild(|| Presenter::new(backend, window, pref, knobs, true))?;
+        {
+            let sender = self.sdl_events.event_sender();
+            self.presenter.set_present_wake(Box::new(move || {
+                let _ = sender.push_custom_event(FrameWake);
+            }));
+        }
+        for side in sides.iter() {
+            self.presenter.set_video_fit(side.id, self.opts.video_fit);
+        }
+        self.presenter.set_upscale(self.opts.upscale);
+        self.present_sides(|_| FrameInput::Redraw)?;
+
+        if let Some(mut o) = self.overlay.take() {
+            let init = match self.presenter.shared_device() {
+                Some(shared) => o.init(&shared),
+                None => Err(anyhow::anyhow!(
+                    "console overlay needs the Vulkan presenter; stats stay on stdout"
+                )),
+            };
+            match init {
+                Ok(()) => self.overlay = Some(o),
+                Err(e) if self.browse => {
+                    return Err(e).context("console UI re-init after device lost");
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        "console-UI overlay re-init failed after device lost — continuing without it"
+                    );
+                    for side in sides.iter_mut() {
+                        let blob = &self.opts.shortcuts;
+                        (side.shortcuts, side.keys) =
+                            super::shortcuts::adopt(blob, &self.gamepad, side.id, false);
+                    }
+                }
+            }
+        }
+
+        let alone = saved.len() == 1;
+        let vulkan = self.presenter.vulkan_decode();
+        for (idx, mut params, redial, chosen) in saved {
+            let side_id = sides[idx].id;
+            let force_software = Arc::new(AtomicBool::new(false));
+            params.force_software = force_software.clone();
+            params.vulkan = vulkan.clone();
+            // Re-gate video capabilities that required Vulkan Video decode (4:4:4 is Vulkan-only;
+            // 10-bit/HDR may also have relied on Vulkan Video on this adapter).
+            if !pf_client_core::video::hevc_444_hardware_decodable(vulkan.as_ref()) {
+                params.video_caps &= !punktfunk_core::quic::VIDEO_CAP_444;
+            }
+            let can_ten_bit = vulkan.as_ref().is_some()
+                && pf_client_core::video::ten_bit_decodable(
+                    vulkan.as_ref(),
+                    &params.decoder,
+                    params.preferred_codec,
+                );
+            if !can_ten_bit {
+                params.video_caps &=
+                    !(punktfunk_core::quic::VIDEO_CAP_10BIT | punktfunk_core::quic::VIDEO_CAP_HDR);
+                params.display_hdr = None;
+            }
+            self.presenter.set_video_fit(side_id, chosen.video_fit);
+            if alone {
+                self.presenter.set_upscale(params.upscale);
+            }
+            let mut next = self.start_stream(side_id, params, force_software, None, alone);
+            next.redial = redial;
+            next.chosen = chosen;
+            sides[idx].stream = Some(next);
         }
         Ok(())
     }
@@ -428,6 +605,9 @@ impl Shell {
                 match o.frame(&ctxs) {
                     Ok(f) => self.overlay_frame = f,
                     Err(e) => {
+                        if super::pace::device_lost(&e) {
+                            return Err(e).context("GPU device lost");
+                        }
                         if self.browse {
                             return Err(e).context("console UI frame (required for --browse)");
                         }
@@ -453,7 +633,9 @@ impl Shell {
     /// SDL holds the screen saver off while the window lives, and any side can hold it. A
     /// stream whose player turned "Keep screen awake" off gives it back once their input goes
     /// quiet, so the desktop's own saver runs over a game left alone. A side with no stream
-    /// holds, unless a title plays here: the game is what holds the screen then.
+    /// holds, unless a title plays here: the game is what holds the screen then. In a flatpak
+    /// the same hold also goes to the screen saver's bus name (`screen_hold`), which SDL does
+    /// not ask there.
     fn screen_saver_tick(&mut self, sides: &[Side]) {
         let holds = |stream: Option<&StreamState>| {
             stream
@@ -465,6 +647,11 @@ impl Shell {
         let hold = !self.let_go && sides.iter().any(|side| holds(side.stream.as_ref()));
         if hold != self.screen_held {
             self.screen_held = hold;
+            #[cfg(target_os = "linux")]
+            {
+                use pf_client_core::screen_hold;
+                self.screen_hold = if hold { screen_hold::take() } else { None };
+            }
             let set = if hold {
                 self.sdl_video.disable_screen_saver()
             } else {
@@ -683,6 +870,48 @@ pub(super) fn capture_hint(pad: bool, shortcuts: &Shortcuts) -> String {
     fields.join(" · ")
 }
 
+/// Pure helper behind [`Shell::stream_stopping`]: only user-initiated stops (`canceled` or
+/// `user_stopping`) suppress recovery, never the pump's own `handle.stop` flag.
+fn stream_user_stopping(canceled: bool, user_stopping: bool) -> bool {
+    canceled || user_stopping
+}
+
+/// Core of [`Shell::vulkan_device_lost_action`], separated from the live presenter/window so
+/// tests can pass real [`Side`] / [`StreamState`] values (including a pump whose `handle.stop`
+/// was set by `end_session` before emitting `SessionEvent::DeviceLost`).
+fn vulkan_device_lost_action_for(
+    sides: &[Side],
+    vulkan_decode_disabled: bool,
+    vk_video_enabled: bool,
+    browse: bool,
+    from_vk_decode: bool,
+) -> super::restart::VulkanDeviceLostAction {
+    let env_decoder = std::env::var("PUNKTFUNK_DECODER").ok();
+    let streams: Vec<super::restart::VulkanRecoveryStream<'_>> = sides
+        .iter()
+        .filter_map(|s| s.stream.as_ref())
+        .map(|st| super::restart::VulkanRecoveryStream {
+            allows_fallback: pf_client_core::video::allows_vulkan_fallback_for(
+                env_decoder.as_deref(),
+                st.params.decoder.as_str(),
+            ),
+            pinned_vulkan: pf_client_core::video::decode_pinned_to_vulkan_for(
+                env_decoder.as_deref(),
+                st.params.decoder.as_str(),
+            ),
+            active_decoder: st.facts.decoder,
+            stopping: Shell::stream_stopping(st),
+        })
+        .collect();
+    super::restart::vulkan_device_lost_action(&super::restart::VulkanRecoveryFacts {
+        already_disabled: vulkan_decode_disabled,
+        vk_video_enabled,
+        from_vk_decode,
+        browse,
+        streams: &streams,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -762,5 +991,83 @@ mod tests {
         // Clamped both ways so nothing can hide the OSD or bury the stream under it.
         assert_eq!(overlay_scale(1.0, 100.0), 4.0);
         assert_eq!(overlay_scale(1.0, 0.01), 0.5);
+    }
+
+    /// The session pump sets `handle.stop` in `end_session` right before sending
+    /// `SessionEvent::DeviceLost`. That pump-side stop must NOT mark the stream as user-stopping,
+    /// or decoder-reported device loss would skip recovery and exit the session.
+    #[test]
+    fn pump_device_lost_stop_does_not_suppress_recovery() {
+        let (handle, ev_tx) = SessionHandle::stopped_for_test();
+        ev_tx
+            .try_send(SessionEvent::DeviceLost("VK_ERROR_DEVICE_LOST".into()))
+            .unwrap();
+        assert!(
+            handle.stop.load(Ordering::Acquire),
+            "pump end_session sets handle.stop before emitting DeviceLost"
+        );
+        let force_software = Arc::new(AtomicBool::new(false));
+        let params = SessionParams::from_plan(
+            &pf_client_core::trust::Settings::default(),
+            false,
+            None,
+            None,
+            None,
+            pf_client_core::session::Dial {
+                host: "127.0.0.1".into(),
+                port: 9777,
+                pin: [0; 32],
+                advert_pq: None,
+                launch: None,
+                profile: None,
+                connect_timeout: Duration::from_secs(5),
+            },
+            pf_client_core::session::Probes {
+                mode: Mode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_hz: 60,
+                    refresh_mhz: 60_000,
+                },
+                vulkan: None,
+                display_hdr: None,
+                hdr_enabled: false,
+                identity: (String::new(), String::new()),
+                gamepad: punktfunk_core::config::GamepadPref::Auto,
+                force_software: force_software.clone(),
+                stats_verbosity: StatsVerbosity::from_index(0),
+                hevc_444_hardware: false,
+            },
+        );
+        let mut st = StreamState::from_handle_for_test(handle, params, force_software);
+        st.facts.decoder = "native-vulkan";
+        assert!(
+            !Shell::stream_stopping(&st),
+            "pump-side handle.stop must not look like user stop"
+        );
+        let mut sides = [Side::new(
+            SideId::FIRST,
+            Some(st),
+            (
+                std::rc::Rc::default(),
+                super::shortcuts::Keys::new(Vec::new()),
+            ),
+        )];
+        assert_eq!(
+            vulkan_device_lost_action_for(&sides, false, true, false, true),
+            super::restart::VulkanDeviceLostAction::Recover
+        );
+        // Once the user calls `request_quit` during the hang, single-session exits cleanly
+        // and console rebuilds empty.
+        sides[0].stream.as_mut().unwrap().request_quit();
+        assert!(Shell::stream_stopping(sides[0].stream.as_ref().unwrap()));
+        assert_eq!(
+            vulkan_device_lost_action_for(&sides, false, true, false, true),
+            super::restart::VulkanDeviceLostAction::CleanExit
+        );
+        assert_eq!(
+            vulkan_device_lost_action_for(&sides, false, true, true, true),
+            super::restart::VulkanDeviceLostAction::Recover
+        );
     }
 }

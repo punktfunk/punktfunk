@@ -1,6 +1,5 @@
 //! What the shell paints over the whole surface, past the safe area: the field behind every screen,
-//! the trays over what a screen scrolls to its top and its foot, the field again over a title band,
-//! and a takeover's ground.
+//! the trays over what a screen scrolls to its top and its foot, and a takeover's ground.
 //!
 //! The field moves by itself, and so do the trays' depths: their painters read both as they paint, so
 //! that no frame edits the tree for them.
@@ -8,9 +7,9 @@
 use crate::render::{Look, Painter};
 use crate::shell::backdrop::{Backdrop, Detail};
 use crate::shell::TOP_BAND;
-use crate::theme::{self, space, Fonts, Frame};
+use crate::theme::{self, Fonts, Frame};
 use crate::widgets::{tray, Toward};
-use skia_safe::{colors::BLACK, gradient, BlendMode, Canvas, Color4f, Point, Rect, TileMode};
+use skia_safe::{gradient, Canvas, Point, Rect, TileMode};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -26,12 +25,39 @@ pub(crate) struct Scene {
     /// How far the trays reach past the bands at the top and at the foot, px: as deep as what the
     /// screens have standing over them.
     pub(crate) reach: Rc<Cell<(f32, f32)>>,
+    pub(crate) blur: Rc<Cell<TrayBlur>>,
+}
+
+/// How the trays blur, by what the screens have under them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TrayBlur {
+    /// How strong it is, 0–1. A sheet's frost takes its place: two blurs are as many as a screen
+    /// stacks.
+    pub(crate) strength: f32,
+    /// How much of the screen stands on a title's picture, 0–1.
+    pub(crate) picture: f32,
+    /// How much is scrolled past the top, 0–1 of a run-up.
+    pub(crate) scrolled: f32,
+    /// How much of what stands at the foot has words over its list, 0–1.
+    pub(crate) words: f32,
+}
+
+impl Default for TrayBlur {
+    fn default() -> TrayBlur {
+        TrayBlur {
+            strength: 1.0,
+            picture: 0.0,
+            scrolled: 0.0,
+            words: 0.0,
+        }
+    }
 }
 
 impl PartialEq for Scene {
     fn eq(&self, other: &Scene) -> bool {
         Rc::ptr_eq(&self.backdrop, &other.backdrop)
             && Rc::ptr_eq(&self.reach, &other.reach)
+            && Rc::ptr_eq(&self.blur, &other.blur)
             && (self.detail, self.insets, self.foot) == (other.detail, other.insets, other.foot)
     }
 }
@@ -77,7 +103,9 @@ impl Painter for Field {
     }
 }
 
-/// A tray, out to the canvas's edges on its side of the screen.
+/// A tray, out to the canvas's edges on its side of the screen: what is under it, blurred, and no
+/// colour of its own. The top of a title's picture stays sharp until rows come up over it. At the foot
+/// one stands only where a page has words over its list: the legend can be read on its own ground.
 #[derive(PartialEq)]
 pub(super) struct Tray(pub(super) Scene, pub(super) Toward);
 
@@ -96,48 +124,17 @@ impl Painter for Tray {
             Toward::Top => to.bottom = safe.top + (TOP_BAND * k) as f32 + reach.0,
             Toward::Bottom => to.top = safe.bottom - (scene.foot * k) as f32 - reach.1,
         }
-        tray(canvas, ui, to, *toward, k);
-    }
-}
-
-/// The field again over a title band: whole behind the title's words and fading out above the
-/// content's top, so that what scrolls up under the band fades before it reaches them. A title on two
-/// lines or with a facts line reaches past the whole part.
-#[derive(PartialEq)]
-pub(super) struct Cover(pub(super) Scene);
-
-impl Painter for Cover {
-    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
-        (0.0, 0.0)
-    }
-
-    fn reads_clock(&self, reduced: bool) -> bool {
-        !reduced
-    }
-
-    fn paint(&self, canvas: &Canvas, _: &Frame, _: &Fonts, rect: Rect, k: f64, look: &Look) {
-        let gap = (space::CARD_GAP * k) as f32;
-        let clear = self.0.safe(rect).top + (TOP_BAND * k) as f32 - gap / 2.0;
-        let edges = canvas.local_clip_bounds().unwrap_or(rect);
-        let band = Rect::from_ltrb(edges.left, edges.top, edges.right, clear);
-        canvas.save();
-        canvas.clip_rect(band, None, false);
-        theme::save_layer_alpha(canvas, band, 1.0);
-        self.0.draw(canvas, rect, look.t);
-        let alpha = |a: f32| Color4f { a, ..BLACK };
-        let mut p = theme::fill(alpha(1.0));
-        p.set_blend_mode(BlendMode::DstIn);
-        p.set_shader(gradient::shaders::linear_gradient(
-            (Point::new(0.0, clear - gap), Point::new(0.0, clear)),
-            &gradient::Gradient::new(
-                gradient::Colors::new(&[alpha(1.0), alpha(0.0)], None, TileMode::Clamp, None),
-                gradient::Interpolation::default(),
-            ),
-            None,
-        ));
-        canvas.draw_rect(band, &p);
-        canvas.restore();
-        canvas.restore();
+        let TrayBlur {
+            strength,
+            picture,
+            scrolled,
+            words,
+        } = scene.blur.get();
+        let there = match toward {
+            Toward::Top => 1.0 - picture * (1.0 - scrolled),
+            Toward::Bottom => words,
+        };
+        tray(canvas, ui, to, *toward, k, strength * there);
     }
 }
 

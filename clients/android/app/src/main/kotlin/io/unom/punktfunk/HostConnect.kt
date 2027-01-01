@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -42,6 +43,18 @@ const val UNLOCK_TIMEOUT_MS = 150_000
 
 /** How often a dial in flight checks whether the host parked it for its operator. */
 const val PENDING_POLL_MS = 250L
+
+/**
+ * The device code to show for the dial or access request in flight ([NativeBridge.nativePendingCode]):
+ * returns once the host asks its operator, and waits until then. The caller cancels it when the
+ * call is over.
+ */
+suspend fun awaitPendingCode(): String {
+    while (true) {
+        NativeBridge.nativePendingCode().ifEmpty { null }?.let { return it }
+        delay(PENDING_POLL_MS)
+    }
+}
 
 /** The session [HostServices.dial] hands every shell once a dial lands. */
 object SessionFactory {
@@ -81,8 +94,7 @@ object SessionFactory {
  * The one session this process owns, and the one dial allowed to be in flight.
  *
  * [owner] holds the session for the process: an activity recreated mid-stream attaches to it
- * again, and the process dying ends it. A caller that starts the app inside its own task gets a
- * second activity instance that knows nothing about the first; static state crosses that gap.
+ * again, and the process dying ends it.
  *
  * It also gates [HostServices.open]. The console's native shell and its event pump outlive the
  * screen that raised them, so a `Launch` behind a live stream still reaches the dial: the host
@@ -213,7 +225,7 @@ internal fun dialRequest(
         pinHex = if (invite == null) spec.pinHex else "",
         inviteServer = invite?.server.orEmpty(), inviteCode = invite?.code.orEmpty(),
         inviteRejoinHex = invite?.rejoin.orEmpty(),
-        // Always offered: core dials on the ML-DSA-87 pin once it is confirmed, else offers this.
+        // The certificate the host is shown, and the only one core dials with when it is here.
         pqCertPem = spec.identity.pqCertPem, pqKeyPem = spec.identity.pqKeyPem,
         pqPinHex = spec.pqPin, pqPinConfirmed = spec.pqConfirmed,
         bitrateKbps = 0, compositorPref = 0, gamepadPref = gamepadPref,
@@ -240,10 +252,10 @@ internal fun dialRequest(
 
 /** The native dial of [request] for [spec], off the main thread. Wipes [unlock]. */
 private fun dialNative(spec: DialSpec, request: ConnectRequest, unlock: Unlock?): Long {
-    if (!spec.promptsUnlock && unlock == null) return NativeBridge.nativeConnect(request.toJson())
+    if (!spec.promptsUnlock && unlock == null) return NativeBridge.nativeConnect(request.toJson(), spec.takeOver)
     try {
         return NativeBridge.nativeConnectWithUnlock(
-            request.toJson(), spec.promptsUnlock || unlock != null, unlock?.kind ?: 0, unlock?.secret,
+            request.toJson(), spec.takeOver, spec.promptsUnlock || unlock != null, unlock?.kind ?: 0, unlock?.secret,
             unlock?.staySignedIn == true, unlock?.enrollAlg ?: 0, unlock?.enrollKey,
         )
     } finally {
@@ -260,10 +272,11 @@ private fun dialNative(spec: DialSpec, request: ConnectRequest, unlock: Unlock?)
  * ([VideoDecoders.snapshot]), waits for the last session's close and the vendor key read, and
  * dials off the main thread. The dial cannot be interrupted, so it runs `NonCancellable`. [unlock]
  * crosses as byte arrays and is wiped when the native call returns. Returns the session handle, or
- * `0` on failure.
+ * `0` on failure. Native gets "Low-latency audio" first: the dial's rate check opens an output.
  */
 suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = null): Long {
     val settings = spec.settings.underHost(spec.overrides)
+    NativeBridge.nativeSetLowLatencyAudio(settings.lowLatencyAudio)
     val said = dialRequest(
         // "Automatic" resolves to a concrete pad type from the connected controller's VID/PID.
         spec, Gamepad.resolvePref(settings.gamepad), deviceName(context), appVersion(context), unlocks = unlock != null,
@@ -292,7 +305,7 @@ suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = nu
     // scales its display from them.
     val mm = pictureSizeMm(context, w to h, settings.videoFit, settings.secondScreen)
     // HDR only where the display shows it: else the host sends SDR, not PQ the panel mis-tone-maps.
-    val hdrEnabled = settings.hdrOn(displayHdr(context))
+    val hdrEnabled = settings.hdrOn(displayHdr(context, settings.secondScreen))
     // 10-bit on its own asks nothing of the PANEL: Main10 at BT.709 decodes and presents on an
     // ordinary display, and the compositor dithers what it cannot show. So this is the user's
     // setting alone, with no display probe — unlike HDR directly above it.
@@ -313,7 +326,7 @@ suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = nu
         val need = DecodeNeed(w, h, hz, hdrEnabled || tenBitSdr)
         val decoders = VideoDecoders.snapshot(need)
         val multiSlice = decoders.multiSliceTolerant
-        val studioRange = decoders.showsFullRangeAsStudio
+        val studioRange = decoders.needsStudioSdr
         val partialFrame = decoders.partialFrameCapable
         // Slice-progressive delivery: decoder truth AND the low-latency toggle — parts are part of
         // the fast pipeline, and the toggle's "off" is the conservative configuration throughout.

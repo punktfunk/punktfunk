@@ -5,6 +5,7 @@ pub mod audio;
 pub mod audio_out;
 mod connect;
 pub mod haptics;
+mod pad_speaker;
 mod pipeline;
 pub mod probe;
 pub mod pump;

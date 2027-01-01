@@ -25,7 +25,10 @@ enum HostState: Equatable {
     /// A live session counts even when the video flag is false.
     var isStreaming: Bool { summary.map { $0.videoStreaming || $0.session != nil } ?? false }
     var keptDisplays: Int { summary?.keptDisplays ?? 0 }
-    var pairingAttention: Bool { summary.map { $0.pinPending || $0.pendingApprovals > 0 } ?? false }
+    /// A PIN, a pairing request or a friend waits for the operator.
+    var pairingAttention: Bool {
+        summary.map { $0.pinPending || $0.pendingApprovals > 0 || ($0.inviteKnocks ?? 0) > 0 } ?? false
+    }
 
     /// The status line under the name in the panel.
     var line: String {

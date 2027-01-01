@@ -40,11 +40,11 @@ enum VrLauncher {
                 VrStreamSession(
                     dial: { headset, width, height, rate in
                         // Blocking Keychain work on the first load; the dial runs off the main thread.
-                        let identity = (try? ClientIdentityStore.shared.load())?.identity
+                        let dial = try HostDial(host)
                         let connection = try VrDial.connect(
                             host: host, settings: settings, headset: headset,
-                            width: width, height: height, refreshMilliHz: rate, identity: identity,
-                            pq: ClientIdentityStore.pqTrust(for: host))
+                            width: width, height: height, refreshMilliHz: rate,
+                            identity: dial.identity, pq: dial.pq)
                         dialed.connection = connection
                         return connection
                     },

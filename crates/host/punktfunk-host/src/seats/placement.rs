@@ -6,13 +6,17 @@
 //! profile that shares the box's desktop play on the box, or on the owner's row when the box is
 //! a door, which streams nothing itself. A device the box redirects holds its seat until the seat
 //! lists it, at most [`LANDING`], so a second device racing in finds the seat taken before the
-//! first lands. A device whose overlay says **A second device connects → Shares the screen** is redirected to
-//! an occupied seat too; the seat host's admission joins it. A pad session takes nobody's
-//! screen: it is redirected to an occupied seat, and holds none.
+//! first lands. What a device gets on an occupied seat is its **A second device connects** rule's
+//! answer ([`on_a_seat`]): one that shares the screen is redirected and the seat host's admission
+//! joins it, one that takes over has the other streams ended first, any other is refused. A pad
+//! session takes nobody's screen: it is redirected to an occupied seat, and holds none.
+//!
+//! [`on_a_seat`]: crate::vdisplay::policy::on_a_seat
 
 use super::hosts::Forwarded;
 use super::Occupant;
 use crate::invites::knocks::PathAsk;
+use crate::vdisplay::policy::ModeConflict;
 use pf_paths::seat::HostRole;
 use pf_seats::{RuntimeState, Seat};
 use punktfunk_core::quic::v2::msg::Redirect;
@@ -30,6 +34,11 @@ const LANDING: Duration = Duration::from_secs(120);
 /// How often a held seat's host is asked whether its device is listed yet.
 const LANDING_POLL: Duration = Duration::from_secs(2);
 
+/// How long a take-over waits for the seat's host to list the other device gone. A stream
+/// ends within a frame loop's turn; a seat host slower than this is refused as before.
+const TAKE_WAIT: Duration = Duration::from_secs(5);
+const TAKE_POLL: Duration = Duration::from_millis(100);
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Placement {
     Redirect(Redirect),
@@ -42,8 +51,9 @@ pub(crate) struct Asker<'a> {
     pub fp: Option<&'a str>,
     /// It set `PROFILES`, so it reads and follows a `Redirect`.
     pub follows_redirects: bool,
-    /// Its overlay on the box joins a live session instead of refusing.
-    pub joins: bool,
+    /// What it gets while another device uses the seat, as
+    /// [`seat_rule`](crate::vdisplay::policy::DisplayPolicyStore::seat_rule) answers.
+    pub second: ModeConflict,
     /// A browser: it lands on the seat's browser plane, not its native port.
     pub browser: bool,
     /// It dialed the box's ML-DSA-87 certificate, so it gets the seat host's ML-DSA-87 pin.
@@ -98,11 +108,7 @@ pub(crate) fn place(
         &occupants,
         held_by.as_deref(),
     );
-    let placed = match placed {
-        Placement::Redirect(to) if asker.browser => with_browser_plane(to, plane),
-        Placement::Redirect(to) if asker.by_invite => with_path(to, path),
-        placed => placed,
-    };
+    let placed = reached(placed, asker, plane, path);
     // A pad session is nobody's presence: it starts no idle clock and holds no seat.
     if matches!(placed, Placement::Redirect(_)) && !asker.pad {
         PLACED
@@ -117,6 +123,98 @@ pub(crate) fn place(
         }
     }
     placed
+}
+
+/// [`place`] for a device whose rule takes a seat over ([`ModeConflict::Steal`]). A seat refused
+/// as occupied has its streams ended as taken, then is placed again once its host
+/// lists no other device; any other device's hold on it goes then. A controller there stays: it
+/// is no occupant. A connect that an empty seat would refuse too ends nobody's stream. The
+/// owner's row is never taken over: the owner's host has a second screen to give, and its own
+/// rule decides there. The desktop and its game stay. Blocking.
+pub(crate) fn place_taking_over(
+    profile: &crate::profiles::Resolved,
+    asker: &Asker,
+    snap: &super::Snapshot,
+    plane: Option<serde_json::Value>,
+    path: Option<SocketAddrV4>,
+) -> Placement {
+    let placed = place(profile, asker, snap, plane.clone(), path);
+    if placed != Placement::Refuse(RejectReason::SeatOccupied) {
+        return placed;
+    }
+    let row = snap
+        .row_of(&profile.os_account)
+        .and_then(|id| snap.seat(id));
+    let Some((seat, _)) = row.filter(|(seat, _)| !seat.kind.is_owner()) else {
+        return placed;
+    };
+    let empty = decide(&profile.id, asker, snap.on, row, &[], None);
+    let empty = reached(empty, asker, plane.clone(), path);
+    if matches!(empty, Placement::Refuse(_)) {
+        return empty;
+    }
+    let only_mine = || {
+        super::occupants(seat)
+            .is_some_and(|there| there.iter().all(|o| is_mine(asker.fp, &o.client)))
+    };
+    if !emptied(
+        || super::take_sessions(seat, asker.fp),
+        only_mine,
+        TAKE_WAIT,
+        TAKE_POLL,
+    ) {
+        tracing::warn!(seat = %seat.name, "seat take-over: the other device stayed");
+        return placed;
+    }
+    tracing::info!(seat = %seat.name, "seat taken over for another device");
+    RESERVED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(seat.id.as_str());
+    place(profile, asker, snap, plane, path)
+}
+
+/// `placed`, with what this asker needs to reach the seat: a browser its plane, a device that
+/// came through an invite its path. Either without its own is refused.
+fn reached(
+    placed: Placement,
+    asker: &Asker,
+    plane: Option<serde_json::Value>,
+    path: Option<SocketAddrV4>,
+) -> Placement {
+    match placed {
+        Placement::Redirect(to) if asker.browser => with_browser_plane(to, plane),
+        Placement::Redirect(to) if asker.by_invite => with_path(to, path),
+        placed => placed,
+    }
+}
+
+/// Runs `end`, then asks `gone` every `poll` until it holds, at most `wait`. `false` when `end`
+/// reached nothing or `gone` never held.
+fn emptied(
+    end: impl FnOnce() -> bool,
+    gone: impl Fn() -> bool,
+    wait: Duration,
+    poll: Duration,
+) -> bool {
+    if !end() {
+        return false;
+    }
+    let until = Instant::now() + wait;
+    loop {
+        if gone() {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// Whether the occupant `client` (a fingerprint prefix) is the asking device `fp`.
+fn is_mine(fp: Option<&str>, client: &str) -> bool {
+    !client.is_empty() && fp.is_some_and(|fp| fp.starts_with(client))
 }
 
 /// Seat id → the device redirected to it and until when it holds it.
@@ -223,12 +321,33 @@ pub(crate) mod plane_fake {
     static ARMED: Mutex<Vec<(String, PlaneFn)>> = Mutex::new(Vec::new());
 
     pub(super) fn answer(seat: &Seat, call: &Forwarded) -> Option<Option<serde_json::Value>> {
+        armed(seat.id.as_str(), seat, call)
+    }
+
+    /// What a seat's host armed with [`arm_host`] answers to `method` on `target`.
+    pub(in crate::seats) fn host(
+        seat: &Seat,
+        method: &str,
+        target: &str,
+    ) -> Option<Option<serde_json::Value>> {
+        let call = Forwarded {
+            method: method.into(),
+            ..Forwarded::get(target.into())
+        };
+        armed(&host_key(seat.id.as_str()), seat, &call)
+    }
+
+    fn host_key(seat_id: &str) -> String {
+        format!("host of {seat_id}")
+    }
+
+    fn armed(key: &str, seat: &Seat, call: &Forwarded) -> Option<Option<serde_json::Value>> {
         let f = ARMED
             .lock()
             .unwrap()
             .iter()
             .rev()
-            .find(|(id, _)| id == seat.id.as_str())
+            .find(|(id, _)| id == key)
             .map(|(_, f)| Arc::clone(f))?;
         Some(f(seat, call))
     }
@@ -250,6 +369,15 @@ pub(crate) mod plane_fake {
         f: impl Fn(&Seat) -> Option<serde_json::Value> + Send + Sync + 'static,
     ) -> ArmedPlane {
         arm_call(seat_id, move |seat, _| f(seat))
+    }
+
+    /// Arms `seat_id`'s host: its `/status`, and each `DELETE` that stops its sessions, which it
+    /// took when it answers anything.
+    pub(crate) fn arm_host(
+        seat_id: &str,
+        f: impl Fn(&Forwarded) -> Option<serde_json::Value> + Send + Sync + 'static,
+    ) -> ArmedPlane {
+        arm_call(&host_key(seat_id), move |_, call| f(call))
     }
 
     /// [`arm`] for a responder that reads the call it answers.
@@ -365,11 +493,10 @@ fn decide(
     else {
         return Placement::Refuse(RejectReason::SeatUnavailable);
     };
-    let mine =
-        |client: &str| !client.is_empty() && asker.fp.is_some_and(|fp| fp.starts_with(client));
-    let other = occupants.iter().find(|o| !mine(&o.client));
+    let other = occupants.iter().find(|o| !is_mine(asker.fp, &o.client));
     let held_by_other = held_by.is_some_and(|fp| asker.fp != Some(fp));
-    if (other.is_some() || held_by_other) && !asker.joins && !asker.pad {
+    let joins = asker.second == ModeConflict::Join;
+    if (other.is_some() || held_by_other) && !joins && !asker.pad {
         return Placement::Refuse(RejectReason::SeatOccupied);
     }
     let port = if asker.browser {
@@ -490,7 +617,11 @@ mod tests {
         Asker {
             fp: Some(ME),
             follows_redirects: follows,
-            joins,
+            second: if joins {
+                ModeConflict::Join
+            } else {
+                ModeConflict::Reject
+            },
             browser: false,
             pq: false,
             by_invite: false,
@@ -548,6 +679,57 @@ mod tests {
         };
         let placed = place(&kid, &friend, &snap, None, path);
         assert_eq!(placed, Placement::Redirect(outside));
+    }
+
+    /// A takeover asks the seat's host to end the other stream only when this device then gets
+    /// the seat. A browser whose seat serves no browser plane is refused first, and the owner's
+    /// row is never taken over: both refusals leave the stream alone. A stream that doesn't end
+    /// keeps the seat.
+    #[test]
+    fn a_takeover_ends_no_stream_for_a_device_that_gets_no_seat() {
+        let taking = |id: &str, kind, browser, ends: bool| {
+            let mut row = seat(RuntimeState::Running);
+            (row.id, row.kind) = (id.parse().unwrap(), kind);
+            let mut who = crate::native::test_profiles().resolve(None, None).unwrap();
+            who.os_account = crate::profiles::OsAccount::Seat {
+                seat: Some(id.into()),
+            };
+            let snap = crate::seats::Snapshot {
+                on: true,
+                seats: vec![row],
+                ..Default::default()
+            };
+            let asks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let seen = asks.clone();
+            let _host = plane_fake::arm_host(id, move |call| {
+                if call.method == "DELETE" {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return ends.then(Default::default);
+                }
+                Some(serde_json::json!({"sessions": [{"client": &THEM[..12]}]}))
+            });
+            let asker = Asker {
+                second: ModeConflict::Steal,
+                browser,
+                ..asker(true, false)
+            };
+            let placed = place_taking_over(&who, &asker, &snap, None, None);
+            (placed, asks.load(std::sync::atomic::Ordering::SeqCst))
+        };
+        use pf_seats::model::RowKind;
+        let refused = |reason, asks| (Placement::Refuse(reason), asks);
+        assert_eq!(
+            taking(&"7a4e0001".repeat(4), RowKind::made(), true, true),
+            refused(RejectReason::SeatUnavailable, 0)
+        );
+        assert_eq!(
+            taking(&"7a4e0002".repeat(4), RowKind::owner(), false, true),
+            refused(RejectReason::SeatOccupied, 0)
+        );
+        assert_eq!(
+            taking(&"7a4e0003".repeat(4), RowKind::made(), false, false),
+            refused(RejectReason::SeatOccupied, 1)
+        );
     }
 
     /// A device that dialed the box on ML-DSA-87 is sent to the seat host's ML-DSA-87
@@ -737,6 +919,32 @@ mod tests {
             live_holder(&mut held, "a", now + LANDING),
             None,
             "never came"
+        );
+    }
+
+    /// A take-over places again only once the seat's host ended its streams and lists nobody
+    /// else, within its wait.
+    #[test]
+    fn a_take_over_waits_until_the_other_device_is_gone() {
+        let wait = Duration::from_millis(50);
+        let poll = Duration::from_millis(1);
+        let asked = &std::cell::Cell::new(0);
+        let gone_after = |n: u32| {
+            move || {
+                asked.set(asked.get() + 1);
+                asked.get() > n
+            }
+        };
+        assert!(
+            !emptied(|| false, gone_after(0), wait, poll),
+            "a seat host that didn't answer"
+        );
+        assert_eq!(asked.get(), 0, "nothing ended, so nothing is waited for");
+        assert!(emptied(|| true, gone_after(3), wait, poll));
+        assert_eq!(asked.get(), 4);
+        assert!(
+            !emptied(|| true, || false, wait, poll),
+            "a device that stays"
         );
     }
 

@@ -44,6 +44,8 @@ pf-zerocopy = { path = "../pf-zerocopy" }
 # Shared frame/format vocabulary (CapturedFrame/PixelFormat/…), HDR metadata, thread QoS, and the
 # Windows DXGI capture identity — the leaf both capture and encode speak.
 pf-frame = { path = "../pf-frame" }
+# Sleep, reboot and shutdown of the machine (`hostsys/power.rs`).
+pf-power = { path = "../../core/pf-power" }
 # Windows display-topology helpers (CCD/GDI mode-set, PnP monitor devnodes, display-change watch).
 # Empty on non-Windows, so it lives in the main deps.
 pf-win-display = { path = "../pf-win-display" }
@@ -54,6 +56,8 @@ pf-vr = { path = "../pf-vr" }
 # trait. The host's nvenc/qsv/vulkan-encode/pyrowave features forward here (see [features]); the
 # encoder deps (the NVENC SDK, openh264, pyrowave-sys) are declared in pf-encode and its sub-crates.
 pf-encode = { path = "../pf-encode" }
+# The HEVC header recode a GameStream session runs on a narrow picture count.
+pf-bitstream = { path = "../../codec/pf-bitstream" }
 # Frame capture backends behind one Capturer trait. The facade (src/capture.rs, and
 # src/windows/idd.rs for the Windows opens) hands it the pre-resolved encode facts and, on
 # Windows, the driver-control closures, so the edge stays one-way.
@@ -145,10 +149,6 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 # The browser plane (`webtransport.rs`, design/web-client-implementation-plan.md Phase 1). Builds
 # on the same quinn 0.11 / rustls 0.23 the native plane already resolves, so nothing forks.
 #
-# ⚠ `default-features = false` is LOAD-BEARING. wtransport's default set is
-# `["self-signed", "ring"]`, and `ring` would put a SECOND crypto stack back into a tree that
-# moved to aws-lc-rs on purpose — the trap the workspace manifest's TLS note spells out. Name
-# `aws-lc-rs` explicitly and the whole graph (quinn, rustls, rcgen) follows this crate's backend.
 # `self-signed` is what supplies `Identity::self_signed_builder`, which mints the ECDSA P-256
 # certificate the WebTransport spec demands and caps its validity at the two weeks
 # `serverCertificateHashes` refuses to exceed.
@@ -156,7 +156,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 # WebTransport session — which is how `native::link` answers path and lifecycle questions
 # once for both carriers instead of branching. It is the same quinn this crate already
 # resolves, so the feature adds no dependency.
-wtransport = { version = "0.7", default-features = false, features = ["aws-lc-rs", "self-signed", "quinn"] }
+wtransport = { workspace = true, features = ["self-signed", "quinn"] }
 hyper = { version = "1", features = ["server", "client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server", "server-auto", "tokio", "service"] }
 http-body-util = "0.1"
@@ -202,6 +202,10 @@ h2 = "0.4"
 tempfile = "3"
 # The C ABI, driven from Rust by the native plane's connection round-trip tests (native.rs).
 punktfunk-ffi = { path = "../../client/punktfunk-ffi", features = ["quic"] }
+# Codecs to offer on a Windows box with no GPU.
+pf-encode = { path = "../pf-encode", features = ["test-support"] }
+# HEVC streams with a narrow and a wide picture count, for the GameStream recode's tests.
+pf-bitstream = { path = "../../codec/pf-bitstream", features = ["test-vectors"] }
 # The scripted `FakeCapturer` the stream-loop tests drive.
 pf-capture = { path = "../pf-capture", features = ["test-support"] }
 # The invite server's logic, which the registration tests run against.
@@ -233,7 +237,7 @@ libc = "0.2"
 rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The power assertion that keeps the display awake under a stream, and `power.sleep`.
+# The power assertion that keeps the display awake under a stream.
 objc2-core-foundation = { workspace = true }
 objc2-io-kit = { workspace = true }
 # The AppKit loop on the main thread (`hostsys/app_loop.rs`).
@@ -327,11 +331,8 @@ windows = { version = "0.62", features = [
     # GetApplicationUserModelId — a packaged (UWP) game's identity, which its frame window carries
     # (src/windows/game_term.rs).
     "Win32_Storage_Packaging_Appx",
-    # The host power actions (src/hostsys/power.rs, design/host-actions.md): SetSuspendState /
-    # IsPwrSuspendAllowed (Power) and InitiateSystemShutdownExW + the SeShutdownPrivilege
-    # constants (Shutdown).
+    # Windows calls back before it suspends (src/hostsys/sleep_watch.rs).
     "Win32_System_Power",
-    "Win32_System_Shutdown",
 ] }
 # The SCM plumbing for the `service` subcommand (define_windows_service! / dispatcher / control
 # handler / ServiceManager install). Wraps the Win32 service API; the supervision loop itself uses

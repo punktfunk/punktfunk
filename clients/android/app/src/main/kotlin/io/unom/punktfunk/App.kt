@@ -47,6 +47,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.res.stringResource
+import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.discovery.HostDiscovery
 import io.unom.punktfunk.kit.link.DeepLinkResult
@@ -72,6 +73,8 @@ fun App(forceGamepadUi: Boolean = false) {
     val activity = context as? MainActivity
     val settingsStore = remember { SettingsStore(context) }
     var settings by remember { mutableStateOf(settingsStore.load()) }
+    // Native opens every output by this switch, the console's sounds included.
+    LaunchedEffect(settings.lowLatencyAudio) { NativeBridge.nativeSetLowLatencyAudio(settings.lowLatencyAudio) }
     // The active session (null = not streaming), held for the process: a recreated activity shows
     // the same stream. It carries the settings the connect resolved.
     val session = SessionGate.owner.session
@@ -211,9 +214,13 @@ fun App(forceGamepadUi: Boolean = false) {
     }
     // Orientation has the same one owner, for the same reason. A hinge across the stream lets
     // go, so a clamshell half-folded on a table stands upright and takes the tabletop split. A
-    // pad session has no picture to hold a phone sideways for.
+    // pad session has no picture to hold a phone sideways for, and neither has a stream whose
+    // picture is on a screen you watch: known as it starts, then kept current by the stream.
     val hinge = rememberFoldHinge()
-    HoldLandscape("shell", if (session != null) hinge == null && !session.padOnly else gamepadUi)
+    var controlsOnly by remember(session?.handle) {
+        mutableStateOf(session?.settings?.secondScreen == true && pictureOnWatched(context))
+    }
+    HoldLandscape("shell", if (session != null) hinge == null && !session.padOnly && !controlsOnly else gamepadUi)
 
     // A link may not preempt a live session, so one that reaches the streaming activity is refused
     // here. Pointing at the host already being streamed is the one exception: the intent has
@@ -286,6 +293,13 @@ fun App(forceGamepadUi: Boolean = false) {
     // loss starts a new one, which frees the old.
     var redialBudget by remember { mutableStateOf<RedialBudget?>(null) }
     DisposableEffect(Unit) { onDispose { redialBudget?.close() } }
+    // One dial at a time: a join takes over from the redial.
+    LaunchedEffect(joinFlow.stage != null) {
+        if (joinFlow.stage != null) {
+            redialing?.second?.cancel()
+            redialing = null
+        }
+    }
     val redialServices = remember { HostServices(KnownHostStore(context), JniHostNative(context)) }
     var redialUnlock by remember { mutableStateOf<PasswordAsk?>(null) }
     suspend fun redialOnce(spec: DialSpec, name: String): HostServices.Dialed {
@@ -309,7 +323,9 @@ fun App(forceGamepadUi: Boolean = false) {
     fun leave(ended: ActiveSession) {
         if (!tv) leftStream = ended to SystemClock.elapsedRealtime()
     }
-    fun redial(spec: DialSpec, name: String, budget: RedialBudget, lost: ActiveSession) {
+    fun redial(dropped: DialSpec, name: String, budget: RedialBudget, lost: ActiveSession) {
+        // A yes to a takeover was for the connect it answered.
+        val spec = dropped.copy(takeOver = false)
         val job = redialScope.launch {
             while (true) {
                 val wait = budget.nextMs()
@@ -338,7 +354,7 @@ fun App(forceGamepadUi: Boolean = false) {
                         }
                         break
                     }
-                    is HostServices.Failed -> if (!dialed.unreachable) {
+                    is HostServices.Failed -> if (!dialed.passing) {
                         Toast.makeText(
                             context,
                             dialed.said.ifEmpty {
@@ -439,6 +455,7 @@ fun App(forceGamepadUi: Boolean = false) {
             active != null -> StreamScreen(
                 active,
                 hinge,
+                onControlsOnly = { controlsOnly = it },
                 wakeRedial = {
                     val waking = redialServices.wakeRedial(active)
                     if (waking != null) {
@@ -497,6 +514,7 @@ fun App(forceGamepadUi: Boolean = false) {
                         onSettingsChange = { settings = it; settingsStore.save(it) },
                         deepLink = shellLink,
                         onDeepLinkHandled = { activity?.pendingDeepLink = null },
+                        onLinkTyped = { activity?.pendingDeepLink = it },
                         // A card's Browse library: the Library tab, on that card's shelf.
                         onOpenLibrary = { kh, pinId -> showShelf(kh.id, pinId) },
                         lnpGranted = lnpGranted,
@@ -539,9 +557,11 @@ private const val PAD_RETURN_MS = 3_000L
  * windows a side NavigationRail with its items centred vertically (the common Android tablet
  * idiom, mirroring iPad's side navigation). A short landscape phone keeps the bottom bar (the
  * rail needs height too).
+ *
+ * Internal (not private): the screenshot harness draws its scenes inside it.
  */
 @Composable
-private fun TouchTabs(tab: Tab, onTab: (Tab) -> Unit, content: @Composable (Tab) -> Unit) {
+internal fun TouchTabs(tab: Tab, onTab: (Tab) -> Unit, content: @Composable (Tab) -> Unit) {
     // Tabs slide along the axis the nav sits on: horizontally with the bottom bar (phone),
     // vertically with the side rail (tablet), so the motion tracks the direction you moved.
     val tabContent: @Composable (vertical: Boolean) -> Unit = { vertical ->

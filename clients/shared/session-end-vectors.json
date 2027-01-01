@@ -47,6 +47,12 @@
       "reason": "lost",
       "reject": "profile-locked",
       "expect": "rejected"
+    },
+    {
+      "name": "a-taken-over-stream-names-itself",
+      "reason": "host-error",
+      "reject": "taken-over",
+      "expect": "rejected"
     }
   ],
   "redial_cases": [

@@ -135,8 +135,8 @@ public final class GamepadManager: ObservableObject {
     /// re-render every observing screen for every report).
     @Published public private(set) var sc2MenuAttached = false
 
-    /// The system refuses this app Bluetooth, so the Steam Controller switch reveals nothing.
-    /// Re-read each time a Steam Controller link's radio changes state.
+    /// The system refuses this app Bluetooth, so no Steam Controller shows up on iOS, visionOS or
+    /// tvOS. Re-read each time a Steam Controller link's radio changes state.
     @Published public private(set) var bluetoothRefused = Sc2BleLink.accessRefused
 
     /// A controller the gamepad UI can be driven by: an extended GameController pad, or an SC2
@@ -181,8 +181,8 @@ public final class GamepadManager: ObservableObject {
         })
         opened = true
         #if !os(macOS)
-        // Both switches behind the menu pad live in UserDefaults and only this app writes them,
-        // so one notification covers a Settings toggle of either without a call site to forget.
+        // The switch behind the menu pad lives in UserDefaults and only this app writes it, so
+        // one notification covers it without a call site to forget.
         observers.append(NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -309,11 +309,20 @@ public final class GamepadManager: ObservableObject {
         reselect()
     }
 
-    /// A spatial controller (one PlayStation VR2 Sense hand) has no gamepad profile and is not
-    /// forwarded. Its names and elements go to the log, which "Send logs to host" brings back.
+    /// One hand's controller, as a PlayStation VR2 Sense is on a Vision Pro. A VR stream takes it itself
+    /// (`SpatialSystem`), so it is never a gamepad, whatever profile it has.
+    private static func isSpatial(_ c: GCController) -> Bool {
+        #if os(visionOS)
+        c.productCategory == GCProductCategorySpatialController
+        #else
+        false
+        #endif
+    }
+
+    /// Its names and elements go to the log, which "Send logs to host" brings back.
     private static func noteSpatial(_ c: GCController) {
         #if os(visionOS)
-        guard c.productCategory == GCProductCategorySpatialController else { return }
+        guard isSpatial(c) else { return }
         let elements = c.physicalInputProfile.elements.keys.sorted().joined(separator: ",")
         let vendor = c.vendorName ?? "none", battery = c.battery?.batteryLevel ?? -1
         log.info("""
@@ -364,9 +373,9 @@ public final class GamepadManager: ObservableObject {
 
     // MARK: - Steam Controller 2 (menu)
 
-    /// The SC2 reader — see `Sc2MenuPad`. On iOS, visionOS and tvOS it lives as long as the
-    /// switches below say something could use it; on macOS only while the input test is up. Nil
-    /// otherwise, so the radio and its permission prompt cost nothing by default.
+    /// The SC2 reader — see `Sc2MenuPad`. On iOS, visionOS and tvOS it lives as long as
+    /// something could use it, and it is what asks for Bluetooth, at the first launch; on macOS
+    /// only while the input test is up.
     private var sc2Menu: Sc2MenuPad?
     /// The streaming `Sc2Capture` that holds the physical pad (`holdSc2Hardware`). Published
     /// because the console's legend names its pad, and a hold can end with no claim to drop.
@@ -393,9 +402,8 @@ public final class GamepadManager: ObservableObject {
     /// pad is delivering. Polled rather than published: see `sc2MenuAttached`.
     var sc2MenuState: Sc2Device.State? { sc2Menu?.snapshot }
 
-    /// The console's input test is up (`true`) or gone. On macOS that is the reader's whole life,
-    /// and only with the SC2 passthrough switch on, the opt-in that pays for its prompts. iOS,
-    /// visionOS and tvOS already run theirs for the menus.
+    /// The console's input test is up (`true`) or gone. On macOS that is the reader's whole life.
+    /// iOS, visionOS and tvOS already run theirs for the menus.
     public func readSc2ForTest(_ on: Bool) {
         #if os(macOS)
         sc2TestWanted = on
@@ -498,19 +506,21 @@ public final class GamepadManager: ObservableObject {
     /// The card of the Steam Controller the menus read, while the rules count it.
     public var sc2Card: PlayerBoard.Card? { sc2Pad.flatMap(board.card) }
 
-    /// Start or stop the reader from what decides whether anything could use it: the SC2
-    /// passthrough opt-in, which is what pays for its prompts, then the gamepad UI switch (iOS,
-    /// visionOS, tvOS) or the input test (macOS), and `holdSc2Hardware`. Runs on every defaults
-    /// write, so it stays an idempotent compare.
+    /// A Bluetooth scan takes airtime from a stream, so while one runs the reader scans only for
+    /// a controller the menus already had. A controller paired with this device needs no scan.
+    func limitSc2Scan() { sc2Menu?.allowScan(streams == 0 || sc2MenuAttached) }
+
+    /// Start or stop the reader from what decides whether anything could use it: the gamepad UI
+    /// switch (iOS, visionOS, tvOS) or the input test (macOS), and `holdSc2Hardware`. Runs on
+    /// every defaults write, so it stays an idempotent compare.
     private func syncSc2Menu() {
-        let defaults = UserDefaults.standard
         #if os(macOS)
         let user = sc2TestWanted
         #else
         // `gamepadUIEnabled` defaults to ON, which `bool(forKey:)` alone cannot express.
-        let user = (defaults.object(forKey: DefaultsKey.gamepadUIEnabled) as? Bool) ?? true
+        let user = (UserDefaults.standard.object(forKey: DefaultsKey.gamepadUIEnabled) as? Bool) ?? true
         #endif
-        let wanted = defaults.bool(forKey: DefaultsKey.sc2Capture) && user && sc2Hold == nil
+        let wanted = user && sc2Hold == nil
         guard wanted != (sc2Menu != nil) else { return }
         guard wanted else {
             sc2Menu?.stop()
@@ -527,8 +537,9 @@ public final class GamepadManager: ObservableObject {
             self?.countSc2Pad()
         }
         #endif
-        pad.start()
         sc2Menu = pad
+        limitSc2Scan()
+        pad.start()
     }
 
     private static func describe(_ c: GCController, id: String) -> DiscoveredController {
@@ -543,7 +554,7 @@ public final class GamepadManager: ObservableObject {
             id: id,
             name: c.vendorName ?? c.productCategory,
             productCategory: c.productCategory,
-            isExtended: extended != nil,
+            isExtended: extended != nil && !isSpatial(c),
             kind: kind,
             hasLight: c.light != nil,
             hasHaptics: c.haptics != nil,

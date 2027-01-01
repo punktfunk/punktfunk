@@ -25,9 +25,14 @@ use std::sync::atomic::Ordering;
 #[derive(Deserialize, utoipa::IntoParams)]
 pub(crate) struct StopQuery {
     /// Why the host stops. `power` closes every session the way a power action does, so clients
-    /// read that the host is going down; the box's door sends it to its seat hosts. A host that
-    /// predates it, and any other value, stop plainly.
+    /// read that the host is going down. `taken` ends them as a steal does: another device took
+    /// this seat over, and the desktop and its game stay. The box's door sends both to its seat
+    /// hosts. A host that predates them, and any other value, stop plainly.
     reason: Option<String>,
+    /// With `taken`, the fingerprint of the device that took the seat over, absent for one that
+    /// has none. This host reads the device's name in its own pairing store and tells it to
+    /// each device whose stream ends.
+    by: Option<String>,
 }
 
 /// Stop the session
@@ -48,6 +53,11 @@ pub(crate) async fn stop_session(
     State(st): State<Arc<MgmtState>>,
     Query(q): Query<StopQuery>,
 ) -> StatusCode {
+    if q.reason.as_deref() == Some("taken") {
+        crate::session_status::take_all(q.by.as_deref());
+        tracing::info!("management API: sessions handed to another device");
+        return StatusCode::NO_CONTENT;
+    }
     // Set before the stop, as in a power action: the sessions read it first and close typed.
     if q.reason.as_deref() == Some("power") {
         crate::power::set_closing(true);
@@ -286,8 +296,10 @@ pub(crate) async fn set_session_player(
         controls.set_shared(None);
         let reserved = controls.set_player(req.slot);
         // Remember it against the pairing, so the next connect is the same player. A
-        // session with no record (anonymous) keeps the pick for this session only.
-        if let (Some(np), Some(fp)) = (st.native.as_ref(), controls.fingerprint.as_deref()) {
+        // session with no record (anonymous) keeps the pick for this session only. The box
+        // remembers a seat's (`seat_proxy::remember_player`).
+        let own_list = st.native.as_ref().filter(|np| !np.follows_box());
+        if let (Some(np), Some(fp)) = (own_list, controls.fingerprint.as_deref()) {
             if let Err(e) = np.set_pad_slot(fp, req.slot) {
                 tracing::warn!(session = id, error = %format!("{e:#}"), "store player pick");
             }
@@ -316,11 +328,11 @@ pub(crate) struct SessionPlayerRequest {
     /// back to the first-free claim.
     #[schema(value_type = u32, required = false, example = 1)]
     #[serde(default)]
-    slot: Option<u8>,
+    pub(super) slot: Option<u8>,
     /// Join `slot`'s controller with whoever holds it, for this session only. Ignored
     /// without a `slot`.
     #[serde(default)]
-    share: bool,
+    pub(super) share: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -493,9 +505,10 @@ impl GameEnder {
 /// Ends games nobody is streaming: those waiting out the reconnect window and launches left
 /// running after their session ended (`detached` in `GET /status`). With `streaming`, also ends
 /// games still on a live session; the session itself stays up (`DELETE /session` plus
-/// `game_on_session_end`). `app_id` narrows it to one title. A game this host started on its
-/// own screen (`local`) ends only when `app_id` names it. A paired device ends only games it
-/// launched, and a `local` game when it holds the launch grant and calls from this device.
+/// `game_on_session_end`). A game still streaming in a gamescope of its own ends only if its
+/// session leaves within 10 seconds. `app_id` narrows it to one title. A game this host started
+/// on its own screen (`local`) ends only when `app_id` names it. A paired device ends only games
+/// it launched, and a `local` game when it holds the launch grant and calls from this device.
 #[utoipa::path(
     post,
     path = "/game/end",
@@ -695,9 +708,11 @@ pub(crate) struct LaunchGameResult {
 
 /// Release a seat's held launch
 ///
-/// A seat host runs no plugins, so its `game.launching` carries a `hold` token and the launch
-/// waits, up to the longest plugin hold plus 10 s, for the host with the plugins to call this
-/// once they are done. Admin lane only: the door, or the Windows box host, holds the token.
+/// A made seat (or any Windows seat) relays launch holds to the box's plugins, so its
+/// `game.launching` carries a `hold` token and the launch waits, up to the longest plugin hold
+/// plus 10 s, for the host with the plugins to call this once they are done. A seat on a person's
+/// own Linux account runs its own plugins and emits no hold token. Admin lane only: the door, or
+/// the Windows box host, holds the token.
 #[utoipa::path(
     post,
     path = "/game/holds/{token}/release",

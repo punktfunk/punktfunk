@@ -16,7 +16,7 @@
 use super::gamepad_raii::SwDeviceProfile;
 use super::pad_shm::ShmPad;
 use super::steam_proto::{
-    feature_reports, neutral_deck_report, parse_steam_output, DeckEncoder, SteamFeedback,
+    deck_report, feature_reports, neutral_deck_report, parse_steam_output, SteamFeedback,
     SteamState,
 };
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
@@ -31,7 +31,6 @@ pub(super) const DECK_HWID: &str = "pf_steamdeck";
 /// channel. `pub` because it is `PadProto::Pad`.
 pub struct DeckWinPad {
     shm: ShmPad,
-    enc: DeckEncoder,
 }
 
 impl DeckWinPad {
@@ -56,15 +55,12 @@ impl DeckWinPad {
                 property: None,
             },
         )?;
-        Ok(DeckWinPad {
-            shm,
-            enc: DeckEncoder::default(),
-        })
+        Ok(DeckWinPad { shm })
     }
 
+    /// The driver repeats `st` every 4 ms and numbers each report.
     fn write_state(&mut self, st: &SteamState) {
-        let r = self.enc.encode(st);
-        self.shm.publish(&r);
+        self.shm.publish(&deck_report(st));
     }
 
     /// Last rumble-carrying report wins; trackpad haptics queue behind it.
@@ -108,7 +104,7 @@ impl PadProto for DeckWinProto {
     }
 
     fn apply_rich(&self, st: &mut SteamState, rich: RichInput) {
-        st.apply_rich(rich);
+        st.apply_rich(rich, std::time::Instant::now());
     }
 
     fn write_state(&self, pad: &mut DeckWinPad, st: &SteamState) {

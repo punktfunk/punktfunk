@@ -2,16 +2,31 @@
 
 use super::{BindPreset, Msg};
 use crate::screens::Ctx;
-use crate::view::kit::{Foot, List};
+use crate::theme::{Tone, Type};
+use crate::view::kit::{Card, End, ListPage, Row};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
+use pf_l10n::{client, console};
 
-/// The choices, over the line of the foot.
+/// What a choice does, and the choices. The one that holds says so, and has a tick.
 #[component]
-pub(crate) fn View(rows: Vec<RowSpec>) -> Element {
+pub(crate) fn View(words: String, rows: Vec<RowSpec>) -> Element {
     rsx! {
-        List { rows, onpick: |i| send(Msg::Choose(i)) }
-        Foot {}
+        ListPage {
+            text { style: Type::BODY, tone: Tone::SECOND, "{words}" }
+            Card {
+                for (i, row) in rows.into_iter().enumerate() {
+                    Row {
+                        key: "{i}",
+                        id: row.id.unwrap_or_else(|| format!("#{i}")),
+                        label: row.label,
+                        end: if row.value.is_some() { End::Check } else { End::None },
+                        value: row.value,
+                        onpick: move |()| send(Msg::Choose(i)),
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -24,7 +39,18 @@ impl Drawn for BindPreset {
     fn props(&self, ctx: &Ctx) -> ViewProps {
         let has = |id: &String| self.presets.iter().any(|p| p.id == *id);
         let rows = rows(self, self.bound(ctx).filter(has).as_deref());
-        ViewProps { rows }
+        // With no presets, where to make one.
+        let words = if self.presets.is_empty() {
+            console::console_preset_bind_empty()
+        } else if self.game.is_some() {
+            console::console_preset_bind_game_hint()
+        } else {
+            client::preset_bind_host_hint()
+        };
+        ViewProps {
+            words: words.into(),
+            rows,
+        }
     }
 }
 
@@ -33,12 +59,12 @@ impl Drawn for BindPreset {
 pub(super) fn rows(of: &BindPreset, bound: Option<&str>) -> Vec<RowSpec> {
     let (none, marker) = match of.game {
         Some(_) => (
-            pf_l10n::console::console_preset_bind_host_default(),
-            pf_l10n::console::console_preset_bind_in_use(),
+            console::console_preset_bind_host_default(),
+            console::console_preset_bind_in_use(),
         ),
         None => (
-            pf_l10n::console::console_preset_bind_none(),
-            pf_l10n::console::console_preset_bind_default(),
+            console::console_preset_bind_none(),
+            console::console_preset_bind_default(),
         ),
     };
     let presets = of.presets.iter().map(|p| (Some(&*p.id), &*p.name));
@@ -49,8 +75,7 @@ pub(super) fn rows(of: &BindPreset, bound: Option<&str>) -> Vec<RowSpec> {
             RowSpec {
                 id: id.map(str::to_owned),
                 label: label.to_owned(),
-                value: Some(if current { marker } else { "" }.to_owned()),
-                value_dim: !current,
+                value: current.then(|| marker.to_owned()),
                 ..RowSpec::default()
             }
         })

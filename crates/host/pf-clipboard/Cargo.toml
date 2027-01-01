@@ -3,18 +3,18 @@
 # `org.gnome.Mutter.RemoteDesktop.Session` clipboard and gamescope's Xwayland selections on
 # Linux, the Win32 clipboard (delayed rendering) on Windows, a polled `NSPasteboard` on macOS —
 # behind one `HostClipboard`, plus the backend-agnostic session coordinator bridging it to the
-# QUIC clipboard plane. The wire protocol and the client half live in `punktfunk-core`; the
-# orchestrator consumes only the portable facade in `src/lib.rs`, so it stays free of platform
-# cfg.
+# QUIC and WebTransport clipboard planes. The wire protocol and the client half live in
+# `punktfunk-core`; the orchestrator consumes only the portable facade in `src/lib.rs`, so it stays
+# free of platform cfg.
 [package]
 name = "pf-clipboard"
 version.workspace = true
 edition.workspace = true
-# Not workspace-inherited (1.85): the Wayland transfer pipe is `std::io::pipe`, stable in 1.87.
+# Not workspace-inherited (1.85): `wtransport` needs 1.88.
 # rust-toolchain.toml pins 1.96, so this records reality rather than raising it.
-rust-version = "1.87"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-description = "punktfunk host shared clipboard: per-OS session-clipboard backends behind one HostClipboard + the QUIC clipboard-plane coordinator."
+description = "punktfunk host shared clipboard: per-OS session-clipboard backends behind one HostClipboard + the QUIC/WebTransport clipboard-plane coordinator."
 publish = false
 
 [dependencies]
@@ -25,7 +25,9 @@ punktfunk-core = { path = "../../core/punktfunk-core", features = ["quic"] }
 anyhow = "1"
 tracing = "0.1"
 quinn = { workspace = true }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+# Browser clipboard fetch streams ride WebTransport bi-streams alongside native QUIC.
+wtransport = { workspace = true }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "io-util"] }
 # CF_DIB <-> PNG conversion (winfmt) - most Windows apps paste bitmaps, not the "PNG" format.
 # Unconditional (not windows-gated) so winfmt's pure-conversion unit tests also run on Linux.
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif"] }
@@ -45,7 +47,11 @@ futures-util = "0.3"
 # Raw fd plumbing: `poll` on the Wayland and X sockets and on host selection reads, `fcntl`
 # un-nonblocking on Mutter's transfer fds.
 libc = "0.2"
+# `poll` and the pipe a drag's file list arrives on (`dragout`).
+rustix = { version = "1", features = ["event", "fs", "pipe"] }
 wayland-client = "0.31"
+# `zwlr_layer_shell_v1`: the surfaces that cover the screens while a device asks what is dragged.
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # `staging`: `ext_data_control_v1` (the session-clipboard protocol) ships in the staging set.
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # gamescope's clipboard lives on its Xwayland as ICCCM selections; `xfixes` reports owner changes.
@@ -73,6 +79,9 @@ windows = { version = "0.62", features = [
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-app-kit = { workspace = true }
+
+[dev-dependencies]
+wtransport = { workspace = true, features = ["self-signed"] }
 
 [lints]
 workspace = true

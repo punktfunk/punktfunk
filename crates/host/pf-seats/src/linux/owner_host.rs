@@ -17,39 +17,40 @@ use super::{run, Inner, LinuxBackend};
 use crate::backend::BackendError;
 use crate::model::{Ledger, RuntimeState, RuntimeStatus, Seat};
 
+/// The owner's own host, a unit of their user manager.
+pub(super) const OWNER_HOST: &str = "punktfunk-host.service";
+
 /// Runs `systemctl --user <verb>` on the owner's own `punktfunk-host`. The owner's user units
 /// stand down while the row's unit runs, so `start` is what brings them back: the host, and the
 /// headless KDE session when the owner enabled it. A user with no manager has no login to host,
-/// and nothing runs. `setpriv` becomes the user without a PAM session.
+/// and nothing runs.
 pub(super) fn user_host(account: &str, verb: &str) {
     const KDE_SESSION: &str = "punktfunk-kde-session.service";
     let Ok(Some(user)) = accounts::lookup(account) else {
         return;
     };
-    let (uid, gid) = (user.uid.to_string(), user.gid.to_string());
-    let runtime = format!("XDG_RUNTIME_DIR=/run/user/{uid}");
-    let systemctl = |args: &[&str]| {
-        let mut all = vec![
-            "--reuid",
-            uid.as_str(),
-            "--regid",
-            gid.as_str(),
-            "--init-groups",
-            "env",
-            runtime.as_str(),
-            "systemctl",
-            "--user",
-        ];
-        all.extend_from_slice(args);
-        run("systemctl_failed", "setpriv", &all)
-    };
-    let mut units = vec![verb, "punktfunk-host.service"];
+    let systemctl = |args: &[&str]| user_systemctl(&user, args);
+    let mut units = vec![verb, OWNER_HOST];
     if verb == "start" && systemctl(&["is-enabled", "--quiet", KDE_SESSION]).is_ok() {
         units.push(KDE_SESSION);
     }
     if let Err(error) = systemctl(&units) {
         tracing::debug!(%account, verb, %error, "owner's own host not reached");
     }
+}
+
+/// Runs `systemctl --user` with `args` in `user`'s own systemd manager. `setpriv` becomes the user
+/// without a PAM session. A user with no manager is an error.
+pub(super) fn user_systemctl(
+    user: &accounts::Passwd,
+    args: &[&str],
+) -> Result<String, BackendError> {
+    let (uid, gid) = (user.uid.to_string(), user.gid.to_string());
+    let runtime = format!("XDG_RUNTIME_DIR=/run/user/{uid}");
+    let mut all = vec!["--reuid", &uid, "--regid", &gid, "--init-groups"];
+    all.extend(["env", &runtime, "systemctl", "--user"]);
+    all.extend_from_slice(args);
+    run("systemctl_failed", "setpriv", &all)
 }
 
 /// The door's group, which reads the box's library. `None` while there is no such group.
@@ -83,10 +84,10 @@ pub(super) fn refresh_box_library(inner: &Inner) -> Result<bool, BackendError> {
     Ok(library? | adopted?)
 }
 
-/// Whether the owner has a session at the machine. A `loginctl` that doesn't answer reads as no.
+/// Whether `account`, the owner's or a person's, has a session at the machine. A `loginctl` that
+/// doesn't answer reads as no.
 pub fn owner_at_desk(account: &str) -> bool {
-    let own = logind::own_session(account);
-    logind::sessions().is_ok_and(|all| logind::at_the_desk(&all, account, own.as_deref()))
+    logind::desk_login_of(account).is_ok_and(|login| login.is_some())
 }
 
 impl LinuxBackend {

@@ -7,6 +7,10 @@
 
 mod feedback;
 pub use self::feedback::FeedbackOut;
+mod frame_report;
+pub use self::frame_report::{now_us, picture_out_us, FrameReport, PtsIndex};
+mod loss_window;
+pub use self::loss_window::LossWindow;
 mod recovery;
 pub use self::recovery::{
     Arrival, Decoded, FrameOrder, RecoveryAsk, RecoveryDriver, RecoveryEvent, RecoveryStep, Shown,

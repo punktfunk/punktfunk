@@ -9,8 +9,10 @@ import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
+import android.view.Display
 import android.view.KeyEvent
 import android.view.PointerIcon
 import android.view.SurfaceHolder
@@ -118,6 +120,8 @@ fun StreamScreen(
     wakeRedial: () -> Boolean = { false },
     /** Leaving the app is about to end the session; [onSessionEnded] follows. */
     onLeft: () -> Unit = {},
+    /** The picture is on a screen you watch, so this window holds only the controls; or no longer. */
+    onControlsOnly: (Boolean) -> Unit = {},
     onSessionEnded: (SessionEndClass) -> Unit,
 ) {
     val handle = session.handle
@@ -129,20 +133,22 @@ fun StreamScreen(
     // requested.
     val composeView = androidx.compose.ui.platform.LocalView.current
     val window = activity?.window
-    // The negotiated stream refresh, known from the handshake (0 = unknown / older native lib) —
-    // drives the panel mode pin, the render-rate vote, and the presenter's latch grid.
-    val streamHz = remember(handle) { NativeBridge.nativeVideoSize(handle)?.getOrNull(2) ?: 0 }
-    // The same rate to the millihertz: 59 940 where the host delivers the panel's 59.94 Hz. The
-    // mode pin and the rate votes take this one, so a table with 59.94 and 60 lands on the first.
-    val streamMilliHz = remember(handle) {
-        NativeBridge.nativeVideoSize(handle)?.getOrNull(3)?.takeIf { it > 0 } ?: (streamHz * 1000)
+    // `[w, h, hz, milliHz]` as the stream runs now, known from the handshake. A mode switch moves
+    // it at its first frame, off the composition, so [readMode] copies it here.
+    var liveMode by remember(handle) {
+        mutableStateOf(NativeBridge.nativeVideoSize(handle)?.takeIf { it.size >= 4 } ?: IntArray(4))
     }
-    val streamRate = streamMilliHz / 1000f
-    // The negotiated size, landscape — a stream of the panel's own size pins the panel to it.
-    val streamSize = remember(handle) {
-        NativeBridge.nativeVideoSize(handle)?.takeIf { it.size >= 2 && it[0] > 0 && it[1] > 0 }
-            ?.let { maxOf(it[0], it[1]) to minOf(it[0], it[1]) }
+    fun readMode() {
+        NativeBridge.nativeVideoSize(handle)
+            ?.takeIf { it.size >= 4 && !it.contentEquals(liveMode) }
+            ?.let { liveMode = it }
     }
+    // The rate to the millihertz: 59.94 where the host delivers the panel's 59.94 Hz. The mode pin
+    // and the rate votes take this one, so a table with 59.94 and 60 lands on the first.
+    fun streamRate() = liveMode[3] / 1000f
+    // The size, landscape — a stream of the panel's own size pins the panel to it.
+    fun streamSize() = liveMode.takeIf { it[0] > 0 && it[1] > 0 }
+        ?.let { maxOf(it[0], it[1]) to minOf(it[0], it[1]) }
 
     // The session's access level (the per-client grants of design/per-client-access.md), the
     // courtesy mirror of what the host enforces: seeded from the Welcome's advert here, kept live
@@ -174,8 +180,9 @@ fun StreamScreen(
         }
     }
     LaunchedEffect(ui.shortcutHint) {
-        if (ui.shortcutHint != null) {
-            delay(2000)
+        ui.shortcutHint?.let {
+            // A host's sentence takes longer to read than a slot's state: 60 ms a letter.
+            delay(maxOf(2000L, it.length * 60L))
             ui.shortcutHint = null
         }
     }
@@ -206,19 +213,16 @@ fun StreamScreen(
         onDispose { PlayerNumbers.unlisten(heard) }
     }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    // The live session mode: `nativeVideoSize` follows an accepted mode switch, but its ack lands
-    // off the composition, so a request writes the asked-for mode here at once and re-reads the
-    // truth shortly after (a rejection shows through then).
-    var requestedMode by remember(handle) {
-        mutableStateOf(NativeBridge.nativeVideoSize(handle)?.takeIf { it.size >= 2 } ?: intArrayOf(0, 0, 60))
-    }
     // How the picture fills the container, and the frame it places: the SurfaceView, the touch and
     // pen lanes and the mouse all map through this one placement (kit `VideoFit`).
     val videoFit = remember(handle) { VideoFit.fromName(initialSettings.videoFit) }
-    val decodedSize by rememberDecodedSize(handle, ui::followCaps)
+    val decodedSize by rememberDecodedSize(handle) {
+        ui.followCaps()
+        readMode()
+    }
     val startLine by rememberStartLine(handle)
     fun videoFrame() = decodedSize?.let { VideoFrame(videoFit, it[0], it[1]) }
-        ?: VideoFrame(videoFit, requestedMode.getOrElse(0) { 0 }, requestedMode.getOrElse(1) { 0 })
+        ?: VideoFrame(videoFit, liveMode[0], liveMode[1])
     val haptics = rememberConsoleHaptics()
     val overlayCfg = remember(initialSettings.overlayActions) { OverlayConfig.parse(initialSettings.overlayActions) }
     // TV form factor (leanback): the frame-rate vote may switch a TV's mode non-seamlessly only in
@@ -237,7 +241,7 @@ fun StreamScreen(
 
     // Video, audio and the mic, started and stopped with the video surface.
     val planes = remember(handle) {
-        StreamPlanes(context, session, ui, isTv, isChromeOs, streamRate, streamSize)
+        StreamPlanes(context, session, ui, isTv, isChromeOs, ::streamRate, ::streamSize)
     }
 
     // Everything that runs beside the picture for the session — the pad router and its chords,
@@ -286,8 +290,9 @@ fun StreamScreen(
     val secondScreen = initialSettings.secondScreen
     val fold = hinge?.let { foldSplit(it, rootSize) }
     val hingeCompanion = secondScreen && fold?.carriesCompanion(rootSize.height) == true
-    val companionDisplay = rememberCompanionDisplay().takeIf { secondScreen && !hingeCompanion }
-    val companionUp = hingeCompanion || companionDisplay != null
+    val secondDisplay = rememberCompanionDisplay().takeIf { secondScreen && !hingeCompanion }
+    // A screen you watch takes the picture and leaves this one the controls, or mirrors this one.
+    val watching = remember(secondDisplay?.displayId) { secondDisplay?.let { watched(context, it) } == true }
     // Spanning the picture needs the ASurfaceControl presenter's second layer: API 29 up, never
     // ChromeOS. A static gate: an ASC init failure elsewhere leaves the second window dark,
     // which the pf-present log names.
@@ -295,23 +300,36 @@ fun StreamScreen(
     // Which screen of the pair holds the picture — or both: the layout the player cycled to,
     // kept per second screen. A hinge's two halves are one display, so they share one key. A
     // two-screen console's launch starts spanned and leaves the memory alone.
-    val screenKey = companionDisplay?.name ?: "hinge".takeIf { hingeCompanion }
+    val screenKey = secondDisplay?.name ?: "hinge".takeIf { hingeCompanion }
+    fun keptLayout(key: String): ScreenLayout =
+        secondDisplay?.let { displayLayout(context, it) } ?: CompanionMemory.layout(context, key)
     var layoutPick by remember(screenKey) {
         mutableStateOf(
             when {
                 screenKey == null -> ScreenLayout.PANEL
-                spannable && twoScreenPlatform(session.launchHold?.game?.platform) -> ScreenLayout.SPANNED
-                else -> CompanionMemory.layout(context, screenKey)
+                spannable && !watching && twoScreenPlatform(session.launchHold?.game?.platform) -> ScreenLayout.SPANNED
+                else -> keptLayout(screenKey)
             },
         )
     }
     val layoutsOffered = when {
         screenKey == null -> emptyList()
-        spannable -> ScreenLayout.entries
-        else -> listOf(ScreenLayout.PANEL, ScreenLayout.SWAPPED)
+        watching -> ScreenLayout.forWatched
+        spannable -> ScreenLayout.forHeld
+        else -> ScreenLayout.forHeld - ScreenLayout.SPANNED
     }
-    val layout = layoutPick.takeIf { it in layoutsOffered } ?: ScreenLayout.PANEL
+    val layout = layoutPick.takeIf { it in layoutsOffered } ?: layoutsOffered.firstOrNull() ?: ScreenLayout.PANEL
     val spanned = layout == ScreenLayout.SPANNED
+    // A mirrored screen is Android's to fill: no window goes there, and this screen is the whole stream.
+    val companionDisplay = secondDisplay.takeIf { layout != ScreenLayout.MIRRORED }
+    val companionUp = hingeCompanion || companionDisplay != null
+    // With the picture on a screen you watch this window holds only the controls, so it may
+    // turn. The virtual controller is a landscape layout and holds the window itself.
+    val controlsOnly = layout == ScreenLayout.ON_WATCHED
+    DisposableEffect(controlsOnly) {
+        onControlsOnly(controlsOnly)
+        onDispose {}
+    }
     // The POINTER grant gates every touch capture layer: "don't capture what can't land".
     val pointerOk = ui.accessGrants and SessionAccess.POINTER != 0
     val companionPages = companionPages(
@@ -319,8 +337,12 @@ fun StreamScreen(
         padShown || activity?.gamepadRouter?.sendsEnabled() == true,
         keyboard = ui.accessGrants and SessionAccess.KEYBOARD != 0,
     )
-    var companionPick by remember { mutableStateOf(CompanionMemory.page(context)) }
+    // A screen you watch makes this one the pointer first, until the player picks a page.
+    var companionPick by remember(watching) {
+        mutableStateOf(CompanionMemory.page(context, if (watching) CompanionPage.TRACKPAD else CompanionPage.STATS))
+    }
     val companionPage = companionPick.takeIf { it in companionPages } ?: CompanionPage.STATS
+    HoldLandscape("companion-pad", controlsOnly && companionPage == CompanionPage.PAD)
     // Black until touched: an OLED under a game then uses no power and can't burn in.
     var companionDark by remember { mutableStateOf(CompanionMemory.dark(context)) }
     fun darkenCompanion(dark: Boolean) {
@@ -357,16 +379,14 @@ fun StreamScreen(
     // Everything this stream does to the window — wake/Wi-Fi locks, the refresh pin, ALLM, the
     // cutout and soft-keyboard modes — and the prior values it puts back.
     val streamWindow = remember(handle) {
-        StreamWindow(activity, context, composeView, lowLatencyMode, isTv, streamRate, streamSize)
+        StreamWindow(activity, context, composeView, lowLatencyMode, isTv)
     }
-
 
     DisposableEffect(handle) {
         SessionGate.owner.attach(handle)
         streamWindow.attach()
         peripherals.start()
-        // The panel's refresh pin, unbuffered input dispatch and the render-rate vote.
-        streamWindow.pinDisplay()
+        streamWindow.takeInput()
         onDispose {
             peripherals.stop()
             streamWindow.detach()
@@ -374,6 +394,12 @@ fun StreamScreen(
             // Closes an ended session only. A recreated activity's screen attaches to a live one.
             SessionGate.owner.detach(handle)
         }
+    }
+    // The panel's refresh pin and the rate votes, again at each rate or size a mode switch brings.
+    DisposableEffect(handle, streamRate(), streamSize()) {
+        streamWindow.pinDisplay(streamRate(), streamSize())
+        videoView?.holder?.let(planes::voteRate)
+        onDispose {}
     }
 
     // Frame mode (design/touchpad-passthrough.md §4): toward a host with a touchpad of its own,
@@ -415,8 +441,7 @@ fun StreamScreen(
     BackHandler {
         when {
             activity?.takenBack?.skips() == true -> {}
-            ring.sheet -> ring.sheet = false
-            ring.committed -> ring.close()
+            ring.committed -> ring.back()
             backOpensRing -> openRingCentred()
         }
     }
@@ -444,7 +469,7 @@ fun StreamScreen(
     }
 
     KeepAliveEffects(
-        session, hostRecord, keepAliveSpan, rememberModeLine(handle, decodedSize), { ui.picking },
+        session, hostRecord, keepAliveSpan, rememberModeLine(handle, liveMode, decodedSize), { ui.picking },
         { endAway(it) }, peripherals::setAway, onLeft,
     )
 
@@ -505,32 +530,52 @@ fun StreamScreen(
     // measure against it, so none of them knows a fold happened.
     var padSize by remember { mutableStateOf(IntSize.Zero) }
     val split = fold?.takeIf { hingeCompanion || (padShown && !companionUp) }
-    // A live mode switch, shown at [view] when the mode is larger, none clearing it; [keepView]
-    // keeps the host's own instead. The asked-for mode shows at once, the host's answer half a
-    // second later.
-    // [milliHz] is the exact rate behind [hz], `hz * 1000` for a whole one.
-    fun switchMode(w: Int, h: Int, hz: Int, milliHz: Int, view: Pair<Int, Int>?, keepView: Boolean = false) {
-        val (vw, vh) = if (keepView) -1 to -1 else (view?.first ?: 0) to (view?.second ?: 0)
+    // A line about something picked in the menu: on it while it is up, else over the picture.
+    fun tellPick(line: String) {
+        if (ring.committed) ring.hint = line else ui.shortcutHint = line
+    }
+    // The mode ask the host has not answered yet, followed until it has. Only a player's pick says
+    // its refusal.
+    var asked by remember(handle) { mutableStateOf<AskedMode?>(null) }
+    LaunchedEffect(asked) {
+        val ask = asked ?: return@LaunchedEffect
+        val since = SystemClock.elapsedRealtime()
+        var at = ModeAsk.WAITING
+        while (at == ModeAsk.WAITING) {
+            delay(100)
+            readMode()
+            val refused = NativeBridge.nativeModeRefusals(handle) != ask.refusals
+            at = modeAsk(ask.mode, liveMode, refused, SystemClock.elapsedRealtime() - since)
+        }
+        if (at == ModeAsk.REFUSED && ask.picked) tellPick(context.getString(R.string.ring_mode_refused))
+        asked = null
+    }
+    // Asks for a live mode switch, shown at [view] when the mode is larger, none clearing it; a
+    // player's pick ([picked]) keeps the host's own view instead.
+    // [milliHz] is the exact rate behind [hz], `hz * 1000` for a whole one. A second ask for the
+    // mode on its way is none: the host refuses one that follows the last within half a second.
+    fun switchMode(w: Int, h: Int, hz: Int, milliHz: Int, view: Pair<Int, Int>?, picked: Boolean = false) {
+        val mode = intArrayOf(w, h, hz, milliHz)
+        if (mode.contentEquals(asked?.mode)) return
+        val (vw, vh) = if (picked) -1 to -1 else (view?.first ?: 0) to (view?.second ?: 0)
+        val refusals = NativeBridge.nativeModeRefusals(handle)
         if (NativeBridge.nativeRequestMode(handle, w, h, hz, milliHz, vw, vh)) {
-            requestedMode = intArrayOf(w, h, hz, milliHz)
-            scope.launch {
-                delay(500)
-                NativeBridge.nativeVideoSize(handle)?.takeIf { it.size >= 3 }?.let { requestedMode = it }
-            }
+            asked = AskedMode(mode, refusals, picked)
         }
     }
     // A mode the player picked in the sheet this stream, which a swap never changes.
     var modePicked by remember(handle) { mutableStateOf(false) }
 
     /**
-     * What Automatic resolves for layout [l] on this pair, and its view, asked when the mode
-     * differs from the live one: live where the host takes the switch, else from the next connect,
-     * which resolves against the same screen ([pictureDisplay]) and the kept layout
-     * ([pictureSpanned]).
+     * What Automatic resolves for layout [l] on this pair, and its view: the menu's own mode from
+     * here on, asked when it differs from the one that runs or is asked for. It applies live where
+     * the host takes the switch, else from the next connect, which resolves against the same
+     * screen ([pictureDisplay]) and the kept layout ([pictureSpanned]). [moved] says a second
+     * display came or went: the ask then also runs with none left, for this screen's own mode.
      */
-    fun askModeFor(l: ScreenLayout) {
+    fun askModeFor(l: ScreenLayout, moved: Boolean = false) {
         val automatic = initialSettings.width <= 0 || initialSettings.height <= 0 || initialSettings.hz <= 0
-        if (companionDisplay == null || modePicked || !automatic) return
+        if ((secondDisplay == null && !moved) || modePicked || !automatic) return
         // The picture screen follows the KEPT layout, so a launch that spans over a kept swap
         // asks at the second screen's width; the next cycle sets it right.
         val base = initialSettings.effectiveMode(context, spanned = l == ScreenLayout.SPANNED)
@@ -539,10 +584,9 @@ fun StreamScreen(
         // Native's exact rate, unless the ask landed on another whole one.
         val exact = initialSettings.effectiveRefreshMilliHz(context)
         val milliHz = if (wholeHz(exact) == hz) exact else hz * 1000
-        val live = requestedMode
-        val same = live.size >= 3 && live[0] == w && live[1] == h &&
-            live.getOrElse(3) { live[2] * 1000 } == milliHz
-        if (!same) switchMode(w, h, hz, milliHz, view)
+        val mine = intArrayOf(w, h, hz, milliHz)
+        ring.nativeMode = mine
+        if (!mine.contentEquals(asked?.mode ?: liveMode)) switchMode(w, h, hz, milliHz, view)
     }
 
     /** The pair's next layout, remembered, and the mode that goes with it. */
@@ -553,9 +597,18 @@ fun StreamScreen(
         runCatching { NativeBridge.nativeLogDisplay("screens: ${layoutPick.name.lowercase()} $key") }
         askModeFor(layoutPick)
     }
-    // A layout the connect did not ask for — a two-screen console's launch — asks now.
-    LaunchedEffect(handle, screenKey) {
-        if (screenKey != null && layout != CompanionMemory.layout(context, screenKey)) askModeFor(layout)
+    // A layout the connect did not ask for — a two-screen console's launch — asks now. So does a
+    // second display that comes or goes mid-stream: the picture may move, and its mode with it.
+    val lastSecond = remember(handle) { intArrayOf(secondDisplay?.displayId ?: Display.INVALID_DISPLAY) }
+    LaunchedEffect(handle, screenKey, secondDisplay?.displayId) {
+        val id = secondDisplay?.displayId ?: Display.INVALID_DISPLAY
+        val moved = id != lastSecond[0]
+        lastSecond[0] = id
+        if (moved || (screenKey != null && layout != keptLayout(screenKey))) askModeFor(layout, moved)
+    }
+    // The second display took no window: the picture comes back to this screen, for this stream.
+    fun pictureHome() {
+        layoutPick = if (watching) ScreenLayout.MIRRORED else ScreenLayout.PANEL
     }
     // The host changed what the session may do: the cursor channel follows, and a mode it
     // refused before is asked again ([askModeFor] asks nothing while the live mode matches).
@@ -573,7 +626,7 @@ fun StreamScreen(
             handle,
             when {
                 spanned -> NativeBridge.PICTURE_FIRST or NativeBridge.PICTURE_SECOND
-                layout == ScreenLayout.SWAPPED && companionDisplay != null -> NativeBridge.PICTURE_SECOND
+                layout.pictureOnSecond && companionDisplay != null -> NativeBridge.PICTURE_SECOND
                 else -> NativeBridge.PICTURE_FIRST
             },
         )
@@ -600,10 +653,14 @@ fun StreamScreen(
         hostActions = { hostActions },
         invokeHost = { act ->
             hostRecord?.let { kh ->
-                scope.launch(Dispatchers.IO) {
-                    (IdentityStore(context).load() as? IdentityLoad.Ok)?.identity?.let { id ->
-                        HostActions.invoke(id, kh.address, kh.effectiveMgmtPort, kh.pins, kh.name, act.id, act.text(context.resources), kh.port)
+                val label = act.text(context.resources)
+                scope.launch {
+                    val said = withContext(Dispatchers.IO) {
+                        (IdentityStore(context).load() as? IdentityLoad.Ok)?.identity?.let { id ->
+                            HostActions.invoke(id, kh.address, kh.effectiveMgmtPort, kh.pins, kh.name.ifBlank { kh.address }, act.id, label, kh.port)
+                        } ?: say(R.string.hostcard_action_failed, label, say(R.string.android_lib_error_no_identity))
                     }
+                    tellPick(said.words(context.resources))
                 }
             }
         },
@@ -659,14 +716,14 @@ fun StreamScreen(
                 }
             }
         },
-        currentMode = { requestedMode },
-        // The ring picks the host's mode itself; every pick keeps the host's view (`keepView`).
+        currentMode = { liveMode },
+        // The ring picks the host's mode itself, so a pick keeps the host's view.
         requestMode = { w, h, hz ->
             modePicked = true
-            // The ring's own rate is the one this session connected at, fraction and all; every
-            // other rate it offers is whole hertz.
-            val milliHz = if (hz == streamHz) streamMilliHz else hz * 1000
-            switchMode(w, h, hz, milliHz, null, keepView = true)
+            // The ring's own rate is the screen's, fraction and all; every other rate it offers
+            // is whole hertz.
+            val milliHz = ring.nativeMode?.takeIf { it[2] == hz }?.get(3) ?: (hz * 1000)
+            switchMode(w, h, hz, milliHz, null, picked = true)
         },
         screenLayouts = { layoutsOffered },
         screenLayout = { layout },
@@ -679,6 +736,14 @@ fun StreamScreen(
         cyclePadType = { activity?.gamepadRouter?.let { it.setPadType(nextPadType(it.padType)) } },
         pointerCapture = { hasPhysicalMouse() },
         toggleCapture = { activity?.mouseForwarder?.toggleCapture() },
+        sheetHead = {
+            statsHistory.version // a push recomposes
+            SheetHead(
+                title = streamedGame?.title ?: session.launchHold?.game?.title ?: "",
+                host = hostRecord?.let { it.name.ifBlank { it.address } } ?: "",
+                facts = pictureFacts(context, liveMode, statsHistory.latest.takeIf { statsOn }),
+            )
+        },
     )
     // A shortcut fires through this composition's ring actions, whichever is current.
     val shortcutArm = remember(handle) { ShortcutArm() }
@@ -705,9 +770,9 @@ fun StreamScreen(
                 title = listOfNotNull(hostRecord?.name, streamedGame?.title ?: session.launchHold?.game?.title)
                     .joinToString(" · ").ifEmpty { "Punktfunk" },
                 // The size that arrives: a host that scales sends less than its mode.
-                detail = requestedMode.takeIf { it.size >= 3 && it[0] > 0 }
+                detail = liveMode.takeIf { it[0] > 0 }
                     ?.let { m ->
-                        val rate = hzLabel(m.getOrElse(3) { m[2] * 1000 })
+                        val rate = hzLabel(m[3])
                         (decodedSize ?: m).let { "${it[0]}×${it[1]} · $rate Hz" }
                     }.orEmpty(),
             ),
@@ -1046,9 +1111,10 @@ fun StreamScreen(
             when {
                 // The picture below on a second display: the decoder's window stays in this one,
                 // hidden under the panel, so nothing restarts.
-                layout == ScreenLayout.SWAPPED && companionDisplay != null -> Box(upper) {
+                layout.pictureOnSecond && companionDisplay != null -> Box(upper) {
                     videoSurface(VideoFrame(videoFit, 0, 0).at(IntSize.Zero))
-                    companion()
+                    // On a phone the panel stays clear of the camera cutout.
+                    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)) { companion() }
                 }
                 layout == ScreenLayout.SWAPPED -> Box(upper) { companion() }
                 else -> picture(upper, ::upperFrame, videoSurface, true)
@@ -1067,14 +1133,17 @@ fun StreamScreen(
             }
             companionDisplay?.let {
                 when (layout) {
-                    ScreenLayout.SWAPPED -> CompanionOnDisplay(it, pictureHz = streamHz, lit = ui.screenHeld) {
-                        picture(Modifier.fillMaxSize(), ::videoFrame, pictureSurface, true)
-                    }
+                    ScreenLayout.SWAPPED, ScreenLayout.ON_WATCHED ->
+                        CompanionOnDisplay(it, pictureHz = liveMode[2], lit = ui.screenHeld, onRefused = ::pictureHome) {
+                            picture(Modifier.fillMaxSize(), ::videoFrame, pictureSurface, true)
+                        }
                     // The lower half keeps the panel's own rate: it is the touch screen under a game.
-                    ScreenLayout.SPANNED -> CompanionOnDisplay(it, pictureHz = 0, lit = ui.screenHeld) {
-                        picture(Modifier.fillMaxSize(), ::lowerFrame, pictureSurface, false)
-                    }
+                    ScreenLayout.SPANNED ->
+                        CompanionOnDisplay(it, pictureHz = 0, lit = ui.screenHeld, onRefused = ::pictureHome) {
+                            picture(Modifier.fillMaxSize(), ::lowerFrame, pictureSurface, false)
+                        }
                     ScreenLayout.PANEL -> CompanionOnDisplay(it, content = companion)
+                    ScreenLayout.MIRRORED -> {}
                 }
             }
             // Last, so it covers everything: the launched title's poster until its game is up.

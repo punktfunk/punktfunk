@@ -199,6 +199,10 @@ impl ScreenState for KeyComboEditorScreen {
         }
     }
 
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("keyboard")
+    }
+
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
         if let Some(typing) = &self.typing {
             return typing.hints(ctx.device, common::common_done());

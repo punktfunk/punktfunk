@@ -96,6 +96,16 @@ final class GamepadCaptureNavTests: XCTestCase {
         }
     }
 
+    /// The shoulders turn the menu's tabs.
+    func testTheShouldersTurnTheTabs() throws {
+        try underTheHold(numbered: true, held: false) { pad, _, heard in
+            set(pad, pad.leftShoulder, true)
+            set(pad, pad.leftShoulder, false)
+            set(pad, pad.rightShoulder, true)
+            XCTAssertEqual(heard(), [.previousTab, .nextTab])
+        }
+    }
+
     /// A is down as the capture's window comes back to the front: it is no press there either.
     func testAPressHeldAsTheWindowComesBackIsNoPress() throws {
         try underTheHold(numbered: true, held: false) { pad, capture, heard in
@@ -124,6 +134,22 @@ final class GamepadCaptureNavTests: XCTestCase {
             set(pad, pad.buttonA, false)
             set(pad, pad.buttonA, true)
             XCTAssertEqual(heard(), [.confirm])
+        }
+    }
+
+    /// A stream that starts behind a system alert reads no controller until the app is active: the A that
+    /// was down before the alert would stay down on the host.
+    func testAStreamThatStartsWhileTheAppIsNotActiveReadsNoPad() throws {
+        NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: nil)
+        defer { NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil) }
+        try underTheHold(numbered: true, held: true) { pad, _, heard in
+            let manager = GamepadManager.shared
+            let handle = try XCTUnwrap(manager.forwarded.last.flatMap(manager.handle(for:)))
+            XCTAssertNil(manager.pressedAt[handle])
+            set(pad, pad.buttonB, true)
+            XCTAssertEqual(heard(), [])
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+            XCTAssertNotNil(manager.pressedAt[handle])
         }
     }
     #endif

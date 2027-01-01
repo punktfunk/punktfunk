@@ -82,6 +82,43 @@ export const AgeBadge: FC<{
 		</Badge>
 	) : null;
 
+/**
+ * The launcher accounts a title belongs to, where not every account has it, and that its own
+ * account hides it. The title says whether the profile in view leaves the game out.
+ */
+export const AccountBadge: FC<{
+	game: OperatorGameEntry;
+	className?: string;
+}> = ({ game, className }) => {
+	const names = game.accounts?.join(", ");
+	const note =
+		names &&
+		(game.by_account === "other"
+			? m.library_account_left_out({ names })
+			: m.library_account_of({ names }));
+	return (
+		<>
+			{note && (
+				<Badge
+					variant="outline"
+					className={cn("max-w-full min-w-0", className)}
+					title={note}
+				>
+					<span className="sr-only">{note}</span>
+					<span className="truncate" aria-hidden>
+						{names}
+					</span>
+				</Badge>
+			)}
+			{game.by_account === "hidden" && (
+				<Badge variant="secondary" className={className}>
+					{m.library_account_hidden()}
+				</Badge>
+			)}
+		</>
+	);
+};
+
 /** **Allow for Anna**, and the way back, on a title her age limit is about. */
 export const AllowButton: FC<{
 	game: OperatorGameEntry;
@@ -192,6 +229,7 @@ export const GameCard = memo(function GameCard({
 	const hidden = game.hidden === true;
 	const held = game.age_limit === "held";
 	const dimmed = hidden || held;
+	const faded = dimmed || !!game.by_account;
 	// Only the operator's own entries delete; the host refuses a provider-synced one (409).
 	const isCustom = isOperatorOwned(game);
 	const [failed, setFailed] = useState<Record<string, boolean>>({});
@@ -218,14 +256,14 @@ export const GameCard = memo(function GameCard({
 							alt={game.title}
 							loading="lazy"
 							decoding="async"
-							className={cn("size-full object-cover", dimmed && "opacity-30")}
+							className={cn("size-full object-cover", faded && "opacity-30")}
 							onError={() => setFailed((prev) => ({ ...prev, [src]: true }))}
 						/>
 					) : game.icon ? (
 						<div
 							className={cn(
 								"flex size-full items-center justify-center p-6 text-muted-foreground",
-								dimmed && "opacity-30",
+								faded && "opacity-30",
 							)}
 						>
 							<div className="w-full max-w-16 [&>svg]:size-full">
@@ -236,7 +274,7 @@ export const GameCard = memo(function GameCard({
 						<div
 							className={cn(
 								"flex size-full items-center justify-center p-3 text-center text-sm font-medium text-muted-foreground",
-								dimmed && "opacity-30",
+								faded && "opacity-30",
 							)}
 						>
 							{game.title}
@@ -276,6 +314,10 @@ export const GameCard = memo(function GameCard({
 								</Badge>
 							))}
 						<AgeBadge
+							game={game}
+							className="bg-background/90 px-1.5 text-[10px] backdrop-blur"
+						/>
+						<AccountBadge
 							game={game}
 							className="bg-background/90 px-1.5 text-[10px] backdrop-blur"
 						/>

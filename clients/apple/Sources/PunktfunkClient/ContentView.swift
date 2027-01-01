@@ -355,6 +355,11 @@ struct ContentView: View {
         // tap uses, so trust policy / WoL / the approval sheet all come along. Never starts a
         // parallel session — this drives the one side this window holds.
         .onOpenURL { handleDeepLink($0) }
+        #if os(macOS)
+        // Without this macOS opens a new window for every link. The frontmost main window takes
+        // it instead, and a new one opens only when there is none.
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+        #endif
         #if os(iOS) || os(visionOS) || os(tvOS)
         // Coming back to the app re-arms the LAN browse: `onAppear` does not fire across
         // background/foreground, and a browse the system suspended does not resume on its own.
@@ -526,6 +531,7 @@ struct ContentView: View {
             clipboardOn: model.clipboardEnabled,
             toggleClipboard: { model.toggleClipboardSync() },
             sending: model.sending,
+            copying: model.copying,
             stopSending: { model.stopSending() },
             micAvailable: model.micAvailable,
             micMuted: model.micMuted,
@@ -756,11 +762,18 @@ struct ContentView: View {
             return
         case .invite:
             #if os(tvOS) || os(visionOS)
-            deepLinkNotice = L10n.linkRouteUnsupported(route: "invite")
+            deepLinkNotice = String(localized: L10n.joinUnsupportedHere)
             return
             #else
-            // The link opened again, as a way back to the app: the wait on screen goes on.
-            if side.join?.isDialing == true { return }
+            // The link opened again, as a way back to the app: the wait on screen goes on. Another
+            // invite takes its place, and that of any connect that has not streamed yet, as the
+            // start screen's.
+            if let join = side.join, join.isDialing {
+                if let invite = link.invite, join.link?.sameLink(as: invite) == true { return }
+                flow.cancelJoin()
+            } else if model.phase == .connecting || flowLife.asking != nil {
+                flow.cancelConnect()
+            }
             #endif
         }
         switch DeepLinkRouter.resolve(
@@ -779,11 +792,11 @@ struct ContentView: View {
             flow.connect(
                 host, launchID: link.launch, preset: selection,
                 profile: .ask(link: link.asProfile), fromLink: true)
-        case .pair(let host, let selection, let fingerprint):
+        case .pair(let host, let selection, let pins):
             // Never on first use, whatever an advert allows: a link establishes no trust.
             flow.connect(
                 host, launchID: link.launch, preset: selection, allowTofu: false,
-                profile: .ask(link: link.asProfile), fromLink: true, linkFingerprint: fingerprint)
+                profile: .ask(link: link.asProfile), fromLink: true, linkPins: pins)
         case .join(let host, let invite):
             side.join = InviteJoin(host: host, link: invite)
         }
@@ -833,7 +846,7 @@ struct ContentView: View {
                 onConnectShelf: connectFromShelf, wake: { flow.wakeOnly($0) }),
             onLaunch: launchTitle, onConnectShelf: connectFromShelf,
             onConnectHost: { flow.connect($0, preset: .inherit, fromLibrary: true) },
-            wake: { flow.wakeOnly($0, onOnline: $1) })
+            wake: { flow.wakeOnly($0, onOnline: $1) }, pair: { side.pairingTarget = $0 })
         // On appear too: `returnToLibrary` writes the shelf while the stream is still up.
         .onAppear(perform: showShelfInSidebar)
         .onChange(of: libraryTarget) { _, _ in showShelfInSidebar() }
@@ -902,7 +915,8 @@ struct ContentView: View {
     }
     #else
     /// Hosts, Library and Settings as the TV's top tab bar: one swipe up reaches it from anywhere,
-    /// and Menu inside a tab returns to it.
+    /// and Menu inside a tab returns to it. The Hosts tab pushes the Pair screen, whichever tab or
+    /// prompt asked for it.
     private var touchTabs: some View {
         TabView(selection: $touchTab) {
             touchHome
@@ -916,6 +930,9 @@ struct ContentView: View {
                 .tabItem { Label(L10n.hostsTabSettings, systemImage: "gearshape") }
                 .tag(TouchTab.settings)
         }
+        .onChange(of: side.pairingTarget?.id) { _, asked in
+            if asked != nil { touchTab = .hosts }
+        }
     }
     #endif
 
@@ -925,6 +942,7 @@ struct ContentView: View {
             store: store, onLaunch: launchTitle, onConnectShelf: connectFromShelf,
             onConnectHost: { flow.connect($0, preset: .inherit, fromLibrary: true) },
             showHosts: { touchTab = .hosts }, wake: { flow.wakeOnly($0, onOnline: $1) },
+            pair: { side.pairingTarget = $0 },
             search: search)
     }
     #endif
@@ -943,7 +961,8 @@ struct ContentView: View {
             approvalChoice: s.binding(\.approvalChoice),
             awaitingApproval: s.binding(\.awaitingApproval), join: s.binding(\.join),
             profileAsk: s.binding(\.profileAsk),
-            seatWait: s.binding(\.seatWait), unlockAsk: s.binding(\.unlockAsk))
+            seatWait: s.binding(\.seatWait), unlockAsk: s.binding(\.unlockAsk),
+            takeOverAsk: s.binding(\.takeOverAsk))
     }
 
     /// A title picked on a library shelf: dial its host, booting straight into that title — with

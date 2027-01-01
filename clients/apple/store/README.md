@@ -29,10 +29,10 @@ support before buying (Cyber Resilience Act, Article 13(19)). The date is the on
 **Support period** table of the docs page **Security Updates & Support**, and moves with it once
 a year.
 
-- German: `Sicherheitsupdates bis mindestens Dezember 2031.`
-- English: `Security updates until at least December 2031.`
-- Spanish: `Actualizaciones de seguridad al menos hasta diciembre de 2031.`
-- French: `Mises à jour de sécurité au moins jusqu’en décembre 2031.`
+- German: `Sicherheitsupdates bis mindestens Dezember 2032.`
+- English: `Security updates until at least December 2032.`
+- Spanish: `Actualizaciones de seguridad al menos hasta diciembre de 2032.`
+- French: `Mises à jour de sécurité au moins jusqu’en décembre 2032.`
 
 The Description blocks in this directory do not carry the line yet. Neither do the live listings.
 

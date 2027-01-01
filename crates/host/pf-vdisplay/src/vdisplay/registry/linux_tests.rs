@@ -1026,32 +1026,39 @@ fn a_reconnect_in_the_other_range_keeps_a_gamescope_a_game_runs_in() {
     });
 }
 
-/// A launch that needs `--steam` retires a kept gamescope without it, one that needs none
-/// retires a kept gamescope with it, both retire one with no Steam in it, and each gets one made
-/// for it. Every other launch takes the kept one as it runs, and the pool says how that is.
+/// A Steam launch retires a kept gamescope made for the other kind of Steam or for no Steam. Any
+/// other app retires only one with `--steam`, which would hide it. Each gets a gamescope made for
+/// it. A request that names no launch takes the kept one as it runs, and the pool says how that is.
 #[test]
-fn a_launch_retires_a_kept_gamescope_in_the_other_steam_mode() {
-    let name = "a_launch_retires_a_kept_gamescope_in_the_other_steam_mode";
+fn a_launch_retires_a_kept_gamescope_it_cannot_start_in() {
+    use crate::AppKind::{Other, SteamMode, SteamWindow};
+    let name = "a_launch_retires_a_kept_gamescope_it_cannot_start_in";
     in_child(name, KEPT, || {
-        for (made, needs, reused) in [
-            (Some(false), Some(true), false),
-            (Some(true), Some(false), false),
-            (Some(true), Some(true), true),
-            (Some(false), Some(false), true),
-            (Some(false), None, true),
-            (Some(true), None, true),
-            (None, Some(true), false),
-            (None, Some(false), false),
-            (None, None, true),
+        for (made, launches, reused) in [
+            (SteamWindow, Some(SteamMode), false),
+            (SteamMode, Some(SteamWindow), false),
+            (SteamMode, Some(SteamMode), true),
+            (SteamWindow, Some(SteamWindow), true),
+            (Other, Some(SteamMode), false),
+            (Other, Some(SteamWindow), false),
+            // An app that Steam doesn't start: never beside a Steam that hides it.
+            (SteamMode, Some(Other), false),
+            (SteamWindow, Some(Other), true),
+            (Other, Some(Other), true),
+            // No launch, or a game that runs in the kept one.
+            (SteamWindow, None, true),
+            (SteamMode, None, true),
+            (Other, None, true),
         ] {
-            let case = format!("made with --steam {made:?}, needs {needs:?}");
-            let made_with = made == Some(true);
+            let case = format!("made for {made:?}, launches {launches:?}");
+            let made_with = made == SteamMode;
             let fake = spawning("gamescope");
-            fake.script(|s| (s.sole_instance, s.steam_mode) = (true, made));
+            fake.script(|s| (s.sole_instance, s.made_for) = (true, made));
             drop(acquire(&fake, MODE, false));
             fake.take_calls();
 
-            fake.script(|s| (s.needs_steam_mode, s.steam_mode) = (needs, Some(!made_with)));
+            let next = if made_with { Other } else { SteamMode };
+            fake.script(|s| (s.launches, s.made_for) = (launches, next));
             let out = acquire(&fake, MODE, false);
             assert_eq!(out.reused_gen.is_some(), reused, "{case}");
             let calls = fake.take_calls();
@@ -1060,6 +1067,9 @@ fn a_launch_retires_a_kept_gamescope_in_the_other_steam_mode() {
                 !reused,
                 "{case}"
             );
+            let at = |call| calls.iter().position(|c| *c == call);
+            let ended_first = at(Call::KeepaliveDropped(1)) < at(Call::Create(MODE));
+            assert_eq!(ended_first, !reused, "{case}: the old one ends first");
             let runs = registry::steam_mode_for(out.pool_gen.expect("a pooled display"));
             assert_eq!(runs, made_with == reused, "{case}");
             drop(out);
@@ -1114,14 +1124,14 @@ fn only_a_kept_compositor_is_retired_for_the_box() {
         log_events(&fake);
         let out = acquire(&fake, MODE, false);
         fake.take_calls();
-        registry::retire_kept_compositor(|pid| pid == 4242);
+        registry::retire_kept_compositor("test", |pid| pid == 4242);
         assert_eq!(fake.take_calls(), [], "it still streams");
         drop(out);
         assert!(registry::park(&mut fake.boxed(), MODE).expect("park"));
         fake.take_calls();
-        registry::retire_kept_compositor(|pid| pid == 1);
+        registry::retire_kept_compositor("test", |pid| pid == 1);
         assert_eq!(fake.take_calls(), [], "another compositor");
-        registry::retire_kept_compositor(|pid| pid == 4242);
+        registry::retire_kept_compositor("test", |pid| pid == 4242);
         assert_eq!(
             fake.take_calls(),
             [Call::KeepaliveDropped(2), note("released 1")]
@@ -1207,6 +1217,7 @@ fn a_gamescope_stays_for_the_game_its_stream_leaves() {
         let set = crate::GAME_HOOKS.set(crate::GameHooks {
             leaves: |stopped| stopped && LEAVES.load(Ordering::SeqCst),
             runs_in: |_| GAME.load(Ordering::SeqCst),
+            ends_in: |_| false,
         });
         assert!(set.is_ok(), "one per child");
         let pid = Some(std::process::id());
@@ -1367,8 +1378,40 @@ fn a_game_closes_with_its_devices_access() {
 /// Every game stays after its stream, and `runs` says where one runs. Once per child.
 fn game_runs(runs_in: fn(u32) -> bool) {
     let leaves = |_| true;
-    let set = crate::GAME_HOOKS.set(crate::GameHooks { leaves, runs_in });
+    let ends_in = |_| false;
+    let set = crate::GAME_HOOKS.set(crate::GameHooks {
+        leaves,
+        runs_in,
+        ends_in,
+    });
     assert!(set.is_ok(), "one per child");
+}
+
+/// A session waits while the host ends the game a kept gamescope goes down with, then gets a
+/// gamescope of its own.
+#[test]
+fn a_session_waits_for_a_gamescope_that_closes_with_its_game() {
+    let name = "a_session_waits_for_a_gamescope_that_closes_with_its_game";
+    in_child(name, KEPT, || {
+        let set = crate::GAME_HOOKS.set(crate::GameHooks {
+            leaves: |_| true,
+            runs_in: |_| true,
+            ends_in: |_| true,
+        });
+        assert!(set.is_ok(), "one per child");
+        let mut game = std::process::Command::new("sleep")
+            .arg("1")
+            .spawn()
+            .expect("the fake gamescope");
+        let fake = spawning("gamescope");
+        fake.script(|s| (s.pid, s.sole_instance) = (Some(game.id()), true));
+        drop(acquire(&fake, MODE, true));
+        fake.script(|s| s.pid = Some(std::process::id()));
+        let next = acquire(&fake, MODE, true);
+        assert!(!crate::proc::pid_alive(game.id()), "the game could save");
+        assert!(next.reused_gen.is_none(), "not the one that closed");
+        let _ = game.wait();
+    });
 }
 
 fn stop() -> Arc<AtomicBool> {
@@ -2321,6 +2364,37 @@ fn a_resized_kept_display_and_its_rate() {
         let out = acquire(&fake, fractional, false);
         assert!(fake.calls().contains(&Call::ResizeKept(None, fractional)));
         assert_eq!(out.refresh_mhz, Some(59_940));
+    });
+}
+
+/// A display moves to another mode with its session on it, and the pool knows it at that mode.
+/// One that refuses stays at its mode, and so does one that another session is on.
+#[test]
+fn a_streamed_display_moves_in_place() {
+    in_child("a_streamed_display_moves_in_place", KEPT, || {
+        let fake = spawning("gamescope");
+        fake.script(|s| {
+            s.resizes = true;
+            s.output_name = Some("Virtual-1");
+        });
+        let out = acquire(&fake, MODE, false);
+        let mut vd = fake.boxed();
+        fake.take_calls();
+        let mut resize =
+            |mode| registry::resize_live(&mut *vd, out.pool_gen, mode, None, Default::default());
+        assert_eq!(resize(SMALL), Some(SMALL.millihz()));
+        assert_eq!(fake.take_calls(), [Call::ResizeKept(None, SMALL)]);
+        assert_eq!(modes(), [SMALL]);
+
+        fake.script(|s| s.resizes = false);
+        assert_eq!(resize(MODE), None);
+        assert_eq!(modes(), [SMALL], "refused");
+
+        fake.script(|s| s.resizes = true);
+        let other = out.pool_gen.and_then(registry::hold);
+        assert!(other.is_some());
+        assert_eq!(resize(MODE), None);
+        assert_eq!(modes(), [SMALL], "another session is on it");
     });
 }
 

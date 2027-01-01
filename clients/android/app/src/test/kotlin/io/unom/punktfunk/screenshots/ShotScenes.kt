@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryFull
@@ -47,6 +48,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.unom.punktfunk.R
 import io.unom.punktfunk.BrandDark
@@ -128,14 +131,21 @@ internal fun ShotTheme(content: @Composable () -> Unit) {
  * Robolectric has no system UI: with no status bar the content sits where the bar belongs and the
  * app title collides with a camera punch-hole. This frame draws a plausible bar (time left,
  * radios right, the CENTRE left empty for the hole) and pushes the scene below it, the same
- * geometry real insets produce. The height approximates a Pixel's tall bar (151 px on a
- * 1344×2992 Pixel 8 Pro, 50 dp at its default 480 dpi).
+ * geometry real insets produce. [bar] approximates a Pixel's tall bar (151 px on a 1344×2992
+ * Pixel 8 Pro, 50 dp at its default 480 dpi) on the 360 dp canvas. [handle] adds the gesture
+ * handle's 24 dp under a scene that ends in the tab bar, in the bar's colour as the bar draws it.
+ * [handleOver] lays the handle over a scene that runs to the bottom edge, as beside a tablet's rail.
  */
 @Composable
-internal fun ShotStatusFrame(content: @Composable () -> Unit) {
+internal fun ShotStatusFrame(
+    bar: Dp = 40.dp,
+    handle: Boolean = false,
+    handleOver: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
-            Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 28.dp),
+            Modifier.fillMaxWidth().height(bar).padding(horizontal = 28.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -165,9 +175,23 @@ internal fun ShotStatusFrame(content: @Composable () -> Unit) {
                 )
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            content()
+            if (handleOver) HandlePill(Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp))
+        }
+        if (handle) {
+            Box(
+                Modifier.fillMaxWidth().height(24.dp).background(NavigationBarDefaults.containerColor),
+                contentAlignment = Alignment.Center,
+            ) { HandlePill() }
+        }
     }
 }
+
+@Composable
+private fun HandlePill(modifier: Modifier = Modifier) = Box(
+    modifier.size(108.dp, 4.dp).background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.9f), CircleShape),
+)
 
 /** A representative non-default settings state, shared by the settings scenes. */
 private val SHOT_SETTINGS = Settings(
@@ -643,7 +667,7 @@ internal fun AddHostScene() {
         host = "192.168.1.42", onHostChange = {},
         port = "9777", onPortChange = {},
         connecting = false, modeLabel = "2992×1344@120",
-        onDismiss = {}, onConnect = { _, _, _ -> },
+        onDismiss = {}, onConnect = { _, _, _ -> }, onLink = {},
     )
 }
 
@@ -669,30 +693,43 @@ internal fun shotPads() = listOf(
     ),
 )
 
-/** A believable shelf: seven titles with art plus the Steam launcher entry (brand-mark tile). */
-internal fun shotGames() = listOf(
-    GameEntry("custom:aurora", "custom", "Aurora Drift", Artwork("shot://art/aurora", null, null)),
-    GameEntry("steam:starfall", "steam", "Starfall Vale", Artwork("shot://art/starfall", null, null)),
-    GameEntry("heroic:neon", "heroic", "Neon Circuit", Artwork("shot://art/neon", null, null)),
-    GameEntry("gog:ember", "gog", "Ember Peaks", Artwork("shot://art/ember", null, null)),
-    GameEntry("steam:tide", "steam", "Tidebound", Artwork("shot://art/tide", null, null)),
-    GameEntry("steam:glacier", "steam", "Glacier Run", Artwork("shot://art/glacier", null, null)),
-    GameEntry("steam:echo", "steam", "Echo Station", Artwork("shot://art/echo", null, null)),
-    GameEntry("steam:launcher", "steam", "Steam", Artwork(null, null, null), role = "launcher", icon = "steam"),
+/** The store's titles by library id: the fifteen the controller interface's captures show. */
+private val SHOT_SHELF = listOf(
+    "steam:aurora" to "Aurora Drift", "steam:starfall" to "Starfall Vale", "heroic:neon" to "Neon Circuit",
+    "gog:ember" to "Ember Keep", "steam:tide" to "Tidebound", "steam:glacier" to "Glacier Run",
+    "steam:echo" to "Echo Station", "steam:velvet" to "Velvet Engine", "gog:lamplighter" to "The Lamplighter",
+    "steam:ferry" to "Night Ferry", "heroic:salt" to "Salt Road", "steam:tin" to "Tin Astronaut",
+    "steam:orchard" to "Glass Orchard", "custom:moss" to "Moss & Iron", "steam:rivers" to "Quiet Rivers",
 )
 
+/** A believable shelf: [SHOT_SHELF] with art plus the Steam launcher entry (brand-mark tile). */
+internal fun shotGames() = SHOT_SHELF.mapIndexed { i, (id, title) ->
+    GameEntry(id, id.substringBefore(':'), title, Artwork("shot://art/$i", null, null))
+} + GameEntry("steam:launcher", "steam", "Steam", Artwork(null, null, null), role = "launcher", icon = "steam")
+
+/**
+ * Title `i`'s cover is `<i>.png` in the folder `PUNKTFUNK_SHOT_ART` names: the posters the
+ * controller interface's captures draw, so a store set shows one library. Without the folder,
+ * one of four drawn designs.
+ */
 internal fun shotLibraryLoader(context: Context): ImageLoader {
+    val folder = System.getenv("PUNKTFUNK_SHOT_ART")?.takeIf { it.isNotEmpty() }
+    val designs = listOf<(Canvas) -> Unit>(::drawAurora, ::drawStarfall, ::drawNeon, ::drawEmber)
     val engine = FakeImageLoaderEngine.Builder()
-        .intercept("shot://art/aurora", poster(context, "AURORA DRIFT", ::drawAurora).asImage())
-        .intercept("shot://art/starfall", poster(context, "STARFALL VALE", ::drawStarfall).asImage())
-        .intercept("shot://art/neon", poster(context, "NEON CIRCUIT", ::drawNeon).asImage())
-        .intercept("shot://art/ember", poster(context, "EMBER PEAKS", ::drawEmber).asImage())
-        .intercept("shot://art/tide", poster(context, "TIDEBOUND", ::drawAurora, turn = 1).asImage())
-        .intercept("shot://art/glacier", poster(context, "GLACIER RUN", ::drawStarfall, turn = 2).asImage())
-        .intercept("shot://art/echo", poster(context, "ECHO STATION", ::drawNeon, turn = 1).asImage())
-        .default(ColorDrawable(0xFF221E44.toInt()).asImage())
-        .build()
-    return ImageLoader.Builder(context).components { add(engine) }.build()
+    SHOT_SHELF.forEachIndexed { i, (_, title) ->
+        val cover = folder
+            ?.let {
+                BitmapFactory.decodeFile(
+                    "$it/$i.png",
+                    BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 },
+                )
+            }
+            ?.let { BitmapDrawable(context.resources, it) }
+            ?: poster(context, title.uppercase(), designs[i % 4], turn = i / 4 % 3)
+        engine.intercept("shot://art/$i", cover.asImage())
+    }
+    engine.default(ColorDrawable(0xFF221E44.toInt()).asImage())
+    return ImageLoader.Builder(context).components { add(engine.build()) }.build()
 }
 
 // The four shelf posters, drawn procedurally at capture time — the same designs the Apple

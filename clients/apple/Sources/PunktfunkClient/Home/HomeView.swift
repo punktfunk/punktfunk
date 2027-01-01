@@ -48,6 +48,10 @@ struct HomeView: View {
     /// The host whose page is pushed.
     @State private var detailTarget: StoredHost.ID?
     #endif
+    #if os(visionOS)
+    /// A VR stream's start and end change a card's menu.
+    @ObservedObject private var vr = VisionVrLauncher.shared
+    #endif
     #if os(iOS) || os(visionOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     /// The host whose page is up as the iPad's sheet of sections.
@@ -56,6 +60,10 @@ struct HomeView: View {
     #if os(iOS) || os(visionOS) || os(tvOS)
     /// An act the sectioned page handed back, run once the page is gone.
     @State private var pendingHandOff: HostPageRequest?
+    #endif
+    #if !os(tvOS)
+    /// A link pasted into the Add host form, until its sheet is gone.
+    @State private var typedLink: URL?
     #endif
     /// The start-screen pointer; the default host's tile carries a star.
     @AppStorage(DefaultsKey.defaultHost) private var defaultHostID = ""
@@ -192,7 +200,7 @@ struct HomeView: View {
             // Pushed routes — the Settings-app navigation feel (push animation, Menu
             // pops) instead of modal overlays.
             .navigationDestination(isPresented: $showAddHost) {
-                AddHostSheet { addTyped($0) }
+                AddHostSheet(onSave: addTyped, onLink: DeepLinkInbox.post)
             }
             .navigationDestination(item: $pairingTarget) { host in
                 PairSheet(host: host) { paired in onPaired(host, paired) }
@@ -298,8 +306,9 @@ struct HomeView: View {
         .tvPushSlide()
         .sheet(item: $profileSwitch.ask) { ProfilePickerView(ask: $0) }
         #if !os(tvOS)
-        .sheet(isPresented: $showAddHost) {
-            AddHostSheet { addTyped($0) }
+        // The join prompt is a sheet too, so the link waits until this one is gone.
+        .sheet(isPresented: $showAddHost, onDismiss: openTypedLink) {
+            AddHostSheet(onSave: addTyped, onLink: { typedLink = $0 })
         }
         #if os(iOS) || os(visionOS)
         // The iPad's host page, laid out like the Mac's host window.
@@ -345,6 +354,14 @@ struct HomeView: View {
     private func addTyped(_ host: StoredHost) {
         Task { joinedHost = await store.addTyped(host) }
     }
+
+    #if !os(tvOS)
+    private func openTypedLink() {
+        guard let link = typedLink else { return }
+        typedLink = nil
+        DeepLinkInbox.post(link)
+    }
+    #endif
 
     private func groupHeader(_ title: String, accent: String?) -> some View {
         HStack(spacing: 7) {

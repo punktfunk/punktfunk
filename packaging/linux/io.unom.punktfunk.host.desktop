@@ -19,4 +19,6 @@ NoDisplay=true
 # (gamescope) does not use this path. NOTE: KWin caches the per-executable grant on first connect,
 # so this must be installed *before* the host first connects (a package install satisfies that; an
 # already-running KWin session needs a re-login to pick it up).
+# KWin reads only the first .desktop it finds for a binary, so each one that starts the host has this
+# line (scripts/ci/check-packaging-policy.py).
 X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_kwin_fake_input,org_kde_plasma_window_management

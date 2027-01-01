@@ -14,6 +14,7 @@ import XCTest
 final class SettingsCatalogTests: XCTestCase {
     /// Entries naming `apple` that the settings screen has no row for: the console draws them.
     private static let consoleOnly: [String: String] = [
+        "menu_sounds": "the console's own sound",
         "library_sections": "Customize on the Library header",
         "host_sort": "Sort on the Hosts header",
         "host_grouping": "Group on the Hosts header",
@@ -24,7 +25,6 @@ final class SettingsCatalogTests: XCTestCase {
         "resolution": "width",
         "rumble_on_phone": "android.rumble_on_phone",
         "gyro_on_phone": "android.gyro_on_phone",
-        "sc2_capture": "android.sc2_capture",
         "spatial_audio": "visionos.spatial_audio",
         "screen": "visionos.screen",
     ]

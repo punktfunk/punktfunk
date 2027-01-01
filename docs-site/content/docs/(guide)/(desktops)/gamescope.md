@@ -95,6 +95,7 @@ starts, but not for a gamescope that was already running. It gives you more than
 |---|---|---|
 | HDR | Yes | No. HDR games stream in SDR. |
 | Resolutions and refresh rates in Steam | Those of your device | One refresh rate and no resolutions |
+| Resizing the app's window during a stream, with [Match window](/docs/client-settings#video) on | The game takes the new size and keeps running | The stream keeps the size it started with |
 | Size of Steam's interface | [Fits your device's screen](/docs/virtual-displays#persistent-scaling) | The same on every device |
 | Performance overlay | In the stream | Missing in the stream |
 | Keyboard layout | The host's layout | Always US |
@@ -111,6 +112,7 @@ change applies from the next stream.
 |---|---|---|
 | **Game Mode HDR** | On | Turn it off to stream Game Mode in SDR always. |
 | **VR game on the host's screen** | Off | While you stream a VR game, Game Mode also shows it on the PC's TV or monitor. |
+| **Mouse speed** | 100 % | How fast a mouse moves the pointer and the camera. It takes effect at once. See [Pointer speed](/docs/input#pointer-speed). |
 | **Adaptive sync** | On | Game Mode shows each frame as soon as the game draws it. It needs `punktfunk-gamescope`. |
 | **Extra refresh rates** | None | Adds rates to Steam's menu, such as `60, 90, 120`. It needs `punktfunk-gamescope`. |
 | **Startup splash** | On | Shows a picture while a game starts. |

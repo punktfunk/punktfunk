@@ -4,6 +4,7 @@ import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.NativeBridge.ConsolePush
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.Say
+import io.unom.punktfunk.kit.library.Artwork
 import io.unom.punktfunk.kit.library.GameEntry
 import io.unom.punktfunk.kit.library.Hide
 import io.unom.punktfunk.kit.library.HideOutcome
@@ -18,12 +19,15 @@ import io.unom.punktfunk.kit.pictureUrl
 import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.posterHttp
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -126,6 +130,8 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
     } ?: return // the console has moved off this host: no shelf to refill
     val gen = fetchGen.incrementAndGet()
     shelfWatch = null
+    // The same host's titles stay on screen until this fetch answers, and their pages still ask.
+    state.now { if (shelfArt?.fp != fp) shelfArt = null }
     NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_BEGIN, "{}")
     // The Running row stands from the shelf's first frame, before the host is asked.
     services.nowPlaying[fp]?.let {
@@ -144,10 +150,19 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
     val autoWake = state.now { settings.autoWakeEnabled }
     ioPool.execute {
         val cached = cache.load(cacheKey, profile)?.games?.takeIf { it.isNotEmpty() }
-        if (cached != null) state.launch { if (gen == fetchGen.get()) NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_CACHED, ConsoleJson.libraryGames(req, cached)) }
+        if (cached != null) {
+            state.launch {
+                if (gen != fetchGen.get()) return@launch
+                shelfArt = ShelfArt(fp, id, addr, cached)
+                NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_CACHED, ConsoleJson.libraryGames(req, cached))
+            }
+            // The covers the disk holds stand before the host is asked for its list.
+            pumpArt(cached, gen, id, addr, fp, offline = true)
+        }
         val result = LibraryClient.fetchAcrossWake(
             addr, mgmt, id, pins(fp),
-            macs = kh?.mac.orEmpty(),
+            // No wake for a host no sweep has asked: Home fetches at start, and that is no wish to play.
+            macs = kh?.takeIf { it.id in services.asked }?.mac.orEmpty(),
             autoWake = autoWake,
             profile = profile,
             streamPort = port,
@@ -162,6 +177,7 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
                 val up = LibraryClient.fetchRunning(addr, mgmt, id, pins(fp), port)
                 state.launch {
                     if (gen != fetchGen.get()) return@launch
+                    shelfArt = ShelfArt(fp, id, addr, games)
                     NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_GAMES, ConsoleJson.libraryGames(req, games))
                     NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_STALE, "0")
                     NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_RUNNING, ConsoleJson.runningGames(up))
@@ -172,17 +188,15 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
                 watchShelf(ShelfWatch(req, gen, id, addr, mgmt, port, fp, profile, cache, cacheKey, since, known))
             }
             is LibraryResult.Unauthorized -> {
-                if (cached != null) pumpArt(cached, gen, id, addr, fp, offline = true)
                 state.launch {
                     if (gen != fetchGen.get()) return@launch
                     if (cached != null) NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_STALE, "2")
                     else NativeBridge.nativeConsolePush(
-                        handle, ConsolePush.LIBRARY_PHASE, ConsoleJson.libraryError(req, app.getString(R.string.lib_load_not_paired), r.message.words(app.resources), false),
+                        handle, ConsolePush.LIBRARY_PHASE, ConsoleJson.libraryError(req, app.getString(R.string.lib_load_not_paired), r.message.words(app.resources), canRetry = false, pair = true),
                     )
                 }
             }
             is LibraryResult.Error -> {
-                if (cached != null) pumpArt(cached, gen, id, addr, fp, offline = true)
                 state.launch {
                     if (gen != fetchGen.get()) return@launch
                     if (cached != null) NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_STALE, "2")
@@ -255,6 +269,7 @@ private fun SkiaConsole.watchShelf(w: ShelfWatch) {
             // The cursor moves with the list the console shows, so a resume replays a list it dropped.
             state.launch {
                 if (!live()) return@launch
+                shelfArt = ShelfArt(w.fp, w.id, w.addr, catalog.games)
                 NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_GAMES, ConsoleJson.libraryGames(w.req, catalog.games))
                 w.cursor = cursor
                 w.known = catalog.games.mapTo(HashSet()) { it.id }
@@ -314,13 +329,27 @@ internal fun SkiaConsole.fetchHidden(c: JSONObject) {
     }
 }
 
+/** The covers that fetch [gen] read from disk: each title's id and the URL its cover came from. */
+private class FromDisk(val gen: Long) {
+    val urls = ConcurrentHashMap<String, String>()
+}
+
+@Volatile private var fromDisk = FromDisk(0)
+
+/**
+ * The covers read and not yet with the console: six, two for each thread of [artPool]. A shelf
+ * on disk is read faster than the main thread hands it on, and a cover is up to 16 MiB.
+ */
+private val handingOver = Semaphore(6)
+
 /**
  * Every poster on this shelf, one job each, over the touch shelf's client and cache
  * ([posterHttp]). The console gets encoded bytes because Skia decodes them itself.
  *
- * Also runs when the host did not answer: the shelf is drawn from the library cache and
- * the covers for it are on disk too, so a lettered placeholder next to "last known
- * library" is a picture thrown away rather than one we never had.
+ * [offline] reads the disk alone, for the shelf drawn from the library cache: its covers are on
+ * disk too, and they stand before the host answers, or when it does not. The pass that follows
+ * under the same [gen] with the host's list skips a title whose first poster the disk gave, and
+ * fetches the rest.
  */
 private fun SkiaConsole.pumpArt(
     games: List<GameEntry>,
@@ -330,27 +359,94 @@ private fun SkiaConsole.pumpArt(
     fp: String,
     offline: Boolean,
 ) {
-    val app = appContext ?: return
-    val http = runCatching { posterHttp(app, id, addr, pins(fp), streamPort(fp)) }.getOrNull() ?: return
+    val http = artHttp(id, addr, fp) ?: return
+    val disk = if (offline) FromDisk(gen).also { fromDisk = it } else fromDisk.takeIf { it.gen == gen }
     for (g in games) {
         val candidates = g.art.posterCandidates
         if (candidates.isEmpty()) continue
         artPool.execute {
             if (gen != fetchGen.get()) return@execute
-            val bytes = fetchArt(candidates, http, offline) ?: return@execute
-            state.launch { if (gen == fetchGen.get() && handle != 0L) NativeBridge.nativeConsoleLibraryArt(handle, g.id, bytes) }
+            handingOver.acquire()
+            val sent = runCatching {
+                cover(g.id, candidates, http, offline, disk?.urls)?.let { bytes ->
+                    state.launch { if (gen == fetchGen.get() && handle != 0L) NativeBridge.nativeConsoleLibraryArt(handle, g.id, bytes) }
+                }
+            }.getOrNull()
+            if (sent == null) handingOver.release() else sent.invokeOnCompletion { handingOver.release() }
         }
     }
+}
+
+/**
+ * Title [id]'s cover for [pumpArt], null when there is none to push. [offline] reads the disk
+ * alone, the first poster only, and notes it in [disk]: a later poster on disk may be the wide
+ * picture a page asked for, and the console keeps the first cover it gets. With the host, a
+ * title whose first poster [disk] names is skipped: the console has it.
+ */
+internal fun cover(
+    id: String,
+    candidates: List<String>,
+    client: OkHttpClient,
+    offline: Boolean,
+    disk: MutableMap<String, String>?,
+): ByteArray? {
+    val first = candidates.first()
+    if (!offline) return if (disk?.get(id) == first) null else fetchArt(candidates, client, offline = false)
+    return fetchArt(listOf(first), client, offline = true)?.also { disk?.put(id, first) }
+}
+
+/** [posterHttp] for the host [fp] at [addr], null when it can't be built. Call it off the main thread. */
+private fun SkiaConsole.artHttp(id: ClientIdentity, addr: String, fp: String): OkHttpClient? {
+    val app = appContext ?: return null
+    return runCatching { posterHttp(app, id, addr, pins(fp), streamPort(fp)) }.getOrNull()
+}
+
+/** The art of the [games] that the console lists, and the host [fp] at [addr] that it comes from. */
+internal class ShelfArt(val fp: String, val id: ClientIdentity, val addr: String, games: List<GameEntry>) {
+    val titles: Map<String, Artwork> = games.associate { it.id to it.art }
+}
+
+/**
+ * Answers a `pictures` event from [ConsoleState.shelfArt], each ask on a thread of its own: a slow
+ * one holds up no other, and none waits behind the covers in [artPool]. A newer list fetch drops
+ * the answers: the console asks again under it.
+ */
+internal fun SkiaConsole.answerPictureAsks(asks: JSONArray) {
+    val gen = fetchGen.get()
+    val shelf = state.now { shelfArt }
+    val http by lazy { shelf?.let { artHttp(it.id, it.addr, it.fp) } }
+    for (i in 0 until asks.length()) {
+        val ask = asks.getJSONObject(i)
+        val title = ask.getString("id"); val kind = ask.getString("kind")
+        ioPool.execute {
+            val bytes = fetchPicture(shelf?.titles?.get(title), kind, http)
+            state.launch { if (gen == fetchGen.get() && handle != 0L) NativeBridge.nativeConsolePicture(handle, title, kind, bytes) }
+        }
+    }
+}
+
+/**
+ * The picture of [kind] that [art] names, encoded. Empty when the title is not on the shelf, names
+ * no such picture, or its picture did not load.
+ */
+internal fun fetchPicture(art: Artwork?, kind: String, client: OkHttpClient?): ByteArray {
+    val url = when (kind) {
+        "hero" -> art?.hero
+        "header" -> art?.header
+        "logo" -> art?.logo
+        else -> null
+    }
+    if (url == null || client == null) return ByteArray(0)
+    return fetchArt(listOf(url), client, offline = false) ?: ByteArray(0)
 }
 
 /** `ConsoleCmd::FetchAvatar`: a profile's picture, over the poster client and its cache. */
 internal fun SkiaConsole.fetchAvatar(c: JSONObject) {
     val addr = c.optString("addr"); val fp = c.optString("fp_hex"); val path = c.optString("url")
     val id = identity ?: return
-    val app = appContext ?: return
     val url = pictureUrl(mgmtBase(addr, c.optInt("mgmt")), path) ?: return
     artPool.execute {
-        val http = runCatching { posterHttp(app, id, addr, pins(fp), streamPort(fp)) }.getOrNull() ?: return@execute
+        val http = artHttp(id, addr, fp) ?: return@execute
         val bytes = fetchArt(listOf(url), http, offline = false) ?: return@execute
         state.launch { if (handle != 0L) NativeBridge.nativeConsoleAvatar(handle, path, bytes) }
     }

@@ -71,6 +71,14 @@ impl Typing {
         }
     }
 
+    /// A PIN that shows as it is typed, on a number pad.
+    pub(crate) fn code(device: &Device) -> Typing {
+        Typing {
+            pad: true,
+            ..Typing::digits(device)
+        }
+    }
+
     /// A password. The console's own keyboard types it on every device, and nothing but the screen
     /// learns what is typed: Steam's keyboard has no password mode.
     pub(crate) fn secret() -> Typing {

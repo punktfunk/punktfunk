@@ -153,10 +153,18 @@ After pairing, each side stores the fingerprint of the other's certificate. Both
 connection that they hold the right one. If the host's fingerprint changes, the device has to pair
 again.
 
-Each side also holds a second certificate, made with ML-DSA-87. This is a signature method designed
-to hold up against quantum computers, which could one day break the older ones. Once a device has
-stored the host's second certificate, both sides use those two
-([Sessions](/docs/developers/sessions)).
+These certificates use ML-DSA-87. This is a signature method designed to hold up against quantum
+computers, which could one day break the older ones. A host refuses an app that offers only an older
+P-256 certificate, and it refuses a browser with a P-256 key.
+
+A host also has a P-256 certificate. Its fingerprint is only the name under which apps save the host,
+and it proves nothing about the connection: somebody on your network can announce that name for a
+host of their own. **When you compare fingerprints, use the ML-DSA-87 one.** The host shows it in
+these places:
+
+- **Fingerprint** under **Details** on the web console's **Host** page
+- the `fp` line of `punktfunk-host ctl status`
+- the line `punktfunk host listening` that the host logs when it starts
 
 ### Pairing policy: open hosts and trust-on-first-use
 
@@ -165,9 +173,10 @@ devices. To make pairing required again, start the host without `--open`.
 
 The app of an unpaired device then offers **trust on first use** (TOFU), which means that it accepts
 the host it meets the first time and remembers it. The first connect shows the host's fingerprint.
-You compare it with the one the host logs when it starts, and the app stores it. This can't catch an
-impostor on that first connect, while a PIN can. Apps never connect this way to a host that requires
-pairing, to one typed in by hand, or to one whose policy is unknown.
+You compare it with [the one the host shows](#remembered-devices), and the app stores it. If you skip
+the comparison, nothing catches an impostor on that first connect, while a PIN does. Apps never
+connect this way to a host that requires pairing, to one typed in by hand, or to one whose policy is
+unknown.
 
 **Request access** proves less than a PIN. Your approval admits the device to the host, but nothing
 proves to the device that it reached your host. It trusts the fingerprint it found on the network or

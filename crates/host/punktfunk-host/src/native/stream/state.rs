@@ -109,14 +109,16 @@ impl AuClock {
     }
 }
 
-/// The escalation `adapt_to_cadence` makes when encode cannot hold cadence: the encoder's
-/// pipelined retrieve, wound back after a clean run. Where its queue delivers no more frames,
-/// it is held to one frame in flight until then.
+/// The escalation `adapt_to_cadence` makes when encode cannot hold cadence: the encoder's idle
+/// engine first, then its pipelined retrieve, wound back after a clean run. Where its queue
+/// delivers no more frames, it is held to one frame in flight until then.
 pub(super) struct Pipelining {
     /// `PUNKTFUNK_IDD_ADAPTIVE`: off, `adapt_to_cadence` runs the headroom alone.
     pub(super) adaptive: bool,
     pub(super) behind_score: u32,
     pub(super) depth_frames: u64,
+    /// This encoder was asked for its idle engine ([`crate::encode::Encoder::widen`]).
+    pub(super) widen_asked: bool,
     pub(super) pipeline_asked: bool,
     pub(super) pipelined_active: bool,
     pub(super) deescalating: bool,
@@ -167,6 +169,7 @@ impl Pipelining {
             adaptive,
             behind_score: 0,
             depth_frames: 0,
+            widen_asked: false,
             pipeline_asked: false,
             pipelined_active: false,
             deescalating: false,
@@ -335,6 +338,9 @@ pub(super) struct StreamState {
     pub(super) capture_rebuilds: u32,
     /// Topology re-assert generation this loop last saw. Only Windows IDD-push moves it.
     pub(super) seen_reassert_gen: u64,
+    /// The screen news this loop last read, and what its mirror followed then. `None` until
+    /// the first tick reads both.
+    pub(super) followed: Option<(u64, crate::vdisplay::Followed)>,
     pub(super) last_hdr_meta: Option<pf_frame::HdrMeta>,
     /// `last_hdr_meta` changed and its datagram has not gone out: it rides the next AU,
     /// whichever tick polls one.
@@ -408,6 +414,7 @@ pub(super) struct StreamState {
     pub(super) health_published_at: std::time::Instant,
     pub(super) game_life: Option<crate::gamelease::SessionGuard>,
     pub(super) live: Live,
+    pub(super) paused: super::pause::Paused,
     pub(super) display: DisplayRequest,
     /// The VR session this stream sends: the trailers of its frames. `None` on every other.
     /// Declared after `live`, so the source drops first and the driver's slot is free before
@@ -843,6 +850,7 @@ impl StreamState {
                 format_result_tx: c.ends.format_result_tx,
             },
             screens: None,
+            paused: Default::default(),
             send,
             health_published_at: now,
             next: now,
@@ -851,6 +859,7 @@ impl StreamState {
             clock: AuClock::opened(now),
             capture_rebuilds: 0,
             seen_reassert_gen: crate::windows::idd::topology_reassert_gen(),
+            followed: None,
             last_hdr_meta: None,
             hdr_meta_owed: false,
             diag: Diag::new(now),
@@ -970,7 +979,8 @@ impl StreamState {
     pub(super) fn tick_loop(&mut self) -> Result<()> {
         while !self.facts.life.stopping() && std::time::Instant::now() < self.facts.deadline {
             self.on_session_switch();
-            self.on_mode_switch();
+            self.on_screen_news();
+            self.on_mode_switch()?;
             self.on_screens();
             self.on_format_change()?;
             self.on_content()?;
@@ -989,6 +999,11 @@ impl StreamState {
             self.log_diag();
             if !self.follow_source_mode()? {
                 continue;
+            }
+            match self.follow_pause()? {
+                Flow::Next => {}
+                Flow::Continue => continue,
+                Flow::Break => break,
             }
             let (t_cap, repeat) = (tick.t_cap, tick.repeat);
             match self.encode_and_send(tick)? {
@@ -1040,6 +1055,9 @@ impl StreamState {
         } else {
             crate::events::SessionEndReason::HostError
         });
+        // Before the display goes with `self`, which brings the monitors back.
+        #[cfg(target_os = "linux")]
+        crate::hostsys::desk_lock::settle();
     }
 }
 
@@ -1595,7 +1613,7 @@ fn register_session(
         bit_depth,
         chroma: plan.chroma,
         counters: facts.counters.clone(),
-        peer: Some(facts.conn.remote_address().ip()),
+        peer: Some(facts.conn.path_ip()),
     })
 }
 

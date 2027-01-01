@@ -5,6 +5,10 @@
 /// A credit bucket at the stream rate. Each encoded frame spends one period; credit refills with
 /// time up to two periods, or one after a stall. A frame that lands one panel tick early still
 /// passes, and the long-run rate never exceeds the stream's.
+///
+/// A source at the stream rate can arrive just after each spend, so every frame waits for credit
+/// and the wait is never earned back. After [`Self::PATIENCE`] such frames in a row the next one
+/// is kept back past its credit until a newer frame replaces it: one frame lost, the rest on time.
 #[derive(Clone, Debug)]
 pub struct FrameCredit {
     period: u64,
@@ -12,10 +16,24 @@ pub struct FrameCredit {
     last: Option<u64>,
     /// When the last frame was spent; `None` before the first.
     spent: Option<u64>,
+    /// Since when a queued frame has waited for credit.
+    waiting: Option<u64>,
+    /// Frames in a row that waited with no newer frame behind them and were then sent.
+    waited: u32,
+    /// The last [`Self::frames`] saw exactly one frame queued.
+    alone: bool,
+    /// The last [`Self::frames`] kept a covered frame back.
+    kept_back: bool,
 }
 
 impl FrameCredit {
     const DEPTH: u64 = 2;
+    /// Waits in a row before a frame is kept back. Fewer would delay the last frame of a short
+    /// burst, which nothing replaces.
+    const PATIENCE: u32 = 2;
+    /// Periods a frame is kept back for its successor, which is due after one. A successor a
+    /// panel tick late still replaces it; with none, the frame is sent when these run out.
+    const KEEP: u64 = 2;
 
     /// A full bucket for frames `period` ticks apart.
     #[must_use]
@@ -26,13 +44,18 @@ impl FrameCredit {
             credit: period * Self::DEPTH,
             last: None,
             spent: None,
+            waiting: None,
+            waited: 0,
+            alone: false,
+            kept_back: false,
         }
     }
 
-    /// Whole frames the credit covers at `now`. Two and a half periods past the last spend the
-    /// bucket holds one frame: a desktop waking up sends its first frames a period apart, not a
-    /// panel tick, which a client on the stream's grid would queue for the rest of the motion.
-    pub fn frames(&mut self, now: u64) -> usize {
+    /// Whole frames the credit covers at `now`, with `queued` frames waiting to be taken. Two and
+    /// a half periods past the last spend the bucket holds one frame: a desktop waking up sends
+    /// its first frames a period apart, not a panel tick, which a client on the stream's grid
+    /// would queue for the rest of the motion. Zero while a lone frame is kept back.
+    pub fn frames(&mut self, now: u64, queued: usize) -> usize {
         if let Some(last) = self.last {
             let stalled = self
                 .spent
@@ -44,19 +67,47 @@ impl FrameCredit {
                 .min(self.period * depth);
         }
         self.last = Some(now);
-        (self.credit / self.period) as usize
+        if queued == 0 {
+            self.waiting = None;
+        }
+        self.alone = queued == 1;
+        let covered = (self.credit / self.period) as usize;
+        self.kept_back = covered > 0
+            && self.alone
+            && self.waited >= Self::PATIENCE
+            && (self.waiting).is_some_and(|since| now < since + self.period * Self::KEEP);
+        if self.kept_back {
+            0
+        } else {
+            covered
+        }
     }
 
-    /// One frame encoded, at the time of the last [`Self::frames`].
+    /// One frame encoded, at the time of the last [`Self::frames`]. It counts as a wait when it
+    /// sat alone in the queue for more than a quarter period: less is not worth a frame.
     pub fn spend(&mut self) {
         self.credit = self.credit.saturating_sub(self.period);
         self.spent = self.last;
+        let waited = (self.waiting.take().zip(self.last))
+            .is_some_and(|(since, now)| self.alone && now - since > self.period / 4);
+        self.waited = if waited { self.waited + 1 } else { 0 };
     }
 
-    /// Ticks until a whole frame is covered, as of the last [`Self::frames`].
+    /// The last [`Self::frames`] left a frame in the queue: it waits from then on.
+    pub fn frame_waits(&mut self) {
+        self.waiting = self.waiting.or(self.last);
+    }
+
+    /// Ticks until a queued frame can go, as of the last [`Self::frames`]: until a whole frame is
+    /// covered, or until a frame kept back is sent after all.
     #[must_use]
     pub fn wait(&self) -> u64 {
-        self.period.saturating_sub(self.credit)
+        match (self.kept_back, self.waiting, self.last) {
+            (true, Some(since), Some(now)) => {
+                (since + self.period * Self::KEEP).saturating_sub(now)
+            }
+            _ => self.period.saturating_sub(self.credit),
+        }
     }
 }
 
@@ -209,7 +260,7 @@ mod tests {
     fn credit_passes_the_stream_rate_untouched() {
         let mut c = FrameCredit::new(PERIOD);
         for k in 0..200 {
-            assert!(c.frames(1_000_000 + k * PERIOD) >= 1, "frame {k}");
+            assert!(c.frames(1_000_000 + k * PERIOD, 1) >= 1, "frame {k}");
             c.spend();
         }
     }
@@ -219,7 +270,7 @@ mod tests {
         let mut c = FrameCredit::new(PERIOD);
         let mut taken = 0;
         for k in 0..200 {
-            if c.frames(1_000_000 + k * TICK) >= 1 {
+            if c.frames(1_000_000 + k * TICK, 1) >= 1 {
                 c.spend();
                 taken += 1;
             }
@@ -240,7 +291,7 @@ mod tests {
             4 * PERIOD + TICK,
         ];
         for (i, t) in arrivals.iter().enumerate() {
-            assert!(c.frames(1_000_000 + t) >= 1, "arrival {i}");
+            assert!(c.frames(1_000_000 + t, 1) >= 1, "arrival {i}");
             c.spend();
         }
     }
@@ -251,7 +302,7 @@ mod tests {
         let mut t = 1_000_000;
         for _ in 0..10 {
             t += PERIOD;
-            assert!(c.frames(t) >= 1);
+            assert!(c.frames(t, 1) >= 1);
             c.spend();
         }
         // Half a second of nothing, then the panel composes every half period.
@@ -260,7 +311,7 @@ mod tests {
         let taken: Vec<u64> = (0..6)
             .map(|k| t + k * tick)
             .filter(|&now| {
-                let covered = c.frames(now) >= 1;
+                let covered = c.frames(now, 1) >= 1;
                 if covered {
                     c.spend();
                 }
@@ -273,11 +324,92 @@ mod tests {
     #[test]
     fn credit_wait_counts_down_to_the_next_frame() {
         let mut c = FrameCredit::new(PERIOD);
-        c.frames(1_000_000);
+        c.frames(1_000_000, 1);
         c.spend();
         c.spend();
-        assert_eq!(c.frames(1_000_000 + 1_000), 0);
+        assert_eq!(c.frames(1_000_000 + 1_000, 1), 0);
         assert_eq!(c.wait(), PERIOD - 1_000);
+    }
+
+    /// `arrivals` through `c` as the encode loop takes frames: the newest queued one goes once
+    /// the credit covers it, older ones are shed. `(arrival, wait)` for every frame sent.
+    fn sent(c: &mut FrameCredit, arrivals: &[u64]) -> Vec<(u64, u64)> {
+        let mut queue = Vec::new();
+        let mut out = Vec::new();
+        let (mut next, mut now) = (0, arrivals[0]);
+        loop {
+            while arrivals.get(next).is_some_and(|&a| a <= now) {
+                queue.push(arrivals[next]);
+                next += 1;
+            }
+            if c.frames(now, queue.len()) > 0
+                && let Some(newest) = queue.pop()
+            {
+                queue.clear();
+                c.spend();
+                out.push((newest, now - newest));
+                continue;
+            }
+            let timer = (!queue.is_empty()).then(|| {
+                c.frame_waits();
+                now + c.wait().max(1)
+            });
+            now = match (arrivals.get(next), timer) {
+                (Some(&a), Some(t)) => a.min(t),
+                (Some(&a), None) => a,
+                (None, Some(t)) => t,
+                (None, None) => return out,
+            };
+        }
+    }
+
+    /// Ten frames on the stream's grid, a stall of `stall`, one frame, then `n` frames a period
+    /// apart starting `TICK` after it: a frame limiter that kept its own grid through the stall.
+    fn off_grid_after_a_stall(stall: u64, n: u64) -> Vec<u64> {
+        let mut at: Vec<u64> = (1..=10).map(|k| 1_000_000 + k * PERIOD).collect();
+        let woke = at[9] + stall;
+        at.push(woke);
+        at.extend((0..n).map(|k| woke + TICK + k * PERIOD));
+        at
+    }
+
+    #[test]
+    fn credit_gives_up_one_frame_when_every_frame_waits() {
+        let arrivals = off_grid_after_a_stall(100_000, 40);
+        let sent = sent(&mut FrameCredit::new(PERIOD), &arrivals);
+        assert_eq!(sent.len(), arrivals.len() - 1, "one frame is given up");
+        let waited = sent.iter().filter(|s| s.1 > 0).count();
+        assert_eq!(waited as u32, FrameCredit::PATIENCE, "{sent:?}");
+        let last_wait = sent.iter().rposition(|s| s.1 > 0).expect("two waits");
+        assert!(sent.len() - last_wait > 30, "the rest go as they arrive");
+    }
+
+    #[test]
+    fn credit_sends_a_frame_no_newer_one_replaces() {
+        // The source stops on the frame that is kept back.
+        let arrivals = off_grid_after_a_stall(100_000, u64::from(FrameCredit::PATIENCE) + 1);
+        let sent = sent(&mut FrameCredit::new(PERIOD), &arrivals);
+        assert_eq!(sent.len(), arrivals.len(), "the last picture is sent");
+        let &(at, wait) = sent.last().expect("frames");
+        assert_eq!(at, *arrivals.last().expect("frames"));
+        assert_eq!(wait, FrameCredit::KEEP * PERIOD);
+    }
+
+    #[test]
+    fn credit_keeps_no_frame_of_a_double_rate_source_back() {
+        // A desktop that wakes twice. Only the last frame of each run waits, and only for credit.
+        let mut at: Vec<u64> = (0..60).map(|k| 1_000_000 + k * TICK).collect();
+        at.extend((0..60).map(|k| 2_000_000 + k * TICK));
+        let sent = sent(&mut FrameCredit::new(PERIOD), &at);
+        let mut gaps = sent
+            .windows(2)
+            .skip(2)
+            .map(|w| w[1].0 + w[1].1 - w[0].0 - w[0].1);
+        assert!(
+            gaps.all(|g| g >= PERIOD - 1),
+            "two frames closer than a period"
+        );
+        assert!(sent.iter().all(|s| s.1 < PERIOD), "{sent:?}");
     }
 
     /// Mean spacing error against the jitter-free cadence, raw stamps and corrected ones, for

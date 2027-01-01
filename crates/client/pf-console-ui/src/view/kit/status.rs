@@ -1,16 +1,16 @@
 //! The line under a form: what the screen waits for, or why the last try was refused.
 //!
-//! Its room is there while it says nothing, so no row moves once it does. It stands on the keyboard
-//! of an open field, and rises and goes down with that.
+//! Its room is there while it says nothing, so what stands under it does not move once it does. A
+//! long one breaks and takes as many lines as it needs.
 
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{spinner, Fonts, Frame, Tone, Type, ERROR};
+use crate::theme::{pitch, spinner, surface, Fonts, Frame, Tone, Type, ERROR};
 use crate::view::prelude::*;
 use skia_safe::{Canvas, Rect};
 
-/// Its room, and the air over the words.
-const HEIGHT: f64 = 34.0;
-const AIR: f64 = 6.0;
+/// The spinner's radius, and between it and the words.
+const TURNS: f64 = 7.0;
+const TURNS_GAP: f64 = 10.0;
 
 #[component]
 pub(crate) fn Status(
@@ -18,14 +18,9 @@ pub(crate) fn Status(
     #[props(default)]
     waits: Option<&'static str>,
     error: Option<String>,
-    /// It fades out where the screen has too little room for it.
-    #[props(default)]
-    yields: bool,
 ) -> Element {
     rsx! {
-        column { fill: true, height: HEIGHT, yields, glides: true,
-            paint { fill: true, height: HEIGHT, painter: Painted::new(Line { waits, error }) }
-        }
+        paint { fill: true, painter: Painted::new(Line { waits, error }) }
     }
 }
 
@@ -35,10 +30,27 @@ struct Line {
     error: Option<String>,
 }
 
+impl Line {
+    /// The words, and how far from the left they start, px.
+    fn words(&self, k: f64) -> (&str, f64) {
+        match self.waits {
+            Some(waits) => (waits, (2.0 * TURNS + TURNS_GAP) * k),
+            None => (self.error.as_deref().unwrap_or_default(), 0.0),
+        }
+    }
+}
+
 impl Painter for Line {
-    /// It fills its room.
-    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
-        (0.0, 0.0)
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
+        let Some(w) = width else {
+            return (0.0, 0.0);
+        };
+        let (words, left) = self.words(k);
+        let font = fonts.at(Type::BODY, k).pitch(pitch::BODY);
+        // An empty line is as high as one with words.
+        let words = if words.is_empty() { " " } else { words };
+        let high = font.leading_height(words, ERROR, f64::from(w) * k - left) / k;
+        (w, high as f32)
     }
 
     fn reads_clock(&self, _: bool) -> bool {
@@ -46,21 +58,22 @@ impl Painter for Line {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
-        let (cx, w) = (f64::from(rect.center_x()), f64::from(rect.width()));
-        let top = f64::from(rect.top) + AIR * k;
-        let words = fonts.at(Type::CAPTION, k);
-        let Some(waits) = self.waits else {
-            if let Some(why) = &self.error {
-                words.centered(canvas, why, ERROR, cx, top, w * 0.8);
-            }
-            return;
-        };
-        // Spinner, gap and words centred as one line.
-        let (r, gap) = (7.0 * k, 10.0 * k);
-        let own = f64::from(words.measure(waits));
-        let left = cx - (2.0 * r + gap + own) / 2.0;
-        spinner(canvas, ui, left + r, top + 8.0 * k, r, look.t);
-        let middle = left + 2.0 * r + gap + own / 2.0;
-        words.centered(canvas, waits, ui.ink(Tone::THIRD), middle, top, w * 0.6);
+        let (words, left) = self.words(k);
+        let (x, y) = (f64::from(rect.left), f64::from(rect.top));
+        let mut ink = surface::danger(ui);
+        if self.waits.is_some() {
+            ink = ui.ink(Tone::SECOND);
+            let middle = y + Type::BODY.size * pitch::BODY * k / 2.0;
+            spinner(canvas, ui, x + TURNS * k, middle, TURNS * k, look.t);
+        }
+        let font = fonts.at(Type::BODY, k).pitch(pitch::BODY);
+        font.leading(
+            canvas,
+            words,
+            ink,
+            x + left,
+            y,
+            f64::from(rect.width()) - left,
+        );
     }
 }

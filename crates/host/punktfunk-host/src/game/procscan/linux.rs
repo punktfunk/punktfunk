@@ -132,6 +132,15 @@ impl Scanner {
         .collect()
     }
 
+    /// The app that `reaper`, one of [`Self::steam_games`], was started for. A game that is no Steam
+    /// app has a number too, longer than 32 bits.
+    pub fn steam_app(&self, reaper: ProcRef) -> Option<u64> {
+        let argv = read_capped(&self.root.join(reaper.pid.to_string()).join("cmdline"))?;
+        let mut args = argv.split(|&b| b == 0);
+        let id = args.find_map(|arg| arg.strip_prefix(b"AppId="))?;
+        std::str::from_utf8(id).ok()?.parse().ok()
+    }
+
     /// Pin a pid the host just spawned to *this* process by reading its start time.
     ///
     /// The only safe entry into rule 2 from a bare pid: the caller spawned it and resolves it
@@ -478,6 +487,10 @@ mod tests {
         assert_eq!(games(None), [21, 22]);
         assert_eq!(games(Some(570)), [22]);
         assert_eq!(games(Some(57)), [21, 22], "another app's number");
+        for reaper in scanner(td.path()).steam_games(None) {
+            let want = if reaper.pid == 21 { 570 } else { 1478500 };
+            assert_eq!(scanner(td.path()).steam_app(reaper), Some(want));
+        }
     }
 
     #[test]

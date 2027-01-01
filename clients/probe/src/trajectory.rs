@@ -398,6 +398,7 @@ impl SendTest {
                 }
                 FileEvent::Pulling { got, .. } => self.sent = got,
                 FileEvent::Pulled { end, .. } => self.ended = Some((format!("{end:?}"), now)),
+                FileEvent::Dragged { .. } => {}
             }
         }
         if let Some((got, reader)) = self.reader.take_if(|(_, reader)| reader.is_finished()) {

@@ -3,6 +3,7 @@
 use super::*;
 use crate::theme::{Tone, Type};
 use crate::view::kit::{Passage, Prose};
+use crate::widgets::TRAY_LEAD;
 
 struct Reader(Vec<Passage>);
 
@@ -65,14 +66,14 @@ fn a_long_text_draws_the_lines_that_show() {
     assert!((40..60).contains(&runs.len()), "{} drawn", runs.len());
     let margin = bed.ui.edge(1.0) as f32;
     assert!(runs.iter().all(|r| r.x0 == margin));
-    // A page less one line, as often as it goes.
+    // What shows between the two trays less one line, as often as it goes.
     for _ in 0..40 {
         assert!(matches!(bed.go(Right), Some(MenuPulse::Move)));
     }
     bed.settle();
     let runs = drawn(&mut bed);
     let first: f64 = runs[1].text.split(':').next().unwrap().parse().unwrap();
-    let passed = 40.0 * (800.0 - Type::BODY.size * 1.45) - 63.8;
+    let passed = 40.0 * (800.0 - 2.0 * TRAY_LEAD - Type::BODY.size * 1.45) - 63.8;
     assert!((first - passed / line).abs() < 2.0, "line {first} on top");
     assert!(runs.len() < 60, "{} drawn", runs.len());
 }

@@ -116,16 +116,17 @@ impl PadSlotPool {
     /// `owner`'s preferred order. Not round-robin: a lone host still maps wire 0 →
     /// slot 0.
     ///
-    /// The preference only sorts the candidates, so every free slot stays
-    /// reachable and a claim never fails while one is free.
-    pub fn claim(&self, owner: u64) -> Option<u8> {
+    /// `last` is the slot the pad had before: among equally ranked slots it goes first, so two
+    /// pads of one owner that come back at once don't swap. The preference only sorts the
+    /// candidates, so every free slot stays reachable and a claim never fails while one is free.
+    pub fn claim(&self, owner: u64, last: Option<u8>) -> Option<u8> {
         let mut st = self.lock();
         let mut order = [0usize; MAX_PADS];
         for (i, slot) in order.iter_mut().enumerate() {
             *slot = i;
         }
-        // Stable sort, so within a rank the lowest index still wins.
-        order.sort_by_key(|&i| rank(st.prefer[i], owner));
+        // Stable sort, so within a rank and with no `last` there the lowest index still wins.
+        order.sort_by_key(|&i| (rank(st.prefer[i], owner), last != Some(i as u8)));
         let pick = order
             .into_iter()
             .find(|&i| st.taken & (1 << i) == 0 && !owned_elsewhere(i as u8))?;
@@ -255,6 +256,8 @@ pub struct PadSlotMap<'a> {
     /// owner's slots first, so a reconnect of the same device lands where it was.
     owner: u64,
     slot: [Option<u8>; MAX_PADS],
+    /// The slot each wire pad was on last, for its next claim ([`PadSlotPool::claim`]).
+    last: [Option<u8>; MAX_PADS],
     /// When each wire pad's last removal came, while its slot waits out [`RELEASE_GRACE`].
     removed_at: [Option<Instant>; MAX_PADS],
 }
@@ -289,6 +292,7 @@ impl<'a> PadSlotMap<'a> {
             pool,
             owner: id.owner,
             slot: [None; MAX_PADS],
+            last: [None; MAX_PADS],
             removed_at: [None; MAX_PADS],
         }
     }
@@ -300,8 +304,9 @@ impl<'a> PadSlotMap<'a> {
         if let Some(slot) = self.slot[wire] {
             return Some(slot);
         }
-        let slot = self.pool.claim(self.owner)?;
+        let slot = self.pool.claim(self.owner, self.last[wire])?;
         self.slot[wire] = Some(slot);
+        self.last[wire] = Some(slot);
         Some(slot)
     }
 
@@ -691,6 +696,21 @@ mod tests {
             (Some(0), 0),
             "a re-plug ends the grace"
         );
+    }
+
+    /// Two pads of one device leave together and come back in the other order: each is the player
+    /// it was. The operator's pick still goes to whichever moves first.
+    #[test]
+    fn two_pads_that_return_keep_their_players() {
+        let pool = PadSlotPool::new();
+        let mut a = PadSlotMap::with_identity(&pool, PadIdentity::new(Some("aa"), None));
+        assert_eq!((a.claim_for(0), a.claim_for(1)), (Some(0), Some(1)));
+        let leave = |a: &mut PadSlotMap| (0..2).for_each(|wire| a.release(wire));
+        leave(&mut a);
+        assert_eq!((a.claim_for(1), a.claim_for(0)), (Some(1), Some(0)));
+        leave(&mut a);
+        assert!(a.reserve(3));
+        assert_eq!((a.claim_for(1), a.claim_for(0)), (Some(3), Some(0)));
     }
 
     /// An event moves into slot space whole: its index and its active mask.

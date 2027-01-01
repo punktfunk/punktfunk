@@ -236,6 +236,20 @@ captured.clear()
 got = asyncio.run(main.Plugin().library("   "))
 check("library: an empty ref is refused the same way", "args" not in captured and got["ok"] is False)
 
+# ---- Plugin.trust_host: the record holds both advertised fingerprints ---------------------
+#
+# A host shows its ML-DSA-87 certificate alone, so a record without that fingerprint pairs by PIN.
+captured.clear()
+asyncio.run(main.Plugin().trust_host("192.168.1.9", 9777, "ab" * 32, "Desk", "cd" * 32))
+check(
+    "trust: argv carries both fingerprints",
+    captured.get("args")
+    == ["hosts", "add", "192.168.1.9:9777", "--fp", "ab" * 32, "--pq", "cd" * 32, "--name", "Desk"],
+)
+captured.clear()
+asyncio.run(main.Plugin().trust_host("192.168.1.9", 9777, "ab" * 32, "Desk"))
+check("trust: a host that advertises none is saved without --pq", "--pq" not in captured.get("args", []))
+
 # ---- Plugin.request_access: the advertised fingerprint pins the request -------------------
 #
 # Both OS installs of a dual-boot box answer at one address. Without `--fp` the CLI takes the
@@ -516,6 +530,57 @@ check("update: a native update lands and clears that cache",
       got == {"ok": True, "updated": True, "staged": False} and update._update_cache["data"] is None)
 client._client_is_flatpak, update._native_update_state = _real_is_flatpak, _real_native_state
 client._run_client = _real_run_client
+
+
+# ---- switch_channel: the new branch goes in before the old one comes out -------------------
+_real_capture, _real_fetch, _real_config = update._flatpak_capture, update._fetch_json, update._update_config
+_real_ref = client._flatpak_ref
+_flatpak_calls: list[list[str]] = []
+_flatpak_rc = {"install": 0}
+
+
+async def _fake_flatpak(args, timeout=20.0):
+    _flatpak_calls.append(args)
+    return _flatpak_rc.get(args[0], 0), "Origin: unom-origin\n"
+
+
+def _fake_manifest(url, timeout=8.0):
+    return {"version": "1.1.7", "artifact": url.replace("manifest.json", "punktfunk.zip"), "sha256": "ab"}
+
+
+update._flatpak_capture, update._fetch_json = _fake_flatpak, _fake_manifest
+update._update_config = lambda: {"channel": "latest", "manifest": "https://reg/pkg/latest/manifest.json"}
+client._client_is_flatpak = lambda: True
+client._flatpak_ref = lambda: {
+    "scope": "--user", "branch": "stable", "arch": "x86_64", "app_id": "io.unom.punktfunk",
+    "ref": "io.unom.punktfunk//stable",
+}
+update._update_cache["data"] = {"current": "cached"}
+got = asyncio.run(main.Plugin().switch_channel("canary"))
+check("switch: the result names the other channel's plugin build, and the cache is cleared",
+      got == {"ok": True, "version": "1.1.7", "artifact": "https://reg/pkg/canary/punktfunk.zip",
+              "hash": "ab"} and update._update_cache["data"] is None)
+check("switch: install from the tracked remote, then remove the old branch",
+      _flatpak_calls[1:] == [
+          ["install", "--user", "-y", "--or-update", "unom-origin", "io.unom.punktfunk//canary"],
+          ["uninstall", "--user", "-y", "io.unom.punktfunk//stable"],
+      ])
+_flatpak_calls.clear()
+_flatpak_rc["install"] = 1
+check("switch: a failed install keeps the old branch",
+      asyncio.run(main.Plugin().switch_channel("canary")) == {"ok": False, "error": "switch-failed"}
+      and not any(c[0] == "uninstall" for c in _flatpak_calls))
+_flatpak_calls.clear()
+check("switch: a client already on the branch is left alone",
+      asyncio.run(main.Plugin().switch_channel("latest"))["ok"] is True and _flatpak_calls == [])
+check("switch: an unknown channel is refused before anything runs",
+      asyncio.run(main.Plugin().switch_channel("nightly")) == {"ok": False, "error": "update-channel-unknown"}
+      and _flatpak_calls == [])
+check("check: a flatpak client's branch is reported as its channel",
+      asyncio.run(main.Plugin().check_update(True))["client_channel"] == "latest")
+update._update_cache["data"] = None
+update._flatpak_capture, update._fetch_json, update._update_config = _real_capture, _real_fetch, _real_config
+client._client_is_flatpak, client._flatpak_ref = _real_is_flatpak, _real_ref
 
 
 # ---- a client that did not answer is never "up to date" ----------------------------------

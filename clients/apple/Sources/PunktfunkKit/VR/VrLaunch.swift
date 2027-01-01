@@ -1,6 +1,6 @@
 // What the Mac app needs around a VR stream: what this Mac sees of a headset and when a started
-// stream may open it, the connect a VR stream dials, how each end reads, and the VR lines of the
-// stats overlay. `VrStreamDriver` ties them to the app.
+// stream may open it, and the VR lines of the stats overlay. `VrStreamDriver` ties them to the
+// app.
 
 #if os(macOS)
 import AppKit
@@ -185,104 +185,6 @@ final class VrHeadsetWatch {
         facts.display = VrDisplay.place()
         facts.look(at: UsbPort.all)
         onChange(facts)
-    }
-}
-
-/// The connect a VR stream dials: the saved host's pins and what the session's settings ask for,
-/// as far as a headset can take it.
-public enum VrDial {
-    /// HEVC, and PyroWave where this Mac decodes it. The player's codec pick decides between the
-    /// two; any other pick reads as HEVC.
-    static func codecs(setting: String, pyroWave: Bool) -> (offered: UInt8, preferred: UInt8) {
-        let offered = PunktfunkConnection.codecHEVC | (pyroWave ? PunktfunkConnection.codecPyroWave : 0)
-        let pick = PunktfunkConnection.codecByte(setting)
-        return (offered, offered & pick == pick && pick != 0 ? pick : 0)
-    }
-
-    /// The window session's own offer for `settings`, at the headset's `mode`. Of the video caps
-    /// only 4:4:4 goes out, and HDR with its 10 bits where the headset shows it. The 10-bit SDR
-    /// setting asks for nothing here. A host can still answer 10 bits with 10-bit SDR: each picture's
-    /// transfer curve, not its depth, decides how it is drawn.
-    static func offer(
-        _ settings: EffectiveSettings, headset: VrHeadset, mode: (width: UInt32, height: UInt32, hz: UInt32),
-        pyroWave: Bool, hw444: @autoclosure () -> Bool, hw444TenBit: @autoclosure () -> Bool
-    ) -> ConnectOffer {
-        var settings = settings
-        settings.tenBitSdr = false
-        var offer = ConnectOffer.resolve(
-            settings, mode: mode, displayHDR: headset.peakOverSdrWhite > 1, pyroWave: pyroWave, av1: false,
-            hw444EightBit: hw444(), hw444TenBit: hw444TenBit(), mac: false)
-        (offer.videoCodecs, offer.preferredCodec) = codecs(setting: settings.codec, pyroWave: pyroWave)
-        offer.videoCaps &= PunktfunkConnection.videoCap10Bit | PunktfunkConnection.videoCapHDR
-            | PunktfunkConnection.videoCap444
-        // Of the Mac's own client caps: the pad's sound. The headset draws no host cursor.
-        offer.clientCaps |= PunktfunkConnection.clientCapPadAudio
-        return offer
-    }
-
-    /// Every VR connect asks for the room screen beside the eyes' `mode`, at the session's whole rate and
-    /// with 1.75 texels to a panel pixel (`VrRoomScreen.widthDeg`). The ask is in the handshake's first
-    /// message, so a host that answers without VR reads it as a plain session's. It builds a second display
-    /// 1.5 s later at the earliest, and `connect`'s caller has closed such a session by then.
-    static func screens(beside mode: (width: UInt32, height: UInt32, hz: UInt32)) -> ScreenAsk {
-        var eyes = PunktfunkScreen(), room = PunktfunkScreen()
-        (eyes.width, eyes.height, eyes.refresh_hz, eyes.primary) = (mode.width, mode.height, mode.hz, 1)
-        (room.index, room.width, room.height, room.refresh_hz) = (VrRoomScreenFeed.screen, 2560, 1440, mode.hz)
-        room.x = Int32(mode.width)
-        return ScreenAsk(records: [eyes, room], views: [], areas: [])
-    }
-
-    /// Blocks on the handshake: never on the main thread. The connection's settings name the
-    /// preset to the host and carry the PyroWave quality; of the host's own screens none is asked for.
-    /// The rate goes out whole and to the millihertz, as a window session's does.
-    ///
-    /// The controller type goes out as the player set it. Automatic stays automatic, for the host to
-    /// choose; a window session names the kind of the gamepad at the Mac instead.
-    ///
-    /// It plays as the profile the card shows. A window session's connect may first ask the player for a
-    /// profile or its password, or wake its seat; this one doesn't. The host then refuses a profile that is
-    /// gone, locked or without a running seat, and the stream's end says why.
-    public static func connect(
-        host: StoredHost, settings: EffectiveSettings, headset: VrHeadset,
-        width: UInt32, height: UInt32, refreshMilliHz: UInt32, identity: ClientIdentity?, pq: PQTrust?
-    ) throws -> PunktfunkConnection {
-        let ask = Self.offer(
-            settings, headset: headset, mode: (width, height, UInt32(RefreshRate.whole(milliHz: Int(refreshMilliHz)))),
-            pyroWave: MetalWaveletDecoder.supported, hw444: Stage444Probe.hwDecode444_8bit,
-            hw444TenBit: Stage444Probe.hwDecode444_10bit)
-        var settings = settings
-        settings.hostScreen = ""
-        return try PunktfunkConnection(
-            host: host.address, port: host.port, width: ask.width, height: ask.height,
-            refreshHz: ask.hz, refreshMilliHz: refreshMilliHz, pinSHA256: host.pinnedSHA256, identity: identity, pq: pq,
-            gamepad: .init(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto,
-            bitrateKbps: ask.bitrateKbps, videoCaps: ask.videoCaps,
-            audioChannels: ask.audioChannels,
-            audioRateHz: ask.audioRateHz, audioBits: ask.audioBits,
-            videoCodecs: ask.videoCodecs, preferredCodec: ask.preferredCodec,
-            clientCaps: ask.clientCaps, profileID: host.pickedProfile?.id, settings: settings,
-            screens: screens(beside: (ask.width, ask.height, ask.hz)), vrHeadset: headset)
-    }
-}
-
-public extension VrStreamEnd {
-    /// What the app says when a VR stream to `host` ends this way: the words a normal session's
-    /// matching end uses, and words of its own for the headset. Nil when the player ended it.
-    /// VR is offered only to a paired host, so a failed connect reads as one to a paired host.
-    func message(host: String) -> String? {
-        switch self {
-        case .stopped: nil
-        case .headsetUnavailable: String(localized: L10n.appleVrHeadsetUnavailable)
-        case .headsetLeft, .displayGone: String(localized: L10n.appleVrHeadsetLeft)
-        case .displayUnavailable: String(localized: L10n.appleVrDisplayUnavailable)
-        case .hostAnsweredPlain: L10n.appleVrHostPlain(host: host)
-        case .connectFailed: L10n.appleDialUnreachablePinned(host: host)
-        case .refused(let why, let said): L10n.dialHostReason(host: host, reason: said ?? why.userMessage)
-        case .connectionLost: L10n.appleEndedLost(host: host)
-        case .hostEnded: L10n.appleEndedByHost(host: host)
-        case .hostError: L10n.appleEndedHostError(host: host)
-        case .unknown: L10n.appleEndedUnknown(host: host)
-        }
     }
 }
 

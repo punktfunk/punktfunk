@@ -127,12 +127,19 @@ pub struct OpenMap<'a> {
 
 impl OpenMap<'_> {
     pub(crate) fn needs_frame(&mut self, fonts: &Fonts) -> bool {
-        (self.map).needs_frame(self.ui, fonts, self.area, 0.0, self.pads, self.k)
+        let area = self.map.stands(self.area, self.k);
+        (self.map).needs_frame(self.ui, fonts, area, 0.0, self.pads, self.k)
     }
 
     pub(crate) fn draw(self, canvas: &Canvas, fonts: &Fonts, dt: f64) {
-        let (ui, area) = (self.ui, self.area);
+        let (ui, area) = (self.ui, self.map.stands(self.area, self.k));
+        canvas.save();
+        // A map in one side dims that side alone.
+        if area != self.area {
+            canvas.clip_rect(area, None, false);
+        }
         (self.map).draw(canvas, ui, fonts, area, 0.0, self.pads, self.k, dt);
+        canvas.restore();
     }
 }
 

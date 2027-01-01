@@ -120,6 +120,9 @@ pub const PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE: u8 = 26;
 /// null}} | null}` — the pad session of the `PadSession` command moved on, or with `null`
 /// ended. `leave` is the line that says how a controller leaves.
 pub const PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION: u8 = 27;
+/// Any JSON: the stream under the console has its first picture, so a launch hold's limits start.
+/// Saying it again changes nothing.
+pub const PUNKTFUNK_CONSOLE_PUSH_FIRST_PICTURE: u8 = 28;
 
 // cbindgen writes these as literals; each is its kind's code in the shared `bridge::Push`.
 const _: () = {
@@ -151,7 +154,8 @@ const _: () = {
     assert!(PUNKTFUNK_CONSOLE_PUSH_DIAL_END == Push::DialEnd as u8);
     assert!(PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE == Push::SeatWake as u8);
     assert!(PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION == Push::PadSession as u8);
-    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION as usize + 1);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_FIRST_PICTURE == Push::FirstPicture as u8);
+    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_FIRST_PICTURE as usize + 1);
 };
 
 /// The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
@@ -328,13 +332,17 @@ pub unsafe extern "C" fn punktfunk_console_new(
         };
         context.set_resource_cache_limit(cache_bytes);
         let handles = ConsoleHandles::new();
-        let console = match Console::new(opts, entry, &handles) {
+        let mut console = match Console::new(opts, entry, &handles) {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!("console: {e:#}");
                 return std::ptr::null_mut();
             }
         };
+        let output = store.clone();
+        console.play_sounds_on(crate::menu_sound::sink(move || {
+            output.snapshot().0.speaker_device
+        }));
         let published = Published::new(&console, &store);
         Box::into_raw(Box::new(PunktfunkConsole {
             owner: std::thread::current().id(),
@@ -532,8 +540,9 @@ pub unsafe extern "C" fn punktfunk_console_wants_frame(
 
 /// A discrete menu event: 0..3 move up/down/left/right, 4 confirm, 5 back, 6 secondary (Y),
 /// 7 tertiary (X), 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up (acts
-/// on release, held it is the card's menu), 12 ☰. `source` 1 = a pad (its glyphs), 0 = a
-/// remote or keyboard. `false` = Back at the root: the press is the system's.
+/// on release, held it is the card's menu), 12 ☰, 13 ⧉, 14 page back (L2), 15 page forward
+/// (R2). `source` 1 = a pad (its glyphs), 0 = a remote or keyboard. `false` = Back at the
+/// root: the press is the system's.
 ///
 /// # Safety
 /// `c` is live.
@@ -838,8 +847,9 @@ pub unsafe extern "C" fn punktfunk_console_map_who(
     })
 }
 
-/// What the map asked since the last call, carried out on the window's sides: a click on the
-/// chip or the hint tray's ☰ opens the map for the keyboard, and each answer acts as the
+/// What the map asked since the last call, carried out on the window's sides: OK on the chip
+/// opens the map for the controller that pressed it, a click there or on the hint tray's ☰ opens
+/// it for the keyboard, and each answer acts as the
 /// desktop's run loop acts. The board after them, as `punktfunk_sides_step` answers it, or NULL
 /// when nothing changed. A closed side's stream is the caller's to end. Free with
 /// `punktfunk_console_string_free`.
@@ -860,8 +870,8 @@ pub unsafe extern "C" fn punktfunk_console_take_map(
             return std::ptr::null_mut();
         };
         let mut inner = s.inner();
-        if shell.console.map_asked() {
-            shell.console.open_map(inner.window.sides(), Who::Keyboard);
+        if let Some(who) = shell.console.map_asked() {
+            shell.console.open_map(inner.window.sides(), who);
         }
         let mut actions: Vec<MapAction> =
             std::iter::from_fn(|| shell.console.take_map_action()).collect();
@@ -1023,6 +1033,51 @@ pub unsafe extern "C" fn punktfunk_console_art(
     })
 }
 
+/// The wide pictures and logos that pages have asked for since the last call, the most wanted
+/// first, as `[{"id", "kind"}]`, or NULL when none. `kind` is the title's art field that serves
+/// it: `hero`, `header` or `logo`. Answer each with `punktfunk_console_picture`. Free with
+/// `punktfunk_console_string_free`.
+///
+/// # Safety
+/// `c` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_console_picture_asks(c: *const PunktfunkConsole) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: live per the contract.
+        let Some(c) = (unsafe { c.as_ref() }) else {
+            return std::ptr::null_mut();
+        };
+        bridge::picture_asks(&c.handles.library).map_or(std::ptr::null_mut(), out_string)
+    })
+}
+
+/// The answer to one of `punktfunk_console_picture_asks`: the picture, encoded, or `len` 0 where
+/// there is none.
+///
+/// # Safety
+/// `c` is live; `id` and `kind` are NUL-terminated strings; `bytes` is `len` readable bytes, or
+/// `len` is 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_console_picture(
+    c: *const PunktfunkConsole,
+    id: *const c_char,
+    kind: *const c_char,
+    bytes: *const u8,
+    len: usize,
+) {
+    guard((), || {
+        // SAFETY: live and NUL-terminated per the contract.
+        let (Some(c), Some(id), Some(kind)) = (unsafe { (c.as_ref(), str_arg(id), str_arg(kind)) })
+        else {
+            return;
+        };
+        // SAFETY: `len` readable bytes per the contract, where there are any.
+        let bytes = (!bytes.is_null() && len > 0)
+            .then(|| unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec());
+        bridge::push_picture(&c.handles.library, id, kind, bytes.unwrap_or_default());
+    })
+}
+
 /// A profile's picture, encoded, under the URL `ConsoleCmd::FetchAvatar` named.
 ///
 /// # Safety
@@ -1109,12 +1164,42 @@ pub unsafe extern "C" fn punktfunk_feel_coils(
     out: *mut f32,
     cap: usize,
 ) -> usize {
+    // SAFETY: the same contract.
+    unsafe { feel_pcm(haptics::coils, key, rate, out, cap) }
+}
+
+/// The same for the pad's speaker (`pf_client_core::haptics::speaker`), interleaved stereo.
+///
+/// # Safety
+/// As for `punktfunk_feel_coils`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_feel_speaker(
+    key: *const c_char,
+    rate: u32,
+    out: *mut f32,
+    cap: usize,
+) -> usize {
+    // SAFETY: the same contract.
+    unsafe { feel_pcm(haptics::speaker, key, rate, out, cap) }
+}
+
+/// `render`'s samples for the cue `key` names, into `out`.
+///
+/// # Safety
+/// As for [`punktfunk_feel_coils`].
+unsafe fn feel_pcm(
+    render: fn(&Feel, u32) -> Vec<f32>,
+    key: *const c_char,
+    rate: u32,
+    out: *mut f32,
+    cap: usize,
+) -> usize {
     guard(0, || {
         // SAFETY: NULL or NUL-terminated per this function's contract.
         let Some(feel) = (unsafe { str_arg(key) }).and_then(Feel::from_key) else {
             return 0;
         };
-        let pcm = haptics::coils(&feel, rate);
+        let pcm = render(&feel, rate);
         if pcm.len() <= cap && !out.is_null() {
             // SAFETY: `out` has room for `cap` samples per this function's contract, `pcm` is no
             // longer, and a buffer of the caller's never overlaps one allocated here.
@@ -1139,6 +1224,23 @@ pub unsafe extern "C" fn punktfunk_players_step(event: *const c_char) -> *mut c_
     })
 }
 
+/// Read a `punktfunk://` link, or an invite's web address: its fields as JSON, or why it was
+/// refused (`pf_client_core::deeplink::parse_json` names both). Needs no console. NULL for NULL
+/// and for text that is not UTF-8. Free with `punktfunk_console_string_free`.
+///
+/// # Safety
+/// `url` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_link_parse(url: *const c_char) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: NULL or NUL-terminated per this function's contract.
+        match unsafe { str_arg(url) } {
+            Some(url) => out_string(pf_client_core::deeplink::parse_json(url)),
+            None => std::ptr::null_mut(),
+        }
+    })
+}
+
 /// Word the Rust side's text in the first of `languages_json` that Punktfunk ships, a JSON
 /// array of BCP-47 tags, most preferred first. `punktfunk_console_new` does this from its
 /// `languages`; call it first when the palettes or the PyroWave warning are read with no
@@ -1157,8 +1259,8 @@ pub unsafe extern "C" fn punktfunk_console_set_languages(languages_json: *const 
 }
 
 /// Free a string from `punktfunk_console_next_event`, `punktfunk_console_drain_cmds`,
-/// `punktfunk_console_palettes`, `punktfunk_console_take_map`, `punktfunk_players_step` or a
-/// `punktfunk_sides_*` call.
+/// `punktfunk_console_palettes`, `punktfunk_console_take_map`, `punktfunk_players_step`,
+/// `punktfunk_link_parse` or a `punktfunk_sides_*` call.
 ///
 /// # Safety
 /// `s` is NULL or one of those strings, freed once.
@@ -1268,6 +1370,9 @@ mod tests {
             let none = std::ptr::null_mut();
             assert_eq!(punktfunk_feel_coils(key.as_ptr(), 48_000, none, 0), len);
             assert_eq!(punktfunk_feel_coils(std::ptr::null(), 48_000, none, 0), 0);
+            let heard = haptics::speaker(&feel, 48_000);
+            let len = punktfunk_feel_speaker(key.as_ptr(), 48_000, out.as_mut_ptr(), out.len());
+            assert_eq!(out[..len], heard);
             assert_eq!(
                 punktfunk_feel_coils(c"wobble 0 0 1".as_ptr(), 48_000, none, 0),
                 0
@@ -1325,6 +1430,33 @@ mod tests {
         c
     }
 
+    /// ⧉ and the triggers do nothing on a page with no use for them, as an unknown code does. All that a
+    /// new console raises over them is what has focus, once, for a screen reader.
+    #[test]
+    fn a_key_the_page_has_no_use_for_does_nothing() {
+        let c = metal_console();
+        let mut events = Vec::new();
+        for code in [13, 14, 15, 99, 13, 14, 15] {
+            // SAFETY: a live console on this thread, and strings that are freed once.
+            unsafe {
+                assert!(punktfunk_console_menu(c, code, 1), "code {code}");
+                loop {
+                    let raw = punktfunk_console_next_event(c);
+                    if raw.is_null() {
+                        break;
+                    }
+                    let text = CStr::from_ptr(raw).to_str().unwrap().to_owned();
+                    punktfunk_console_string_free(raw);
+                    events.push((code, text));
+                }
+            }
+        }
+        let named = matches!(&events[..], [(13, e)] if e.starts_with("{\"announce\":"));
+        assert!(named, "{events:?}");
+        // SAFETY: from `punktfunk_console_new` on this thread, and not used again.
+        unsafe { punktfunk_console_free(c) };
+    }
+
     /// Each kind Swift pushes, with its sample from the bridge vectors, moves its own model
     /// slots and no others: the console's, and the ones this host keeps for the next frame.
     #[test]
@@ -1346,7 +1478,7 @@ mod tests {
             slots.insert("ended", format!("{:?}", *lock(&c.ended)));
             slots
         };
-        let rows: [(u8, &str, &[&str]); 26] = [
+        let rows: [(u8, &str, &[&str]); 27] = [
             (PUNKTFUNK_CONSOLE_PUSH_HOSTS, "hosts", &["hosts"]),
             (PUNKTFUNK_CONSOLE_PUSH_PAIR, "pair", &["pair"]),
             (PUNKTFUNK_CONSOLE_PUSH_WAKE, "wake", &["wake"]),
@@ -1419,6 +1551,11 @@ mod tests {
             ),
             // No shell raised a controller card here, so its push moves nothing.
             (PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION, "pad_session", &[]),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_FIRST_PICTURE,
+                "first_picture",
+                &["first_picture"],
+            ),
         ];
         for (kind, name, want) in rows {
             let sample = &doc["pushes"][name];
@@ -1468,6 +1605,9 @@ mod tests {
         unsafe {
             punktfunk_console_set_sides(c, s, 0);
             assert!(punktfunk_console_take_map(c, s).is_null(), "nothing asked");
+            assert!(punktfunk_console_picture_asks(c).is_null(), "no page yet");
+            // An answer nothing waits for, and one with no picture, are both let go.
+            punktfunk_console_picture(c, c"a".as_ptr(), c"logo".as_ptr(), std::ptr::null(), 0);
             punktfunk_console_open_map(c, s, true, 0);
             assert_eq!(punktfunk_console_map_who(c, &mut pad), 1, "the keyboard's");
             punktfunk_console_menu(c, 4, 0);

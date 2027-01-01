@@ -67,6 +67,10 @@ const PROMPT_CODES: &[&str] = &[
     "account_at_desk",
 ];
 
+/// The refusals that a password or a key would answer. Only for these does a client with no
+/// prompt need an update.
+const PROOF_CODES: &[&str] = &["unlock_required", "credential_wrong", "proof_invalid"];
+
 /// The supervisor a connect asks: the live one, or the fake a test armed for `who`, the device's
 /// fingerprint, or the profile it names while the device isn't known.
 pub(crate) fn seats_for(who: Option<&str>) -> Arc<dyn Seats> {
@@ -179,6 +183,16 @@ async fn relayed_refusal(
     }
 }
 
+/// Whether the device `fp` gets a desktop that its person left open and unlocked: where it would
+/// end another device's stream on a seat ([`seat_rule`]). `asked` is its hello's `take_over`,
+/// which only a device under *Gets its own screen* needs.
+///
+/// [`seat_rule`]: crate::vdisplay::policy::DisplayPolicyStore::seat_rule
+pub(crate) fn takes_over(asked: bool, fp: Option<&str>) -> bool {
+    use crate::vdisplay::policy::{prefs, ModeConflict};
+    prefs().seat_rule(fp, asked) == ModeConflict::Steal
+}
+
 /// The supervisor's yes for `device` onto `row`, a person's own Linux account, with the proof
 /// `first` announced: the row as it runs, the device's claim on it, and whether the unlock
 /// started a stopped seat. Any other answer closes the connect, typed, and errs. A relayed browser
@@ -219,9 +233,16 @@ pub(super) async fn unlock(
     tracing::info!(seat = %row.id, proof = proof.kind(), "profile unlock relayed to the seat supervisor");
     let task = {
         let (seats, id) = (Arc::clone(seats), row.id.clone());
+        let take_over = takes_over(first.take_over, Some(&device.fingerprint));
         tokio::task::spawn_blocking(move || {
             let claim = Claim::take(&id, &device.fingerprint);
-            (claim, seats.ask(Command::Unlock { id, device, proof }))
+            let unlock = Command::Unlock {
+                id,
+                device,
+                proof,
+                take_over,
+            };
+            (claim, seats.ask(unlock))
         })
     };
     let (claim, answer) = answered(conn, send, task, seats).await?;
@@ -257,7 +278,7 @@ async fn answered(
             _ = conn.closed() => break "client left while its profile unlocked",
             _ = pending.tick() => {
                 // Bounded: a peer that stops reading would hold the other arms with this one.
-                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending {});
+                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
                 if !matches!(tokio::time::timeout(super::PENDING_EVERY, sent).await, Ok(Ok(_))) {
                     break "client stopped reading while its profile unlocked";
                 }
@@ -314,8 +335,10 @@ fn locked(offered: bool, words: Said) -> (RejectReason, Said) {
 
 /// What the client hears when the supervisor didn't let it on. A refusal at the prompt carries
 /// the supervisor's sentence and its message `apierr_<code>`, none for `unlock_required` (show
-/// the prompt). A supervisor that didn't answer, or a seat that didn't start, is
-/// `SeatUnavailable` with a plain sentence: the supervisor's other messages are the operator's.
+/// the prompt). A client with no prompt hears the update sentence only where a prompt would help
+/// ([`PROOF_CODES`]), else the supervisor's sentence. A supervisor that didn't answer, or a seat
+/// that didn't start, is `SeatUnavailable` with a plain sentence: the supervisor's other messages
+/// are the operator's.
 fn refusal(error: &ApiError, offered: bool) -> (RejectReason, Said) {
     let backend = |sentence: &str| Said {
         text: sentence.to_string(),
@@ -333,7 +356,11 @@ fn refusal(error: &ApiError, offered: bool) -> (RejectReason, Said) {
         (ErrorCode::Capacity, _) => Some(backend(&error.message)),
         _ => None,
     };
+    let proof_helps = error
+        .refusal_code()
+        .is_some_and(|code| PROOF_CODES.contains(&code));
     match prompt {
+        Some(words) if !offered && !proof_helps => (RejectReason::SeatUnavailable, words),
         Some(words) => locked(offered, words),
         None if error.code == ErrorCode::Transport => (RejectReason::SeatUnavailable, said(SILENT)),
         None => (RejectReason::SeatUnavailable, said(NOT_STARTED)),
@@ -549,12 +576,16 @@ pub(crate) mod fake {
         }
     }
 
+    /// The ML-DSA-87 fingerprint of [`person`]'s host, which a redirect names.
+    pub(crate) const SEAT_PIN: &str =
+        "87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed87ed";
+
     /// A person's own Linux account, running, its host pinned and on `port`.
     pub(crate) fn person(id: &str, port: u16) -> Seat {
         serde_json::from_value(serde_json::json!({
             "id": id, "name": "Jane", "account": "jdoe", "display_slot": 12,
             "native_port": port, "mgmt_port": 47995, "runtime": { "state": "running" },
-            "fingerprint": "5eed".repeat(16), "adopted_uid": 1500,
+            "fingerprint": "5eed".repeat(16), "pq_fingerprint": SEAT_PIN, "adopted_uid": 1500,
         }))
         .unwrap()
     }
@@ -664,9 +695,61 @@ mod tests {
         );
     }
 
+    /// An open desktop goes to a device under *Takes over*, by its own rule or the box's, asked or
+    /// not, and to one under *Gets its own screen* that asked. No other rule gets it, nor any
+    /// device while the box allows no takeover, nor one that a friend invite let in.
+    #[test]
+    fn an_open_desktop_goes_by_the_rule_for_a_seat_in_use() {
+        use crate::test_support::in_scratch_child_with;
+        use crate::vdisplay::policy::{prefs, ClientOverlay, DisplayPolicy, ModeConflict};
+        const TEST: &str = "an_open_desktop_goes_by_the_rule_for_a_seat_in_use";
+        let mut in_child = false;
+        for takeover in ["1", "0"] {
+            let vars = [("PUNKTFUNK_SEAT_TAKEOVER", takeover)];
+            in_child = in_scratch_child_with(module_path!(), TEST, &vars);
+        }
+        if !in_child {
+            return;
+        }
+        let on = pf_host_config::config().seat_takeover;
+        // Whether each gets it without the ask, and with it. The last has only the box's rule.
+        let rules = [
+            ("a1", Some(ModeConflict::Separate), [false, on]),
+            ("b2", Some(ModeConflict::Steal), [on, on]),
+            ("c3", Some(ModeConflict::Join), [false, false]),
+            ("d4", Some(ModeConflict::Reject), [false, false]),
+            ("e5", None, [on, on]),
+        ];
+        let mut policy = DisplayPolicy {
+            mode_conflict: ModeConflict::Steal,
+            ..DisplayPolicy::default()
+        };
+        for (fp, rule, _) in rules {
+            let mut overlay = ClientOverlay::default();
+            overlay.mode_conflict = rule;
+            policy.clients.insert(fp.repeat(32), overlay);
+        }
+        prefs().set(policy).unwrap();
+        let takes = |fp: &str| [false, true].map(|asked| takes_over(asked, Some(fp)));
+        for (fp, rule, gets) in rules {
+            assert_eq!(takes(&fp.repeat(32)), gets, "{rule:?} {on}");
+        }
+
+        let np = crate::test_support::scratch().join("paired.json");
+        let np = crate::native_pairing::NativePairing::load_with(Some(np), None, false);
+        let np = Arc::new(np.unwrap());
+        np.tell_who_came_by_invite();
+        for (fp, rule, _) in rules {
+            let fp = fp.repeat(32);
+            np.admit_a_friend(&fp);
+            assert_eq!(takes(&fp), [false, false], "{rule:?}, by invite");
+        }
+    }
+
     /// A client that offered the unlock reads the supervisor's sentence at its prompt, none for
-    /// `unlock_required`; an older one is told to update. Nothing else the supervisor says
-    /// reaches a client.
+    /// `unlock_required`. One with no prompt is told to update where a prompt would help, and reads
+    /// the same sentence as any other client elsewhere. Nothing else the supervisor says reaches a
+    /// client.
     #[test]
     fn each_refusal_reaches_each_client_generation() {
         use RejectReason::{ProfileLocked, SeatUnavailable};
@@ -726,15 +809,17 @@ mod tests {
             let want = (*reason, sentence.to_string());
             assert_eq!(heard(error, true), want, "{}", error.message);
         }
-        for (error, (reason, sentence)) in &cases {
-            let old = heard(error, false);
-            if *reason == ProfileLocked {
-                let update = (SeatUnavailable, UPDATE.1.to_string());
-                assert_eq!(old, update, "{}", error.message);
-            } else {
-                assert_eq!(old, (*reason, sentence.to_string()), "{}", error.message);
-            }
+        let answered_by_a_prompt = ["unlock_required", "credential_wrong", "proof_invalid"];
+        for (error, (_, sentence)) in &cases {
+            let sentence = match error.refusal_code() {
+                Some(code) if answered_by_a_prompt.contains(&code) => UPDATE.1,
+                _ => sentence,
+            };
+            let want = (SeatUnavailable, sentence.to_string());
+            assert_eq!(heard(error, false), want, "{}", error.message);
         }
+        let desk = refused("account_at_desk", "At the desk.").said("account_at_desk");
+        assert_eq!(refusal(&desk, false).1.id, "apierr_account_at_desk");
         let worded = refusal(&wrong.clone().said("credential_wrong_windows"), true).1;
         assert_eq!(worded.id, "apierr_credential_wrong_windows");
         assert_eq!(refusal(&wrong, true).1.id, "");

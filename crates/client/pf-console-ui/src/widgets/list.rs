@@ -5,7 +5,7 @@ use super::heading::Kind;
 use crate::anim::EntranceAt;
 use crate::theme::{corner, fill, space, stroke, Fonts, Frame, PanelStroke, Styled};
 use crate::theme::{Tone, Type, ACCENT, HALF_CAP};
-use skia_safe::{Canvas, Color4f, PathBuilder, RRect, Rect};
+use skia_safe::{gradient, Canvas, Color4f, PathBuilder, RRect, Rect};
 
 /// What sits at a row's trailing end. [`Value`](Self::Value) is the console's own row —
 /// text, `‹ ›` when adjustable. The rest are the pointer shells' controls (a switch, a
@@ -181,8 +181,9 @@ impl RowSpec {
 pub const ROW_H: f64 = 50.0;
 /// Full blur under pinned text, design units: Glur's radius on the Apple gamepad trays.
 const TRAY_SIGMA: f64 = 14.0;
-/// How far a tray notionally runs past the glass, design units: Glur's 80 pt bleed.
-const TRAY_OVERHANG: f64 = 80.0;
+/// From nothing to that blur in every tray, design units, however deep the tray is. A row is 50 high and
+/// fades over all of its lines: on half of this ramp its words smear toward the tray within one line.
+pub(crate) const TRAY_RAMP: f64 = 102.0;
 /// The field being typed into: its edge in the accent, and the accent's wash over its plate.
 const CARET_EDGE: f32 = 0.7;
 const CARET_WASH: f32 = 0.30;
@@ -204,14 +205,64 @@ pub enum Toward {
 }
 
 /// The backdrop under pinned text: what already lies under `rect` blurs from nothing on
-/// its content side to full on its `toward` side. No tint, as Glur has none: text reads on
-/// the blur. Draw it after what scrolls under, before the text; trays stacked edge to edge
-/// ramp on from each other without a seam.
-pub fn tray(canvas: &Canvas, ui: &Frame, rect: Rect, toward: Toward, k: f64) {
-    if rect.height() < 1.0 {
+/// its content side to full on its `toward` side. It has no colour of its own on any
+/// background: text reads on the blur. Draw it after what scrolls under, before the text;
+/// trays stacked edge to edge ramp on from each other without a seam. `strength` is 1, and less
+/// where a sheet comes, whose frost takes the place of this blur.
+pub fn tray(canvas: &Canvas, ui: &Frame, rect: Rect, toward: Toward, k: f64, strength: f32) {
+    tray_on(canvas, ui, None, rect, toward, k, strength);
+}
+
+/// [`tray`] on the whole screen, or within the shape of a `card`.
+fn tray_on(
+    canvas: &Canvas,
+    ui: &Frame,
+    card: Option<&RRect>,
+    rect: Rect,
+    toward: Toward,
+    k: f64,
+    strength: f32,
+) {
+    if rect.height() < 1.0 || strength <= 0.0 {
         return;
     }
-    crate::blur::backdrop(canvas, ui, rect, tray_band(rect, toward, k));
+    let band = tray_band(rect, toward, k);
+    let sigma = band.sigma * strength;
+    let band = crate::blur::Band { sigma, ..band };
+    crate::blur::backdrop_on(canvas, ui, rect, band, card);
+}
+
+/// The trays of a list that runs on to both ends of its `card`, under what stands over and under its
+/// own `rect`. Each comes with what is `scrolled` past that end, the offset and its reach, so a list
+/// at rest on an end is sharp there. They start a run-up inside `rect`, at most `soft` px, which is
+/// as deep as leaves the row in focus whole. `there` is how strong the card stands.
+pub(crate) fn end_trays(
+    canvas: &Canvas,
+    ui: &Frame,
+    card: &RRect,
+    rect: Rect,
+    scrolled: (f32, f32),
+    (soft, there): (f32, f32),
+    k: f64,
+) {
+    let lead = soft
+        .min((TRAY_LEAD * k) as f32)
+        .clamp(1.0, (rect.height() / 2.0).max(1.0));
+    let strength = |past: f32| (past / lead).clamp(0.0, 1.0) * there;
+    let (offset, max) = scrolled;
+    let (all, on) = (card.rect(), Some(card));
+    let top = Rect::from_ltrb(all.left, all.top, all.right, rect.top + lead);
+    let foot = Rect::from_ltrb(all.left, rect.bottom - lead, all.right, all.bottom);
+    tray_on(canvas, ui, on, top, Toward::Top, k, strength(offset));
+    tray_on(
+        canvas,
+        ui,
+        on,
+        foot,
+        Toward::Bottom,
+        k,
+        strength(max - offset),
+    );
 }
 
 /// A tray's ramp over `rect`.
@@ -224,164 +275,39 @@ fn tray_band(rect: Rect, toward: Toward, k: f64) -> crate::blur::Band {
         edge,
         clear,
         sigma: (TRAY_SIGMA * k) as f32,
-        over: (TRAY_OVERHANG * k) as f32,
+        over: 0.0,
     }
+    .ramped((TRAY_RAMP * k) as f32)
 }
 
-/// The band at a screen's foot, on the shell's bottom tray: a focused title with its
-/// provenance, or one detail line led by a mark. The shell's tray reaches in by the band's
-/// height ([`crate::screens::Screen::foot`]), so one tray serves every screen.
-#[derive(Default)]
-pub struct Foot<'a> {
-    /// Centred, bold: the focused game.
-    pub title: Option<&'a str>,
-    /// Under the title, as written: where it comes from.
-    pub subtitle: Option<&'a str>,
-    /// A short note on the leading margin, on the subtitle's line.
-    pub note: Option<&'a str>,
-    /// One explainer line at the band's top.
-    pub detail: Option<&'a str>,
-    /// Icon name leading `detail`.
-    pub mark: Option<&'a str>,
-    /// A scrim deepening toward the foot: posters are too bright for white on blur alone.
-    pub deep: bool,
-}
-
-/// Band heights, design units: a title with its line, or one detail line.
-pub const FOOT_TITLE_H: f64 = 66.0;
+/// The height of the line at a screen's foot, design units, and where its words start in it.
 pub const FOOT_DETAIL_H: f64 = 34.0;
+const FOOT_DETAIL_TOP: f64 = 6.0;
 /// A tray's run-up into rows that bleed under pinned text, design units: the ramp starts
 /// this far before the text, which then sits at 40 % of full blur or more.
-pub const TRAY_LEAD: f64 = 30.0;
-/// The detail line's top, in from its band's.
-const FOOT_DETAIL_TOP: f64 = 6.0;
-/// The detail's words start this far in when a mark leads them.
-const FOOT_MARK_LEAD: f64 = 22.0;
+pub const TRAY_LEAD: f64 = 36.0;
 
-impl Foot<'_> {
-    /// Over `band`, the tray already under it; the detail runs from `left` to `right`. On a remote,
-    /// which has no hint bar, it leaves for a toast as that does ([`Frame::foot`]).
-    pub fn paint(
-        &self,
-        canvas: &Canvas,
-        ui: &Frame,
-        fonts: &Fonts,
-        band: Rect,
-        across: (f64, f64),
-        k: f64,
-    ) {
-        let leaves = ui.foot < 1.0 && ui.glyphs == crate::glyphs::GlyphStyle::Remote;
-        if leaves {
-            crate::theme::save_layer_alpha(canvas, None, ui.foot);
-        }
-        self.words(canvas, ui, fonts, band, across, k);
-        if leaves {
-            canvas.restore();
-        }
+/// The line at a screen's foot, `words` over `band` from `left` to `right`, with the shell's tray
+/// already under it. On a remote, which has no hint bar, it leaves for a toast as that does
+/// ([`Frame::foot`]).
+pub(crate) fn foot_line(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    band: Rect,
+    (left, right): (f64, f64),
+    words: &str,
+    k: f64,
+) {
+    let leaves = ui.foot < 1.0 && ui.glyphs == crate::glyphs::GlyphStyle::Remote;
+    if leaves {
+        crate::theme::save_layer_alpha(canvas, None, ui.foot);
     }
-
-    fn words(
-        &self,
-        canvas: &Canvas,
-        ui: &Frame,
-        fonts: &Fonts,
-        band: Rect,
-        (left, right): (f64, f64),
-        k: f64,
-    ) {
-        if self.deep {
-            let clip = canvas.local_clip_bounds().unwrap_or(band);
-            let back = Rect::from_ltrb(
-                clip.left.min(band.left),
-                band.top,
-                clip.right.max(band.right),
-                clip.bottom.max(band.bottom),
-            );
-            let deep = band.top + (FOOT_TITLE_H * 0.45 * k) as f32;
-            let colors = [ui.shade(0.0), ui.shade(0.42)];
-            let mut scrim = crate::theme::shaded();
-            scrim.set_shader(skia_safe::gradient::shaders::linear_gradient(
-                (
-                    skia_safe::Point::new(band.left, band.top),
-                    skia_safe::Point::new(band.left, deep),
-                ),
-                &skia_safe::gradient::Gradient::new(
-                    skia_safe::gradient::Colors::new_evenly_spaced(
-                        &colors,
-                        skia_safe::TileMode::Clamp,
-                        None,
-                    ),
-                    skia_safe::gradient::Interpolation::default(),
-                ),
-                None,
-            ));
-            canvas.draw_rect(back, &scrim);
-        }
-        let cx = f64::from(band.center_x());
-        let max_w = f64::from(band.width()) - 2.0 * ui.edge(k);
-        let third = ui.ink(Tone::THIRD);
-        if let Some(title) = self.title {
-            let words = fonts.at(Type::SECTION, k);
-            let tw = f64::from(words.measure(title)).min(max_w);
-            let base = f64::from(band.top) + 32.0 * k;
-            words.draw_clipped(
-                canvas,
-                title,
-                cx - tw / 2.0,
-                base,
-                ui.ink(Tone::FULL),
-                max_w,
-            );
-        }
-        let base = f64::from(band.top) + 53.0 * k;
-        if let Some(note) = self.note {
-            let x = f64::from(band.left) + ui.edge(k);
-            fonts
-                .at(Type::FINE, k)
-                .draw_clipped(canvas, note, x, base, third, max_w / 3.0);
-        }
-        if let Some(sub) = self.subtitle {
-            let words = fonts.at(Type::BADGE, k);
-            let tw = f64::from(words.measure(sub));
-            words.draw(canvas, sub, cx - tw / 2.0, base, third);
-        }
-        if let Some(detail) = self.detail.filter(|d| !d.is_empty()) {
-            let top = f64::from(band.top) + FOOT_DETAIL_TOP * k;
-            let mark = self.mark.and_then(crate::icons::by_name);
-            let lead = self.mark_lead(k);
-            let ink = third;
-            let (x, w) = (left + lead, right - left - lead);
-            fonts
-                .at(Type::CAPTION, k)
-                .leading(canvas, detail, ink, x, top, w);
-            if let Some(mark) = mark {
-                let (cx, cy) = ((left + 7.0 * k) as f32, (top + 8.0 * k) as f32);
-                crate::icons::draw_icon(canvas, mark, cx, cy, (14.0 * k) as f32, k as f32, ink);
-            }
-        }
-    }
-
-    /// The band [`paint`](Self::paint) takes for the detail across `left..right`, px: one
-    /// line's band, and a line more for each line the detail wraps onto.
-    pub fn detail_band(&self, ui: &Frame, fonts: &Fonts, (left, right): (f64, f64), k: f64) -> f64 {
-        let band = FOOT_DETAIL_H * k;
-        let Some(detail) = self.detail.filter(|d| !d.is_empty()) else {
-            return band;
-        };
-        let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
-        let w = right - left - self.mark_lead(k);
-        let first = detail.chars().next().map_or(0, char::len_utf8);
-        let all = words.leading_height(detail, ink, w);
-        let line = words.leading_height(&detail[..first], ink, w);
-        band + (all - line).max(0.0)
-    }
-
-    /// Where the detail's words start after its mark, px.
-    fn mark_lead(&self, k: f64) -> f64 {
-        match self.mark.and_then(crate::icons::by_name) {
-            Some(_) => FOOT_MARK_LEAD * k,
-            None => 0.0,
-        }
+    let top = f64::from(band.top) + FOOT_DETAIL_TOP * k;
+    let (font, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
+    font.leading(canvas, words, ink, left, top, right - left);
+    if leaves {
+        canvas.restore();
     }
 }
 
@@ -393,9 +319,6 @@ pub const ROW_MAX_W: f64 = 620.0;
 /// The least height a list keeps when a tray takes the screen's foot, dp: two rows and the
 /// gap between them.
 pub const LIST_FLOOR: f64 = 2.0 * ROW_H + space::ROW_GAP;
-/// Air over a form's blurb, and between it and the first row, dp: the plate's outset and then some.
-pub(crate) const BLURB_TOP: f64 = 2.0;
-pub(crate) const BLURB_GAP: f64 = 20.0;
 
 /// The gutter a status dot takes at the end of every row's value field, when any row has one.
 pub(crate) fn dot_gutter(rows: &[RowSpec], k: f64) -> f64 {
@@ -458,10 +381,10 @@ pub fn soft_scroll(
     paint: impl FnOnce(),
 ) {
     let soft = (SOFT_EDGE * k) as f32;
-    soft_scroll_by(canvas, ui, view, rect, scrolled, soft, k, paint);
+    soft_scroll_by(canvas, ui, view, rect, scrolled, (soft, 1.0), k, paint);
 }
 
-/// [`soft_scroll`] with edges `soft` px deep.
+/// [`soft_scroll`] with edges `soft` px deep, whose blur has the strength `blurs`, 0–1.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn soft_scroll_by(
     canvas: &Canvas,
@@ -469,7 +392,7 @@ pub(crate) fn soft_scroll_by(
     view: Rect,
     rect: Rect,
     (offset, max): (f32, f32),
-    soft: f32,
+    (soft, blurs): (f32, f32),
     k: f64,
     paint: impl FnOnce(),
 ) {
@@ -489,7 +412,8 @@ pub(crate) fn soft_scroll_by(
     }
     paint();
     if edged {
-        soft_edges(canvas, ui, (layer, view), rect, soft, (above, below), k);
+        let depth = (soft, blurs);
+        soft_edges(canvas, ui, (layer, view), rect, depth, (above, below), k);
     }
 }
 
@@ -562,7 +486,7 @@ fn fade_mask(
     depth: f32,
     strength: (f32, f32),
 ) -> skia_safe::Paint {
-    use skia_safe::{colors::BLACK, gradient, BlendMode, Point, TileMode};
+    use skia_safe::{colors::BLACK, BlendMode, Point, TileMode};
     let (start, end) = strength;
     let alpha = |a: f32| Color4f { a, ..BLACK };
     let edge = (depth / (to - from).max(1.0)).min(0.5);
@@ -596,7 +520,7 @@ fn soft_edges(
     ui: &Frame,
     (layer, view): (Rect, Rect),
     rect: Rect,
-    depth: f32,
+    (depth, blurs): (f32, f32),
     strength: (f32, f32),
     k: f64,
 ) {
@@ -609,9 +533,12 @@ fn soft_edges(
     let blur = |band: Rect, toward: Toward, strength: f32| {
         let edge = Rect::from_ltrb(l, band.top.max(rect.top), r, band.bottom.min(rect.bottom));
         let mut b = tray_band(edge, toward, k);
-        b.sigma *= strength;
+        b.sigma *= strength * blurs;
         crate::blur::backdrop(canvas, ui, band, b);
     };
+    if blurs <= 0.0 {
+        return;
+    }
     if top > 0.0 {
         let band = Rect::from_ltrb(l, view.top, r, rect.top + depth);
         blur(band, Toward::Top, top);
@@ -832,7 +759,7 @@ impl RowLook<'_> {
     fn state_left(&self, fonts: &Fonts, row: &RowSpec, x0: f64, row_w: f64, k: f64) -> Option<f64> {
         let value = row.value.as_deref().filter(|_| !is_reason(row))?;
         if let Control::Toggle(_) = row.control {
-            return Some(x0 + row_w - 16.0 * k - super::switch::SWITCH_W * k);
+            return Some(x0 + row_w - 16.0 * k - crate::theme::size::SWITCH_W * k);
         }
         let (val_right, cap) = value_field(row, x0, row_w, k);
         let words = fonts.at(Type::VALUE, k);
@@ -884,8 +811,10 @@ impl RowLook<'_> {
         }
         let vcolor = if row.danger {
             crate::theme::ERROR
-        } else if (row.value_dim && preedit.is_empty()) || !row.enabled {
+        } else if !row.enabled {
             ui.ink(Tone::OFF)
+        } else if row.value_dim && preedit.is_empty() {
+            ui.ink(Tone::THIRD)
         } else if f > 0.5 {
             ui.ink(Tone::FULL)
         } else {
@@ -1192,10 +1121,19 @@ mod tests {
                 let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
                 let canvas = surface.canvas();
                 canvas.clear(Color4f::new(0.13, 0.11, 0.42, 1.0));
-                soft_scroll_by(canvas, ui, rect, rect, (0.0, 100.0), depth, 1.0, || {
-                    let ink = Color4f::new(1.0, 1.0, 1.0, 1.0);
-                    words.draw(canvas, text, 20.0, f64::from(base), ink);
-                });
+                soft_scroll_by(
+                    canvas,
+                    ui,
+                    rect,
+                    rect,
+                    (0.0, 100.0),
+                    (depth, 1.0),
+                    1.0,
+                    || {
+                        let ink = Color4f::new(1.0, 1.0, 1.0, 1.0);
+                        words.draw(canvas, text, 20.0, f64::from(base), ink);
+                    },
+                );
                 set_style_override(None);
                 read_back(&mut surface, w, h)
             };

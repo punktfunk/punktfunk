@@ -86,6 +86,25 @@ public final class SessionAudio: @unchecked Sendable {
     /// audio deactivated). stop() enqueues its deactivate promptly so it lands before the next
     /// session's activate.
     private static let sessionQueue = DispatchQueue(label: "io.unom.punktfunk.audio.session")
+
+    /// For the console's menu sounds, before the first stream: they play beside other apps'
+    /// audio and follow the silent switch. A stream sets its own category, and `stop` this one
+    /// again.
+    static func standBy() {
+        sessionQueue.async {
+            // Untouched so far. Any other category is a stream's.
+            if AVAudioSession.sharedInstance().category == .soloAmbient { mixQuietly() }
+        }
+    }
+
+    /// Runs on `sessionQueue`.
+    private static func mixQuietly() {
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.ambient)
+        } catch {
+            log.warning("AVAudioSession took no ambient category: \(error.localizedDescription)")
+        }
+    }
     #endif
     #if !os(macOS)
     /// The audio session's observers: route change, media-services reset, interruption (see
@@ -540,6 +559,7 @@ public final class SessionAudio: @unchecked Sendable {
             } catch {
                 log.warning("AVAudioSession deactivation failed: \(error.localizedDescription)")
             }
+            Self.mixQuietly()
         }
         #endif
         if wasDraining {

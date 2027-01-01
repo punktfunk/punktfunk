@@ -1075,6 +1075,15 @@ impl Sink for AscSink {
         self.store.reset_cadence();
     }
 
+    /// The next present votes the new rate on each layer.
+    fn follow_rate(&mut self, source_mhz: u32) {
+        let interval_ns = frame_interval_ns(source_mhz);
+        self.frame_rate = source_mhz as f32 / 1000.0;
+        self.store.frame_interval_ns = interval_ns;
+        self.slots.frame_interval_ns = interval_ns;
+        self.downrate.follow_rate(interval_ns);
+    }
+
     /// Drop every held image back to the reader pool before it goes away.
     fn release_all(&mut self, _codec: &MediaCodec) {
         self.release_held();

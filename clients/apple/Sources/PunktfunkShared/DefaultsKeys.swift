@@ -31,6 +31,10 @@ public enum DefaultsKey {
     /// before encoding (`RenderScale`). Clamped even + to the codec's max dimension at connect.
     /// Applies to the fixed mode and the match-window path.
     public static let renderScale = "punktfunk.renderScale"
+    /// Upscale a stream smaller than the screen with Apple's scalers instead of the presenter's
+    /// shader (`MetalVideoPresenter.upscaling`). Off by default: it costs GPU time. The
+    /// cross-client `upscale` key; read as a stream starts, and the host never hears of it.
+    public static let upscale = "punktfunk.upscale"
     /// How a frame whose shape differs from the view fills it: a `VideoFit` raw value, `"fit"`
     /// (default, bars), `"crop"` or `"stretch"`. The cross-client `video_fit` key.
     public static let videoFit = "punktfunk.videoFit"
@@ -60,25 +64,6 @@ public enum DefaultsKey {
     /// shortcuts and the escape chord, but sends nothing, so no arrival reaches the host and no
     /// virtual pad is built.
     public static let gamepadForwarding = "punktfunk.gamepadForwarding"
-    /// Steam Controller 2 as-is passthrough: capture of a real SC2 → the host's virtual
-    /// 28DE:1302, which the host's Steam drives directly. Two transports — CoreBluetooth against
-    /// a paired pad's vendor GATT service (every platform), and raw USB HID against a wired pad
-    /// or a Puck dongle (macOS only, `Sc2UsbLink`; apps elsewhere get no IOKit HID).
-    /// Apple-only: the catalogue's `sc2_capture` names `apple`, and the console document files
-    /// it as `android.sc2_capture` (`ConsoleSettings`). Read at connect, as `settings.sc2Capture`,
-    /// beside `gamepadForwarding`: both must be on for `SessionModel` to build an `Sc2Capture`.
-    /// On iOS and visionOS it is ALSO read app-lifetime, by `GamepadManager`: the same pad
-    /// navigates the gamepad UI through `Sc2MenuPad` (`gamepadUIEnabled` gates that half).
-    ///
-    /// ⚠ The DEFAULT is off, unlike Android, which captures whenever pad forwarding is on and a
-    /// pad is present: engaging this on Apple costs a permission question. While it is on, iOS
-    /// asks for CoreBluetooth at launch, where the menu pad acquires. The Mac is no cheaper —
-    /// `Sc2Capture` takes USB only when a pad is attached right now, so a padless Mac falls back
-    /// to the radio and is asked for Bluetooth, and the USB path asks for Input Monitoring (the
-    /// controller interface carries the lizard keyboard collection). Android asks only when a
-    /// pad is present, so it can capture by default and cost nothing without one. Do not align
-    /// the platforms without moving the prompt.
-    public static let sc2Capture = "punktfunk.sc2Capture"
     /// Where a controller's SYSTEM buttons (guide + the share/QAM misc) land while streaming:
     /// `"auto"` | `"forward"` | `"local"` — the cross-client `system_buttons` key. Auto
     /// forwards on every Apple platform: the local Game Overlay is the OS's business (and on
@@ -300,6 +285,8 @@ public enum DefaultsKey {
     public static let exitHint = "punktfunk.exitHint"
     /// The player answered the macOS 26 variable-refresh stutter notice with "Don't warn again".
     public static let vrrWarningMuted = "punktfunk.vrrWarningMuted"
+    /// The person answered the Mac's notice about pasting the host's files with "Don't warn again".
+    public static let filesOffMuted = "punktfunk.filesOffMuted"
     /// macOS: this Mac has seen a PS VR2, so hosts offer Start in VR with the headset off too. An
     /// observation, not a setting: `VrStreamDriver` writes it and nothing resets it by hand.
     public static let vrHeadsetSeen = "punktfunk.vrHeadsetSeen"
@@ -330,6 +317,8 @@ public enum DefaultsKey {
     /// stream preset. An unknown value reads as the default: a newer client may have shipped a
     /// palette this build doesn't know.
     public static let uiPalette = "punktfunk.uiPalette"
+    /// The console's sound font — the cross-client `menu_sounds` key. Only the console reads it.
+    public static let menuSounds = "punktfunk.menuSounds"
     /// The cross-client `pad_rumble` key. Off, the host's rumble never reaches a controller or
     /// this device's own motor, and the console plays no menu pulses. On by default;
     /// `GamepadFeedback` and `VrStreamSession` read it per command, so a change lands mid-stream.
@@ -384,6 +373,7 @@ public enum SettingDefault {
     /// PyroWave quality, bits per pixel; the host's own default.
     public static let pyrowaveBpp = 1.6
     public static let renderScale = 1.0
+    public static let upscale = false
     public static let videoFit = VideoFit.fit.rawValue
     public static let screens = "this"
     public static let codec = "auto"
@@ -404,7 +394,6 @@ public enum SettingDefault {
     public static let inhibitShortcuts = true
     public static let gamepadType = 0
     public static let gamepadForwarding = true
-    public static let sc2Capture = false
     public static let systemButtons = "auto"
     public static let guideGesture = "auto"
     public static let statsVerbosity = "normal"
@@ -426,6 +415,7 @@ public enum SettingDefault {
     public static let advancedStats = false
     public static let fullscreenAlways = false
     public static let uiPalette = "violet"
+    public static let menuSounds = "original"
     public static let librarySort = ""
     public static let librarySections = ""
     public static let startIn = StartIn.hosts.stored
@@ -437,6 +427,7 @@ public enum SettingDefault {
     public static let statsScalePct = 100
     public static let exitHint = true
     public static let vrrWarningMuted = false
+    public static let filesOffMuted = false
     public static let showAdvanced = false
     public static let hostSort = HostSort.added.rawValue
     public static let hostGrouping = HostGrouping.none.rawValue
@@ -450,10 +441,11 @@ public enum SettingDefault {
     /// place, the muted VRR notice and the seen headset are records and stay.
     public static let resetKeys: [String] = [
         DefaultsKey.streamWidth, DefaultsKey.streamHeight, DefaultsKey.streamHz,
-        DefaultsKey.matchWindow, DefaultsKey.renderScale, DefaultsKey.videoFit,
+        DefaultsKey.matchWindow, DefaultsKey.renderScale, DefaultsKey.upscale,
+        DefaultsKey.videoFit,
         DefaultsKey.screens, DefaultsKey.compositor, DefaultsKey.gamepadType,
-        DefaultsKey.gamepadForwarding, DefaultsKey.sc2Capture,
-        DefaultsKey.systemButtons, DefaultsKey.guideGesture, DefaultsKey.bitrateKbps,
+        DefaultsKey.gamepadForwarding, DefaultsKey.systemButtons,
+        DefaultsKey.guideGesture, DefaultsKey.bitrateKbps,
         DefaultsKey.audioChannels, DefaultsKey.audioFormat, DefaultsKey.codec,
         DefaultsKey.pyrowaveBpp, DefaultsKey.micEnabled, DefaultsKey.spatialAudio,
         DefaultsKey.screen, DefaultsKey.echoCancel, DefaultsKey.audioOutput,
@@ -471,7 +463,8 @@ public enum SettingDefault {
         DefaultsKey.hudEnabled, DefaultsKey.statsVerbosity, DefaultsKey.hudPlacement,
         DefaultsKey.statsScalePct, DefaultsKey.exitHint, DefaultsKey.showAdvanced,
         DefaultsKey.advancedStats, DefaultsKey.gamepadUIEnabled, DefaultsKey.gamepadUIMode,
-        DefaultsKey.uiPalette, DefaultsKey.padRumble, DefaultsKey.keepAwake,
+        DefaultsKey.uiPalette, DefaultsKey.menuSounds, DefaultsKey.padRumble,
+        DefaultsKey.keepAwake,
         DefaultsKey.rumbleOnDevice, DefaultsKey.gyroFromDevice, DefaultsKey.autoWake,
         DefaultsKey.backgroundKeepAlive, DefaultsKey.backgroundTimeoutMinutes,
         DefaultsKey.vrShareGaze, DefaultsKey.vrGazeAsked,
@@ -492,7 +485,7 @@ extension Notification.Name {
     public static let punktfunkReleaseCapture = Notification.Name("io.unom.punktfunk.release-capture")
     /// A quick action only the stream view can run, from the dial or a shortcut: `object` is the
     /// session's connection, `userInfo["slot"]` the slot id (`release_input`, `mouse_mode`,
-    /// `minimize`).
+    /// `minimize`). `touch_mode` says the ring switched the touch mode.
     public static let punktfunkStreamSlot = Notification.Name("io.unom.punktfunk.stream-slot")
     /// The quick-action ring's Keyboard slot: show the stream view's soft keyboard, or hide it (iOS).
     public static let punktfunkToggleSoftKeyboard = Notification.Name("io.unom.punktfunk.toggle-soft-keyboard")

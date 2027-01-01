@@ -55,6 +55,55 @@ public enum NativeDisplay {
     }
     #endif
 
+    #if os(macOS)
+    /// The app's window. A sheet or alert over it is key, never main.
+    public static var window: NSWindow? { NSApp.mainWindow ?? NSApp.keyWindow }
+    #endif
+
+    /// The pixels the app's window gives a stream's picture, where Match window starts one: the
+    /// screen's own under `fullscreen`, a phone's in landscape, as a stream turns it
+    /// (`LandscapeLock`). nil without a window to match, with the picture on a monitor, and on an
+    /// iPad or phone whose window fills its screen: that one starts at the native mode, in
+    /// landscape, since a host that keeps its mode would hold an upright start for good.
+    public static func windowPixels(fullscreen: Bool) -> (width: Int, height: Int)? {
+        #if os(macOS)
+        guard let window, let screen = window.screen ?? NSScreen.main,
+            let content = window.contentView
+        else { return nil }
+        if fullscreen || window.styleMask.contains(.fullScreen) {
+            let native = mode(on: screen)
+            return (native.width, native.height)
+        }
+        return pixels(content.bounds.size, scale: screen.panelScale)
+        #elseif os(tvOS)
+        return nil
+        #else
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.filter { $0.session.role == .windowApplication }.flatMap(\.windows)
+        guard let window = windows.first(where: \.isKeyWindow) else { return nil }
+        #if os(visionOS)
+        let scale = window.traitCollection.displayScale
+        return pixels(window.bounds.size, scale: scale > 0 ? scale : 2)
+        #else
+        guard ExternalDisplay.shared.screen == nil, let scene = window.windowScene,
+            window.bounds.size != scene.screen.bounds.size
+        else { return nil }
+        return pixels(
+            window.bounds.size, scale: scene.screen.nativeScale,
+            landscape: LandscapeLock.isPhone(scene))
+        #endif
+        #endif
+    }
+
+    /// `points` in whole pixels, the longer side across with `landscape`.
+    static func pixels(
+        _ points: CGSize, scale: Double, landscape: Bool = false
+    ) -> (width: Int, height: Int) {
+        let (w, h) = (
+            Int((points.width * scale).rounded()), Int((points.height * scale).rounded()))
+        return landscape ? (max(w, h), min(w, h)) : (w, h)
+    }
+
     /// How long a session keeps the mode of a screen that went away, in seconds. A display that
     /// changes its own mode leaves and comes back inside it, and the host then switches once.
     public static let lossHold: TimeInterval = 3

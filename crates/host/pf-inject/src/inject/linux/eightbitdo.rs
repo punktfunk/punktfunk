@@ -131,7 +131,7 @@ impl PadProto for EightBitDoProto {
         }
     }
 
-    fn report_period(&self) -> Option<Duration> {
+    fn report_period(&self, _pad: &Self::Pad, _st: &Self::State) -> Option<Duration> {
         self.model.report_period()
     }
 }

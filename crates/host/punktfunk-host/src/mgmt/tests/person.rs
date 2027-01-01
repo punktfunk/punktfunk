@@ -1,7 +1,7 @@
 //! The person lane: what a device on a locked profile's list may change of that profile, and
 //! what every other caller of those routes gets.
 
-use super::profile_view::{profiles, profiles_state, write_fixture, OWNER, SEAT_P, SHARER};
+use super::profile_view::{profiles, profiles_state, write_fixture, OWNER, SEAT, SEAT_P, SHARER};
 use super::*;
 use crate::mgmt::person::person_route;
 use std::collections::BTreeMap;
@@ -85,7 +85,8 @@ pub(super) async fn as_device(
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-/// Every file under `dir`, by its path there.
+/// Every file under `dir`, by its path there, less the first-seen times: listing the library
+/// writes those, so a refused request that lists it does too.
 pub(super) fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -94,7 +95,7 @@ pub(super) fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 todo.push(path);
-            } else {
+            } else if !path.ends_with("title-first-seen.json") {
                 let bytes = std::fs::read(&path).unwrap();
                 out.insert(path.strip_prefix(dir).unwrap().to_path_buf(), bytes);
             }
@@ -106,6 +107,11 @@ pub(super) fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 /// The box of `profile_view` with [`SEAT_P`] locked to [`LISTED`], and both devices paired.
 pub(super) fn locked_box(dir: &Path) -> (Router, Arc<crate::profiles::Profiles>) {
     write_fixture(dir);
+    let row = serde_json::json!({
+        "id": SEAT, "name": "Kid", "account": "kid",
+        "display_slot": 12, "native_port": 9778, "mgmt_port": 47991,
+    });
+    *crate::seats::LISTED.lock().unwrap() = vec![serde_json::from_value(row).unwrap()];
     let state = profiles_state(dir, profiles());
     let store = state.profiles.get().unwrap().clone();
     add(&store, SEAT_P, LISTED);

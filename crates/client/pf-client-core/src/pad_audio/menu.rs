@@ -26,8 +26,8 @@ const USB_CHUNK: Duration = Duration::from_millis(5);
 const USB_START: Duration = Duration::from_secs(3);
 /// A writer this far behind starts its clock again instead of catching up.
 const USB_CATCH_UP: Duration = Duration::from_millis(100);
-/// Refused Bluetooth writes in a row that mean the pad is gone.
-const BT_MAX_REFUSED: u32 = 3;
+/// Refused Bluetooth writes in a row, about half a second, that mean the pad is gone.
+const BT_MAX_REFUSED: u32 = 48;
 
 pub(crate) struct CuePort {
     /// A cue and the speaker's gain for it, 0 with the speaker off.
@@ -104,10 +104,6 @@ impl CuePcm {
         CuePcm { quad, at: 0 }
     }
 
-    fn over(&self) -> bool {
-        self.at >= self.quad.len()
-    }
-
     /// The next samples into `out`, silence once the cue is over.
     fn fill(&mut self, out: &mut [f32]) {
         let left = &self.quad[self.at..];
@@ -165,7 +161,9 @@ fn play_usb(
     Ok(())
 }
 
-/// Nothing is written between cues, which spares the pad's battery.
+/// Reports flow without a pause from the first cue on, silent between cues, as a stream's do: the
+/// pad plays from a buffer, which the two or three reports of one cue may not fill. Each report
+/// mutes the pad's motors, so none goes out while the cue before the first may still play there.
 fn play_bluetooth(
     rx: &Receiver<(Feel, f32)>,
     state: &Mutex<PortState>,
@@ -174,27 +172,38 @@ fn play_bluetooth(
     let dev = Dev::open(hid_path)
         .ok_or_else(|| anyhow!("open pad hid node {hid_path}: {}", sdl3::get_error()))?;
     let mut reports = BtEncoder::new().context("pad speaker opus encoder")?;
-    let mut quad = [0f32; BT_BLOCK_FRAMES * PAD_CHANNELS];
-    set(state, PortState::Open);
     let mut refused = 0;
-    while let Ok(cue) = rx.recv() {
-        let mut playing = CuePcm::new(cue);
-        let mut due = Instant::now();
-        while !playing.over() {
-            playing.fill(&mut quad);
-            let report = reports.report(&quad, None).context("encode pad speaker")?;
-            refused = match dev.write(HID_RAW_OUTPUT, &report) < 0 {
-                true => refused + 1,
-                false => 0,
-            };
-            if refused >= BT_MAX_REFUSED {
-                bail!("pad refused {refused} reports: {}", sdl3::get_error());
-            }
-            due += BT_REPORT_PERIOD;
-            if !wait(rx, due, &mut playing) {
-                return Ok(());
-            }
+    set(state, PortState::Open);
+    flow(rx, BT_REPORT_PERIOD, |quad| {
+        let report = reports.report(quad, None).context("encode pad speaker")?;
+        refused = match dev.write(HID_RAW_OUTPUT, &report) < 0 {
+            true => refused + 1,
+            false => 0,
+        };
+        if refused >= BT_MAX_REFUSED {
+            bail!("pad refused {refused} reports: {}", sdl3::get_error());
         }
+        Ok(())
+    })
+}
+
+/// Writes one Bluetooth report's worth of samples each `period`, from the first cue until the
+/// port is dropped or a write fails. A late write moves the clock; none is made up for.
+fn flow(
+    rx: &Receiver<(Feel, f32)>,
+    period: Duration,
+    mut write: impl FnMut(&[f32]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let Ok(first) = rx.recv() else {
+        return Ok(());
+    };
+    let mut playing = CuePcm::new(first);
+    let mut quad = [0f32; BT_BLOCK_FRAMES * PAD_CHANNELS];
+    let mut due = Instant::now();
+    while wait(rx, due, &mut playing) {
+        playing.fill(&mut quad);
+        write(&quad)?;
+        due = (due + period).max(Instant::now());
     }
     Ok(())
 }
@@ -233,13 +242,42 @@ mod tests {
         let mut cue = CuePcm::new((Feel::pad(MenuPulse::Move), 1.0));
         let want = cue.quad.clone();
         let mut got = Vec::new();
-        while !cue.over() {
+        while cue.at < cue.quad.len() {
             let mut chunk = [9.0; USB_CHUNK_FRAMES * PAD_CHANNELS];
             cue.fill(&mut chunk);
             got.extend(chunk);
         }
         assert_eq!(got[..want.len()], want);
         assert!(got[want.len()..].iter().all(|s| *s == 0.0));
+    }
+
+    /// Nothing is written before the first cue. Silent writes follow it, and a later cue plays
+    /// among them, until the port is dropped.
+    #[test]
+    fn bluetooth_writes_flow_between_cues() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (wrote, writes) = std::sync::mpsc::channel();
+        let port = std::thread::spawn(move || {
+            flow(&rx, Duration::from_millis(1), |quad| {
+                let _ = wrote.send(quad.iter().any(|s| *s != 0.0));
+                Ok(())
+            })
+        });
+        let next = || {
+            writes
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a write")
+        };
+        let quiet = writes.recv_timeout(Duration::from_millis(30));
+        assert_eq!(quiet, Err(RecvTimeoutError::Timeout));
+        for _ in 0..2 {
+            tx.send((Feel::pad(MenuPulse::Move), 1.0)).unwrap();
+            while !next() {}
+            while next() {}
+            assert!((0..20).all(|_| !next()), "silence flows on");
+        }
+        drop(tx);
+        assert!(port.join().unwrap().is_ok());
     }
 
     /// A cue moves the coils in its first report and leaves them at rest in its last.
@@ -249,7 +287,7 @@ mod tests {
         let mut cue = CuePcm::new((Feel::pad(MenuPulse::Confirm), 0.0));
         let mut quad = [0f32; BT_BLOCK_FRAMES * PAD_CHANNELS];
         let mut coils = Vec::new();
-        while !cue.over() {
+        while cue.at < cue.quad.len() {
             cue.fill(&mut quad);
             let report = reports.report(&quad, None).expect("report");
             // After the header and the state block, each with its two-byte head.

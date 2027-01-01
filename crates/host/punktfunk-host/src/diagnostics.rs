@@ -31,6 +31,7 @@ pub mod ids {
     pub const PAD_AUDIO: &str = "pad_audio";
     pub const PAD_DRIVER: &str = "pad_driver";
     pub const ENCODER_SHARING: &str = "encoder_sharing";
+    pub const OUTGOING_PACKETS: &str = "outgoing_packets";
     pub const GPU_FIRMWARE: &str = "gpu_firmware";
     pub const SESSION_GPU: &str = "session_gpu";
     pub const PLUGIN_SANDBOX: &str = "plugin_sandbox";
@@ -38,6 +39,7 @@ pub mod ids {
     pub const SCREEN_RECORDING: &str = "screen_recording";
     pub const INPUT_CONTROL: &str = "input_control";
     pub const VIRTUAL_CONTROLLERS: &str = "virtual_controllers";
+    pub const LOCAL_NETWORK: &str = "local_network";
 }
 
 /// Probe result. `Inapplicable` is not `Ok`: "never on this box" and "works here" are different
@@ -582,11 +584,13 @@ mod tests {
             ids::OMARCHY_UPDATES,
             ids::VDISPLAY_DRIVER,
             ids::ENCODER_SHARING,
+            ids::OUTGOING_PACKETS,
             ids::GPU_FIRMWARE,
             ids::SESSION_GPU,
             ids::SCREEN_RECORDING,
             ids::INPUT_CONTROL,
             ids::VIRTUAL_CONTROLLERS,
+            ids::LOCAL_NETWORK,
         ] {
             assert!(
                 ids.iter().any(|i| i == expected),

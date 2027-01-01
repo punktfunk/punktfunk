@@ -3,7 +3,7 @@
 //! After handshake the control stream stays open. This task is its sole writer:
 //! inbound client requests share a `select!` with outbound probe results, mode
 //! corrections, bitrate retargets, pipeline gaps, shard-payload changes, cursor
-//! shapes, clipboard offers, host load, and access updates. Validated changes go to the
+//! shapes, clipboard offers, dragged files, host load, and access updates. Validated changes go to the
 //! data-plane thread over the session's mpsc bridges.
 //!
 //! `run` is the `select!` over a `ControlTask`: one method per arm here, one per inbound
@@ -18,6 +18,7 @@
 //! Evidence: `design/shard-payload-reneg.md`, `design/per-client-access.md`,
 //! `design/clipboard-and-file-transfer.md`.
 
+mod drag;
 mod inbound;
 mod rate;
 
@@ -341,6 +342,8 @@ pub(super) struct Task {
     /// The host's load, for a client that shows it (`FEATURE_HOST_LOAD`). Holding a receiver is
     /// what keeps the host measuring.
     pub(super) load: Option<tokio::sync::watch::Receiver<Option<HostLoad>>>,
+    /// Both ends agreed on pauses of the video (`FEATURE_VIDEO_PAUSE`).
+    pub(super) takes_pause: bool,
     /// Named on the per-minute `link health` line, so a journal sorts by client.
     pub(super) peer: std::net::IpAddr,
     /// Which plane carries this session; named on grant-drop warnings.
@@ -471,6 +474,8 @@ struct ControlTask {
     closed: Closed,
     /// The compositor the stream runs on: the handshake's, then each [`LiveCaps`]'s.
     compositor: Option<crate::vdisplay::Compositor>,
+    /// The display it streams keeps its mode ([`LiveCaps::mode_fixed`]).
+    mode_fixed: bool,
     /// The client's clipboard ask while it wants sync on. Answered again as a clipboard comes
     /// and goes.
     clip_ask: Option<ClipControl>,
@@ -524,6 +529,8 @@ struct ControlTask {
     last_window: u32,
     last_ask: u32,
     retired: punktfunk_core::quic::v2::dgram::RetiredFeedback,
+    /// The device's open ask about a drag, with the covers over the screens.
+    drag: Option<drag::Drag>,
 }
 
 impl Task {
@@ -595,6 +602,7 @@ pub(super) async fn run(task: Task) {
                 c.on_clip_available(moved.is_ok()).await
             }
             caps = c.task.ends.caps_rx.recv(), if !c.closed.caps => c.on_caps(caps).await,
+            next = drag::next(&mut c.drag) => c.on_drag_next(next).await,
             retarget = c.task.ends.retarget_rx.recv() => c.on_retarget(retarget).await,
             gap = c.task.ends.gap_rx.recv() => c.on_gap(gap).await,
             line = next_told(&mut c.lines, c.line_at) => c.on_line(line).await,
@@ -643,6 +651,7 @@ impl ControlTask {
         ControlTask {
             closed: Closed::default(),
             compositor: task.terms.compositor,
+            mode_fixed: task.terms.caps.mode_fixed,
             clip_ask: None,
             denied: crate::session_status::GrantDrops::new(task.plane),
             held: task.terms.intent,
@@ -671,6 +680,7 @@ impl ControlTask {
             last_window: 0,
             last_ask: 0,
             retired: Default::default(),
+            drag: None,
             task,
         }
     }
@@ -1053,6 +1063,7 @@ impl ControlTask {
             self.closed.caps = true;
             return Ok(());
         };
+        self.mode_fixed = caps.mode_fixed;
         if caps.compositor != self.compositor {
             self.compositor = caps.compositor;
             let target = clip_target(caps.compositor, &self.task.gamescope_xwayland);
@@ -1184,6 +1195,18 @@ pub(super) fn held_after(
         return (held.delivered_at(d.delivered), asked_at);
     }
     (d.intent.delivered_at(d.delivered), None)
+}
+
+/// Effective clipboard policy for a session. Copied files stay on QUIC, so a browser gets the
+/// policy without them.
+fn session_clip_policy(policy: Option<u8>, is_web: bool) -> Option<u8> {
+    policy.map(|p| {
+        if is_web {
+            p & punktfunk_core::quic::CLIP_POLICY_TEXT
+        } else {
+            p
+        }
+    })
 }
 
 /// Operator policy (`None` = off), then CLIPBOARD grant (AND, never override),
@@ -2033,6 +2056,25 @@ pub(crate) mod tests {
         assert_eq!(
             resolve_clip_control(Some(both), true, true, ON),
             (true, both, CLIP_REASON_OK)
+        );
+        // Browser sessions mask out CLIP_POLICY_FILES: text works, files report NO_FILES.
+        assert_eq!(session_clip_policy(None, true), None);
+        assert_eq!(
+            session_clip_policy(Some(both), true),
+            Some(CLIP_POLICY_TEXT)
+        );
+        assert_eq!(session_clip_policy(Some(both), false), Some(both));
+        assert_eq!(
+            resolve_clip_control(
+                session_clip_policy(Some(both), true),
+                true,
+                true,
+                ClipControl {
+                    enabled: true,
+                    flags: CLIP_FLAG_FILES,
+                }
+            ),
+            (true, CLIP_POLICY_TEXT, CLIP_REASON_NO_FILES)
         );
     }
 

@@ -1,5 +1,5 @@
 {
-  "$comment": "Cross-language contract for the punktfunk:// grammar (design/client-deep-links.md §2). The Rust (crates/client/pf-client-core/src/deeplink.rs), Swift (PunktfunkShared/DeepLink.swift) and Kotlin parsers each run every case in their own test suite, so the three cannot drift into three different security postures. `expect` fields absent from a case must parse as absent; `emit` is the canonical URL the parsed link must serialise back to (note that pf:// never round-trips — it is an accepted input alias, never an output). `error` is the stable refusal code, not a message. `profile` is the pre-rename spelling of `preset`: it still parses (`preset` wins wherever it sits), and emitters write both so an older parser keeps the preset. `as` names the profile to play as (design/profiles-and-seats.md §10.2). `rollover`: cases for `pq`, the host's ML-DSA-87 certificate fingerprint beside `fp`, under the same rules; a parser that does not read `pq` yet skips this list. `invite`: the `invite` route, `punktfunk://invite/<code>?server=&pq=&name=`, where `code`, `server` and `pq` are all required, `pq` alone names the host, `fp` is ignored like any unknown parameter, `code` is the invite's secret (crates/core/pf-invite `parse_link_code`) and no parser logs or prints it; the Swift and Kotlin parsers do not read this route yet and skip this list. `for_host`: the link an emitter writes for a saved host (`host`) and a library id (`launch`); the desktop tile's id is no title, so its link is the host's.",
+  "$comment": "Contract for the punktfunk:// grammar (design/client-deep-links.md §2). One parser reads it, crates/client/pf-client-core/src/deeplink.rs, and the Apple and Android apps get its answer as JSON (`parse_json`): exactly the fields under `expect`, or `error`, the stable refusal code. Their suites read `expect` with the reader the app uses, so a field one side renames fails here. Swift and Kotlin write links themselves: `emit` is the canonical URL the parsed link must serialise back to (pf:// never round-trips: it is an accepted input alias, never an output). `profile` is the pre-rename spelling of `preset`: it still parses (`preset` wins wherever it sits), and emitters write both so an older parser keeps the preset. `as` names the profile to play as (design/profiles-and-seats.md §10.2). `rollover`: cases for `pq`, the host's ML-DSA-87 certificate fingerprint beside `fp`, under the same rules. `invite`: the `invite` route, `punktfunk://invite/<code>?server=&pq=&name=`, where `code`, `server` and `pq` are all required, `pq` alone names the host, `fp` is ignored like any unknown parameter, and `code` is the invite's secret (crates/core/pf-invite `parse_link_code`) that no parser logs or prints. `web`: an invite's web address, which every app reads as the invite. `for_host`: the link an emitter writes for a saved host (`host`) and a library id (`launch`); the desktop tile's id is no title, so its link is the host's.",
   "version": 2,
   "cases": [
     {
@@ -711,6 +711,174 @@
       "name": "invite-name-bad-escape",
       "url": "punktfunk://invite/0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=a%4",
       "error": "bad-escape"
+    }
+  ],
+  "web": [
+    {
+      "name": "web",
+      "url": "https://punktfunk.unom.io/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "expect": {
+        "route": "invite",
+        "code": "0123456789abcdefghjkmnpqrstvwxyz",
+        "server": "invite.example.net",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      }
+    },
+    {
+      "name": "web-slash",
+      "url": "https://punktfunk.unom.io/invite/#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "expect": {
+        "route": "invite",
+        "code": "0123456789abcdefghjkmnpqrstvwxyz",
+        "server": "invite.example.net",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      }
+    },
+    {
+      "name": "web-language",
+      "url": "https://punktfunk.unom.io/de/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "expect": {
+        "route": "invite",
+        "code": "0123456789abcdefghjkmnpqrstvwxyz",
+        "server": "invite.example.net",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      }
+    },
+    {
+      "name": "web-region",
+      "url": "https://punktfunk.unom.io/pt-BR/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "expect": {
+        "route": "invite",
+        "code": "0123456789abcdefghjkmnpqrstvwxyz",
+        "server": "invite.example.net",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      }
+    },
+    {
+      "name": "web-any-case",
+      "url": "HTTPS://Punktfunk.unom.io/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "expect": {
+        "route": "invite",
+        "code": "0123456789abcdefghjkmnpqrstvwxyz",
+        "server": "invite.example.net",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      }
+    },
+    {
+      "name": "web-query",
+      "url": "https://punktfunk.unom.io/invite?via=chat#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "expect": {
+        "route": "invite",
+        "code": "0123456789abcdefghjkmnpqrstvwxyz",
+        "server": "invite.example.net",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      }
+    },
+    {
+      "name": "web-no-invite",
+      "url": "https://punktfunk.unom.io/invite",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "web-empty-invite",
+      "url": "https://punktfunk.unom.io/invite#",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "web-cut-invite",
+      "url": "https://punktfunk.unom.io/invite#0123456789abcdefghjkmnpqrstvwxyz",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "web-other-route",
+      "url": "https://punktfunk.unom.io/invite#../connect/desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "web-http",
+      "url": "http://punktfunk.unom.io/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-other-host",
+      "url": "https://www.punktfunk.unom.io/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-longer-host",
+      "url": "https://punktfunk.unom.io.example.net/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-user-name",
+      "url": "https://punktfunk.unom.io@example.net/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-our-user-name",
+      "url": "https://a@punktfunk.unom.io/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-port",
+      "url": "https://punktfunk.unom.io:443/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-no-path",
+      "url": "https://punktfunk.unom.io#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-root",
+      "url": "https://punktfunk.unom.io/#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-language-root",
+      "url": "https://punktfunk.unom.io/en#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-longer-path",
+      "url": "https://punktfunk.unom.io/invites#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-path-case",
+      "url": "https://punktfunk.unom.io/Invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-docs",
+      "url": "https://punktfunk.unom.io/docs/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-two-languages",
+      "url": "https://punktfunk.unom.io/en/de/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-language-behind",
+      "url": "https://punktfunk.unom.io/invite/en#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-double-slash",
+      "url": "https://punktfunk.unom.io//invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
+    },
+    {
+      "name": "web-in-a-query",
+      "url": "https://example.net/?https://punktfunk.unom.io/invite#0123456789abcdefghjkmnpqrstvwxyz?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "not-our-scheme"
     }
   ],
   "for_host": [

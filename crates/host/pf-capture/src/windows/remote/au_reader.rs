@@ -84,7 +84,7 @@ impl<'a> AuView<'a> {
             reference_floor: u64_at(offset_of!(AuHeader, reference_floor)),
             confirmed: u64_at(offset_of!(AuHeader, confirmed)),
             reads_ack_cells: u32_at(offset_of!(AuHeader, reads_ack_cells)),
-            _reserved: [0; 4],
+            min_qp: u32_at(offset_of!(AuHeader, min_qp)),
         }
     }
 

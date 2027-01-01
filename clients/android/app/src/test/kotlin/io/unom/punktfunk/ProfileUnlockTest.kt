@@ -28,6 +28,7 @@ class ProfileUnlockTest {
     // The pinned box fingerprint, as `clients/shared/profile-unlock-vectors.json` has it: 32 × bb.
     private val hostFp = "bb".repeat(32)
     private val deviceFp = ByteArray(32) { 0xaa.toByte() }
+    private val mldsa87Fp = ByteArray(32) { 0xcc.toByte() }
     private val boxFp = ByteArray(32) { 0xbb.toByte() }
     private val vectorChallenge = ByteArray(32) { (it + 1).toByte() }
     private val vectorSeat = "0123456789abcdef0123456789abcdef"
@@ -213,14 +214,15 @@ class ProfileUnlockTest {
     @Test
     fun pending_on_an_unlock_dial_is_the_desktop_starting() {
         val unlocking = ConnectAttempt("Desk").apply { unlocking = "Ada" }
-        unlocking.hostPending()
+        unlocking.hostPending("AB12-CD34")
         assertEquals("Ada", unlocking.starting)
         assertFalse(unlocking.awaitingApproval)
         // The next dial starts plain again; a bare dial that is parked waits for approval.
         unlocking.unlocking = null
         assertNull(unlocking.starting)
-        unlocking.hostPending()
+        unlocking.hostPending("AB12-CD34")
         assertTrue(unlocking.awaitingApproval)
+        assertEquals("AB12-CD34", unlocking.code)
     }
 
     @Test
@@ -300,6 +302,38 @@ class ProfileUnlockTest {
         assertTrue(asked.single().pin)
     }
 
+    /** A proof carries the name the challenge gives this device, and a name that is not its own gets none. */
+    @Test
+    fun a_proof_is_signed_for_the_name_the_challenge_gives() = runBlocking<Unit> {
+        for ((named, signs) in listOf(null to deviceFp, deviceFp to deviceFp, mldsa87Fp to mldsa87Fp)) {
+            val keys = SoftKeys(biometric = true).apply { create(hostFp, "ada") }
+            val sent = mutableListOf<ByteArray>()
+            val host = Host(UnlockChallenge(vectorChallenge, null, "ada", named))
+            dialUnlocked(hooks(keys, host, ask = { error("no prompt") }), hostFp, row(UnlockNeed.PIN_KEY)) { u ->
+                sent += u!!.secret.copyOf()
+                HostServices.Cancelled
+            }
+            val verify = Signature.getInstance("SHA256withECDSA").apply { initVerify(keys.pair!!.public) }
+            verify.update(profileMessage(vectorChallenge, "ada", signs, boxFp))
+            assertTrue(verify.verify(sent.single()))
+        }
+        val keys = SoftKeys(biometric = true).apply { create(hostFp, "ada") }
+        val foreign = Host(UnlockChallenge(vectorChallenge, null, "ada", ByteArray(32) { 0xdd.toByte() }))
+        dialUnlocked(hooks(keys, foreign, ask = { null }), hostFp, row(UnlockNeed.PIN_KEY)) { error("dialed") }
+        assertTrue("no sheet for another device's challenge", foreign.sheets.isEmpty())
+    }
+
+    /** A certificate's name is the hash of what its PEM holds, whatever key it is for. */
+    @Test
+    fun a_certificates_fingerprint_needs_no_parser() {
+        val der = ByteArray(200) { it.toByte() }
+        val body = java.util.Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(der)
+        val pem = "-----BEGIN CERTIFICATE-----\n$body\n-----END CERTIFICATE-----\n"
+        assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(der), certFingerprint(pem))
+        assertNull(certFingerprint(""))
+        assertNull(certFingerprint("cert"))
+    }
+
     @Test
     fun the_host_asking_for_the_pin_deletes_a_stale_key() = runBlocking<Unit> {
         val keys = SoftKeys(biometric = true).apply { create(hostFp, "ada") }
@@ -331,7 +365,7 @@ class ProfileUnlockTest {
         sign: suspend (Signature) -> Signature? = { it },
     ) = UnlockHooks(
         keys = keys,
-        deviceFp = deviceFp,
+        ownFps = listOf(deviceFp, mldsa87Fp),
         askPassword = ask,
         challenge = { id -> host.challenged += id; host.answer },
         message = { c, s, d, b ->

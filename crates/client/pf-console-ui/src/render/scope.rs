@@ -112,10 +112,21 @@ impl Tree {
     /// The tree comes as a whole, from where `from` has it: one that was not drawn yet, or that has
     /// left. One that still leaves turns round where it is.
     pub(crate) fn come(&mut self, from: Absent) {
+        self.await_pictures();
         let root = self.root;
         let stood = self.node(root).born.is_some();
         self.motion(root).from(from, stood);
         self.set(root, Attr::Shown(true));
+    }
+
+    /// The scope stays under one that comes, which shares its pictures ([`Tree::share_pictures`]).
+    pub(crate) fn lend_pictures(&mut self) {
+        self.note_pictures();
+    }
+
+    /// The scope that comes over this one leaves again: what the two share goes back to its place here.
+    pub(crate) fn take_pictures(&mut self) {
+        self.await_pictures();
     }
 
     /// The tree leaves as a whole, to where `to` has it: also one that was still on its way in from
@@ -125,6 +136,7 @@ impl Tree {
         if self.node(root).leaves() {
             return;
         }
+        self.note_pictures();
         self.motion(root).bend(to);
         self.set(root, Attr::Exit(Some(to)));
         self.set(root, Attr::Shown(false));
@@ -152,6 +164,17 @@ impl Tree {
         } else {
             root.moved.opacity
         }
+    }
+
+    /// The tree is on its way out as a whole, or has left.
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.node(self.root).leaves()
+    }
+
+    /// The tree is a sheet over another scope: it comes and leaves painter by painter, so that its glass
+    /// blurs what lies under it on the way too.
+    pub(crate) fn be_sheet(&mut self, on: bool) {
+        self.sheet = on;
     }
 
     /// Whether the tree has come, and nothing of it leaves.

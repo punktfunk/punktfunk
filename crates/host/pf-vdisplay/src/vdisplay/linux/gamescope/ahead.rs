@@ -264,7 +264,7 @@ fn take() {
     // nothing of the box.
     let game_mode = |c: &crate::Compositor| c.session().is_game_mode();
     let route = (crate::Compositor::all().into_iter().find(game_mode))
-        .and_then(|c| crate::routing::resolve_gamescope_route(c, false));
+        .and_then(|c| crate::routing::resolve_gamescope_route(c, crate::OwnGamescope::Never));
     let Some(crate::GamescopeRoute::Managed { client }) = route else {
         return;
     };

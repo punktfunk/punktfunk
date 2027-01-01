@@ -6,13 +6,12 @@
 # runner). The report-only benchmarks live in bench.yml (nightly + dispatch) so they do not
 # occupy a fleet slot on every push.
 name: ci
-# One pending run per workflow+ref: a newer push supersedes the queued/running one and cancels
-# it (a canary only needs the latest commit; each release tag is its own ref so tag runs never
-# cancel each other). Keeps a busy push cadence from piling ~10 queued runs per commit onto the
-# runner fleet. Gitea applies it to push and pull_request runs alike.
+# One run per ref, plus the newest one waiting. A new commit on a pull request cancels the run
+# before it. A run on main finishes: a cancelled one saves no cache for the pull requests, and
+# leaves main without a result.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 
 on:
@@ -156,8 +155,8 @@ jobs:
       # and constant must match.
       #
       # Only shaders whose rebuild command is plain `glslangValidator -V` belong here. The
-      # pf-client-video blobs are compiled by their build.sh with `glslc -O`, so gating them would
-      # pin this diff to CI's spirv-opt version and go red on a toolchain bump, not on drift.
+      # pf-client-video blobs are compiled by their build.sh with `glslc -O`, whose output moves
+      # with the spirv-opt version. The step after this one compares hashes of their sources.
       #
       # Disassemble to FILES rather than `diff <(…) <(…)`: Gitea's runner executes a step's `run:`
       # under `sh -e`, and dash has no process substitution — it rejects the script at PARSE time,
@@ -194,6 +193,14 @@ jobs:
               || { echo "::error::$src.spv is stale — rebuild it from $s"; exit 1; }
           done
 
+      # build.sh writes shaders.sha256 as it compiles, so a source that differs from its line was
+      # edited without a rebuild. It says nothing about the blobs' bytes.
+      - name: Shader source hash gate (pf-client-video)
+        working-directory: crates/client/pf-client-video/shaders
+        run: |
+          sha256sum -c shaders.sha256 \
+            || { echo "::error::a pf-client-video shader changed without a rebuild — run shaders/build.sh and commit the .spv files with shaders.sha256"; exit 1; }
+
       # Best-effort caches (act_runner's built-in cache server). Keyed on Cargo.lock:
       # registry/git are download caches, target/ the incremental build. The target key
       # carries the rustc version — resolved via `rustc --version` (below) rather than parsed
@@ -206,8 +213,12 @@ jobs:
       - name: Prebuilt Skia (no-op once the image bakes it)
         run: sh ci/skia-binaries.sh x86_64-unknown-linux-gnu wasm32-unknown-emscripten
 
+      # A version bump renames every artifact, and cargo builds the new set beside the old one.
+      # With the version in the restore prefix, a bump starts from an empty target/.
       - name: Cache keys
-        run: echo "rustc=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_ENV"
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "target_key=cargo-target-debug-v4-$(rustc --version | cut -d' ' -f2)-$version" >> "$GITHUB_ENV"
       # Restore only: the save steps at the end of the job run on a push to main, so a pull
       # request never uploads a multi-GB cache.
       - name: Restore cargo home
@@ -229,10 +240,21 @@ jobs:
           # `-debug-` keeps this apart from deb.yml's release tree: a job that hits a shared key
           # exactly never saves its own. A corrupt entry needs no prefix bump: the next step drops
           # its debris and a push replaces it.
-          key: cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-target-debug-v4-${{ env.rustc }}-
-      - name: Drop a partial target restore
-        run: sh scripts/ci/drop-partial-target.sh "${{ steps.target.outputs.cache-hit }}" "cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}"
+          key: ${{ env.target_key }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ env.target_key }}-
+      # actions/cache drops a download after five silent seconds and never asks again. The cache
+      # server's disk stalls that long under load, and a cold build costs 35 GB and half an hour.
+      - name: Restore target, second try
+        id: target2
+        if: steps.target.outputs.cache-hit == ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: ${{ env.target_key }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ env.target_key }}-
+      # One full build is 19 GB, two are 33 or more.
+      - name: Drop a partial or doubled target restore
+        run: sh scripts/ci/drop-partial-target.sh "${{ steps.target.outputs.cache-hit || steps.target2.outputs.cache-hit }}" "${{ env.target_key }}-${{ hashFiles('Cargo.lock') }}" 25000
 
       # Cargo judges path crates by mtime, and this checkout is new. Every job that saves this
       # target cache must run this first: scripts/ci/src-mtimes.rs.
@@ -335,8 +357,13 @@ jobs:
         id: build
         run: cargo build --workspace --locked
 
+      # The tests save small files, and each save waits for the disk: seven seconds on a full
+      # runner, where a handshake may take ten. `eatmydata` drops the wait, which only a power
+      # cut needs.
       - name: Test (unit + loopback + proptest + C ABI harness)
-        run: cargo test --workspace --locked
+        run: |
+          apt-get install -y --no-install-recommends eatmydata
+          eatmydata cargo test --workspace --locked
 
       # The packages ship the driver linked by zig for glibc 2.31 (scripts/ci/build-steamvr-driver.sh).
       # The workspace build above links it against this image's glibc, which says nothing about
@@ -348,13 +375,15 @@ jobs:
 
       # The seat lifecycle tests marked #[ignore] check which programs a seat's start, stop and
       # delete run. They need root and the supervisor binary that Build leaves in target/debug,
-      # so this step runs after it. This job's container can't run six of them: `chpasswd` sets
-      # no password there for the three that log in through PAM, and three mount a filesystem.
+      # so this step runs after it. This job's container can't run seven of them: `chpasswd` sets
+      # no password there for the three that log in through PAM, three mount a filesystem, and
+      # one needs a controller.
       - name: Seat lifecycle tests that need root
         run: |
           apt-get install -y --no-install-recommends acl
           cargo test --locked -p pf-seats --lib -- --ignored \
-            --skip the_login_stack --skip the_helper_opens_one_session --skip a_mounted_
+            --skip the_login_stack --skip the_helper_opens_one_session --skip a_mounted_ \
+            --skip an_attached_pad
 
       # Discovery without the desktop bundle. The workspace test above enables `desktop`,
       # which includes this feature, so it never compiles the feature on its own.
@@ -380,6 +409,11 @@ jobs:
         run: |
           cargo clippy -p pf-psvr2 --locked --all-targets --features hands -- -D warnings
           cargo test -p pf-psvr2 --locked --features hands
+
+      # The core as the browser client gets it, without `quic`. The workspace test turns `quic` on
+      # for every member, so code that only this build has is tested nowhere else.
+      - name: Test the core without QUIC
+        run: cargo test -p punktfunk-core --locked --features pake
 
       # The browser client (punktfunk/client-web) builds these three for wasm; nothing else here
       # compiles that target, so this is where a native-only import into them fails.
@@ -511,7 +545,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: cargo-target-debug-v4-${{ env.rustc }}-${{ hashFiles('Cargo.lock') }}
+          key: ${{ env.target_key }}-${{ hashFiles('Cargo.lock') }}
 
   # The client stack cross-checked for aarch64. NOT an artifact job — deb.yml ships those —
   # this exists so a portability defect fails here instead of surfacing in a release build or
@@ -858,6 +892,13 @@ jobs:
       # Dioxus in one file of the console UI, and nothing that draws in a screen's state and step.
       - name: Console layer gate
         run: sh scripts/ci/check-console-layers.sh
+      # Springs and the times of a motion in one file of the console UI, and no page that reads the
+      # system's clock.
+      - name: Console motion gate
+        run: sh scripts/ci/check-console-motion.sh
+      # A screen puts pieces of the kit together. A painter of its own is in the gate's list.
+      - name: Console painter gate
+        run: sh scripts/ci/check-console-painters.sh
       # Touched Rust and Swift comments fail at 6 (`//`) / 24 (`//!`/`///`). Self-test plants
       # those failures before the live tree is checked.
       - name: Writing-style gates

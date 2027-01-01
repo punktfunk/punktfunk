@@ -209,29 +209,26 @@ extension ConsoleModel {
     /// would be slower for nothing. The recommendation is the integer rule of
     /// `punktfunk_core::client::health::recommended_kbps`.
     private func speedTest(key: String, addr: String, port: UInt16, fp: String) {
-        guard let identity = (try? ClientIdentityStore.shared.load())?.identity else {
-            pushSpeed(key, ["Failed": String(localized: L10n.appleTrustNoIdentity)])
-            return
-        }
-        let saved = host(fp: fp, addr: addr, port: port)
-        let pin = saved?.pinnedSHA256
+        let host = host(fp: fp, addr: addr, port: port)
+            ?? StoredHost(name: "", address: addr, port: port)
+        let stated = stated(fp: fp, addr: addr, port: port)
         Task.detached(priority: .userInitiated) { [weak self] in
-            let pq = saved.flatMap { ClientIdentityStore.pqTrust(for: $0) }
             let conn: PunktfunkConnection
             do {
                 // A diagnostic session: probes only.
+                let dial = try HostDial(host, stated: stated)
                 conn = try PunktfunkConnection(
                     host: addr, port: port, width: 1280, height: 720, refreshHz: 60,
-                    pinSHA256: pin, identity: identity, pq: pq,
+                    pinSHA256: dial.pin, identity: dial.identity, pq: dial.pq,
                     deliveryFlags: PunktfunkConnection.deliveryProbeOnly)
+            } catch PunktfunkClientError.rejected(let why, let said) {
+                await self?.pushSpeed(key, ["Failed": said ?? why.userMessage])
+                return
             } catch {
                 await self?.pushSpeed(key, ["Failed": L10n.appleSpeedtestUnreachableBody(address: addr)])
                 return
             }
             defer { conn.close() }
-            // This connect may have moved the host's ML-DSA-87 pin: keep it.
-            let learned = conn.pqPin
-            if let saved { await self?.store.keepPQPin(saved.id, learned) }
             await self?.pushSpeed(key, "Measuring")
             // The whole check, reported once: the ceiling, the clean round and the findings.
             guard let r = conn.networkCheck() else {
@@ -341,14 +338,21 @@ extension ConsoleModel {
         let builtIn = DemoMode.isDemo(host)
         #endif
         if builtIn {
+            #if DEBUG
+            let shot = ScreenshotMode.isActive
+            let games = shot ? ShotShelf.games : DemoMode.games
+            let art: any LibraryArtSource = shot ? ShotShelf.art : DemoMode.art
+            #else
+            let games = DemoMode.games
+            let art = DemoMode.art
+            #endif
             bridge.push(.libraryRunning, ConsoleJSON.runningGames([]))
             if refreshOnly { return }
             artShown = []
             bridge.push(.libraryBegin, "{}")
-            bridge.push(.libraryGames, ConsoleJSON.libraryGames(req, DemoMode.games))
+            bridge.push(.libraryGames, ConsoleJSON.libraryGames(req, games))
             bridge.push(.libraryPhase, ConsoleJSON.libraryPhase(req, "Ready"))
-            let art = DemoMode.art
-            pushArt(DemoMode.games) { try? await art.data(for: $0) }
+            pushArt(games) { try? await art.data(for: $0) }
             return
         }
         guard let target = MgmtTarget.make(host: host, port: mgmt).target(orSay: { why in
@@ -368,14 +372,16 @@ extension ConsoleModel {
         }
         artTask?.cancel()
         artShown = []
+        shelfArt = nil
         bridge.push(.libraryBegin, "{}")
         // The Running row stands from the shelf's first frame, before the host is asked.
         if let up = nowPlaying.games(for: host) {
             bridge.push(.libraryRunning, ConsoleJSON.runningGames(up))
         }
-        // The session binary's console wakes on the same switch.
-        let autoWake = UserDefaults.standard.object(forKey: DefaultsKey.autoWake) as? Bool
-            ?? SettingDefault.autoWake
+        // The session binary's console wakes on the same switch, and never a host that no probe
+        // has answered for: Home fetches at start, and that is no wish to play.
+        let autoWake = (UserDefaults.standard.object(forKey: DefaultsKey.autoWake) as? Bool
+            ?? SettingDefault.autoWake) && store.probedAsked.contains(host.id)
         // The console plays as a remembered pick only, so its shelf is that profile's.
         let profile = host.pickedProfile.flatMap { $0.remember ? $0.id : nil }
         let events = LibraryLoad.run(
@@ -406,7 +412,8 @@ extension ConsoleModel {
                         .libraryPhase,
                         ConsoleJSON.libraryError(
                             req, title: String(localized: L10n.libLoadFailed),
-                            body: error.errorDescription ?? "", canRetry: true))
+                            body: error.errorDescription ?? "", canRetry: true,
+                            pair: error.pairsAgain))
                 case .status(let answer):
                     pushStatus(answer, serial: serial, fp: fp)
                 }
@@ -440,9 +447,36 @@ extension ConsoleModel {
     /// asks the disk cache alone, for a shelf whose host has not answered.
     private func loadArt(_ games: [GameEntry], target: MgmtTarget, cachedOnly: Bool = false) {
         let loader = LibraryArtLoader(target)
+        let titles = games.map { ($0.id, $0.art) }
+        shelfArt = (loader, Dictionary(titles, uniquingKeysWith: { _, last in last }))
         pushArt(games) { url in
             if cachedOnly { return await loader.cached(for: url) }
             return try? await loader.data(for: url)
+        }
+    }
+
+    /// Answers the pages' picture asks from the open shelf, each on a task of its own, so that a
+    /// slow one holds up no other.
+    func answerPictureAsks() {
+        for ask in bridge.pictureAsks() {
+            let serial = fetchSerial
+            let loader = shelfArt?.loader
+            let art = shelfArt?.titles[ask.id]
+            let named: String? =
+                switch ask.kind {
+                case "hero": art?.hero
+                case "header": art?.header
+                default: art?.logo
+                }
+            Task { [weak self] in
+                var bytes: Data?
+                if let loader, let url = named.flatMap({ URL(string: $0) }) {
+                    bytes = try? await loader.data(for: url)
+                }
+                // A newer fetch owns the shelf by now.
+                guard let self, serial == fetchSerial else { return }
+                bridge.picture(id: ask.id, kind: ask.kind, bytes: bytes)
+            }
         }
     }
 
@@ -688,24 +722,43 @@ extension ConsoleModel {
         }
     }
 
-    /// No PIN: wait for the host's operator, pinned to the advertised fingerprint. Never streams.
+    /// What is stated of the host the console names by `fp`: by the link whose pairing the app
+    /// raised here, else by the advert at `addr:port`.
+    private func stated(fp: String, addr: String, port: UInt16) -> HostPins? {
+        let advert = discovery.hosts.first { $0.host == addr && $0.port == port }?.pins
+        return [pairPins, advert].compactMap { $0 }.first { $0.name.hexLower == fp.lowercased() }
+            ?? HostPins(fp: fp, pq: nil)
+    }
+
+    /// No PIN: wait for the host's operator, held to the saved record's pins or the advert's. The
+    /// Pair screen shows the wait's code once the host asked. Never streams.
     private func requestAccess(
         addr: String, port: UInt16, fpHex: String, deviceName: String, req: Any
     ) {
         bridge.push(.pair, ConsoleJSON.pairBusy(req))
         let token = UUID()
         accessRequest = token
-        let pin = Data(hexString: fpHex).flatMap { $0.count == 32 ? $0 : nil }
+        let pins = store.hosts.pins(
+            for: host(fp: fpHex, addr: addr, port: port)
+                ?? StoredHost(name: "", address: addr, port: port),
+            stated: stated(fp: fpHex, addr: addr, port: port))
         let name = deviceName.isEmpty ? DeviceName.current : deviceName
+        let asked: OnPending = { [weak self] code in
+            Task { @MainActor in
+                guard let self, self.accessRequest == token else { return }
+                self.show(deviceCode: code)
+            }
+        }
         Task { @MainActor [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
                 Result {
                     // The console offers a request only for a host that advertised one.
-                    guard let pin else { throw PunktfunkClientError.invalidPin }
-                    let identity = try ClientIdentityStore.shared.loadForPairing()
+                    guard let pins else { throw PunktfunkClientError.invalidPin }
                     return try PunktfunkKit.requestAccess(
-                        host: addr, port: port, identity: identity,
-                        pq: ClientIdentityStore.pqIdentity(), pinSHA256: pin, name: name)
+                        host: addr, port: port,
+                        identity: ClientIdentityStore.shared.loadForPairing(),
+                        pq: ClientIdentityStore.postQuantum.loadForPairing(), pins: pins,
+                        name: name, onPending: asked)
                 }
             }.value
             guard let self, accessRequest == token else { return }

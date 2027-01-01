@@ -263,6 +263,7 @@ impl Producer {
             C::Mutter | C::Wlroots | C::Hyprland | C::Niri | C::Umbriel | C::Mango | C::Windows => {
                 Producer::Other
             }
+            C::Aqueous => Producer::Other,
         }
     }
 }
@@ -583,6 +584,7 @@ mod tests {
             (C::Niri, Producer::Other),
             (C::Umbriel, Producer::Other),
             (C::Mango, Producer::Other),
+            (C::Aqueous, Producer::Other),
         ];
         assert_eq!(rows.len(), C::all().len(), "a row per Linux compositor");
         for (c, want) in rows {

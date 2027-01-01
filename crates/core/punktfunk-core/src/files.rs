@@ -64,6 +64,9 @@ pub enum FileEvent {
     /// The pull is over. What it copied is at its destination only for [`SendEnd::Done`].
     /// Any other end is [`SendEnd::Cancelled`] or [`SendEnd::Lost`].
     Pulled { pull: u32, end: SendEnd },
+    /// The host's answer to drag ask `ask`: `count` items are being dragged there, and
+    /// `seq` names them for a list or a pull. `seq` 0: no files are dragged.
+    Dragged { ask: u32, seq: u32, count: u32 },
 }
 
 /// How a send went.
@@ -223,8 +226,15 @@ pub async fn run(
             }
             FileCommand::List { seq, path, told } => {
                 let asking = (link.clone(), (conn.clone(), ep.clone(), video_loss.clone()));
+                let session = conn.clone();
                 tokio::spawn(async move {
-                    let _ = told.send(list_host(&asking, seq, path).await);
+                    // A session that ends drops `told`, so nobody waits on for the answer.
+                    tokio::select! {
+                        listed = list_host(&asking, seq, path) => {
+                            let _ = told.send(listed);
+                        }
+                        _ = session.closed() => {}
+                    }
                 });
                 continue;
             }
@@ -1007,7 +1017,7 @@ impl Pace {
             self.judge();
         }
         if self.due.saturating_duration_since(now) >= SLEEP_FROM {
-            tokio::time::sleep_until(self.due.into()).await;
+            sleep_until(self.due).await;
         }
     }
 
@@ -1055,6 +1065,17 @@ impl Pace {
     }
 }
 
+/// Waits until `due` on a thread of the blocking pool: the OS's sleep ends within a
+/// millisecond of `due`. The runtime's timer ends with the system tick, on Windows up to
+/// 15.6 ms late. A send woken that late writes one packet a tick, about 75 kB/s, and one that
+/// made up the whole tick at once would put its bytes in front of a key press.
+async fn sleep_until(due: Instant) {
+    let slept = tokio::task::spawn_blocking(move || {
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+    });
+    let _ = slept.await;
+}
+
 /// When the write after one of `bytes` is due at `rate`, given when that one was `due`. A
 /// timer that woke the writer late costs no rate: the next writes follow at once, up to
 /// [`LATE`] of them.
@@ -1094,6 +1115,59 @@ mod tests {
         let start = Instant::now();
         let due = due_after(start, start + Duration::from_secs(1), SEND_CHUNK, 4e6);
         assert!(due > start + Duration::from_secs(1) - LATE);
+    }
+
+    /// A connection to a loopback host, the host's end of it, and what keeps both open.
+    async fn loopback() -> (quinn::Connection, quinn::Connection, impl Sized) {
+        use crate::quic::endpoint;
+        let host = endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
+        let local = std::net::Ipv4Addr::LOCALHOST.into();
+        let device = endpoint::client_pinned_with_identity(None, None, local);
+        let device = device.0.unwrap();
+        let (accepted, conn) = tokio::join!(
+            async { host.accept().await.unwrap().await.unwrap() },
+            async {
+                let dialing = device.connect(host.local_addr().unwrap(), "punktfunk");
+                dialing.unwrap().await.unwrap()
+            },
+        );
+        (conn, accepted, (host, device))
+    }
+
+    /// A send climbs on a runtime whose timers all end with the system tick of Windows, and
+    /// writes no more at once than one with fine timers: a key press waits behind it.
+    #[tokio::test]
+    async fn a_coarse_timer_neither_holds_a_send_down_nor_makes_it_burst() {
+        const TICK: Duration = Duration::from_micros(15_600);
+        let (conn, _host, _open) = loopback().await;
+        // The runtime's clock stands still but for one step a tick.
+        tokio::time::pause();
+        let ticks = tokio::spawn(async {
+            loop {
+                let at = Instant::now();
+                let tick = tokio::task::spawn_blocking(|| std::thread::sleep(TICK));
+                tick.await.unwrap();
+                tokio::time::advance(at.elapsed()).await;
+            }
+        });
+        let mut pace = Pace::new(conn, Arc::new(|| 0));
+        let start = Instant::now();
+        // The last wait's end, and the time the bytes written since then take at the rate.
+        let (mut woke, mut since, mut written) = (start, Duration::ZERO, 0);
+        while written < 1_000_000 {
+            let over = start.elapsed() > Duration::from_secs(8);
+            assert!(!over, "wrote {written} bytes in eight seconds");
+            let ahead = since.saturating_sub(woke.elapsed());
+            assert!(ahead < Duration::from_millis(5), "{ahead:?} at once");
+            let (piece, rate, at) = (pace.piece(), pace.rate(), Instant::now());
+            pace.wrote(piece).await;
+            written += piece;
+            since += Duration::from_secs_f64(piece as f64 / rate);
+            if at.elapsed() >= SLEEP_FROM {
+                (woke, since) = (Instant::now(), Duration::ZERO);
+            }
+        }
+        ticks.abort();
     }
 
     /// A link the rule sends over: what it carries in bytes a second, its round trip in
@@ -1249,6 +1323,55 @@ mod tests {
         }
     }
 
+    /// A file's pull asks for its bytes alone. A folder's asks for its lists too.
+    #[tokio::test]
+    async fn a_pull_of_one_file_lists_no_folder() {
+        let (scratch, dest) = (Scratch::new("pull-from"), Scratch::new("pull-to"));
+        scratch.write("Photos/2026/a.jpg", b"picture");
+        scratch.write("Photos/note.txt", b"hello");
+        let copied = Arc::new(Copied::new(vec![scratch.0.join("Photos")]));
+        let (conn, host, _open) = loopback().await;
+        let pace = Pace::new(host.clone(), Arc::new(|| 0));
+        let pace: SharedPace = Arc::new(tokio::sync::Mutex::new(pace));
+        tokio::spawn(async move {
+            while let Ok((mut send, mut recv)) = host.accept_bi().await {
+                v2io::read_stream_type(&mut recv).await.unwrap();
+                let (ty, body) = v2io::read_one_frame(&mut recv).await.unwrap();
+                let ask = copied::asked(ty, &body).unwrap();
+                let held = Some(copied.clone());
+                copied::tell(&mut send, &ask, held, &pace, || true)
+                    .await
+                    .unwrap();
+            }
+        });
+        let asks = std::sync::Mutex::new(Vec::new());
+        let pull = async |path: &str, to: &str| {
+            let ask = |what, path: String, offset| {
+                asks.lock().unwrap().push((what, path.clone()));
+                let conn = conn.clone();
+                async move { copied::ask(&conn, asking(1, what, path, offset)).await }
+            };
+            let pulled = copied::pull(ask, path, &dest.0.join(to), |_, _| {}).await;
+            (pulled, std::mem::take(&mut *asks.lock().unwrap()))
+        };
+
+        let (pulled, asked) = pull("Photos/2026/a.jpg", "a.jpg").await;
+        pulled.unwrap();
+        assert_eq!(asked, [(FILE_ASK_READ, "Photos/2026/a.jpg".to_owned())]);
+        assert_eq!(std::fs::read(dest.0.join("a.jpg")).unwrap(), b"picture");
+
+        let (pulled, asked) = pull("Photos", "Photos").await;
+        pulled.unwrap();
+        let lists = asked.iter().filter(|(what, _)| *what == FILE_ASK_LIST);
+        assert_eq!((asked.len(), lists.count()), (5, 2), "{asked:?}");
+        let note = std::fs::read(dest.0.join("Photos/note.txt")).unwrap();
+        assert_eq!(note, b"hello");
+
+        let (pulled, _) = pull("Photos/gone.txt", "gone.txt").await;
+        assert_eq!(pulled.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!dest.0.join("gone.txt").exists());
+    }
+
     #[test]
     fn a_folder_travels_as_its_files_by_their_paths_inside_it() {
         let scratch = Scratch::new("gather");
@@ -1289,9 +1412,13 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
         read_file(source, size, &tx);
         assert_eq!(rx.try_recv().unwrap().unwrap(), b"12345");
-        let folder = std::fs::File::open(&scratch.0).unwrap();
-        let end = gather(&[], vec![(folder, "folder".into())]).err();
-        assert_eq!(end, Some(SendEnd::Unreadable));
+        // Windows opens no folder as a file, so none is handed in there.
+        let folder = std::fs::File::open(&scratch.0);
+        assert_eq!(folder.is_ok(), cfg!(unix));
+        if let Ok(folder) = folder {
+            let end = gather(&[], vec![(folder, "folder".into())]).err();
+            assert_eq!(end, Some(SendEnd::Unreadable));
+        }
     }
 
     #[test]

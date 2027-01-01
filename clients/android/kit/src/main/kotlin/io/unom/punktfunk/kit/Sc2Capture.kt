@@ -15,16 +15,17 @@ import java.util.concurrent.ConcurrentHashMap
  * Steam Controller 2's layout and its raw reports mirrored by the host as a `28DE:1102`:
  *
  * **Stream mode** (`router != null`, owned by StreamScreen):
- * - **Raw plane (the point):** every input report goes to core
- *   ([GamepadRouter.ExternalPad.hidReport]) for the host's as-is virtual `28DE:1302` pad, which
- *   Steam Input drives like the physical controller. Core gates it as on every client: the frozen
- *   IMU block, the ring, the system-button policy.
+ * - **Raw plane:** every input report goes to core ([GamepadRouter.ExternalPad.hidReport]) for
+ *   the host's as-is virtual `28DE:1302` pad, which Steam Input drives like the physical
+ *   controller. Core gates it as on every client: the frozen IMU block, the ring, the
+ *   system-button policy. When the Controller type names another kind, core sends the report's
+ *   trackpads and motion typed in its place.
  * - **Typed mirror:** buttons/sticks/triggers are ALSO diffed onto the ordinary per-transition
- *   plane, so the emergency exit chord works, and a host that degraded the kind (no UHID → the
- *   Xbox 360 pad) still gets a playable controller.
+ *   plane: for the shortcuts, and for a host pad that reads no raw report.
  * - **Raw return:** the host's hidraw writes (Steam's `0x80` rumble output reports, lizard/IMU
  *   feature settings) arrive via [GamepadFeedback.onHidRaw] → [onHidRaw] → the link, landing on
- *   the real controller's motors/firmware unless [hostWriteRefused] names them.
+ *   the real controller's motors/firmware unless [hostWriteRefused] names them. A host pad of
+ *   another kind sends rumble levels instead, which arrive as a [GamepadFeedback.PadFeedbackSink].
  *
  * **UI mode** (`router == null`, owned by MainActivity while NOT streaming): the lizard-mode
  * kb/mouse never produces gamepad events, so an uncaptured SC2 can't drive the console UI at
@@ -46,7 +47,7 @@ import java.util.concurrent.ConcurrentHashMap
 class Sc2Capture(
     context: Context,
     @Volatile private var router: GamepadRouter? = null,
-) {
+) : GamepadFeedback.PadFeedbackSink {
     private val usb = Sc2UsbLink(context, ::onReport, ::onLinkClosed)
     private val ble = Sc2BleLink(context, { report, len -> onReport(report, len, BLE_IFACE) }, ::onLinkClosed)
     @Volatile private var activeLink: Int = LINK_NONE
@@ -64,8 +65,8 @@ class Sc2Capture(
      *  link", and acting on that would tear its slot down. */
     @Volatile private var dongleLink = false
 
-    /** One pad the link carries, by the interface its reports come in on: [pref] is the kind it
-     *  is declared as, and [puck] says it is on a Puck's slot. */
+    /** One pad the link carries, by the interface its reports come in on: [pref] is its own kind,
+     *  and [puck] says it is on a Puck's slot. */
     private class Pad(val iface: Int, val pref: Int, val puck: Boolean) {
         @Volatile var wire: GamepadRouter.ExternalPad? = null
 
@@ -200,6 +201,24 @@ class Sc2Capture(
         }
         writeLink(kind, data, pad.iface)
     }
+
+    // ---- PadFeedbackSink (feedback poll threads) ----
+
+    /** Only a pad whose host pad is of another kind: its own kind's rumble is Steam's raw report. */
+    override fun ownsPad(pad: Int): Boolean =
+        pads.values.any { p -> p.wire?.let { it.index == pad && !readsRaw(p.pref, it.declared) } == true }
+
+    /** Core repeats a level for as long as it lasts. A 2015 pad has no motors to play it on. */
+    override fun rumble(pad: Int, low: Int, high: Int, backstopMs: Long) {
+        val p = pads.values.firstOrNull { it.wire?.index == pad } ?: return
+        if (!classic) writeLink(HID_RAW_OUTPUT, Sc2Device.rumbleFrame(low, high), p.iface)
+    }
+
+    override fun led(pad: Int, r: Int, g: Int, b: Int) = Unit
+
+    override fun playerLeds(pad: Int, bits: Int) = Unit
+
+    override fun trigger(pad: Int, which: Int, effect: ByteArray) = Unit
 
     /**
      * Buzz every pad's grip motors for [RUMBLE_MS] — the client's own rumble test, since a
@@ -401,11 +420,20 @@ class Sc2Capture(
         if (pad.wire != null) return
         // A Puck's pad slots are its interfaces 2–5. The host mirrors each 2015 pad as wired.
         val slot = if (pad.puck) (pad.iface - 2).coerceIn(0, 3) else 0
-        pad.wire = router.openExternal(pad.pref)?.also { p ->
+        val typed = GamepadRouter.TypedLink(pad.pref, hasMute = false) { onRetyped(pad) }
+        pad.wire = router.openExternal(pad.pref, typed)?.also { p ->
             pad.identity?.let { (serial, replies) -> p.identity(slot, serial, replies) }
             val via = if (pad.puck) "Puck slot $slot" else "direct"
-            Log.i(TAG, "SC2 captured → wire pad ${p.index} ($via passthrough)")
+            Log.i(TAG, "SC2 captured → wire pad ${p.index} kind=${p.declared} ($via)")
         }
+    }
+
+    /**
+     * The Controller type moved [pad] to another kind. Its motors stop: whoever drove them, Steam
+     * through raw writes or the game through [rumble], drives them no longer.
+     */
+    private fun onRetyped(pad: Pad) {
+        if (!classic) writeLink(HID_RAW_OUTPUT, RUMBLE_STOP, pad.iface)
     }
 
     /**
@@ -453,8 +481,8 @@ class Sc2Capture(
     }
 
     /**
-     * UI mode: edge-detect the parsed state into navigation key transitions. Buttons map to
-     * their Android keycodes (press AND release, so the focus system sees real holds); the left
+     * UI mode: edge-detect the parsed state into navigation key transitions. Buttons and triggers
+     * map to their Android keycodes (press AND release, so the focus system sees real holds); the left
      * stick synthesizes ONE D-pad step per push past half deflection — the same single-move
      * behavior MainActivity gives ordinary pads' sticks.
      */
@@ -466,6 +494,13 @@ class Sc2Capture(
             if (state.buttons and UI_KEY_MAP[i] != 0) held.add(UI_KEY_MAP[i + 1])
             i += 2
         }
+        // A trigger is a key past half its travel, and stays one until it is back at 0.3.
+        fun pull(travel: Int, key: Int) {
+            val floor = if (key in uiHeld) 76 else 127
+            if (travel > floor) held.add(key)
+        }
+        pull(state.lt, android.view.KeyEvent.KEYCODE_BUTTON_L2)
+        pull(state.rt, android.view.KeyEvent.KEYCODE_BUTTON_R2)
         for (key in held) if (key !in uiHeld) sink(key, true)
         for (key in uiHeld) if (key !in held) sink(key, false)
         uiHeld = held
@@ -603,6 +638,15 @@ class Sc2Capture(
         )
     }
 }
+
+/** Whether a host pad declared as [declared] reads the raw reports of a captured pad of kind
+ *  [own], as core decides it (punktfunk-core `client/sc2.rs` `reads`). */
+internal fun readsRaw(own: Int, declared: Int): Boolean =
+    if (own == Gamepad.PREF_STEAMCONTROLLER) {
+        declared == own
+    } else {
+        declared == Gamepad.PREF_STEAMCONTROLLER2 || declared == Gamepad.PREF_STEAMCONTROLLER2_PUCK
+    }
 
 /** The feature commands a host may send a 2015 pad after its report id 0. */
 private val CLASSIC_HOST_COMMANDS = setOf(0x87, 0x8F, 0x9F, 0xB6, 0xC1, 0xCE)

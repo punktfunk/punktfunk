@@ -99,6 +99,8 @@ pub struct SessionOpts {
     pub vsync: bool,
     /// Prefer a present mode that drives VRR when the session starts fullscreen.
     pub allow_vrr: bool,
+    /// Upscale a stream shown larger than it was sent, from `Settings::upscale`.
+    pub upscale: bool,
     pub json_status: bool,
     /// The parent's commands for the first side's stream, and the `state` line that answers
     /// them ([`pf_client_core::session_control`]).
@@ -335,6 +337,10 @@ struct Shell {
     shortcut_rx: async_channel::Receiver<ShortcutFired>,
     /// SDL's screen saver hold as last set. SDL holds it from start, so this begins `true`.
     screen_held: bool,
+    /// The same hold on the screen saver's bus name, for a flatpak, where SDL's reaches no
+    /// Steam Game Mode. Held exactly while `screen_held` is.
+    #[cfg(target_os = "linux")]
+    screen_hold: Option<pf_client_core::screen_hold::ScreenHold>,
     /// A title this device's own host started plays on every side: the console draws nothing
     /// and holds no screen saver ([`Overlay::playing_here`]). Each side lets its pads go on
     /// its own ([`Side::let_go`]).
@@ -356,8 +362,11 @@ struct Shell {
     knobs: crate::knobs::Knobs,
     /// Chosen once at open; each further screen's presenter is the same backend.
     backend: crate::backend::Backend,
+    /// Latched after a `VK_ERROR_DEVICE_LOST` rebuild so Vulkan Video decode stays off for the
+    /// rest of this process (including future `--browse` launches and `--all-screens` windows).
+    vulkan_decode_disabled: bool,
     present_priority: PresentPriority,
-    presenter: Presenter,
+    presenter: PresenterSlot,
     scroll_routing: crate::scroll_routing::ScrollRouting,
     window: sdl3::video::Window,
     sdl_events: sdl3::EventSubsystem,
@@ -378,6 +387,121 @@ struct Shell {
     screen: stream::ScreenMode,
     /// A side closed since the last [`Shell::screen_tick`]: the one moment SDR turns back.
     side_closed: bool,
+}
+
+/// Presenter slot that lets [`Shell::recover_vulkan_device_lost`] drop the dead presenter before
+/// creating its replacement on the same SDL window (required by Vulkan surface ownership).
+/// Always `Some` during the run loop; only `None` if a rebuild itself failed, which teardown
+/// handles without panicking.
+struct PresenterSlot<T = Presenter>(Option<T>);
+
+impl<T> PresenterSlot<T> {
+    fn new(p: T) -> Self {
+        Self(Some(p))
+    }
+
+    fn as_ref(&self) -> Option<&T> {
+        self.0.as_ref()
+    }
+
+    fn as_mut(&mut self) -> Option<&mut T> {
+        self.0.as_mut()
+    }
+
+    fn rebuild(&mut self, build: impl FnOnce() -> Result<T>) -> Result<()> {
+        drop(self.0.take());
+        self.0 = Some(build()?);
+        Ok(())
+    }
+}
+
+impl PresenterSlot<Presenter> {
+    fn wait_idle_if_present(&self) {
+        if let Some(p) = &self.0 {
+            p.wait_idle();
+        }
+    }
+}
+
+impl<T> std::ops::Deref for PresenterSlot<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("presenter absent outside rebuild")
+    }
+}
+
+impl<T> std::ops::DerefMut for PresenterSlot<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().expect("presenter absent outside rebuild")
+    }
+}
+
+/// Error from one pass of `run_inner`'s main loop, tagging whether it came directly from
+/// Vulkan Video decode (`SessionEvent::DeviceLost` or secondary screen decode).
+pub(super) struct StepError {
+    err: anyhow::Error,
+    from_vk_decode: bool,
+}
+
+impl From<anyhow::Error> for StepError {
+    fn from(err: anyhow::Error) -> Self {
+        Self {
+            err,
+            from_vk_decode: false,
+        }
+    }
+}
+
+impl StepError {
+    pub(super) fn from_vk_decode(err: anyhow::Error) -> Self {
+        Self {
+            err,
+            from_vk_decode: true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod presenter_slot_tests {
+    use super::PresenterSlot;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Tracked {
+        log: Rc<RefCell<Vec<&'static str>>>,
+        tag: &'static str,
+    }
+
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.log.borrow_mut().push(self.tag);
+        }
+    }
+
+    #[test]
+    fn rebuild_drops_old_before_building_new_and_handles_failure_cleanly() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut slot = PresenterSlot::new(Tracked {
+            log: log.clone(),
+            tag: "drop-old",
+        });
+        slot.rebuild(|| {
+            log.borrow_mut().push("build-new");
+            Ok(Tracked {
+                log: log.clone(),
+                tag: "drop-new",
+            })
+        })
+        .unwrap();
+        assert_eq!(&*log.borrow(), &["drop-old", "build-new"]);
+
+        let err = slot.rebuild(|| anyhow::bail!("rebuild failed"));
+        assert!(err.is_err());
+        assert!(slot.as_ref().is_none());
+        assert!(slot.as_mut().is_none());
+        assert_eq!(&*log.borrow(), &["drop-old", "build-new", "drop-new"]);
+    }
 }
 
 /// One side of the window: its stream, or none while its console shows, and what the loop
@@ -495,6 +619,9 @@ struct StreamState {
     /// User canceled this connect: skip capture/attach on a late `Connected` and
     /// route its end back silently.
     canceled: bool,
+    /// User asked this stream to stop (`request_quit` or `DisconnectLinger`), distinct from the
+    /// session pump setting `handle.stop` itself on exit (e.g. before emitting `DeviceLost`).
+    user_stopping: bool,
     /// The redial budget this stream carries: new for a plain dial, handed on from the stream
     /// it redials. A loss, or a failed redial, asks it for the next wait.
     redial: Redial,
@@ -673,107 +800,141 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
     // reaches the teardown, which stops a dial already running.
     let outcome = (|| -> Result<Outcome> {
         sh.finish_open(&mut sides)?;
-        // One pass's SDL events, the buffer kept across passes.
-        let mut queued: Vec<Event> = Vec::new();
+        // One pass's SDL events, the buffer kept across passes so a mid-batch recovery
+        // delivers remaining queued events on the next iteration instead of dropping them.
+        let mut queued: std::collections::VecDeque<Event> = std::collections::VecDeque::new();
         Ok('main: loop {
-            // Block in SDL's wait: input/window events and decoded frames (FrameWake) all
-            // land in this queue. The timeout only bounds stop-flag/pump-tick latency.
-            // Smoothness tightens it to the next latch-slot deadline.
-            let streams: Vec<&StreamState> =
-                sides.iter().filter_map(|s| s.stream.as_ref()).collect();
-            let timeout = match streams.is_empty() {
-                true => Duration::from_millis(15),
-                false => sh.clock.wake_timeout(&streams),
-            };
-            let first = wait_event(&mut sh.event_pump, timeout);
-            queued.extend(first);
-            while let Some(e) = sh.event_pump.poll_event() {
-                queued.push(e);
-            }
-            // Scroll routing reads the side the keyboard was on as the batch began.
-            let batch = keyboard_at(&sides, &sh.layout);
-            sh.scroll_routing.begin(
-                sides[batch]
-                    .stream
-                    .as_ref()
-                    .and_then(|s| s.capture.as_ref()),
-                sh.overlay_holds(sides[batch].id),
-            );
-            for event in queued.drain(..) {
-                if let ControlFlow::Break(outcome) = sh.on_event(&mut sides, event)? {
-                    break 'main outcome;
+            let step = (|| -> std::result::Result<ControlFlow<Outcome>, StepError> {
+                // Block in SDL's wait: input/window events and decoded frames (FrameWake) all
+                // land in this queue. The timeout only bounds stop-flag/pump-tick latency.
+                // Smoothness tightens it to the next latch-slot deadline.
+                if queued.is_empty() {
+                    let streams: Vec<&StreamState> =
+                        sides.iter().filter_map(|s| s.stream.as_ref()).collect();
+                    let timeout = match streams.is_empty() {
+                        true => Duration::from_millis(15),
+                        false => sh.clock.wake_timeout(&streams),
+                    };
+                    let first = wait_event(&mut sh.event_pump, timeout);
+                    queued.extend(first);
                 }
-            }
-            let kb = keyboard_at(&sides, &sh.layout);
-            sh.send_typed_key(&mut sides[kb]);
-            // Native events forward only when capture owns the entire SDL batch.
-            let holds = sh.overlay_holds(sides[batch].id);
-            sh.scroll_routing.finish(sides[batch].capture_mut(), holds);
-            let want_mask_ui = sh.ui_wants_mask(&sides[kb]);
-            sh.pump.tick();
-            // One coalesced MouseMove per iteration — pure motion must reach the host
-            // without waiting for a click/key to flush it.
-            for side in sides.iter_mut() {
-                if let Some(cap) = side.capture_mut() {
-                    cap.flush_motion();
+                while let Some(e) = sh.event_pump.poll_event() {
+                    queued.push_back(e);
                 }
-            }
-            for side in sides.iter_mut() {
-                sh.caps_tick(side);
-            }
-            // The window has one local pointer: the keyboard's side drives it.
-            let side = &mut sides[kb];
-            if let Some(st) = side.stream.as_mut() {
-                sh.cursor_tick(st, side.id, side.ring_was_open);
-            }
-            sh.text_input_tick(sides[kb].id);
-            sh.pad_owner_tick(&mut sides, want_mask_ui);
-            if sh.browse && (!sides.iter().all(Side::engaged) || sh.layout.count() > 1) {
-                sh.menu_tick(&sides, false);
-            }
-            sh.placement_tick(&sides);
-            sh.players_tick(&sides);
-            sh.map_tick(&mut sides);
-            for i in 0..sides.len() {
-                if let ModeCtl::Browse(on_action) = &mut mode {
-                    let others = others_stream(&sides, i);
-                    let side = &mut sides[i];
-                    if let ControlFlow::Break(outcome) = sh.browse_tick(side, others, on_action) {
-                        break 'main outcome;
+                // Scroll routing reads the side the keyboard was on as the batch began.
+                let batch = keyboard_at(&sides, &sh.layout);
+                sh.scroll_routing.begin(
+                    sides[batch]
+                        .stream
+                        .as_ref()
+                        .and_then(|s| s.capture.as_ref()),
+                    sh.overlay_holds(sides[batch].id),
+                );
+                while let Some(event) = queued.pop_front() {
+                    if let ControlFlow::Break(outcome) = sh.on_event(&mut sides, event)? {
+                        return Ok(ControlFlow::Break(outcome));
                     }
                 }
-                let others = others_stream(&sides, i);
-                if let ControlFlow::Break(outcome) = sh.drain_session_events(&mut sides[i], others)
-                {
-                    break 'main outcome;
+                let kb = keyboard_at(&sides, &sh.layout);
+                sh.send_typed_key(&mut sides[kb]);
+                // Native events forward only when capture owns the entire SDL batch.
+                let holds = sh.overlay_holds(sides[batch].id);
+                sh.scroll_routing.finish(sides[batch].capture_mut(), holds);
+                let want_mask_ui = sh.ui_wants_mask(&sides[kb]);
+                sh.pump.tick();
+                // One coalesced MouseMove per iteration — pure motion must reach the host
+                // without waiting for a click/key to flush it.
+                for side in sides.iter_mut() {
+                    if let Some(cap) = side.capture_mut() {
+                        cap.flush_motion();
+                    }
                 }
-            }
-
-            for side in sides.iter_mut() {
+                for side in sides.iter_mut() {
+                    sh.caps_tick(side);
+                }
+                // The window has one local pointer: the keyboard's side drives it.
+                let side = &mut sides[kb];
                 if let Some(st) = side.stream.as_mut() {
-                    sh.stream_tick(side.id, st);
+                    sh.cursor_tick(st, side.id, side.ring_was_open);
                 }
-            }
-            sh.screen_tick(&mut sides);
-            sh.clipboard_tick(&sides);
-            sh.mic_tick(&mut sides);
-            sh.lean_tick(&sides);
-            for side in sides.iter_mut() {
-                sh.ring_tick(side);
-            }
-            if let ControlFlow::Break(outcome) = sh.control_tick(&mut sides) {
-                break 'main outcome;
-            }
-            sh.overlay_tick(&mut sides)?;
-
-            let presented_video = sh.video_tick(&mut sides)?;
-            for side in sides.iter_mut() {
-                if let Some(st) = side.stream.as_mut() {
-                    sh.screens_tick(st);
+                sh.text_input_tick(sides[kb].id);
+                sh.pad_owner_tick(&mut sides, want_mask_ui);
+                if sh.browse && (!sides.iter().all(Side::engaged) || sh.layout.count() > 1) {
+                    sh.menu_tick(&sides, false);
                 }
-            }
+                sh.placement_tick(&sides);
+                sh.players_tick(&sides);
+                sh.map_tick(&mut sides);
+                for i in 0..sides.len() {
+                    if let ModeCtl::Browse(on_action) = &mut mode {
+                        let others = others_stream(&sides, i);
+                        let side = &mut sides[i];
+                        if let ControlFlow::Break(outcome) = sh.browse_tick(side, others, on_action)
+                        {
+                            return Ok(ControlFlow::Break(outcome));
+                        }
+                    }
+                    let others = others_stream(&sides, i);
+                    if let ControlFlow::Break(outcome) = sh
+                        .drain_session_events(&mut sides[i], others)
+                        .map_err(StepError::from_vk_decode)?
+                    {
+                        return Ok(ControlFlow::Break(outcome));
+                    }
+                }
 
-            sh.present_overlay_alone(&sides, presented_video)?;
+                for side in sides.iter_mut() {
+                    if let Some(st) = side.stream.as_mut() {
+                        sh.stream_tick(side.id, st);
+                    }
+                }
+                sh.screen_tick(&mut sides);
+                sh.clipboard_tick(&sides);
+                sh.mic_tick(&mut sides);
+                sh.lean_tick(&sides);
+                for side in sides.iter_mut() {
+                    sh.ring_tick(side);
+                }
+                let told = match &mode {
+                    ModeCtl::Browse(_) => sh.console_tick(&mut sides),
+                    _ => sh.control_tick(&mut sides),
+                };
+                if let ControlFlow::Break(outcome) = told {
+                    return Ok(ControlFlow::Break(outcome));
+                }
+                sh.overlay_tick(&mut sides)?;
+
+                let presented_video = sh.video_tick(&mut sides)?;
+                let recover_decode = sh.can_recover_vulkan(&sides, true);
+                let recover_present = sh.can_recover_vulkan(&sides, false);
+                for side in sides.iter_mut() {
+                    if let Some(st) = side.stream.as_mut() {
+                        sh.screens_tick(st, recover_decode, recover_present)?;
+                    }
+                }
+
+                sh.present_overlay_alone(&sides, presented_video)?;
+                Ok(ControlFlow::Continue(()))
+            })();
+            match step {
+                Ok(ControlFlow::Continue(())) => {}
+                Ok(ControlFlow::Break(outcome)) => break 'main outcome,
+                Err(StepError {
+                    err,
+                    from_vk_decode,
+                }) if pace::device_lost(&err) => {
+                    match sh.vulkan_device_lost_action(&sides, from_vk_decode) {
+                        restart::VulkanDeviceLostAction::Recover => {
+                            sh.recover_vulkan_device_lost(&mut sides, &err)?;
+                        }
+                        restart::VulkanDeviceLostAction::CleanExit => {
+                            break 'main Outcome::Ended(None);
+                        }
+                        restart::VulkanDeviceLostAction::Propagate => return Err(err),
+                    }
+                }
+                Err(StepError { err, .. }) => return Err(err),
+            }
         })
     })();
 
@@ -786,12 +947,14 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
     // vkDeviceWaitIdle otherwise.
     for side in sides.iter_mut() {
         if let Some(st) = side.stream.take() {
-            st.shutdown(&mut sh.presenter, side.id);
+            if let Some(p) = sh.presenter.as_mut() {
+                st.shutdown(p, side.id);
+            }
         }
     }
     // Overlay resources live on the presenter's device: quiesce the queue first, drop
     // the overlay, then the presenter tears down.
-    sh.presenter.wait_idle();
+    sh.presenter.wait_idle_if_present();
     drop(sh.overlay.take());
     outcome
 }

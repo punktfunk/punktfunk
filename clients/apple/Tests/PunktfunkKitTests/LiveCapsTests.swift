@@ -178,11 +178,58 @@ final class LiveCapsTests: XCTestCase {
         follower.follow(.gamescope)
         follower.noteSize(widthPx: 800, heightPx: 600) // the layout a new frame size causes
         let inGameMode = try await settles(at: 800, within: 2)
-        XCTAssertFalse(inGameMode, "Game Mode takes no window's size")
+        XCTAssertFalse(inGameMode, "arriving in Game Mode asks nothing")
         XCTAssertEqual(steered, 0, "no resize shows for an ask that is not sent")
         follower.follow(.kwin)
         XCTAssertEqual(steered, 1)
         let onDesktop = try await settles(at: 800, within: 5)
         XCTAssertTrue(onDesktop)
+    }
+
+    /// A mode picked by hand stays through the layout its own frames cause. The follower asks
+    /// for the window again once that changes: another size, a split, or following turned on.
+    @MainActor
+    func testAPickedModeStaysUntilTheWindowChanges() async throws {
+        let host = try XCTUnwrap(DemoHost(titles: [:]))
+        defer { host.stop() }
+        let connection = try PunktfunkConnection(
+            host: "127.0.0.1", port: host.port, width: 800, height: 600, refreshHz: 30,
+            pinSHA256: host.fingerprint, videoCodecs: PunktfunkConnection.codecH264)
+        defer { connection.close() }
+        func settles(at width: UInt32, within seconds: Double = 5) async throws -> Bool {
+            for _ in 0..<Int(seconds * 20) {
+                if connection.currentMode().width == width { return true }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            return false
+        }
+        func pick() async throws {
+            connection.requestMode(width: 640, height: 480, refreshHz: 30)
+            let picked = try await settles(at: 640)
+            XCTAssertTrue(picked)
+        }
+        let follower = MatchWindowFollower(connection: connection, enabled: true)
+        follower.noteSize(widthPx: 800, heightPx: 600)
+        try await Task.sleep(for: .milliseconds(600)) // the debounce, which finds nothing to ask
+        try await pick()
+        follower.noteSize(widthPx: 800, heightPx: 600)
+        let undone = try await settles(at: 800, within: 2)
+        XCTAssertFalse(undone, "the window did not change")
+
+        follower.split = true
+        follower.noteSize(widthPx: 800, heightPx: 600)
+        let split = try await settles(at: 800)
+        XCTAssertTrue(split, "a split asks for its side")
+
+        try await pick()
+        follower.setEnabled(true)
+        follower.noteSize(widthPx: 800, heightPx: 600)
+        let on = try await settles(at: 800)
+        XCTAssertTrue(on, "following turned on asks")
+
+        try await pick()
+        follower.noteSize(widthPx: 720, heightPx: 600)
+        let resized = try await settles(at: 720)
+        XCTAssertTrue(resized, "a resized window asks")
     }
 }

@@ -40,6 +40,9 @@ struct PunktfunkClientApp: App {
         #if DEBUG
         if ScreenshotMode.isActive { return }
         #endif
+        #if os(macOS)
+        ShownCopies.removeLeftovers()
+        #endif
         DispatchQueue.global(qos: .utility).async {
             _ = try? ClientIdentityStore.shared.load()
             _ = try? ClientIdentityStore.postQuantum.load()
@@ -87,6 +90,9 @@ struct PunktfunkClientApp: App {
             #else
             .font(.geist(17, relativeTo: .body))
             #endif
+            #if os(visionOS)
+            .modifier(VisionVrWindow())
+            #endif
         }
         // The Stream menu: the menu bar on macOS, the app menu on iPad and Vision Pro. tvOS has
         // neither.
@@ -111,6 +117,7 @@ struct PunktfunkClientApp: App {
         .windowStyle(.volumetric)
         .defaultSize(width: 1.6, height: 0.9, depth: 0.45, in: .meters)
         .defaultWorldScaling(.dynamic)
+        VisionVrScene()
         #endif
         #if os(macOS)
         // A host's page, one window per host.

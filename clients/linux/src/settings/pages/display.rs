@@ -99,6 +99,8 @@ pub fn display(b: &mut Build) {
     );
     let scale = render_scale(b);
     b.put(&mut p, None, scale);
+    let upscale = Field::switch(&spec::UPSCALE, |s| s.upscale, |s, v| s.upscale = v);
+    b.put(&mut p, None, upscale.0);
     let labels: Vec<&str> = CODECS.iter().map(|(_, l)| l()).collect();
     let codec = b.choice(&spec::CODEC, &labels);
     let (quality_field, show_quality) = pyrowave_quality_row(b);
@@ -148,6 +150,7 @@ pub fn display(b: &mut Build) {
             "niri",
             "Umbriel",
             "mango",
+            "Aqueous",
             "wlroots (Sway)",
             "gamescope",
         ],

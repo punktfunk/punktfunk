@@ -12,6 +12,8 @@ mod codec;
 /// The encoder knobs (`host.env` via the driver request, or the environment).
 pub mod knobs;
 pub use codec::*;
+mod min_qp;
+pub use min_qp::{EncoderApi, MinQp};
 mod au_wake;
 pub use au_wake::{AuWake, DoneWaiter};
 // Spent AU buffers, handed from the send side back to the encoders.

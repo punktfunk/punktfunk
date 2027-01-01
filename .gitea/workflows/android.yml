@@ -152,7 +152,7 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: 192.168.1.58:5010/punktfunk-android-ci:latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -234,6 +234,7 @@ jobs:
       - name: Restore cargo registry
         id: cargo-home
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: |
             /usr/local/cargo/registry
@@ -244,6 +245,7 @@ jobs:
       - name: Restore gradle
         id: gradle
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: |
             ~/.gradle/caches
@@ -373,7 +375,7 @@ jobs:
 
       # A pull request never saves: release builds restore these keys.
       - name: Save cargo registry
-        if: github.event_name != 'pull_request' && steps.cargo-home.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/') && steps.cargo-home.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -381,7 +383,7 @@ jobs:
             /usr/local/cargo/git
           key: ${{ steps.cargo-home.outputs.cache-primary-key }}
       - name: Save gradle
-        if: github.event_name != 'pull_request' && steps.gradle.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/') && steps.gradle.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

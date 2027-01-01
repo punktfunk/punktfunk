@@ -19,10 +19,18 @@ use std::collections::VecDeque;
 /// 100 ms: an occluded or wedged present is lost; the gate force-opens.
 const STALE_REOPEN_NS: u64 = 100_000_000;
 
-/// Newest-wins (`capacity == 0`: `submit` replaces, `take` clears) or smoothing FIFO
+/// Frames a store holds at most: the three `pf_bitstream::slots::HOLD_HEADROOM` counts for it.
+const HELD_MAX: usize = 3;
+
+/// Newest-wins (`capacity == 0`: `submit_paced` replaces, `take` clears) or smoothing FIFO
 /// (`capacity 1..=3`: held until due, drop-oldest overflow). The due time's cushion is
 /// the headroom, so an empty store is the steady state and starvation reads as
 /// `CadenceHealth::late`.
+///
+/// A frame still held when the store overflows would be pushed out before its time, and with
+/// a hold longer than the store is deep no frame would ever show. A store that fills up
+/// therefore makes its front frame due at once. Capacity 1 and 2 are full one frame over
+/// their depth; capacity 3 and the paced latency intent at [`HELD_MAX`].
 pub(crate) struct FrameStore<T> {
     capacity: usize,
     frames: VecDeque<T>,
@@ -55,39 +63,62 @@ impl<T> FrameStore<T> {
         self.paced = paced;
     }
 
-    pub(crate) fn submit(&mut self, f: T) {
-        if self.capacity == 0 && self.paced {
-            // A held frame is never overwritten: its successor queues behind it and
-            // `take` releases the older one at once. Three deep bounds a stalled loop.
-            self.frames.push_back(f);
-            while self.frames.len() > 3 {
-                self.frames.pop_front();
-                self.replaced += 1;
-            }
-        } else if self.capacity == 0 {
+    /// Admit a frame. In a full store `on_time` makes the front frame due now and answers
+    /// whether it was still on time ([`pull_in`]). A late front is dropped where the store is
+    /// over its depth.
+    pub(crate) fn submit_paced(&mut self, f: T, on_time: impl Fn(&mut T) -> bool) {
+        if self.capacity == 0 && !self.paced {
             if self.frames.pop_front().is_some() {
                 self.replaced += 1;
             }
             self.frames.push_back(f);
-        } else {
-            self.frames.push_back(f);
-            // Drop-oldest bounds latency; also trims a put_back that left capacity+1.
-            while self.frames.len() > self.capacity {
-                self.frames.pop_front();
-                self.overflow_drops += 1;
-            }
+            return;
+        }
+        self.frames.push_back(f);
+        // The paced latency intent never overwrites a held frame: its successor queues behind.
+        let depth = match self.capacity {
+            0 => HELD_MAX,
+            n => n,
+        };
+        let full = (depth + 1).min(HELD_MAX);
+        while self.frames.len() > full {
+            self.drop_oldest();
+        }
+        if self.frames.len() == full && !on_time(&mut self.frames[0]) && full > depth {
+            self.drop_oldest();
         }
     }
 
-    /// FIFO: vend the front once `due` is true. Newest-wins asks `due` only when paced,
-    /// and only while nothing newer waits behind the frame: pacing may delay a frame
-    /// until its successor arrives, never drop it. Unpaced, a frame is due the instant
-    /// it exists and the cadence clock stays off the latency path.
-    pub(crate) fn take(&mut self, due: impl FnOnce(&T) -> bool) -> Option<T> {
+    /// Drop-oldest bounds latency. Newest-wins counts it as a displacement, not a fault.
+    fn drop_oldest(&mut self) {
+        self.frames.pop_front();
         if self.capacity == 0 {
-            let alone = self.frames.len() == 1;
-            if self.paced && alone && self.frames.front().is_some_and(|f| !due(f)) {
-                return None;
+            self.replaced += 1;
+        } else {
+            self.overflow_drops += 1;
+        }
+    }
+
+    /// [`Self::submit_paced`] with every front frame late.
+    #[cfg(test)]
+    pub(crate) fn submit(&mut self, f: T) {
+        self.submit_paced(f, |_| false);
+    }
+
+    /// FIFO: vend the front once `due` is true. Paced newest-wins: the newest frame past
+    /// its due time goes out and the older ones are replaced, because a frame past due
+    /// waited for the loop and not for pacing. With none due, a lone frame waits and a
+    /// frame with a successor goes out at once: pacing delays a frame, never drops it.
+    /// Unpaced, a frame is due the instant it exists and `due` is not asked.
+    pub(crate) fn take(&mut self, due: impl Fn(&T) -> bool) -> Option<T> {
+        if self.capacity == 0 {
+            if self.paced {
+                if let Some(f) = self.take_newest_due(&due) {
+                    return Some(f);
+                }
+                if self.frames.len() == 1 {
+                    return None;
+                }
             }
             return self.frames.pop_front();
         }
@@ -153,6 +184,17 @@ impl<T> FrameStore<T> {
         self.overflow_drops = 0;
         c
     }
+}
+
+/// For [`FrameStore::submit_paced`]: make a frame due at `due_ns` due by `now_ns`, unless it
+/// is late. A frame past its due time still waits for its latch slot, so it is late only one
+/// frame interval of the stream past its due time. `false`: late, and its due time stays.
+pub(crate) fn pull_in(due_ns: &mut i64, now_ns: i64, interval_ns: i64) -> bool {
+    let on_time = *due_ns > now_ns - interval_ns;
+    if on_time {
+        *due_ns = now_ns.min(*due_ns);
+    }
+    on_time
 }
 
 /// Panel latch grid: last on-glass instant plus the learned period, for slot targeting.
@@ -324,7 +366,8 @@ pub(crate) struct CadenceProbe {
     /// The output's own vblank spacing reads off the mode period, or on it; `None` where no
     /// waiter measures it. It outranks the stamps ([`CadenceProbe::note_refresh`]).
     refresh_variable: Option<bool>,
-    /// The presentation engine says it runs variable refresh. It outranks everything.
+    /// The presentation engine or the compositor says variable refresh runs. It outranks
+    /// everything.
     engine_variable: bool,
     /// The stream's own spacing, smoothed, from every shown frame's source stamp.
     src_spacing_ns: u64,
@@ -433,7 +476,7 @@ impl CadenceProbe {
         };
     }
 
-    /// The engine's own word on variable refresh, where it gives one.
+    /// The engine's or the compositor's own word on variable refresh, where one gives it.
     pub(crate) fn note_engine_variable(&mut self, variable: bool) {
         self.engine_variable = variable;
     }
@@ -563,15 +606,16 @@ pub(crate) struct SourcePacer {
     /// The latency intent paces on a measured VRR panel and on a fixed grid; `false`
     /// keeps it arrival-driven everywhere.
     vrr_pace: bool,
-    /// Off the grid the hold also covers the late tail. On a grid the lead is that slack:
-    /// a tail that jumps the due times by a frame moves every aim a slot, and each jump
-    /// and its decay cost a hole or a dropped frame.
+    /// Smoothness off the grid: the hold also covers the late tail. On a grid the lead is
+    /// that slack: a tail that jumps the due times by a frame moves every aim a slot, and
+    /// each jump and its decay cost a hole or a dropped frame. The latency intent never
+    /// carries it: every frame would wait for the few that come late.
     tail_cushion: bool,
 }
 
 impl SourcePacer {
-    /// `tail_cushion`: the hold covers the late tail as well as the MAD where frames go out
-    /// at their due time, else the MAD alone. `vrr_pace`: the latency intent paces where
+    /// `tail_cushion`: smoothness off the grid holds for the late tail as well as the MAD,
+    /// else the MAD alone. `vrr_pace`: the latency intent paces where
     /// the panel is measured. Both are knobs.
     pub(crate) fn new(tail_cushion: bool, vrr_pace: bool) -> SourcePacer {
         SourcePacer {
@@ -626,8 +670,8 @@ impl SourcePacer {
                 PaceMode::Free => CadenceTuning::free_running(),
                 PaceMode::VrrLatency | PaceMode::GridLatency => CadenceTuning::vrr_latency(),
             });
-            let at_due = matches!(mode, PaceMode::Free | PaceMode::VrrLatency);
-            self.clock.set_tail_cushion(self.tail_cushion && at_due);
+            self.clock
+                .set_tail_cushion(self.tail_cushion && mode == PaceMode::Free);
         }
     }
 
@@ -802,15 +846,50 @@ mod tests {
         assert_eq!(s.take_counters(), (0, 0), "a hold drops nothing");
     }
 
+    /// Frames due long after they land: a full store's front goes out at once, and no store
+    /// holds more than three.
+    #[test]
+    fn a_full_store_makes_its_front_due() {
+        const I: i64 = 10;
+        for (capacity, waits) in [(0, 2), (1, 1), (2, 2), (3, 2)] {
+            let mut s: FrameStore<(i64, i64)> = FrameStore::new(capacity);
+            s.set_paced(true);
+            for k in 0..20 {
+                let now = k * I;
+                s.submit_paced((k, now + 5 * I), |f| pull_in(&mut f.1, now, I));
+                let due = |f: &(i64, i64)| f.1 <= now;
+                let out = match capacity {
+                    0 => s.take_newest_due(due),
+                    _ => s.take(due),
+                };
+                assert_eq!(out.map(|f| f.0), (k >= waits).then_some(k - waits));
+            }
+            assert_eq!(s.take_counters(), (0, 0), "{capacity}");
+            for k in 20..30 {
+                s.submit_paced((k, i64::MAX), |f| pull_in(&mut f.1, k * I, I));
+                assert!(s.frames.len() <= 3, "{capacity}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_is_late_one_interval_past_its_due_time() {
+        for (due, on_time, then) in [(130, true, 100), (91, true, 91), (90, false, 90)] {
+            let mut due_ns = due;
+            assert_eq!(pull_in(&mut due_ns, 100, 10), on_time, "due {due}");
+            assert_eq!(due_ns, then, "due {due}");
+        }
+    }
+
     /// Newest-wins never consults `due`, so a caller-supplied cadence clock cannot
     /// gate the latency intent.
     #[test]
     fn the_latency_store_vends_without_ever_asking_a_due_time() {
         let mut s: FrameStore<u32> = FrameStore::new(0);
         s.submit(7);
-        let mut asked = false;
+        let asked = std::cell::Cell::new(false);
         let got = s.take(|_| {
-            asked = true;
+            asked.set(true);
             false
         });
         assert_eq!(
@@ -818,7 +897,7 @@ mod tests {
             Some(7),
             "arrival-driven: the frame goes out regardless"
         );
-        assert!(!asked, "…and the due time was never consulted");
+        assert!(!asked.get(), "…and the due time was never consulted");
         // Paced (a measured VRR panel): held for its due time, never overwritten.
         s.set_paced(true);
         s.submit(8);
@@ -841,6 +920,21 @@ mod tests {
             s.submit(v);
         }
         assert_eq!(s.take(|_| false), Some(11));
+        assert_eq!(s.take_counters(), (1, 0));
+    }
+
+    /// A loop that comes back late finds several frames past due: the newest of them goes
+    /// out, the older are replaced, and a frame not yet due keeps its hold.
+    #[test]
+    fn a_late_loop_takes_the_newest_frame_past_due() {
+        let mut s: FrameStore<u32> = FrameStore::new(0);
+        s.set_paced(true);
+        for v in [10, 20, 30] {
+            s.submit(v);
+        }
+        assert_eq!(s.take(|&v| v <= 20), Some(20), "10 waited for the loop");
+        assert_eq!(s.take(|&v| v <= 20), None, "30 waits for its due time");
+        assert_eq!(s.take(|_| true), Some(30));
         assert_eq!(s.take_counters(), (1, 0));
     }
 
@@ -1516,21 +1610,29 @@ mod tests {
         }
     }
 
-    /// The tail policy reaches the clock where frames go out at their due time: a late
-    /// frame widens the hold. On a grid the lead is the slack and the tail stays out.
+    /// The tail policy reaches the clock where smoothness runs off the grid: a late frame
+    /// widens the hold. On a grid the lead is the slack, and the latency intent does not
+    /// wait for late frames; the tail stays out of both.
     #[test]
     fn the_tail_policy_widens_the_hold_after_a_late_frame() {
         let mut tail = SourcePacer::new(true, true);
         let mut plain = SourcePacer::new(false, true);
         let mut locked = SourcePacer::new(true, true);
+        let mut latency = SourcePacer::new(true, true);
         tail.follow(Cadence::Variable, true, true);
         plain.follow(Cadence::Variable, true, true);
         locked.follow(Cadence::Fixed, true, true);
-        for p in [&mut tail, &mut plain, &mut locked] {
-            fold(p, true, 200);
+        latency.follow(Cadence::Variable, true, false);
+        for (p, smoothing) in [
+            (&mut tail, true),
+            (&mut plain, true),
+            (&mut locked, true),
+            (&mut latency, false),
+        ] {
+            fold(p, smoothing, 200);
             let k = 200u64;
             p.due_ns(
-                true,
+                smoothing,
                 SRC_PTS0 + k * SRC_P as u64,
                 SRC_READY0 + k * SRC_P as u64 + 5_000_000,
                 SRC_P,
@@ -1547,6 +1649,11 @@ mod tests {
             "locked {} must not carry the tail {}",
             locked.health().cushion_ns,
             tail.health().cushion_ns
+        );
+        assert!(
+            latency.health().cushion_ns < 1_000_000,
+            "latency under VRR {} must not carry the tail",
+            latency.health().cushion_ns
         );
     }
 

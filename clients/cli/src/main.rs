@@ -69,10 +69,10 @@ mod cli {
 punktfunk — the Punktfunk client, headless
 
   punktfunk discover [--json] [--timeout SECS]
-  punktfunk pair <host[:port]> [--pin -] [--name LABEL] [--json]
+  punktfunk pair <host[:port]> [--pin - | --request-access] [--name LABEL] [--json]
   punktfunk join <-|--link-file FILE|punktfunk://invite/…> [--name LABEL] [--json]
   punktfunk hosts list [--probe] [--json]
-  punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX]
+  punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX [--pq HEX]]
   punktfunk hosts forget <host-ref>
   punktfunk default-host [<host-ref>] [--clear]
   punktfunk wake <host-ref> [--wait]
@@ -113,8 +113,9 @@ second — the same rule every other surface joins the two lists by.
 
   --timeout SECS  how long to browse (default 3, capped at 30) — a bounded
                   call, so a panel can wait for it
-  --json          {\"hosts\":[{\"name\",\"addr\",\"port\",\"fp\",\"pair\",\"id\",\"mgmt\",
-                  \"os\",\"saved\",\"paired\"}]}
+  --json          {\"hosts\":[{\"name\",\"addr\",\"port\",\"fp\",\"pq\",\"pair\",\"id\",
+                  \"mgmt\",\"os\",\"saved\",\"paired\"}]}. pq is the host's ML-DSA-87
+                  fingerprint
 
 Nothing answering is an answer, not a failure: an empty list exits 0. A host
 mDNS never sees (Tailscale, another subnet) will not appear here — save it by
@@ -129,11 +130,17 @@ punktfunk pair <host[:port]> [--json] — enrol this device with a host (PIN cer
   --request-access
                 no PIN: wait (up to ~185 s) for somebody to approve this device
                 in the host's console or web UI. Needs the host's fingerprint:
-                --fp, or the one saved for it (`hosts add --fp`). Never streams
-  --fp HEX      with --request-access: the fingerprint the host must show.
-                Without it the one saved for this address is used — the newest
-                when the address names two hosts, as a dual-boot box does. With
-                neither the command refuses (exit 5): pair with the PIN
+                --fp, or the one saved for it. Prints this device's code once
+                the host holds the request. Never streams
+  --fp HEX      with --request-access: the host's ML-DSA-87 fingerprint, which
+                it must show. The host's web console and `punktfunk-host ctl
+                status` print it. Without it the one saved for this address is
+                used — the newest when the address names two hosts, as a
+                dual-boot box does. With neither the command refuses (exit 5):
+                pair with the PIN
+  --pq HEX      the ML-DSA-87 fingerprint, when --fp is the P-256 one that names
+                the host (`discover --json` prints both as pq and fp, as the
+                network announces them). A saved host is held to its own
   --name LABEL  the label the host files this device under
                 (default: this machine's name)
   --json        stdout is one object: {\"ok\":true,\"addr\",\"port\",\"fp\"}, or
@@ -184,10 +191,12 @@ punktfunk hosts — the saved-hosts store (shared with the desktop client)
       too); --json emits one object with per-host detail, presets included,
       and \"local\": true for this device's own host.
 
-  punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX]
+  punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX [--pq HEX]]
       Save a host by address — the door for a box mDNS never sees (Tailscale,
       another subnet). Without --fp it is a placeholder to pair later; with a
-      64-hex fingerprint it is pinned immediately (still unpaired).
+      64-hex fingerprint it is pinned immediately (still unpaired). A connect
+      holds the host to its ML-DSA-87 fingerprint: give it as --fp, or as --pq
+      beside the P-256 one. A host pinned to its P-256 one alone pairs by PIN.
 
       Idempotent, and keyed on the FINGERPRINT once there is one: re-running it
       for a host already saved is a no-op, and giving a known fingerprint a new
@@ -288,7 +297,7 @@ An unreachable host lists none. Needs a paired host (exit 6 otherwise).
             "launch" => {
                 "\
 punktfunk launch [<host-ref>] [--game ID] [--preset REF] [--as PROFILE]
-                              [--request-access] [--exec] [--fullscreen]
+                              [--take-over] [--request-access] [--exec] [--fullscreen]
 
 Start a stream — waking the host first if it is asleep and its MAC is known.
 The stream runs in the punktfunk-session renderer; this command supervises it
@@ -300,7 +309,11 @@ host (`punktfunk default-host`), and exits 5 when there is none.
                  without it the host's own binding applies
   --as PROFILE   play as this profile (id or name) for this connect only;
                  without it the profile saved for this host applies
-                 (`punktfunk profiles`), else the host's default
+                 (`punktfunk profiles`), else the host's default. On a Linux
+                 terminal, asks for a locked profile's account password or PIN
+                 with echo off (cancel exits 0)
+  --take-over    move the profile to this device while another one plays
+                 as it; the host refuses it where that isn't allowed
   --fullscreen   start the stream window fullscreen
   --exec         become the session process instead of supervising it — the
                  gamescope-wrapper mode, where the launched process must BE
@@ -311,10 +324,10 @@ host (`punktfunk default-host`), and exits 5 when there is none.
                  approves it in its console or web UI (up to ~185 s), then
                  admits it and the stream starts by itself; the host is
                  recorded as paired once that happens, so later streams are
-                 silent. Needs the host's fingerprint pinned already
-                 (`punktfunk hosts add <addr> --fp <hex>`), and cannot be
-                 combined with --exec — under --exec there is no process
-                 left to record the approval.
+                 silent. Needs the host's ML-DSA-87 fingerprint pinned already
+                 (`punktfunk hosts add <addr> --fp <hex>`), and
+                 cannot be combined with --exec — under --exec there is no
+                 process left to record the approval.
 
 Exit 0 when the stream ends cleanly, 2 connect failed, 3 the host no longer
 trusts this device (re-pair), 4 the renderer could not start.
@@ -330,7 +343,9 @@ punktfunk profiles <host-ref> [--json] [--pick PROFILE | --clear]
 
 Who plays on the host: id TAB name TAB a note (`Steam sign-in once`, `In use
 by Ben's Apple TV`), with `*` on the profile this device plays as there.
---json emits {\"profiles\":[…],\"picked\":id|null}.
+--json emits {\"profiles\":[…],\"picked\":id|null}. A profile somebody else uses
+may carry `last_used`, the card's line, and `take_over`, the question to ask
+before `launch --take-over`.
 
   --pick PROFILE  play as this profile (id or name) from now on; prints it
   --clear         forget the pick; the host's default applies again
@@ -463,6 +478,7 @@ from the config directory for a true factory reset."
                 | "--link-file"
                 | "--name"
                 | "--fp"
+                | "--pq"
                 | "--game"
                 | "--preset"
                 | "--profile"
@@ -814,6 +830,18 @@ from the config directory for a true factory reset."
         }
     }
 
+    /// `--pq`: the host's ML-DSA-87 fingerprint, `None` without the flag. `Err` is the exit
+    /// code for a value that is no fingerprint, its reason already printed.
+    fn pq_arg(args: &[String]) -> Result<Option<[u8; 32]>, u8> {
+        let pq = value(args, "--pq");
+        let parsed = pq.as_deref().and_then(trust::parse_hex32);
+        if lacks_value(args, "--pq") || pq.is_some() != parsed.is_some() {
+            eprintln!("--pq takes the host's 64-hex-digit ML-DSA-87 fingerprint");
+            return Err(UNRESOLVED);
+        }
+        Ok(parsed)
+    }
+
     /// `pair --request-access`: wait for the host's operator, pinned by [`access_pin`]. With no
     /// usable `--fp` and no saved fingerprint it refuses: it never trusts the first certificate.
     fn request_access(args: &[String], addr: &str, port: u16) -> u8 {
@@ -826,12 +854,17 @@ from the config directory for a true factory reset."
             eprintln!("--fp takes the host's 64-hex-digit fingerprint");
             return UNRESOLVED;
         }
-        let Some(pin) = access_pin(&KnownHosts::load(), fp.as_deref(), addr, port) else {
+        let known = KnownHosts::load();
+        let Some(pin) = access_pin(&known, fp.as_deref(), addr, port) else {
             eprintln!(
-                "no fingerprint for {addr}: pass --fp HEX from the host's console, or pair \
-                 with its PIN — punktfunk pair {addr}"
+                "no fingerprint for {addr}: pass --fp from the host's web console, \
+                 or pair with its PIN — punktfunk pair {addr}"
             );
             return UNRESOLVED;
+        };
+        let pq = match pq_arg(args) {
+            Ok(pq) => pq,
+            Err(code) => return code,
         };
         let identity = match trust::load_or_create_identity() {
             Ok(i) => i,
@@ -841,19 +874,35 @@ from the config directory for a true factory reset."
             }
         };
         let name = value(args, "--name").unwrap_or_else(trust::device_name);
-        eprintln!("waiting for {addr} to approve this device…");
+        eprintln!("asking {addr} for access…");
+        let fp = trust::hex(&pin);
+        let mut host = HostTarget::typed(addr.into(), addr.into(), port).dialing(&fp);
+        host.pq = pq;
+        // Only a typed fingerprint can be the host's P-256 one, which a request can't hold it to.
+        let typed = pq.is_none() && known.find_by_fp(&fp).is_none();
         // The host's console shows the same code beside this request.
-        if let Some(code) = trust::device_code(&identity) {
-            eprintln!("device code: {code}");
-        }
-        let host = HostTarget::typed(addr.into(), addr.into(), port).dialing(&trust::hex(&pin));
-        let paired = trust::request_access_and_save(&host, &identity, &name, None);
+        let held = |code| eprintln!("waiting for approval — device code: {code}");
+        let paired = trust::request_access_and_save(&host, &identity, &name, None, held);
         report_paired(
             addr,
             port,
-            paired.map_err(|e| PairFailure::new(&e, trust::access_error_message(&e))),
+            paired.map_err(|e| PairFailure::new(&e, access_refusal(&e, typed, addr))),
             has(args, "--json"),
         )
+    }
+
+    /// What a refused access request says. A host that shows another certificate than the one
+    /// `--fp` names, `typed` for a host with no record, is no host to pair with again: the
+    /// person passed its P-256 fingerprint, or another host's.
+    fn access_refusal(e: &punktfunk_core::PunktfunkError, typed: bool, addr: &str) -> String {
+        use punktfunk_core::{reject::RejectReason, PunktfunkError as E};
+        match e {
+            E::Rejected(RejectReason::PairAgain, _) if typed => format!(
+                "--fp is not the ML-DSA-87 fingerprint of {addr}. Its web console shows that one \
+                 under Host, Details. Or pair with the host's PIN: punktfunk pair {addr}"
+            ),
+            e => trust::access_error_message(e),
+        }
     }
 
     /// Why a pairing did not happen: the sentence for a person, what kind of failure it was, and
@@ -949,8 +998,7 @@ from the config directory for a true factory reset."
         let Some(join) = Join::saved(host.clone()) else {
             return UNRESOLVED;
         };
-        let code = trust::invite_device_code().unwrap_or_default();
-        let waiting = move || match json {
+        let waiting = move |code| match json {
             true => println!("{}", serde_json::json!({ "waiting": true, "code": code })),
             false => {
                 eprintln!("waiting for the person who invited you to approve this device…");
@@ -1129,10 +1177,13 @@ from the config directory for a true factory reset."
         })
     }
 
-    /// `hosts add <host[:port]> [--name LABEL] [--fp HEX]`: save a host without dialing it.
+    /// `hosts add <host[:port]> [--name LABEL] [--fp HEX [--pq HEX]]`: save a host without
+    /// dialing it.
     fn hosts_add(args: &[String]) -> u8 {
         let Some(target) = positional(args, 1) else {
-            eprintln!("usage: punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX]");
+            eprintln!(
+                "usage: punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX [--pq HEX]]"
+            );
             return UNRESOLVED;
         };
         let (addr, port) = split_host_port(&target);
@@ -1141,11 +1192,16 @@ from the config directory for a true factory reset."
             eprintln!("--fp takes the host's 64-hex-digit fingerprint");
             return UNRESOLVED;
         }
+        let pq = match pq_arg(args) {
+            Ok(pq) => pq,
+            Err(code) => return code,
+        };
         let edit = HostEdit {
             name: value(args, "--name"),
             addr: Some(addr.clone()),
             port: Some(port),
             fp: Some(fp),
+            pq,
             ..Default::default()
         };
         let mut added = Ok(AddOutcome::Unchanged);
@@ -1688,7 +1744,12 @@ from the config directory for a true factory reset."
         if let Some(wanted) = value(args, "--as") {
             plan.play_as(Some(wanted));
         }
-        run_plan(plan, exec, request_access)
+        run_plan(
+            plan,
+            exec,
+            request_access,
+            has(args, profiles::TAKE_OVER_ARG),
+        )
     }
 
     /// `launch` on this device's own host: the host starts `game` on its own screen. `--exec`
@@ -1801,6 +1862,30 @@ from the config directory for a true factory reset."
             .is_ok()
     }
 
+    /// One profile of `profiles --json`. `take_over` and `last_used` are there only when they
+    /// apply ([`profiles::takeover`]).
+    fn profile_json(p: &ListedProfile, picture: Option<String>) -> serde_json::Value {
+        let mut row = serde_json::json!({
+            "id": p.id,
+            "display_name": p.display_name,
+            "accent": p.accent,
+            "owner": p.owner,
+            "note": p.note(),
+            "legacy_seat": p.legacy_seat,
+            "picture": picture,
+        });
+        let takeover = profiles::takeover(p);
+        for (key, line) in [
+            ("take_over", takeover.ask),
+            ("last_used", takeover.last_used),
+        ] {
+            if let Some(line) = line {
+                row[key] = line.into();
+            }
+        }
+        row
+    }
+
     /// `profiles <host-ref>` — who plays on the host, and which of them this device plays as.
     fn profiles_cmd(args: &[String]) -> u8 {
         let usage = "punktfunk profiles <host-ref> [--json] [--pick PROFILE | --clear]";
@@ -1844,15 +1929,7 @@ from the config directory for a true factory reset."
                 .map(|p| {
                     let picture = api.as_ref().zip(p.avatar.as_deref());
                     let picture = picture.and_then(|(api, path)| profiles::fetch_avatar(api, path));
-                    serde_json::json!({
-                        "id": p.id,
-                        "display_name": p.display_name,
-                        "accent": p.accent,
-                        "owner": p.owner,
-                        "note": p.note(),
-                        "legacy_seat": p.legacy_seat,
-                        "picture": picture.as_deref().map(picture_url),
-                    })
+                    profile_json(p, picture.as_deref().map(picture_url))
                 })
                 .collect();
             println!(
@@ -1899,7 +1976,10 @@ from the config directory for a true factory reset."
             &trust::Settings::load(),
         );
         match outcome {
-            Ok(PlanOutcome::Connect(plan)) => run_plan(*plan, has(args, "--exec"), false),
+            Ok(PlanOutcome::Connect(plan)) => {
+                let take_over = has(args, profiles::TAKE_OVER_ARG);
+                run_plan(*plan, has(args, "--exec"), false, take_over)
+            }
             // The link named the host by something GUESSABLE — its label, its address — rather
             // than by its record id. A URL handed to us by someone else may not dial on a guess,
             // so a person says yes first. `--yes` is the scripted escape (and the only way in
@@ -1924,7 +2004,8 @@ from the config directory for a true factory reset."
                         return OK;
                     }
                 }
-                run_plan(*plan, has(args, "--exec"), false)
+                let take_over = has(args, profiles::TAKE_OVER_ARG);
+                run_plan(*plan, has(args, "--exec"), false, take_over)
             }
             // A URL may never pair or trust on its own — that is a decision for a person, at a
             // surface that can show them the fingerprint.
@@ -1959,8 +2040,8 @@ from the config directory for a true factory reset."
     /// `launch --request-access` passes true: there, the host parked the connect until an
     /// operator approved this device, so `Ready` IS the approval arriving. Every other launch
     /// records nothing, which is correct: a plain connect proves reachability, not a new trust
-    /// decision.
-    fn run_plan(mut plan: ConnectPlan, exec: bool, persist_paired: bool) -> u8 {
+    /// decision. `take_over`: the session's dial takes its profile over.
+    fn run_plan(mut plan: ConnectPlan, exec: bool, persist_paired: bool, take_over: bool) -> u8 {
         let Some(fp) = plan.host.pin().map(str::to_string) else {
             eprintln!(
                 "{} has no pinned fingerprint — punktfunk pair {}",
@@ -1991,42 +2072,104 @@ from the config directory for a true factory reset."
             eprintln!("streaming with \"{}\"", p.name);
         }
         if exec {
-            let e = orchestrate::exec_session(&plan);
+            let e = match take_over {
+                false => orchestrate::exec_session(&plan),
+                true => exec_taking_over(&plan),
+            };
             eprintln!("couldn't exec the session binary: {e}");
             return RENDERER_FAILED;
         }
+        run_plan_session(
+            plan,
+            &fp,
+            persist_paired,
+            resolve_terminal_unlock,
+            |plan, unlock, on_ev| {
+                let (mut cmd, spec) = orchestrate::session_command(plan);
+                if take_over {
+                    cmd.arg(profiles::TAKE_OVER_ARG);
+                }
+                let secrets = orchestrate::Secrets::of(plan, unlock);
+                orchestrate::spawn_child_with(cmd, spec, None, std::io::stderr(), secrets, on_ev)
+            },
+            |line| eprintln!("{line}"),
+        )
+    }
+
+    fn run_plan_session(
+        mut plan: ConnectPlan,
+        fp: &str,
+        persist_paired: bool,
+        resolve_unlock: impl FnOnce(&mut ConnectPlan, &str) -> TerminalUnlock,
+        spawn: impl FnOnce(
+            &ConnectPlan,
+            Option<punktfunk_core::quic::v2::msg::ProfileUnlock>,
+            Box<dyn FnMut(SessionEvent) + Send + 'static>,
+        ) -> Result<orchestrate::CancelHandle, String>,
+        mut say: impl FnMut(&str),
+    ) -> u8 {
+        let unlock = match resolve_unlock(&mut plan, fp) {
+            TerminalUnlock::Use(u) => u,
+            TerminalUnlock::Cancelled => {
+                say("cancelled");
+                return OK;
+            }
+            TerminalUnlock::Exhausted => return CONNECT_FAILED,
+        };
+        let carries_unlock = unlock.is_some();
+        let host_label = if plan.host.name.is_empty() {
+            plan.host.addr.clone()
+        } else {
+            plan.host.name.clone()
+        };
         let (tx, rx) = std::sync::mpsc::channel();
-        let spawned = orchestrate::spawn_session(&plan, None, move |ev| {
-            let _ = tx.send(ev);
-        });
+        let spawned = spawn(
+            &plan,
+            unlock,
+            Box::new(move |ev| {
+                let _ = tx.send(ev);
+            }),
+        );
         if let Err(e) = spawned {
-            eprintln!("{e}");
+            say(&e);
             return RENDERER_FAILED;
         }
+        let mut ready = false;
         let mut failure: Option<orchestrate::SessionError> = None;
         while let Ok(ev) = rx.recv() {
             match ev {
-                SessionEvent::AwaitingApproval => {
-                    eprintln!("waiting for the host's operator to approve this device")
+                SessionEvent::AwaitingApproval(code) => {
+                    match pf_client_core::unlock::pending(carries_unlock && !ready) {
+                        pf_client_core::unlock::Pending::Starting => {
+                            say(&shown(&pf_client_core::unlock::starting_line(&host_label)));
+                        }
+                        pf_client_core::unlock::Pending::Approval => {
+                            say(&format!(
+                                "waiting for approval — device code: {}",
+                                shown(&code)
+                            ));
+                        }
+                    }
                 }
                 SessionEvent::Start(status) => {
                     if let Some(line) = pf_client_core::connect::start_line(status) {
-                        eprintln!("{line}");
+                        say(&line);
                     }
                 }
                 SessionEvent::Ready => {
-                    eprintln!("streaming");
+                    ready = true;
+                    say("streaming");
                     // The pin we connected WITH, not one re-derived from the store: the record
                     // is what we are about to rewrite, and the session proved the host holds
                     // exactly this identity by completing a pinned handshake against it.
                     if persist_paired {
-                        if let Err(e) = orchestrate::persist_on_ready(&plan.host, &fp, true) {
-                            eprintln!("couldn't save the host: {e:#}");
+                        if let Err(e) = orchestrate::persist_on_ready(&plan.host, fp, true) {
+                            say(&format!("couldn't save the host: {e:#}"));
                         }
                     }
                 }
                 SessionEvent::Error(e) => failure = Some(e),
-                SessionEvent::Ended(reason) => eprintln!("{}", shown(&reason)),
+                SessionEvent::Ended(reason) => say(&shown(&reason)),
                 // The window size is persisted by the brain on the way past.
                 SessionEvent::Window { .. }
                 | SessionEvent::Joined(_)
@@ -2036,13 +2179,13 @@ from the config directory for a true factory reset."
                 SessionEvent::Exited(code) => {
                     return match ConnectOutcome::from_exit(code, failure.take(), None, false) {
                         ConnectOutcome::TrustRejected(msg) => {
-                            eprintln!("{}", shown(&msg));
+                            say(&shown(&msg));
                             TRUST_REJECTED
                         }
                         ConnectOutcome::ConnectFailed(msg)
                         | ConnectOutcome::JoinFailed { msg, .. }
                         | ConnectOutcome::Refused { msg, .. } => {
-                            eprintln!("{}", shown(&msg));
+                            say(&shown(&msg));
                             CONNECT_FAILED
                         }
                         ConnectOutcome::RendererFailed { .. } => RENDERER_FAILED,
@@ -2052,6 +2195,109 @@ from the config directory for a true factory reset."
             }
         }
         OK
+    }
+
+    enum TerminalUnlock {
+        Use(Option<punktfunk_core::quic::v2::msg::ProfileUnlock>),
+        Cancelled,
+        Exhausted,
+    }
+
+    /// Prompts on the CLI's own terminal when `plan` names a profile that needs an account
+    /// password or PIN (Linux interactive terminals only), so `punktfunk launch` (and `open`)
+    /// pass the unlock through `spawn_session_with_unlock` (via `spawn_child_with`) instead of
+    /// spawning with `/dev/null` stdin.
+    fn resolve_terminal_unlock(plan: &mut ConnectPlan, fp: &str) -> TerminalUnlock {
+        use pf_client_core::unlock_prompt::{ask_terminal, terminal_ready};
+        if !terminal_ready() {
+            return TerminalUnlock::Use(None);
+        }
+        resolve_terminal_unlock_with(
+            plan,
+            fp,
+            |addr, mgmt, port, pin| {
+                let identity = trust::load_or_create_identity().ok()?;
+                pf_client_core::profiles::fetch_within(
+                    addr,
+                    mgmt,
+                    port,
+                    &identity,
+                    Some(pin),
+                    pf_client_core::profiles::ASK_BUDGET,
+                )?
+            },
+            ask_terminal,
+        )
+    }
+
+    fn resolve_terminal_unlock_with(
+        plan: &mut ConnectPlan,
+        fp: &str,
+        fetch: impl FnOnce(
+            &str,
+            u16,
+            u16,
+            [u8; 32],
+        ) -> Option<Vec<pf_client_core::profiles::ListedProfile>>,
+        ask: impl FnOnce(
+            pf_client_core::profiles::UnlockNeed,
+            &str,
+            &str,
+        ) -> pf_client_core::unlock_prompt::PromptOutcome,
+    ) -> TerminalUnlock {
+        use pf_client_core::unlock_prompt::{asks, PromptOutcome};
+        let Some(wanted) = plan.profile.clone() else {
+            return TerminalUnlock::Use(None);
+        };
+        if plan.host.addr.is_empty() || plan.host.invite.is_some() {
+            return TerminalUnlock::Use(None);
+        }
+        let Some(pin) = trust::parse_hex32(fp) else {
+            return TerminalUnlock::Use(None);
+        };
+        let mgmt = plan
+            .host
+            .mgmt_port
+            .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
+        let Some(listed) = fetch(&plan.host.addr, mgmt, plan.host.port, pin) else {
+            return TerminalUnlock::Use(None);
+        };
+        let Some(profile) = pf_client_core::profiles::find(&listed, &wanted) else {
+            return TerminalUnlock::Use(None);
+        };
+        plan.play_as(Some(profile.id.clone()));
+        if !asks(profile.unlock) {
+            return TerminalUnlock::Use(None);
+        }
+        let host_label = if plan.host.name.is_empty() {
+            &plan.host.addr
+        } else {
+            &plan.host.name
+        };
+        match ask(profile.unlock, &profile.display_name, host_label) {
+            PromptOutcome::Unlocked(u) => TerminalUnlock::Use(Some(u)),
+            PromptOutcome::Cancelled => TerminalUnlock::Cancelled,
+            PromptOutcome::Exhausted => TerminalUnlock::Exhausted,
+            PromptOutcome::NoTerminal => TerminalUnlock::Use(None),
+        }
+    }
+
+    /// [`orchestrate::exec_session`] with [`profiles::TAKE_OVER_ARG`] on the session's line.
+    fn exec_taking_over(plan: &ConnectPlan) -> std::io::Error {
+        let mut cmd = orchestrate::session_process();
+        cmd.args(plan.session_args()).arg(profiles::TAKE_OVER_ARG);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            cmd.exec()
+        }
+        #[cfg(not(unix))]
+        {
+            match cmd.status() {
+                Ok(s) => std::process::exit(s.code().unwrap_or(1)),
+                Err(e) => e,
+            }
+        }
     }
 
     /// `reachable <host-ref>` — one bounded, mDNS-independent probe. Exit 0 = reachable.
@@ -2111,16 +2357,15 @@ from the config directory for a true factory reset."
                 return Err(CONNECT_FAILED);
             }
         };
-        let pq = trust::pq_trust(&pin).map_err(|e| {
-            eprintln!("connect: {e:?}");
+        let pq = trust::pq_trust(&pin, None).map_err(|e| {
+            eprintln!("client identity: {e}");
             CONNECT_FAILED
         })?;
         let params = ConnectParams {
             name: Some(punktfunk_core::client::device_name()),
             pin: Some(pin),
             identity: Some(identity),
-            // A host this device moved on takes only its ML-DSA-87 certificate.
-            pq,
+            pq: Some(pq),
             probe_only,
             on_pq_pin: Some(trust::pq_keep(pin)),
             ..ConnectParams::new(&host.addr, host.port, PROBE_MODE, Duration::from_secs(15))
@@ -2136,7 +2381,7 @@ from the config directory for a true factory reset."
                 }
             })
             .map_err(|e| {
-                eprintln!("connect: {e:?}");
+                eprintln!("{}", shown(&pf_client_core::session::dial_message(e)));
                 CONNECT_FAILED
             })
     }
@@ -2363,17 +2608,18 @@ from the config directory for a true factory reset."
         }
     }
 
-    /// `device-code`: the code a waiting request shows, which the host's console shows beside
-    /// it. A first run makes the identity, so the code is the one the request will carry.
+    /// `device-code`: the code of this device's ML-DSA-87 certificate, the one every request
+    /// for access presents, so the host's console shows it beside the request. A first run
+    /// makes the identity.
     fn device_code(args: &[String]) -> u8 {
-        let identity = match trust::load_or_create_identity() {
+        let identity = match trust::load_or_create_pq_identity() {
             Ok(i) => i,
             Err(e) => {
                 eprintln!("client identity: {e:#}");
                 return CONNECT_FAILED;
             }
         };
-        let Some(code) = trust::device_code(&identity) else {
+        let Some(code) = trust::device_code(identity) else {
             eprintln!("client identity: the certificate does not parse");
             return CONNECT_FAILED;
         };
@@ -2516,6 +2762,31 @@ from the config directory for a true factory reset."
             assert_eq!(access_pin(&known, None, "192.168.1.20", 9777), None);
         }
 
+        /// A typed fingerprint that isn't the ML-DSA-87 one gets the way to that one. A host
+        /// with a record, or any other refusal, gets the sentence every app shows.
+        #[test]
+        fn a_refused_request_says_which_fingerprint_it_takes() {
+            use punktfunk_core::{reject::RejectReason, PunktfunkError as E};
+            let said = |reason, typed| {
+                let e = E::Rejected(reason, Default::default());
+                (
+                    access_refusal(&e, typed, "desk"),
+                    trust::access_error_message(&e),
+                )
+            };
+            let (typed, sentence) = said(RejectReason::PairAgain, true);
+            assert_ne!(typed, sentence);
+            assert!(typed.contains("ML-DSA-87 fingerprint of desk"), "{typed}");
+            assert!(typed.contains("punktfunk pair desk"), "{typed}");
+            for (reason, typed) in [
+                (RejectReason::PairAgain, false),
+                (RejectReason::HostNeedsUpdate, true),
+            ] {
+                let (said, sentence) = said(reason, typed);
+                assert_eq!(said, sentence);
+            }
+        }
+
         fn argv(v: &[&str]) -> Vec<String> {
             v.iter().map(|s| s.to_string()).collect()
         }
@@ -2619,10 +2890,33 @@ from the config directory for a true factory reset."
         /// `--as` and `--pick` take a value, so it is never read as the host.
         #[test]
         fn a_profile_flag_is_not_the_host() {
+            let a = argv(&["--take-over", "couch"]);
+            assert_eq!(positional(&a, 0).as_deref(), Some("couch"));
             let a = argv(&["--as", "kid", "couch", "--game", "steam:570"]);
             assert_eq!(positional(&a, 0).as_deref(), Some("couch"));
             assert_eq!(value(&a, "--as").as_deref(), Some("kid"));
             assert_eq!(positional(&argv(&["--pick", "Kid"]), 0), None);
+        }
+
+        /// The Decky panel reads these two keys, and asks only where `take_over` is there.
+        #[test]
+        fn a_profile_object_asks_only_where_the_app_would() {
+            let row = |seat: serde_json::Value| -> ListedProfile {
+                let row = serde_json::json!({"id": "kid", "display_name": "Kid", "seat": seat});
+                serde_json::from_value(row).unwrap()
+            };
+            let used = row(serde_json::json!({"state": "occupied", "occupant": "iPad",
+                "in_use": {"by": "device", "last_used_s": 720, "may_take": true}}));
+            let v = profile_json(&used, None);
+            assert_eq!(v["note"], "In use by iPad");
+            assert_eq!(v["last_used"], "Last used 12 min ago");
+            assert_eq!(
+                v["take_over"],
+                "iPad is playing as Kid. The game keeps running and moves to this device."
+            );
+            let free = profile_json(&row(serde_json::json!({"state": "ready"})), None);
+            let keys = free.as_object().unwrap();
+            assert!(!keys.contains_key("take_over") && !keys.contains_key("last_used"));
         }
 
         #[test]
@@ -2907,6 +3201,8 @@ from the config directory for a true factory reset."
                 format!("punktfunk://invite/0123456789abcdefghjkmnpqrstvwxyz?server=a.example&pq={pq}&name=Desk");
             assert_eq!(kind(&link), Ok("Desk".into()));
             assert_eq!(kind(&link[..link.len() - 40]), Err("incomplete-invite"));
+            let web = link.replace("punktfunk://invite/", "https://punktfunk.unom.io/invite#");
+            assert_eq!(kind(&web), Ok("Desk".into()));
             assert_eq!(kind("punktfunk://connect/desk"), Err("not-an-invite"));
         }
 
@@ -3088,6 +3384,229 @@ from the config directory for a true factory reset."
                     "Only the host's owner can change the screen for this device.",
                 ]
             );
+        }
+
+        /// Terminal unlock skips invite and address-less hosts, normalizes profile names to ids,
+        /// falls back to host address when the label is empty, and propagates cancel.
+        #[test]
+        fn terminal_unlock_skips_invites_normalizes_id_and_handles_cancel() {
+            use pf_client_core::profiles::{ListedProfile, UnlockNeed};
+            use pf_client_core::unlock_prompt::PromptOutcome;
+
+            let fp = "ab".repeat(32);
+            let mut host = KnownHost {
+                name: String::new(),
+                addr: "192.168.1.50".into(),
+                port: 9777,
+                fp_hex: fp.clone(),
+                paired: true,
+                ..Default::default()
+            };
+            let make_plan = |h: &KnownHost, profile: Option<&str>| {
+                let mut plan = orchestrate::ConnectPlan::resolve(
+                    h,
+                    None,
+                    None,
+                    &PresetsFile::default(),
+                    &Settings::default(),
+                );
+                plan.play_as(profile.map(str::to_string));
+                plan
+            };
+            let listed = |unlock: UnlockNeed| {
+                vec![ListedProfile {
+                    id: "0123456789ab".into(),
+                    display_name: "Alice".into(),
+                    accent: None,
+                    avatar: None,
+                    owner: false,
+                    seat: None,
+                    legacy_seat: false,
+                    unlock,
+                    person: true,
+                }]
+            };
+
+            // Invite hosts skip enumeration completely.
+            host.invite = Some(Box::new(trust::HostInvite {
+                server: "invite.example:443".into(),
+                code: [1; 20],
+                pq: [2; 32],
+                rejoin: None,
+                ended: false,
+            }));
+            let mut inv_plan = make_plan(&host, Some("Alice"));
+            let out = resolve_terminal_unlock_with(
+                &mut inv_plan,
+                &fp,
+                |_, _, _, _| panic!("invite host must not fetch_enumerate"),
+                |_, _, _| panic!("invite host must not prompt"),
+            );
+            assert!(matches!(out, TerminalUnlock::Use(None)));
+
+            // Address-only host normalizes display name -> id and passes profile + addr labels.
+            host.invite = None;
+            let mut plan = make_plan(&host, Some("Alice"));
+            let out = resolve_terminal_unlock_with(
+                &mut plan,
+                &fp,
+                |_, _, _, _| Some(listed(UnlockNeed::Password)),
+                |need, profile, label| {
+                    assert_eq!(need, UnlockNeed::Password);
+                    assert_eq!(profile, "Alice");
+                    assert_eq!(label, "192.168.1.50");
+                    PromptOutcome::Unlocked(
+                        pf_client_core::unlock::prompt_unlock(
+                            punktfunk_core::quic::v2::msg::Zeroizing::new(b"secret".to_vec()),
+                            false,
+                            None,
+                        )
+                        .unwrap(),
+                    )
+                },
+            );
+            assert_eq!(plan.profile.as_deref(), Some("0123456789ab"));
+            let TerminalUnlock::Use(Some(unlock)) = out else {
+                panic!("expected Unlocked");
+            };
+            assert_eq!(&unlock.secret[..], b"secret");
+
+            // Unlocked profile normalizes id without prompting.
+            let mut open_plan = make_plan(&host, Some("Alice"));
+            let out = resolve_terminal_unlock_with(
+                &mut open_plan,
+                &fp,
+                |_, _, _, _| Some(listed(UnlockNeed::None)),
+                |_, _, _| panic!("unlocked profile must not prompt"),
+            );
+            assert_eq!(open_plan.profile.as_deref(), Some("0123456789ab"));
+            assert!(matches!(out, TerminalUnlock::Use(None)));
+
+            // Cancel and Exhausted propagate distinctly.
+            let mut cancel_plan = make_plan(&host, Some("Alice"));
+            let out = resolve_terminal_unlock_with(
+                &mut cancel_plan,
+                &fp,
+                |_, _, _, _| Some(listed(UnlockNeed::Pin)),
+                |_, _, _| PromptOutcome::Cancelled,
+            );
+            assert!(matches!(out, TerminalUnlock::Cancelled));
+
+            let mut exhausted_plan = make_plan(&host, Some("Alice"));
+            let out = resolve_terminal_unlock_with(
+                &mut exhausted_plan,
+                &fp,
+                |_, _, _, _| Some(listed(UnlockNeed::Pin)),
+                |_, _, _| PromptOutcome::Exhausted,
+            );
+            assert!(matches!(out, TerminalUnlock::Exhausted));
+        }
+
+        /// `run_plan_session` calls the unlock prompt before spawning, uses
+        /// `unlock::starting_line` for `AwaitingApproval` when carrying an unlock (and the
+        /// operator-approval line otherwise), exits 0 on cancel, and exits non-zero when invalid
+        /// entries are exhausted.
+        #[test]
+        fn run_plan_session_routes_unlock_pending_cancel_and_exhausted() {
+            let fp = "ab".repeat(32);
+            let host = KnownHost {
+                id: Some("1".into()),
+                name: "Living Room".into(),
+                addr: "192.168.1.50".into(),
+                port: 9777,
+                fp_hex: fp.clone(),
+                paired: true,
+                ..Default::default()
+            };
+            let make_plan = || {
+                orchestrate::ConnectPlan::resolve(
+                    &host,
+                    None,
+                    None,
+                    &PresetsFile::default(),
+                    &Settings::default(),
+                )
+            };
+            let unlock = || {
+                pf_client_core::unlock::prompt_unlock(
+                    punktfunk_core::quic::v2::msg::Zeroizing::new(b"pw".to_vec()),
+                    false,
+                    None,
+                )
+                .unwrap()
+            };
+
+            // With an unlock: AwaitingApproval says "Starting your desktop on …", not approval.
+            let mut lines = Vec::new();
+            let mut got_unlock = false;
+            let code = run_plan_session(
+                make_plan(),
+                &fp,
+                false,
+                |_, _| TerminalUnlock::Use(Some(unlock())),
+                |_, u, mut on_ev| {
+                    got_unlock = u.is_some();
+                    on_ev(SessionEvent::AwaitingApproval("1234".into()));
+                    on_ev(SessionEvent::Ready);
+                    on_ev(SessionEvent::Exited(0));
+                    Ok(orchestrate::CancelHandle::default())
+                },
+                |line| lines.push(line.to_string()),
+            );
+            assert_eq!(code, OK);
+            assert!(got_unlock);
+            assert_eq!(
+                lines[0],
+                pf_client_core::unlock::starting_line("Living Room")
+            );
+            assert!(
+                !lines.iter().any(|l| l.contains("approval")),
+                "must not claim operator approval when unlocking: {lines:?}"
+            );
+
+            // Without an unlock: AwaitingApproval still prints the operator-approval line.
+            let mut lines = Vec::new();
+            let code = run_plan_session(
+                make_plan(),
+                &fp,
+                false,
+                |_, _| TerminalUnlock::Use(None),
+                |_, u, mut on_ev| {
+                    assert!(u.is_none());
+                    on_ev(SessionEvent::AwaitingApproval("1234".into()));
+                    on_ev(SessionEvent::Exited(0));
+                    Ok(orchestrate::CancelHandle::default())
+                },
+                |line| lines.push(line.to_string()),
+            );
+            assert_eq!(code, OK);
+            assert_eq!(lines[0], "waiting for approval — device code: 1234");
+
+            // Cancel exits 0 without spawning.
+            let mut lines = Vec::new();
+            let code = run_plan_session(
+                make_plan(),
+                &fp,
+                false,
+                |_, _| TerminalUnlock::Cancelled,
+                |_, _, _| panic!("cancel must not spawn session"),
+                |line| lines.push(line.to_string()),
+            );
+            assert_eq!(code, OK);
+            assert_eq!(lines, ["cancelled"]);
+
+            // Three invalid entries exit non-zero without spawning.
+            let mut lines = Vec::new();
+            let code = run_plan_session(
+                make_plan(),
+                &fp,
+                false,
+                |_, _| TerminalUnlock::Exhausted,
+                |_, _, _| panic!("exhausted must not spawn session"),
+                |line| lines.push(line.to_string()),
+            );
+            assert_eq!(code, CONNECT_FAILED);
+            assert!(lines.is_empty());
         }
     }
 }

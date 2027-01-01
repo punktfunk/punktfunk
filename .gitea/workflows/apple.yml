@@ -61,6 +61,12 @@
 #     opens the website) so the build still ships a launchable app. A new managed entitlement
 #     needs the profile regenerated and installed before its commit merges.
 #
+# The Mac app carries the files extension io.unom.punktfunk.files, which needs its own two
+# profiles on the runner: "Punktfunk macOS Files App Store Distribution" and "Punktfunk macOS
+# Files Developer ID", each with App Groups. Without the first, the App Store export fails and no
+# Mac build reaches TestFlight. Without the second, the DMG ships without the extension and the
+# host's copied files don't paste.
+#
 # Signing setup (no keychain secrets): the runner is a system-domain LaunchDaemon run as the CI
 # user (scripts/ci/setup-macos-runner.sh), and it signs from that user's **login keychain**
 # directly. Install the signing identities there once via Xcode (Settings -> Accounts -> Manage
@@ -225,7 +231,7 @@ jobs:
       gitea.event_name != 'pull_request' ||
       (gitea.event.pull_request.head.repo.full_name == gitea.repository
       && needs.gate.outputs.heavy == 'true')
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -287,6 +293,15 @@ jobs:
       - name: Test (unit + real-codec round trip; remote tests self-skip)
         working-directory: clients/apple
         run: swift test
+
+      # The package has no files extension, so `swift test` skips it, and `distribute` builds the
+      # Mac app only after the merge.
+      - name: Build the Mac app's files extension
+        working-directory: clients/apple
+        run: |
+          xcodebuild -project Punktfunk.xcodeproj -scheme PunktfunkFilesExtension \
+            -destination 'generic/platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO build
 
       # `swift build`/`swift test` above compile for the HOST only, so nothing in an
       # `#if os(iOS)` or `#if os(tvOS)` region is type-checked by them (StreamViewIOS, TouchMouse,
@@ -470,7 +485,7 @@ jobs:
           # login keychain. Unsigned archive sidesteps Xcode's keychain-access-groups
           # provisioning-profile gate at archive time; we re-assert that authorization below by
           # EMBEDDING a Developer ID profile before codesign (see the keychain note further down).
-          # Bundle is a single static binary.
+          # The app and its files extension are one static binary each.
           DEVELOPER_DIR="$XCODE_DEV_DIR" xcodebuild archive \
             -project "$PROJECT" -scheme Punktfunk \
             -destination 'generic/platform=macOS' \
@@ -494,14 +509,30 @@ jobs:
           # a "Developer ID" distribution profile for io.unom.punktfunk (Keychain Sharing) so its
           # entitlements authorize the access group, exactly like the App Store build's profile
           # does. Located by profile Name among the profiles installed on the runner (see header).
+          # Prints the path of the installed profile named $1, or nothing.
+          find_profile() {
+            for p in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"*.provisionprofile \
+                     "$HOME/Library/MobileDevice/Provisioning Profiles/"*.provisionprofile; do
+              [ -e "$p" ] || continue
+              NAME=$(security cms -D -i "$p" 2>/dev/null | plutil -extract Name raw - 2>/dev/null || true)
+              if [ "$NAME" = "$1" ]; then echo "$p"; return; fi
+            done
+          }
+          # The files extension first: the app's signature seals it.
+          FILES="$APP/Contents/PlugIns/PunktfunkFilesExtension.appex"
+          FILES_PROFILE=$(find_profile "Punktfunk macOS Files Developer ID")
+          if [ -n "$FILES_PROFILE" ]; then
+            cp "$FILES_PROFILE" "$FILES/Contents/embedded.provisionprofile"
+            codesign --force --options runtime --timestamp \
+              --entitlements clients/apple/PunktfunkFilesExtension.entitlements \
+              --sign "Developer ID Application" "$FILES"
+          else
+            echo "::warning::'Punktfunk macOS Files Developer ID' not installed on the runner — this DMG ships without the files extension, so files copied on the host don't paste on the Mac."
+            rm -r "$FILES"
+          fi
+
           DEVID_PROFILE_NAME="Punktfunk macOS Developer ID"
-          PROFILE_SRC=""
-          for p in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"*.provisionprofile \
-                   "$HOME/Library/MobileDevice/Provisioning Profiles/"*.provisionprofile; do
-            [ -e "$p" ] || continue
-            NAME=$(security cms -D -i "$p" 2>/dev/null | plutil -extract Name raw - 2>/dev/null || true)
-            [ "$NAME" = "$DEVID_PROFILE_NAME" ] && PROFILE_SRC="$p" && break
-          done
+          PROFILE_SRC=$(find_profile "$DEVID_PROFILE_NAME")
           if [ -n "$PROFILE_SRC" ]; then
             # Must land BEFORE codesign so it's sealed into the bundle.
             cp "$PROFILE_SRC" "$APP/Contents/embedded.provisionprofile"
@@ -635,7 +666,10 @@ jobs:
             <key>signingCertificate</key><string>Apple Distribution</string>
             <key>installerSigningCertificate</key><string>3rd Party Mac Developer Installer</string>
             <key>provisioningProfiles</key>
-            <dict><key>io.unom.punktfunk</key><string>$PROFILE</string></dict>
+            <dict>
+              <key>io.unom.punktfunk</key><string>$PROFILE</string>
+              <key>io.unom.punktfunk.files</key><string>Punktfunk macOS Files App Store Distribution</string>
+            </dict>
           </dict>
           </plist>
           EOF
@@ -942,14 +976,16 @@ jobs:
         env:
           SETTLE: "8" # Simulators settle slower than a local run
         run: |
-          # Independent invocations: one platform failing skips it, not the other.
-          bash tools/screenshots.sh ios  || echo "::warning::iOS (iPhone 6.9\") screenshots skipped"
-          bash tools/screenshots.sh ipad || echo "::warning::iPad 13\" screenshots skipped"
+          # Every platform gets its turn, then a missing one fails the job.
+          missing=0
+          bash tools/screenshots.sh ios  || { echo "::error::no iPhone 6.9\" screenshots"; missing=1; }
+          bash tools/screenshots.sh ipad || { echo "::error::no iPad 13\" screenshots"; missing=1; }
           # tvOS shoots only the scenes that exist there — the 06–09 gamepad-console scenes are
           # compiled out on tvOS (native focus engine), and an unknown name = a normal app launch.
           SCENES="01-stream 02-hosts 15-library-touch 05-settings 03-pair" \
-            bash tools/screenshots.sh tvos || echo "::warning::Apple TV screenshots skipped"
+            bash tools/screenshots.sh tvos || { echo "::error::no Apple TV screenshots"; missing=1; }
           echo "Produced:"; ls -la screenshots || true
+          exit "$missing"
 
       - name: Shut the Simulators down (leaked booted sims once piled up 846 deep)
         if: always()

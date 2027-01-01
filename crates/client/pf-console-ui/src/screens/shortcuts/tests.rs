@@ -5,6 +5,7 @@ use crate::screens::Device as This;
 use crate::screens::ScreenView;
 use crate::store::{SettingsStore, SnapshotStore};
 use crate::testbed::Testbed;
+use crate::theme::space;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 use punktfunk_core::config::GamepadPref;
 use skia_safe::Rect;
@@ -42,7 +43,7 @@ fn with<R>(device: &This, store: &SnapshotStore, f: impl FnOnce(&mut Ctx) -> R) 
 fn page(scope: Scope) -> Testbed<Hosted<ShortcutsScreen>> {
     let page = with(&desktop(), &store(), |ctx| ShortcutsScreen::new(ctx, scope));
     let mut bed = Testbed::new(Hosted::of(page), &[]);
-    bed.frames(1);
+    bed.frames(2);
     bed
 }
 
@@ -52,7 +53,7 @@ type RowBed = Testbed<Hosted<ShortcutRowScreen>>;
 fn row(open: impl FnOnce(&Ctx) -> ShortcutRowScreen) -> RowBed {
     let row = with(&desktop(), &store(), |ctx| open(ctx));
     let mut bed = Testbed::new(Hosted::of(row), &[]);
-    bed.frames(1);
+    bed.frames(2);
     bed
 }
 
@@ -176,7 +177,7 @@ fn a_keyboard_brings_its_rows_and_moves_nothing_else() {
         ..ShortcutsScreen::new(ctx, Scope::Global)
     });
     let mut bed = Testbed::new(Hosted::of(phone), &[]);
-    bed.frames(1);
+    bed.frames(2);
     bed.go(MenuDir::Down);
     let (on, hints) = (bed.focus(), bed.hints());
     let rows =
@@ -283,6 +284,38 @@ fn the_recorder_closes_on_back_only() {
     assert!(!bed.screen.recording());
 }
 
+/// The recorder's title is as far under its sheet's top as the buttons held so far are over its foot. The
+/// keys of a tray are as far from its top as from its foot, in the middle of a tray that is as wide for
+/// every set of keys.
+#[test]
+fn what_lies_over_a_binding_is_as_far_in_at_the_top_as_at_the_foot() {
+    let held = Recorder {
+        armed: true,
+        chord: bits(&["select", "a"]),
+    };
+    // A key's outline is too faint to be found: its letter stands so far over it.
+    let letter = (crate::glyphs::chord_height(1.0) - 11.5) / 2.0;
+    for (over, inset, letter) in [
+        (Over::Recorder(held), space::CARD_INSET, letter),
+        (Over::Buttons, space::LIST_INSET, 0.0),
+        (Over::Keys, space::LIST_INSET, 0.0),
+    ] {
+        let mut bed = edit(1);
+        bed.screen.state_mut().over = Some(over);
+        bed.settle();
+        let (card, keys) = {
+            let tree = bed.screen.peek();
+            (tree.modal_rect().expect("it is up"), tree.reached())
+        };
+        let found = crate::testbed::insets(&mut bed.surface, card, &keys, 3.0);
+        let [left, top, right, foot] = found;
+        let near = |v: f32, to: f64| (v - to as f32).abs() <= 1.0;
+        let ends = near(top, inset) && near(foot, inset + letter);
+        assert!(ends, "{found:?}");
+        assert!(letter > 0.0 || near(left - right, 0.0), "{found:?}");
+    }
+}
+
 /// A trigger another row already has asks first; Replace drops that row.
 #[test]
 fn replace_drops_the_old_row() {
@@ -344,6 +377,7 @@ fn reset_writes_the_empty_blob() {
     let mut bed = page(Scope::Global);
     bed.settings.shortcuts = r#"{"v":1,"bindings":[]}"#.into();
     bed.store.save(&bed.settings);
+    bed.settle();
     to_the_end(&mut bed);
     bed.pad(MenuEvent::Confirm);
     assert!(
@@ -519,11 +553,11 @@ fn the_editor_follows_the_legend_over_the_first_pads_kind() {
     }
 }
 
-/// The tray of keys stands at the foot of the screen with air over it. On a screen too low for that
-/// the list keeps two rows, and the tray covers their end.
+/// The tray of keys stands at the foot of the screen, and over it the row that opened it, wherever
+/// that stands in the list.
 #[test]
-fn a_tray_leaves_the_list_two_rows() {
-    for (high, list) in [(458.0, 160.0), (330.0, 110.0)] {
+fn the_row_that_opened_a_tray_stands_over_it() {
+    for high in [458.0, 380.0] {
         let mut bed = add(Device::Keyboard);
         bed.rect = Rect::from_xywh(0.0, 40.0, 1280.0, high);
         tell(&mut bed, RowMsg::Action("overlay".into()));
@@ -535,17 +569,27 @@ fn a_tray_leaves_the_list_two_rows() {
         assert!(matches!(bed.screen.over, Some(Over::Keys)));
         let tray = bed.screen.tree().modal_rect().unwrap();
         assert_eq!((tray.bottom, tray.height()), (bed.rect.bottom, 286.0));
-        // The row that opened the tray and the one after it rest in the middle of the list.
-        let rows = bed.screen.tree().stand();
-        let row = |field: Field| rows.iter().find(|r| r.1 == field.id()).unwrap().2;
-        let (press, next) = (row(Field::Press), row(Field::Modifier(0)));
-        assert_eq!(press.top + next.bottom, 2.0 * bed.rect.top + list, "{high}");
+        let row = bed
+            .screen
+            .tree()
+            .stand()
+            .into_iter()
+            .find(|r| r.1 == "lifted");
+        let row = row.unwrap().2;
+        assert!(row.top >= bed.rect.top, "{high}: {row:?}");
+        assert_eq!(tray.top - row.bottom, 12.0, "{high}: {row:?}");
+        assert_eq!((row.left, row.right), (40.0, 680.0), "as its list");
+        assert_eq!((tray.left, tray.right), (40.0, 680.0), "as its list");
     }
 }
 
 /// The rows, the question, a tray, the list of actions and the recorder come and go by the rules.
 #[test]
 fn the_row_moves_by_the_rules() {
+    // The walk draws every frame itself, so that it sees each.
+    fn tell(bed: &mut RowBed, msg: RowMsg) {
+        bed.with(|s, ctx, fx| s.tell(msg, ctx, fx));
+    }
     let make = || edit(1);
     let low = || {
         let mut bed = edit(1);

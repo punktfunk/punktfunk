@@ -233,7 +233,28 @@ async fn every_lane_keeps_its_refusals_on_a_person_s_own_account() {
             ),
             (Method::POST, "/api/v1/emulators/rpcs3/install", json!({})),
             (Method::POST, "/api/v1/emulators/rpcs3/prepare", json!({})),
+            (
+                Method::POST,
+                "/api/v1/game/holds/no-such-hold/release",
+                json!({}),
+            ),
         ]);
+    }
+    if cfg!(windows) {
+        let (status, body) = send(
+            &app,
+            json_req(
+                Method::POST,
+                "/api/v1/game/holds/no-such-hold/release",
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "Windows adopted account must let hold release reach the handler: {body}"
+        );
     }
     for (method, path, body) in writes {
         let req = || json_req(method.clone(), path, body.clone());
@@ -262,7 +283,7 @@ async fn every_lane_keeps_its_refusals_on_a_person_s_own_account() {
 
     let ran = library.join("prep-ran");
     let step = crate::hooks::PrepCmd {
-        run: format!("touch {}", ran.display()),
+        run: format!("echo ran > {}", ran.display()),
         undo: None,
         elevated: false,
     };
@@ -368,7 +389,7 @@ async fn the_person_s_own_lane_writes_and_runs_only_what_it_wrote() {
     let title = json!({
         "title": "Shell",
         "launch": {"kind": "command", "value": "true"},
-        "prep": [{"do": format!("touch {}", ran.display())}],
+        "prep": [{"do": format!("echo ran > {}", ran.display())}],
     });
     let add = || json_req(Method::POST, "/api/v1/library/custom", title.clone());
     let (status, why) = send(&app, add()).await;
@@ -397,7 +418,7 @@ async fn the_person_s_own_lane_writes_and_runs_only_what_it_wrote() {
     assert!(ran.exists(), "their prep step didn't run");
     let box_ran = library.join("box-prep-ran");
     let box_step = crate::hooks::PrepCmd {
-        run: format!("touch {}", box_ran.display()),
+        run: format!("echo ran > {}", box_ran.display()),
         undo: None,
         elevated: false,
     };
@@ -521,6 +542,7 @@ fn the_table_refuses_what_the_groups_did_and_the_rest_of_what_runs_code() {
         ("POST", "/api/v1/game/holds/{token}/release"),
         ("POST", "/api/v1/plugins/logs"),
         ("PUT", "/api/v1/library/provider/{provider}"),
+        ("PUT", "/api/v1/library/provider/{provider}/accounts"),
         ("PUT", "/api/v1/library/provider/{provider}/downloads"),
         ("PUT", "/api/v1/library/provider/{provider}/running"),
         ("PUT", "/api/v1/plugins/{id}"),
@@ -540,8 +562,11 @@ fn the_table_refuses_what_the_groups_did_and_the_rest_of_what_runs_code() {
         }
     }
     changed.sort();
+    // On Windows the box's host releases an adopted account's launch, so that route stays open.
+    let release = "/api/v1/game/holds/{token}/release";
     let want: Vec<(String, String)> = NEWLY_REFUSED
         .iter()
+        .filter(|(_, p)| !(cfg!(windows) && *p == release))
         .map(|(m, p)| (m.to_string(), p.to_string()))
         .collect();
     assert_eq!(changed, want);

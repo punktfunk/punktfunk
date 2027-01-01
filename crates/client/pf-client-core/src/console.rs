@@ -20,6 +20,10 @@ pub enum OverlayAction {
         /// The profile id to play as; `None` names none and the host picks.
         #[serde(default)]
         profile: Option<String>,
+        /// The player said yes to "Play on this device instead?": every dial of this connect
+        /// takes the profile over.
+        #[serde(default)]
+        take_over: bool,
     },
     /// Browse continues. A dial that already won is quit-closed.
     CancelConnect,
@@ -95,8 +99,10 @@ pub enum PointerInput {
 /// Browse-mode lifecycle. OSD/HUD ignore these.
 pub enum SessionPhase<'a> {
     Connecting,
-    /// The host is asking its operator about this device; the connect waits on that.
-    AwaitingApproval,
+    /// The host is asking its operator about this device; the connect waits on that. Its text
+    /// is the code the operator sees, empty from an embedder that gives the console the code
+    /// itself.
+    AwaitingApproval(&'a str),
     Streaming,
     /// The session is gone, as core reads a session's end: browse returns to the library and
     /// routes it as [`crate::connect::exit_route`] says.

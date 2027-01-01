@@ -23,6 +23,7 @@ use crate::session_plan::{
     encoder_bps_for_budget, open_session_encoder, settled_within, WireFraming,
 };
 use crate::session_status::session_client_label;
+use crate::vdisplay::{AppKind, OwnGamescope};
 use anyhow::{Context, Result};
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +55,9 @@ pub struct StreamConfig {
     /// Client's `x-nv-video[0].videoEncoderSlicesPerFrame`, the session's slice count. Hardware
     /// TV decoders wedge on multi-slice AUs they did not request. Absent ⇒ 1.
     pub slices: u32,
+    /// Client's `x-nv-video[0].maxNumReferenceFrames` is 1: its decoder cannot invalidate
+    /// references, and Moonlight on Android rewrites the H.264 SPS to one reference.
+    pub single_reference: bool,
     /// Client echoed `SS_ENC_VIDEO`; shards are AES-128-GCM-sealed under the `/launch` rikey.
     /// Only true when the host advertised the bit (`rtsp::gs_encryption_offer`).
     pub encrypt_video: bool,
@@ -103,6 +107,7 @@ impl std::fmt::Debug for StreamConfig {
             .field("bit_depth", &self.bit_depth())
             .field("kept_hdr", &self.kept_hdr)
             .field("slices", &self.slices)
+            .field("single_reference", &self.single_reference)
             .field("encrypt_video", &self.encrypt_video)
             .field("studio_asked", &self.studio_asked)
             .field("joined", &self.joined.as_ref().map(|(mode, _)| mode))
@@ -411,6 +416,8 @@ fn run(
     cfg.mirrored = crate::vdisplay::mirrors(&screen.target);
     let monitor = (cfg.mirrored.then(|| screen.target.clone()))
         .and_then(crate::vdisplay::policy::DisplayTarget::into_monitor);
+    // The monitor the stream mirrors now: a policy that names another one moves it.
+    let monitor = std::cell::RefCell::new(monitor);
 
     // Not pooled: a reconnect at a different resolution needs a freshly-sized output.
     if pf_host_config::config().video_source.as_deref() == Some("virtual") {
@@ -446,7 +453,7 @@ fn run(
                     hdr: cfg.display_hdr(),
                     format: crate::vdisplay::admission::shares_capture(Some(compositor))
                         .then(|| sample_format(&cfg)),
-                    monitor: monitor.clone(),
+                    monitor: monitor.borrow().clone(),
                 },
             ),
         };
@@ -529,7 +536,7 @@ fn run(
                 s.route.clone(),
                 cfg.display_hdr(),
                 sample_format(&cfg),
-                monitor.clone(),
+                monitor.borrow().clone(),
             );
             let painted = device.pointer_painted.get();
             let blend = gs_cursor_blend(s.compositor, s.route.as_ref(), &cfg, painted);
@@ -558,11 +565,56 @@ fn run(
         let repaint: Option<GsRepaint<'_>> = Some(&repaint);
         #[cfg(not(target_os = "linux"))]
         let repaint: Option<GsRepaint<'_>> = None;
+        // What the mirror followed when the screen news was last read. A Moonlight device
+        // chooses no screen itself, and joins no other device's monitor.
+        let followed = std::cell::RefCell::new(None::<(u64, crate::vdisplay::Followed)>);
+        let follow = || {
+            let news = crate::vdisplay::screen_news();
+            let mut followed = followed.borrow_mut();
+            if followed.as_ref().is_some_and(|(seen, _)| *seen == news) {
+                return Ok(None);
+            }
+            let now = crate::vdisplay::Followed::now(device.fp, false, &life.preempted);
+            let Some((_, was)) = followed.replace((news, now.clone())) else {
+                return Ok(None);
+            };
+            let Some(from) = monitor.borrow().clone() else {
+                return Ok(None);
+            };
+            let Some(to) = was.moved(&now, false, &from) else {
+                return Ok(None);
+            };
+            tracing::info!(%from, %to, "gamestream: the streamed monitor moved — opening it");
+            let old = device.shown.get();
+            device.replaces.set(old);
+            device.moves.set(Some((from.clone(), to.clone())));
+            *monitor.borrow_mut() = Some(to);
+            let source = rebuild(None);
+            device.replaces.set(None);
+            device.moves.set(None);
+            match source {
+                Ok(source) => {
+                    let retired = old.filter(|g| device.shown.get() != Some(*g));
+                    Ok(Some((source, retired)))
+                }
+                Err(e) => {
+                    #[cfg(target_os = "linux")]
+                    let compositor = attached.borrow().0;
+                    // The policy write or the open aimed absolute input at the other monitor.
+                    crate::vdisplay::aim_input_at(compositor, &from);
+                    *monitor.borrow_mut() = Some(from);
+                    // The next news asks again.
+                    *followed = Some((news, was));
+                    Err(e)
+                }
+            }
+        };
         return stream_body(
             &mut capturer,
             frame,
             Some(&rebuild),
             repaint,
+            Some(&follow),
             gs_cursor_blend(compositor, gamescope_route.as_ref(), &cfg, false),
             &sock,
             cfg.clone(),
@@ -691,6 +743,7 @@ fn run(
             frame,
             None,
             repaint,
+            None,
             metadata_cursor,
             &sock,
             cfg.clone(),
@@ -783,8 +836,8 @@ fn prepare_gs_launch(
     prep_env.extend(crate::hooks::prep_mode_env(
         cfg.width, cfg.height, cfg.fps, cfg.hdr,
     ));
-    let launches = (target.as_ref()).is_some_and(|t| t.command.is_some());
-    let nests = gs_nests(app.and_then(|a| a.compositor), launches);
+    let command = target.as_ref().and_then(|t| t.command.as_deref());
+    let nests = gs_nests(app.and_then(|a| a.compositor), command.map(AppKind::of));
     let ask = crate::session_launch::LaunchAsk {
         target,
         client: client_label.to_owned(),
@@ -865,7 +918,7 @@ fn open_gs_mirror_source(
     // Mirror streams an existing head: no gamescope sub-mode, and no session to stand up.
     let (compositor, _) = crate::compositor_route::resolve_compositor(
         punktfunk_core::config::CompositorPref::Auto,
-        false,
+        OwnGamescope::Never,
         false,
         false,
     )?;
@@ -990,6 +1043,9 @@ struct GsDevice {
     shown: std::cell::Cell<Option<u64>>,
     /// The generation the next open replaces while it still streams.
     replaces: std::cell::Cell<Option<u64>>,
+    /// The monitor the next open mirrors and the one the stream leaves for it. That open takes
+    /// no other screen.
+    moves: std::cell::Cell<Option<(String, String)>>,
 }
 
 impl GsDevice {
@@ -1035,31 +1091,40 @@ struct GsSource {
     lease: Option<crate::capture::OutputLease>,
 }
 
-/// Whether a session asks for a gamescope of its own: an unpinned entry that launches, by host
-/// policy only, as a Moonlight cert is not a console device.
-fn gs_nests(pin: Option<crate::vdisplay::Compositor>, has_launch: bool) -> bool {
-    pin.is_none() && crate::vdisplay::wants_dedicated_game_session(has_launch, None, false)
+/// Whether a session's launch goes into a gamescope of its own, on the route it opens.
+fn gs_nests(pin: Option<crate::vdisplay::Compositor>, launch: Option<AppKind>) -> bool {
+    #[cfg(target_os = "linux")]
+    return launch.is_some()
+        && super::launch_route(pin, launch)
+            .is_some_and(|(_, route)| route == Some(crate::vdisplay::GamescopeRoute::Spawn));
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pin, launch);
+        false
+    }
 }
 
 /// The compositor and gamescope route of a session on its own display, as
 /// [`crate::compositor_route::resolve_compositor`] picks them for both planes. It also sends
 /// input there and keeps a pending Game Mode hand-back from ending the stream. An entry's `pin`
 /// is a request like a native client's: one that is not available falls back to the live
-/// session. A pinned entry takes no dedicated spawn.
+/// session. Whether the launch is a dedicated one is host policy only, as a Moonlight cert is not
+/// a console device, and a pinned entry takes no dedicated spawn.
 fn gs_route(
     pin: Option<crate::vdisplay::Compositor>,
-    has_launch: bool,
+    launch: Option<AppKind>,
     revive: bool,
 ) -> Result<(
     crate::vdisplay::Compositor,
     Option<crate::vdisplay::GamescopeRoute>,
 )> {
     use punktfunk_core::config::CompositorPref;
-    let dedicated = gs_nests(pin, has_launch);
+    let dedicated = pin.is_none()
+        && crate::vdisplay::wants_dedicated_game_session(launch.is_some(), None, false);
     // No per-session injector on this plane: input always takes the shared backend.
     crate::compositor_route::resolve_compositor(
         pin.map_or(CompositorPref::Auto, |c| c.as_pref()),
-        dedicated,
+        OwnGamescope::of(dedicated, launch),
         false,
         revive,
     )
@@ -1067,8 +1132,8 @@ fn gs_route(
 
 /// Virtual-display source at the client's mode, or the monitor `device` streams. A joiner
 /// shares the owner's display where the owner's row says it runs now, on its compositor and
-/// route, at its mode. Else [`gs_route`] picks, on the app's own `compositor` and on whether
-/// `command` resolved, so an unresolvable entry routes as a desktop. Only a connect (`revive`)
+/// route, at its mode. Else [`gs_route`] picks, on the app's own `compositor` and on what
+/// `command` starts, so an unresolvable entry routes as a desktop. Only a connect (`revive`)
 /// may revive a session, and only its display starts the launch: a rebuild never
 /// starts the game again. A connect's encoder is its route's session GPU's, which [`GsSource`]
 /// returns. Re-run on mid-stream capture loss to follow a Desktop↔Game switch. The display it
@@ -1092,7 +1157,11 @@ fn open_gs_virtual_source(
     let (compositor, gamescope_route) = if let Some(owner) = owner {
         owner
     } else {
-        gs_route(app.and_then(|a| a.compositor), command.is_some(), revive)?
+        gs_route(
+            app.and_then(|a| a.compositor),
+            command.map(AppKind::of),
+            revive,
+        )?
     };
     // A connect encodes on its route's session GPU when that GPU encodes the stream's codec and
     // depth. A rebuild keeps the stream's encoder; a producer on another GPU is then copied.
@@ -1115,8 +1184,11 @@ fn open_gs_virtual_source(
         }
         None => cfg,
     };
-    let vd =
-        crate::vdisplay::open_for(compositor, device.fp, None).context("open virtual display")?;
+    let vd = match device.moves.take() {
+        Some((from, to)) => crate::vdisplay::open_monitor(compositor, device.fp, &from, &to),
+        None => crate::vdisplay::open_for(compositor, device.fp, None),
+    }
+    .context("open virtual display")?;
     let launch = command.filter(|_| revive);
     let game_kept = cfg.kept_hdr.is_some();
     // With a launch only this look counts. Since the ANNOUNCE another session can have let go of
@@ -1319,6 +1391,7 @@ fn gs_session_plan(cfg: &StreamConfig, cursor_blend: bool) -> crate::session_pla
     )
     .mirroring(cfg.mirrored);
     plan.studio_asked = cfg.studio_asked;
+    plan.single_reference = cfg.single_reference;
     if cfg.joined.is_none() {
         return plan;
     }
@@ -1400,13 +1473,14 @@ type SendScratch = Vec<u8>;
 
 /// Send `pkts` with as few syscalls as possible (`sendmmsg`, up to 64 per call). The socket is
 /// connected, so no per-message address. The headers are built in `scratch`; stale pointers in
-/// it are cleared before each chunk. Returns an error on the first send failure.
+/// it are cleared before each chunk. Returns how many packets the socket took, or an error on
+/// the first send failure.
 #[cfg(target_os = "linux")]
 fn sendmmsg_all(
     sock: &UdpSocket,
     pkts: &[Vec<u8>],
     (iovs, hdrs): &mut SendScratch,
-) -> std::io::Result<()> {
+) -> std::io::Result<usize> {
     use std::os::fd::AsRawFd;
     const CHUNK: usize = 64;
     let fd = sock.as_raw_fd();
@@ -1445,36 +1519,37 @@ fn sendmmsg_all(
             off += n as usize;
         }
     }
-    Ok(())
+    Ok(pkts.len())
 }
 
 /// Windows USO: equal-size packets of a paced burst go in one `WSASendMsg`, coalesced in
 /// `scratch`. Remainder (USO off, mixed sizes, or what a full buffer cut off) is a per-packet
-/// `send`. A packet the full buffer refuses is lost, and the session goes on.
+/// `send`. A packet the full buffer refuses is lost, and the session goes on. Returns how many
+/// packets the socket took.
 #[cfg(target_os = "windows")]
 fn sendmmsg_all(
     sock: &UdpSocket,
     pkts: &[Vec<u8>],
     scratch: &mut SendScratch,
-) -> std::io::Result<()> {
-    let n = super::uso::send_uso_all(sock, pkts, scratch)?;
-    for p in &pkts[n..] {
-        if let Err(e) = sock.send(p)
-            && !super::is_buffer_full(&e)
-        {
-            return Err(e);
+) -> std::io::Result<usize> {
+    let mut taken = super::uso::send_uso_all(sock, pkts, scratch)?;
+    for p in &pkts[taken..] {
+        match sock.send(p) {
+            Ok(_) => taken += 1,
+            Err(e) if super::is_buffer_full(&e) => {}
+            Err(e) => return Err(e),
         }
     }
-    Ok(())
+    Ok(taken)
 }
 
 /// One syscall per packet (non-Linux, non-Windows; GameStream hosting does not ship there).
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>], _: &mut SendScratch) -> std::io::Result<()> {
+fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>], _: &mut SendScratch) -> std::io::Result<usize> {
     for p in pkts {
         sock.send(p)?;
     }
-    Ok(())
+    Ok(pkts.len())
 }
 
 /// One encoded frame handed to the packetizer: AUs plus the 90 kHz RTP timestamp.
@@ -1585,9 +1660,9 @@ fn spawn_sender(
                 pacer.update(stream_kbps, 0, None, sp::Shape::Auto, frame_interval * 2);
                 pacer.begin(wire_bytes);
                 let r = pacer.send(&batch, |chunk| {
-                    sendmmsg_all(&sock, chunk, &mut scratch)?;
-                    sent += chunk.len() as u64;
-                    Ok::<_, std::io::Error>(chunk.len())
+                    let taken = sendmmsg_all(&sock, chunk, &mut scratch)?;
+                    sent += taken as u64;
+                    Ok::<_, std::io::Error>(taken)
                 });
                 let (stat, _) = pacer.finish();
                 match r {
@@ -1654,6 +1729,8 @@ struct GsWire {
     keyframes: KeyframeGate,
     /// `None` before the opening IDR.
     repair: Option<Repair>,
+    /// HEVC with a narrow picture count goes out recoded.
+    count: super::wide_count::WideCount,
 }
 
 impl GsWire {
@@ -1728,6 +1805,7 @@ impl GsEncoder {
                 inflight: 0,
                 keyframes,
                 repair: None,
+                count: Default::default(),
             },
             watchdog: EncoderWatchdog::new(),
         })
@@ -1764,6 +1842,11 @@ type GsRebuild<'a> = &'a dyn Fn(Option<Box<dyn Send>>) -> Result<GsRebuilt>;
 /// retire once the old capturer is gone. `None` where that was asked before, or where the
 /// compositor has no pointer to paint.
 type GsRepaint<'a> = &'a dyn Fn() -> Result<Option<(GsRebuilt, Option<u64>)>>;
+
+/// Opens the source on the monitor policy names for the device since the last look, and names
+/// the display to retire once the old capturer is gone. `None` while the stream mirrors the
+/// monitor it follows. `Err` leaves the stream where it is, and the next screen news asks again.
+type GsFollow<'a> = &'a dyn Fn() -> Result<Option<(GsRebuilt, Option<u64>)>>;
 
 /// GameStream's side of [`rebuild_after_capture_loss`]: the loop's re-open closure, judged on
 /// the compositor live at the loss.
@@ -1809,6 +1892,8 @@ fn stream_body(
     rebuild: Option<GsRebuild<'_>>,
     // `None` for a source whose pointer nobody can paint in.
     repaint: Option<GsRepaint<'_>>,
+    // `None` for a source that mirrors no monitor policy can move.
+    follow: Option<GsFollow<'_>>,
     // Encoder composites cursor bitmaps. `false` = pointer is embedded (or absent).
     cursor_blend: bool,
     sock: &UdpSocket,
@@ -1911,6 +1996,7 @@ fn stream_body(
         capturer,
         rebuild,
         repaint,
+        follow,
         cfg,
         running,
         stop,
@@ -1982,6 +2068,7 @@ struct GsLoop<'a> {
     capturer: &'a mut Box<dyn Capturer>,
     rebuild: Option<GsRebuild<'a>>,
     repaint: Option<GsRepaint<'a>>,
+    follow: Option<GsFollow<'a>>,
     cfg: StreamConfig,
     running: &'a Arc<AtomicBool>,
     stop: &'a AtomicBool,
@@ -2121,6 +2208,7 @@ impl GsLoop<'_> {
                 break;
             }
             self.on_undrawn_pointer();
+            self.on_screen_news();
             let Some(tick) = self.capture_tick()? else {
                 continue;
             };
@@ -2288,6 +2376,34 @@ impl GsLoop<'_> {
                 return;
             }
         };
+        self.replace_source(source, retired);
+        tracing::info!("gamestream: the compositor paints the pointer into the picture");
+    }
+
+    /// Follow the monitor the device is set to ([`GsFollow`]). Read every tick: the look is one
+    /// counter until the screen news moves. The client keeps the mode it negotiated.
+    fn on_screen_news(&mut self) {
+        let Some(follow) = self.follow else {
+            return;
+        };
+        let (source, retired) = match follow() {
+            Ok(Some(moved)) => moved,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(
+                    error = %format!("{e:#}"),
+                    "gamestream: the stream stays on its monitor — the other one did not open"
+                );
+                return;
+            }
+        };
+        self.replace_source(source, retired);
+        tracing::info!("gamestream: streamed monitor switched");
+    }
+
+    /// Stream `source`, which came up beside the one that ran, and retire the display it
+    /// replaced.
+    fn replace_source(&mut self, source: GsRebuilt, retired: Option<u64>) {
         self.adopt_source(source);
         // The running encoder takes the new source's frames too: `follow_source_mode` reopens it
         // where their format moved.
@@ -2302,7 +2418,6 @@ impl GsLoop<'_> {
             crate::vdisplay::registry::retire(generation);
         }
         self.next_frame = Instant::now();
-        tracing::info!("gamestream: the compositor paints the pointer into the picture");
     }
 
     /// [`GsEncoder::reopen`] at the current frame, plan and rate.
@@ -2531,7 +2646,12 @@ impl GsLoop<'_> {
                 Some(present) => present.min(tick_start),
                 None => tick_start,
             };
-            aus.push((au.data, ft, idx, from));
+            let mut data = au.data;
+            if self.cfg.codec == Codec::H265 && self.video.wire.count.apply(&mut data, au.keyframe)
+            {
+                self.video.wire.keyframes.owe();
+            }
+            aus.push((data, ft, idx, from));
             self.video.wire.inflight = self.video.wire.inflight.saturating_sub(1);
             self.video.watchdog.on_au();
             if self.delivered {
@@ -3075,6 +3195,7 @@ mod tests {
             sdr_bit_depth: 8,
             kept_hdr: None,
             slices,
+            single_reference: false,
             encrypt_video: false,
             studio_asked: crate::session_plan::StudioAsk::default(),
             encoder: crate::encode::resolve(),
@@ -3130,6 +3251,19 @@ mod tests {
             assert_eq!(plan.bit_depth, 8);
         }
         assert_eq!(gs_session_plan(&cfg(1, true), false).bit_depth, 10);
+    }
+
+    /// A client that keeps one reference picture gets an encoder that does.
+    #[test]
+    fn the_plan_keeps_the_clients_reference_limit() {
+        for single_reference in [false, true] {
+            let cfg = StreamConfig {
+                single_reference,
+                ..cfg(1, false)
+            };
+            let plan = gs_session_plan(&cfg, false);
+            assert_eq!(plan.single_reference, single_reference);
+        }
     }
 
     /// Framing (32 B per 1376 B payload) and FEC parity fit inside the configured wire budget.
@@ -3327,6 +3461,7 @@ mod tests {
                     capturer: &mut self.capturer,
                     rebuild: None,
                     repaint: None,
+                    follow: None,
                     plan: gs_session_plan(&cfg, false),
                     cfg,
                     running: &self.running,
@@ -3351,6 +3486,7 @@ mod tests {
                             inflight: owed,
                             keyframes,
                             repair: None,
+                            count: Default::default(),
                         },
                         watchdog: EncoderWatchdog::new(),
                     },
@@ -3992,6 +4128,7 @@ mod tests {
                 inflight: 0,
                 keyframes: KeyframeGate::new(Duration::from_millis(100)),
                 repair: None,
+                count: Default::default(),
             };
             let (enc, asks) = TwoSlots::new(&FULL_THEN_DROPPED, Default::default());
             lp.video.enc = Box::new(enc);
@@ -4067,6 +4204,51 @@ mod tests {
                     lp.rebuilds, rebuilds,
                     "delivered: {delivered}, encoded: {encoded}"
                 );
+            }
+        }
+
+        /// HEVC with a 4-bit picture count goes out recoded to 16 bits. A session of any other
+        /// codec sends the same bytes as they came.
+        #[test]
+        fn a_narrow_picture_count_is_recoded_for_hevc_alone() {
+            use pf_bitstream::h265::poc_widen::poc_lsb_bits;
+            use pf_bitstream::testing::{split_h265_aus, H265_POC4};
+            let came: Vec<&[u8]> = split_h265_aus(H265_POC4)[..3].to_vec();
+            for (codec, bits) in [(Codec::H265, 16), (Codec::H264, 4)] {
+                let mut rig = Rig::new();
+                let mut lp = rig.gs_loop(true, 3);
+                lp.cfg.codec = codec;
+                lp.video.enc = Box::new(Coded(came.iter().map(|au| au.to_vec()).collect()));
+                let (aus, err) = lp.poll_aus(Instant::now(), false);
+                assert!(err.is_none());
+                assert_eq!(poc_lsb_bits(&aus[0].0), Some(bits));
+                let same = aus.iter().zip(&came).all(|((sent, ..), came)| sent == came);
+                assert_eq!(same, codec == Codec::H264);
+                assert_eq!(rig.asked.lock().unwrap().keyframes, 0);
+            }
+        }
+
+        /// An encoder that hands out these units, the first one a keyframe.
+        struct Coded(std::collections::VecDeque<Vec<u8>>);
+
+        impl encode::Encoder for Coded {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> anyhow::Result<Option<encode::EncodedFrame>> {
+                let keyframe = self.0.len() == 3;
+                Ok(self.0.pop_front().map(|data| encode::EncodedFrame {
+                    data,
+                    pts_ns: 0,
+                    keyframe,
+                    recovery_anchor: false,
+                    recovery_point: false,
+                    recovery_close: false,
+                    chunk_aligned: false,
+                }))
+            }
+            fn flush(&mut self) -> anyhow::Result<()> {
+                Ok(())
             }
         }
 
@@ -5033,7 +5215,8 @@ mod tests {
                 return;
             }
             set_backend_id("kwin");
-            let (compositor, _) = gs_route(Some(Compositor::Gamescope), true, false).unwrap();
+            let steam = Some(AppKind::SteamMode);
+            let (compositor, _) = gs_route(Some(Compositor::Gamescope), steam, false).unwrap();
             assert_eq!(compositor, Compositor::Gamescope);
             assert_eq!(default_backend(), Backend::GamescopeEi);
         }

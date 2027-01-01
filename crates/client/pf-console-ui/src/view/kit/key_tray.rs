@@ -1,14 +1,13 @@
 //! A tray of named keys at the foot of a screen: a keyboard's keys by name, or a pad's buttons.
 //!
 //! A screen draws it while a player picks one. It is a [`modal`](crate::render::Attr::Modal) node, as
-//! the [`Keyboard`](super::Keyboard) is. Focus is the key's face in the accent and no plate, and a
-//! press flashes on it.
+//! the [`Keyboard`](super::Keyboard) is. A key that is in use is filled with ink.
 
-use super::keyboard::{Tray, SLOT_GAP};
+use super::keyboard::{Lifted, Tray, Where, SLOT_GAP};
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{corner, Fonts, Frame};
 use crate::view::prelude::*;
-use crate::widgets::{draw_name, name_w, NAMES_W, NAME_GAP, NAME_KEY_H, TRAY_PAD};
+use crate::widgets::{draw_name, name_w, RowSpec, NAMES_W, NAME_GAP, NAME_KEY_H, TRAY_PAD};
 use skia_safe::{Canvas, Rect};
 
 /// Rows of keys, each a stored name and the legend it shows.
@@ -28,9 +27,12 @@ pub(crate) fn named(grid: &[&[&'static str]], legend: impl Fn(&str) -> String) -
 #[component]
 pub(crate) fn KeyTray(
     keys: Named,
-    /// The keys that are in use already, washed in the accent.
+    /// The keys that are in use already.
     #[props(default)]
     chosen: Vec<&'static str>,
+    /// The row that the keys are for, which then stands over them. It has an id.
+    #[props(default)]
+    row: Option<RowSpec>,
     /// The key that has focus first. Without it, or where no key is called this, the first one.
     at: Option<String>,
     onpick: EventHandler<&'static str>,
@@ -39,6 +41,8 @@ pub(crate) fn KeyTray(
 ) -> Element {
     let rows = keys.len() as f64;
     let height = rows * NAME_KEY_H + (rows - 1.0) * NAME_GAP + 2.0 * TRAY_PAD;
+    // A row over the keys has that space under it.
+    let air = if row.is_some() { 0.0 } else { SLOT_GAP };
     let all = || keys.iter().flatten().map(|key| key.0);
     let on = all()
         .find(|key| at.as_deref() == Some(key))
@@ -49,10 +53,13 @@ pub(crate) fn KeyTray(
         rsx! { paint { least: 0.0, painter: Painted::new(Side { keys, row }) } }
     };
     rsx! {
-        column { fill: true, height: height + SLOT_GAP, least: 0.0,
+        if let Some(row) = row {
+            Lifted { row, width: NAMES_W }
+        }
+        column { fill: true, height: height + air, least: 0.0,
             column { height, pin: Pin { x: Align::Fill, y: Align::End, air: 0.0 },
                 Tray {
-                    height, least: height, width: NAMES_W, gap: NAME_GAP,
+                    height, least: height, width: NAMES_W, gap: NAME_GAP, place: Where::Screen,
                     ondone: onclose, onclose, onbeside: onclose,
                     for (r, row) in keys.iter().enumerate() {
                         row { key: "{r}", height: NAME_KEY_H, line: true,
@@ -63,9 +70,11 @@ pub(crate) fn KeyTray(
                                     key: "{name}",
                                     id: "key {name}",
                                     least: 0.0,
-                                    bare: true,
-                                    focusable: corner::KEY,
+                                    focusable: corner::CONTROL,
+                                    // The rim inside a filled key's edge would not show.
+                                    flush: !chosen.contains(&name),
                                     autofocus: on == Some(name),
+                                    label: "{legend}",
                                     painter: Painted::new(Name { legend, chosen: chosen.contains(&name) }),
                                     onactivate: move |_| onpick.call(name),
                                 }
@@ -96,13 +105,11 @@ impl Painter for Name {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
-        let pressed = look.on.then_some(look.pressed);
         draw_name(
             canvas,
             ui,
             fonts,
             &self.legend,
-            pressed,
             self.chosen,
             rect,
             look.room.width().into(),

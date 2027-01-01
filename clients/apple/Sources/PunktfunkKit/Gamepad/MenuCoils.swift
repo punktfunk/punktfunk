@@ -1,6 +1,7 @@
-// The console's cues on the voice coils of a DualSense, on a Mac. The wave is the one every client
-// plays (`pf_client_core::haptics::coils`), on the pad's USB audio device as in a stream
-// (`PadAudio`). Over Bluetooth the pad has no audio device, and its cues stay on the motors.
+// The console's cues on the voice coils and the speaker of a DualSense, on a Mac. The waves are the
+// ones every client plays (`coils` and `speaker` in `pf_client_core::haptics`), on the pad's USB
+// audio device as in a stream (`PadAudio`). Over Bluetooth the pad has no audio device, and its cues
+// stay on the motors, without sound.
 
 #if os(macOS)
 import AVFoundation
@@ -21,6 +22,8 @@ final class MenuCoils: @unchecked Sendable {
     private enum Phase { case closed, opening, open }
     private struct State {
         var phase = Phase.closed
+        /// The pad is set up for the device: its motors at rest, its sound on its speaker.
+        var armed = false
         /// Counts the closings, so that an opening that one of them overtook changes nothing.
         var turn = 0
         var retryAt = ContinuousClock.now
@@ -75,8 +78,15 @@ final class MenuCoils: @unchecked Sendable {
             state.withLock { $0.retryAt = .now + Self.retry }
             return false
         }
-        // A rumble report mutes the coils. The renderer writes none from here to `rest`.
-        motors.setHapticsLive(true)
+        let arms = state.withLock { state in
+            defer { state.armed = true }
+            return !state.armed
+        }
+        if arms {
+            // A rumble report mutes the coils. The renderer writes none from here to `rest`.
+            motors.setHapticsLive(true)
+            motors.enableSpeaker()
+        }
         wave.play(samples())
         return true
     }
@@ -92,6 +102,7 @@ final class MenuCoils: @unchecked Sendable {
         hush()
         state.withLock {
             $0.phase = .closed
+            $0.armed = false
             $0.turn += 1
         }
         motors.setHapticsLive(false)
@@ -141,12 +152,17 @@ final class MenuCoils: @unchecked Sendable {
             usbPads: DualSenseHID.usbLocationIDs().count, playing: nil)?.uid
     }
 
-    /// The cue `key` names, for the device's four channels: the speaker pair silent, then the left
-    /// and the right coil.
+    /// The cue `key` names, for the device's four channels: the speaker pair, then the left and the
+    /// right coil.
     static func samples(_ key: String) -> [Float] {
-        var coils = [Float](repeating: 0, count: 2 * rate) // one second, which no cue lasts
-        let count = Int(punktfunk_feel_coils(key, UInt32(rate), &coils, UInt(coils.count)))
-        return (0..<min(count, coils.count) / 2).flatMap { [0, 0, coils[2 * $0], coils[2 * $0 + 1]] }
+        var heard = [Float](repeating: 0, count: 2 * rate) // one second, which no cue lasts
+        var felt = heard
+        let frames = max(
+            Int(punktfunk_feel_speaker(key, UInt32(rate), &heard, UInt(heard.count))),
+            Int(punktfunk_feel_coils(key, UInt32(rate), &felt, UInt(felt.count)))) / 2
+        return (0..<min(frames, rate)).flatMap {
+            [heard[2 * $0], heard[2 * $0 + 1], felt[2 * $0], felt[2 * $0 + 1]]
+        }
     }
 }
 

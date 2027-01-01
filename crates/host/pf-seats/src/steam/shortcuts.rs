@@ -9,6 +9,7 @@
 //! art by that `appid`, and keeps it when it rewrites the file. A merge keeps every field byte
 //! for byte, including the fields this code never reads.
 
+use crate::account_choice::Choice;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -197,12 +198,22 @@ pub fn merge(seat: Option<&[u8]>, owner: &[Fields], ours: &BTreeSet<u32>) -> Opt
 }
 
 /// The shortcut appids the box's `library.json` lists, from a source not in `off` (its
-/// `library-scanners.json`). Only these reach a seat, so the Steam plugin's own switches and the
-/// box's source switch hold there too.
-pub fn listed(catalog: &[u8], off: &BTreeSet<String>) -> BTreeSet<u32> {
+/// `library-scanners.json`) and of the accounts the owner chose (`choice`, its
+/// `library-accounts.json`). Only these reach a seat, so the Steam plugin's own switches, the
+/// box's source switch and the owner's choice hold there too.
+pub fn listed(catalog: &[u8], off: &BTreeSet<String>, choice: &[u8]) -> BTreeSet<u32> {
     let Ok(json) = serde_json::from_slice::<Json>(catalog) else {
         return BTreeSet::new();
     };
+    let ids = |list: Option<&Json>, of: fn(&Json) -> Option<&str>| -> BTreeSet<String> {
+        let list = list.and_then(Json::as_array).into_iter().flatten();
+        list.filter_map(|v| of(v).map(str::to_owned)).collect()
+    };
+    let mut choice: Choice = serde_json::from_slice(choice).unwrap_or_default();
+    choice.retain(|plugin, id| {
+        let reported = json.get("accounts").and_then(|a| a.get(plugin));
+        ids(reported, |a| a.get("id")?.as_str()).contains(id)
+    });
     let entries = json.get("entries").and_then(Json::as_array);
     entries
         .into_iter()
@@ -213,6 +224,11 @@ pub fn listed(catalog: &[u8], off: &BTreeSet<String>) -> BTreeSet<u32> {
                 .and_then(Json::as_str)
                 .is_some_and(|s| off.contains(s))
             {
+                return None;
+            }
+            let tag = |name| ids(e.get(name), Json::as_str);
+            let plugin = e.get("provider").and_then(Json::as_str).unwrap_or_default();
+            if (choice.leaves_out(plugin, &tag("accounts"), &tag("hidden_by"))).is_some() {
                 return None;
             }
             let launch = e.get("launch")?;
@@ -954,10 +970,37 @@ mod tests {
             {"id":"d","title":"No launch"}
         ]}"#;
         assert_eq!(
-            listed(catalog, &BTreeSet::new()),
+            listed(catalog, &BTreeSet::new(), b""),
             BTreeSet::from([2_803_639_124])
         );
-        assert!(listed(catalog, &BTreeSet::from(["steam".to_owned()])).is_empty());
-        assert!(listed(b"not json", &BTreeSet::new()).is_empty());
+        assert!(listed(catalog, &BTreeSet::from(["steam".to_owned()]), b"").is_empty());
+        assert!(listed(b"not json", &BTreeSet::new(), b"").is_empty());
+    }
+
+    #[test]
+    fn a_seat_gets_the_shortcuts_of_the_accounts_the_owner_chose() {
+        let shortcut = |appid: u64, tags: &str| {
+            let game = (appid << 32) | 0x0200_0000;
+            format!(
+                r#"{{"provider":"steam","launch":{{"kind":"steam_appid","value":"{game}"}}{tags}}}"#
+            )
+        };
+        let catalog = format!(
+            r#"{{"accounts":{{"steam":[{{"id":"a","name":"A"}},{{"id":"b","name":"B"}}]}},"entries":[{},{},{}]}}"#,
+            shortcut(0x8000_0001, r#","accounts":["a"]"#),
+            shortcut(0x8000_0002, r#","accounts":["b"]"#),
+            shortcut(0x8000_0003, r#","hidden_by":["a"]"#),
+        );
+        let of = |choice: &str| listed(catalog.as_bytes(), &BTreeSet::new(), choice.as_bytes());
+        assert_eq!(of("{}"), BTreeSet::from([0x8000_0001, 0x8000_0002]));
+        assert_eq!(
+            of(r#"{"chosen":{"steam":["a"]}}"#),
+            BTreeSet::from([0x8000_0001])
+        );
+        assert_eq!(
+            of(r#"{"chosen":{"steam":["b"]}}"#),
+            BTreeSet::from([0x8000_0002, 0x8000_0003])
+        );
+        assert_eq!(of(r#"{"chosen":{"steam":["gone"]}}"#), of("{}"));
     }
 }

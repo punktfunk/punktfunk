@@ -25,6 +25,34 @@ use openh264::formats::YUVSlices;
 use openh264::OpenH264API;
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use std::collections::VecDeque;
+use std::sync::LazyLock;
+
+/// sRGB code → light in 0..=1.
+static SRGB_LIGHT: LazyLock<[f32; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|code| {
+        let e = code as f32 / 255.0;
+        if e <= 0.04045 {
+            e / 12.92
+        } else {
+            ((e + 0.055) / 1.055).powf(2.4)
+        }
+    })
+});
+
+/// Light × 65535 → sRGB code, unrounded. Rounding light to the index costs under 0.026 of a code.
+static LIGHT_SRGB: LazyLock<Vec<f32>> = LazyLock::new(|| {
+    (0..=u16::MAX)
+        .map(|i| {
+            let l = f32::from(i) / 65535.0;
+            255.0
+                * if l <= 0.003_130_8 {
+                    l * 12.92
+                } else {
+                    1.055 * l.powf(1.0 / 2.4) - 0.055
+                }
+        })
+        .collect()
+});
 
 pub struct OpenH264Encoder {
     enc: Oh264,
@@ -350,25 +378,39 @@ impl OpenH264Encoder {
         }
     }
 
-    /// Packed full-range RGB → I420, BT.709 at the session's range. Luma per pixel;
-    /// Cb/Cr from the 2×2 average (same box filter as the crate converter; only the
-    /// matrix changed).
+    /// Packed full-range RGB → I420, BT.709 at the session's range. Luma per pixel. Cb/Cr is
+    /// left-sited: the [1 2 1] average, in light, of columns 2i-1..=2i+1 over both rows, clamped
+    /// at column 0. Six equal taps keep their coded value.
     fn convert_bt709(&mut self, src: &[u8], bpp: usize, ri: usize, gi: usize, bi: usize) {
         let w = self.width as usize;
         let h = self.height as usize;
         let cw = w / 2;
+        let (light, coded) = (&*SRGB_LIGHT, &LIGHT_SRGB[..]);
         for by in 0..h / 2 {
             for bx in 0..cw {
-                let mut sum = (0f32, 0f32, 0f32);
+                let cols = [(bx * 2).saturating_sub(1), bx * 2, bx * 2 + 1];
+                let taps: [[u8; 3]; 6] = std::array::from_fn(|i| {
+                    let at = ((by * 2 + i / 3) * w + cols[i % 3]) * bpp;
+                    [src[at + ri], src[at + gi], src[at + bi]]
+                });
                 for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                    let (px, py) = (bx * 2 + dx, by * 2 + dy);
-                    let s = &src[(py * w + px) * bpp..];
-                    let (r, g, b) = (f32::from(s[ri]), f32::from(s[gi]), f32::from(s[bi]));
-                    self.y_plane[py * w + px] = luma709(r, g, b, self.spec.full_range);
-                    sum = (sum.0 + r, sum.1 + g, sum.2 + b);
+                    let [r, g, b] = taps[dy * 3 + 1 + dx].map(f32::from);
+                    self.y_plane[(by * 2 + dy) * w + bx * 2 + dx] =
+                        luma709(r, g, b, self.spec.full_range);
                 }
-                let (cb, cr) =
-                    chroma709(sum.0 / 4.0, sum.1 / 4.0, sum.2 / 4.0, self.spec.full_range);
+                let [r, g, b] = if taps == [taps[0]; 6] {
+                    taps[0].map(f32::from)
+                } else {
+                    std::array::from_fn(|c| {
+                        let sum: f32 = taps
+                            .iter()
+                            .zip([1.0, 2.0, 1.0, 1.0, 2.0, 1.0])
+                            .map(|(tap, k)| k * light[usize::from(tap[c])])
+                            .sum();
+                        coded[(sum * (65535.0 / 8.0) + 0.5) as usize]
+                    })
+                };
+                let (cb, cr) = chroma709(r, g, b, self.spec.full_range);
                 self.u_plane[by * cw + bx] = cb;
                 self.v_plane[by * cw + bx] = cr;
             }
@@ -553,6 +595,103 @@ mod tests {
         );
         assert!(enc.u_plane.iter().all(|&u| u == 128));
         assert!(enc.v_plane.iter().all(|&v| v == 128));
+    }
+
+    fn srgb_to_light(e: f64) -> f64 {
+        if e <= 0.04045 {
+            e / 12.92
+        } else {
+            ((e + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn light_to_srgb(l: f64) -> f64 {
+        if l <= 0.003_130_8 {
+            l * 12.92
+        } else {
+            1.055 * l.powf(1.0 / 2.4) - 0.055
+        }
+    }
+
+    /// Both edges of every encode step, so this covers any light: the worst error is 0.0252 of an
+    /// 8-bit code. Every code also survives the round trip.
+    #[test]
+    fn the_srgb_tables_are_within_a_fortieth_of_a_code() {
+        let mut worst = 0.0f64;
+        for (i, &code) in LIGHT_SRGB.iter().enumerate() {
+            for edge in [-0.5, 0.5] {
+                let l = ((i as f64 + edge) / 65535.0).clamp(0.0, 1.0);
+                worst = worst.max((light_to_srgb(l) * 255.0 - f64::from(code)).abs());
+            }
+        }
+        assert!(worst < 0.026, "{worst}");
+        for (code, &l) in SRGB_LIGHT.iter().enumerate() {
+            let back = LIGHT_SRGB[(l * 65535.0 + 0.5) as usize];
+            assert_eq!((back + 0.5) as usize, code);
+        }
+    }
+
+    /// Cb/Cr against an f64 reference: the [1 2 1] average of light, centred on the left pixel of
+    /// each pair. The flat picture keeps the chroma of its own colour.
+    #[test]
+    fn chroma_is_the_left_sited_average_of_light() {
+        const W: usize = 16;
+        const H: usize = 8;
+        type Picture = fn(usize, usize) -> [u8; 3];
+        let pictures: [(&str, Picture); 4] = [
+            ("vertical edge", |x, _| {
+                if x < 7 {
+                    [255, 0, 0]
+                } else {
+                    [0, 255, 255]
+                }
+            }),
+            ("1 px columns", |x, _| [[0, 0, 0], [255, 0, 0]][x % 2]),
+            ("1 px rows", |_, y| [[10, 20, 60], [255, 220, 0]][y % 2]),
+            ("flat", |_, _| [200, 30, 90]),
+        ];
+        for full_range in [true, false] {
+            let mut enc = OpenH264Encoder::open(
+                PixelFormat::Bgrx,
+                W as u32,
+                H as u32,
+                60,
+                1_000_000,
+                full_range,
+                &Knobs::from_env(),
+            )
+            .expect("open openh264");
+            for (name, picture) in pictures {
+                let bytes: Vec<u8> = (0..W * H)
+                    .flat_map(|i| {
+                        let [r, g, b] = picture(i % W, i / W);
+                        [b, g, r, 255]
+                    })
+                    .collect();
+                enc.convert_bt709(&bytes, 4, 2, 1, 0);
+                for (by, bx) in (0..H / 2).flat_map(|by| (0..W / 2).map(move |bx| (by, bx))) {
+                    let mut light = [0f64; 3];
+                    for (x, k) in [((2 * bx).max(1) - 1, 1.0), (2 * bx, 2.0), (2 * bx + 1, 1.0)] {
+                        for y in [2 * by, 2 * by + 1] {
+                            for (sum, v) in light.iter_mut().zip(picture(x, y)) {
+                                *sum += k / 8.0 * srgb_to_light(f64::from(v) / 255.0);
+                            }
+                        }
+                    }
+                    let [r, g, b] = light.map(|l| 255.0 * light_to_srgb(l));
+                    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    let swing = if full_range { 1.0 } else { 224.0 / 255.0 };
+                    let want = [(b - y) / 1.8556, (r - y) / 1.5748]
+                        .map(|d| (128.0 + d * swing + 0.5) as u8);
+                    let at = by * (W / 2) + bx;
+                    assert_eq!(
+                        [enc.u_plane[at], enc.v_plane[at]],
+                        want,
+                        "{name} full={full_range} at {bx},{by}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1013,7 +1152,9 @@ mod tests {
             chroma: crate::ChromaFormat::Yuv420,
             cursor_blend: false,
             slices: 1,
+            single_reference: false,
             full_range: true,
+            min_qp: Default::default(),
         }
     }
 

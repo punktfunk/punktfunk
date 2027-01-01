@@ -29,7 +29,7 @@ export const canHold = (p: ProfileAdmin): boolean =>
 
 /**
  * What the row's select offers: **This host**, then each profile that can hold a controller. One
- * that isn't plugged in can't be given away, so it offers only its holder.
+ * that isn't there can't be given away, so it offers only its holder.
  */
 export function holderOptions(
 	pad: DeskPad,
@@ -46,12 +46,15 @@ export function holderOptions(
 	];
 }
 
-/** The muted line under the name: unplugged, or waiting for its profile's desktop. */
+/** The muted line under the name: not there, or waiting for its profile's desktop. */
 export function padNote(
 	pad: DeskPad,
 	profiles: readonly ProfileAdmin[],
 ): string | null {
-	if (!pad.present) return m.profiles_pads_absent();
+	if (!pad.present)
+		return pad.bluetooth
+			? m.profiles_pads_absent_bluetooth()
+			: m.profiles_pads_absent();
 	const holder = holderOf(pad);
 	return pad.state === "parked" && holder
 		? m.profiles_pads_parked({ name: nameOf(holder, profiles) })

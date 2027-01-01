@@ -387,6 +387,7 @@ extension GamepadManager {
         let first = streams == 0
         moveSides { $0.streamStarts(side) }
         guard first else { return }
+        limitSc2Scan()
         countSc2Pad()
         lights.removeAll()
         if feed(["event": "playing", "on": true]).board { publishNumbers() }
@@ -405,6 +406,7 @@ extension GamepadManager {
             return
         }
         feed(["event": "playing", "on": false])
+        limitSc2Scan()
         countSc2Pad()
         publishNumbers()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in

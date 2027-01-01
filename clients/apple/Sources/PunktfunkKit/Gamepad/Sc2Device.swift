@@ -293,6 +293,13 @@ enum Sc2Device {
 
     // MARK: - Framing (pure; the BLE shim calls these — see Sc2FramingTests)
 
+    /// Grip rumble at these motor levels, 0...0xFFFF, as SDL's driver writes it: `[0x80][type]
+    /// [intensity u16][left speed u16][left gain][right speed u16][right gain]`, little-endian.
+    static func rumbleFrame(low: UInt16, high: UInt16) -> [UInt8] {
+        [0x80, 0, 0, 0, UInt8(low & 0xFF), UInt8(low >> 8), 0,
+         UInt8(high & 0xFF), UInt8(high >> 8), 0]
+    }
+
     /// Incoming (up-path): a GATT characteristic VALUE is the raw payload with NO HID report-id
     /// byte, so re-prepend `0x45` for state-sized (≥ 40 B) payloads — the wire then carries the
     /// same id-first framing as USB, which is punktfunk's contract (the host's virtual pad does

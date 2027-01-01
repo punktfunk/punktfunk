@@ -9,7 +9,7 @@
 //!    then two, each freed once SurfaceFlinger latches it.
 //!
 //! Both force-open [`STALE_REOPEN_NS`] after a present whose reopen never comes, counted in
-//! `forced`: 0 on a healthy device (Apple's `PresentGate.staleAfter`, same value). On a
+//! `forced`: 0 on a healthy device (Apple's `ScanoutPacer.staleAfter`, same value). On a
 //! down-rated panel ([`super::verdict::downrated`]) the timeline budget never closes and the
 //! ASC budget lifts its cap of two; [`PRESENTED_CAP`] still holds.
 

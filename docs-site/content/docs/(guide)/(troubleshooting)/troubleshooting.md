@@ -41,6 +41,7 @@ The host also checks itself. Open its [web console](/docs/web-console) and go to
 - [Stutter on a MacBook with ProMotion](/docs/troubleshooting-stream#the-stream-stutters-on-a-macbook-with-promotion)
 - [Stutter while NVIDIA Instant Replay is on (Windows)](/docs/troubleshooting-stream#stutter-while-nvidia-instant-replay-is-on-windows)
 - [The picture freezes for a moment, over and over (Windows)](/docs/troubleshooting-stream#the-picture-freezes-for-a-moment-over-and-over-windows)
+- [Every device stutters every few minutes (Windows)](/docs/troubleshooting-stream#windows-refuses-part-of-the-stream)
 - [The stream lags, then freezes, with a DualSense (Bazzite)](/docs/troubleshooting-input#stream-lags-then-freezes-with-a-dualsense-pad-bazzite-selinux)
 - [A PyroWave stream stutters](/docs/pyrowave#fitting-the-link)
 - [What the numbers in the stats overlay mean](/docs/stats), and
@@ -105,6 +106,7 @@ The host also checks itself. Open its [web console](/docs/web-console) and go to
 - [The host or the web console won't start (Windows)](/docs/troubleshooting-startup#windows-the-host-or-the-web-console-wont-start)
 - [The status icon is missing after an update (Windows)](/docs/troubleshooting-startup#windows-the-status-icon-is-missing-after-an-update)
 - [`nvidia-smi` says it can't communicate with the driver](#nvidia-smi-says-it-cant-communicate-with-the-driver)
+- [The Linux app closes at once, or can't use your NVIDIA card (Flatpak)](#flatpak-nvidia-driver)
 - [The desktop won't start, or "GPU … not supported by EGL"](/docs/troubleshooting-startup#the-desktop-wont-start-or-gpu--not-supported-by-egl)
 - [Streams fail right after I edited `host.env`](/docs/troubleshooting-startup#the-session-fails-right-after-editing-hostenv)
 - [`punktfunk-web`: unit not found](/docs/troubleshooting-startup#systemctl---user-status-punktfunk-web-unit-not-found)
@@ -147,6 +149,7 @@ The host also checks itself. Open its [web console](/docs/web-console) and go to
 | [Linux on ARM, Steam Frame](/docs/linux-arm#troubleshooting) | [niri](/docs/niri#troubleshooting) |
 | | [Umbriel](/docs/umbriel#troubleshooting) |
 | | [mango](/docs/mango#troubleshooting) |
+| | [Aqueous](/docs/aqueous#troubleshooting) |
 | | [COSMIC](/docs/cosmic#troubleshooting) |
 
 ## What the health checks mean
@@ -170,6 +173,7 @@ under **Diagnostics** → **Troubleshooting**. **Re-run checks** looks again aft
 | **Input control** (Mac) | Keyboard and mouse do nothing | In **System Settings** → **Privacy & Security** → **Accessibility** (macOS 27: **Device Control and Data Access**), allow Punktfunk Host. Then restart it |
 | **Virtual controllers** (Mac) | Games see no controller | Install Punktfunk Host from the [official disk image](/docs/macos-host#install) |
 | **Video encoder sharing** (NVIDIA) | Stutter | Close the recorder, or [pause Instant Replay](/docs/troubleshooting-stream#stutter-while-nvidia-instant-replay-is-on-windows) |
+| **Outgoing packets** (Windows) | Stutter on every device, also over a cable | [Turn off network throttling](/docs/troubleshooting-stream#windows-refuses-part-of-the-stream) |
 | **Competing streaming server** | Devices pair with the other server, or can't connect | [Another streaming host is installed](/docs/troubleshooting-connect#another-streaming-host-sunshine-apollo--is-installed) |
 | **Plugin sandbox** | No plugin runs, and the game library is empty | [Plugins can't be sandboxed here](/docs/plugins#plugins-cant-be-sandboxed-here) |
 | **Restart pending** | A setting you changed isn't in use yet | Restart Punktfunk from the banner on **Host** |
@@ -236,6 +240,28 @@ computer doesn't trust the driver's key yet. `mokutil --sb-state` says whether S
    ```
 
 You can also turn Secure Boot off in the computer's firmware settings instead of steps 1 and 2.
+
+## The Linux app closes at once, or can't use your NVIDIA card [#flatpak-nvidia-driver]
+
+This is about the Flatpak. Flatpak keeps its own copy of the NVIDIA driver, and the copy has to be the
+same version as your system's driver. After a system update it can be one version behind. The app
+then says it can't use your graphics card, streams slowly, or closes as soon as it opens.
+
+1. Get the matching copy, then open Punktfunk again:
+
+   ```sh
+   flatpak update
+   ```
+
+2. If that finds nothing new, compare the two versions:
+
+   ```sh
+   cat /sys/module/nvidia/version
+   flatpak list | grep -i nvidia
+   ```
+
+   If your system's version isn't in the list, Flathub doesn't have it yet. A new driver usually
+   arrives there within a few days.
 
 ## Still stuck?
 

@@ -144,6 +144,8 @@ pub fn list(compositor: Compositor) -> Result<Vec<PhysicalMonitor>> {
         Compositor::Umbriel => crate::umbriel::list_monitors(),
         #[cfg(target_os = "linux")]
         Compositor::Mango => crate::mango::list_monitors(),
+        #[cfg(target_os = "linux")]
+        Compositor::Aqueous => crate::aqueous::list_monitors(),
         // Game Mode gamescope is DRM master and has a real connector; nested
         // ones this crate spawns are headless. Empty list, not an error, for those.
         #[cfg(target_os = "linux")]
@@ -400,8 +402,8 @@ pub(crate) fn power_heads(
 /// ([`crate::panel_dpms`]); the result is what [`relight`] wakes. Only heads `set` reports it
 /// changed are recorded, so a toggling dispatcher never wakes a head this call left alone.
 ///
-/// No `ours` and no keep list: gamescope owns no head on this compositor, and its darken
-/// ignores `keep_monitors` on every compositor.
+/// No `ours` and no keep list: gamescope owns no head on this compositor, and its darken reads
+/// `keep_monitors` on KWin alone.
 pub(crate) fn dpms_others(
     tag: &str,
     heads: Result<Vec<PhysicalMonitor>>,

@@ -213,15 +213,19 @@ pub const SET_ENCODE_FLAG_SDR_FP16: u32 = 1;
 /// on RDNA4); the YUV this side converts follows it. A driver older than the bit ignores it.
 pub const SET_ENCODE_FLAG_STUDIO_RANGE: u32 = 2;
 
+/// [`SetEncodeRequest::flags`]: the client's decoder keeps one reference picture. NVENC, AMF and
+/// QSV read it. A driver older than the bit ignores it and encodes its usual reference pool.
+pub const SET_ENCODE_FLAG_SINGLE_REFERENCE: u32 = 4;
+
 /// Bytes of [`SetEncodeRequest`] before [`SetEncodeRequest::knobs`]: what a host older than
 /// the knobs sends.
 pub const SET_ENCODE_REQUEST_LEGACY_SIZE: usize = 120;
 
 /// Encoder tuning the host resolves once from `host.env` and hands to the driver in the
 /// request, so a knob takes effect on the next session instead of after `setx /M` plus a
-/// driver restart. Zero is every backend's own default. Each field names the environment
-/// variable it replaces; [`EncodeKnobs::apply_env`] is the one parser for those, and the
-/// encoder crate still reads the same variables inside WUDFHost as a dev override.
+/// driver restart. Zero is every backend's own default. Each field but [`Self::min_qp`] names
+/// the environment variable it replaces; [`EncodeKnobs::apply_env`] is the one parser for those,
+/// and the encoder crate still reads the same variables inside WUDFHost as a dev override.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug, Default, PartialEq, Eq)]
 pub struct EncodeKnobs {
@@ -268,8 +272,12 @@ pub struct EncodeKnobs {
     pub pyrowave_chunk_64kib: u8,
     /// `PUNKTFUNK_NVENC_PRESET`: `1..=7` = P1..P7; `0` = P1.
     pub nvenc_preset: u8,
+    /// The session's minimum QP, as `pf_encode_core::MinQp::to_wire` writes it: `1..=51` = that
+    /// QP for H.264 and HEVC, `255` = Auto's number for the encoder, any other = none. Read it
+    /// from the request of the session, never from the process-wide knobs.
+    pub min_qp: u8,
     /// Reserved; send `0`.
-    pub _reserved: [u8; 3],
+    pub _reserved: [u8; 2],
 }
 
 /// The trimmed, case-folded truthy set every `PUNKTFUNK_*` flag shares.
@@ -732,7 +740,8 @@ const _: () = {
     assert!(size_of::<EncodeKnobs>() == 24);
     assert!(offset_of!(EncodeKnobs, split_encode) == 6);
     assert!(offset_of!(EncodeKnobs, nvenc_preset) == 20);
-    assert!(offset_of!(EncodeKnobs, _reserved) == 21);
+    assert!(offset_of!(EncodeKnobs, min_qp) == 21);
+    assert!(offset_of!(EncodeKnobs, _reserved) == 22);
 
     assert!(size_of::<EncoderCapsWire>() == 24);
     assert!(size_of::<SetEncodeReply>() == 72);

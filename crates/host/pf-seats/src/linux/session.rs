@@ -16,7 +16,7 @@
 //! that empties `/run` loses nothing.
 
 use super::accounts::Passwd;
-use super::{acl, err, layout, libraries, run, SeatAccount};
+use super::{acl, err, layout, libraries, logind, run, SeatAccount};
 use crate::backend::BackendError;
 use crate::model::{RuntimeState, RuntimeStatus, Seat, SeatId};
 use std::io::Write as _;
@@ -273,12 +273,26 @@ pub(super) fn render_manager(dropins: &[&str]) -> String {
     out
 }
 
-/// The drop-in of the owner's row: a `background` session, so the owner's login at the monitor
-/// stays the one logind and polkit treat as the owner's display (systemd 259). Another person's
-/// row keeps the unit's `user` class: a shutdown at the machine counts it as another user's
-/// session.
-pub(super) fn render_class() -> &'static str {
-    "[Service]\nEnvironment=XDG_SESSION_CLASS=background\n"
+/// The drop-in that sets the logind class of the session of a `kind` row, `None` for the unit's
+/// own `user`.
+///
+/// One session of each user is their display to logind and polkit. KWin and gnome-shell ask for
+/// it once, as they start, and hear of no lock if it isn't their own login. A login at the
+/// monitor has class `user`, which logind prefers to every other class. So a row on a person's
+/// own account has another one, and their login is the display from its first moment, also while
+/// the row's session still runs:
+///
+/// - The owner's row: `background`.
+/// - Another person's: `user-early`, which a shutdown at the machine still counts as another
+///   user's session. Without `early` logind doesn't know that class and would refuse the session.
+fn render_class(kind: SeatAccount, early: bool) -> Option<&'static str> {
+    match kind {
+        SeatAccount::Owner => Some("[Service]\nEnvironment=XDG_SESSION_CLASS=background\n"),
+        SeatAccount::Person if early => {
+            Some("[Service]\nEnvironment=XDG_SESSION_CLASS=user-early\n")
+        }
+        SeatAccount::Person | SeatAccount::Made => None,
+    }
 }
 
 /// The drop-in of a start through the login helper (`super::login`): the unit's main process is
@@ -450,7 +464,8 @@ pub(super) fn write_unit_files(
     let io = |what: &str, error: std::io::Error| err("session_files", format!("{what}: {error}"));
     write_env(seat, kind, passwd, state, token, browser)?;
     let mut changed = false;
-    let dropins = kind_dropins(kind, seat, state, shares);
+    let early = kind == SeatAccount::Person && logind::knows_user_early();
+    let dropins = kind_dropins(kind, seat, state, shares, early);
     for (name, contents) in &dropins {
         let dropin = dropin_dir(&seat.account).join(name);
         changed |= match contents {
@@ -482,14 +497,15 @@ pub(super) fn write_unit_files(
 }
 
 /// The class and binds drop-ins by file name, each with what a row of `kind` gets in it or `None`
-/// for one it must not have.
+/// for one it must not have. `early` is [`render_class`]'s.
 fn kind_dropins(
     kind: SeatAccount,
     seat: &Seat,
     state: &Path,
     shares: Option<&libraries::Shares>,
+    early: bool,
 ) -> [(&'static str, Option<String>); 2] {
-    let class = (kind == SeatAccount::Owner).then(|| render_class().to_owned());
+    let class = render_class(kind, early).map(str::to_owned);
     let binds = (kind.made()).then(|| render_binds(state, &seat.id, &seat.account, shares));
     [("class.conf", class), ("binds.conf", binds)]
 }
@@ -511,7 +527,7 @@ fn manager_parts<'a>(
 }
 
 /// Removes `path`. `true` when there was one.
-fn remove_if_present(path: &Path) -> std::io::Result<bool> {
+pub(super) fn remove_if_present(path: &Path) -> std::io::Result<bool> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -594,26 +610,24 @@ impl UnitState {
     }
 }
 
+/// The properties of a unit that [`parse_show`] reads.
+pub(super) const SHOWN: [&str; 10] = [
+    "-p",
+    "ActiveState",
+    "-p",
+    "SubState",
+    "-p",
+    "Result",
+    "-p",
+    "ExecMainCode",
+    "-p",
+    "ExecMainStatus",
+];
+
 pub(super) fn state(account: &str) -> Result<UnitState, BackendError> {
-    let shown = run(
-        "systemctl_failed",
-        "systemctl",
-        &[
-            "show",
-            &unit(account),
-            "-p",
-            "ActiveState",
-            "-p",
-            "SubState",
-            "-p",
-            "Result",
-            "-p",
-            "ExecMainCode",
-            "-p",
-            "ExecMainStatus",
-        ],
-    )?;
-    Ok(parse_show(&shown))
+    let unit = unit(account);
+    let args = [&["show", unit.as_str()], &SHOWN[..]].concat();
+    run("systemctl_failed", "systemctl", &args).map(|shown| parse_show(&shown))
 }
 
 /// The users that own a TCP listener that answers `127.0.0.1:port`, from the kernel's tables:
@@ -745,12 +759,11 @@ mod tests {
         );
         assert!(!text.contains("CONFIG_DIR"));
         assert!(!text.contains("LIBRARY_DIR"));
-        assert!(render_class().contains("XDG_SESSION_CLASS=background"));
     }
 
-    /// Only the owner's row is a `background` session, and only a made seat gets the binds. A
-    /// person's row gets neither, so it runs in the unit's `user` class. A drop-in of either kind
-    /// that an earlier start left is removed.
+    /// Only a made seat gets the binds. A row on a person's own account gets a class that yields
+    /// to their login at the monitor: the owner's `background`, another person's `user-early`, or
+    /// none where logind doesn't know that one. A drop-in that an earlier start left is removed.
     #[test]
     fn each_row_kind_gets_its_own_drop_ins_and_no_other() {
         let state = Path::new("/var/lib/punktfunk-seats");
@@ -759,19 +772,25 @@ mod tests {
             kind: RowKind::linux_person(1500),
             ..seat("Jane")
         };
-        let kinds = |seat: &Seat| {
-            kind_dropins(SeatAccount::of(&seat.kind), seat, state, None)
-                .map(|(name, contents)| (name, contents.is_some()))
-        };
-        let gets = |class, binds| [("class.conf", class), ("binds.conf", binds)];
-        assert_eq!(kinds(&owner()), gets(true, false));
-        assert_eq!(kinds(&seat("Desk")), gets(false, true));
-        assert_eq!(kinds(&person), gets(false, false));
-        let [(_, class), _] = kind_dropins(SeatAccount::Owner, &owner(), state, None);
-        assert_eq!(class.as_deref(), Some(render_class()));
+        for early in [true, false] {
+            let gets = |seat: &Seat| {
+                let kind = SeatAccount::of(&seat.kind);
+                let [class, binds] = kind_dropins(kind, seat, state, None, early);
+                assert_eq!((class.0, binds.0), ("class.conf", "binds.conf"));
+                let class = class.1.map(|text| {
+                    let class = text.strip_prefix("[Service]\nEnvironment=XDG_SESSION_CLASS=");
+                    class.unwrap().trim_end().to_owned()
+                });
+                (class, binds.1.is_some())
+            };
+            assert_eq!(gets(&owner()), (Some("background".into()), false));
+            assert_eq!(gets(&seat("Desk")), (None, true));
+            let class = early.then(|| "user-early".to_owned());
+            assert_eq!(gets(&person), (class, false));
+        }
         let dir = tempfile::tempdir().unwrap();
         let stale = dir.path().join("class.conf");
-        std::fs::write(&stale, render_class()).unwrap();
+        std::fs::write(&stale, "[Service]\n").unwrap();
         assert!(remove_if_present(&stale).unwrap());
         assert!(
             !remove_if_present(&stale).unwrap(),
@@ -791,10 +810,10 @@ mod tests {
         };
         let updates = Some("[Service]\nBindReadOnlyPaths=/a:/b\n");
         for row in [owner(), person] {
-            let dropins = kind_dropins(SeatAccount::of(&row.kind), &row, state, None);
+            let dropins = kind_dropins(SeatAccount::of(&row.kind), &row, state, None, true);
             assert!(manager_parts(&dropins, updates).is_none());
         }
-        let dropins = kind_dropins(SeatAccount::Made, &seat("Desk"), state, None);
+        let dropins = kind_dropins(SeatAccount::Made, &seat("Desk"), state, None, true);
         assert_eq!(manager_parts(&dropins, updates).unwrap().len(), 2);
     }
 
@@ -930,13 +949,16 @@ mod tests {
         let defaults = pf_host_config::seat_defaults::SeatDefaults {
             end_on_game_exit: true,
             max_mode: None,
+            takeover: true,
             library_writable: true,
             dualsense_usbip: false,
+            mouse_speed: 100,
             browser: true,
             browser_origins: vec!["https://box:47992".into()],
             background_input: false,
             ipv6: false,
             ipv6_public: false,
+            clipboard: None,
             seat_limit: 7,
         };
         let file = dir.path().join(pf_host_config::seat_defaults::FILE);

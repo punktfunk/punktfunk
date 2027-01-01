@@ -25,7 +25,7 @@ import simd
 
 private let presenterLog = ClientLog(category: "vr")
 
-public final class VrPresenter: @unchecked Sendable {
+public final class VrPresenter: VrFrameShowing, @unchecked Sendable {
     /// The middle panel row lights this many refreshes after the link's target time: the panel
     /// lights 2040 of its 2200 line times a refresh, top to bottom (Monado's timing, which GAV
     /// PSVR2 Player and Halliday predict to). Tune it here if photons arrive later.
@@ -56,7 +56,7 @@ public final class VrPresenter: @unchecked Sendable {
     private let blackPresented: MTLDrawablePresentedHandler
     /// The newest converted frame, swapped in by `submit`, and the room screen, nil before its first
     /// call. One lock, so that a stream with no room screen takes no other.
-    private let newest = OSAllocatedUnfairLock<(frame: Frame?, screen: RoomScreen?)>(uncheckedState: (nil, nil))
+    private let newest = OSAllocatedUnfairLock<(frame: VrFrame?, screen: VrRoomScreenAsked?)>(uncheckedState: (nil, nil))
     /// The card to show, number 0 for none, swapped in by `say`.
     private let newestCard = OSAllocatedUnfairLock<(number: UInt64, overGame: Bool)>(initialState: (0, false))
     /// The newest scene that showed in the headset, for the mirror; nil before the first. It stays while
@@ -70,32 +70,6 @@ public final class VrPresenter: @unchecked Sendable {
     private var setLight: SetLight?
     /// The frames hold the display's own codes: its profile fits (`useColours`).
     private(set) var drawsPanelCodes = false
-
-    struct Frame {
-        let texture: MTLTexture
-        /// The light its codes are made for.
-        let light: VrLight
-        let renderPose: VrRenderPose?
-        let generation: UInt64?
-        let arrival: CFTimeInterval
-        /// Counts the submits, from 1: a refresh tells a frame's first drawing by it.
-        let number: UInt64
-        /// How its picture is squeezed.
-        var shape = VrShape.flat
-    }
-
-    private struct RoomScreen {
-        var state = VrRoomScreenState.hidden
-        /// The newest picture and the light its codes are made for. It stays until the next one: one
-        /// that was hidden still has to fade out.
-        var picture: (drawn: VrRoomScreenPicture, light: VrLight)?
-        /// The picture came since the screen was hidden last.
-        var isNew = false
-        /// When the picture came, or when the screen stopped being hidden, if that is later.
-        var since: CFTimeInterval = 0
-        /// Counts the wishes for a new place: each `placeRoomScreen` and each `hidden`.
-        var places = 0
-    }
 
     // The link thread's own state.
     var period: CFTimeInterval = 1.0 / 90
@@ -214,7 +188,10 @@ public final class VrPresenter: @unchecked Sendable {
         let stop = OSAllocatedUnfairLock(initialState: false), gone = DispatchSemaphore(value: 0)
         thread = (stop, gone)
         let delegate = LinkDelegate(self)
-        let t = Thread { [layer] in
+        // The link has to be made on its own thread. That thread gives the layer to the link and does nothing
+        // else with it.
+        nonisolated(unsafe) let layer = layer
+        let t = Thread {
             Self.makeRealtime(period: period)
             let link = CAMetalDisplayLink(metalLayer: layer)
             link.preferredFrameLatency = 1
@@ -292,7 +269,7 @@ public final class VrPresenter: @unchecked Sendable {
         let light = lights.withLock { $0.light(pq: image.isHDR) }
         guard let texture = renderer.convert(image, white: hdr.white(light)) else { return }
         submits += 1
-        let frame = Frame(
+        let frame = VrFrame(
             texture: texture, light: light, renderPose: renderPose,
             generation: trackingGeneration, arrival: CACurrentMediaTime(), number: submits, shape: shape)
         newest.withLockUnchecked { $0.frame = frame }
@@ -313,21 +290,14 @@ public final class VrPresenter: @unchecked Sendable {
     public func submitRoomScreen(_ image: ReadyImage) {
         let light = lights.withLock { $0.light(pq: image.isHDR) }
         guard let drawn = renderer.convertRoomScreen(image, white: hdr.white(light)) else { return }
-        change { ($0.picture, $0.isNew, $0.since) = ((drawn, light), true, CACurrentMediaTime()) }
+        change { $0.take(drawn, light, at: CACurrentMediaTime()) }
     }
 
     /// Fades the room screen in or out from the next refresh on. Any thread. Stop its pictures before
     /// it is `hidden`: one that comes later is taken for the next game's. What a wearer has to read
     /// while it shows must be `overGame`: the screen hides other words.
     public func setRoomScreen(_ state: VrRoomScreenState) {
-        change {
-            if state == .hidden {
-                ($0.isNew, $0.places) = (false, $0.places + 1)
-            } else if $0.state == .hidden {
-                $0.since = CACurrentMediaTime()
-            }
-            $0.state = state
-        }
+        change { $0.set(state, at: CACurrentMediaTime()) }
     }
 
     /// Fades the room screen out where it is and in again where the head looks then; a faded one stands
@@ -337,11 +307,11 @@ public final class VrPresenter: @unchecked Sendable {
     /// axes are new, or tracking was lost for over 100 ms. Any thread.
     public func placeRoomScreen() { change { $0.places += 1 } }
 
-    private func change(_ body: (inout RoomScreen) -> Void) {
+    private func change(_ body: (inout VrRoomScreenAsked) -> Void) {
         // Freeing a texture takes long, and the link thread waits for this lock.
         let old = newest.withLockUnchecked { newest in
             let old = newest.screen
-            var screen = old ?? RoomScreen()
+            var screen = old ?? VrRoomScreenAsked()
             body(&screen)
             newest.screen = screen
             return old
@@ -352,9 +322,7 @@ public final class VrPresenter: @unchecked Sendable {
     /// What the presenter has counted since `start`.
     public func stats() -> VrPresentStats {
         var stats = tally.snapshot()
-        if let screen = newest.withLockUnchecked({ $0.screen }), screen.state != .hidden {
-            stats.roomScreenWaitS = CACurrentMediaTime() - screen.since
-        }
+        stats.roomScreenWaitS = newest.withLockUnchecked { $0.screen }?.waitS(at: CACurrentMediaTime())
         return stats
     }
 
@@ -378,21 +346,6 @@ public final class VrPresenter: @unchecked Sendable {
         onRefresh?(pose, poseNs, Self.firstDrawing(drawn.frame, use: drawn.use, last: &lastDrawn))
     }
 
-    /// The floor point the waiting room is centred on for a head at `head`: height 0, the floor
-    /// that the poses sent to the host stand on.
-    static func roomCentre(under head: SIMD3<Float>) -> SIMD3<Float> { SIMD3(head.x, 0, head.z) }
-
-    /// The render pose of frame `f` if this refresh, drawing as `use` says, shows it turned for
-    /// the first time. Nil for a repeated drawing, and for a frame held or not shown: a held
-    /// frame's render pose may be of another tracking generation than the head's. `last` is the
-    /// number of the frame drawn last.
-    static func firstDrawing(_ f: Frame?, use: VrFrameRule.Use, last: inout UInt64) -> VrRenderPose? {
-        guard let f, use != .room, f.number != last else { return nil }
-        last = f.number
-        guard case .turned = use else { return nil }
-        return f.renderPose
-    }
-
     /// The tracker's head at the moment a refresh shown at `target` is seen, and that moment in ns. The
     /// refresh is drawn for it; without a pose, for the last one there was.
     private func head(at target: CFTimeInterval) -> (pose: Psvr2Pose?, ns: Int64) {
@@ -411,7 +364,7 @@ public final class VrPresenter: @unchecked Sendable {
     /// the room screen, all in the codes of the light the panel is in, or black while the light changes.
     /// `shown` hears of its present; `frame` is the newest frame, drawn unless `use` is the room alone.
     func draw(_ cb: MTLCommandBuffer, into texture: MTLTexture, now: CFTimeInterval, target: CFTimeInterval)
-        -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler, frame: Frame?, head: (pose: Psvr2Pose?, ns: Int64)) {
+        -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler, frame: VrFrame?, head: (pose: Psvr2Pose?, ns: Int64)) {
         let head = head(at: target)
         let (newest, asked) = newest.withLockUnchecked { $0 }
         let draw = Self.frameDraw(newest, seenAt: target, head: view.orientation, generation: room?.generation)
@@ -482,25 +435,6 @@ public final class VrPresenter: @unchecked Sendable {
         screen.frameScale = 1 / hdr.white(frame?.light ?? .sdr)
         renderer.encode(cb, into: target, view: view, room: scene.room?.centre ?? .zero, frame: draw.frame,
                         card: scene.card, screen: screen, mirror: mirror)
-    }
-
-    /// Frame `f` as a refresh seen at `time` draws it, turned to `head`, the head's orientation,
-    /// whose tracking generation is `generation`.
-    static func frameDraw(_ f: Frame?, seenAt time: CFTimeInterval, head: simd_quatf,
-                          generation: UInt64?) -> (frame: VrFrameDraw?, use: VrFrameRule.Use) {
-        guard let f else { return (nil, .room) }
-        let use = VrFrameRule.use(
-            ageS: time - f.arrival, hasRenderPose: f.renderPose != nil,
-            frameGeneration: f.generation, poseGeneration: generation)
-        switch use {
-        case .turned(let w):
-            let m = VrReprojection.toFrame(render: f.renderPose!.orientation, now: head)
-            return (VrFrameDraw(texture: f.texture, toFrame: m, weight: w, shape: f.shape), use)
-        case .held(let w):
-            return (VrFrameDraw(texture: f.texture, toFrame: matrix_identity_float3x3, weight: w, shape: f.shape), use)
-        case .room:
-            return (nil, use)
-        }
     }
 
     /// Asks for a time-constraint policy for the calling thread: a refresh every `period`.
@@ -789,247 +723,6 @@ enum VrDisplay {
         }
         let done = CGCompleteDisplayConfiguration(config, .forAppOnly)
         guard done == .success else { throw VrPresenterError.modeRefused(done.rawValue) }
-    }
-}
-
-/// What the presenter counted since `start`. A gap of n refreshes between two presents missed
-/// n - 1, measured from the drawables' presented times.
-public struct VrPresentStats: Sendable, Equatable {
-    /// Display link callbacks, and those over 1.5 refreshes after the one before.
-    public var refreshes = 0
-    public var lateCallbacks = 0
-    /// Drawables shown on the panel, and drawables the system never showed.
-    public var presented = 0
-    public var dropped = 0
-    public var missedRefreshes = 0
-    /// Refreshes drawn with the last pose because the tracker had none.
-    public var noPose = 0
-    /// Frames handed to `submit`, and refreshes by what they showed over the waiting room.
-    public var frames = 0
-    public var turned = 0
-    public var held = 0
-    public var roomOnly = 0
-    /// The pose's age past its pose report, at the moment it was predicted for.
-    public var poseAgeMs = VrSpread()
-    /// From the refresh's start to the moment its pose was predicted for.
-    public var predictionMs = VrSpread()
-    /// From the link's target time to the moment the drawable was shown.
-    public var presentLagMs = VrSpread()
-    public var cpuMs = VrSpread()
-    public var gpuMs = VrSpread()
-    /// Seconds from the first present to each gap that missed refreshes; the first 4096.
-    public var missedAt: [Double] = []
-    /// How long the room screen has waited for its next picture, or for its first since it stopped
-    /// being hidden; nil while it is hidden.
-    public var roomScreenWaitS: Double?
-    /// The room screen's picture is late: the caller says so on the card. The screen never tells by
-    /// itself.
-    public var roomScreenIsStale: Bool { (roomScreenWaitS ?? 0) > VrRoomScreen.staleS }
-}
-
-/// A distribution's count, least, median and most. The median is good to 0.05 ms.
-public struct VrSpread: Sendable, Equatable {
-    public var count = 0
-    public var min = 0.0
-    public var median = 0.0
-    public var max = 0.0
-
-    func scaled(by k: Double) -> VrSpread {
-        VrSpread(count: count, min: min * k, median: median * k, max: max * k)
-    }
-
-    /// "count least/median/most", for a log line.
-    var logged: String { "\(count) " + [min, median, max].map { String(format: "%.2f", $0) }.joined(separator: "/") }
-}
-
-/// One line a refresh, for the hardware test, in storage allocated once.
-final class VrTrace {
-    struct Row: Equatable {
-        /// The callback's time, the link's own deadline for it, and the time its picture is due.
-        var at: CFTimeInterval
-        var deadline: CFTimeInterval
-        var target: CFTimeInterval
-        /// When the picture was on the panel; 0 if it never was.
-        var shown: CFTimeInterval = 0
-    }
-
-    private let rows: UnsafeMutableBufferPointer<Row>
-    fileprivate(set) var count = 0
-
-    init(capacity: Int) {
-        rows = .allocate(capacity: capacity)
-        rows.initialize(repeating: Row(at: 0, deadline: 0, target: 0))
-    }
-
-    deinit { rows.deallocate() }
-
-    /// The new row's index; past the end it is dropped.
-    func add(_ row: Row) -> Int {
-        if count < rows.count { rows[count] = row }
-        count += 1
-        return count - 1
-    }
-
-    func shown(_ row: Int, at time: CFTimeInterval) {
-        if row < rows.count { rows[row].shown = time }
-    }
-
-    /// `VrTally.traced` reads it under the lock its writers hold.
-    var all: [Row] { Array(rows.prefix(count)) }
-}
-
-/// The presenter's counters, written from the link thread and Metal's callback threads. Its
-/// storage is allocated once, so a write never allocates.
-final class VrTally: @unchecked Sendable {
-    private let lock = OSAllocatedUnfairLock()
-    private var s = VrPresentStats()
-    private var period: CFTimeInterval = 1.0 / 90
-    private var lastCallback: CFTimeInterval = 0
-    private var firstPresent: CFTimeInterval = 0
-    private var lastPresent: CFTimeInterval = 0
-    /// The last few drawables' target times, by drawable id.
-    private var targets = [(id: Int, target: CFTimeInterval, row: Int)](repeating: (-1, 0, 0), count: 8)
-    private var nextTarget = 0
-    private let misses = UnsafeMutableBufferPointer<Double>.allocate(capacity: 4096)
-    private var missCount = 0
-    /// Every refresh, for the hardware test. Set before `start`.
-    var trace: VrTrace?
-    private let poseAge = Histogram(), prediction = Histogram(), presentLag = Histogram()
-    private let cpu = Histogram(), gpuTime = Histogram()
-
-    deinit { misses.deallocate() }
-
-    func reset(period: CFTimeInterval) {
-        lock.withLockUnchecked {
-            s = VrPresentStats()
-            self.period = period
-            lastCallback = 0
-            firstPresent = 0
-            lastPresent = 0
-            missCount = 0
-            targets = targets.map { _ in (-1, 0, 0) }
-            trace?.count = 0
-            [poseAge, prediction, presentLag, cpu, gpuTime].forEach { $0.reset() }
-        }
-    }
-
-    func refreshed(at now: CFTimeInterval, deadline: CFTimeInterval = 0, target: CFTimeInterval, drawable: Int,
-                   use: VrFrameRule.Use = .room, poseAgeMs: Double?, predictionMs: Double, cpuMs: Double) {
-        lock.withLockUnchecked {
-            s.refreshes += 1
-            switch use {
-            case .turned: s.turned += 1
-            case .held: s.held += 1
-            case .room: s.roomOnly += 1
-            }
-            if lastCallback > 0, now - lastCallback > period * 1.5 { s.lateCallbacks += 1 }
-            lastCallback = now
-            let row = trace?.add(.init(at: now, deadline: deadline, target: target)) ?? 0
-            targets[nextTarget] = (drawable, target, row)
-            nextTarget = (nextTarget + 1) % targets.count
-            if let poseAgeMs { poseAge.add(poseAgeMs) } else { s.noPose += 1 }
-            prediction.add(predictionMs)
-            cpu.add(cpuMs)
-        }
-    }
-
-    /// True for the first drawable shown since `reset`. A drawable that is not among the last
-    /// eight refreshed since then is not counted: a handler can come after the next start.
-    @discardableResult
-    func presented(_ drawable: Int, at time: CFTimeInterval) -> Bool {
-        lock.withLockUnchecked {
-            guard let t = targets.first(where: { $0.id == drawable }) else { return false }
-            guard time > 0 else {
-                s.dropped += 1
-                return false
-            }
-            s.presented += 1
-            presentLag.add((time - t.target) * 1000)
-            trace?.shown(t.row, at: time)
-            if lastPresent > 0 {
-                let missed = Int(((time - lastPresent) / period).rounded()) - 1
-                if missed > 0 {
-                    s.missedRefreshes += missed
-                    if missCount < misses.count {
-                        misses[missCount] = time - firstPresent
-                        missCount += 1
-                    }
-                }
-            } else {
-                firstPresent = time
-            }
-            lastPresent = time
-            return s.presented == 1
-        }
-    }
-
-    /// The refreshes traced so far. Metal's handlers may still write after `stop`.
-    func traced() -> [VrTrace.Row] { lock.withLockUnchecked { trace?.all ?? [] } }
-
-    func submitted() { lock.withLockUnchecked { s.frames += 1 } }
-
-    func gpu(ms: Double) { lock.withLockUnchecked { gpuTime.add(ms) } }
-
-    /// Copies the counters under the lock and summarises them outside it, so a reader never holds
-    /// up a refresh.
-    func snapshot() -> VrPresentStats {
-        let copies = [poseAge, prediction, presentLag, cpu, gpuTime].map { _ in Histogram() }
-        var missed = [Double](repeating: 0, count: misses.count), n = 0
-        var out = lock.withLockUnchecked { () -> VrPresentStats in
-            for (copy, h) in zip(copies, [poseAge, prediction, presentLag, cpu, gpuTime]) { copy.copy(h) }
-            missed.withUnsafeMutableBufferPointer { _ = $0.update(fromContentsOf: misses) }
-            n = missCount
-            return s
-        }
-        out.missedAt = Array(missed.prefix(n))
-        out.poseAgeMs = copies[0].spread
-        out.predictionMs = copies[1].spread
-        out.presentLagMs = copies[2].spread
-        out.cpuMs = copies[3].spread
-        out.gpuMs = copies[4].spread
-        return out
-    }
-
-    /// Bins of 0.05 ms from -10 to 100 ms; the ends take what lies past them.
-    final class Histogram {
-        static let low = -10.0, width = 0.05
-        private let bins = UnsafeMutableBufferPointer<UInt32>.allocate(capacity: 2200)
-        private var count = 0, least = Double.infinity, most = -Double.infinity
-
-        init() { reset() }
-        deinit { bins.deallocate() }
-
-        func reset() {
-            bins.initialize(repeating: 0)
-            (count, least, most) = (0, .infinity, -.infinity)
-        }
-
-        func copy(_ other: Histogram) {
-            _ = bins.update(fromContentsOf: other.bins)
-            (count, least, most) = (other.count, other.least, other.most)
-        }
-
-        func add(_ ms: Double) {
-            guard ms.isFinite else { return }
-            let i = Int(((ms - Self.low) / Self.width).rounded(.down))
-            bins[min(max(i, 0), bins.count - 1)] += 1
-            count += 1
-            least = Swift.min(least, ms)
-            most = Swift.max(most, ms)
-        }
-
-        var spread: VrSpread {
-            guard count > 0 else { return VrSpread() }
-            var seen = 0, median = 0.0
-            for i in 0..<bins.count {
-                seen += Int(bins[i])
-                if seen * 2 >= count {
-                    median = Self.low + (Double(i) + 0.5) * Self.width
-                    break
-                }
-            }
-            return VrSpread(count: count, min: least, median: Swift.min(Swift.max(median, least), most), max: most)
-        }
     }
 }
 #endif

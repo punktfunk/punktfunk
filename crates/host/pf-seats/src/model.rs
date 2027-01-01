@@ -77,8 +77,8 @@ pub const MAX_LENT_PADS: usize = 4;
 pub const MAX_PAD_KEY_LEN: usize = 128;
 pub const MAX_PAD_NAME_LEN: usize = 64;
 
-/// A desk pad lent to a seat: a game controller plugged into the box that only this seat's
-/// account opens. `key` is what the backend minted for the hardware and finds it by again after
+/// A desk pad lent to a seat: a game controller attached to the box, over USB or Bluetooth, that
+/// only this seat's account opens. `key` is what the backend minted for the hardware and finds it by again after
 /// a replug or a reboot. The name and the USB ids are what it read at the lend, shown while the
 /// pad is unplugged. `port` is where it found the pad then: while a second device carries the
 /// same key, only the one there is the lent pad.
@@ -111,6 +111,15 @@ pub fn valid_pad_key(key: &str) -> bool {
     key.len() <= MAX_PAD_KEY_LEN
         && bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// How the key of a controller connected over Bluetooth starts, on Linux and on Windows. A USB
+/// controller's key starts with `usb-`.
+pub const BLUETOOTH_KEY: &str = "bt-";
+
+/// Whether `key` names a controller connected over Bluetooth.
+pub fn bluetooth_pad_key(key: &str) -> bool {
+    key.starts_with(BLUETOOTH_KEY)
 }
 
 /// A pad's name as a row keeps it: controls dropped, trimmed, cut at [`MAX_PAD_NAME_LEN`]

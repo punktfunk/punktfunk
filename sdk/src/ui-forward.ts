@@ -92,7 +92,8 @@ const ephemeralLoopback = (o: ServeOptions): boolean =>
 /**
  * Sandbox side, before the plugin loads: the first `Bun.serve` on an ephemeral loopback port
  * binds `socket` instead and reports `port` — which is what `servePluginUi` registers. Nothing
- * else could reach that loopback, so no plugin loses a listener it could use.
+ * else could reach that loopback, so no plugin loses a listener it could use. It waits as long
+ * as a handler takes, whatever SDK the plugin carries: Bun's own limit is 10 s.
  */
 export const redirectUiServe = (port: number, socket = UI_SOCKET): void => {
 	const bun = globalThis.Bun as { serve: Serve };
@@ -103,7 +104,7 @@ export const redirectUiServe = (port: number, socket = UI_SOCKET): void => {
 		if (used || !ephemeralLoopback(o)) return serve(options);
 		used = true;
 		const { hostname: _hostname, port: _port, ...rest } = o;
-		const server = serve({ ...rest, unix: socket } as Parameters<Serve>[0]);
+		const server = serve({ idleTimeout: 0, ...rest, unix: socket } as Parameters<Serve>[0]);
 		return new Proxy(server, {
 			get(target, key) {
 				if (key === "port") return port;

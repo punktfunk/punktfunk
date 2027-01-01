@@ -12,9 +12,11 @@
 // `resize_decision`): debounce to resize-end; ≥ 1 s between requests; skip a size and view equal to
 // the live ones; and skip an ask equal to the last one sent — which both stops re-asking a rejected
 // size and keeps a host-side rollback (accepted, rebuild failed, corrective ack restored the old
-// mode) from looping request → rollback → request. A stream that moved to a desktop asks once
-// more (`follow`). The size is `RenderScale.apply`'s: rounded DOWN to even (the host rejects odd
-// dimensions), ≥ 320×200, within the codec ceiling. A clamped mode still moves its view.
+// mode) from looping request → rollback → request. A layout at the window size already fed asks
+// nothing, so a mode picked by hand stays until the window changes. A stream that moved to a
+// desktop asks once more (`follow`). The size is `RenderScale.apply`'s: rounded DOWN to even (the
+// host rejects odd dimensions), ≥ 320×200, within the codec ceiling. A clamped mode still moves its
+// view.
 //
 // A side of a split Mac window (CONTEXT.md, *Side*) asks for its own pixels whatever the setting
 // says, and for the size it streams at alone once the window is whole again. Which size a side
@@ -98,18 +100,19 @@ public final class MatchWindowFollower {
     private var enabled: Bool
     /// The size the stream asks for alone: the mode it connected at.
     private let alone: (width: UInt32, height: UInt32)
-    /// The window shows more than this stream's side. Set by the stream view.
-    public var split = false
+    /// The window shows more than this stream's side. Set by the stream view. A change asks again
+    /// at the next layout.
+    public var split = false {
+        didSet { if split != oldValue { lastSize = nil } }
+    }
     /// A split asked this stream for its side's size, so the whole window asks `alone` again.
     public private(set) var splitSized = false
 
     private var work: DispatchWorkItem?
     private var pendingSize: (width: Int, height: Int)?
     private var lastRequested: MatchWindow.Ask?
-    /// The last size `noteSize` was fed, for `follow`.
+    /// The last size `noteSize` was fed, which asks nothing again. Nil: the next one asks.
     private var lastSize: (width: Int, height: Int)?
-    /// The stream moved to Game Mode: a layout at the size already fed asks nothing.
-    private var inGameMode = false
     /// The view the host scales the live mode to, as this side last asked it.
     private var liveView: (width: UInt32, height: UInt32)?
     /// `systemUptime` of the last request, so a wall-clock step never stretches the spacing.
@@ -128,7 +131,11 @@ public final class MatchWindowFollower {
 
     /// The refresh to ask for along with a size; nil keeps the live one. A foldable's two screens
     /// can run at different rates, and a session streaming the native rate follows the screen.
-    public var refreshHz: (() -> UInt32?)?
+    /// While it answers what it did last, the live rate stays: it may be one picked by hand.
+    public var refreshHz: (() -> UInt32?)? {
+        didSet { lastRefreshHz = refreshHz?() }
+    }
+    private var lastRefreshHz: UInt32?
 
     /// The size the picture has on the glass once it shows a mode, with the monitor it is on,
     /// zero for glass of no known size. A resized window is another size, and the host scales
@@ -164,6 +171,7 @@ public final class MatchWindowFollower {
         enabled = on
         if on {
             lastRequested = nil
+            lastSize = nil
         } else {
             work?.cancel()
             work = nil
@@ -174,10 +182,10 @@ public final class MatchWindowFollower {
 
     /// Feed the presenting view's current PHYSICAL-PIXEL size (its `bounds` × the backing/display
     /// scale). Called from every layout pass; coalesced by the debounce so a drag-resize sends one
-    /// request at its end, never one per frame. A frame of a new size lays the view out too; after
-    /// a move to Game Mode that pass asks nothing.
+    /// request at its end, never one per frame. A frame of a new size lays the view out too, and
+    /// that pass asks nothing: the window is the size already fed.
     public func noteSize(widthPx: Int, heightPx: Int) {
-        if inGameMode, let last = lastSize, last == (widthPx, heightPx) { return }
+        if let last = lastSize, last == (widthPx, heightPx) { return }
         lastSize = (widthPx, heightPx)
         guard let target = ask(widthPx: widthPx, heightPx: heightPx) else { return }
         pendingSize = (widthPx, heightPx)
@@ -186,13 +194,15 @@ public final class MatchWindowFollower {
     }
 
     /// The stream moved to `compositor`: forget the last ask, and ask a desktop for the view's
-    /// size again, which Game Mode may have refused. Game Mode takes no window's size, so nothing
-    /// is asked of it and no resize shows.
+    /// size again, which Game Mode may have refused. Game Mode starts at the size last asked, or
+    /// keeps its own, so arriving there asks nothing and no resize shows. A window resized there
+    /// asks.
     public func follow(_ compositor: PunktfunkConnection.Compositor) {
         lastRequested = nil
         lastSteered = nil
-        inGameMode = compositor.isGameMode
-        if !inGameMode, let size = lastSize { noteSize(widthPx: size.width, heightPx: size.height) }
+        guard !compositor.isGameMode, let size = lastSize else { return }
+        lastSize = nil
+        noteSize(widthPx: size.width, heightPx: size.height)
     }
 
     /// Report the resize overlay's START signal (deduped): the moment the normalized window size
@@ -237,9 +247,12 @@ public final class MatchWindowFollower {
                 lastRequested: lastRequested)
         else { return }
         let view = req.viewWidth == 0 ? nil : (width: req.viewWidth, height: req.viewHeight)
-        // Match window follows size. The rate rides along only where the screen sets it.
+        // Match window follows size. The rate rides along only where the screen's own changed.
+        let screenHz = refreshHz?()
+        let hz = screenHz == lastRefreshHz ? mode.refreshHz : screenHz ?? mode.refreshHz
+        lastRefreshHz = screenHz
         connection.requestMode(
-            width: req.width, height: req.height, refreshHz: refreshHz?() ?? mode.refreshHz,
+            width: req.width, height: req.height, refreshHz: hz,
             view: view, sizeMM: sizeMM?(req.width, req.height))
         lastRequested = req
         liveView = view

@@ -25,6 +25,7 @@ Some pages call the app a **client**. Both words mean the program on the device 
 | Samsung TV from 2024 or newer | [Samsung TV](/docs/samsung-tv) (preview) |
 | PlayStation 5 that already runs homebrew | [PlayStation 5](/docs/ps5) (early release) |
 | Nintendo Switch that already runs homebrew on Atmosphere (not Switch 2) | [Nintendo Switch](/docs/nintendo-switch) |
+| TV box with an Amlogic chip that runs CoreELEC 21 or 22 | [Kodi](/docs/kodi) add-on |
 | Xbox Series X or S | [Duett](https://apps.microsoft.com/detail/9PPM8T3BXN37) on the Microsoft Store. It's a [community app](https://duett.tinyoverflow.me) by tinyoverflow, not by us. |
 | A browser on any computer | [Browser client](/docs/browser-client) (preview) |
 | Anything else | A [Moonlight](/docs/moonlight) app |

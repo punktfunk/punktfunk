@@ -429,6 +429,22 @@ fn a_bare_fp_is_a_usage_error() {
             "{args:?}"
         );
     }
+    let fp = "ab".repeat(32);
+    for args in [
+        &[
+            "pair",
+            "127.0.0.1:1",
+            "--request-access",
+            "--fp",
+            &fp,
+            "--pq",
+        ][..],
+        &["hosts", "add", "10.0.0.5", "--fp", &fp, "--pq", "zz"][..],
+    ] {
+        let out = punktfunk_in(&store, args);
+        let said = "--pq takes the host's 64-hex-digit ML-DSA-87 fingerprint\n";
+        assert_eq!((out.status.code(), &*stderr_of(&out)), (Some(5), said));
+    }
     assert!(!store.join("client-known-hosts.json").exists());
     std::fs::remove_dir_all(&store).ok();
 }

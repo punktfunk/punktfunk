@@ -61,8 +61,11 @@ files under `/opt/punktfunk` and `/etc` (`scripts/steamdeck/door.sh`).
 
 `install_flatpak {id}` adds Flathub to the system installation when the box lacks it, and
 installs the app there for every account. Each user keeps its own data in `~/.var/app/<id>`.
-`remove_flatpak {id, purge}` uninstalls it; `purge` deletes root's data of the app, never a
-seat's. Both answer `flatpak {id, version}`.
+`remove_flatpak {id}` uninstalls it, and answers the same when the app is already gone. Every user
+keeps their data of it. Both answer `flatpak {id, version}`.
+
+Each change runs in a unit of its own, through `systemd-run`: Flatpak starts `bwrap`, which as root
+needs `CAP_SYS_ADMIN`, and the daemon's unit has no such capability.
 
 - Both name an app. An id that names a runtime is never installed or removed through them.
 - An id is reverse-DNS: letters, digits, `.`, `_` and `-`, at least one dot, at most 255 bytes,
@@ -72,10 +75,11 @@ seat's. Both answer `flatpak {id, version}`.
 ## Box-wide emulators
 
 hermir is the library that installs and sets up emulators for Punktfunk, from a catalog of its own.
-`install_emulator {id}` has it install an emulator of that catalog under `emulators/`, or update
-the copy that is there. The build is an AppImage or an archive from the emulator's GitHub
-releases. `remove_emulator {id}` removes the copy. Both answer `emulator {id, row}`, where `row`
-is hermir's record of the copy as JSON. A removal's answer has no `row`.
+`install_emulator {id, reinstall?}` has it install an emulator of that catalog under `emulators/`,
+or update the copy that is there. With `reinstall` it downloads and places the copy again. The build
+is an AppImage or an archive from the emulator's GitHub releases. `remove_emulator {id}` removes the
+copy. Both answer `emulator {id, row}`, where `row` is hermir's record of the copy as JSON. A
+removal's answer has no `row`.
 
 The system user `punktfunk-emulators` owns that folder, mode `0755`, and runs each change. The
 daemon creates the user at the first install, and runs `punktfunk-seats install-emulator <id>` as
@@ -110,14 +114,16 @@ account whose comment matches exactly.
 The [variables](/docs/developers/multi-seat-contract/supervisor#the-environment-a-seat-host-is-started-with)
 go into `/run/punktfunk/seats/<user>.env` (root, `0600`), which systemd reads as root. The seat's
 `mgmt-token` belongs to the `punktfunk` user, or to root when that user doesn't exist. Every seat
-user shares `punktfunk-games`, so no secret relies on group read access.
+user shares `punktfunk-games`, so no secret relies on group read access. A person's seat that streams
+[their login at the desk](/docs/developers/multi-seat-contract/own-account#the-monitor-wins) has a
+second file, `/run/punktfunk/seats/<seat id>.env`, which belongs to that person (`0400`).
 
 ## The trust copy
 
 The seat reads `trust/<id>/`, not the box's directory. The copy holds:
 
 - `punktfunk1-paired.json`, `profiles.json`, `seat-defaults.json` and `profiles/`;
-- `display-settings.json`, the owner's, taken from the library copy;
+- `display-settings.json` and `gpu-settings.json`, the owner's, taken from the library copy;
 - the seat's [profile locks](/docs/developers/multi-seat-contract/profile-locks), when the box has
   any.
 
@@ -141,13 +147,14 @@ change, the daemon copies these from the owner's `~/.config/punktfunk` to `libra
 
 | What | Notes |
 |---|---|
-| `library.json`, `library-hidden.json`, `library-metadata.json`, `library-overrides.json`, `library-picks.json`, `library-scanners.json` | The library files. |
+| `library.json`, `library-accounts.json`, `library-hidden.json`, `library-metadata.json`, `library-overrides.json`, `library-picks.json`, `library-scanners.json` | The library files. |
 | `library-steam-entries.json` | The entries that the Decky plugin made in the owner's Steam. The library and every seat leave them out. |
 | `library-metadata/` | At most 4096 entries, folders included, and 8 GiB. |
-| `library-profiles/<profile id>/` | Each profile's layer: `library-age-limit.json`, `library-hidden.json`, `library-overrides.json`, `library-picks.json`, `library-scanners.json`, `own-titles.json` and `session-settings.json`. |
+| `library-profiles/<profile id>/` | Each profile's layer: `library-accounts.json`, `library-age-limit.json`, `library-hidden.json`, `library-overrides.json`, `library-picks.json`, `library-scanners.json`, `own-metadata.json`, `own-titles.json` and `session-settings.json`. |
 | `plugin-run/plugin-grants.json` | The folders that the owner lets each plugin read. Nothing else of `plugin-run` is read: the plugins' tokens live there. |
 | `plugin-state/<provider>/firmware/<platform>/<file>` | The firmware that plugins staged, at exactly that depth, up to 1 GiB a file. One provider's firmware copies at most 4096 entries and 8 GiB. Nothing else of `plugin-state` is read: the plugins' sign-ins live there. |
 | `display-settings.json` | The owner's display settings. |
+| `gpu-settings.json` | The graphics card that the owner picked. |
 
 `library/` holds every profile's folder. A seat's trust copy holds only the folder of its own
 profile: the one whose `os_account` names that seat in the box's `profiles.json`. When the folder
@@ -157,7 +164,6 @@ stops being that seat's, the copy loses it.
   folder's cap is not copied.
 - One copy pass rewrites about 512 MiB of changed files, counting every provider's firmware
   together. A changed file past that keeps its last copy until a later pass.
-- Play stats stay with each host.
 - A config folder the daemon can't open, such as a home that isn't mounted yet, leaves the copy as
   it was.
 - Deleting the owner's row deletes `library/`.
@@ -176,6 +182,44 @@ gets that file in its trust copy, and runs the emulator with its own config and 
 supervisor also accepts both under their first names, `level_library` and `leveled`. It waits 1.5
 seconds for a change that holds the copies, such as a seat's removal, then answers the error
 `busy`.
+
+### Play stats
+
+Each host counts what it plays in `library-stats.json` in its own config directory, and writes no
+other host's. A device reads its library from the door, which plays nothing. So the daemon copies
+every host's file to where the door reads it, within 2 seconds of a change:
+
+| Copy in `library/` | From |
+|---|---|
+| `library-stats.json` | The owner's `~/.config/punktfunk` |
+| `seat-stats/<seat id>/library-stats.json` | The seat's `PUNKTFUNK_CONFIG_DIR`, whether the seat runs or not |
+
+- Only the door gets these copies. No trust copy holds them.
+- The seat's account can write its file, so the daemon treats it as untrusted. A link, a file with a
+  second hard link and a file over 8 MiB are not copied. The seat's last good copy stays, and the
+  other seats' files are still copied.
+- For each title, the door adds the numbers of all files. A seat's file counts for a profile only
+  when that profile plays on that seat. A file that doesn't parse adds nothing.
+- Removing a seat removes its copy.
+
+### First-seen times
+
+Clients sort **Recently added** by the time a host first listed each title. Each host keeps those
+times in `title-first-seen.json` in its own config directory, where `0` stands for a title that was
+there before the file.
+
+On a box with a door, the door lists the library and the owner's host holds the times from before
+the door. So the daemon copies the owner's file to `library/title-first-seen.json`, with the checks
+and the cap of the owner's play stats. Only the door gets the copy.
+
+- The door takes the copy's times into its own file and never writes the copy. When both have a time
+  for a title, the earlier one counts, and any time counts over `0`.
+- A title in neither file gets the time that the door first lists it. A title that only a seat has is
+  one of those.
+- A copy that is missing or doesn't parse changes no time and holds no title back.
+
+On Windows the console host lists the library before and after seats are turned on, so nothing is
+copied.
 
 ## Games
 
@@ -363,8 +407,9 @@ keeps their contents until the seat is deleted.
 2. The launch then waits for the plugins that
    [hold it](/docs/developers/writing-plugins/recipes#hold-a-launch), such as one that restores a
    save. After that, the seat host puts back each `in/<name>` that has an `in/<name>.import.json`
-   for that emulator and platform beside it, and empties `in/`.
-3. When the game exits, the seat host exports what changed.
+   for that emulator and platform beside it, and removes the pair. A save with no place yet, such
+   as one for a game that never ran on this seat, stays in `in/` for the next launch.
+3. When the game exits, the seat host exports what changed, except a save that still waits in `in/`.
 
 The owner's host uses these folders when a save route names a profile (`?profile=`): it lists
 `units.json`, copies a save from `out/` into the plugin's folder, and leaves an import in `in/`. It
@@ -379,7 +424,8 @@ A stop first stops the seat's unit. What follows depends on whose account it is:
   left after 3 seconds. If a process of the user still runs after 10 seconds, the stop fails with
   `user_busy`. The daemon also closes every pad relay and USB/IP socket that it handed the seat.
 - **Owner's row, person's row:** nothing more happens. The account's other processes are that
-  person's.
+  person's. A person's row that streams their login at the desk stops its host there, and the login
+  stays.
 
 ## Pads
 
@@ -426,35 +472,47 @@ types into the kernel's own keyboard and pointer handlers, which serve the box's
 
 ## Lent controllers
 
-The operator can lend a controller plugged into the box to a seat. The lend is kept in the seat's
-ledger row. A row holds up to four controllers, and each controller is on one row only. While the
-seat is down the controller is *parked*: nobody can open it.
+The operator can lend a controller attached to the box, over USB or Bluetooth, to a seat. The lend
+is kept in the seat's ledger row. A row holds up to four controllers, and each controller is on one
+row only. While the seat is down the controller is *parked*: nobody can open it.
 
 - **Where a lend is recorded:** the directory `/run/punktfunk/pads/lent/`, root's alone, exists only
   while something is lent. It has one file per controller, which names the seat's user or says that
   the controller is parked.
 - **When it changes:** the record names the seat's user before the seat's unit starts, and says
   parked when the seat stops or fails. Deleting the row gives the controller back to the desk.
-- **How a controller is recognized:** by its vendor, product and serial, in any port. One without a
+- **How a USB controller is recognized:** by its vendor, product and serial, in any port. One without a
   serial, or with the same serial as another that is plugged in, is recognized by its vendor,
   product and USB port. A record also holds the port where the controller was at the lend: while two
   devices match the record, only the one in that port is the lent one.
+- **How a Bluetooth controller is recognized:** by its vendor, product and Bluetooth address. The same
+  controller on a cable is another controller to the daemon.
 
 While that directory exists, `65-punktfunk-seats.rules` runs `punktfunk-seats node-owner` on
-every node of a real USB device:
+every node of a real USB device or of a Bluetooth HID device:
 
 - A lent controller's nodes become the seat user's as udev creates them, `0600`, without
   `uaccess`, on a logind seat name of its own. While the controller is parked they are root's alone.
 - Its keyboard and mouse nodes are always root's alone, so a Steam Controller's desktop mode
   reaches nobody.
-- The device's own node under `/dev/bus/usb` is root's alone too. It speaks raw USB, and through it
+- A USB device's own node under `/dev/bus/usb` is root's alone too. It speaks raw USB, and through it
   a program could take a keyboard interface from the kernel.
+- A Bluetooth device has one hidraw node for everything it reports. When the device has a full
+  keyboard, that node is root's alone, and the seat gets the joystick nodes. A Valve controller is
+  the exception: its keyboard is its desktop mode, and it reports as a controller only through
+  hidraw.
+- BlueZ makes most Bluetooth devices through `/dev/uhid`, and the kernel doesn't say which program
+  made one. So whoever can open that file can make a device with the address of a lent controller.
+  While the controller is connected, such a copy stays the desk's. While it is off, the copy reaches
+  the seat as a game controller, never as a keyboard or a mouse.
 
 When a controller changes hands, the daemon also has to end the handles that the last holder still
 has open. It unbinds the USB device from its driver and binds it back, which ends every handle, a
 raw USB one too. Between the two steps it sends the device a `change` event. The device itself
 stays through all of this, so only that event runs the rules on its own node, and each new node
-takes its logind seat from the device. A parked controller needs no such cycle when its seat starts,
+takes its logind seat from the device. For a Bluetooth
+controller the daemon does the same with the HID device and its HID driver. The radio link stays up,
+so the player notices nothing. A parked controller needs no such cycle when its seat starts,
 because only root could open it: the daemon only runs the rules on its nodes again.
 
 A controller lent to the owner's row also opens for the owner's session at the desk, because both
@@ -466,13 +524,13 @@ pad list, and using it doesn't count as a device being present.
 The daemon reads the hardware itself, and nothing that the door says about a device counts. It
 lends a device only when all of this is true:
 
-- It is on a real USB bus, and it is not a hub.
-- Every interface is HID, audio, CDC-ACM, CDC data or vendor-specific.
+- It is on a real USB bus and is not a hub, or it is a Bluetooth HID device.
+- Every USB interface is HID, audio, CDC-ACM, CDC data or vendor-specific.
 - It is a game controller: udev classes it as a joystick, or it is a known receiver of the Steam
   Controller.
 
 The socket requests `lend {id, key}` and `take_back {key}` move a controller. `pads` lists every
-controller that can be lent and every lent one, plugged in or not. All three answer `pads`.
+controller that can be lent and every lent one, connected or not. All three answer `pads`.
 
 The management API has the same for the operator, on the admin lane, for the box only:
 
@@ -480,7 +538,8 @@ The management API has the same for the operator, on the admin lane, for the box
   `supported: false`.
 - `PUT /api/v1/profiles/pads/{key}` with `{"profile": "<id>"}` or `{"profile": null}` lends a
   controller or takes it back. It answers 409 for a profile with no seat, a fifth controller, or a
-  controller that isn't plugged in or isn't a game controller. Taking back an unplugged one works.
+  controller that isn't connected or isn't a game controller. Taking back one that isn't connected
+  works.
 - `PUT /api/v1/profiles/pads/{key}/label` with `{"label": "<name>"}` names a controller in the web
   console.
 
@@ -525,7 +584,8 @@ directory, and starts in the mode it ran last. A seat without KWin is always in 
   `steamos-session-select` and `steamos-desktop-return`, first on the seat's `PATH`, call it too.
 - A switch never reaches the box's login screen.
 - The owner may run a host at the desk beside the owner's row. Only the row's headless host does
-  any of this. The host at the desk leaves Game Mode, its bus name and its gamescope to the box.
+  any of this. The host at the desk leaves Game Mode, its bus name and its gamescope to the box. So
+  does a person's host at the desk.
 - A seat never updates the box. The supervisor binds `/run/punktfunk/seat-no-update` over each of
   `steamos-polkit-helpers/steamos-update`, `steamos-polkit-helpers/jupiter-biosupdate` and
   `jupiter-initial-firmware-update` that the box has.

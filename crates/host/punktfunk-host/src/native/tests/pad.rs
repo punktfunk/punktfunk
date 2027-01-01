@@ -1,6 +1,11 @@
 //! Pad sessions over the host's real listener, on loopback.
 
 use super::*;
+#[cfg(target_os = "linux")]
+use punktfunk_core::input::{
+    gamepad::{BTN_A, BTN_B},
+    InputEvent, InputKind,
+};
 use punktfunk_core::quic::v2::features::FeatureSet;
 use punktfunk_core::quic::v2::hello::PadHello;
 use punktfunk_core::quic::v2::{io as v2io, msg, registry};
@@ -11,13 +16,17 @@ const PORT: u16 = 19829;
 const CLIENT_PORT: u16 = 19830;
 /// The port of the host a device asks for sound.
 const SOUND_PORT: u16 = 19831;
+/// The ports of the hosts that take a device's gamepad grant away: with a pad of its own, with a
+/// player it shares, and with pads swapped meanwhile.
+#[cfg(target_os = "linux")]
+const GRANT_PORTS: [u16; 3] = [19832, 19833, 19835];
 
 /// What a client from before the sound switch offers.
 const WRITES: &[u32] = &[registry::FEATURE_PAD_WRITES];
 
 /// A paired device's certificate, with `grants` on `np`.
 fn device(np: &NativePairing, name: &str, grants: u32) -> (String, String) {
-    let (cert, key) = endpoint::generate_identity().unwrap();
+    let (cert, key) = endpoint::generate_identity_mldsa87().unwrap();
     let access = crate::native_pairing::Access {
         grants,
         expires_unix: None,
@@ -30,7 +39,7 @@ fn device(np: &NativePairing, name: &str, grants: u32) -> (String, String) {
 
 /// A `PadHello` that offers `features` on a fresh dial, and what the host answers before the
 /// client's `Ready`.
-async fn pad_dial(
+pub(super) async fn pad_dial(
     port: u16,
     identity: &(String, String),
     features: &[u32],
@@ -210,6 +219,270 @@ fn the_client_core_runs_a_pad_session() {
     assert!(wait_for(|| pads::count() == 0), "leaving ends the session");
     let _ = std::fs::remove_file(&store);
     host.join().unwrap().unwrap();
+}
+
+/// A host in a process of its own whose devices all play the same fake game, for the tests that
+/// take a device's gamepad grant away.
+#[cfg(target_os = "linux")]
+struct Room {
+    port: u16,
+    np: Arc<NativePairing>,
+    host: std::thread::JoinHandle<Result<()>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Room {
+    /// The room of `test` on `port`, which `devices` sessions end. `None` in the parent process.
+    fn open(test: &str, port: u16, devices: u32) -> Option<Room> {
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), test) {
+            return None;
+        }
+        crate::inject::fake_pads::BUZZING.store(true, std::sync::atomic::Ordering::SeqCst);
+        let store = access_store_path(test);
+        let np = Arc::new(NativePairing::load_with(Some(store), None, false).unwrap());
+        let host = up(port, spawn_access_host(port, devices, np.clone()));
+        Some(Room { port, np, host })
+    }
+
+    /// The device `name` joins. Each of its `pads` arrives as its kind, holding its button.
+    fn joins(&self, name: &'static str, pads: &[(GamepadPref, u32)]) -> Guest {
+        use punktfunk_core::client::{ConnectParams, NativeClient};
+        let mode = punktfunk_core::Mode {
+            width: 1280,
+            height: 720,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
+        let id = device(&self.np, name, GRANT_ALL);
+        let fp = hex::encode(endpoint::fingerprint_of_pem(&id.0).unwrap());
+        let client = NativeClient::connect(ConnectParams {
+            pad_only: true,
+            identity: Some(id),
+            ..ConnectParams::new("127.0.0.1", self.port, mode, HANG)
+        })
+        .expect("the pad session lands");
+        let guest = Guest { name, fp, client };
+        for (pad, &(kind, button)) in (0..).zip(pads) {
+            guest.plugs_in(pad, kind);
+            guest.sends(InputKind::GamepadButton, button, 1, pad.into());
+        }
+        guest
+    }
+
+    /// The web console sets what `guest` may do, and its client has heard.
+    fn grant(&self, guest: &Guest, grants: u32) {
+        let access = crate::native_pairing::Access {
+            grants,
+            expires_unix: None,
+            until_disconnect: false,
+        };
+        assert!(self.np.set_access(&guest.fp, access).unwrap());
+        assert!(wait_for(|| guest.client.access_grants() == grants));
+    }
+}
+
+/// One device of a [`Room`].
+#[cfg(target_os = "linux")]
+struct Guest {
+    name: &'static str,
+    fp: String,
+    client: punktfunk_core::client::NativeClient,
+}
+
+#[cfg(target_os = "linux")]
+impl Guest {
+    /// Longer than the grace of a device and of its slot, and than a held level goes unrepeated.
+    const QUIET: std::time::Duration = std::time::Duration::from_millis(600);
+
+    fn sends(&self, kind: InputKind, code: u32, x: i32, flags: u32) {
+        let event = InputEvent {
+            kind,
+            _pad: [0; 3],
+            code,
+            x,
+            y: 0,
+            flags,
+        };
+        self.client.send_input(&event).expect("an event");
+    }
+
+    fn plugs_in(&self, pad: u8, kind: GamepadPref) {
+        let arrival = punktfunk_core::input::encode_gamepad_arrival(pad, 0);
+        self.sends(InputKind::GamepadArrival, kind.to_u8().into(), 0, arrival);
+    }
+
+    fn controls(&self) -> crate::session_status::SessionControls {
+        let all = crate::session_status::pads::snapshot();
+        let one = (all.iter()).find(|s| s.client_name.as_deref() == Some(self.name));
+        crate::session_status::controls(one.expect("a pad session").id).unwrap()
+    }
+
+    /// Its pads on the host's roster, each on its slot.
+    fn pads(&self) -> Vec<(u8, GamepadPref, Option<u8>)> {
+        let roster = self.controls().pads.roster();
+        roster.iter().map(|p| (p.pad, p.kind, p.slot)).collect()
+    }
+
+    /// Whether its pad 0 rumbles as the game has it, from now on.
+    fn buzzes(&self) -> bool {
+        while self.client.next_rumble(std::time::Duration::ZERO).is_ok() {}
+        self.client.next_rumble(HANG).expect("a rumble") == (0, 0x8000, 0x4000)
+    }
+
+    /// Forgets what the game wrote beside rumble so far.
+    fn forgets_output(&self) {
+        while self.client.next_hidout(std::time::Duration::ZERO).is_ok() {}
+    }
+
+    /// Whether a light bar colour comes within `wait` of the output before it.
+    fn lights(&self, wait: std::time::Duration) -> bool {
+        let next = || self.client.next_hidout(wait).ok();
+        std::iter::from_fn(next).any(|h| matches!(h, punktfunk_core::quic::HidOutput::Led { .. }))
+    }
+
+    /// Waits until its pad 0 has been still for [`Self::QUIET`], after a stop.
+    fn falls_silent(&self) {
+        let (mut last, from) = (None, std::time::Instant::now());
+        while let Ok(level) = self.client.next_rumble(Self::QUIET) {
+            assert!(from.elapsed() < HANG, "{} still buzzes", self.name);
+            last = Some(level);
+        }
+        assert_eq!(last, Some((0, 0, 0)), "the last word is a stop");
+    }
+}
+
+/// The web console takes one device's gamepad grant away and gives it back. The device's pad
+/// unplugs and falls silent though the game plays on, and another device's pad stays. The pad is
+/// back as the type it said once, with no new word from the client.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_withdrawn_grant_unplugs_that_devices_pads_alone() {
+    let test = "a_withdrawn_grant_unplugs_that_devices_pads_alone";
+    let Some(room) = Room::open(test, GRANT_PORTS[0], 2) else {
+        return;
+    };
+    let xbox = [(GamepadPref::XboxOne, BTN_A)];
+    let (phone, tablet) = (room.joins("Phone", &xbox), room.joins("Tablet", &xbox));
+    let has_pad = |guest: &Guest| {
+        let pads = guest.pads();
+        matches!(pads[..], [(0, GamepadPref::XboxOne, Some(_))])
+    };
+    for guest in [&phone, &tablet] {
+        assert!(wait_for(|| has_pad(guest)) && guest.buzzes());
+    }
+
+    room.grant(&phone, GRANT_ALL & !GRANT_GAMEPAD);
+    assert!(wait_for(|| phone.pads().is_empty()), "unplugged");
+    phone.falls_silent();
+    assert!(has_pad(&tablet) && tablet.buzzes());
+    assert!(phone.pads().is_empty());
+
+    room.grant(&phone, GRANT_ALL);
+    assert!(wait_for(|| has_pad(&phone)), "back as it was");
+    assert!(phone.buzzes());
+
+    drop((phone, tablet));
+    room.host.join().unwrap().unwrap();
+}
+
+/// A tablet shares the phone's player and holds a button there. A gamepad grant the tablet gets
+/// back brings it the rumble and the light the game still holds. The phone's grant goes, and the
+/// game keeps the same device with the tablet's button down: the phone lets go and falls silent,
+/// and the tablet still rumbles. The device is the phone's again under a new grant, and unplugs
+/// with the tablet without one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shared_player_outlives_its_leads_grant() {
+    let test = "a_shared_player_outlives_its_leads_grant";
+    let Some(room) = Room::open(test, GRANT_PORTS[1], 2) else {
+        return;
+    };
+    let phone = room.joins("Phone", &[(GamepadPref::XboxOne, BTN_A)]);
+    let slot = || phone.pads().first().and_then(|&(_, _, slot)| slot);
+    assert!(wait_for(|| slot().is_some()));
+    let slot = slot().unwrap();
+    let tablet = room.joins("Tablet", &[(GamepadPref::XboxOne, BTN_B)]);
+    let share = tablet.controls().shared_pad_slot;
+    share.store(slot, std::sync::atomic::Ordering::SeqCst);
+    let told = &crate::inject::fake_pads::TOLD;
+    let holds = |buttons| wait_for(|| told.holds(slot, buttons));
+    assert!(holds(BTN_A | BTN_B), "one player");
+    assert!(phone.buzzes() && tablet.buzzes());
+    let made = || told.made.load(std::sync::atomic::Ordering::SeqCst);
+    let before = made();
+
+    room.grant(&tablet, GRANT_ALL & !GRANT_GAMEPAD);
+    assert!(holds(BTN_A), "the tablet lets go");
+    assert!(wait_for(|| tablet.pads().is_empty()), "unplugged");
+    tablet.falls_silent();
+    tablet.forgets_output();
+    room.grant(&tablet, GRANT_ALL);
+    assert!(holds(BTN_A | BTN_B));
+    assert!(
+        tablet.buzzes() && tablet.lights(HANG),
+        "what the game holds"
+    );
+
+    phone.forgets_output();
+    room.grant(&phone, GRANT_PRESET_VIEW_ONLY);
+    assert!(holds(BTN_B), "the phone lets go");
+    phone.falls_silent();
+    assert!(told.holds(slot, BTN_B), "the tablet holds on");
+    assert!(!phone.lights(Guest::QUIET), "nor any light");
+    assert!(tablet.buzzes(), "the tablet plays on");
+    assert_eq!((made(), phone.pads()[0].2), (before, Some(slot)));
+
+    room.grant(&phone, GRANT_ALL);
+    assert!(holds(BTN_A | BTN_B));
+    assert!(phone.buzzes() && phone.lights(HANG), "its own again");
+    assert_eq!(made(), before, "one device all along");
+
+    room.grant(&phone, GRANT_PRESET_VIEW_ONLY);
+    assert!(holds(BTN_B));
+    drop(tablet);
+    assert!(wait_for(|| phone.pads().is_empty()), "with its last buddy");
+    drop(phone);
+    room.host.join().unwrap().unwrap();
+}
+
+/// While the gamepad grant is away one pad leaves and another is swapped for a different type.
+/// The host builds and lists nothing until the grant is back, then only the pad that is there, as
+/// the type it is.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pad_swapped_without_the_grant_comes_back_as_the_new_one() {
+    let test = "a_pad_swapped_without_the_grant_comes_back_as_the_new_one";
+    let Some(room) = Room::open(test, GRANT_PORTS[2], 1) else {
+        return;
+    };
+    let xbox = (GamepadPref::XboxOne, BTN_A);
+    let phone = room.joins("Phone", &[xbox, xbox]);
+    assert!(wait_for(|| phone.pads().len() == 2));
+
+    room.grant(&phone, GRANT_ALL & !GRANT_GAMEPAD);
+    assert!(wait_for(|| phone.pads().is_empty()), "unplugged");
+    for pad in [0, 1] {
+        phone.sends(InputKind::GamepadRemove, 0, 0, pad);
+    }
+    phone.plugs_in(1, GamepadPref::Xbox360);
+    let listed = |for_ms| {
+        let from = std::time::Instant::now();
+        let mut seen = Vec::new();
+        while from.elapsed() < std::time::Duration::from_millis(for_ms) {
+            seen.extend(phone.pads().iter().map(|p| (p.0, p.1)));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        seen.dedup();
+        seen
+    };
+    assert_eq!(listed(500), [], "no pad without the grant");
+
+    room.grant(&phone, GRANT_ALL);
+    assert!(wait_for(|| !phone.pads().is_empty()));
+    assert_eq!(listed(500), [(1, GamepadPref::Xbox360)]);
+
+    drop(phone);
+    room.host.join().unwrap().unwrap();
 }
 
 /// A client that offers to ask for the host's sound is answered so, with stereo Opus at 48 kHz

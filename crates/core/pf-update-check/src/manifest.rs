@@ -85,6 +85,10 @@ pub struct WindowsClientAsset {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct MacHostAsset {
+    /// The image's own version, when it is not [`Manifest::version`]: a canary Mac host is a
+    /// separate build.
+    #[serde(default)]
+    pub version: Option<String>,
     /// Per-version URL, never a `latest/` alias.
     pub url: String,
     pub sha256: String,

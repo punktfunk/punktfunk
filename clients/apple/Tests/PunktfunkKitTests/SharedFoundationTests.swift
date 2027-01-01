@@ -223,6 +223,8 @@ final class SharedFoundationTests: XCTestCase {
         let rollover: [Case]
         /// Invite links.
         let invite: [Case]
+        /// Web addresses of an invite.
+        let web: [Case]
         // swiftlint:disable:next identifier_name
         let for_host: [ForHost]
 
@@ -255,9 +257,7 @@ final class SharedFoundationTests: XCTestCase {
             .appendingPathComponent("shared/deeplink-vectors.json")
     }
 
-    /// Every case in the shared vector file — the same ones the Rust suite's `shared_vectors`
-    /// test consumes. Refusal CODES are part of the contract, not just the happy path: a parser
-    /// that rejects the right inputs for the wrong reason has already drifted from the other one.
+    /// Every case in the shared vector file, through the Rust parser this app ships.
     func testDeepLinkSharedVectors() throws {
         let url = Self.vectorFileURL
         XCTAssertTrue(
@@ -269,22 +269,9 @@ final class SharedFoundationTests: XCTestCase {
 
         XCTAssertGreaterThanOrEqual(file.invite.count, 35, "the invite cases are the contract")
 
-        for testCase in file.cases + file.rollover + file.invite { try assertVector(testCase) }
-    }
+        XCTAssertGreaterThanOrEqual(file.web.count, 26, "the web cases are the contract")
 
-    /// The website's address of an invite is one more way to write the app's link: every shared
-    /// case parses, or is refused, the same.
-    func testAnInvitesWebAddressParsesAsTheAppsLink() throws {
-        let file = try JSONDecoder().decode(VectorFile.self, from: Data(contentsOf: Self.vectorFileURL))
-        let app = "punktfunk://invite/"
-        let cases = file.invite.filter { $0.url.hasPrefix(app) }
-        XCTAssertGreaterThanOrEqual(cases.count, 30)
-        for row in cases {
-            try assertVector(VectorFile.Case(
-                name: "web \(row.name)",
-                url: "https://punktfunk.unom.io/invite#" + row.url.dropFirst(app.count),
-                error: row.error, emit: row.emit, expect: row.expect))
-        }
+        for testCase in file.cases + file.rollover + file.invite + file.web { try assertVector(testCase) }
     }
 
     func testDeepLinkForHostVectors() throws {
@@ -643,6 +630,7 @@ final class SharedFoundationTests: XCTestCase {
         overlay.codec = "av1"
         overlay.enable444 = true
         overlay.tenBitSdr = true
+        overlay.upscale = true
         overlay.modifierLayout = "windows"
         XCTAssertFalse(overlay.isEmpty)
         let out = base.applying(overlay)
@@ -650,6 +638,7 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertEqual(out.codec, "av1")
         XCTAssertTrue(out.enable444)
         XCTAssertTrue(out.tenBitSdr)
+        XCTAssertTrue(out.upscale)
         XCTAssertEqual(out.modifierLayout, "windows")
         // Untouched fields keep following the base.
         XCTAssertEqual(out.bitrateKbps, 20_000)
@@ -940,6 +929,22 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertFalse(json.contains("gamePresets"))
     }
 
+    /// The delete question counts every title bound to the preset on every host, and only those.
+    func testGamePresetCountCoversEveryHost() {
+        var desk = StoredHost(name: "Desk", address: "10.0.0.1")
+        desk.presetID = "111111111111"
+        XCTAssertEqual([desk].gameCount(presetID: "111111111111"), 0, "the host's own is no title's")
+        desk.gamePresets = ["halo": "111111111111", "doom": "111111111111", "myst": "222222222222"]
+        var attic = StoredHost(name: "Attic", address: "10.0.0.2")
+        attic.gamePresets = ["halo": "111111111111"]
+        XCTAssertEqual([desk, attic].gameCount(presetID: "111111111111"), 3)
+        XCTAssertEqual([desk, attic].gameCount(presetID: "222222222222"), 1)
+        XCTAssertEqual(
+            L10n.presetDeleteGames(count: 1), "1 game will fall back to its host's settings.")
+        XCTAssertEqual(
+            L10n.presetDeleteGames(count: 2), "2 games will fall back to their host's settings.")
+    }
+
     /// The accent is a plain `#RRGGBB` string in the catalog — the palette is what this client
     /// OFFERS, not what it accepts, so a colour another platform wrote still renders and a
     /// malformed one falls back to the brand tint rather than to black.
@@ -1027,6 +1032,65 @@ final class SharedFoundationTests: XCTestCase {
         (s.width, s.height, s.refreshHz) = (1_920, 1_080, 120)
         let set = s.streamMode(native: (width: 3_840, height: 2_160, hz: 60))
         XCTAssertEqual([set.width, set.height, set.hz], [1_920, 1_080, 120])
+    }
+
+    /// Match window dials the window's pixels in place of the picked size, at the render scale and
+    /// the picked rate. Off, or with no window, the picked size goes out.
+    func testMatchWindowConnectsAtTheWindow() {
+        var s = EffectiveSettings()
+        (s.width, s.height, s.refreshHz, s.matchWindow) = (2_752, 2_064, 120, true)
+        let native = (width: 2_752, height: 2_064, hz: 120)
+        func ask(_ window: (width: Int, height: Int)?) -> [UInt32] {
+            let sized = s.starting(in: window)
+            let mode = sized.streamMode(native: native)
+            let view = sized.streamView(native: native, mode: mode)
+            return [mode.width, mode.height, mode.hz] + (view.map { [$0.width, $0.height] } ?? [])
+        }
+        XCTAssertEqual(ask((1_366, 2_064)), [1_366, 2_064, 120])
+        XCTAssertEqual(ask(nil), [2_752, 2_064, 120])
+        XCTAssertEqual(ask((0, 0)), [2_752, 2_064, 120])
+        s.renderScale = 2
+        XCTAssertEqual(ask((1_366, 1_032)), [2_732, 2_064, 120, 1_366, 1_032])
+        (s.renderScale, s.matchWindow) = (1, false)
+        XCTAssertEqual(ask((1_366, 2_064)), [2_752, 2_064, 120])
+    }
+
+    /// A size stored under Match window never reaches a connect. A preset that turns the switch
+    /// off streams the size.
+    func testMatchWindowConnectsAtNativeNotTheStoredSize() throws {
+        let suite = "match-window-size-tests"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(1_920, forKey: DefaultsKey.streamWidth)
+        defaults.set(1_080, forKey: DefaultsKey.streamHeight)
+        defaults.set(true, forKey: DefaultsKey.matchWindow)
+        var fixed = SettingsOverlay()
+        (fixed.width, fixed.height, fixed.matchWindow) = (1_280, 720, false)
+        let catalog = PresetCatalog(presets: [
+            StreamPreset(name: "Remote", id: "remote", overrides: fixed),
+            StreamPreset(name: "Empty", id: "empty"),
+        ])
+        func size(_ selection: PresetSelection) -> [UInt32] {
+            let mode = EffectiveSettings.resolve(
+                host: nil, selection: selection, catalog: catalog, defaults: defaults
+            ).starting(in: nil).streamMode(native: (width: 2_420, height: 1_668, hz: 120))
+            return [mode.width, mode.height]
+        }
+        XCTAssertEqual(size(.defaults), [2_420, 1_668])
+        XCTAssertEqual(size(.preset("empty")), [2_420, 1_668])
+        XCTAssertEqual(size(.preset("remote")), [1_280, 720])
+        defaults.set(false, forKey: DefaultsKey.matchWindow)
+        XCTAssertEqual(size(.defaults), [1_920, 1_080])
+    }
+
+    /// A window's points in pixels, a phone's turned to landscape however it is held.
+    @MainActor
+    func testAWindowsPixels() {
+        let phone = CGSize(width: 402, height: 874)
+        let upright = NativeDisplay.pixels(phone, scale: 3)
+        XCTAssertEqual([upright.width, upright.height], [1_206, 2_622])
+        let turned = NativeDisplay.pixels(phone, scale: 3, landscape: true)
+        XCTAssertEqual([turned.width, turned.height], [2_622, 1_206])
     }
 
     /// A session on its old screen's Native takes the new screen's; a picked size, a ring pick

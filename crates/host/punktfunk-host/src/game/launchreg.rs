@@ -176,8 +176,8 @@ fn covers(rec: &Record, live: Liveness, now: Instant, window: Duration) -> bool 
 
 /// [`liveness`] as a claim reads it: a launch whose compositor is gone is [`Liveness::Gone`],
 /// whatever its processes say, because a new gamescope runs the launch command itself. One with
-/// no process to go by runs for as long as the compositor started around it. Exit detection and
-/// the end paths never read the compositor.
+/// no process to go by runs for as long as the compositor started around it. The end paths read
+/// the compositor only as [`own_screen`].
 fn claim_liveness(rec: &Record) -> Liveness {
     if compositor_gone(rec) {
         return Liveness::Gone;
@@ -190,6 +190,49 @@ fn claim_liveness(rec: &Record) -> Liveness {
 
 fn compositor_gone(rec: &Record) -> bool {
     (rec.compositor).is_some_and(|c| alive_count(&[c]) == Some(0))
+}
+
+/// The compositor to close to end `rec`, a launch with no process to go by: the one started
+/// around it, while that is up and nothing else needs it. A session that streams it does, and so
+/// does every other launch there not known to be gone, one the host is ending included.
+fn own_screen(recs: &[Record], rec: &Record) -> Option<crate::procscan::ProcRef> {
+    let own = (rec.compositor).filter(|_| rec.ends_compositor)?;
+    if liveness(rec) != Liveness::Unknown || compositor_gone(rec) || streams(own.pid) {
+        return None;
+    }
+    let other = |r: &&Record| r.launched && !Arc::ptr_eq(&r.procs, &rec.procs);
+    let mut there = (recs.iter().filter(other)).filter(|r| r.compositor == Some(own));
+    there
+        .all(|r| claim_liveness(r) == Liveness::Gone)
+        .then_some(own)
+}
+
+/// A session uses the display of the compositor process `pid`.
+fn streams(pid: u32) -> bool {
+    display_state(pid).is_some_and(|s| s == "active")
+}
+
+/// The pool still has the display of the compositor process `pid`, in use or kept.
+#[cfg(target_os = "linux")]
+pub fn pooled(pid: u32) -> bool {
+    display_state(pid).is_some()
+}
+
+/// The state of the pooled display of the compositor process `pid`
+/// ([`crate::vdisplay::registry::DisplayInfo::state`]). `None` once the pool has let it go.
+fn display_state(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use crate::vdisplay::registry::{compositor_pid_for, snapshot};
+        (snapshot().displays.into_iter())
+            .find(|d| compositor_pid_for(d.slot) == Some(pid))
+            .map(|d| d.state)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
 }
 
 /// A game that comes up now is this launch's: nobody has ended or replaced the launch, the
@@ -377,6 +420,21 @@ pub fn plays_in(pid: u32) -> bool {
         .any(|r| matches!(claim_liveness(r), Liveness::Running))
 }
 
+/// The host is ending the game that the compositor process `pid` goes down with.
+#[cfg(target_os = "linux")]
+pub fn ends_in(pid: u32) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    (recs.iter())
+        .any(|r| r.ending && r.ends_compositor && r.compositor.is_some_and(|c| c.pid == pid))
+}
+
+/// The host is ending this launch's game ([`ending`]).
+#[cfg(target_os = "linux")]
+pub fn is_ending(procs: &LiveProcs) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    (recs.iter()).any(|r| r.ending && Arc::ptr_eq(&r.procs, procs))
+}
+
 /// Whether a [`claim`] of the same title by this client would adopt its running copy.
 #[cfg(target_os = "linux")]
 pub fn adopts(fingerprint: Option<&str>, game_id: Option<&str>, launcher: bool) -> bool {
@@ -419,6 +477,16 @@ pub fn ending(procs: &LiveProcs) {
     let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = recs.iter_mut().find(|r| Arc::ptr_eq(&r.procs, procs)) {
         r.ending = true;
+    }
+}
+
+/// The host could not end this launch's game after [`take_detached`] or [`take_left`]: the game
+/// runs on, and a claim adopts it again.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux nests"))]
+pub fn not_ended(procs: &LiveProcs) {
+    let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = recs.iter_mut().find(|r| Arc::ptr_eq(&r.procs, procs)) {
+        r.ending = false;
     }
 }
 
@@ -482,6 +550,9 @@ pub struct Detached {
     pub procs: LiveProcs,
     /// The emulator bindings this launch's prepare wrote, the only ones its end reverts.
     pub bindings: Option<u64>,
+    /// The compositor to close, for a launch the host knows no process of.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux nests"))]
+    pub screen: Option<crate::procscan::ProcRef>,
 }
 
 impl Detached {
@@ -491,8 +562,7 @@ impl Detached {
     }
 }
 
-/// Launched, unheld, not already ending, and a process we adopted is still
-/// the same live process. `Unknown` never qualifies: it verifies no pid.
+/// Launched, unheld, not already ending, and live. `Unknown` never qualifies: it verifies no pid.
 fn is_detached(rec: &Record, live: Liveness) -> bool {
     rec.launched && !rec.ending && rec.holders == 0 && live == Liveness::Running
 }
@@ -503,7 +573,14 @@ fn in_scope(rec: &Record, owner: Option<&str>, app: Option<&str>) -> bool {
         && app.is_none_or(|a| rec.key.game_id == a)
 }
 
-fn detached_view(rec: &Record) -> Detached {
+/// `rec` as a [`Detached`], where [`is_detached`]. A launch with a screen of its own
+/// ([`own_screen`]) is live.
+fn detached_view(recs: &[Record], rec: &Record) -> Option<Detached> {
+    let screen = own_screen(recs, rec);
+    let live = screen.map_or_else(|| liveness(rec), |_| Liveness::Running);
+    if !is_detached(rec, live) {
+        return None;
+    }
     let (game, plane) = rec.about.clone().unwrap_or_else(|| {
         let game = crate::gamelease::GameRef {
             id: Some(rec.key.game_id.clone()),
@@ -512,22 +589,22 @@ fn detached_view(rec: &Record) -> Detached {
         };
         (game, crate::events::Plane::Native)
     });
-    Detached {
+    Some(Detached {
         fingerprint: rec.key.fingerprint.clone(),
         game,
         plane,
         starting: !rec.up,
         procs: rec.procs.clone(),
         bindings: rec.bindings,
-    }
+        screen,
+    })
 }
 
 /// Every launch [`is_detached`], for the status surface.
 pub fn detached() -> Vec<Detached> {
     let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
     recs.iter()
-        .filter(|r| is_detached(r, liveness(r)))
-        .map(detached_view)
+        .filter_map(|r| detached_view(&recs, r))
         .collect()
 }
 
@@ -537,13 +614,31 @@ pub fn detached() -> Vec<Detached> {
 pub fn take_detached(owner: Option<&str>, app: Option<&str>) -> Vec<Detached> {
     let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
     let mut taken = Vec::new();
-    for r in recs.iter_mut() {
-        if in_scope(r, owner, app) && is_detached(r, liveness(r)) {
-            r.ending = true;
-            taken.push(detached_view(r));
+    for i in 0..recs.len() {
+        if !in_scope(&recs[i], owner, app) {
+            continue;
+        }
+        if let Some(d) = detached_view(&recs, &recs[i]) {
+            recs[i].ending = true;
+            taken.push(d);
         }
     }
     taken
+}
+
+/// [`take_detached`] for the one launch of `procs`, once its session has left and the pool keeps
+/// its display. `None` while the pool is closing that display: the game goes with it.
+#[cfg(target_os = "linux")]
+pub fn take_left(procs: &LiveProcs) -> Option<Detached> {
+    let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    let i = recs.iter().position(|r| Arc::ptr_eq(&r.procs, procs))?;
+    let kept = |pid| display_state(pid).is_some_and(|s| s != "active");
+    if recs[i].compositor.is_some_and(|c| !kept(c.pid)) {
+        return None;
+    }
+    let left = detached_view(&recs, &recs[i])?;
+    recs[i].ending = true;
+    Some(left)
 }
 
 /// Whether a screen left on plane `a` goes to a session of the same profile on `b`. Moonlight's
@@ -865,8 +960,24 @@ impl Claim {
     }
 }
 
+impl Claim {
+    /// The bindings a launch that never happened leaves in the player's emulator: its display
+    /// or its start failed, or it died on the spot, so no exit reverts them. `None` for a launch
+    /// that happened, one a newer session took over, and one with no record to tell.
+    fn unused_bindings(&self) -> Option<u64> {
+        let held = self.bindings.filter(|_| self.must_spawn())?;
+        self.key.as_ref()?;
+        let mut happened = false;
+        self.with_record(|r| happened = r.claim != self.id || r.launched);
+        (!happened).then_some(held)
+    }
+}
+
 impl Drop for Claim {
     fn drop(&mut self) {
+        if let Some(held) = self.unused_bindings() {
+            std::thread::spawn(move || crate::emulators::revert_players(Some(held)));
+        }
         self.with_record(|r| {
             r.holders = r.holders.saturating_sub(1);
             if r.holders == 0 {
@@ -905,6 +1016,29 @@ mod tests {
         }
     }
 
+    /// Bindings go back for a launch that never happened, and stay for a game that may run.
+    #[test]
+    fn only_a_launch_that_never_happened_gives_its_bindings_back() {
+        let id = Some("custom:unused-bindings");
+        let mut failed = claim(Some("fp-unused"), id, false, None);
+        assert_eq!(failed.unused_bindings(), None, "it wrote none");
+        failed.bindings = Some(7);
+        assert_eq!(failed.unused_bindings(), Some(7));
+        failed.abandon();
+        assert_eq!(failed.unused_bindings(), Some(7), "its start failed");
+        failed.bindings = None;
+
+        let mut ran = claim(Some("fp-unused"), id, false, None);
+        ran.bindings = Some(8);
+        ran.launched();
+        assert_eq!(ran.unused_bindings(), None);
+        ran.bindings = None;
+        ran.abandon();
+        let mut unkeyed = claim(None, id, false, None);
+        unkeyed.bindings = Some(9);
+        assert_eq!(unkeyed.unused_bindings(), None);
+    }
+
     /// Only an unheld, launched, still-live record is left running for the player
     /// to end. Held means a session streams it; `Unknown` verifies no pid.
     #[test]
@@ -935,7 +1069,10 @@ mod tests {
     /// A record nobody described still names itself: the game id, never an empty title.
     #[test]
     fn an_undescribed_launch_is_named_by_its_game_id() {
-        let d = detached_view(&rec(true, 0, None));
+        let mut r = rec(true, 0, None);
+        r.compositor = crate::procscan::resolve(std::process::id());
+        r.ends_compositor = true;
+        let d = detached_view(&[], &r).expect("its compositor is up");
         assert_eq!(d.game.title, "steam:1");
         assert_eq!(d.game.id.as_deref(), Some("steam:1"));
         assert_eq!(d.client(), "fp");
@@ -1260,6 +1397,78 @@ mod tests {
         }
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    /// With no process found, a launch is left running for as long as the compositor started
+    /// around it. Closing that ends whatever runs in it, so another launch there hides this one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_with_no_known_process_is_detached_by_its_compositor() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("a process of its own");
+        let host = crate::procscan::resolve(child.id()).expect("the child is resolvable");
+        let me = crate::procscan::resolve(std::process::id()).expect("so is this process");
+        let fp = Some("fp-own-screen");
+        let launch = |app, compositor, ends| {
+            let c = claim(fp, app, false, None);
+            c.nested_in(compositor, ends);
+            c.launched();
+            c
+        };
+        let screen = |app: Option<&str>| {
+            let mut all = detached().into_iter();
+            all.find(|d| d.fingerprint == "fp-own-screen" && d.game.id.as_deref() == app)
+                .map(|d| d.screen)
+        };
+        let (app, other) = (Some("custom:own-screen"), Some("custom:in-it"));
+        drop(launch(other, host, false));
+        assert_eq!(screen(other), None, "its compositor outlives it");
+        claim(fp, other, false, None).abandon();
+        let c = launch(app, host, true);
+        assert_eq!(screen(app), None, "its session holds it");
+        let own = c.procs().expect("a record");
+        drop(c);
+        assert_eq!(screen(app), Some(Some(host)));
+        assert!(
+            others_still_running(fp, None).is_empty(),
+            "no pid to signal"
+        );
+
+        let c = launch(other, host, false);
+        unlaunched(&c.procs().expect("a record"));
+        drop(c);
+        assert_eq!(screen(app), Some(Some(host)), "the other one never came up");
+        claim(fp, other, false, None).abandon();
+
+        let c = launch(other, host, false);
+        assert_eq!(screen(app), None, "another launch runs there");
+        let procs = c.procs().expect("a record");
+        drop(c);
+        reg().records.lock().unwrap().iter_mut().for_each(|r| {
+            if Arc::ptr_eq(&r.procs, &procs) {
+                r.released_at = Instant::now().checked_sub(IN_FLIGHT_WINDOW * 2);
+            }
+        });
+        assert_eq!(screen(app), None, "nothing says that it is gone");
+        assert_eq!(screen(other), None, "it is not the one to close");
+        procs.lock().unwrap().push(me);
+        assert_eq!(take_detached(fp, None).len(), 1, "only the other one");
+        assert_eq!(screen(app), None, "the other one is still closing");
+        ended(&procs);
+
+        assert_eq!(take_detached(fp, app).len(), 1);
+        assert_eq!(screen(app), None, "on its way out");
+        not_ended(&own);
+        assert_eq!(screen(app), Some(Some(host)), "it runs on");
+        own.lock().unwrap().push(me);
+        assert_eq!(screen(app), Some(None), "a known process is asked to quit");
+        own.lock().unwrap().clear();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(screen(app), None, "its compositor is gone");
+        claim(fp, app, false, None).abandon();
     }
 
     #[test]

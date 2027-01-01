@@ -42,6 +42,23 @@ try {
 }
 catch { Write-Warning "disk reclaim step failed (non-fatal): $_" }
 
+# --- a tag compiles everything itself -------------------------------------------------------------
+# Other builds fill the target dirs from the shared compile cache (ensure-sccache.sh says why a tag
+# must not use it), so a tag's first job empties them. `.tag` names the tag whose builds alone
+# filled them. An empty SCCACHE_NO_CACHE counts as set, so only a tag may define it.
+$tagMark = 'C:\t\.tag'
+if ($env:GITHUB_REF -like 'refs/tags/*') {
+  if ((Get-Content $tagMark -ErrorAction SilentlyContinue) -ne $env:GITHUB_REF) {
+    foreach ($d in 'C:\t', 'C:\t-a64') {
+      if (Test-Path $d) { Write-Host "  emptying $d for $env:GITHUB_REF"; Remove-Item $d -Recurse -Force }
+    }
+    New-Item -ItemType Directory -Force -Path 'C:\t' | Out-Null
+    Set-Content -Path $tagMark -Value $env:GITHUB_REF
+  }
+  if ($env:GITHUB_ENV) { Add-Content -Path $env:GITHUB_ENV -Value 'SCCACHE_NO_CACHE=1' }
+}
+else { Remove-Item $tagMark -Force -ErrorAction SilentlyContinue }
+
 $ciDir = $PSScriptRoot
 & "$ciDir\provision-windows-wdk.ps1"
 & "$ciDir\provision-windows-punktfunk-extras.ps1"

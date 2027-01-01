@@ -35,6 +35,8 @@ pub(super) struct AuMeta {
     pub(super) service_us: Option<u32>,
     /// The encoder still had the frame before when it took this one.
     pub(super) held: bool,
+    /// The AU's average quantizer, on its last chunk ([`Sent::qp`]).
+    pub(super) qp: Option<u8>,
     pub(super) repeat: bool,
     /// Trust this, not a re-read of `is_armed()`: a capture that arms mid-flight must not fold
     /// zeroed splits into the first window's percentiles.
@@ -50,11 +52,13 @@ pub(super) struct FrameMsg {
 }
 
 /// Whole AU, one slice-boundary chunk of a streamed AU (seal/pace while the encoder still
-/// runs), or a doorbell for the NACKs waiting in [`ResendAsks`].
+/// runs), a doorbell for the NACKs waiting in [`ResendAsks`], or the ask for a train after a
+/// pause ([`super::train::again`]).
 pub(super) enum SendMsg {
     Frame(FrameMsg),
     Chunk(ChunkMsg),
     Resend,
+    Train,
 }
 
 /// The client's NACKs for the send thread, which sends them before its next message: one per
@@ -334,22 +338,22 @@ pub(super) struct SendStats {
 
 /// Whether this session may accept a mid-stream `Reconfigure`.
 ///
-/// Off on the game's one output (a resize respawns the nested game), a per-client-mode identity
-/// (the mode is part of the slot key, so a resize is a different display), and a `shared`
-/// display, a monitor mirror (`design/per-monitor-portal-capture.md`), whose mode belongs to
-/// someone else. The client scales. A `mode_conflict: join` session is asked at each switch
-/// instead.
-pub(crate) fn reconfig_allowed(
-    compositor: Option<crate::vdisplay::Compositor>,
-    per_client_mode: bool,
-    shared: bool,
-) -> bool {
-    !compositor.is_some_and(|c| c.output().is_the_game()) && !per_client_mode && !shared
+/// Off on a display whose mode is fixed ([`mode_is_fixed`](crate::native::caps::mode_is_fixed)),
+/// a per-client-mode identity (the mode is part of the slot key, so a resize is a different
+/// display), and a `shared` display, a monitor mirror
+/// (`design/per-monitor-portal-capture.md`), whose mode belongs to someone else. The client
+/// scales. A `mode_conflict: join` session is asked at each switch instead.
+pub(crate) fn reconfig_allowed(mode_fixed: bool, per_client_mode: bool, shared: bool) -> bool {
+    !mode_fixed && !per_client_mode && !shared
 }
 
 /// The send loop's idle tick: with no AU in hand it still revisits `stop`, the FEC target and
 /// the 2 s stats window. The encode loop's hand-off re-reads its flags on the same tick.
 const IDLE_TICK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How long after a frame the packet that follows it leaves. By then the frame's last packets
+/// are on the air: a packet queued with them rides in their radio frame and is held with them.
+const FOLLOW_AFTER: std::time::Duration = std::time::Duration::from_micros(400);
 
 /// 40 idle ticks. A paced AU is a few ms and the final probe report one more; past this the
 /// socket write is stuck, and the thread is left to it rather than holding the session's end.
@@ -484,6 +488,7 @@ pub(super) fn send_loop(
         streamed: None,
         deferred: std::collections::VecDeque::new(),
         burst: None,
+        follow_due: None,
         waited: false,
         queued: false,
         perf_line: PerfLine::new(&stats),
@@ -503,6 +508,9 @@ pub(super) fn send_loop(
             Some(b) if lp.streamed.is_none() => b.next_due().min(IDLE_TICK),
             _ => IDLE_TICK,
         };
+        let wait = lp.follow_due.map_or(wait, |due| {
+            wait.min(due.saturating_duration_since(std::time::Instant::now()))
+        });
         // A message already here after a pass that sent one came meanwhile. The host is not late
         // with it where a frame since the queue was last empty waited for another session's.
         let ready = frame_rx.try_recv();
@@ -518,6 +526,7 @@ pub(super) fn send_loop(
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
+        lp.follow();
         lp.housekeeping();
     }
     // Stop, teardown, or a dead channel mid-burst: report what went out, leave nothing armed.
@@ -552,6 +561,8 @@ struct SendLoop {
     /// frame from its first chunk to its last.
     deferred: std::collections::VecDeque<FrameMsg>,
     burst: Option<ProbeBurst>,
+    /// When the packet that follows the last frame is due, for a client that holds frame ends.
+    follow_due: Option<std::time::Instant>,
     /// The message in hand waited in the channel behind the one before it.
     waited: bool,
     /// The frame in hand did, its first message.
@@ -695,6 +706,18 @@ impl SendLoop {
         );
     }
 
+    /// Sends the packet that follows the last frame, once it is due. A frame that left since
+    /// set a new time: its own packets followed.
+    fn follow(&mut self) {
+        if self
+            .follow_due
+            .is_some_and(|due| due <= std::time::Instant::now())
+        {
+            self.follow_due = None;
+            self.session.follow_frame();
+        }
+    }
+
     /// One message off the encode loop, after the NACKs waiting: pace it out, account for it and
     /// hand its AU buffer back to `au_pool`. `false` when a send failed and the stream ends.
     /// Taking it up is where Sunshine stamps its host latency: before seal, FEC and pacing.
@@ -704,6 +727,11 @@ impl SendLoop {
         }
         let send_msg = match send_msg {
             SendMsg::Resend => return true,
+            SendMsg::Train => {
+                let (record, decided) = (&self.stats.record, &self.stats.decided);
+                super::train::send(&mut self.session, record.as_ref(), decided.as_deref());
+                return true;
+            }
             SendMsg::Frame(f) if f.meta.stream != 0 && self.streamed.is_some() => {
                 if defer(&mut self.deferred, f) {
                     tracing::debug!(
@@ -721,7 +749,7 @@ impl SendLoop {
         let opens = match &send_msg {
             SendMsg::Frame(f) => Some(f.meta),
             SendMsg::Chunk(c) if c.first => Some(c.meta),
-            SendMsg::Chunk(_) | SendMsg::Resend => None,
+            SendMsg::Chunk(_) | SendMsg::Resend | SendMsg::Train => None,
         };
         if let Some(m) = opens {
             self.queued = self.waited;
@@ -762,11 +790,15 @@ impl SendLoop {
                 &mut self.pacer,
                 &mut self.ring,
             ),
-            SendMsg::Resend => Ok(None),
+            SendMsg::Resend | SendMsg::Train => Ok(None),
         };
         match outcome {
             Ok(None) => {}
-            Ok(Some((m, stat))) => self.sent(&m, &stat, taken_ns),
+            Ok(Some((m, stat))) => {
+                let held = self.stats.decided.as_ref().is_some_and(|d| d.tails_held());
+                self.follow_due = held.then(|| std::time::Instant::now() + FOLLOW_AFTER);
+                self.sent(&m, &stat, taken_ns)
+            }
             Err(e) => {
                 tracing::error!(error = %format!("{e:#}"), "send failed — stopping stream");
                 return false;
@@ -817,6 +849,7 @@ impl SendLoop {
             encode_us,
             encode_stay_us,
             encode_wait_us,
+            qp: m.qp,
             ..Sent::default()
         };
         record.sent(&stat.hand_off, sent);
@@ -1227,6 +1260,7 @@ mod tests {
                 wait_us: 0,
                 service_us: None,
                 held: false,
+                qp: None,
                 repeat: false,
                 was_measured: false,
                 driver: None,
@@ -1325,6 +1359,7 @@ mod tests {
                 encode_us: 2_900,
                 service_us: Some(900),
                 held: true,
+                qp: Some(14),
                 queue_us: 30,
                 ..f.meta
             },
@@ -1347,7 +1382,11 @@ mod tests {
                 data: data.clone(),
                 first,
                 last: !first,
-                meta: meta(6, 0, 0),
+                // Known once the encoder is done with the frame.
+                meta: AuMeta {
+                    qp: (!first).then_some(14),
+                    ..meta(6, 0, 0)
+                },
             };
             frame_tx.send(SendMsg::Chunk(chunk)).unwrap();
             std::thread::sleep(Duration::from_millis(60));
@@ -1373,6 +1412,7 @@ mod tests {
         assert!(sent.iter().all(|s| s.encode_us == Some(900)
             && s.encode_stay_us == Some(2_900)
             && s.encode_wait_us == Some(30)
+            && s.qp == Some(14)
             && s.refused == 0
             && s.parity_pct == 25
             && s.target_kbps == 20_000
@@ -1627,6 +1667,7 @@ mod tests {
             wait_us: 400,
             service_us: None,
             held: false,
+            qp: None,
             repeat: false,
             was_measured: true,
             driver: None,

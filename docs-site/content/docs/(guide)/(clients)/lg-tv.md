@@ -62,7 +62,11 @@ The remote's other buttons are on [Shortcuts](/docs/shortcuts#with-a-tv-remote).
 **For 120 Hz**, set **Refresh rate** to 120 in the app's settings. The app starts at 60 Hz, on a
 120 Hz TV too. HEVC is the best codec for 120 Hz.
 
-**Bitrate** adjusts to your network on **Automatic**. You can also set a fixed rate, up to 200 Mbit/s.
+**Bitrate** adjusts to your network on **Automatic**. You can also set a fixed rate, up to 400 Mbit/s.
+If that is more than the TV can decode, the app tells you during the stream.
+
+A fixed rate doesn't adapt to your network. If the picture freezes for short moments, lower the rate or
+go back to **Automatic**.
 
 ## Calibrate HDR
 
@@ -155,7 +159,7 @@ host's address. If that doesn't work either, see
 
 ### Report a problem
 
-Send the app's log to the host first: open the host's options, then **Host details… → Logs → Send
+Send the app's log to the host first: open the host's options, then **Host details… → Send
 logs to host**. You find it in the web console under **Diagnostics** → **Troubleshooting**. It names
 your hosts and their addresses, so read it before you share it. Then open an issue on
 [GitHub](https://github.com/punktfunk/client-webos/issues).

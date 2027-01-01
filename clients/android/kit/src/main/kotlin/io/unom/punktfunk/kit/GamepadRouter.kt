@@ -41,7 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 /** What a pad does to the quick-action ring while it owns the pad (design/touch-client-overlay.md
  *  §2.6): the D-pad steps the highlight, the left stick aims it, A fires, B backs out, Y returns
- *  it to the centre. */
+ *  it to the centre, and the shoulders turn the open sheet's tabs. */
 sealed interface RingNav {
     data object Up : RingNav
     data object Down : RingNav
@@ -50,6 +50,8 @@ sealed interface RingNav {
     data object Confirm : RingNav
     data object Back : RingNav
     data object Centre : RingNav
+    data object PrevTab : RingNav
+    data object NextTab : RingNav
 
     /** The left stick's 60° sector: slot [slot] clockwise from 12 o'clock, null back at neutral.
      *  A dial follows the thumb — stepping one disc per push is the thing it must not do. */
@@ -120,12 +122,12 @@ class GamepadRouter(
      * Whether this session's access includes the GAMEPAD grant ([SessionAccess.GAMEPAD]) —
      * seeded from the Welcome and kept live by the stream's access poll, which calls
      * `StreamPeripherals.applyAccess` (an `AccessUpdate` can revoke or restore it mid-session,
-     * latest-wins). Gates exactly what the forwarding
-     * preference gates: the wire sends, never the slots — the shortcuts must keep working on a
+     * latest-wins). Gates the wire sends, never the slots — the shortcuts must keep working on a
      * Controller-less access level too (they are local controls that happen to be read off pad
-     * buttons). The host enforces regardless; this stops the client paying to send
-     * events that will be dropped. Volatile: the sensor and USB-capture threads read it per
-     * sample through [forwarding].
+     * buttons). A controller's arrival and removal go out without it: the host records them, so
+     * a controller swapped meanwhile is the right one once the grant is back. The host enforces
+     * regardless; this stops the client paying to send events that will be dropped. Volatile:
+     * the sensor and USB-capture threads read it per sample through [forwarding].
      */
     @Volatile
     var gamepadGranted: Boolean = true
@@ -175,16 +177,18 @@ class GamepadRouter(
         /** Button bits down on the host (Gamepad.BTN_*): what [releaseHeld] lifts. */
         var held = 0
 
+        /** Where this pad's left stick aims the open ring. */
+        val ringAim = RingAim()
+
         /** When this slot's [PadStatus] goes out. A pad plugged in again on the index is a new
          *  pad to the host, so it starts over. */
         val statusGate = PadStatusGate()
     }
 
     /**
-     * A capture link that parses its pad ([DsCapture]): its buttons, axes, touches and motion all
-     * go out typed, so the host may build the pad as any kind and the Controller type applies to
-     * it as to a framework controller. The Steam Controller links forward raw reports that only
-     * their own kind can read, and never are one.
+     * A capture link's pad ([DsCapture], [Sc2Capture]): its buttons, axes, touches and motion can
+     * all go out typed, so the host may build the pad as any kind and the Controller type applies
+     * to it as to a framework controller.
      */
     class TypedLink(
         /** The physical pad's own kind, declared on Automatic. */
@@ -207,7 +211,7 @@ class GamepadRouter(
     /** A hold that ends sends its index's remove now, before any arrival takes the index. */
     private val onBoard: (PlayerNumbers.Board) -> Unit = { b ->
         for (n in b.removed) {
-            if (held.remove(n - 1) != null && forwarding) NativeBridge.nativeSendGamepadRemove(handle, n - 1)
+            if (held.remove(n - 1) != null && forwardingSetting) NativeBridge.nativeSendGamepadRemove(handle, n - 1)
         }
     }
 
@@ -283,9 +287,6 @@ class GamepadRouter(
     var ringOpen = false
         private set
 
-    /** The ring sector the left stick last resolved to — see [ringSector]. */
-    private var stickSector: Int? = null
-
     /**
      * The ring is up: everything held is released on the host NOW (a held sprint must not
      * survive a menu), touch contacts and rotation included. Until the ring closes every forwarded
@@ -296,7 +297,7 @@ class GamepadRouter(
     fun setRingOpen(open: Boolean) {
         if (ringOpen == open) return
         ringOpen = open
-        stickSector = null
+        slots.values.forEach { it.ringAim.reset() }
         if (open) slots.values.forEach { releaseHeld(it) }
         pushSc2Gate()
     }
@@ -355,6 +356,8 @@ class GamepadRouter(
         Gamepad.BTN_A -> RingNav.Confirm
         Gamepad.BTN_B -> RingNav.Back
         Gamepad.BTN_Y -> RingNav.Centre
+        Gamepad.BTN_LB -> RingNav.PrevTab
+        Gamepad.BTN_RB -> RingNav.NextTab
         else -> null
     }
 
@@ -550,22 +553,16 @@ class GamepadRouter(
         // A resting controller's drift opens nothing; past half its travel it is a press.
         val slot = slotFor(dev, press = pastHalf(event)) ?: return true
         if (ringOpen) {
-            // The left stick AIMS: its sector is the slot, so the ring follows the thumb the way
-            // a weapon wheel does. Sent on every sector change, neutral included — the D-pad is
-            // what steps disc by disc.
-            val sector = ringSector(
-                event.getAxisValue(MotionEvent.AXIS_X),
-                event.getAxisValue(MotionEvent.AXIS_Y),
-                stickSector,
-            )
-            if (sector != stickSector) {
-                stickSector = sector
-                onRingNav?.invoke(RingNav.Sector(sector))
-            }
+            aimRing(slot, event.getAxisValue(MotionEvent.AXIS_X), event.getAxisValue(MotionEvent.AXIS_Y))
             return true
         }
         if (forwarding) slot.mapper.onMotion(event)
         return true
+    }
+
+    /** [slot]'s left stick over the open ring, [x] and [y] in -1..1 with +y down. */
+    private fun aimRing(slot: Slot, x: Float, y: Float) {
+        slot.ringAim.to(x, y)?.let { onRingNav?.invoke(it) }
     }
 
     /**
@@ -640,19 +637,23 @@ class GamepadRouter(
     fun padOf(deviceId: Int): Int? = slots[deviceId]?.index
 
     /**
-     * Whether [deviceId]'s touchpad has somewhere to go: the host built this pad as a kind that
-     * has one. A pad declared as anything else keeps its touchpad as the system's pointer.
+     * Whether [deviceId]'s touchpad goes to its pad: the host builds this pad as a kind that has
+     * one, or will once the controller has joined. A pad declared as anything else keeps its
+     * touchpad as the system's pointer.
      */
-    fun takesTouch(deviceId: Int): Boolean =
-        slots[deviceId]?.declared in TOUCHPAD_PREFS &&
-            InputDevice.getDevice(deviceId)?.let(Gamepad::hasTouchpad) == true
+    fun takesTouch(deviceId: Int): Boolean {
+        val dev = InputDevice.getDevice(deviceId) ?: return false
+        return Gamepad.hasTouchpad(dev) && isForwardable(dev) &&
+            (slots[deviceId]?.declared ?: declaredFor(dev)) in TOUCHPAD_PREFS
+    }
 
     /**
      * One touchpad contact from real controller [deviceId] — [ExternalPad.touch] for a pad the
-     * input stack still owns.
+     * input stack still owns. A finger that lands joins the controller, as a button press does.
      */
     fun deviceTouch(deviceId: Int, finger: Int, active: Boolean, x: Int, y: Int) {
-        slots[deviceId]?.touchMotion?.touch(finger, active, x, y)
+        val slot = if (active) slotFor(InputDevice.getDevice(deviceId), press = true) else slots[deviceId]
+        slot?.touchMotion?.touch(finger, active, x, y)
     }
 
     /** The click of [deviceId]'s touchpad, which Android reports as a mouse button. It is a button
@@ -710,6 +711,11 @@ class GamepadRouter(
          */
         fun axis(id: Int, value: Int) {
             if (forwarding && !ringOpen) slot?.mapper?.sendAxis(id, value)
+        }
+
+        /** The left stick of one report, in [axis]'s units: it aims the ring while that is open. */
+        fun aim(x: Int, y: Int) {
+            if (ringOpen) slot?.let { aimRing(it, x / 32767f, -y / 32767f) }
         }
 
         /** The pad's identity, for the host's virtual pad ([NativeBridge.nativeSendPadIdentity]). */
@@ -775,8 +781,7 @@ class GamepadRouter(
      * kept was built as, else the one the Controller type names. Without, it declares [pref].
      *
      * [ownMotion] says whether the pad has an IMU at all ([padHasOwnMotion]): true for every
-     * capture link (the Steam Controller 2's rides in its passthrough report), false only for
-     * the on-screen pad, which the phone's own gyro may then drive.
+     * capture link, false only for the on-screen pad, which the phone's own gyro may then drive.
      */
     fun openExternal(pref: Int, typed: TypedLink? = null, ownMotion: Boolean = true): ExternalPad? {
         // Synthetic ids live below any real InputDevice id (those are positive), so they can't
@@ -793,10 +798,10 @@ class GamepadRouter(
     /** Declare a synthetic pad to the host as kind [pref] and put its slot in the table. */
     private fun plugExternal(id: Int, index: Int, pref: Int, typed: TypedLink?, ownMotion: Boolean) {
         val placed = PlayerNumbers.board.card(id)?.placed == true
-        if (forwarding) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, placed))
+        if (forwardingSetting) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, placed))
         // Asked off the kind this pad just DECLARED — not off the session's resolved backend,
-        // which under Automatic answers for whichever pad happened to be active at dial time. A
-        // Steam Controller's motion rides in its raw report, so only a typed link gets the notice.
+        // which under Automatic answers for whichever pad happened to be active at dial time. The
+        // on-screen pad is no typed link and gets no notice.
         val motionReaches = NativeBridge.nativePadMotionReaches(handle, pref)
         if (forwarding && typed != null && !motionReaches) onMotionUnreachable?.invoke()
         slots[id] = Slot(
@@ -907,7 +912,7 @@ class GamepadRouter(
         val index = (card.number ?: return null) - 1
         if (slots.values.any { it.index == index }) return null
         val pref = held.remove(index) ?: declaredFor(dev)
-        if (forwarding) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, card.placed))
+        if (forwardingSetting) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, card.placed))
         // The bundle names the device behind each wire pad. No native library in a JVM test.
         runCatching {
             NativeBridge.nativeLogCaps(
@@ -950,7 +955,7 @@ class GamepadRouter(
         releaseHeld(slot)
         if (leaves && PlayerNumbers.gone(deviceId).holds(slot.index)) {
             held[slot.index] = slot.declared
-        } else if (forwarding) {
+        } else if (forwardingSetting) {
             NativeBridge.nativeSendGamepadRemove(handle, slot.index)
         }
         settle()

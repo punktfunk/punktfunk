@@ -1,7 +1,8 @@
-//! The pads' voice coils. The host sends a pad's haptics as 5 ms Opus frames; core decodes them
-//! and conceals what the wire lost, and this plays the coils' pair on the pad's own port. While
-//! frames arrive the coils are the haptics'; [`COILS`] tells the input thread, which then holds
-//! the motors' rumble back.
+//! A pad's own sound: its voice coils and its speaker. The host sends a pad's haptics as 5 ms
+//! Opus frames; core decodes them and conceals what the wire lost, and this plays the coils' pair
+//! on the pad's own port. While frames arrive the coils are the haptics'; [`COILS`] tells the
+//! input thread, which then holds the motors' rumble back. Speaker frames go on to
+//! [`PadSpeaker`]'s thread.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +14,9 @@ use punktfunk_core::audio::pad_mix::{
     is_haptics_evidence, HapticsLiveness, PadDecode, QuadMixer, MAX_FRAME_SAMPLES, PAD_CHANNELS,
 };
 use punktfunk_core::client::NativeClient;
+use punktfunk_core::quic::{PAD_AUDIO_KIND_HAPTICS, PAD_AUDIO_KIND_SPEAKER};
 
+use super::pad_speaker::PadSpeaker;
 use crate::platform::{AudioOut, AudioPort};
 
 /// Which pads' haptics frames are arriving right now, by wire pad.
@@ -28,21 +31,40 @@ const RETRY: Duration = Duration::from_secs(4);
 /// Longest wait for a frame, so the stop flag is seen.
 const WAIT: Duration = Duration::from_millis(10);
 
-/// Starts the haptics thread. It ends with the session, or when `stop` is set.
+/// The kinds of pad sound a session asks the host for, one bit a kind: the haptics where `audio`
+/// plays coils, and the game's sound where it plays a pad's speaker. The player's `pad_rumble`
+/// and `pad_speaker` settings each turn one off.
+pub fn caps(audio: &dyn AudioOut, pad_rumble: bool, pad_speaker: &str) -> u8 {
+    let haptics = audio.haptics() && pad_rumble;
+    let speaker = audio.speaker() && pad_speaker == "pad";
+    (u8::from(haptics) << PAD_AUDIO_KIND_HAPTICS) | (u8::from(speaker) << PAD_AUDIO_KIND_SPEAKER)
+}
+
+/// Starts the haptics thread for the kinds in `caps`. It ends with the session, or when `stop`
+/// is set.
 pub fn spawn(
     client: Arc<NativeClient>,
     audio: Arc<dyn AudioOut>,
+    caps: u8,
     stop: Arc<AtomicBool>,
 ) -> Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("pf-haptics".into())
-        .spawn(move || run(&client, audio.as_ref(), &stop))
+        .spawn(move || run(&client, &audio, caps, &stop))
         .context("spawn haptics thread")
 }
 
-fn run(client: &NativeClient, audio: &dyn AudioOut, stop: &AtomicBool) {
-    // One pad's coils play: the first pad whose frames arrive.
-    let mut stage = PadDecode::new(true, false);
+fn run(client: &NativeClient, audio: &Arc<dyn AudioOut>, caps: u8, stop: &AtomicBool) {
+    let asked = |kind: u8| caps & (1 << kind) != 0;
+    // One pad's coils and speaker play: the first pad whose frames arrive.
+    let mut stage = PadDecode::new(asked(PAD_AUDIO_KIND_HAPTICS), false);
+    let speaker = asked(PAD_AUDIO_KIND_SPEAKER)
+        .then(|| PadSpeaker::start(audio.clone()))
+        .and_then(|started| {
+            started
+                .map_err(|e| tracing::warn!("pad speaker: {e:#}"))
+                .ok()
+        });
     let mut mixer = QuadMixer::<f32>::new(MIXER_FRAMES);
     let mut pcm = vec![0f32; MAX_FRAME_SAMPLES * 2];
     let mut quad = Vec::new();
@@ -57,7 +79,14 @@ fn run(client: &NativeClient, audio: &dyn AudioOut, stop: &AtomicBool) {
             }
             continue;
         };
-        if !stage.wants(frame.kind) || *pad.get_or_insert(frame.pad) != frame.pad {
+        let to_speaker = (speaker.as_ref()).filter(|_| frame.kind == PAD_AUDIO_KIND_SPEAKER);
+        if !stage.wants(frame.kind) && to_speaker.is_none()
+            || *pad.get_or_insert(frame.pad) != frame.pad
+        {
+            continue;
+        }
+        if let Some(speaker) = to_speaker {
+            speaker.push(frame);
             continue;
         }
         if is_haptics_evidence(&frame, port.is_some()) {
@@ -90,6 +119,9 @@ fn run(client: &NativeClient, audio: &dyn AudioOut, stop: &AtomicBool) {
     }
     if let Some(pad) = pad {
         COILS.clear(pad);
+    }
+    if let Some(speaker) = speaker {
+        speaker.stop();
     }
 }
 
@@ -127,6 +159,30 @@ impl Coils {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::fake::FakeAudio;
+
+    /// Bit 0 asks for haptics and bit 1 for the speaker's sound, each only where a port plays
+    /// it and while the player has it on.
+    #[test]
+    fn a_session_asks_for_what_the_pad_plays() {
+        let audio = |coils, speaker| FakeAudio {
+            coils,
+            speaker,
+            ..Default::default()
+        };
+        for (coils, speaker, rumble, setting, want) in [
+            (true, true, true, "pad", 0b11),
+            (true, true, true, "off", 0b01),
+            (true, true, false, "pad", 0b10),
+            (true, true, false, "off", 0),
+            (true, false, true, "pad", 0b01),
+            (false, true, true, "pad", 0b10),
+            (false, false, true, "pad", 0),
+        ] {
+            let got = caps(&audio(coils, speaker), rumble, setting);
+            assert_eq!(got, want, "rumble {rumble}, speaker {setting}");
+        }
+    }
 
     /// `frames` four-channel frames whose coil pair counts up from `first`.
     fn quad(first: usize, frames: usize) -> Vec<f32> {

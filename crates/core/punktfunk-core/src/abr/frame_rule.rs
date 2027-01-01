@@ -449,7 +449,9 @@ struct Trial {
 ///
 /// A cut for a backlog is a [`Trial`], and each trial after it halves the size again while frames
 /// still wait. Where two sizes in a row are no faster, the size is not the cause: the stage is
-/// slow, and gets its size back until the next try.
+/// slow, and gets its size back until the next try. A backlog that is gone after a trial that was
+/// no faster passes at any size, and three of those in a row within [`RETRY_US`] mean a slow stage
+/// as well.
 #[derive(Clone, Debug)]
 struct Work {
     /// The last second's frames.
@@ -476,6 +478,12 @@ struct Work {
     hold_us: f64,
     /// How long the next try waits if this one does not help.
     retry_us: f64,
+    /// When the last two trials in a row were no faster with their backlog gone, the older first.
+    /// For a stage whose backlog comes and goes both are the end of its wait, and until then a
+    /// frame in time does not say that the stage keeps up.
+    passed_us: [f64; 2],
+    /// When the client last dropped the frames that waited here.
+    emptied_us: f64,
     limit: f64,
 }
 
@@ -495,6 +503,8 @@ impl Work {
             hold_end_us: f64::NEG_INFINITY,
             hold_us: 0.0,
             retry_us: RETRY_US,
+            passed_us: [f64::NEG_INFINITY; 2],
+            emptied_us: f64::NEG_INFINITY,
             limit: opening,
         }
     }
@@ -520,7 +530,11 @@ impl Work {
     fn finished(&mut self, c: &Clock, done: Done, ready_us: f64, delay_us: f64) {
         let backlog_us = self.backlog(c, done.time_us, ready_us, delay_us);
         let keeps_up = backlog_us < BACKED_UP * c.interval_us;
-        self.slow &= !keeps_up;
+        // A frame in time says that a slow stage keeps up again. Not so after the client dropped
+        // the queue, which is empty at any speed until a backlog can show again, nor in the wait
+        // of a queue that comes and goes.
+        let counts = c.now_us >= self.passed_us[1] && c.now_us - self.emptied_us >= USE_US;
+        self.slow &= !(keeps_up && counts);
         self.recent.push_back(done);
         while self.recent.len() > 2 * c.half && c.now_us - self.recent[0].at_us > USE_US {
             self.recent.pop_front();
@@ -634,6 +648,17 @@ impl Work {
         self.carried = self.carried.min(self.cap);
     }
 
+    /// The client dropped the frames that waited. The queue is empty, but not from a smaller size,
+    /// so a trial stays undecided. A stage that no size has helped waits as after a try that did
+    /// not help.
+    fn emptied(&mut self, now_us: f64) {
+        if self.slow && self.trial.is_some() {
+            self.hold_end_us = now_us + self.retry_us;
+        }
+        self.end_trial();
+        self.emptied_us = now_us;
+    }
+
     /// Takes the cut back.
     fn end_trial(&mut self) {
         if let Some(t) = self.trial.take() {
@@ -666,9 +691,14 @@ impl Work {
         let saved_us = t.time_us - self.pace_us(c);
         let clear_us = FASTER * t.time_us.max(c.interval_us) * (1.0 - part);
         let faster = STAGE_RAISE * part <= 1.0 && saved_us > clear_us;
-        let helped = faster || drained && t.time_us > c.interval_us;
+        // A queue reads as drained for a moment at any size. Frames that take as long did not gain.
+        let nearer = t.time_us > c.interval_us && 2.0 * saved_us > t.time_us - c.interval_us;
+        let helped = faster || drained && nearer;
         let stands = t.bytes / STAGE_RAISE;
         self.mark(backlog_us);
+        if helped {
+            self.passed_us = [f64::NEG_INFINITY; 2];
+        }
         match (helped, drained) {
             (true, true) => {
                 self.trial = None;
@@ -676,15 +706,22 @@ impl Work {
                 self.retry_us = RETRY_US;
                 self.hold(c, 2.0);
             }
-            // One long frame made the others wait, and that passes at any size.
-            (false, true) => self.end_trial(),
             (true, false) => self.shrink(c, backlog_us, stands, self.carried, false),
+            // One long frame made the others wait, and that passes at any size.
+            (false, true) if c.now_us - self.passed_us[0] > RETRY_US => {
+                self.passed_us = [self.passed_us[1], c.now_us];
+                self.end_trial();
+            }
             (false, false) if !t.missed => self.shrink(c, backlog_us, t.cap, t.carried, true),
-            (false, false) => {
+            (false, _) => {
                 self.end_trial();
                 self.slow = true;
                 self.hold_end_us = c.now_us + self.retry_us;
                 self.retry_us = (2.0 * self.retry_us).min(HOLD_MAX_US);
+                if drained {
+                    // The backlog comes back at any size: the stage is slow until the next try.
+                    self.passed_us = [self.hold_end_us; 2];
+                }
             }
         }
     }
@@ -1224,17 +1261,28 @@ impl Session {
         };
         let c = self.clock(now_us);
         let complete_us = h.complete_us.unwrap_or(h.hand_in_us).min(h.hand_in_us);
+        let wait_us = h.hand_in_us - complete_us;
+        let skips = at > 0 && self.flight[at - 1].handed.is_none();
+        let before = self.flight.range(..at).rev().find_map(|f| f.handed);
+        let waited = before.is_some_and(|(complete_us, hand_in_us)| {
+            hand_in_us - complete_us >= BACKED_UP * c.interval_us
+        });
+        if skips && waited && wait_us < c.interval_us {
+            // Frames stood in the queue, and it is empty with some that never went in.
+            self.decoder.emptied(now_us);
+        }
         self.flight[at]
             .handed
             .get_or_insert((complete_us, h.hand_in_us));
         let bytes = self.flight[at].sent.bytes();
         self.handed += usize::from(!self.pictures);
         if !self.pictures && self.handed > 2 * c.half {
-            let wait_us = h.hand_in_us - complete_us;
+            // A frame that waited goes in when the decoder has taken the one before it.
+            let free_us = std::mem::replace(&mut self.last_out_us, h.hand_in_us);
             let done = Done {
                 at_us: now_us,
                 bytes,
-                time_us: 0.0,
+                time_us: (h.hand_in_us - complete_us.max(free_us)).max(0.0),
             };
             self.decoder.finished(&c, done, complete_us, wait_us);
         }
@@ -1797,6 +1845,45 @@ mod tests {
         );
     }
 
+    /// A stage that takes 1.4 intervals at every size. Frames come every interval for 0.6 s and
+    /// every second interval for as long, so frames wait in the first part and none in the second.
+    #[test]
+    fn a_backlog_that_comes_and_goes_is_tried_rarely() {
+        let mut work = Work::new(40.0 * T);
+        let (mut ready_us, mut out_us) = (0.0, 0.0);
+        let (mut tries, mut before) = (vec![], false);
+        while ready_us < 90e6 {
+            let apart = if ready_us % 1.2e6 < 0.6e6 { 1.0 } else { 2.0 };
+            ready_us += apart * T;
+            let skips = out_us - ready_us > 3.0 * T;
+            ready_us += if skips { T } else { 0.0 };
+            out_us = 1.4 * T + ready_us.max(out_us);
+            let c = Clock {
+                now_us: out_us,
+                interval_us: T,
+                half: 4,
+                budget: work.limit,
+                applied: work.limit,
+                opening: 40.0 * T,
+                last_sent: 0,
+            };
+            let done = Done {
+                at_us: out_us,
+                bytes: work.limit.min(40.0 * T),
+                time_us: 1.4 * T,
+            };
+            work.finished(&c, done, ready_us, out_us - ready_us);
+            let on_trial = work.trial.is_some();
+            if on_trial && !before {
+                tries.push((out_us / 1e6).round());
+            }
+            before = on_trial;
+        }
+        // Three tries say that the size is not the cause. The next wait 10, 20 and 40 s.
+        assert_eq!(tries.len(), 6, "{tries:?}");
+        assert_eq!((work.cap, work.slow), (f64::INFINITY, true));
+    }
+
     /// Frames `from..to`, big and small in turn, over a link that takes `cost` per byte, through a
     /// decoder that takes 3 ms and 0.02 us a byte. The client says when a picture is out from
     /// frame `pictures` on.
@@ -1979,8 +2066,8 @@ mod tests {
         assert_eq!(after.stage, before.stage);
     }
 
-    /// Without picture times each hand-in finishes a frame and says no time. The first picture turns
-    /// the times on.
+    /// Without picture times each hand-in finishes a frame, and one that did not wait says no time.
+    /// The first picture turns the decoder's own times on.
     #[test]
     fn picture_times_begin_with_the_first_picture() {
         let host = Host::new(None).join(ID, config(), 0.0);

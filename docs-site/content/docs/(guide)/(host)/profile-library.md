@@ -1,6 +1,6 @@
 ---
 title: Each profile's own library
-description: Hide games from one person, give a game its own settings or cover for them, and set an age limit.
+description: Hide games from one person, give a game its own settings or cover for them, pick their Steam account, and set an age limit.
 ---
 
 Choose which games each person sees. You can hide games for one profile, change how a game streams
@@ -35,6 +35,27 @@ takes you there. A launcher that is off in your own library shows as **Turned of
 Hiding a game keeps the library tidy, and it isn't a lock. A player who picks another profile sees
 that profile's games. To keep people out of a profile, [lock it](/docs/lock-a-profile).
 
+## Pick the Steam accounts of a profile
+
+When several people sign in to Steam on the same computer, the library lists the games of all of
+them. Choose which accounts a profile plays as:
+
+1. On **Profiles**, open the profile's menu and choose **Edit**.
+2. Under **Launcher accounts**, tick one or more accounts. **All accounts** shows everyone's games
+   again.
+
+The profile's library then holds the games of those accounts, and the games that every account has. A
+game that the picked accounts have hidden in Steam stays out. Your own profile has this choice too, and
+one profile's choice changes nothing for the others.
+
+- **Launcher accounts** is there once two accounts have signed in to Steam on the host.
+- **An installed Steam game shows for every account that can play it**, as in Steam itself: the
+  accounts that own it, and those that get it through Steam Families.
+- In the console, a game that only some accounts have carries their names. A game that the choice
+  leaves out is dimmed.
+- **A profile with its own desktop has no such choice.** It signs in to Steam there. From your Steam it
+  gets the games you added yourself, of the accounts picked for your profile.
+
 ## Limit a profile by age rating
 
 1. On **Profiles**, open the profile's menu and choose **Edit**.
@@ -43,8 +64,8 @@ that profile's games. To keep people out of a profile, [lock it](/docs/lock-a-pr
 The profile's library then holds only games rated up to that limit, on every device, and no other game
 can be started as that profile. Your own profile can't have a limit.
 
-- **A game with no rating is held back** until you allow it. So is a game that
-  [only this profile has](#games-only-one-profile-has).
+- **A game with no rating is held back** until you allow it. So is a game that someone
+  [added by hand for this profile](#games-only-one-profile-has), whatever its rating.
 - **A game rated by another board counts by its age.** Under `PEGI 12`, a game that has only
   `ESRB E10+` shows, and one that has only `ESRB T` doesn't.
 
@@ -78,6 +99,9 @@ run as that person. That person can add them [in their own console](#what-a-play
 
 **Plugins** and **Automation** have the same menu in their title. It lists the profiles that have a
 desktop of their own.
+
+On Windows, the Steam plugin of such a profile asks once to read that desktop's own Steam folder.
+Allow it, or the games that this person added to Steam there stay out of the library.
 
 ## What a player can change
 

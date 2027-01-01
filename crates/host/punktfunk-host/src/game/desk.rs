@@ -116,6 +116,7 @@ impl Row {
     }
 
     fn snapshot(&self) -> GameSnapshot {
+        let trackable = (self.lease.as_ref()).is_none_or(|l| l.shared().is_trackable());
         let (state, awaiting_window) = match (&self.outcome, &self.lease) {
             (Some(_), _) => ("exited", false),
             (None, Some(lease)) => {
@@ -133,6 +134,7 @@ impl Row {
             plane: Plane::Local,
             state,
             awaiting_window,
+            trackable,
             grace_remaining_s: None,
             launched_by: Some(KEY.into()),
             outcome: self.outcome.as_ref().map(|(o, _)| o.clone()),
@@ -272,6 +274,12 @@ pub(crate) fn end(app: &str) -> usize {
 /// the desk behind the door. A seat, the owner's headless row and the door have none.
 pub(crate) fn has_desk(role: HostRole) -> bool {
     matches!(role, HostRole::Plain | HostRole::Seat(SeatRole::Owner))
+}
+
+/// Whether a launch on the box's own screen may be sent to this host: one that has a desk, or the
+/// door, which passes it to the owner's host. A client reads `false` as a host too old for it.
+pub(crate) fn takes_launches(role: HostRole) -> bool {
+    has_desk(role) || role.is_door()
 }
 
 /// How a desk launch starts on this box. Windows and macOS start every title themselves
@@ -824,6 +832,16 @@ mod tests {
             let want = matches!(role, HostRole::Plain | HostRole::Seat(SeatRole::Owner));
             assert_eq!(has_desk(role), want, "{role:?}");
         }
+    }
+
+    /// The door has no screen and still takes a desk launch, for the owner's host.
+    #[test]
+    fn a_door_takes_a_desk_launch() {
+        for role in HostRole::ALL {
+            let want = has_desk(role) || role == HostRole::Door;
+            assert_eq!(takes_launches(role), want, "{role:?}");
+        }
+        assert!(!has_desk(HostRole::Door));
     }
 
     fn game(id: &str) -> GameRef {

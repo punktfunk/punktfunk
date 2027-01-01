@@ -8,21 +8,25 @@
 // MODE (spec constant): 0 = packed 4-byte ARGB (NVENC byte order B,G,R,A), 1 = NV12 (Y plane +
 // interleaved half-res UV at row surfH), 2 = planar YUV444 (3 full-res planes stacked at
 // pitch*surfH), 3 = packed 10-bit x:R:G:B 2:10:10:10 LE (NVENC ARGB10), 4 = packed 10-bit
-// x:B:G:R (NVENC ABGR10). BT.709 coefficients for the YUV modes, full or studio range by
-// FULL_RANGE — identical to rgb2nv12_buf.comp, so the cursor colour matches the frame regardless
-// of backend.
+// x:B:G:R (NVENC ABGR10). BT.709 for the YUV modes, full or studio range by FULL_RANGE. The
+// matrix, and the place and weights of an NV12 chroma sample, are rgb2nv12_buf.comp's, so the
+// cursor's colour sits where the frame's does. The frame's chroma is already averaged when the
+// cursor joins it, so the cursor's own is a mean of codes, not of light.
 //
-// The 10-bit modes are the HDR path: the surface holds PQ BT.2020 samples and NVENC does the CSC.
-// The host uploads the cursor already PQ-encoded (`CursorOverlay::pq_rgba`), so the blend scales
-// it to 10 bits and mixes PQ codes, byte-for-byte what `composite_cursor_rgb10` does.
+// The 10-bit modes carry PQ BT.2020 or 10-bit SDR samples, told apart by the push constant `pq`,
+// and NVENC does the CSC. Over PQ the host uploads the cursor PQ-encoded
+// (`CursorOverlay::pq_rgba`) and the blend mixes light: a mean of PQ codes is far darker than the
+// mean of what they show. Over SDR every mode mixes codes, rounded to nearest.
+// `composite_cursor_rgb10` mixes a CPU frame by the same steps and gives the same codes, except
+// where two `pow` implementations land on either side of a rounding step: one code apart there.
 //
 // The surface SSBO is uint[] (no 8-bit storage dependency — maximum driver reach): every
 // invocation exclusively owns the 32-bit words it read-modify-writes. ARGB: one invocation per
 // cursor pixel = one word. NV12/YUV444: one invocation per WORD-ALIGNED 4-px luma span (per two
 // rows for NV12, whose 2 chroma bytes-pairs land in one exclusive word). Spans are aligned to the
 // SURFACE, not the cursor, so neighbouring invocations never share a word even at odd `ox`; NV12
-// block rows are likewise anchored to the surface chroma grid (even rows), so each UV sample's
-// 2x2 footprint is exactly the luma rows it averages, at any `oy`.
+// block rows are likewise anchored to the surface chroma grid (even rows), so each UV sample
+// averages exactly the two luma rows it covers, at any `oy`.
 //
 // Rebuild (vendored beside this file; CI diffs the disassembly against this source), either
 // compiler — target SPIR-V 1.0 to keep the driver reach the module was chosen for:
@@ -46,6 +50,7 @@ layout(push_constant) uniform Push {
     uint curH;    // cursor bitmap height, px
     int  ox;      // cursor top-left on the surface, px (may be negative)
     int  oy;
+    uint pq;      // 10-bit modes: the surface and the cursor are PQ-encoded, not sRGB
 } pc;
 
 // Cursor texel (straight-alpha RGBA, tight rows) or (0,0,0,0) outside the bitmap.
@@ -55,8 +60,19 @@ uvec4 cursor_px(int cx, int cy) {
     return uvec4(w & 0xFFu, (w >> 8) & 0xFFu, (w >> 16) & 0xFFu, (w >> 24) & 0xFFu); // R,G,B,A
 }
 
-uint blend8(uint dst, uint src, uint a) {
-    return (src * a + dst * (255u - a)) / 255u;
+// Straight-alpha mix of two codes, rounded to nearest.
+uint blend(uint dst, uint src, uint a) {
+    return (src * a + dst * (255u - a) + 127u) / 255u;
+}
+
+// PQ (ST 2084) signal in 0..1 to light in nits, and back.
+vec3 pqToNits(vec3 e) {
+    vec3 p = pow(max(e, vec3(0.0)), vec3(1.0 / 78.84375));
+    return 10000.0 * pow(max(p - 0.8359375, vec3(0.0)) / (18.8515625 - 18.6875 * p), vec3(1.0 / 0.1593017578125));
+}
+vec3 nitsToPq(vec3 n) {
+    vec3 p = pow(clamp(n / 10000.0, 0.0, 1.0), vec3(0.1593017578125));
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));
 }
 
 // BT.709 RGB→Y/U/V at the session's range (matches rgb2nv12_buf.comp).
@@ -80,19 +96,21 @@ float v_of(uvec4 s) {
 }
 
 // Read-modify-write one packed-2:10:10:10 pixel. `r_shift` is R's bit offset (20 for x:R:G:B,
-// 0 for x:B:G:R); G is always at 10 and B sits at the opposite end from R. Matches
-// pw_cursor.rs::composite_cursor_rgb10 exactly, including the 8→10-bit expansion (replicate the
-// top 2 bits into the bottom) and the preservation of the top 2 (alpha/x) bits.
+// 0 for x:B:G:R); G is always at 10 and B sits at the opposite end from R. The same steps as
+// pw_cursor.rs::composite_cursor_rgb10: the 8→10-bit expansion (replicate the top 2 bits into the
+// bottom), an opaque texel's code kept, and the top 2 (alpha/x) bits preserved.
 void rmw_rgb10(uint idx, uvec4 s, uint r_shift) {
     uint b_shift = 20u - r_shift;
     uint w = surf[idx];
-    uint sr = (s.r << 2) | (s.r >> 6);
-    uint sg = (s.g << 2) | (s.g >> 6);
-    uint sb = (s.b << 2) | (s.b >> 6);
-    uint dr = (((w >> r_shift) & 0x3FFu) * (255u - s.a) + sr * s.a) / 255u;
-    uint dg = (((w >> 10u)      & 0x3FFu) * (255u - s.a) + sg * s.a) / 255u;
-    uint db = (((w >> b_shift) & 0x3FFu) * (255u - s.a) + sb * s.a) / 255u;
-    surf[idx] = (w & 0xC0000000u) | (dr << r_shift) | (dg << 10u) | (db << b_shift);
+    uvec3 c = (s.rgb << 2) | (s.rgb >> 6);
+    uvec3 d = uvec3(w >> r_shift, w >> 10u, w >> b_shift) & 0x3FFu;
+    if (pc.pq != 0u && s.a < 255u) {
+        vec3 light = mix(pqToNits(vec3(d) / 1023.0), pqToNits(vec3(c) / 1023.0), float(s.a) / 255.0);
+        d = uvec3(nitsToPq(light) * 1023.0 + 0.5);
+    } else {
+        d = uvec3(blend(d.r, c.r, s.a), blend(d.g, c.g, s.a), blend(d.b, c.b, s.a));
+    }
+    surf[idx] = (w & 0xC0000000u) | (d.r << r_shift) | (d.g << 10u) | (d.b << b_shift);
 }
 
 // Read-modify-write one byte lane of a word index.
@@ -100,7 +118,7 @@ void rmw_byte(uint word_idx, uint lane, uint val8, uint a) {
     uint w = surf[word_idx];
     uint shift = lane * 8u;
     uint d = (w >> shift) & 0xFFu;
-    uint b = blend8(d, val8, a);
+    uint b = blend(d, val8, a);
     surf[word_idx] = (w & ~(0xFFu << shift)) | (b << shift);
 }
 
@@ -130,9 +148,9 @@ void main() {
         if (s.a == 0u) return;
         uint idx = (uint(py) * pc.pitch + uint(px) * 4u) / 4u;
         uint w = surf[idx];
-        uint b = blend8(w & 0xFFu, s.b, s.a);           // B lane
-        uint g = blend8((w >> 8) & 0xFFu, s.g, s.a);    // G lane
-        uint r = blend8((w >> 16) & 0xFFu, s.r, s.a);   // R lane
+        uint b = blend(w & 0xFFu, s.b, s.a);           // B lane
+        uint g = blend((w >> 8) & 0xFFu, s.g, s.a);    // G lane
+        uint r = blend((w >> 16) & 0xFFu, s.r, s.a);   // R lane
         surf[idx] = (w & 0xFF000000u) | (r << 16) | (g << 8) | b;
         return;
     }
@@ -190,42 +208,34 @@ void main() {
             rmw_byte(off / 4u, off % 4u, y_of(s), s.a);
         }
     }
-    // Chroma: two UV samples covering the span's 2x2 blocks. The pointer's colour is the mean of
-    // its texels weighted by alpha, and it covers the sample by the mean alpha of every surface
-    // pixel in the block: a texel the pointer leaves clear counts as background.
-    // Because py_top sits on the chroma grid, sample uvy covers exactly luma rows py_top and
-    // py_top+1 — the rows averaged below. The UV plane starts at row surfH; sample (uvx, uvy)
-    // lives at uv_base + uvy*pitch + uvx*2.
-    // Guard: only spans whose px0 is 4-aligned own their chroma word (px0 is by construction).
+    // Chroma: the span's two UV samples, one exclusive word. Each takes the pointer's colour as
+    // the mean of its texels by weight and alpha, and is covered by their mean alpha: a texel
+    // the pointer leaves clear counts as background.
     int uvy = py_top >> 1;
     if (py_top < 0 || uvy * 2 >= int(pc.surfH)) return;
     uint uv_base = pc.pitch * pc.surfH;
+    ivec2 cy = min(ivec2(py_top, py_top + 1), int(pc.surfH) - 1) - pc.oy;
     for (int hf = 0; hf < 2; hf++) {
-        // Each hf = one 2x2 luma block = one UV sample (2 bytes).
         int bx = px0 + hf * 2;
         if (bx < 0 || bx >= int(pc.surfW)) continue;
         int uvx = bx >> 1;
+        // [1 2 1], left-sited as the frame's. A pointer's last column is the left tap of the
+        // sample after it, maybe in the next span: blend_geometry dispatches that one too.
+        ivec3 cx = clamp(ivec3(bx - 1, bx, bx + 1), 0, int(pc.surfW) - 1) - pc.ox;
         float ua = 0.0, va = 0.0, wa = 0.0;
-        int cnt = 0;
         for (int j = 0; j < 2; j++) {
-            for (int i = 0; i < 2; i++) {
-                int px = bx + i;
-                int py = py_top + j;
-                int cx = px - pc.ox;
-                int cy = py - pc.oy;
-                if (px < 0 || py < 0 || px >= int(pc.surfW) || py >= int(pc.surfH)) continue;
-                cnt++;
-                uvec4 s = cursor_px(cx, cy);
-                if (s.a == 0u) continue;
-                ua += u_of(s) * float(s.a);
-                va += v_of(s) * float(s.a);
-                wa += float(s.a);
+            for (int i = 0; i < 3; i++) {
+                uvec4 s = cursor_px(cx[i], cy[j]);
+                float w = (i == 1 ? 2.0 : 1.0) * float(s.a);
+                ua += u_of(s) * w;
+                va += v_of(s) * w;
+                wa += w;
             }
         }
         if (wa <= 0.0) continue;
         uint U = uint(clamp(ua / wa + 0.5, 0.0, 255.0));
         uint V = uint(clamp(va / wa + 0.5, 0.0, 255.0));
-        uint amean = uint(clamp(wa / float(cnt) + 0.5, 0.0, 255.0));
+        uint amean = uint(wa / 8.0 + 0.5);
         uint off = uv_base + uint(uvy) * pc.pitch + uint(uvx) * 2u;
         rmw_byte(off / 4u, off % 4u, U, amean);
         rmw_byte((off + 1u) / 4u, (off + 1u) % 4u, V, amean);

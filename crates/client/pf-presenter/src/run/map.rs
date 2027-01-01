@@ -1,4 +1,4 @@
-//! The map of the sides, as the run loop drives it: what opens it (☰ on a console, the chip or
+//! The map of the sides, as the run loop drives it: what opens it (☰ on a console, its chip or
 //! the hint tray's ☰, the ring's Split screen), whose presses reach it, and what it asks of the
 //! window's [`Sides`] and the sides' streams. The compact map is the same panel for a controller
 //! that comes into use during a split; until it picks a side it steers nothing.
@@ -11,21 +11,25 @@ use pf_client_core::sides::{MapAction, SIDE_MIN};
 
 impl Shell {
     /// Opens the map on `side` for `who`, over its console or its stream.
-    fn open_map(&mut self, side: SideId, who: Who) {
+    pub(super) fn open_map(&mut self, side: SideId, who: Who) {
         if let Some(o) = self.overlay.as_mut() {
             o.open_map(side, &self.layout, who);
         }
     }
 
     /// A menu event of a controller on `side`, before the side hears it: ☰ on the side's
-    /// console opens its map for that controller, and an open map hears only the one it is
-    /// open for. `true` when the event is spent here.
+    /// console opens its map for that controller, and an open map hears only what
+    /// [`map_hears`](crate::route::map_hears) lets in. `true` when the event is spent here.
     pub(super) fn map_menu(&mut self, side: SideId, console: bool, ev: &PadMenuEvent) -> bool {
         let Some(o) = self.overlay.as_ref() else {
             return false;
         };
         match o.map_open(side) {
-            Some(who) => who != Who::Pad(ev.pad),
+            Some(who) => !crate::route::map_hears(
+                who == Who::Pad(ev.pad),
+                who == Who::Keyboard,
+                ev.event == MenuEvent::Back,
+            ),
             None if ev.event == MenuEvent::Menu && console && self.browse => {
                 self.open_map(side, Who::Pad(ev.pad));
                 true
@@ -80,8 +84,8 @@ impl Shell {
             let Some(o) = self.overlay.as_mut() else {
                 return;
             };
-            if o.map_asked(id) {
-                self.open_map(id, Who::Keyboard);
+            if let Some(who) = o.map_asked(id) {
+                self.open_map(id, who);
             }
             let Some(o) = self.overlay.as_mut() else {
                 return;

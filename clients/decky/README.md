@@ -111,7 +111,7 @@ of the client's data files and re-implements none of its rules. The `model.ts` f
 | `src/trust/` | The trust sheet and the gamepad-navigable PIN keypad. |
 | `src/game-page/` | The game-page route patch and the descent to the play bar (`library-page.tsx`, MobX-observer-safe subclassing in `patch.ts`); Punktfunk hosts in Steam's "Play from" dropdown (`play-from.tsx`); the title record and lens mark (`game.tsx`). |
 | `src/steam/` | Steam's side: the two fixed shortcuts and the per-game ones, their art, launch options and launches (`AddShortcut` / `SetAppLaunchOptions` / `RunGame`), the running-state feed, the compat-tool check. |
-| `src/update/` | The update check and the plugin and client installs; `model.ts` decides the panel's update row and what a check reports. |
+| `src/update/` | The update check, the plugin and client installs and the channel switch; `model.ts` decides the panel's update row and what a check reports. |
 | `src/stream.ts` · `src/backend.ts` | The launch action behind a row and the game page; the typed bridge to the backend's callables. |
 | `src/lib/` | Storage, signals, toasts and the diagnostics buffer. Nothing else touches `localStorage` or Decky's toaster. |
 | `src/i18n.ts` · `src/l10n.ts` | `t(key, params)` over the shared messages in `l10n/messages`. `rollup.config.js` bundles the shipped languages; Steam's own language list picks one. |
@@ -120,7 +120,7 @@ of the client's data files and re-implements none of its rules. The `model.ts` f
 | `main.py` | The bridge class Decky loads. Each method is a frontend callable and delegates to `pf_decky`. |
 | `py_modules/pf_decky/client.py` | Which client is installed, and the CLI verbs: discover, hosts, pair, request access, trust, library, profiles. |
 | `py_modules/pf_decky/session.py` | The running stream: the control socket, host buttons, end game, force stop. |
-| `py_modules/pf_decky/update.py` | Plugin and client update checks and the client install, with an explicit CA-bundle search: Decky's embedded Python has no usable default TLS roots on SteamOS. |
+| `py_modules/pf_decky/update.py` | Plugin and client update checks, the client install and the channel switch, with an explicit CA-bundle search: Decky's embedded Python has no usable default TLS roots on SteamOS. |
 | `py_modules/pf_decky/art.py` · `steam_input.py` | Shortcut and game artwork; the native-touch Steam Input layout. |
 
 The client must be **v0.22.0 or newer** — that is when the headless `punktfunk` CLI shipped, and the

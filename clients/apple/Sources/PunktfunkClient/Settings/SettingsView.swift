@@ -39,6 +39,7 @@ struct SettingsView: View {
     // or the presenter scales the picture down (supersampling for sharpness); below 1x the
     // presenter upscales (a lighter host / link). 1.0 = Native.
     @AppStorage(DefaultsKey.renderScale) var renderScale = SettingDefault.renderScale
+    @AppStorage(DefaultsKey.upscale) var upscale = SettingDefault.upscale
     @AppStorage(DefaultsKey.videoFit) var videoFit = SettingDefault.videoFit
     @AppStorage(DefaultsKey.screens) var screens = SettingDefault.screens
     @AppStorage(DefaultsKey.compositor) var compositor = SettingDefault.compositor
@@ -166,9 +167,6 @@ struct SettingsView: View {
     /// The focused row's caption: each row binds it in `described`, and the band shows it.
     @FocusState var tvCaption: SettingsCaption?
     #endif
-    /// Steam Controller 2 passthrough (device tier). Every platform shows the row, so the
-    /// storage sits outside the per-platform blocks.
-    @AppStorage(DefaultsKey.sc2Capture) var sc2Capture = SettingDefault.sc2Capture
     #if os(macOS)
     @AppStorage(DefaultsKey.mouseMode) var mouseMode = SettingDefault.mouseMode
     /// Cross-client `inhibit_shortcuts` — here, the ⌘-chord passthrough (⌘Q & co. reach the host
@@ -646,11 +644,11 @@ struct SettingsView: View {
     /// What a delete would change, said before anyone asks: bound hosts and pinned cards. Empty for
     /// a preset only games use: they are not counted, and it is not unused.
     private func tvUsage(of preset: StreamPreset) -> String {
-        let (bound, pinned) = presets.usage(of: preset.id)
+        let (bound, pinned, games) = presets.usage(of: preset.id)
         var parts: [String] = []
         if bound > 0 { parts.append(L10n.applePresetUsageHosts(count: bound)) }
         if pinned > 0 { parts.append(L10n.applePresetUsageCards(count: pinned)) }
-        return parts.isEmpty && !presets.usedByGame(preset.id)
+        return parts.isEmpty && games == 0
             ? String(localized: L10n.applePresetUsageNone) : parts.joined(separator: " · ")
     }
     #endif

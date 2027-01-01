@@ -389,7 +389,7 @@ fn run_codec(
     memory: &mut Memory,
     carry: Option<Box<Frame>>,
 ) -> RunEnd {
-    let mode = client.mode();
+    let mut mode = client.mode();
     // The event channel: the callbacks + feeder push, this loop pulls. `Sender` is `Send`, so the
     // callback closures (each capturing a clone) satisfy the async-notify `Send` bound.
     let (ev_tx, ev_rx) = mpsc::channel::<DecodeEvent>();
@@ -515,6 +515,7 @@ fn run_codec(
         state.dispatch(client, carried, &mut Pass::default());
     }
 
+    crate::session::resume_video(client, shutdown);
     // `ev_tx` moves into the feeder: from here only it and the codec callbacks keep the channel up.
     let feeder = Feeder::spawn(
         client,
@@ -563,7 +564,18 @@ fn run_codec(
         }
         let had_output = !state.ready.is_empty();
         if let Some(pts_us) = state.ready.iter().map(|o| o.pts_us).max() {
-            stats.note_output(client.mode(), pts_us);
+            let live = client.mode();
+            stats.note_output(live, pts_us);
+            if live.millihz() != mode.millihz() {
+                log::info!(
+                    "decode: stream rate {:.3} -> {:.3} Hz",
+                    f64::from(mode.millihz()) / 1e3,
+                    f64::from(live.millihz()) / 1e3
+                );
+                state.sink.follow_rate(live.millihz());
+                aux.follow_rate(live.refresh_hz);
+            }
+            mode = live;
         }
         let rendered_before = state.rendered;
         state.apply(&ctx, &mut pass);
@@ -633,6 +645,7 @@ fn other_codec(client: &NativeClient, shutdown: &AtomicBool) -> Option<Box<Frame
     client
         .request_codec_change(client.video_format().codec.bit())
         .ok()?;
+    crate::session::resume_video(client, shutdown); // the answer is a frame
     let deadline = Instant::now() + CODEC_ASK_WAIT;
     while Instant::now() < deadline
         && !shutdown.load(Ordering::Relaxed)
@@ -692,6 +705,14 @@ impl LoopAux {
 
     fn clock(&self) -> Option<&VsyncShared> {
         self.vsync.as_ref().map(|v| v.shared().as_ref())
+    }
+
+    /// The hint session states its target once, at creation: a new rate opens another on the
+    /// next shown frame.
+    fn follow_rate(&mut self, refresh_hz: u32) {
+        self.refresh_hz = refresh_hz;
+        self.hint = None;
+        self.hint_tried = false;
     }
 
     /// The pass's tail. The vsync clock starts on the first decoded output: started eagerly, it

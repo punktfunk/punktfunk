@@ -220,10 +220,21 @@ pub(crate) struct MgmtState {
     /// fingerprint a paired browser stored. `None` only if the identity could not be parsed, in
     /// which case the device lane refuses rather than binding to nothing.
     identity_fingerprint: Option<[u8; 32]>,
+    /// SHA-256 of this host's ML-DSA-87 certificate, which people compare. `None` as above.
+    pq_fingerprint: Option<[u8; 32]>,
     /// On a door, the seats it passes calls to ([`owner::pass_on`]). `None` on every other host.
     door: Option<Arc<dyn Seats>>,
+    /// The seats of a box whose own host streams too, as on Windows: a device's call about its
+    /// play on a seat goes there. `None` on a door, on a seat host and off Windows.
+    box_seats: Option<Arc<dyn Seats>>,
+    /// Whether this door has taken over (or explicitly written) `clipboard` in
+    /// `seat-defaults.json`. Always `true` off a door.
+    clipboard_adopted: std::sync::atomic::AtomicBool,
     /// A seat host's person token and the sessions it opened. `None` on every other host.
     person: Option<person_session::PersonAuth>,
+    /// On the owner's host behind a door, how many devices wait at the door's friend invites, and
+    /// when the door last said so ([`events::knocks_at_door`]).
+    knocks_at_door: std::sync::Mutex<Option<(std::time::Instant, u32)>>,
 }
 
 /// `native` is the shared native pairing handle when the unified host
@@ -246,7 +257,18 @@ pub async fn run(
     // Once per process, before serving.
     crate::update::reconcile_at_boot();
     crate::plugin_host::channel::remember_runtime();
-    settings::write_seat_defaults();
+    let config_dir = pf_paths::config_dir();
+    let door_seats: Option<Arc<dyn Seats>> = pf_paths::seat::role()
+        .is_door()
+        .then(|| Arc::new(LiveSeats) as Arc<dyn Seats>);
+    let box_seats = (cfg!(windows) && !pf_paths::seat::role().is_seat_host())
+        .then(|| Arc::new(LiveSeats) as Arc<dyn Seats>);
+    let clipboard_adopted =
+        door_seats.is_none() || pf_host_config::seat_defaults::has_clipboard(&config_dir);
+    settings::write_seat_defaults_with(&config_dir, clipboard_adopted);
+    if let Some(door) = door_seats.clone().filter(|_| !clipboard_adopted) {
+        tokio::spawn(settings::adopt_clipboard_on_boot(door, config_dir.clone()));
+    }
     #[cfg(target_os = "windows")]
     crate::windows::background_input::start();
     // HKLM `Run` starts the tray only at sign-in, so without this watch an installer's stop or
@@ -270,12 +292,18 @@ pub async fn run(
         auth = "mTLS (paired cert) or bearer (required)",
         "management API listening over HTTPS (docs at /api/docs, spec at /api/v1/openapi.json)"
     );
-    // The channel binding a device signs: this host's own leaf, which is the fingerprint a
-    // browser stored when it paired. Parsed once here rather than per request.
-    let identity_fingerprint = x509_parser::pem::parse_x509_pem(identity.cert_pem.as_bytes())
-        .ok()
-        .map(|(_, pem)| crate::https::sha256(&pem.contents));
-    if identity_fingerprint.is_none() {
+    // The first is the channel binding a device signs: this host's own leaf, which is the
+    // fingerprint a browser stored when it paired. Parsed once here rather than per request.
+    use punktfunk_core::quic::endpoint;
+    let fingerprints = endpoint::fingerprint_of_pem(&identity.cert_pem)
+        .and_then(|name| {
+            Ok([
+                name,
+                endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem)?,
+            ])
+        })
+        .ok();
+    if fingerprints.is_none() {
         tracing::warn!("the host identity did not parse — browsers cannot use the device lane");
     }
     let plugin_tokens: PluginTokens = Arc::new(RwLock::new(opts.plugin_tokens));
@@ -289,14 +317,13 @@ pub async fn run(
         native,
         stats,
         crate::client_logs::default_dir(),
-        pf_paths::config_dir(),
+        config_dir,
         gamestream_enabled,
-        identity_fingerprint,
+        fingerprints,
         browser_plane,
         pf_paths::seat::box_library_dir().is_some(),
-        pf_paths::seat::role()
-            .is_door()
-            .then(|| Arc::new(LiveSeats) as Arc<dyn Seats>),
+        door_seats,
+        box_seats,
         opts.person_token.map(|token| {
             person_session::PersonAuth::new(token, || {
                 crate::library::View::here().layer().map(str::to_string)
@@ -365,7 +392,8 @@ fn app(
     // Root for `plugin-run/` and `plugin-access-pending.json`; test-injected.
     config_dir: std::path::PathBuf,
     gamestream_enabled: bool,
-    identity_fingerprint: Option<[u8; 32]>,
+    // SHA-256 of the host's P-256 certificate and of its ML-DSA-87 one.
+    fingerprints: Option<[[u8; 32]; 2]>,
     // Whether the WebTransport plane is running. State only for `cors::enabled`, so it is not
     // on `MgmtState` — no handler asks.
     browser_plane: bool,
@@ -375,6 +403,8 @@ fn app(
     // The seats a door passes calls to; `None` on any other host. Passed in so a test can be
     // a door with seats of its choosing.
     door: Option<Arc<dyn Seats>>,
+    // The seats of a box that streams itself; `None` on any other host.
+    box_seats: Option<Arc<dyn Seats>>,
     // A seat host's person sessions; `None` on any other host.
     person: Option<person_session::PersonAuth>,
 ) -> Router {
@@ -390,13 +420,19 @@ fn app(
         tray_token,
         port,
         device_auth: device_auth::DeviceAuth::default(),
-        identity_fingerprint,
+        identity_fingerprint: fingerprints.map(|[name, _]| name),
+        pq_fingerprint: fingerprints.map(|[_, pq]| pq),
         access: Arc::new(crate::plugins::access::AccessStore::open(
             config_dir.clone(),
         )),
+        clipboard_adopted: std::sync::atomic::AtomicBool::new(
+            door.is_none() || pf_host_config::seat_defaults::has_clipboard(&pf_paths::config_dir()),
+        ),
         config_dir,
         door,
+        box_seats,
         person,
+        knocks_at_door: std::sync::Mutex::default(),
     });
     let person_lane = shared.person.is_some();
     let (api_routes, api) = api_router_parts();
@@ -559,6 +595,8 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(library::set_library_entry_hidden))
         .routes(routes!(library::get_age_limit, library::set_age_limit))
         .routes(routes!(library::set_age_allowed))
+        .routes(routes!(library::get_library_accounts))
+        .routes(routes!(library::choose_library_accounts))
         .routes(routes!(library::create_custom_game))
         .routes(routes!(
             library::get_custom_game,
@@ -566,8 +604,7 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
             library::delete_custom_game
         ))
         .routes(routes!(library::list_own_titles, library::store_own_titles))
-        // A plugin sends its whole set in one PUT; descriptions across a big library outgrow
-        // axum's 2 MB default and a 413 fails the entire sync.
+        // A plugin sends its whole set in one PUT, and a 413 fails the entire sync.
         .merge(
             OpenApiRouter::new()
                 .routes(routes!(
@@ -578,7 +615,9 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
                     library::put_library_metadata,
                     library::delete_library_metadata
                 ))
-                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    library::PLUGIN_SET_MAX,
+                )),
         )
         .routes(routes!(
             library::list_library_metadata,
@@ -594,6 +633,7 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(library::set_game_overrides))
         .routes(routes!(library::set_source_overrides))
         .routes(routes!(library::report_provider_running))
+        .routes(routes!(library::report_provider_accounts))
         .routes(routes!(downloads::report_provider_downloads))
         .routes(routes!(downloads::get_downloads))
         .routes(routes!(downloads::install_library_entry))

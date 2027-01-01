@@ -11,6 +11,7 @@ members = [
     "crates/core/pf-video-codec",
     "crates/core/pf-invite",
     "crates/core/pf-filemount",
+    "crates/core/pf-power",
     "crates/codec/pf-bitstream",
     "crates/codec/pf-bitstream/vendor/cros-codecs",
     "crates/codec/pf-vkdecode",
@@ -127,7 +128,7 @@ mdns-sd = { path = "crates/core/vendor/mdns-sd" }
 subsecond = { path = "crates/client/subsecond-stub" }
 
 [workspace.package]
-version = "0.49.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
@@ -152,6 +153,9 @@ quinn = { version = "0.11", default-features = false, features = [
 ] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+# `default-features = false` keeps `ring` out of the aws-lc-rs tree; members opt into
+# `self-signed` / `quinn` as needed.
+wtransport = { version = "0.7", default-features = false, features = ["aws-lc-rs"] }
 # `~3.6`: core's pinned transport uses ureq's `unversioned` API, which a minor release can change.
 ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
@@ -193,7 +197,7 @@ ash = "0.38"
 cros-codecs = { path = "crates/codec/pf-bitstream/vendor/cros-codecs" }
 # Managed emulators, for the host and the seat supervisor's box-wide installs. Pinned to a commit
 # until it is on crates.io.
-hermir = { git = "https://github.com/unom-io/hermir", rev = "3b32c2d82dd34ea511989252c69aa9ee93d6f1d8" }
+hermir = { git = "https://github.com/unom-io/hermir", rev = "c3dbd6aca93729ebaed06223f5fa0d27d9b4cb97" }
 
 # The `unsafe` discipline the `packaging/windows/drivers/*` crates also run, extended to the
 # workspace. `unsafe fn` marks a CONTRACT the caller must uphold; it is not a licence for the whole

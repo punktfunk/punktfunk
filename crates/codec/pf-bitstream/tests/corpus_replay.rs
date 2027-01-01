@@ -16,6 +16,10 @@
 //! ```
 //!
 //! Sidecar is `<data>.idx`; codec is the file extension.
+//!
+//! `a_captured_stream_recodes_to_a_wide_count` writes an HEVC capture as a GameStream session
+//! sends one with a narrow picture order count, to `PF_WIDE_OUT` with its sidecar, and prints
+//! what the recode cost per access unit. Run it with `--release` for the timing.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -24,7 +28,7 @@ struct CapturedAu {
     offset: usize,
     len: usize,
     /// Wire `USER_FLAG_*`; the annex-B bytes do not carry it.
-    _flags: u32,
+    flags: u32,
     complete: bool,
 }
 
@@ -69,7 +73,7 @@ fn parse_index_line(line: &str) -> Option<CapturedAu> {
     Some(CapturedAu {
         offset: offset as usize,
         len: len as usize,
-        _flags: flags as u32,
+        flags: flags as u32,
         complete: complete != 0,
     })
 }
@@ -207,4 +211,49 @@ fn a_captured_host_stream_replays_through_the_planner() {
     }
 
     tally.assert_clean(index.len());
+}
+
+#[test]
+#[ignore = "needs a capture: PF_CORPUS=<au-file.h265> and PF_WIDE_OUT=<file>"]
+fn a_captured_stream_recodes_to_a_wide_count() {
+    let (path, data, index) = corpus_from_env().expect("PF_CORPUS is unset");
+    let out_path = PathBuf::from(std::env::var_os("PF_WIDE_OUT").expect("PF_WIDE_OUT is unset"));
+    let mut widener = pf_bitstream::h265::poc_widen::PocWidener::new();
+    let (mut out, mut idx, mut cost) = (Vec::new(), String::new(), Vec::new());
+    for (i, au) in index.iter().enumerate() {
+        let bytes = &data[au.offset..au.offset + au.len];
+        let start = std::time::Instant::now();
+        let wide = widener
+            .recode(bytes)
+            .unwrap_or_else(|| panic!("AU {i} does not recode"))
+            .into_owned();
+        cost.push(start.elapsed().as_nanos() as u64);
+        let complete = u8::from(au.complete);
+        idx.push_str(&format!(
+            "{} {} {:#x} {complete}\n",
+            out.len(),
+            wide.len(),
+            au.flags
+        ));
+        out.extend_from_slice(&wide);
+    }
+    std::fs::write(&out_path, &out).expect("write the recoded capture");
+    let mut sidecar = out_path.clone().into_os_string();
+    sidecar.push(".idx");
+    std::fs::write(sidecar, idx).expect("write the sidecar");
+    cost.sort_unstable();
+    let at = |q: usize| cost[(cost.len() * q / 100).min(cost.len() - 1)] as f64 / 1e3;
+    println!(
+        "{}: {} AUs, {} -> {} bytes, mean AU {} bytes; recode mean {:.1} us, median {:.1}, \
+         99th {:.1}, max {:.1}",
+        path.display(),
+        cost.len(),
+        data.len(),
+        out.len(),
+        data.len() / cost.len(),
+        cost.iter().sum::<u64>() as f64 / cost.len() as f64 / 1e3,
+        at(50),
+        at(99),
+        at(100),
+    );
 }

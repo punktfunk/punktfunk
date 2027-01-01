@@ -301,6 +301,8 @@ public final class GamepadCapture {
     }
 
     public func start() {
+        // No controller reports while the app is not active: a button that reads as held may be up again.
+        suspended = !manager.appActive
         manager.streamStarted(side: side)
         follow()
         movedSub = manager.sidesMoved.sink { [weak self] move in
@@ -488,7 +490,7 @@ public final class GamepadCapture {
 
     /// Emulate `type` for the rest of this stream. The host builds a pad from its arrival and
     /// never swaps a built one, so each slot whose declared kind moves is closed and reopened.
-    /// The SC2 passthrough declares its own kind and is left alone.
+    /// The SC2 passthrough does the same for its pads (`Sc2Capture.setPadType`).
     public func setPadType(_ type: PunktfunkConnection.GamepadType) {
         padType = type
         for slot in slots {
@@ -792,6 +794,7 @@ public final class GamepadCapture {
         GamepadWire.dpadLeft: .left, GamepadWire.dpadRight: .right,
         GamepadWire.a: .confirm, GamepadWire.b: .back, GamepadWire.y: .centre,
         GamepadWire.x: .tertiary,
+        GamepadWire.leftShoulder: .previousTab, GamepadWire.rightShoulder: .nextTab,
     ]
 
     /// One transition the engine let through: to the host, or to the ring while it owns the pad.

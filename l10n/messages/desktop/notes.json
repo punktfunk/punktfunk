@@ -118,5 +118,9 @@
 	"desktop_shortcut_description": "Description stored in a Windows shortcut (.lnk) to a host, shown in its tooltip. label = the host's name.",
 	"desktop_session_identity_failed": "Banner when the stream window can't read the key that pairs this device.",
 	"desktop_session_settings_failed": "Banner when the stream window can't read the settings the app resolved for this stream.",
-	"desktop_session_unlock_failed": "Banner when the password or PIN the player entered for a profile never reached the stream window."
+	"desktop_session_unlock_failed": "Banner when the password or PIN the player entered for a profile never reached the stream window.",
+	"desktop_nvidia_flatpak_title": "Linux Flatpak. Heading of the dialog at start when Flatpak lacks the system's NVIDIA driver.",
+	"desktop_nvidia_flatpak_body": "Under that heading, and alone as a message in the controller interface. version = the driver's version, e.g. '535.161.07'. command = the command to type, 'flatpak update'.",
+	"desktop_nvidia_flatpak_later_hint": "Second paragraph of the same dialog: Flathub gets a new driver version up to a few days after the system does.",
+	"desktop_nvidia_flatpak_copy": "Button of the same dialog: copies the command 'flatpak update' and closes the dialog."
 }

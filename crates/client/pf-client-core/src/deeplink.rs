@@ -1,7 +1,6 @@
-//! The `punktfunk://` URL grammar: one parser/emitter for every native client
-//! (`design/client-deep-links.md`). Swift (`PunktfunkShared/DeepLink.swift`) and
-//! Kotlin keep their own ports; all three consume
-//! `clients/shared/deeplink-vectors.json`.
+//! The `punktfunk://` URL grammar: one parser for every client (`design/client-deep-links.md`).
+//! The Apple and Android apps call it through [`parse_json`]. Swift and Kotlin write links
+//! themselves, and `clients/shared/deeplink-vectors.json` holds the three emitters together.
 //!
 //! ```text
 //! punktfunk://connect/<host-ref>[?fp=<64-hex>][&pq=<64-hex>][&host=<addr[:port]>]
@@ -78,7 +77,7 @@ pub struct DeepLink {
     pub invite: Option<HostInvite>,
 }
 
-/// Rejection codes shared with the Swift/Kotlin ports via `clients/shared/deeplink-vectors.json`.
+/// Rejection codes shared with the Swift and Kotlin apps via `clients/shared/deeplink-vectors.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseError {
     /// Not `punktfunk://` / `pf://` — ignore, do not warn.
@@ -149,10 +148,21 @@ pub fn is_link_arg(arg: &str) -> bool {
         .is_some_and(|(scheme, _)| our_scheme(scheme))
 }
 
-/// Hostile input is rejected here once for every front-end; `pf://` is an alias.
+/// The link in what somebody typed or pasted as a host's address, or `None` for an address.
+/// [`parse`] validates it.
+pub fn typed_link(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (is_link_arg(text) || web_invite(text).is_some()).then_some(text)
+}
+
+/// Hostile input is rejected here once for every front-end; `pf://` is an alias, and an invite's
+/// web address reads as the invite.
 pub fn parse(url: &str) -> Result<DeepLink, ParseError> {
     if url.len() > MAX_URL_LEN {
         return Err(ParseError::TooLong);
+    }
+    if let Some(invite) = web_invite(url) {
+        return parse(&format!("punktfunk://invite/{invite}"));
     }
     let (scheme, rest) = url.split_once("://").ok_or(ParseError::NotOurScheme)?;
     if !our_scheme(scheme) {
@@ -254,6 +264,75 @@ pub fn parse(url: &str) -> Result<DeepLink, ParseError> {
     }
     link.preset = link.preset.or(legacy_preset);
     Ok(link)
+}
+
+/// [`parse`] for the Apple and Android apps. A link is a flat object with the fields it carries; a
+/// refusal is `error`, its code, and maybe `detail`, the part it names.
+/// `clients/shared/deeplink-vectors.json` has the fields under `expect`.
+pub fn parse_json(url: &str) -> String {
+    let link = match parse(url) {
+        Ok(link) => link,
+        Err(e) => {
+            let detail = match &e {
+                ParseError::UnknownRoute(route) => Some(route.as_str()),
+                ParseError::ParamTooLong(param) => Some(*param),
+                _ => None,
+            };
+            return serde_json::json!({ "error": e.code(), "detail": detail }).to_string();
+        }
+    };
+    let mut fields = serde_json::Map::new();
+    let mut put = |key: &str, value: Option<String>| {
+        if let Some(value) = value {
+            fields.insert(key.into(), value.into());
+        }
+    };
+    put("route", Some(link.route.as_str().into()));
+    put(
+        "host_ref",
+        Some(link.host_ref).filter(|_| link.invite.is_none()),
+    );
+    put("fp", link.fp);
+    put("pq", link.pq);
+    put("launch", link.launch);
+    put("preset", link.preset);
+    put("as", link.as_profile);
+    put("name", link.name);
+    if let Some(invite) = link.invite {
+        put(
+            "code",
+            Some(pf_invite::link_code(&invite.code).to_ascii_lowercase()),
+        );
+        put("server", Some(invite.server));
+    }
+    if let Some((addr, port)) = link.host {
+        put("host_addr", Some(addr));
+        fields.insert("host_port".into(), port.into());
+    }
+    serde_json::Value::Object(fields).to_string()
+}
+
+/// What an invite's web address says after its `#`, empty without one:
+/// `https://punktfunk.unom.io[/<language>]/invite#<invite>`. `None` for any other address, one
+/// with a port or a user name included.
+fn web_invite(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    let (page, invite) = rest.split_once('#').unwrap_or((rest, ""));
+    let page = page.split('?').next().unwrap_or_default();
+    let (host, path) = page.split_once('/')?;
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let language = |l: &str| {
+        let (l, region) = l.split_once('-').unwrap_or((l, "US"));
+        l.len() == 2
+            && l.bytes().all(|b| b.is_ascii_lowercase())
+            && (2..=4).contains(&region.len())
+            && region.bytes().all(|b| b.is_ascii_alphabetic())
+    };
+    let invite_page = path == "invite" || path.strip_suffix("/invite").is_some_and(language);
+    (scheme.eq_ignore_ascii_case("https")
+        && host.eq_ignore_ascii_case("punktfunk.unom.io")
+        && invite_page)
+        .then_some(invite)
 }
 
 /// The `invite` route. `code` holds the invite's secret, so no error carries it. The first of a
@@ -736,6 +815,59 @@ mod tests {
             let written = link.to_url();
             assert_eq!(written, case["emit"].as_str().unwrap(), "{name} emit");
             assert_eq!(parse(&written).as_ref(), Ok(&link), "{name} written link");
+        }
+    }
+
+    /// What the Apple and Android apps get: a case's `expect` fields and no other, or its error
+    /// code.
+    #[test]
+    fn the_apps_get_the_vector_files_fields() {
+        let raw = include_str!("../../../../clients/shared/deeplink-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        for (list, at_least) in [("cases", 50), ("rollover", 7), ("invite", 36), ("web", 26)] {
+            let cases = file[list].as_array().expect(list);
+            assert!(cases.len() >= at_least, "{list}: the file is the contract");
+            for case in cases {
+                let got: serde_json::Value =
+                    serde_json::from_str(&parse_json(case["url"].as_str().unwrap())).unwrap();
+                match case.get("error") {
+                    Some(code) => assert_eq!(&got["error"], code, "{}", case["name"]),
+                    None => assert_eq!(got, case["expect"], "{}", case["name"]),
+                }
+            }
+        }
+        assert_eq!(
+            parse_json("punktfunk://teleport/x"),
+            r#"{"detail":"teleport","error":"unknown-route"}"#
+        );
+        assert_eq!(
+            parse_json(&format!(
+                "https://punktfunk.unom.io/invite#{}",
+                "a".repeat(MAX_URL_LEN)
+            )),
+            r#"{"detail":null,"error":"too-long"}"#
+        );
+    }
+
+    /// Every link a form's address field may be given is told from an address, spaces around it
+    /// or not. An invite's web address counts even when it is cut, so its own refusal shows.
+    #[test]
+    fn a_typed_link_is_no_address() {
+        let raw = include_str!("../../../../clients/shared/deeplink-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        for case in file["invite"].as_array().unwrap() {
+            let url = case["url"].as_str().unwrap();
+            assert_eq!(typed_link(&format!(" {url}\n")), Some(url));
+        }
+        for case in file["web"].as_array().unwrap() {
+            let url = case["url"].as_str().unwrap();
+            let ours = case["error"].as_str() != Some("not-our-scheme");
+            assert_eq!(typed_link(url).is_some(), ours, "{}", case["name"]);
+        }
+        for address in ["", "desk.lan", "192.168.1.50:9777", "[fd00::1]:9777", "::1"] {
+            assert_eq!(typed_link(address), None, "{address}");
+            // The Apple and Android forms tell the two apart by this refusal.
+            assert_eq!(parse(address), Err(ParseError::NotOurScheme), "{address}");
         }
     }
 

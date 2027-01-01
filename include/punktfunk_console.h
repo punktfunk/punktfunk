@@ -109,6 +109,10 @@
 // ended. `leave` is the line that says how a controller leaves.
 #define PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION 27
 
+// Any JSON: the stream under the console has its first picture, so a launch hold's limits start.
+// Saying it again changes nothing.
+#define PUNKTFUNK_CONSOLE_PUSH_FIRST_PICTURE 28
+
 // The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
 #define PUNKTFUNK_CONSOLE_UNLOCK_MAX 512
 
@@ -188,8 +192,9 @@ bool punktfunk_console_wants_frame(const PunktfunkConsole *c, uint32_t width, ui
 
 // A discrete menu event: 0..3 move up/down/left/right, 4 confirm, 5 back, 6 secondary (Y),
 // 7 tertiary (X), 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up (acts
-// on release, held it is the card's menu), 12 ☰. `source` 1 = a pad (its glyphs), 0 = a
-// remote or keyboard. `false` = Back at the root: the press is the system's.
+// on release, held it is the card's menu), 12 ☰, 13 ⧉, 14 page back (L2), 15 page forward
+// (R2). `source` 1 = a pad (its glyphs), 0 = a remote or keyboard. `false` = Back at the
+// root: the press is the system's.
 //
 // # Safety
 // `c` is live.
@@ -273,8 +278,9 @@ void punktfunk_console_open_compact(const PunktfunkConsole *c,
 // `c` is live; `pad` is NULL or a writable `int32_t`.
 uint8_t punktfunk_console_map_who(const PunktfunkConsole *c, int32_t *pad);
 
-// What the map asked since the last call, carried out on the window's sides: a click on the
-// chip or the hint tray's ☰ opens the map for the keyboard, and each answer acts as the
+// What the map asked since the last call, carried out on the window's sides: OK on the chip
+// opens the map for the controller that pressed it, a click there or on the hint tray's ☰ opens
+// it for the keyboard, and each answer acts as the
 // desktop's run loop acts. The board after them, as `punktfunk_sides_step` answers it, or NULL
 // when nothing changed. A closed side's stream is the caller's to end. Free with
 // `punktfunk_console_string_free`.
@@ -322,6 +328,27 @@ void punktfunk_console_art(const PunktfunkConsole *c,
                            const uint8_t *bytes,
                            uintptr_t len);
 
+// The wide pictures and logos that pages have asked for since the last call, the most wanted
+// first, as `[{"id", "kind"}]`, or NULL when none. `kind` is the title's art field that serves
+// it: `hero`, `header` or `logo`. Answer each with `punktfunk_console_picture`. Free with
+// `punktfunk_console_string_free`.
+//
+// # Safety
+// `c` is live.
+char *punktfunk_console_picture_asks(const PunktfunkConsole *c);
+
+// The answer to one of `punktfunk_console_picture_asks`: the picture, encoded, or `len` 0 where
+// there is none.
+//
+// # Safety
+// `c` is live; `id` and `kind` are NUL-terminated strings; `bytes` is `len` readable bytes, or
+// `len` is 0.
+void punktfunk_console_picture(const PunktfunkConsole *c,
+                               const char *id,
+                               const char *kind,
+                               const uint8_t *bytes,
+                               uintptr_t len);
+
 // A profile's picture, encoded, under the URL `ConsoleCmd::FetchAvatar` named.
 //
 // # Safety
@@ -361,6 +388,12 @@ char *punktfunk_console_palettes(void);
 // `cap` of 0.
 uintptr_t punktfunk_feel_coils(const char *key, uint32_t rate, float *out, uintptr_t cap);
 
+// The same for the pad's speaker (`pf_client_core::haptics::speaker`), interleaved stereo.
+//
+// # Safety
+// As for `punktfunk_feel_coils`.
+uintptr_t punktfunk_feel_speaker(const char *key, uint32_t rate, float *out, uintptr_t cap);
+
 // One event into the process's player-number table, as a JSON object; the board back, as
 // JSON (`pf_client_core::players::table` names both). Needs no console. NULL or text that is
 // not UTF-8 is the time passing. Free with `punktfunk_console_string_free`.
@@ -368,6 +401,14 @@ uintptr_t punktfunk_feel_coils(const char *key, uint32_t rate, float *out, uintp
 // # Safety
 // `event` is NULL or a NUL-terminated string.
 char *punktfunk_players_step(const char *event);
+
+// Read a `punktfunk://` link, or an invite's web address: its fields as JSON, or why it was
+// refused (`pf_client_core::deeplink::parse_json` names both). Needs no console. NULL for NULL
+// and for text that is not UTF-8. Free with `punktfunk_console_string_free`.
+//
+// # Safety
+// `url` is NULL or a NUL-terminated string.
+char *punktfunk_link_parse(const char *url);
 
 // Word the Rust side's text in the first of `languages_json` that Punktfunk ships, a JSON
 // array of BCP-47 tags, most preferred first. `punktfunk_console_new` does this from its
@@ -379,8 +420,8 @@ char *punktfunk_players_step(const char *event);
 void punktfunk_console_set_languages(const char *languages_json);
 
 // Free a string from `punktfunk_console_next_event`, `punktfunk_console_drain_cmds`,
-// `punktfunk_console_palettes`, `punktfunk_console_take_map`, `punktfunk_players_step` or a
-// `punktfunk_sides_*` call.
+// `punktfunk_console_palettes`, `punktfunk_console_take_map`, `punktfunk_players_step`,
+// `punktfunk_link_parse` or a `punktfunk_sides_*` call.
 //
 // # Safety
 // `s` is NULL or one of those strings, freed once.

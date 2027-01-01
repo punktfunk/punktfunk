@@ -40,6 +40,15 @@ export function updateBanner(info: UpdateInfo | null | undefined): UpdateBanner 
   return clientUpdateIsOneTap(info) ? "plugin-and-client" : "plugin";
 }
 
+/** The channel About offers to switch to. A flatpak app left on the other channel is brought to
+ *  the plugin's first; otherwise it is the other channel. A build from no channel has none. */
+export function switchTarget(info: UpdateInfo | null | undefined): "latest" | "canary" | null {
+  const plugin = info?.channel;
+  if (plugin !== "latest" && plugin !== "canary") return null;
+  if (info?.client_channel && info.client_channel !== plugin) return plugin;
+  return plugin === "latest" ? "canary" : "latest";
+}
+
 /** What "Check for updates" found. `-unknown`: the client's new version number is missing. */
 export type CheckKind =
   | "unreachable"

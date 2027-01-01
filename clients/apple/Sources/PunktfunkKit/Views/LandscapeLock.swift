@@ -28,10 +28,14 @@ public enum LandscapeLock {
         return .landscape
     }
 
-    private static func holds(_ scene: UIWindowScene) -> Bool {
+    /// `scene`'s screen is a phone's now.
+    static func isPhone(_ scene: UIWindowScene) -> Bool {
         let size = scene.screen.bounds.size
-        guard scene.session.role == .windowApplication, min(size.width, size.height) < phoneSide
-        else { return false }
+        return min(size.width, size.height) < phoneSide
+    }
+
+    private static func holds(_ scene: UIWindowScene) -> Bool {
+        guard scene.session.role == .windowApplication, isPhone(scene) else { return false }
         return console || (streaming && ExternalDisplay.shared.screen == nil)
     }
 

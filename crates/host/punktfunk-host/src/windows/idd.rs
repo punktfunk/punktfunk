@@ -268,6 +268,8 @@ pub(crate) fn open_driver_encoder(
         bitrate_bps,
         peak_bitrate_bps,
         slices: plan.slices,
+        single_reference: plan.single_reference,
+        min_qp: plan.min_qp,
         wire_chunk: plan.wire_chunk,
         wire_seq_base,
     })?;

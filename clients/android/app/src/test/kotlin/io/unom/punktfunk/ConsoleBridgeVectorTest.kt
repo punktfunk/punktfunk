@@ -147,6 +147,7 @@ class ConsoleBridgeVectorTest {
     fun libraryPushesWriteTheSamples() {
         val fetch = req("FetchLibrary")
         assertWrites("PhasePush", 3, ConsoleJson.libraryError(fetch, "Not paired", "Pair this device first.", false))
+        assertWrites("PhasePush", 4, ConsoleJson.libraryError(fetch, "Not paired", "Pair this device first.", false, pair = true))
         val dota = GameEntry("steam:570", "steam", "Dota 2", Artwork(null, null, null))
         assertWrites("GamesPush", 0, ConsoleJson.libraryGames(fetch, listOf(dota)))
         val cyberpunk = GameEntry(
@@ -155,6 +156,16 @@ class ConsoleBridgeVectorTest {
             overrides = GameOverrides(name = "1080p60 DualSense", lines = 1080, hz = 60, gamepad = "dualsense"),
         )
         assertWrites("GamesPush", 1, ConsoleJson.libraryGames(fetch, listOf(cyberpunk)))
+        val portal = GameEntry(
+            "steam:620", "steam", "Portal 2",
+            Artwork(
+                portrait = "https://10.0.0.2:47990/p.jpg", header = "https://cdn.example/w.jpg",
+                hero = "https://10.0.0.2:47990/h.jpg", logo = "https://cdn.example/l.png",
+            ),
+        )
+        assertWrites("GamesPush", 2, ConsoleJson.libraryGames(fetch, listOf(portal)))
+        val doom = GameEntry("custom:doom", "custom", "Doom", Artwork("https://10.0.0.2:47990/doom.jpg", null, null))
+        assertWrites("GamesPush", 3, ConsoleJson.libraryGames(fetch, listOf(doom)))
         val downloads = listOf(
             Download(
                 "steam:570", "downloading", doneBytes = 1_048_576, totalBytes = 4_194_304,

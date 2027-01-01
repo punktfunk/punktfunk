@@ -14,8 +14,9 @@ use std::process::Command;
 
 /// One event from the session child.
 pub(crate) enum SpawnEvent {
-    /// The host is asking its operator about this device; the child keeps waiting.
-    AwaitingApproval,
+    /// The host is asking its operator about this device; the child keeps waiting. Its text is
+    /// the code the operator sees.
+    AwaitingApproval(String),
     /// What the host waits on before the first picture.
     Start(punktfunk_core::quic::StartStatus),
     /// The child presented its first frame (its window is up and streaming), or the controllers
@@ -56,7 +57,10 @@ pub(crate) fn spawn_session(
         return Err(pf_l10n::client::error_local_nothing_to_stream().to_string());
     };
     plan.connect_timeout_secs = Some(orchestrate::DEFAULT_CONNECT_TIMEOUT_SECS);
-    let (cmd, spec_path) = orchestrate::session_command(&plan);
+    let (mut cmd, spec_path) = orchestrate::session_command(&plan);
+    if dial.take_over {
+        cmd.arg(pf_client_core::profiles::TAKE_OVER_ARG);
+    }
     let secrets = Secrets::of(&plan, dial.who.unlock);
     spawn(cmd, spec_path, &label, slot, secrets, on_event)
 }
@@ -64,7 +68,8 @@ pub(crate) fn spawn_session(
 /// Spawn the session binary in `--browse` mode: the console home, in the session window —
 /// launches run as streams in that same window. The same stdout contract as a connect:
 /// `ready` when the console window presents, `error` on a failed start, EOF on quit.
-/// `until_no_pads` quits it once the last controller is gone.
+/// `until_no_pads` quits it once the last controller is gone. A link asks it for the screen
+/// ([`orchestrate::HeldLink`]).
 pub(crate) fn spawn_browse(
     fullscreen: bool,
     until_no_pads: bool,
@@ -72,7 +77,7 @@ pub(crate) fn spawn_browse(
     on_event: impl FnMut(SpawnEvent) + Send + 'static,
 ) -> Result<(), String> {
     let cmd = orchestrate::browse_command(fullscreen, until_no_pads);
-    spawn(cmd, None, "console", slot, Secrets::default(), on_event)
+    spawn(cmd, None, "console", slot, Secrets::console(), on_event)
         .map_err(|_| pf_l10n::client::dial_console_not_started().to_string())
 }
 
@@ -103,7 +108,7 @@ fn spawn(
     let tee = crate::logfile::Tee;
     orchestrate::spawn_child_with(cmd, spec_path, Some(slot), tee, secrets, move |ev| {
         match ev {
-            SessionEvent::AwaitingApproval => on_event(SpawnEvent::AwaitingApproval),
+            SessionEvent::AwaitingApproval(code) => on_event(SpawnEvent::AwaitingApproval(code)),
             SessionEvent::Start(status) => on_event(SpawnEvent::Start(status)),
             SessionEvent::Ready => on_event(SpawnEvent::Ready),
             SessionEvent::Stats(s) => on_event(SpawnEvent::Stats(s)),

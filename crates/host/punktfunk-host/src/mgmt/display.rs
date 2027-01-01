@@ -55,7 +55,7 @@ pub(crate) fn preset_summary(id: &str) -> &'static str {
         "default" => "Good for most setups. Reconnects resume quickly, the stream is the whole desktop, and extra viewers each get their own screen.",
         "gaming-rig" => "For a machine with no monitor that you only stream from. The game keeps running when you disconnect, and whoever connects next takes it over.",
         "shared-desktop" => "For a PC you also use in person. Your real monitors are never blanked or left with a leftover display, and extra viewers each get their own screen.",
-        "hotdesk" => "One person at a time — roam between your own devices with an instant reconnect. Anyone else is told the box is busy.",
+        "hotdesk" => "One person at a time — roam between your own devices with an instant reconnect. A second device takes over the stream.",
         "workstation" => "Your multi-monitor daily driver. Displays come back exactly where you arranged them, each client keeps its own settings, and the desktop is yours alone.",
         "play-together" => "For playing or watching with friends. Everyone sees and uses one screen, sized for the first to connect.",
         _ => "",
@@ -569,11 +569,40 @@ pub(super) fn screen_choice_refused() -> Response {
     api_error_coded(StatusCode::FORBIDDEN, "screen_choice_not_granted")
 }
 
-/// A paired device `me` writes the pick of its row `key` ([`device_pick`]), while its live
-/// access holds `GRANT_DISPLAY`. The answer carries no settings: the state names every other
-/// device.
+/// Whether the device `me` means itself by `key`. An app names itself by its P-256 certificate,
+/// which a record made on ML-DSA-87 doesn't hold: a fingerprint this host lists for no other
+/// device is the caller's. So is one whose record's only key this host refuses: no device can
+/// connect as that one, and pairing again leaves the caller's own such record listed.
+fn names_itself(st: &MgmtState, me: &str, key: &str) -> bool {
+    if me.eq_ignore_ascii_case(key) {
+        return true;
+    }
+    let Some(np) = st.native.as_ref() else {
+        return false;
+    };
+    let listed = np.list().into_iter().find(|c| {
+        let ids = [Some(&c.fingerprint), c.pin.as_ref(), c.next_pin.as_ref()];
+        ids.into_iter()
+            .flatten()
+            .any(|id| id.eq_ignore_ascii_case(key))
+    });
+    match listed {
+        Some(c) => {
+            c.fingerprint.eq_ignore_ascii_case(me)
+                || np.refuses(Some(super::native::key_algorithm(&c)))
+        }
+        None => punktfunk_core::fp::parse_hex32(key).is_some(),
+    }
+}
+
+/// A paired device `me` writes its own row's pick ([`device_pick`]), while its live access holds
+/// `GRANT_DISPLAY`. A `key` that names another device is 403, and no `key` moves the write off
+/// `me`'s row. The answer carries no settings: the state names every other device.
 fn set_own_pick(st: &MgmtState, me: &str, key: &str, body: serde_json::Value) -> Response {
-    let (screen, topology) = match device_pick(me, key, body) {
+    if !names_itself(st, me, key) {
+        return api_error(StatusCode::FORBIDDEN, OWN_SCREEN_ONLY);
+    }
+    let (screen, topology) = match device_pick(body) {
         Ok(pick) => pick,
         Err((status, why)) => return api_error(status, &why),
     };
@@ -589,7 +618,7 @@ fn set_own_pick(st: &MgmtState, me: &str, key: &str, body: serde_json::Value) ->
         return StatusCode::NO_CONTENT.into_response();
     }
     let saved = store.update(|p| {
-        let row = p.clients.entry(key.to_string()).or_default();
+        let row = p.clients.entry(me.to_ascii_lowercase()).or_default();
         row.set_device_pick(screen, topology);
         true
     });
@@ -600,32 +629,27 @@ fn set_own_pick(st: &MgmtState, me: &str, key: &str, body: serde_json::Value) ->
             &format!("{e:#}"),
         );
     }
-    tracing::info!(fingerprint = %key, "management API: a device set its screen");
+    tracing::info!(fingerprint = %me, "management API: a device set its screen");
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// The pick a paired device `me` may write to the row `key`: its own row, and a body of
-/// `screen` alone or `screen` with `topology`. Another row or any other key is 403. A `screen`
-/// that does not read, a `topology` without one, or a `topology` other than `extend`,
-/// `primary` or `exclusive` is 422.
+/// What a device is told that writes another row, or more than its pick.
+const OWN_SCREEN_ONLY: &str = "a device may set only its own screen";
+
+/// The pick a paired device may write: a body of `screen` alone or `screen` with `topology`. Any
+/// other key is 403. A `screen` that does not read, a `topology` without one, or a `topology`
+/// other than `extend`, `primary` or `exclusive` is 422.
 pub(super) fn device_pick(
-    me: &str,
-    key: &str,
     body: serde_json::Value,
 ) -> Result<(Option<DisplayTarget>, Option<Topology>), (StatusCode, String)> {
-    let refused = || {
-        (
-            StatusCode::FORBIDDEN,
-            "a device may set only its own screen".into(),
-        )
-    };
+    let refused = || (StatusCode::FORBIDDEN, OWN_SCREEN_ONLY.into());
     let unreadable = |why: String| (StatusCode::UNPROCESSABLE_ENTITY, why);
     let serde_json::Value::Object(mut body) = body else {
         return Err(refused());
     };
     let screen = body.remove("screen");
     let topology = body.remove("topology");
-    if !me.eq_ignore_ascii_case(key) || !body.is_empty() {
+    if !body.is_empty() {
         return Err(refused());
     }
     let topology = match topology.map(serde_json::from_value) {
@@ -681,18 +705,75 @@ pub(crate) async fn delete_display_client(Path(fingerprint): Path<String>) -> Re
     Json(display_settings_state()).into_response()
 }
 
-/// Drop a device's overlay when it unpairs, so a later device that is granted the
-/// same fingerprint cannot inherit settings the operator made for another one.
-pub(crate) fn forget_display_overlay(fingerprint: &str) {
+/// Drops the overlays of the devices `fingerprints` name, which just unpaired: a later pairing of
+/// the same key inherits none. On a door the owner's host keeps them, so it is asked, without
+/// holding up the answer to the unpairing ([`forget_at_owner`]).
+pub(super) fn forget_overlays(st: &MgmtState, fingerprints: Vec<String>) {
+    match st.door.clone() {
+        Some(door) => {
+            let np = st.native.clone();
+            let paired_again = move |fp: &str| np.as_ref().is_some_and(|np| np.listed(fp));
+            tokio::spawn(forget_at_owner(
+                door,
+                fingerprints,
+                paired_again,
+                OWNER_RETRY,
+            ));
+        }
+        None => fingerprints
+            .iter()
+            .for_each(|fp| forget_display_overlay(fp)),
+    }
+}
+
+/// How often the owner's host is asked again while its session starts, and for how many times.
+const OWNER_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+const OWNER_TRIES: u32 = 60;
+
+/// Has the owner's host drop the overlay of each device in `fingerprints`, as the console's own
+/// call does: it starts the owner's session when none runs, and is asked again every `retry` until
+/// it answers. A device that is `paired_again` by then keeps what it has.
+pub(super) async fn forget_at_owner(
+    door: std::sync::Arc<dyn crate::seats::hosts::Seats>,
+    fingerprints: Vec<String>,
+    paired_again: impl Fn(&str) -> bool,
+    retry: std::time::Duration,
+) {
+    use crate::seats::hosts::{Answer, Forwarded, Target};
+    for fp in fingerprints {
+        let key = fp.trim().to_ascii_lowercase();
+        for _ in 0..OWNER_TRIES {
+            if paired_again(&key) {
+                break;
+            }
+            let call = Forwarded {
+                method: "DELETE".into(),
+                start: true,
+                ..Forwarded::get(format!("display/clients/{key}"))
+            };
+            let caller = crate::seats::Caller::Admin;
+            match super::owner::call_seat(door.clone(), Target::Owner, caller, call).await {
+                Answer::Starting | Answer::Down => tokio::time::sleep(retry).await,
+                Answer::Reply(200, ..) => break,
+                _ => {
+                    tracing::warn!(fingerprint = %key, "unpaired device's display settings not dropped");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Drop a device's overlay from this host's own policy when it unpairs.
+fn forget_display_overlay(fingerprint: &str) {
     let key = fingerprint.trim().to_ascii_lowercase();
     let store = crate::vdisplay::policy::prefs();
     match store.update(|p| p.clients.remove(&key).is_some()) {
         Ok(false) => {}
         Ok(true) => tracing::info!(fingerprint = %key,
             "unpaired: dropped this device's display settings"),
-        Err(e) => tracing::warn!(fingerprint = %key,
-            "unpaired: could not drop this device's display settings ({e:#}) — a device \
-             re-paired to the same fingerprint would inherit them"),
+        Err(e) => tracing::warn!(fingerprint = %key, error = %format!("{e:#}"),
+            "unpaired device's display settings not dropped"),
     }
 }
 
@@ -1060,7 +1141,7 @@ pub(crate) async fn get_display_targets(
     })
     .await?;
     let role = screen_roles(
-        pf_paths::seat::role().runs_seat_session(),
+        pf_paths::seat::role().never_a_monitor(),
         compositor,
         heads.as_ref().ok().map(|h| h.iter().any(|m| !m.managed)),
         me.as_deref()

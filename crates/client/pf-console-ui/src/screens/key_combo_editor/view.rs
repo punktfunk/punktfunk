@@ -1,24 +1,17 @@
 //! What the editor of a key combination looks like: what to do, the keycap the ring will draw, the
 //! form, and one of two trays over its foot.
-//!
-//! On a screen too low for the tray of keys and two rows beside it, what stands over the form gives
-//! way.
 
 use super::{Field, KeyComboEditorScreen, Msg, FIELDS};
 use crate::glyphs::draw_keycap_disc;
 use crate::render::{Look, Painted, Painter};
 use crate::screens::Ctx;
 use crate::theme::{Fonts, Frame, Tone, Type, W};
-use crate::view::kit::{named, KeyTray, Keyboard, List, Typing};
+use crate::view::kit::{named, KeyTray, Keyboard, ListPage, RowCards, Typing};
 use crate::view::{prelude::*, Drawn};
-use crate::widgets::{RowSpec, BLURB_TOP, LIST_FLOOR, ROW_MAX_W};
+use crate::widgets::RowSpec;
 use pf_client_core::overlay_actions::{chord_chip, key_legend, CHORD_MODIFIERS, KEY_GRID};
 use pf_l10n::{client as c, common, console as con};
 use skia_safe::{Canvas, Rect};
-
-/// The least height of the line that says what to do, and the air under the preview, dp.
-const LINE_H: f64 = 40.0;
-const PREVIEW_AIR: f64 = 22.0;
 
 #[component]
 pub(crate) fn View(
@@ -29,25 +22,27 @@ pub(crate) fn View(
     keys: Option<Vec<&'static str>>,
 ) -> Element {
     let at = chord.is_empty().then_some(1);
-    rsx! {
-        column { fill: true, grow: true, least: 0.0,
-            // Under the keyboard, where the name's own row stands, all of it stays.
-            column { fill: true, edge: true, center: true, yields: typing.is_none(),
-                column { fill: true, max_width: ROW_MAX_W,
-                    column { least: LINE_H,
-                        column { height: BLURB_TOP }
-                        text { style: Type::CAPTION, tone: Tone::THIRD,
-                            {c::ring_shortcut_modifiers_hint()}
-                        }
-                    }
-                    paint { fill: true, painter: Painted::new(Preview { chord }) }
-                    column { height: PREVIEW_AIR }
-                }
+    let trays = rsx! {
+        if let Some(chosen) = keys {
+            KeyTray {
+                keys: named(&KEY_GRID, key_legend),
+                at: chosen.first().map(|key| key.to_string()),
+                chosen,
+                row: rows.iter().find(|row| row.id == Some(Field::Key.id())).cloned(),
+                onpick: |key| send(Msg::Key(key)),
+                onclose: |()| send(Msg::Close),
             }
-            List {
-                rows: rows.clone(),
+        }
+        Keyboard { rows: rows.clone(), typing, ontyped: |typed| send(Msg::Typed(typed)) }
+    };
+    rsx! {
+        ListPage {
+            keys: trays,
+            text { style: Type::BODY, tone: Tone::SECOND, {c::ring_shortcut_modifiers_hint()} }
+            paint { fill: true, painter: Painted::new(Preview { chord }) }
+            RowCards {
+                rows,
                 at,
-                least: LIST_FLOOR,
                 typing,
                 onpick: |i: usize| send(Msg::Choose(FIELDS[i])),
                 onadjust: |(i, by): (usize, i32)| send(Msg::Turn(FIELDS[i], by > 0)),
@@ -55,16 +50,6 @@ pub(crate) fn View(
                 ontyped: |typed| send(Msg::Typed(typed)),
             }
         }
-        if let Some(chosen) = keys {
-            KeyTray {
-                keys: named(&KEY_GRID, key_legend),
-                at: chosen.first().map(|key| key.to_string()),
-                chosen,
-                onpick: |key| send(Msg::Key(key)),
-                onclose: |()| send(Msg::Close),
-            }
-        }
-        Keyboard { rows, typing, ontyped: |typed| send(Msg::Typed(typed)) }
     }
 }
 

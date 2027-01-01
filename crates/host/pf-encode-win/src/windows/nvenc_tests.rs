@@ -1007,6 +1007,105 @@ fn nvenc_bgra_writes_the_range_it_signals() {
     }
 }
 
+/// The shipped mode on one engine takes its idle engine between two frames, in place and with
+/// no IDR, and answers `NotYet` while a frame is in flight. Prints the median wait for a frame
+/// in each sixty-frame window before and after: a slow start of the second engine shows as first
+/// windows unlike the rest.
+#[test]
+#[ignore = "requires an NVIDIA GPU with two encode engines and async encode"]
+fn nvenc_events_session_widens_in_place() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    const W: u32 = 3440;
+    const H: u32 = 1440;
+    let two = nv::NV_ENC_SPLIT_ENCODE_MODE::NV_ENC_SPLIT_TWO_FORCED_MODE as u32;
+    let device = nvidia_device();
+    // Eight textures in turn, as a swapchain hands them over: a new one per frame costs more
+    // than the encode this test times.
+    let ring: Vec<_> = (0..8)
+        .map(|i| {
+            let bind = D3D11_BIND_RENDER_TARGET.0 as u32;
+            crate::smoke_d3d11::nv12_scroll_frame(&device, W, H, i, bind)
+        })
+        .collect();
+    let frame = |i: usize| &ring[i % ring.len()];
+    let mut enc = NvencD3d11Encoder::open(
+        Codec::H265,
+        PixelFormat::Nv12,
+        W,
+        H,
+        175,
+        200_000_000,
+        8,
+        ChromaFormat::Yuv420,
+        4,
+        None,
+    )
+    .expect("NVENC open");
+    enc.use_completion_events(true);
+    enc.set_input_ring_depth(3);
+
+    // The oldest frame in flight, and how long the wait for it was.
+    let retrieve = |enc: &mut NvencD3d11Encoder| -> (bool, Duration) {
+        let t0 = Instant::now();
+        let event = enc.ready_event().expect("event mode") as *mut c_void;
+        // SAFETY: a completion event of the open session, on the thread that owns it.
+        let fired = unsafe { WaitForSingleObject(HANDLE(event), 1000) };
+        assert_eq!(fired, WAIT_OBJECT_0, "no completion event");
+        let au = enc.poll().expect("poll").expect("a signalled frame");
+        (au.keyframe, t0.elapsed())
+    };
+    // One frame in flight at a time, so the wait is one frame's encode.
+    let run = |enc: &mut NvencD3d11Encoder, frames: std::ops::Range<usize>| {
+        let (mut keys, mut waits) = (Vec::new(), Vec::new());
+        for i in frames {
+            enc.submit(frame(i)).expect("submit");
+            let (key, wait) = retrieve(enc);
+            keys.push(key);
+            waits.push(wait);
+        }
+        waits.sort_unstable();
+        (keys, waits[waits.len() / 2])
+    };
+
+    let windows = |enc: &mut NvencD3d11Encoder, from: usize, n: usize| {
+        let mut keys = Vec::new();
+        let medians: Vec<Duration> = (0..n)
+            .map(|w| {
+                let (window, median) = run(enc, from + w * 60..from + (w + 1) * 60);
+                keys.extend(window);
+                median
+            })
+            .collect();
+        (keys, medians)
+    };
+
+    let (keys, one_engine) = windows(&mut enc, 0, 5);
+    assert!(
+        keys[0] && keys[1..].iter().all(|k| !k),
+        "one IDR, the first"
+    );
+    assert!(
+        enc.s.encoder_engines >= 2,
+        "this GPU reports {} NVENC engine(s)",
+        enc.s.encoder_engines
+    );
+    assert_ne!(enc.s.split_mode, two, "opened split: nothing to widen");
+    let (session, opened) = (enc.s.handle(), enc.s.split_mode);
+
+    enc.submit(frame(300)).expect("submit");
+    assert_eq!(enc.widen(), Widened::NotYet, "a frame in flight");
+    assert!(!retrieve(&mut enc).0);
+    assert_eq!(enc.widen(), Widened::Yes);
+    assert_eq!((enc.s.split_mode, enc.s.handle()), (two, session));
+    assert_eq!(enc.widen(), Widened::No, "already split");
+
+    let (keys, two_engines) = windows(&mut enc, 301, 10);
+    assert!(keys.iter().all(|k| !k), "IDR after the split");
+    println!("{W}x{H} HEVC, split_mode {opened} -> {two}, median wait per 60 frames");
+    println!("one engine:  {one_engine:?}");
+    println!("two engines: {two_engines:?}");
+}
+
 /// The shipped mode: completion events, two frames in flight, a new texture per frame. Runs it
 /// past an in-place climb the codec refuses and two resets with two in flight.
 #[test]

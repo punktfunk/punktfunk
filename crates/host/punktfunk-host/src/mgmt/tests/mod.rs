@@ -41,6 +41,7 @@ fn the_published_port_is_the_one_a_reader_dials() {
     assert_eq!(super::published_port(dir.path()), super::DEFAULT_PORT);
 }
 
+mod accounts;
 mod age_limit;
 mod auth_lanes;
 mod clients;
@@ -59,6 +60,7 @@ mod profile_view;
 mod profiles;
 mod routes;
 mod seat_plugins;
+mod seat_stats;
 mod sessions;
 mod tunnel;
 #[cfg(target_os = "linux")]
@@ -163,6 +165,7 @@ fn unstamped_app(state: Arc<AppState>, token: Option<&str>, box_library: bool) -
         box_library,
         None,
         None,
+        None,
     )
 }
 
@@ -185,10 +188,39 @@ fn test_app_door(
         test_client_logs_dir(),
         test_access_dir(),
         false,
-        Some([0x5a; 32]),
+        Some([[0x5a; 32], [0x5b; 32]]),
         false,
         // The door reads the box's library copy, as a seat does.
         true,
+        Some(seats),
+        None,
+        None,
+    ))
+}
+
+/// A box that streams itself and reaches `seats`, as on Windows.
+fn test_app_box(
+    state: Arc<AppState>,
+    np: Option<Arc<crate::native_pairing::NativePairing>>,
+    seats: Arc<dyn crate::seats::hosts::Seats>,
+) -> Router {
+    let stats = test_stats();
+    from_loopback(app(
+        state,
+        Some("test-secret".to_string()),
+        Some("plugin-secret".to_string()),
+        shared_plugin_tokens(test_plugin_tokens()),
+        Some(TRAY_TOKEN.to_string()),
+        DEFAULT_PORT,
+        np,
+        stats,
+        test_client_logs_dir(),
+        test_access_dir(),
+        false,
+        Some([[0x5a; 32], [0x5b; 32]]),
+        false,
+        false,
+        None,
         Some(seats),
         None,
     ))
@@ -217,6 +249,7 @@ fn test_app_seat(state: Arc<AppState>, token: &str, profile: &'static str) -> Ro
         false,
         pf_paths::seat::box_library_dir().is_some(),
         None,
+        None,
         Some(person),
     ))
 }
@@ -241,6 +274,7 @@ fn test_app_browser(state: Arc<AppState>) -> Router {
         false,
         None,
         None,
+        None,
     ))
 }
 
@@ -260,9 +294,10 @@ fn test_app_native(state: Arc<AppState>, np: Arc<crate::native_pairing::NativePa
         test_access_dir(),
         false,
         // A fixed binding, so a device test signs what the host will check.
-        Some([0x5a; 32]),
+        Some([[0x5a; 32], [0x5b; 32]]),
         false,
         false,
+        None,
         None,
         None,
     ))
@@ -427,6 +462,7 @@ impl ConfigDirOverride {
 
 impl Drop for ConfigDirOverride {
     fn drop(&mut self) {
+        crate::seats::LISTED.lock().unwrap().clear();
         for (key, value) in self.prev.drain(..) {
             // SAFETY: `self._serial` is still alive here (fields drop after `Drop::drop`), so this
             // runs under the same serialization as `with_library`.
@@ -473,6 +509,7 @@ fn test_app_access(state: Arc<AppState>, access_dir: &std::path::Path) -> Router
         None,
         false,
         false,
+        None,
         None,
         None,
     ))

@@ -117,7 +117,7 @@ impl ClientLogStore {
         }
         // Body may contain addresses and host names; owner-only, like host secrets.
         // The dir ACL is not the only gate.
-        pf_paths::write_secret_file(&self.dir.join(format!("{id}.log")), body)?;
+        pf_paths::replace_secret_file(&self.dir.join(format!("{id}.log")), body)?;
         let fp16: String = fp_hex
             .chars()
             .filter(char::is_ascii_alphanumeric)

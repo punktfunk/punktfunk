@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use pf_client_core::display_targets::{DisplayTarget, Targets};
 use pf_client_core::library::GameOverrides;
-use pf_client_core::trust::{hex, Answered};
-use pf_console_ui::{ConsoleCmd, ConsoleHandles, LibraryPhase, PairPhase, RequestKey};
+use pf_client_core::trust::{hex, Answered, HostEdit};
+use pf_console_ui::{ConsoleCmd, ConsoleHandles, LibraryGame, LibraryPhase, PairPhase, RequestKey};
 use punktfunk_core::client::{PairedHost, PqPin};
 
-use super::workers::{PairOutcome, Swept};
+use super::workers::{sweep, PairOutcome, SweepTarget, Swept};
 use super::{Browse, Client, Service};
 use crate::core::model::{GameEntry, KnownHost, Persisted, DESKTOP_PIN_ID};
 use crate::services::discovery::DiscoveredHost;
@@ -307,6 +307,21 @@ fn card_edits_keep_the_record_until_it_is_forgotten() {
     assert_eq!((doc.selected_host, doc.last_host_key), (None, None));
 }
 
+/// An address that a person typed is a saved host though nobody answers there, so it can be removed.
+#[test]
+fn a_typed_host_is_saved_though_nobody_answers() {
+    let mut run = Run::new(Persisted::default());
+    let edit = HostEdit::typed(String::new(), "192.0.2.9".into(), 9777);
+    run.service.typed_tx.send((edit, None)).unwrap();
+    run.serve();
+    let rows = run.service.rows();
+    assert!(matches!(rows.as_slice(), [h] if h.saved && !h.paired && !h.online));
+    run.send(ConsoleCmd::ForgetHost {
+        key: rows[0].key.clone(),
+    });
+    assert!(run.service.rows().is_empty());
+}
+
 /// An advert carrying a saved host's pin lights that host's card wherever it advertises, and
 /// teaches the record a wake address it lacks but never replaces one. An advert no saved host
 /// names is a card of its own. The Rescan tile starts the browse over.
@@ -335,26 +350,83 @@ fn an_advert_lights_its_saved_host_and_teaches_it_a_wake_address() {
 }
 
 fn game(id: &str, overrides: Option<GameOverrides>) -> GameEntry {
-    GameEntry {
-        id: id.into(),
-        title: id.into(),
-        art: Default::default(),
-        icon: None,
-        platform: None,
-        overrides,
-    }
+    let store = id.split_once(':').map_or(id, |(store, _)| store);
+    let wire = serde_json::json!({"id": id, "title": id, "store": store});
+    let mut game: GameEntry = serde_json::from_value(wire).unwrap();
+    game.overrides = overrides;
+    game
 }
 
 /// Collections group by platform, so the string the host sends reaches the shelf; a title
 /// without one says nothing.
 #[test]
 fn a_games_platform_reaches_the_shelf() {
-    let wire = r#"[{"id":"custom:1","title":"Okami","platform":"PS2"},
-                   {"id":"steam:2","title":"Portal"}]"#;
+    let wire = r#"[{"id":"custom:1","store":"custom","title":"Lantern","platform":"PS2"},
+                   {"id":"steam:2","store":"steam","title":"Gatehouse"}]"#;
     let games: Vec<GameEntry> = serde_json::from_str(wire).unwrap();
     let shelf = super::rows::to_model(&games);
     let platforms: Vec<_> = shelf.iter().map(|g| g.platform.as_deref()).collect();
     assert_eq!(platforms, [Some("PS2"), None]);
+}
+
+/// Every field of a shelf's title comes from the host's entry. The destructuring names them
+/// all, so a new field does not build here until this bridge fills it.
+#[test]
+fn a_shelf_title_carries_every_field_the_host_sends() {
+    let wire = r#"[{"id":"custom:1","store":"custom","title":"Lantern","platform":"PS2",
+        "role":"launcher","icon":"steam","developer":"Mara","release_year":2004,
+        "genres":["Puzzle"],"description":"A lamp.","players":4,
+        "art":{"portrait":"/p","hero":"/h","header":"/d","logo":"/l"},
+        "age_ratings":["PEGI 12"],
+        "stats":{"last_played_unix_ms":7,"play_time_ms":60000},"first_seen_unix_ms":9,
+        "install":{"state":"missing"},"overrides":{"hz":60}}]"#;
+    let games: Vec<GameEntry> = serde_json::from_str(wire).unwrap();
+    let LibraryGame {
+        id,
+        title,
+        store,
+        launcher,
+        icon,
+        platform,
+        developer,
+        year,
+        genres,
+        description,
+        players,
+        art,
+        age_ratings,
+        stats,
+        first_seen_unix_ms,
+        running,
+        endable,
+        resumable,
+        install,
+        overrides,
+    } = super::rows::to_model(&games).remove(0);
+    assert_eq!(
+        (id.as_str(), title.as_str(), store.as_str()),
+        ("custom:1", "Lantern", "custom")
+    );
+    assert_eq!((launcher, icon.as_str()), (true, "steam"));
+    assert_eq!(first_seen_unix_ms, Some(9));
+    assert_eq!(platform.as_deref(), Some("PS2"));
+    assert_eq!((developer.as_deref(), year), (Some("Mara"), Some(2004)));
+    assert_eq!(genres, ["Puzzle"]);
+    assert_eq!(
+        (description.as_deref(), players),
+        (Some("A lamp."), Some(4))
+    );
+    assert_eq!(art, games[0].art);
+    assert_eq!(art.logo.as_deref(), Some("/l"));
+    assert!(!age_ratings.is_empty());
+    assert_eq!(
+        stats.map(|s| (s.last_played_unix_ms, s.play_time_ms)),
+        Some((7, 60000))
+    );
+    assert!(install.is_some_and(|f| f.install.missing()));
+    assert!(overrides.is_some_and(|o| !o.is_empty()));
+    // Host state from `/status`, which this bridge does not read.
+    assert!(!running && !endable && !resumable);
 }
 
 /// A loaded library reaches the shelf it was asked for, each title with what its host set for
@@ -525,6 +597,87 @@ fn a_sweep_answer_offers_the_power_rows_the_pairing_holds() {
         run.service.wake_cancel.is_none(),
         "no wake address, no wake"
     );
+}
+
+/// Before its first answer a host is neither up nor asleep. One that is up says so at once, however
+/// long a silent one before it is waited for, and what it lets this console do comes after that.
+#[test]
+fn a_host_that_is_up_waits_for_no_silent_one() {
+    let mut desk = paired("Desk", "192.0.2.7", PIN);
+    desk.mac = vec!["02:00:00:00:00:07".into()];
+    let study = paired("Study", "192.0.2.8", OTHER);
+    let mut run = Run::new(hosts(vec![desk.clone(), study.clone()]));
+    let looks = |run: &Run| {
+        let rows = run.service.rows();
+        [0, 1].map(|i| (rows[i].unasked, rows[i].online, rows[i].can_wake))
+    };
+    let unknown = (true, false, false);
+    assert_eq!(looks(&run), [unknown; 2]);
+
+    let targets = [(PIN, desk), (OTHER, study)].map(|(pin, h)| SweepTarget {
+        key: hex(&pin),
+        host: h.shared.clone(),
+        fingerprint: Some(pin),
+        ..Default::default()
+    });
+    let (give_up, silent) = channel();
+    let silent = std::sync::Mutex::new(silent);
+    let tx = run.sweep.clone();
+    let sweeps = std::thread::spawn(move || {
+        let up = Answered {
+            at: Some(("192.0.2.8".into(), 9777)),
+            who: None,
+        };
+        let sleep = PowerRights {
+            sleep: true,
+            shutdown: false,
+        };
+        let ask = |each: &(dyn Fn(usize, &Answered) + Sync)| {
+            each(1, &up);
+            silent.lock().unwrap().recv().unwrap();
+            each(0, &Answered::default());
+        };
+        sweep(&targets, &tx, ask, |_, _| (Some(sleep), None));
+    });
+    let offers = |run: &Run| run.service.rows()[1].actions.len() == 1;
+    run.until("the power row of the host that is up", offers);
+    assert_eq!(looks(&run), [unknown, (false, true, false)]);
+
+    give_up.send(()).unwrap();
+    run.until("the silent host's no", |run| !run.service.rows()[0].unasked);
+    assert_eq!(looks(&run), [(false, false, true), (false, true, false)]);
+    sweeps.join().unwrap();
+}
+
+/// Of the hosts that wait to say what they let this console do, the one in use, the first target, is
+/// asked next.
+#[test]
+fn the_host_in_use_says_first_what_it_allows() {
+    let targets = [0, 1, 2].map(|i| SweepTarget {
+        key: i.to_string(),
+        fingerprint: Some([i; 32]),
+        ..Default::default()
+    });
+    let (tx, swept) = channel();
+    let (all, told) = std::sync::mpsc::channel();
+    let ask = |each: &(dyn Fn(usize, &Answered) + Sync)| {
+        let up = Answered {
+            at: Some(("192.0.2.7".into(), 9777)),
+            who: None,
+        };
+        [2, 1, 0].into_iter().for_each(|i| each(i, &up));
+        all.send(()).unwrap();
+    };
+    let more = |t: &SweepTarget, _: &str| {
+        if t.key == "2" {
+            told.recv().unwrap();
+        }
+        (None, None)
+    };
+    sweep(&targets, &tx, ask, more);
+    drop(tx);
+    let order: String = swept.iter().map(|s: Swept| s.key).collect();
+    assert_eq!(&order[order.len() - 3..], "201");
 }
 
 /// A pin a speed test's dial changed is kept on the host's record.
@@ -745,6 +898,7 @@ fn an_unpinned_row_asks_the_network_nothing() {
         mgmt: 47990,
         fp_hex: String::new(),
         req,
+        profile: None,
     });
     assert!(run.service.games.is_none(), "no fetch in flight");
     let (phase, _) = run.handles.library.shelf_for_test();

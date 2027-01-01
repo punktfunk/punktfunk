@@ -653,7 +653,7 @@ mod tests {
             m.request.host.invite = ended.map(|ended| {
                 Box::new(crate::trust::HostInvite {
                     server: "a.example".into(),
-                    secret: [0; 10],
+                    code: [0; 20],
                     pq: [0; 32],
                     rejoin: None,
                     ended,

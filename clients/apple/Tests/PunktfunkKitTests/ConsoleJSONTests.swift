@@ -170,6 +170,16 @@ final class ConsoleJSONTests: XCTestCase {
         XCTAssertEqual(row["can_wake"] as? Bool, true)
     }
 
+    /// A host no probe has answered for says so, and is not called asleep.
+    func testAHostNotYetProbedSaysUnasked() throws {
+        let saved = host(name: "Attic")
+        let row = try XCTUnwrap(
+            rows(ConsoleJSON.hostRows(
+                saved: [saved], discovered: [], online: [], presets: [], asked: [])).first)
+        XCTAssertEqual(row["unasked"] as? Bool, true)
+        XCTAssertEqual(row["can_wake"] as? Bool, false)
+    }
+
     /// The pads push in `bridge::PadsJson`'s shape: the legend names the active pad, battery
     /// is a percentage or null.
     func testPadsCarryTheCardsFields() throws {
@@ -332,6 +342,19 @@ final class ConsoleJSONTests: XCTestCase {
         XCTAssertEqual(icons, ["steam-2", "", ""])
     }
 
+    /// The Pair screen offers a request for access only on a row with a fingerprint. A host that
+    /// asked to pair again takes the PIN alone, whatever its record holds.
+    func testThePairScreenOffersARequestOnlyWithPins() throws {
+        let (saved, name) = (host(name: "Desk"), Data(repeating: 0xab, count: 32))
+        func shown(_ pins: HostPins?) throws -> String? {
+            let json = ConsoleJSON.pairEntry(saved, pins: pins, presets: [])
+            let entry = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+            return (entry?["pair"] as? [String: Any])?["fp_hex"] as? String
+        }
+        XCTAssertEqual(try shown(nil), "")
+        XCTAssertEqual(try shown(HostPins(name: name, pq: nil)), name.hexLower)
+    }
+
     func testKnownHostsCarryWhatALinkNeeds() throws {
         let saved = host(name: "Desk")
         let data = try XCTUnwrap(ConsoleJSON.knownHosts([saved]).data(using: .utf8))
@@ -489,6 +512,11 @@ final class ConsoleJSONTests: XCTestCase {
             "PhasePush", 3,
             ConsoleJSON.libraryError(
                 fetch, title: "Not paired", body: "Pair this device first.", canRetry: false))
+        try check(
+            "PhasePush", 4,
+            ConsoleJSON.libraryError(
+                fetch, title: "Not paired", body: "Pair this device first.", canRetry: false,
+                pair: true))
         let wire = #"{"id": "steam:570", "store": "steam", "title": "Dota 2", "art": {}}"#
         let dota = try JSONDecoder().decode(GameEntry.self, from: Data(wire.utf8))
         try check("GamesPush", 0, ConsoleJSON.libraryGames(fetch, [dota]))
@@ -499,6 +527,19 @@ final class ConsoleJSONTests: XCTestCase {
                            "gamepad": "dualsense"}}
             """#.utf8))
         try check("GamesPush", 1, ConsoleJSON.libraryGames(fetch, [cyberpunk]))
+        let portal = try JSONDecoder().decode(GameEntry.self, from: Data(#"""
+            {"id": "steam:620", "store": "steam", "title": "Portal 2",
+             "art": {"portrait": "https://10.0.0.2:47990/p.jpg",
+                     "hero": "https://10.0.0.2:47990/h.jpg",
+                     "header": "https://cdn.example/w.jpg", "logo": "https://cdn.example/l.png"}}
+            """#.utf8))
+        try check("GamesPush", 2, ConsoleJSON.libraryGames(fetch, [portal]))
+        // A cover alone is written too. `dota` above has no picture, and its row no `art`.
+        let doom = try JSONDecoder().decode(GameEntry.self, from: Data(#"""
+            {"id": "custom:doom", "store": "custom", "title": "Doom",
+             "art": {"portrait": "https://10.0.0.2:47990/doom.jpg"}}
+            """#.utf8))
+        try check("GamesPush", 3, ConsoleJSON.libraryGames(fetch, [doom]))
         let downloads = [
             HostDownload(
                 appID: "steam:570", state: "downloading", doneBytes: 1_048_576,
@@ -552,7 +593,7 @@ final class ConsoleJSONTests: XCTestCase {
         XCTAssertNil(ConsoleBridge.Push(rawValue: UInt8(codes["push"]?.count ?? 0)))
         let dialEnd = try XCTUnwrap((doc["pushes"] as? [String: Any])?["dial_end"])
         let locked = try JSONSerialization.jsonObject(
-            with: Data(ConsoleJSON.profileLocked("Wrong password.").utf8))
+            with: Data(ConsoleJSON.dialRefused("profile-locked", said: "Wrong password.").utf8))
         XCTAssertTrue((locked as AnyObject).isEqual(dialEnd), "dial_end")
         let seatWake = try XCTUnwrap((doc["pushes"] as? [String: Any])?["seat_wake"])
         let refused = try JSONSerialization.jsonObject(

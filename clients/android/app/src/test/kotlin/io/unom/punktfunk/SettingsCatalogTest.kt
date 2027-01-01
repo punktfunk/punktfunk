@@ -19,6 +19,7 @@ class SettingsCatalogTest {
     /** Entries naming `android` that the settings screen has no row for: the console draws them. */
     private val consoleOnly = mapOf(
         "ui_palette" to "the console's own look",
+        "menu_sounds" to "the console's own sound",
         "reduce_motion" to "the console's own look",
         "library_view" to "the console's library",
         "library_sections" to "Customize on the Library header",
@@ -29,7 +30,8 @@ class SettingsCatalogTest {
 
     /** Entries naming `android` that no Android field stores: the console's document keeps them. */
     private val keptByConsole = setOf(
-        "reduce_motion", "library_view", "library_sections", "host_sort", "host_grouping",
+        "menu_sounds", "reduce_motion", "library_view", "library_sections", "host_sort",
+        "host_grouping",
     )
 
     /** Helpers the category functions call, with the category their rows sit in. */

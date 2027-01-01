@@ -64,7 +64,7 @@ use pf_fluent::Palette;
 use pf_l10n::{client, common, desktop};
 use rules::LinkGate;
 use speed::{SpeedProps, SpeedState};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows_reactor::*;
@@ -75,8 +75,11 @@ pub(crate) enum Screen {
     Home,
     Connecting,
     /// The no-PIN "request access" wait: an identified connect is in flight, parked by the host
-    /// until the operator approves this device in its console. Cancelable.
-    RequestAccess,
+    /// until the operator approves this device in its console. Cancelable. `code` is the one
+    /// that operator sees, empty until the host reports it.
+    RequestAccess {
+        code: String,
+    },
     /// Wake-on-LAN "wait until up": a magic packet was sent to an offline saved host and we're
     /// polling mDNS for it to reappear (re-sending periodically) before dialing. Cancelable.
     Waking,
@@ -147,6 +150,8 @@ pub(crate) struct Shared {
     /// Posts what the session child last reported to the session status page. Installed by root
     /// ([`Shared::show_stats`], [`Shared::show_muted`]).
     pub(crate) set_hud: Mutex<Option<AsyncSetState<stream::HudSample>>>,
+    /// The link the console was asked to leave for.
+    pub(crate) link_held: Mutex<orchestrate::HeldLink>,
     /// Cancel flag for the in-flight "request access" connect. A FRESH flag is installed per
     /// request: the waiting screen's Cancel button reads it back from here and sets it, and that
     /// request's event loop (which captured the same `Arc` at spawn) then tears down silently when
@@ -170,6 +175,8 @@ pub(crate) struct Shared {
     pub(crate) set_picker: Mutex<Option<AsyncSetState<Option<profiles::PickerAsk>>>>,
     /// Opens the wait for a profile's seat the same way ([`profiles::seat_then`]).
     pub(crate) set_seat: Mutex<Option<AsyncSetState<Option<profiles::SeatWait>>>>,
+    /// Asks "Play on this device instead?" the same way ([`profiles::seat_then`]).
+    pub(crate) set_take_over: Mutex<Option<AsyncSetState<Option<profiles::TakeOverAsk>>>>,
     /// Opens the password prompt the same way ([`unlock::before_dial`]).
     pub(crate) set_unlock: Mutex<Option<AsyncSetState<Option<unlock::UnlockAsk>>>>,
     /// Re-renders the settings page when a device probe lands ([`settings::probe_devices`]).
@@ -330,6 +337,7 @@ pub(crate) enum Msg {
     Picker(Option<profiles::PickerAsk>),
     Seat(Option<profiles::SeatWait>),
     Unlock(Option<unlock::UnlockAsk>),
+    TakeOver(Option<profiles::TakeOverAsk>),
     /// The device probe finished: the settings page reads it from `AppCtx::probes`.
     Devices,
     /// A `punktfunk://` link, from argv or a later instance.
@@ -443,6 +451,7 @@ pub(crate) struct Shell {
     picker: Option<profiles::PickerAsk>,
     seat: Option<profiles::SeatWait>,
     unlock: Option<unlock::UnlockAsk>,
+    take_over: Option<profiles::TakeOverAsk>,
     /// A link that named its host by something guessable, awaiting "Open this link?".
     link_confirm: Option<Box<LinkStep>>,
     update: update::UpdateUi,
@@ -535,6 +544,7 @@ impl Component for Shell {
             picker: None,
             seat: None,
             unlock: None,
+            take_over: None,
             link_confirm: None,
             update: update::UpdateUi::new(),
             pads: 0,
@@ -555,6 +565,7 @@ impl Component for Shell {
         *ctx.shared.set_picker.lock().unwrap() = Some(shell.set(Msg::Picker));
         *ctx.shared.set_seat.lock().unwrap() = Some(shell.set(Msg::Seat));
         *ctx.shared.set_unlock.lock().unwrap() = Some(shell.set(Msg::Unlock));
+        *ctx.shared.set_take_over.lock().unwrap() = Some(shell.set(Msg::TakeOver));
         *ctx.shared.set_devices.lock().unwrap() = Some(shell.set(|()| Msg::Devices));
         *ctx.shared.set_hud.lock().unwrap() = Some(shell.set(|h| Msg::Hud(Box::new(h))));
         settings::probe_devices(&ctx);
@@ -614,7 +625,7 @@ impl Component for Shell {
                 // A worker's answer for a shelf that is no longer the one shown is dropped. A new
                 // list from the host already holds the hides made since the last one, and the
                 // details of a title it no longer lists close.
-                if l.shelf == self.library.shelf {
+                if (&l.shelf, &l.profile) == (&self.library.shelf, &self.library.profile) {
                     if !Arc::ptr_eq(&l.games, &self.library.games) {
                         self.hide.list_landed();
                     }
@@ -746,14 +757,15 @@ impl Component for Shell {
             Msg::Picker(p) => self.picker = p,
             Msg::Seat(s) => self.seat = s,
             Msg::Unlock(u) => self.unlock = u,
+            Msg::TakeOver(t) => self.take_over = t,
             Msg::Devices => self.settings_rev += 1,
-            Msg::Link(url) => route_link(
-                &self.svc(),
-                &url,
-                &self.screen,
-                &self.set(Msg::LinkConfirm),
-                &self.set(|()| Msg::Reload),
-            ),
+            Msg::Link(url) => {
+                let reload = self.set(|()| Msg::Reload);
+                // The question stands before the next message: a controller's opens the console.
+                if let Some(step) = route_link(&self.svc(), &url, &self.screen, &reload) {
+                    self.link_confirm = Some(step);
+                }
+            }
             Msg::LinkConfirm(p) => self.link_confirm = p,
             Msg::Pads(n) => {
                 // Controller-optimized UI, on each change of the count. While a connect, a
@@ -840,9 +852,15 @@ impl Component for Shell {
             Screen::Connecting => {
                 connect::connecting_page(pal, &self.ctx, &svc.set_screen, &self.status)
             }
-            Screen::RequestAccess => {
-                component::<connect::WaitingPage>("waiting", svc.clone()).into()
-            }
+            Screen::RequestAccess { code } => component::<connect::WaitingPage>(
+                "waiting",
+                connect::WaitingProps {
+                    svc: svc.clone(),
+                    code: code.clone(),
+                    status: self.status.clone(),
+                },
+            )
+            .into(),
             Screen::Waking => connect::waking_page(pal, &self.ctx, &svc.set_screen),
             Screen::WakeParked => {
                 connect::wake_parked_page(pal, &self.ctx, &svc.set_screen, &svc.set_status)
@@ -920,6 +938,7 @@ impl Component for Shell {
                                     &self.set(Msg::Unlock),
                                     sheet,
                                 ),
+                                profiles::take_over_slot(&self.take_over, &self.set(Msg::TakeOver)),
                             ))
                             // One dialog per view: the link's rides the root.
                             .content_dialog(update::dialog(self)),
@@ -1049,9 +1068,9 @@ impl Shell {
             self.shelf_games = Arc::default();
             return;
         };
-        let other = self.library.shelf != shelf.key;
+        let other = (&self.library.shelf, &self.library.profile) != (&shelf.key, &shelf.profile);
         if other {
-            // Another shelf: what was hidden, asked or open belongs to the one before.
+            // Another shelf or profile: what was hidden, asked or open belongs to the one before.
             self.hide = library::HideUi::default();
             self.end_game = library::EndGameUi::default();
             self.details = None;
@@ -1132,6 +1151,8 @@ impl Shell {
                         dial_link(&svc, req.clone(), *wake, &reload)
                     }
                     Some(LinkStep::Join(req)) => {
+                        // This device joins one host at a time, so another wait ends here.
+                        svc.ctx.shared.end_wait();
                         let (ss, st) = (&svc.set_screen, &svc.set_status);
                         connect::initiate(&svc.ctx, req.clone(), false, ss, st)
                     }
@@ -1169,6 +1190,26 @@ fn forward_links(set_link: AsyncSetState<String>) {
 }
 
 impl Shared {
+    /// Withdraw the connect that waits: its request for access, its wake and its session child.
+    pub(crate) fn end_wait(&self) {
+        if let Some(c) = self.cancel.lock().unwrap().as_ref() {
+            c.store(true, Ordering::SeqCst);
+        }
+        let session = self.session.lock().unwrap();
+        if session.is_running() {
+            session.kill();
+        }
+    }
+
+    /// `req`'s invite is the one the last connect joins with.
+    fn joining(&self, req: &ConnectRequest) -> bool {
+        let target = self.target.lock().unwrap();
+        match (&target.host.invite, &req.host.invite) {
+            (Some(held), Some(link)) => held.same_invite(link),
+            _ => false,
+        }
+    }
+
     /// The session child's stats window, or `None` as a session starts: the status page shows
     /// it. The child reports once a second.
     pub(crate) fn show_stats(&self, stats: Option<punktfunk_core::hud::StatsSnapshot>) {
@@ -1307,14 +1348,15 @@ fn probe_saved_hosts(
 
 /// Route an arriving link by [`orchestrate::link_step`], which holds every rule a link keeps.
 /// This end makes the call a tile click makes, so a link gets the tile's wake, trust and error
-/// handling. `reload` reads the shelf again after a title starts on this device.
+/// handling. `reload` reads the shelf again after a title starts on this device. The shell comes
+/// to the front first: what a link asks or refuses is said in its window, not in the browser.
 fn route_link(
     svc: &Svc,
     url: &str,
     screen_now: &Screen,
-    set_link_confirm: &AsyncSetState<Option<Box<LinkStep>>>,
     reload: &AsyncSetState<()>,
-) {
+) -> Option<Box<LinkStep>> {
+    crate::shell_window::raise();
     let (ctx, set_screen, set_status) = (&svc.ctx, &svc.set_screen, &svc.set_status);
     let hold = |msg: String| {
         tracing::info!(%msg, "deep link refused");
@@ -1322,14 +1364,28 @@ fn route_link(
     };
     let refuse = |msg: String| {
         hold(msg);
-        set_screen.call(Screen::Home);
+        if !rules::waits(screen_now) {
+            set_screen.call(Screen::Home);
+        }
     };
-    // A link never preempts a session, and only this layer knows one is running.
-    let running = ctx.shared.session.lock().unwrap().is_running();
+    // A link never preempts a session, and only this layer knows one is running. The console
+    // covers this window, so it is asked to leave, and the link comes back once it has.
+    let session = ctx.shared.session.lock().unwrap().clone();
+    let running = session.is_running();
+    let console = running && ctx.shared.browse.load(Ordering::SeqCst);
+    if console && ctx.shared.link_held.lock().unwrap().hold(&session, url) {
+        return None;
+    }
     let link = match rules::gate_link(url, screen_now, running) {
         LinkGate::Plan(l) => l,
-        LinkGate::Refuse(msg) => return refuse(msg),
-        LinkGate::Hold(msg) => return hold(msg),
+        LinkGate::Refuse(msg) => {
+            refuse(msg);
+            return None;
+        }
+        LinkGate::Hold(msg) => {
+            hold(msg);
+            return None;
+        }
     };
     let settings = ctx.settings.lock().unwrap().clone();
     let (known, presets) = (KnownHosts::load(), PresetsFile::load());
@@ -1337,8 +1393,10 @@ fn route_link(
         Ok(LinkStep::Connect { req, wake, confirm }) if confirm.is_none() => {
             dial_link(svc, req, wake, reload)
         }
+        // The link opened again, as a way back to the app: the wait on screen goes on.
+        Ok(LinkStep::Join(req)) if running && ctx.shared.joining(&req) => {}
         Ok(step @ (LinkStep::Connect { .. } | LinkStep::Join(_))) => {
-            set_link_confirm.call(Some(Box::new(step)))
+            return Some(Box::new(step));
         }
         Ok(LinkStep::Pair(req)) => {
             set_status.call(client::link_unpaired_host(&req.host.name));
@@ -1354,6 +1412,7 @@ fn route_link(
         Ok(LinkStep::Unsupported(route)) => refuse(client::link_route_unsupported(route.as_str())),
         Err(e) => refuse(e.message()),
     }
+    None
 }
 
 /// Starts a link's connect as a tile click does, so a link gets the tile's wake, trust and error

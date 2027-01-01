@@ -7,10 +7,11 @@
 use crate::send_pacing::Turns;
 use punktfunk_core::abr::frame_rule::{Decision, Stage, Why, LEAST_BUDGET};
 use punktfunk_core::abr::record::Sent;
+use punktfunk_core::quic::v2::report::Arrival;
 use punktfunk_core::quic::{RateLine, RateReason};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -18,10 +19,13 @@ use tokio::sync::watch;
 pub(crate) struct Decided {
     /// `ask << 32 | pace`, both kbps. Zero for one that is not known yet.
     rates: AtomicU64,
-    /// When the opening train left.
-    train: OnceLock<Instant>,
-    /// Video may leave: the rule knows the link, or its wait for the opening train is over.
+    /// When the last train left: the opening one, or the one after a pause.
+    train: Mutex<Option<Instant>>,
+    /// Video may leave: the rule knows the link, or its wait for the train is over.
     opened: AtomicBool,
+    /// A train is due after a pause, and the rule was not told of it yet. What it decides
+    /// meanwhile rests on the link from before the pause.
+    train_due: AtomicBool,
     /// `sent << 32 | arrived`: packets of the frames whose fate is known, both counts wrapping.
     packets: AtomicU64,
     /// The most bytes of a frame one turn covers.
@@ -31,6 +35,8 @@ pub(crate) struct Decided {
     /// Another session shares the path now.
     shared: AtomicBool,
     line: watch::Sender<Option<RateLine>>,
+    /// The client's adapter holds a frame's last packets ([`HeldTails`]).
+    tails_held: AtomicBool,
     /// The longest pause inside each frame that the client reported, microseconds.
     #[cfg(test)]
     pub(crate) pauses_us: std::sync::Mutex<Vec<u32>>,
@@ -40,13 +46,15 @@ impl Default for Decided {
     fn default() -> Decided {
         Decided {
             rates: AtomicU64::new(0),
-            train: OnceLock::new(),
+            train: Mutex::new(None),
             opened: AtomicBool::new(false),
+            train_due: AtomicBool::new(false),
             packets: AtomicU64::new(0),
             turn_bytes: AtomicUsize::new(0),
             turns: OnceLock::new(),
             shared: AtomicBool::new(false),
             line: watch::channel(None).0,
+            tails_held: AtomicBool::new(false),
             #[cfg(test)]
             pauses_us: Default::default(),
         }
@@ -67,17 +75,41 @@ impl Decided {
         (pace > 0).then_some(pace)
     }
 
-    pub(crate) fn train_left(&self, at: Instant) {
-        let _ = self.train.set(at);
+    /// Every frame is followed by a packet that frees its last ones
+    /// ([`punktfunk_core::session::Session::follow_frame`]).
+    pub(crate) fn tails_held(&self) -> bool {
+        self.tails_held.load(Ordering::Relaxed)
     }
 
-    /// When the opening train left. `None` before, and for good if it could not be sent.
+    pub(super) fn mark_tails_held(&self) {
+        self.tails_held.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn train_left(&self, at: Instant) {
+        *self.train.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+    }
+
+    /// When the last train left. `None` before the opening one, and for good if that could not
+    /// be sent.
     pub(crate) fn train_out(&self) -> Option<Instant> {
-        self.train.get().copied()
+        *self.train.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Another train leaves about now, and no video until the rule has decided on its report.
+    pub(crate) fn measure_again(&self) {
+        self.train_due.store(true, Ordering::Release);
+        self.train_left(Instant::now());
+    }
+
+    /// The rule was told of a train, so the video waits for what it decides next. The thread that
+    /// steps the rule calls this, so no decision from before the train opens the video after it.
+    pub(super) fn train_told(&self) {
+        self.opened.store(false, Ordering::Release);
+        self.train_due.store(false, Ordering::Release);
     }
 
     pub(crate) fn opened(&self) -> bool {
-        self.opened.load(Ordering::Acquire)
+        !self.train_due.load(Ordering::Acquire) && self.opened.load(Ordering::Acquire)
     }
 
     /// The rate in force and what sets it, each time either changes.
@@ -179,6 +211,71 @@ const REBUILD_EVERY: Duration = Duration::from_millis(1500);
 /// the running rate is over the whole link and its queue grows with every frame.
 pub(crate) fn rebuild_due(from: u32, to: u32, since: Duration) -> bool {
     since >= REBUILD_EVERY || u64::from(to) * 10 < u64::from(from) * 7
+}
+
+/// Frames with held last packets ([`HeldTails`]) that turn the following packet on, and the
+/// client time they must fall within. A stall of the link passes for one a few times a minute.
+const HELD_TAILS: usize = 8;
+const HELD_WITHIN_US: u64 = 60_000_000;
+/// How far from due the next frame may arrive. A frame behind a stall of the link is later.
+const DUE_WITHIN_US: u64 = 700;
+/// Frames whose send time is kept for their reports.
+const SENT_TIMES: usize = 64;
+
+/// Whether the client's adapter holds a frame's last packets until a later packet arrives,
+/// read off its frame reports. Such a frame's last read is the next frame's first, after a
+/// pause of half the time between the two frames or more, and the next frame arrives as far
+/// behind it as it left.
+pub(super) struct HeldTails {
+    /// Index of each of the newest frames, and when it had left, the host's clock.
+    sent_us: [Option<(u32, u64)>; SENT_TIMES],
+    last: Option<Arrival>,
+    /// When the last packets of the newest such frames were freed, the client's clock.
+    freed_us: VecDeque<u64>,
+}
+
+impl Default for HeldTails {
+    fn default() -> HeldTails {
+        HeldTails {
+            sent_us: [None; SENT_TIMES],
+            last: None,
+            freed_us: VecDeque::new(),
+        }
+    }
+}
+
+impl HeldTails {
+    pub(super) fn sent(&mut self, index: u32, at_us: u64) {
+        self.sent_us[index as usize % SENT_TIMES] = Some((index, at_us));
+    }
+
+    fn sent_at(&self, index: u32) -> Option<u64> {
+        let (of, at_us) = self.sent_us[index as usize % SENT_TIMES]?;
+        (of == index).then_some(at_us)
+    }
+
+    /// One frame's report. `true` with the one that makes [`HELD_TAILS`] in time.
+    pub(super) fn note(&mut self, a: &Arrival) -> bool {
+        let before = self.last.replace(*a);
+        let freed = before.and_then(|b| {
+            let (first, next) = (b.first_read_us?, a.first_read_us?);
+            let apart = next.checked_sub(first)?;
+            let due = self.sent_at(a.index)?.checked_sub(self.sent_at(b.index)?)?;
+            let follows = b.index.wrapping_add(1) == a.index;
+            let together = first + u64::from(b.span_us?) == next;
+            let paused = u64::from(b.longest_gap_us?) * 2 >= apart;
+            let on_time = apart.abs_diff(due) <= DUE_WITHIN_US;
+            (follows && together && paused && on_time).then_some(next)
+        });
+        let Some(at) = freed else {
+            return false;
+        };
+        self.freed_us.push_back(at);
+        if self.freed_us.len() > HELD_TAILS {
+            self.freed_us.pop_front();
+        }
+        self.freed_us.len() == HELD_TAILS && at.saturating_sub(self.freed_us[0]) <= HELD_WITHIN_US
+    }
 }
 
 /// How far back an encoder's overshoot counts.
@@ -287,6 +384,48 @@ fn code(d: &Decision, fixed: bool) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Frames leave 6.9 ms apart. A frame with held last packets ends in the next frame's first
+    /// read after a 6 ms pause, and that frame is on time. Behind a stall of the link the next
+    /// frame is late.
+    #[test]
+    fn eight_held_tails_in_a_minute_turn_the_following_packet_on() {
+        const APART: u64 = 6_900;
+        let frame = |index: u32, late_us: u64, span_us, gap_us| Arrival {
+            index,
+            first_read_us: Some(u64::from(index) * APART + late_us),
+            span_us: Some(span_us),
+            longest_gap_us: Some(gap_us),
+            ..Default::default()
+        };
+        let run = |held_every: u32, stalled_every: u32| {
+            let mut tails = HeldTails::default();
+            (0..20_000u32).find(|&index| {
+                tails.sent(index, 1_000_000 + u64::from(index) * APART);
+                let a = if index % held_every == 0 {
+                    frame(index, 0, APART as u32, 6_000)
+                } else if index % stalled_every == 5 {
+                    frame(index, 0, 20_000, 19_000)
+                } else if index % stalled_every == 6 {
+                    frame(index, 20_000 - APART, 100, 0)
+                } else {
+                    frame(index, 0, 300, 100)
+                };
+                tails.note(&a)
+            })
+        };
+        assert_eq!(
+            run(100, 3_000),
+            Some(701),
+            "the report after the eighth held frame"
+        );
+        assert_eq!(
+            run(3_000, 10),
+            None,
+            "stalls, and seven frames with held last packets"
+        );
+        assert_eq!(run(1_500, 30_000), None, "one every ten seconds");
+    }
 
     /// 20 Mbit/s at 60 Hz, as the encoder is asked for it.
     fn decision(why: Why, stage: Stage) -> Decision {

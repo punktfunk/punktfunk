@@ -113,7 +113,7 @@ fn listed(json: &serde_json::Value) -> Vec<(String, bool)> {
         .collect()
 }
 
-fn row<'a>(json: &'a serde_json::Value, title: &str) -> &'a serde_json::Value {
+pub(super) fn row<'a>(json: &'a serde_json::Value, title: &str) -> &'a serde_json::Value {
     json.get("items")
         .unwrap_or(json)
         .as_array()
@@ -859,6 +859,10 @@ async fn the_box_refuses_a_title_it_does_not_list_by_its_library() {
         let why = crate::library::launch_refusal(&view, id).0;
         assert_eq!(why, "launch_title_not_in_library", "{id}");
     }
+    // The owner's own title, which this host lists and can't start.
+    let owner = crate::library::View::here();
+    let why = crate::library::launch_refusal(&owner, "custom:p1").0;
+    assert_eq!(why, "launch_title_not_on_desktop");
 }
 
 /// A seat lists the owner's Steam shortcut only once the seat service put it into that seat's
@@ -889,6 +893,63 @@ async fn a_seat_lists_only_the_shortcuts_its_steam_has() {
     .unwrap();
     assert_eq!(listed(&seat), [true, false]);
     assert_eq!(listed(&crate::library::View::default()), [true, true]);
+}
+
+/// What a plugin on the seat found again of the box's games. A shortcut it found is in that seat's
+/// Steam, so the box's row shows for the profile even where no `library-seat-shortcuts.json` names
+/// it: the owner's host behind a door has none. A title the box keeps to the owner's account shows
+/// as the profile's own, and a source on the box reads that one.
+#[tokio::test]
+async fn a_source_reaches_each_title_a_seat_s_plugin_found_again() {
+    const SHORTCUT: &str = "steam:2803639124";
+    const OWN_SHORTCUT: &str = "own:0123456789ab";
+    const OWN_HEROIC: &str = "own:0123456789ac";
+    let tmp = ConfigDirOverride::new();
+    let game_id = (2_803_639_124u64 << 32) | 0x0200_0000;
+    let rows = serde_json::json!([
+        {"id": "s1", "title": "Tunic", "provider": "steam", "store": "steam",
+         "external_id": "2803639124",
+         "launch": {"kind": "steam_appid", "value": game_id.to_string()}},
+        {"id": "h1", "title": "Fez", "provider": "heroic", "store": "heroic",
+         "external_id": "gog:1", "launch": {"kind": "heroic", "value": "gog:1"}},
+    ]);
+    let start = |i: usize| {
+        let row = serde_json::from_value(rows[i].clone()).unwrap();
+        crate::library::start_key(&row).expect("a plugin's row with a launch")
+    };
+    let own = serde_json::json!([
+        {"id": OWN_SHORTCUT, "title": "Tunic", "start": start(0)},
+        {"id": OWN_HEROIC, "title": "Fez", "start": start(1)},
+    ]);
+    let library = serde_json::json!({"entries": rows});
+    std::fs::write(tmp.path().join("library.json"), library.to_string()).unwrap();
+    let app = test_app(profiles_state(tmp.path(), profiles()), None);
+    assert!(listed(&box_lists(&app, SEAT_P).await).is_empty());
+    let path = format!("/api/v1/library/own?as={SEAT_P}");
+    let (s, j) = send(&app, json_req(Method::PUT, &path, own)).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{j}");
+
+    let json = box_lists(&app, SEAT_P).await;
+    assert_eq!(listed(&json).len(), 2, "{json}");
+    assert_eq!(row(&json, "Tunic")["id"], SHORTCUT);
+    assert_eq!(row(&json, "Fez")["id"], OWN_HEROIC);
+
+    for (id, total) in [(SHORTCUT, 1), (OWN_HEROIC, 1), (OWN_SHORTCUT, 0)] {
+        let one = format!("/api/v1/library/page?id={id}&limit=1");
+        let (_, page) = send(&app, with_bearer(get_req(&one), "plugin-secret")).await;
+        assert_eq!(page["total"], total, "{id}: {page}");
+    }
+    let rated = |id: &str| serde_json::json!({"id": id, "meta": {"age_ratings": ["PEGI 7"]}});
+    let found = serde_json::json!({"matching": "search",
+        "entries": [rated(SHORTCUT), rated(OWN_HEROIC)]});
+    let push = json_req(Method::PUT, "/api/v1/library/metadata/igdb", found);
+    let (s, j) = send(&app, push).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    let json = box_lists(&app, SEAT_P).await;
+    for title in ["Tunic", "Fez"] {
+        let ratings = &row(&json, title)["age_ratings"];
+        assert_eq!(*ratings, serde_json::json!(["PEGI 7"]), "{title}");
+    }
 }
 
 /// The box's answers for [`SEAT_P`], then the seat's half of the test in a child.
@@ -954,16 +1015,92 @@ fn run_seat_child(
 }
 
 /// The box's answer to [`SEAT_P`]'s seat for `?as=`, read the way a client reads it.
-async fn box_lists(app: &Router, profile: &str) -> serde_json::Value {
+pub(super) async fn box_lists(app: &Router, profile: &str) -> serde_json::Value {
     let (s, json) = send(app, get_req(&format!("/api/v1/library?as={profile}"))).await;
     assert_eq!(s, StatusCode::OK, "{json}");
     json
 }
 
+/// A plugin on the box reads each profile's own titles beside the box's, and what a source finds
+/// for one fills it in that profile's view. The result sits in the profile's layer, which no
+/// other seat reads. Nobody else lists the title.
+#[tokio::test]
+async fn a_source_fills_a_profile_s_own_titles() {
+    const DOOM: &str = "own:0123456789ab";
+    let tmp = ConfigDirOverride::new();
+    write_fixture(tmp.path());
+    let app = test_app(profiles_state(tmp.path(), profiles()), None);
+    let own = serde_json::json!([
+        {"id": DOOM, "title": "Doom", "ids": {"steam": "2280"}, "developer": "Own"},
+        {"id": "own:0123456789ac", "title": "Hidden here"},
+    ]);
+    let path = format!("/api/v1/library/own?as={SEAT_P}");
+    let (s, j) = send(&app, json_req(Method::PUT, &path, own)).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{j}");
+    let hide = format!("/api/v1/library/hidden/own:0123456789ac?as={SEAT_P}");
+    let body = serde_json::json!({"hidden": true});
+    let (s, j) = send(&app, json_req(Method::PUT, &hide, body)).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+
+    let plugin = |path: &str| with_bearer(get_req(path), "plugin-secret");
+    let (s, json) = send(&app, plugin("/api/v1/library")).await;
+    assert_eq!(s, StatusCode::OK, "{json}");
+    assert_eq!(row(&json, "Doom")["ids"]["steam"], "2280");
+    let titles = listed(&json);
+    assert!(titles.iter().any(|(t, _)| t == "Portal"));
+    assert!(!titles.iter().any(|(t, _)| t == "Hidden here"));
+    let one = format!("/api/v1/library/page?id={DOOM}&limit=1");
+    let (_, page) = send(&app, plugin(&one)).await;
+    assert_eq!(page["items"][0]["id"], DOOM, "{page}");
+    let (_, page) = send(&app, get_req(&one)).await;
+    assert_eq!(page["total"], 0, "the operator's list is the box's");
+
+    let push = |entries: serde_json::Value| {
+        let body = serde_json::json!({"matching": "search", "entries": entries});
+        json_req(Method::PUT, "/api/v1/library/metadata/igdb", body)
+    };
+    let found = serde_json::json!([
+        {"id": DOOM, "meta": {"developer": "id", "publisher": "id", "age_ratings": ["PEGI 16"]},
+         "art": {"portrait": "https://cdn.example/doom.png"}},
+        {"id": "own:ffffffffffff", "meta": {"publisher": "Nobody's"}},
+        {"id": "steam:70", "meta": {"publisher": "Valve"}},
+    ]);
+    let (s, j) = send(&app, push(found.clone())).await;
+    assert_eq!((s, &j["entries"]), (StatusCode::OK, &2.into()), "{j}");
+    let json = box_lists(&app, SEAT_P).await;
+    let doom = row(&json, "Doom");
+    assert_eq!(doom["publisher"], "id");
+    assert_eq!(doom["age_ratings"], serde_json::json!(["PEGI 16"]));
+    assert_eq!(doom["developer"], "Own", "its own value stays");
+    assert_eq!(doom["filled"]["portrait"], "igdb");
+    let shared = tmp.path().join("library-metadata/igdb.json");
+    assert!(!std::fs::read_to_string(shared).unwrap().contains("own:"));
+    let layer = tmp.path().join(format!("library-profiles/{SEAT_P}"));
+    let theirs = std::fs::read_to_string(layer.join("own-metadata.json")).unwrap();
+    assert!(theirs.contains(DOOM) && !theirs.contains("own:ffffffffffff"));
+    let (_, sources) = send(&app, get_req("/api/v1/library/metadata")).await;
+    assert_eq!(sources[0]["entries"], 2, "{sources}");
+
+    // A push without the title empties it again, and so does the source's removal.
+    let publisher = || async {
+        let json = box_lists(&app, SEAT_P).await;
+        row(&json, "Doom").get("publisher").cloned()
+    };
+    send(&app, push(serde_json::json!([]))).await;
+    assert_eq!(publisher().await, None);
+    send(&app, push(found)).await;
+    assert_eq!(publisher().await, Some("id".into()));
+    let gone = axum::http::Request::delete("/api/v1/library/metadata/igdb")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&app, gone).await.1["removed"], true);
+    assert_eq!(publisher().await, None);
+}
+
 /// [`SEAT_P`]'s seat host keeps a game with a command of its own: it lists and starts it, and
-/// tells the box its name and picture alone. The box, handed that answer, lists the row for the
-/// profile and starts none of it. On a person's own account the console adds no such game. The
-/// seat's half runs in a child, as the role is process environment.
+/// tells the box its name, details and picture, never its recipe. The box, handed that answer,
+/// lists the row for the profile and starts none of it. On a person's own account the console
+/// adds no such game. The seat's half runs in a child, as the role is process environment.
 #[tokio::test]
 async fn a_seat_host_keeps_its_own_titles_and_the_box_lists_their_names() {
     let Some(out) = std::env::var_os(CHILD) else {
@@ -1014,6 +1151,7 @@ async fn a_seat_host_keeps_its_own_titles_and_the_box_lists_their_names() {
     // Its own writes land; a row of the box's stays refused.
     let path = format!("/api/v1/library/custom/{id}");
     let renamed = serde_json::json!({"title": "Doom II", "platform": "PC",
+        "publisher": "id", "age_ratings": ["PEGI 16"],
         "launch": {"kind": "command", "value": "gzdoom -iwad doom2.wad"},
         "art": {"hero": "https://cdn.example/doom.jpg"}});
     let (s, j) = send(&app, json_req(Method::PUT, &path, renamed)).await;
@@ -1046,9 +1184,25 @@ async fn a_seat_host_keeps_its_own_titles_and_the_box_lists_their_names() {
     let (s, own) = send(&app, get_req("/api/v1/library/own")).await;
     assert_eq!(s, StatusCode::OK, "{own}");
     let want = serde_json::json!([{"id": id, "title": "Doom II", "platform": "PC",
+        "publisher": "id", "age_ratings": ["PEGI 16"],
         "art": {"hero": "https://cdn.example/doom.jpg"}}]);
     assert_eq!(own, want);
     std::fs::write(&out, own.to_string()).unwrap();
+}
+
+/// The box tells a seat's host how a download goes that a launch there waits for. The plugin's
+/// titles stay the box's to write.
+#[tokio::test]
+async fn a_seat_host_takes_a_download_report_and_no_title() {
+    let app = test_app_on(test_state(), None, true);
+    let titles = "/api/v1/library/provider/epic";
+    let (s, j) = send(&app, json_req(Method::PUT, titles, serde_json::json!([]))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{j}");
+    assert_eq!(j["code"], "seat_library_read_only");
+    let report = serde_json::json!({"downloads": []});
+    let put = json_req(Method::PUT, &format!("{titles}/downloads"), report);
+    let (s, j) = send(&app, put).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
 }
 
 /// The box's half of `a_seat_host_keeps_its_own_titles_and_the_box_lists_their_names`.
@@ -1111,7 +1265,10 @@ async fn run_own_titles() {
     let path = format!("/api/v1/library?as={SEAT_P}");
     let (s, json) = get_cert(&device, &path, "deadbeefcafe").await;
     assert_eq!(s, StatusCode::OK, "{json}");
-    assert_eq!(row(&json, "Doom II")["own"], true);
+    let doom = row(&json, "Doom II");
+    assert_eq!(doom["own"], true);
+    assert_eq!(doom["publisher"], "id");
+    assert_eq!(doom["age_ratings"], serde_json::json!(["PEGI 16"]));
 
     // Garbage, and a profile with no seat of its own, leave the stored titles as they were.
     let file = tmp

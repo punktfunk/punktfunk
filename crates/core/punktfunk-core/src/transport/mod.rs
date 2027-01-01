@@ -68,6 +68,10 @@ pub trait Transport: Send + Sync {
         self.send_batch(packets)
     }
 
+    /// Host: one small packet behind a frame that the client's reader drops. Some Wi-Fi
+    /// adapters hand a frame's last packets up only when a later packet arrives.
+    fn follow_frame(&self) {}
+
     fn recv(&self) -> std::io::Result<Option<Vec<u8>>>;
 
     /// The next received datagrams in the buffer they arrived in, owned; `None` = none

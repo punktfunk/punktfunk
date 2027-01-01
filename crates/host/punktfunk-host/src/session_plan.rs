@@ -138,6 +138,9 @@ pub struct SessionPlan {
     /// wedge on multi-slice frames). Applied to every encoder this plan opens so slicing cannot
     /// change shape across a rebuild.
     pub slices: u32,
+    /// The client's decoder keeps one reference picture: a Moonlight client that cannot
+    /// invalidate references. Every encoder this plan opens gets it.
+    pub single_reference: bool,
     /// The session streams a host monitor, not a display of its own: the device's screen as the
     /// handshake resolved it. Set only through [`Self::mirroring`], which picks the capture.
     pub mirrored: bool,
@@ -146,6 +149,9 @@ pub struct SessionPlan {
     pub rgb_full_range: crate::encode::RgbFullRange,
     /// The colours the client asked to get at studio range. Read through [`Self::full_range`].
     pub studio_asked: StudioAsk,
+    /// The minimum QP of every encoder this plan opens. Off unless the host decides an Automatic
+    /// rate, and in VR.
+    pub min_qp: crate::encode::MinQp,
 }
 
 /// The colours whose full range the client's display shows as studio, so it asked for studio:
@@ -304,7 +310,10 @@ impl SessionPlan {
             gamescope_cursor: false,
             sdr10_native: false,
             slices,
+            // A caller that knows the client's decoder sets it.
+            single_reference: false,
             mirrored: false,
+            min_qp: crate::encode::MinQp::Off,
         }
     }
 
@@ -1271,7 +1280,9 @@ pub(crate) fn open_session_encoder_with(
                     chroma: plan.chroma,
                     cursor_blend: plan.cursor_blend,
                     slices: plan.slices,
+                    single_reference: plan.single_reference,
                     full_range: plan.full_range(hdr, bit_depth),
+                    min_qp: plan.min_qp,
                 },
             )
         })?;
@@ -1749,9 +1760,11 @@ pub(crate) mod tests {
             gamescope_cursor: false,
             sdr10_native: false,
             slices,
+            single_reference: false,
             mirrored: false,
             rgb_full_range: crate::encode::RgbFullRange::BOTH,
             studio_asked: crate::session_plan::StudioAsk::default(),
+            min_qp: crate::encode::MinQp::Off,
         }
     }
 
@@ -1814,7 +1827,9 @@ pub(crate) mod tests {
                 chroma: plan.chroma,
                 cursor_blend: true,
                 slices: plan.slices,
+                single_reference: plan.single_reference,
                 full_range: plan.full_range(plan.hdr, bit_depth),
+                min_qp: plan.min_qp,
             }
         };
         let encoder = crate::encode::resolve();
@@ -1843,11 +1858,12 @@ pub(crate) mod tests {
             assert!(reframe.is_full());
             asked
         };
-        let native = plan(
+        let mut native = plan(
             crate::encode::ChromaFormat::Yuv444,
             true,
             crate::session_plan::DEFAULT_SLICES,
         );
+        native.min_qp = crate::encode::MinQp::At(20);
         let asked = open(&native, 120, |f| u64::from(f.out.0 * f.out.1), 10);
         assert_eq!(asked, [want(&native, 120, 64 * 32, 10)]);
         let gamestream = plan(crate::encode::ChromaFormat::Yuv420, false, 4);
@@ -2040,6 +2056,7 @@ pub(crate) mod tests {
             Compositor::Niri,
             Compositor::Umbriel,
             Compositor::Mango,
+            Compositor::Aqueous,
         ] {
             assert!(compositor_embeds_pointer(c));
             assert!(!cursor_blend_for(

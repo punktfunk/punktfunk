@@ -1,5 +1,5 @@
-//! What the ring's editor looks like: the ring on a card, as it stands over a stream, and the rows
-//! under it. On a screen too low for both the rows stand beside it.
+//! What the ring's editor looks like: the rows, and beside them the ring on a card as it stands over a
+//! stream. On a screen that is not wide the ring goes over the rows.
 
 use super::{lines, Line, Msg, RingEditorScreen, RING, SLOTS};
 use crate::glyphs::{button_name, HintKey};
@@ -7,17 +7,17 @@ use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
 use crate::ring::{opens, Dial, Discs, Edit, Slots, LABEL_H};
 use crate::screens::Ctx;
-use crate::theme::{corner, fill, focus_halo, stroke, Fonts, Frame};
-use crate::view::kit::{Blurb, List, Picker};
+use crate::theme::{corner, space, surface, Fonts, Frame, Tone, Type, Width};
+use crate::view::kit::{page_edge, ListPage, Picker, RowCards};
 use crate::view::{prelude::*, Drawn};
-use crate::widgets::{RowSpec, ROW_MAX_W};
+use crate::widgets::RowSpec;
 use pf_client_core::menu_nav::MenuDir;
 use pf_client_core::overlay_actions::{
     catalogue, chord_chip, CatalogueGroup, OverlayConfig, SlotId,
 };
 use pf_client_core::ring::{RingFacts, RING_RADIUS, SLOT_DIAMETER};
 use pf_l10n::{client as c, console as con};
-use skia_safe::{Canvas, RRect, Rect};
+use skia_safe::{Canvas, Rect};
 
 /// The card's height, design units: the ring from its top slot to its label, and air.
 const STAGE_PAD: f64 = 16.0;
@@ -26,16 +26,6 @@ const RING_BELOW: f64 = (RING_RADIUS + SLOT_DIAMETER + LABEL_H) as f64;
 const STAGE_H: f64 = STAGE_PAD + RING_ABOVE + RING_BELOW + STAGE_PAD;
 /// The least width of the card: the ring's, and air.
 const RING_W: f64 = 2.0 * RING_ABOVE + 24.0;
-/// The words over the card, with the air under them.
-const CAPTION_H: f64 = 46.0;
-/// The card's outline: lighter than another card's edge, as the ring on it is the picture.
-const STAGE_EDGE: f32 = 0.14;
-/// The rows keep this much height under the ring, and this much width beside it.
-const LIST_MIN: f64 = 140.0;
-const LIST_BESIDE: f64 = 420.0;
-/// The air between the card and the rows under it or beside it.
-const UNDER_AIR: f64 = 10.0;
-const BESIDE_AIR: f64 = 8.0;
 /// Over all of what it stands in.
 const OVER: Pin = Pin {
     x: Align::Fill,
@@ -43,36 +33,11 @@ const OVER: Pin = Pin {
     air: 0.0,
 };
 
-/// Where the card stands, design units, and the scale of the ring on it.
-pub(super) struct Plan {
-    beside: bool,
-    left: f64,
-    width: f64,
-    pub(super) fit: f64,
-}
-
-impl Plan {
-    /// In a room of `size` with a screen's margin of `edge`. Under the ring the rows leave it less
-    /// than three quarters of its size on a low screen: there they go beside it.
-    pub(super) fn of((w, h): (f64, f64), edge: f64) -> Plan {
-        let below = (h - CAPTION_H - LIST_MIN) / STAGE_H;
-        if below < 0.75 && w >= RING_W + LIST_BESIDE {
-            let fit = ((h - CAPTION_H) / STAGE_H).clamp(0.35, 1.0);
-            return Plan {
-                beside: true,
-                left: edge,
-                width: RING_W * fit,
-                fit,
-            };
-        }
-        let width = ROW_MAX_W.min(w - 48.0);
-        Plan {
-            beside: false,
-            left: (w - width) / 2.0,
-            width,
-            fit: below.min(width / RING_W).clamp(0.35, 1.0),
-        }
-    }
+/// The scale of the ring on a card this wide, on a page this high: the whole card shows at once.
+pub(super) fn fit(wide: f64, high: f64) -> f64 {
+    ((high - space::CARD_GAP) / STAGE_H)
+        .min(wide / RING_W)
+        .clamp(0.35, 1.0)
 }
 
 #[component]
@@ -94,18 +59,11 @@ pub(crate) fn View(
     picker: Option<(Vec<CatalogueGroup>, String)>,
 ) -> Element {
     let mut room = use_signal(|| (0.0, 0.0));
-    let mut inside = use_signal(|| 0.0);
-    let Plan {
-        beside,
-        left,
-        width,
-        fit,
-    } = Plan::of(room(), (room().0 - inside()) / 2.0);
-    let height = STAGE_H * fit;
-    let (above, before) = match beside {
-        true => (0.0, left + width + BESIDE_AIR),
-        false => (height + UNDER_AIR, 0.0),
-    };
+    let wide = Width::of(room().0) == Width::Wide;
+    // On a page with no column beside the rows it is as wide as they are.
+    let inside = room().0 - 2.0 * page_edge(room().0);
+    let fit = fit(if wide { RING_W } else { inside }, room().1);
+    let width = if wide { RING_W * fit } else { inside };
     let (still, carries) = (discs.still, discs.edit.is_some_and(|e| e.carried.is_some()));
     let touch = move |e: Event<Touched>| {
         let at = e.data();
@@ -119,6 +77,45 @@ pub(crate) fn View(
             _ => {}
         }
     };
+    let ring = rsx! {
+        column { width, height: STAGE_H * fit,
+            // A press beside the slots gives the ring focus and picks none of them.
+            paint {
+                id: RING,
+                pin: OVER,
+                focusable: corner::CARD,
+                flush: true,
+                autofocus: true,
+                label: label.clone(),
+                painter: Painted::new(Plate),
+                onfocus: |_| send(Msg::On(None)),
+                onmove: |e: Event<MenuDir>| send(Msg::Turn(*e.data())),
+                onactivate: |_| send(Msg::Slot),
+                onpress: |e: Event<()>| e.prevent_default(),
+                onsecondary: |_| send(Msg::Lift),
+            }
+            column { pin: OVER, cut: corner::CARD, enter: opens(still),
+                Dial {
+                    discs,
+                    lit,
+                    label: label.clone(),
+                    at: (width / 2.0, (STAGE_PAD + RING_ABOVE) * fit),
+                    fit,
+                    ontouch: touch,
+                }
+            }
+        }
+    };
+    let aside = wide.then(|| {
+        let ring = ring.clone();
+        rsx! {
+            row { fill: true,
+                column { grow: true }
+                {ring}
+                column { grow: true }
+            }
+        }
+    });
     rsx! {
         column {
             fill: true,
@@ -127,61 +124,24 @@ pub(crate) fn View(
             onroom: move |e: Event<(f64, f64)>| room.set(*e.data()),
             onsector: |e: Event<Option<u8>>| send(Msg::Stick(*e.data())),
             onback: move |_| if on && lifted { send(Msg::PutDown) },
-            column { fill: true, edge: true,
-                onroom: move |e: Event<(f64, f64)>| inside.set(e.data().0),
-            }
-            paint {
-                id: RING,
-                focusable: 0.0,
-                bare: true,
-                onfocus: |_| send(Msg::On(None)),
-                onmove: |e: Event<MenuDir>| send(Msg::Turn(*e.data())),
-                onactivate: |_| send(Msg::Slot),
-                onsecondary: |_| send(Msg::Lift),
-            }
-            column { pin: OVER, Blurb { words } }
-            column { height: CAPTION_H }
-            row { fill: true, grow: true, least: 0.0,
-                column { width: before }
-                column { grow: true, least: 0.0,
-                    column { height: above }
-                    column {
-                        fill: true,
-                        grow: true,
-                        least: 0.0,
-                        onmove: move |e: Event<MenuDir>| match *e.data() {
-                            MenuDir::Up if up => send(Msg::Leave(MenuDir::Up)),
-                            MenuDir::Down if down => send(Msg::Leave(MenuDir::Down)),
-                            _ => {}
-                        },
-                        List {
-                            rows,
-                            onpick: |i| send(Msg::Choose(i)),
-                            onadjust: |(_, by)| {
-                                send(Msg::Leave(if by < 0 { MenuDir::Left } else { MenuDir::Right }));
-                            },
-                            onfocus: |i| send(Msg::On(Some(i))),
-                        }
-                    }
+            onmove: move |e: Event<MenuDir>| match *e.data() {
+                MenuDir::Up if up => send(Msg::Leave(MenuDir::Up)),
+                MenuDir::Down if down => send(Msg::Leave(MenuDir::Down)),
+                // The ring is there.
+                MenuDir::Right if wide && !on => send(Msg::Leave(MenuDir::Up)),
+                dir @ (MenuDir::Left | MenuDir::Right) if !on => send(Msg::Leave(dir)),
+                _ => {}
+            },
+            ListPage { aside,
+                text { style: Type::BODY, tone: Tone::SECOND, "{words}" }
+                if !wide {
+                    {ring}
                 }
-            }
-            column { pin: OVER,
-                column { height: CAPTION_H }
-                row {
-                    column { width: left }
-                    column { width, height,
-                        paint { pin: OVER, painter: Painted::new(Card { on }) }
-                        column { pin: OVER, cut: corner::CARD, enter: opens(still),
-                            Dial {
-                                discs,
-                                lit,
-                                label,
-                                at: (width / 2.0, (STAGE_PAD + RING_ABOVE) * fit),
-                                fit,
-                                ontouch: touch,
-                            }
-                        }
-                    }
+                RowCards {
+                    rows,
+                    waits: true,
+                    onpick: |i| send(Msg::Choose(i)),
+                    onfocus: |i| send(Msg::On(Some(i))),
                 }
             }
             if let Some((groups, current)) = picker {
@@ -198,23 +158,15 @@ pub(crate) fn View(
 
 /// The card that the ring stands on.
 #[derive(PartialEq)]
-struct Card {
-    on: bool,
-}
+struct Plate;
 
-impl Painter for Card {
+impl Painter for Plate {
     fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
         (0.0, 0.0)
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let (k, r) = (k as f32, corner::CARD as f32);
-        let card = RRect::new_rect_xy(rect, r * k, r * k);
-        canvas.draw_rrect(card, &fill(ui.card_face(0.20)));
-        canvas.draw_rrect(card, &stroke(ui.fg(STAGE_EDGE), k));
-        if self.on {
-            focus_halo(canvas, ui, rect, r, k, 1.0);
-        }
+        surface::rest(canvas, ui, rect, corner::CARD, k);
     }
 }
 

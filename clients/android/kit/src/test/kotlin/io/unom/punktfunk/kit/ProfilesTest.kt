@@ -113,4 +113,50 @@ class ProfilesTest {
         assertEquals(SeatGate.Wake, seatGate(row("none")))
         assertEquals(SeatGate.Wait(null), seatGate(row("password", "starting")))
     }
+
+    /** The five profiles every app's takeover rule is judged on. */
+    @Test
+    fun aProfileInUseAsksOnlyWhereTheHostSaysItMayBeTaken() {
+        val rows = ListedProfile.parseList(
+            """[
+             {"id":"kid","display_name":"Kid","seat":{"state":"occupied","port":9778,"occupant":"iPad",
+               "in_use":{"by":"device","last_used_s":720,"may_take":true}}},
+             {"id":"kid","display_name":"Kid","seat":{"state":"occupied","port":9778,
+               "in_use":{"by":"device","last_used_s":null,"may_take":true}}},
+             {"id":"kid","display_name":"Kid","seat":{"state":"occupied","port":9778,"occupant":"iPad",
+               "in_use":{"by":"device","last_used_s":30,"may_take":false}}},
+             {"id":"ben","display_name":"Ben","unlock":"key","seat":{"state":"ready","port":9779,
+               "in_use":{"by":"desk","last_used_s":null,"may_take":true}}},
+             {"id":"ben","display_name":"Ben","unlock":"key","seat":{"state":"ready","port":9779,
+               "in_use":{"by":"desk","last_used_s":null,"may_take":false}}}
+            ]""",
+        )!!
+        val atDesk = say(R.string.profile_at_desk)
+        val desk = say(R.string.profile_take_desk_body, "Ben")
+        assertEquals(
+            listOf(
+                Takeover(say(R.string.profile_take_over_body, "iPad", "Kid"), say(R.string.profile_last_used_minutes, 12L)),
+                Takeover(say(R.string.profile_take_over_body_unnamed, "Kid")),
+                Takeover(lastUsed = say(R.string.profile_last_used_just_now)),
+                Takeover(desk),
+                Takeover(),
+            ),
+            rows.map(::takeover),
+        )
+        assertEquals(listOf(atDesk, atDesk), rows.takeLast(2).map { it.note() })
+        assertEquals(say(R.string.profile_in_use_by, "iPad"), rows[0].note())
+    }
+
+    @Test
+    fun theLastUsedLineStepsUpAtAnHourAndADayAndAnUnknownUserAsksNothing() {
+        fun of(by: String, s: Long) = takeover(
+            ListedProfile(id = "k", seat = Seat(inUse = InUse(by, s, mayTake = true))),
+        )
+        assertEquals(say(R.string.profile_last_used_minutes, 1L), of("device", 60).lastUsed)
+        assertEquals(say(R.string.profile_last_used_minutes, 59L), of("device", 3_599).lastUsed)
+        assertEquals(say(R.string.profile_last_used_hours, 1L), of("device", 3_600).lastUsed)
+        assertEquals(say(R.string.profile_last_used_days, 1L), of("device", 86_400).lastUsed)
+        assertEquals(null, of("robot", 60).question)
+        assertEquals(Takeover(), takeover(ListedProfile(id = "old", seat = Seat(SeatState.OCCUPIED))))
+    }
 }

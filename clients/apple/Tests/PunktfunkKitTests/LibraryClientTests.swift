@@ -131,6 +131,40 @@ final class LibraryClientTests: XCTestCase {
         }
     }
 
+    /// `clients/shared/play-number-vectors.json`, which Rust and Kotlin replay too: nobody has
+    /// the totals, and a person their own numbers, none on a title they never launched.
+    func testATitleHasThePlayNumbersOfWhoAsked() async throws {
+        let doc = try SharedVector.load("play-number-vectors.json")
+        for list in ["library", "hidden_list"] {
+            let cases = try XCTUnwrap(doc[list] as? [[String: Any]])
+            XCTAssertFalse(cases.isEmpty)
+            for c in cases {
+                let name = c["name"] as? String ?? ""
+                let pick = c["pick"] as? String
+                let host = c["host"] as? [String: [String: Any]] ?? [:]
+                let get = { (path: String) async throws -> HTTPResponse in
+                    guard let answer = host[path], let status = answer["status"] as? Int else {
+                        return HTTPResponse(status: 404, body: Data())
+                    }
+                    let body = try JSONSerialization.data(withJSONObject: answer["body"] as Any)
+                    return HTTPResponse(status: status, body: body)
+                }
+                let games = list == "library"
+                    ? try await LibraryClient.catalog(as: pick, get).games
+                    : try await HideForMe.fetchHidden(profile: XCTUnwrap(pick), get)
+                let expect = try JSONSerialization.data(withJSONObject: c["expect"] as Any)
+                let want = try JSONDecoder().decode([String: GameStats?].self, from: expect)
+                // The stored catalog keeps the numbers that were shown.
+                let stored = try JSONDecoder().decode(
+                    [GameEntry].self, from: JSONEncoder().encode(games))
+                for games in [games, stored] {
+                    let shown = Dictionary(uniqueKeysWithValues: games.map { ($0.id, $0.stats) })
+                    XCTAssertEqual(shown, want, name)
+                }
+            }
+        }
+    }
+
     func testACursorIsEncodedIntoThePagePath() {
         XCTAssertEqual(LibraryClient.pagePath(cursor: nil), "/api/v1/library/page?limit=200")
         XCTAssertEqual(
@@ -360,48 +394,96 @@ final class LibraryClientTests: XCTestCase {
     func testMgmtTargetNamesWhatIsMissing() {
         let unpaired = StoredHost(name: "Desk", address: "192.168.1.70")
         let identity = ClientIdentity(certPEM: "", keyPEM: "")
-        XCTAssertEqual(MgmtTarget.make(host: unpaired, identity: nil).failure, .identity)
-        XCTAssertEqual(MgmtTarget.make(host: unpaired, identity: identity).failure, .pairing("Desk"))
+        func missing(_ host: StoredHost, _ pq: ClientIdentity?) -> MgmtTargetMissing? {
+            MgmtTarget.make(host: host, identity: identity, pqIdentity: pq).failure
+        }
+        XCTAssertEqual(missing(unpaired, nil), .identity)
+        XCTAssertEqual(missing(unpaired, identity), .pairing("Desk"))
         var paired = unpaired
         paired.pinnedSHA256 = Data(repeating: 1, count: 32)
-        XCTAssertEqual(MgmtTarget.make(host: paired, identity: identity).failure, .keychain)
+        XCTAssertEqual(missing(paired, nil), .identity, "the P-256 identity makes no call")
+        XCTAssertEqual(missing(paired, identity), .keychain)
     }
 
-    /// A call goes out as the P-256 identity to the host's name until the host's ML-DSA-87 pin is
-    /// saved, and as the ML-DSA-87 identity to that pin from then on, confirmed or not. What the
-    /// device and the art cache are keyed by does not move with it.
-    func testMgmtTargetFollowsTheHostsPinRollover() throws {
+    /// Every call goes out as the ML-DSA-87 identity, to the host's ML-DSA-87 pin, or to its name
+    /// while there is none. What the art cache is keyed by is the name either way.
+    func testMgmtTargetIsThisDevicesMLDSA87Identity() throws {
         let p256 = try generateIdentity()
         let pq = try generateIdentityMLDSA87()
         let name = Data(repeating: 1, count: 32)
         let held = Data(repeating: 2, count: 32)
         var host = StoredHost(name: "Desk", address: "192.168.1.70", pinnedSHA256: name)
-        func target(_ pq: ClientIdentity?) throws -> MgmtTarget {
-            try MgmtTarget.make(host: host, identity: p256, pqIdentity: pq).get()
+        func target(_ identity: ClientIdentity? = p256) throws -> MgmtTarget {
+            let target = try MgmtTarget.make(host: host, identity: identity, pqIdentity: pq).get()
+            XCTAssertEqual([target.certPEM, target.keyPEM], [pq.certPEM, pq.keyPEM])
+            XCTAssertEqual(target.name, name)
+            return target
         }
         let art = URL(string: "/api/v1/library/art/steam:570/portrait")!
 
-        let before = try target(pq)
-        XCTAssertEqual([before.pin, before.name], [name, name])
-        XCTAssertEqual(before.certPEM, p256.certPEM)
-        XCTAssertEqual(before.keyPEM, p256.keyPEM)
-
-        host.pqPin = PQPin(sha256: held, confirmed: false)
-        XCTAssertEqual(try target(pq).pin, held, "the host may have moved before this device heard")
-        XCTAssertEqual(try target(nil).pin, name, "no ML-DSA-87 identity to make the call as")
-
-        host.pqPin = PQPin(sha256: held, confirmed: true)
-        let after = try target(pq)
-        XCTAssertEqual(after.pin, held)
-        XCTAssertEqual(after.certPEM, pq.certPEM)
-        XCTAssertEqual(after.keyPEM, pq.keyPEM)
-        XCTAssertEqual(after.name, name)
-        XCTAssertEqual(after.device, p256.fingerprint)
+        let before = try target()
+        XCTAssertEqual(before.pin, name)
+        for confirmed in [false, true] {
+            host.pqPin = PQPin(sha256: held, confirmed: confirmed)
+            XCTAssertEqual(try target().pin, held)
+        }
+        let after = try target()
         XCTAssertEqual(
             LibraryArtLoader(after).memoryKey(for: art), LibraryArtLoader(before).memoryKey(for: art))
 
-        let noIdentity = try target(nil)
-        XCTAssertEqual([noIdentity.pin, noIdentity.name], [name, name])
+        // The names a host may list this device under, the older one first.
+        XCTAssertEqual(after.devices, [p256.fingerprint, pq.fingerprint])
+        XCTAssertEqual(try target(nil).devices, [pq.fingerprint])
+    }
+
+    /// Neither port gets past a host that is another one, has moved or is too old. Which sentence
+    /// a wrong certificate gets depends on the pin it was held to.
+    func testAVerdictOnTheHostEndsTheCall() throws {
+        let pq = try generateIdentityMLDSA87()
+        var host = StoredHost(
+            name: "Desk", address: "192.168.1.70", pinnedSHA256: Data(repeating: 1, count: 32))
+        func verdict(_ error: Error) throws -> LibraryError? {
+            LibraryClient.verdict(
+                error, from: try MgmtTarget.make(host: host, identity: nil, pqIdentity: pq).get())
+        }
+        func text(_ error: Error) throws -> String? { try verdict(error)?.errorDescription }
+
+        let again = try XCTUnwrap(verdict(MgmtTransportError.pinMismatch))
+        XCTAssertTrue(again.pairsAgain)
+        XCTAssertEqual(LibraryLoad.failure(again), String(localized: L10n.rejectPairAgain))
+        let old = try XCTUnwrap(verdict(MgmtTransportError.hostNeedsUpdate))
+        XCTAssertFalse(old.pairsAgain)
+        XCTAssertEqual(LibraryLoad.failure(old), String(localized: L10n.rejectHostNeedsUpdate))
+
+        host.pqPin = PQPin(sha256: Data(repeating: 2, count: 32), confirmed: true)
+        XCTAssertEqual(
+            try text(MgmtTransportError.pinMismatch), String(localized: L10n.errorMgmtPinMismatch))
+        XCTAssertNil(try verdict(MgmtTransportError.timedOut))
+        XCTAssertNil(try verdict(CancellationError()))
+    }
+
+    /// A host lists a device under one of its two names and refuses the other with a bare 403.
+    func testAPickIsWrittenUnderTheNameTheHostListsThisDeviceBy() async throws {
+        let (p256, pq) = (Data([1]), Data([2]))
+        func write(_ answers: [Data: (Int, String)]) async throws -> (asked: [Data], status: Int) {
+            var asked: [Data] = []
+            let answer = try await LibraryClient.underOwnName([p256, pq]) { device in
+                asked.append(device)
+                let (status, body) = answers[device] ?? (403, "{}")
+                return HTTPResponse(status: status, body: Data(body.utf8))
+            }
+            return (asked, answer.status)
+        }
+        var out = try await write([p256: (204, "")])
+        XCTAssertEqual(out.asked, [p256])
+        out = try await write([pq: (204, "")])
+        XCTAssertEqual(out.asked, [p256, pq])
+        XCTAssertEqual(out.status, 204)
+        out = try await write([:])
+        XCTAssertEqual(out.status, 403)
+        // The host knows this device and doesn't let it pick.
+        out = try await write([p256: (403, #"{"code":"screen_choice_not_granted"}"#)])
+        XCTAssertEqual(out.asked, [p256])
     }
 
     func testARefusedWakeReadsAsTheHostsSentence() {

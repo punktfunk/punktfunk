@@ -162,8 +162,8 @@ pub(crate) struct NativeClient {
     #[schema(example = "android")]
     platform: Option<String>,
     /// The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A
-    /// device on `p256` moves off it on its next connect from an app or page of 0.49 or newer;
-    /// one that has not moved by 1.0.0 pairs again. Always sent; a host before 0.49 sends none.
+    /// host of 1.0 or newer refuses a device on `p256`, which pairs again. Always sent; a host
+    /// before 0.49 sends none.
     // `value_type`: a client that decodes strictly still reads an id a newer host adds.
     #[schema(value_type = String, required = false, example = "mldsa87")]
     key_algorithm: crate::https::KeyAlgorithm,
@@ -171,7 +171,7 @@ pub(crate) struct NativeClient {
 
 /// The algorithm of the key `c`'s device proves itself with: the one it last proved, else
 /// ML-DSA-87 once it holds a pin, else P-256, which every device paired before 0.49 holds.
-fn key_algorithm(c: &PairedClient) -> crate::https::KeyAlgorithm {
+pub(super) fn key_algorithm(c: &PairedClient) -> crate::https::KeyAlgorithm {
     use crate::https::KeyAlgorithm;
     let proved = c.key_algorithm.as_deref().and_then(KeyAlgorithm::from_id);
     proved.unwrap_or(match c.pin {
@@ -465,11 +465,8 @@ pub(crate) async fn unpair_native_client(
                     "unpair: live native session(s) stopped"
                 );
             }
-            // The overlay is keyed by fingerprint, and a fingerprint is a
-            // certificate — but a device re-paired after a key rotation is a
-            // different device to the operator, and inheriting settings made for
-            // the old one is a surprise. Drop them with the pairing.
-            crate::mgmt::display::forget_display_overlay(&fingerprint);
+            // A device paired again starts with no display settings of its own.
+            super::display::forget_overlays(&st, vec![fingerprint.clone()]);
             tracing::info!(fingerprint, "management API: native client unpaired");
             StatusCode::NO_CONTENT.into_response()
         }
@@ -581,6 +578,7 @@ pub(crate) async fn update_native_client_access(
                     until_disconnect: access.until_disconnect,
                     invite: current.invite,
                     invite_over: current.invite_over,
+                    invited: current.invited,
                     preferred_pad_slot: current.preferred_pad_slot,
                     origin: current.origin,
                     last_seen_unix: current.last_seen_unix,
@@ -637,10 +635,8 @@ pub(crate) async fn unpair_all_native_clients(State(st): State<Arc<MgmtState>>) 
             if stopped > 0 {
                 tracing::info!(stopped, "unpair-all: live native session(s) stopped");
             }
-            for fp in &removed {
-                crate::mgmt::display::forget_display_overlay(fp);
-            }
             let unpaired = removed.len() as u32;
+            super::display::forget_overlays(&st, removed);
             tracing::info!(unpaired, "management API: all native clients unpaired");
             Json(UnpairAllResult { unpaired }).into_response()
         }

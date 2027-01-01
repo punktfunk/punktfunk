@@ -116,6 +116,7 @@ on:
       - 'scripts/punktfunk-modules.conf'
       - 'scripts/punktfunk-scripting.service'
       - 'scripts/punktfunk-scripting-seat@.service'
+      - 'scripts/punktfunk-seat-desk@.service'
       - 'scripts/punktfunk-web-init.service'
       - 'scripts/punktfunk-web.service'
       - 'scripts/web-init.sh'
@@ -127,6 +128,7 @@ on:
       - 'scripts/ci/ensure-sccache.sh'
       - 'scripts/ci/gitea-release.sh'
       - 'scripts/ci/pf-version.sh'
+      - 'ci/skia-binaries.sh'
       - 'scripts/ci/retry.sh'
       - 'scripts/alsa-ucm2/**'
       - 'ci/bun.env'
@@ -192,6 +194,8 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_HOME: /usr/local/cargo
+      # Prebuilt Skia from disk, never github.com; see ci/skia-binaries.sh.
+      SKIA_BINARIES_URL: file:///opt/skia-binaries/skia-binaries-{key}.tar.gz
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -199,6 +203,9 @@ jobs:
       # images; this heals the job while the running :latest predates the bake.
       - name: sccache (no-op once the image bakes it)
         run: sh scripts/ci/ensure-sccache.sh
+
+      - name: Prebuilt Skia
+        run: sh ci/skia-binaries.sh x86_64-unknown-linux-gnu
 
       # rpmbuild + git archive need the checkout trusted.
       - name: Prep
@@ -239,6 +246,7 @@ jobs:
       # Windows is compiled here. The key family is deb.yml's: for one Cargo.lock both lanes
       # hold the same downloads, so one entry serves both.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: |
             /usr/local/cargo/registry
@@ -279,6 +287,7 @@ jobs:
       - name: Cache the built web console
         id: webconsole
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: web/.output
           key: web-console-linux-bun${{ env.bunver }}-${{ hashFiles('web/**', 'sdk/**', 'l10n/messages/**') }}
@@ -386,19 +395,15 @@ jobs:
           TOKEN: ${{ secrets.REGISTRY_TOKEN }}
         run: |
           # Publish only the main package (skip -debuginfo/-debugsource subpackages).
-          for rpm in dist/*.rpm; do
+          for rpm in $(sh scripts/ci/publish-order.sh dist/*.rpm); do
             case "$rpm" in *debuginfo*|*debugsource*) echo "skip $rpm"; continue;; esac
-            echo "uploading $rpm"
-            # A re-tagged release re-fires this workflow and the rpm registry 409s on duplicate
-            # package versions — delete any prior copy of this exact name/version-release/arch
-            # first (404 on the first publish is fine).
             NAME=$(rpm -qp --qf '%{NAME}' "$rpm" 2>/dev/null)
             VR=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$rpm" 2>/dev/null)
             ARCH=$(rpm -qp --qf '%{ARCH}' "$rpm" 2>/dev/null)
-            curl -fsS -o /dev/null --user "enricobuehler:$TOKEN" -X DELETE \
-              "https://$REGISTRY/api/packages/$OWNER/rpm/$GROUP/package/$NAME/$VR/$ARCH" || true
-            curl -fsS --user "enricobuehler:$TOKEN" --upload-file "$rpm" \
-              "https://$REGISTRY/api/packages/$OWNER/rpm/$GROUP/upload"
+            sh scripts/ci/publish-package.sh \
+              "https://$REGISTRY/api/packages/$OWNER/rpm/$GROUP/package/$NAME/$VR/$ARCH" \
+              "https://$REGISTRY/api/packages/$OWNER/rpm/$GROUP/upload" \
+              "$rpm"
           done
           echo "published to $OWNER/rpm/$GROUP"
 
@@ -412,7 +417,7 @@ jobs:
       # building one. Per-Fedora-major, because the binary is soname-coupled to its base exactly
       # like the RPM is — an f43 build does not start on f44.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: matrix.fedver
+        if: matrix.fedver && !startsWith(github.ref, 'refs/tags/')
         id: gamescope
         with:
           path: gs-cache
@@ -525,11 +530,10 @@ jobs:
             NAME=$(rpm -qp --qf '%{NAME}' "$rpm" 2>/dev/null)
             VR=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$rpm" 2>/dev/null)
             ARCH=$(rpm -qp --qf '%{ARCH}' "$rpm" 2>/dev/null)
-            echo "uploading $rpm"
-            curl -fsS -o /dev/null --user "enricobuehler:$TOKEN" -X DELETE \
-              "https://$REGISTRY/api/packages/$OWNER/rpm/$GROUP/package/$NAME/$VR/$ARCH" || true
-            curl -fsS --user "enricobuehler:$TOKEN" --upload-file "$rpm" \
-              "https://$REGISTRY/api/packages/$OWNER/rpm/$GROUP/upload"
+            sh scripts/ci/publish-package.sh \
+              "https://$REGISTRY/api/packages/$OWNER/rpm/$GROUP/package/$NAME/$VR/$ARCH" \
+              "https://$REGISTRY/api/packages/$OWNER/rpm/$GROUP/upload" \
+              "$rpm"
           done
 
       # The no-layering Bazzite path: wrap the just-built host + web RPMs into a systemd-sysext

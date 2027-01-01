@@ -114,7 +114,7 @@ impl HostInvite {
     }
 
     /// Whether both are one invite: one server and one code there.
-    pub(crate) fn same_invite(&self, other: &HostInvite) -> bool {
+    pub fn same_invite(&self, other: &HostInvite) -> bool {
         (&self.server, self.code) == (&other.server, other.code)
     }
 
@@ -147,47 +147,30 @@ impl HostInvite {
     }
 }
 
-/// The code a friend reads out while the host's operator decides. It is the ML-DSA-87
-/// certificate's: a join presents that one alone, so [`super::device_code`] of the P-256
-/// identity would name a device the operator never sees.
-#[cfg(not(target_family = "wasm"))]
-pub fn invite_device_code() -> Option<String> {
-    let identity = super::load_or_create_pq_identity()
-        .inspect_err(
-            |e| tracing::warn!(error = %format!("{e:#}"), "ML-DSA-87 identity unavailable"),
-        )
-        .ok()?;
-    super::device_code(identity)
-}
-
-/// The code the screen shows while `host`'s operator decides on this device: the one the
-/// operator sees beside the request. `identity` is this device's P-256 pair, which every
-/// connect but a join presents.
-#[cfg(not(target_family = "wasm"))]
-pub fn approval_code(host: &HostTarget, identity: &(String, String)) -> Option<String> {
-    code_for(host, identity, invite_device_code)
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn code_for(
-    host: &HostTarget,
-    identity: &(String, String),
-    invited: impl FnOnce() -> Option<String>,
-) -> Option<String> {
-    match host.invite {
-        Some(_) => invited(),
-        None => super::device_code(identity),
-    }
-}
-
 impl KnownHost {
+    /// This host as one dialed at its own address, when it holds `invite` and was paired there.
+    /// A join proves nothing about an address, so only a P-256 pin makes one good.
+    #[cfg(desktop)]
+    pub(super) fn without(&self, invite: &HostInvite) -> Option<KnownHost> {
+        let own = self.invite.as_ref()?.same_invite(invite);
+        (own && self.dials()).then(|| KnownHost {
+            invite: None,
+            ..self.clone()
+        })
+    }
+
+    /// Whether the record has an address that a pairing proved.
+    fn dials(&self) -> bool {
+        !self.addr.is_empty() && self.p256_pin().is_some()
+    }
+
     /// The host's invite can't be joined any more. A host with an address and a P-256 pin drops
     /// it, so its card dials the address again; any other is marked, and its card asks for a
     /// new invite.
     fn end_invite(&mut self) {
-        match self.addr.is_empty() || self.p256_pin().is_none() {
-            true => self.invite.iter_mut().for_each(|i| i.ended = true),
-            false => self.invite = None,
+        match self.dials() {
+            true => self.invite = None,
+            false => self.invite.iter_mut().for_each(|i| i.ended = true),
         }
     }
 }
@@ -288,20 +271,6 @@ mod tests {
         let pq = hex(&PQ);
         let url = format!("punktfunk://invite/{code}?server=a.example&pq={pq}&name={name}");
         deeplink::parse(&url).unwrap()
-    }
-
-    /// A join presents the ML-DSA-87 certificate and any other connect the P-256 one. The
-    /// operator reads the code of the certificate that came.
-    #[test]
-    fn a_wait_shows_the_code_of_the_certificate_it_presents() {
-        let p256 = punktfunk_core::quic::endpoint::generate_identity().unwrap();
-        let invited = || Some("the join's".to_string());
-        let plain = HostTarget::typed("Desk".into(), "10.0.0.2".into(), 9777);
-        let own = super::super::device_code(&p256);
-        assert!(own.is_some());
-        assert_eq!(code_for(&plain, &p256, invited), own);
-        let join = target(CODE, &KnownHosts::default());
-        assert_eq!(code_for(&join, &p256, invited), invited());
     }
 
     fn target(code: &str, known: &KnownHosts) -> HostTarget {

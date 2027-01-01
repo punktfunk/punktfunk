@@ -8,6 +8,7 @@ import android.hardware.lights.LightsManager
 import android.hardware.lights.LightsRequest
 import android.os.Build
 import android.os.CombinedVibration
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -89,8 +90,9 @@ class GamepadFeedback(
     }
 
     /**
-     * The capture links' sinks ([DsCapture], [DsBluetooth]); the first that owns a pad renders it.
-     * Wired by StreamPeripherals alongside [onHidRaw]; cleared before the poll threads stop.
+     * The capture links' sinks ([DsCapture], [DsBluetooth], [Sc2Capture]); the first that owns a
+     * pad renders it. Wired by StreamPeripherals alongside [onHidRaw]; cleared before the poll
+     * threads stop.
      */
     @Volatile
     var sinks: List<PadFeedbackSink> = emptyList()
@@ -360,7 +362,7 @@ class GamepadFeedback(
         }
         val a = (lo * 0.8 + hi * 0.33).toInt().coerceIn(1, 255)
         runCatching {
-            lv.vibrate(
+            lv.rumble(
                 if (bind.amplitudeControlled) oneShot(a, durationMs)
                 else oneShot(VibrationEffect.DEFAULT_AMPLITUDE, durationMs)
             )
@@ -383,7 +385,7 @@ class GamepadFeedback(
         }
         val a = (lo * 0.8 + hi * 0.33).toInt().coerceIn(1, 255)
         runCatching {
-            v.vibrate(
+            v.rumble(
                 if (v.hasAmplitudeControl()) oneShot(a, durationMs)
                 else oneShot(VibrationEffect.DEFAULT_AMPLITUDE, durationMs)
             )
@@ -547,6 +549,18 @@ fun deviceBodyVibrator(context: Context): Vibrator? {
         context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     }
     return v?.takeIf { it.hasVibrator() }
+}
+
+/**
+ * Plays [effect] as a game's rumble. Android takes a short vibration that names no usage for touch
+ * feedback, and drops it while the player has that off.
+ */
+fun Vibrator.rumble(effect: VibrationEffect) {
+    if (Build.VERSION.SDK_INT >= 33) {
+        vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_MEDIA))
+    } else {
+        vibrate(effect)
+    }
 }
 
 /**

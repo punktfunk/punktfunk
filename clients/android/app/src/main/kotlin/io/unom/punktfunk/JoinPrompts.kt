@@ -1,5 +1,6 @@
 package io.unom.punktfunk
 
+import android.app.Activity
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -75,28 +76,25 @@ private fun JoinPrompt(ask: JoinAsk, onJoin: () -> Unit, onDismiss: () -> Unit) 
 
 /**
  * The host's operator decides: the code they compare, large enough to read out over a call, and
- * sent as text through the system's share sheet.
+ * sent as text through the system's share sheet. Back leads to the app the link was opened from,
+ * where the friend sends the code, and the wait goes on.
  */
 @Composable
-private fun JoinWaitPrompt(code: String?, onCancel: () -> Unit) {
+private fun JoinWaitPrompt(code: String, onCancel: () -> Unit) {
     val context = LocalContext.current
     val share = stringResource(R.string.join_share_code)
     val cancel = stringResource(R.string.common_cancel)
     PunktfunkDialog(
         title = stringResource(R.string.pair_waiting_for_approval),
-        onDismiss = onCancel,
-        actions = buildList {
-            if (code != null) {
-                add(
-                    DialogAction(share, primary = true) {
-                        val text = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code)
-                        // A TV may have nothing that shows a share sheet.
-                        runCatching { context.startActivity(Intent.createChooser(text, null)) }
-                    },
-                )
-            }
-            add(DialogAction(cancel, primary = code == null, onClick = onCancel))
-        },
+        onDismiss = { (context as? Activity)?.moveTaskToBack(true) },
+        actions = listOf(
+            DialogAction(share, primary = true) {
+                val text = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code)
+                // A TV may have nothing that shows a share sheet.
+                runCatching { context.startActivity(Intent.createChooser(text, null)) }
+            },
+            DialogAction(cancel, onClick = onCancel),
+        ),
         dismissOnOutsideTap = false,
     ) {
         Row(
@@ -107,18 +105,16 @@ private fun JoinWaitPrompt(code: String?, onCancel: () -> Unit) {
             PromptText(stringResource(R.string.join_send_code_hint))
         }
         PromptText(stringResource(R.string.join_starts_itself))
-        if (code != null) {
-            val said = stringResource(R.string.pair_device_code, code)
-            SelectionContainer {
-                Text(
-                    code,
-                    Modifier.semantics { contentDescription = said },
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
+        val said = stringResource(R.string.pair_device_code, code)
+        SelectionContainer {
+            Text(
+                code,
+                Modifier.semantics { contentDescription = said },
+                style = MaterialTheme.typography.headlineSmall,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }

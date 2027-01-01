@@ -13,7 +13,7 @@ use crate::audio;
 pub use crate::host_text::launch_refusal;
 use crate::host_text::{launch_notice, start_line};
 use crate::sides::stream::lean_stereo;
-use crate::trust::HostInvite;
+use crate::trust::{self, HostInvite};
 use crate::video::{DecodedFrame, DecodedImage, Decoder};
 use punktfunk_core::client::{ConnectParams, Decoded, Joined, NativeClient};
 use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
@@ -113,6 +113,9 @@ pub struct SessionParams {
     pub vulkan: Option<crate::video::VulkanDecodeDevice>,
     /// Pinned host fingerprint; `None` = trust on first use (caller persists the observed one).
     pub pin: Option<[u8; 32]>,
+    /// The ML-DSA-87 fingerprint in the host's advert, for a host with no record here
+    /// ([`crate::trust::pq_trust`]).
+    pub advert_pq: Option<[u8; 32]>,
     pub identity: (String, String),
     /// Handshake budget. The "request access" path must exceed the host's approval
     /// window — the host parks until Approve (`PENDING_APPROVAL_WAIT`).
@@ -173,6 +176,7 @@ pub struct SessionParams {
     pub present_priority: crate::trust::PresentPriority,
     pub vsync: bool,
     pub allow_vrr: bool,
+    pub upscale: bool,
     /// Enter fullscreen as this stream starts. Never leaves it.
     pub fullscreen: bool,
     /// Stream mode follows the window.
@@ -192,6 +196,9 @@ pub struct SessionParams {
     /// The unlock the next dial sends, taken by it. Clones share the slot, so a re-dial sends
     /// none.
     pub unlock: Arc<std::sync::Mutex<Option<punktfunk_core::quic::v2::msg::ProfileUnlock>>>,
+    /// The dial takes the profile over ([`ConnectParams::take_over`]). Cleared once a session
+    /// connects; clones share it, so a redial of a lost stream takes nothing over.
+    pub take_over: Arc<AtomicBool>,
     /// Set by [`SessionParams::join_through`]: every dial joins the host and names no address.
     pub join: Option<Join>,
 }
@@ -235,14 +242,20 @@ impl Join {
     }
 
     /// `params` as a join to the host its invite pins, on this device's ML-DSA-87 identity. How
-    /// it ended has been told when this returns.
+    /// it ended has been told when this returns. An invite whose host is up without it has ended
+    /// ([`crate::trust::answers_without`]), although its server says only that no host is there.
     pub fn connect(&self, params: ConnectParams) -> Result<NativeClient, PunktfunkError> {
-        let identity = crate::trust::load_or_create_pq_identity().map_err(|e| {
-            tracing::error!(error = %format!("{e:#}"), "ML-DSA-87 identity unavailable");
-            PunktfunkError::InvalidArg("identity")
-        })?;
-        let params = self.lock().dial(identity, params);
-        let connected = NativeClient::connect(params);
+        let invite = self.lock().clone();
+        let params = invite.dial(crate::trust::pq_identity()?, params);
+        let look = || crate::discovery::discover_for(std::time::Duration::from_secs(2));
+        let connected = NativeClient::connect(params).map_err(|e| match e {
+            PunktfunkError::Invite(InviteError::Gone)
+                if trust::answers_without(&trust::KnownHosts::read(), &invite, look) =>
+            {
+                PunktfunkError::Invite(InviteError::Ended)
+            }
+            e => e,
+        });
         match &connected {
             Ok(c) => {
                 if let Some(joined) = &c.joined {
@@ -265,6 +278,8 @@ pub struct Dial {
     pub host: String,
     pub port: u16,
     pub pin: [u8; 32],
+    /// The plan's `host.pq` ([`SessionParams::advert_pq`]).
+    pub advert_pq: Option<[u8; 32]>,
     pub launch: Option<String>,
     /// The profile to play as; `None` names none and the host picks.
     pub profile: Option<String>,
@@ -310,14 +325,8 @@ impl SessionParams {
         dial: Dial,
         probes: Probes,
     ) -> Self {
-        let mut mode = settings.stream_mode(probes.mode, crate::settings::StreamSurface::Window);
-        if let Some(o) = overrides {
-            let max = punktfunk_core::render_scale::max_dimension(&settings.codec);
-            mode = punktfunk_core::game_overrides::fit(mode, probes.mode, o, max);
-        }
-        let view = settings.stream_view(probes.mode).filter(|&(w, h)| {
-            mode.width >= w && mode.height >= h && (mode.width, mode.height) != (w, h)
-        });
+        let window = crate::settings::StreamSurface::Window;
+        let (mode, view) = settings.stream_ask(probes.mode, window, overrides);
         let caps_444 = settings.enable_444 && probes.hevc_444_hardware;
         // The CPU rung is 8-bit: without a hardware 10-bit path the host would
         // build a stream this client tears down.
@@ -372,6 +381,7 @@ impl SessionParams {
             profile: dial.profile,
             vulkan: probes.vulkan,
             pin: Some(dial.pin),
+            advert_pq: dial.advert_pq,
             identity: probes.identity,
             connect_timeout: dial.connect_timeout,
             auto_wake: settings.auto_wake,
@@ -398,6 +408,7 @@ impl SessionParams {
             present_priority: settings.present_priority(),
             vsync: settings.vsync,
             allow_vrr: settings.allow_vrr,
+            upscale: settings.upscale,
             fullscreen: settings.fullscreen_on_stream || settings.fullscreen_always(),
             match_window: settings.match_window,
             render_scale: settings.render_scale,
@@ -406,6 +417,7 @@ impl SessionParams {
             shows_screens: settings.all_screens(),
             prompts_unlock: false,
             unlock: Arc::default(),
+            take_over: Arc::default(),
             join: None,
         }
     }
@@ -456,8 +468,13 @@ pub struct DecodeFacts {
 }
 
 pub enum SessionEvent {
-    /// The host is asking its operator about this device; the dial waits for the answer.
-    AwaitingApproval,
+    /// A fatal `VK_ERROR_DEVICE_LOST` from Vulkan Video decode on the shared presenter device.
+    /// The presenter tears down and rebuilds without Vulkan Video rather than demoting onto the
+    /// dead device.
+    DeviceLost(String),
+    /// The host is asking its operator about this device; the dial waits for the answer. Its
+    /// text is the code the operator sees beside the request.
+    AwaitingApproval(String),
     Connected {
         connector: Arc<NativeClient>,
         mode: Mode,
@@ -604,6 +621,25 @@ impl SessionHandle {
     /// [`SessionEvent::HdrRestart`].
     pub fn ask_hdr(&self, hdr: bool) {
         self.hdr.store(hdr, Ordering::Relaxed);
+    }
+
+    /// Construct a stopped handle with no pump thread, for shell unit tests exercising recovery
+    /// after `end_session` sets `stop` and emits `SessionEvent::DeviceLost`.
+    #[doc(hidden)]
+    pub fn stopped_for_test() -> (SessionHandle, async_channel::Sender<SessionEvent>) {
+        let (ev_tx, events) = async_channel::bounded(4);
+        let (_fr_tx, frames) = async_channel::bounded(1);
+        let handle = SessionHandle {
+            events,
+            frames,
+            stop: Arc::new(AtomicBool::new(true)),
+            mic: MicControl::default(),
+            thread: None,
+            hdr: Arc::new(AtomicBool::new(false)),
+            clipboard_here: Arc::new(AtomicBool::new(false)),
+            lean: Arc::new(AtomicU32::new(0)),
+        };
+        (handle, ev_tx)
     }
 
     /// The HDR asked last, or the connect's: a dial of this stream again connects with it.
@@ -886,101 +922,108 @@ fn dial(
     let name = params.pin;
     // A join brings the host's ML-DSA-87 pin itself.
     let held = name.filter(|_| params.join.is_none());
-    let pq = held.map(|name| crate::trust::pq_trust(&name)).transpose();
-    pq.and_then(|pq| {
-        let p = ConnectParams {
-            compositor: params.compositor,
-            gamepad: params.gamepad,
-            bitrate_kbps: plan.bitrate_kbps,
-            pyrowave_bpp_x100: params.pyrowave_bpp_x100,
-            video_caps: plan.video_caps,
-            audio_channels: params.audio_channels,
-            audio_rate_hz,
-            audio_bits,
-            // Legacy coupling: this client decodes either, and only NDL-class sinks need the other.
-            audio_layout: punktfunk_core::audio::AudioLayout::Legacy,
-            video_fit: params.video_fit,
-            // The audio thread reopens its plane on a packet in a new format.
-            reopens_audio: true,
-            video_codecs: plan.advertised_codecs,
-            preferred_codec: plan.preferred,
-            // Env hatch wins so an A/B run can pin an exact peak (`PUNKTFUNK_CLIENT_PEAK_NITS`).
-            display_hdr: punktfunk_core::client::display_hdr_env_override().or(params.display_hdr),
-            client_caps: plan.client_caps,
-            // Slice-progressive delivery: off — every rung here is fed whole AUs.
-            frame_parts: false,
-            // `Pump::on_frame` rebuilds the decoder on a frame in a new format.
-            rebuilds_decoder: true,
-            // The run loop reads the host's caps again when `caps_seq` moves.
-            follows_caps: true,
-            launch: params.launch.clone(),
-            profile: params.profile.clone(),
-            // Host's trust-store label. `None` knocks as the placeholder "device abcd1234".
-            name: Some(crate::trust::device_name()),
-            pin: params.pin,
-            identity: Some(params.identity.clone()),
-            pq: pq.flatten(),
-            preset: params.preset_id.as_deref().and_then(|id| {
-                punktfunk_core::quic::SessionPreset::new(id, params.preset.as_deref().unwrap_or(""))
-            }),
-            // Session stop flag, so cancel reaches a dial that has not landed. Without
-            // it this parks the pump for the whole budget (`REQUEST_ACCESS_TIMEOUT` on a
-            // request-access connect the host holds pending) and cancel waits for the return.
-            cancel: Some(cancel),
-            screen_wish: params.screen_wish.clone(),
-            screens: params.screens.clone(),
-            shows_screens: params.shows_screens,
-            prompts_unlock: params.prompts_unlock,
-            unlock: params
-                .unlock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take(),
-            on_pending: Some({
-                let ev_tx = ev_tx.clone();
-                Arc::new(move || {
-                    let _ = ev_tx.try_send(SessionEvent::AwaitingApproval);
-                })
-            }),
-            view: params.view,
-            display_mm: params.display_mm,
-            monitor_mm: params.monitor_mm,
-            on_pq_pin: name.map(crate::trust::pq_keep),
-            ..ConnectParams::new(&at.0, at.1, params.mode, params.connect_timeout)
-        };
-        match &params.join {
-            Some(join) => join.connect(p),
-            None => NativeClient::connect(p),
-        }
-    })
-    .inspect(|c| {
-        if let (Some(name), Some(pin)) = (name, c.pq_pin) {
-            crate::trust::keep_pq_pin(&name, pin);
-        }
-    })
-    .map(Arc::new)
-    .map_err(|e| {
-        if let PunktfunkError::Invite(why) = e {
-            tracing::warn!(error = %e, "join failed");
-            let msg = crate::trust::invite_error_message(why).to_string();
-            return SessionEvent::JoinFailed { msg, why };
-        }
-        let trust_rejected = matches!(e, PunktfunkError::Crypto);
-        let refused = match e {
-            PunktfunkError::Rejected(reason, _) => Some(reason),
-            _ => None,
-        };
-        let not_ready = params.not_ready(refused, 0);
-        let msg = dial_message(e);
-        if not_ready {
-            return SessionEvent::HostNotReady(msg);
-        }
-        SessionEvent::Failed {
-            msg,
-            trust_rejected,
-            refused,
-        }
-    })
+    let pq = held.map(|name| crate::trust::pq_trust(&name, params.advert_pq));
+    pq.transpose()
+        .and_then(|pq| {
+            let p = ConnectParams {
+                compositor: params.compositor,
+                gamepad: params.gamepad,
+                bitrate_kbps: plan.bitrate_kbps,
+                pyrowave_bpp_x100: params.pyrowave_bpp_x100,
+                video_caps: plan.video_caps,
+                audio_channels: params.audio_channels,
+                audio_rate_hz,
+                audio_bits,
+                // Legacy coupling: this client decodes either, and only NDL-class sinks need the
+                // other.
+                audio_layout: punktfunk_core::audio::AudioLayout::Legacy,
+                video_fit: params.video_fit,
+                // The audio thread reopens its plane on a packet in a new format.
+                reopens_audio: true,
+                video_codecs: plan.advertised_codecs,
+                preferred_codec: plan.preferred,
+                // Env hatch wins so an A/B run can pin an exact peak (`PUNKTFUNK_CLIENT_PEAK_NITS`).
+                display_hdr: punktfunk_core::client::display_hdr_env_override()
+                    .or(params.display_hdr),
+                client_caps: plan.client_caps,
+                // Slice-progressive delivery: off — every rung here is fed whole AUs.
+                frame_parts: false,
+                // `Pump::on_frame` rebuilds the decoder on a frame in a new format.
+                rebuilds_decoder: true,
+                // The run loop reads the host's caps again when `caps_seq` moves.
+                follows_caps: true,
+                launch: params.launch.clone(),
+                profile: params.profile.clone(),
+                // Host's trust-store label. `None` knocks as the placeholder "device abcd1234".
+                name: Some(crate::trust::device_name()),
+                pin: params.pin,
+                identity: Some(params.identity.clone()),
+                pq,
+                preset: params.preset_id.as_deref().and_then(|id| {
+                    punktfunk_core::quic::SessionPreset::new(
+                        id,
+                        params.preset.as_deref().unwrap_or(""),
+                    )
+                }),
+                // Session stop flag, so cancel reaches a dial that has not landed. Without
+                // it this parks the pump for the whole budget (`REQUEST_ACCESS_TIMEOUT` on a
+                // request-access connect the host holds pending) and cancel waits for the return.
+                cancel: Some(cancel),
+                screen_wish: params.screen_wish.clone(),
+                screens: params.screens.clone(),
+                shows_screens: params.shows_screens,
+                prompts_unlock: params.prompts_unlock,
+                unlock: params
+                    .unlock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take(),
+                take_over: params.take_over.load(Ordering::SeqCst),
+                on_pending: Some({
+                    let ev_tx = ev_tx.clone();
+                    Arc::new(move |code| {
+                        let _ = ev_tx.try_send(SessionEvent::AwaitingApproval(code));
+                    })
+                }),
+                view: params.view,
+                display_mm: params.display_mm,
+                monitor_mm: params.monitor_mm,
+                on_pq_pin: name.map(crate::trust::pq_keep),
+                ..ConnectParams::new(&at.0, at.1, params.mode, params.connect_timeout)
+            };
+            match &params.join {
+                Some(join) => join.connect(p),
+                None => NativeClient::connect(p),
+            }
+        })
+        .inspect(|c| {
+            if let (Some(name), Some(pin)) = (name, c.pq_pin) {
+                crate::trust::keep_pq_pin(&name, pin);
+            }
+        })
+        .map(Arc::new)
+        .map_err(|e| {
+            if let PunktfunkError::Invite(why) = e {
+                tracing::warn!(error = %e, "join failed");
+                let msg = crate::trust::invite_error_message(why).to_string();
+                return SessionEvent::JoinFailed { msg, why };
+            }
+            let trust_rejected = matches!(e, PunktfunkError::Crypto);
+            let refused = match e {
+                PunktfunkError::Rejected(reason, _) => Some(reason),
+                _ => None,
+            };
+            let not_ready = params.not_ready(refused, 0);
+            let msg = dial_message(e);
+            if not_ready {
+                return SessionEvent::HostNotReady(msg);
+            }
+            SessionEvent::Failed {
+                msg,
+                trust_rejected,
+                refused,
+            }
+        })
 }
 
 /// What a closed session says about its end, read from its
@@ -1003,7 +1046,7 @@ pub fn end_message(connector: &NativeClient) -> Option<String> {
 
 /// A failed dial in one sentence for the person. A host that said why it turned the device
 /// away is quoted: "denied on the host" and "timed out" call for different next steps.
-pub(crate) fn dial_message(e: PunktfunkError) -> String {
+pub fn dial_message(e: PunktfunkError) -> String {
     match e {
         PunktfunkError::Invite(why) => crate::trust::invite_error_message(why).to_string(),
         PunktfunkError::Crypto => pf_l10n::client::dial_identity_rejected().to_string(),
@@ -1309,6 +1352,8 @@ fn hw_done_of(image: &DecodedImage) -> HwDone {
 /// join before the presenter's device goes, as for [`SessionHandle::thread`].
 pub struct ScreenDecode {
     pub frames: async_channel::Receiver<DecodedFrame>,
+    /// Set when Vulkan Video decode hit `VK_ERROR_DEVICE_LOST` on this screen's device.
+    pub device_lost: Arc<AtomicBool>,
     pub stop: Arc<AtomicBool>,
     pub thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -1341,6 +1386,8 @@ pub fn start_screen(
     let (frame_tx, frame_rx) = async_channel::bounded(2);
     let stop = Arc::new(AtomicBool::new(false));
     let stop_w = stop.clone();
+    let device_lost = Arc::new(AtomicBool::new(false));
+    let device_lost_w = device_lost.clone();
     let thread = std::thread::Builder::new()
         .name(format!("pf-screen-{screen}"))
         .spawn(move || {
@@ -1351,12 +1398,14 @@ pub fn start_screen(
                 vulkan.as_ref(),
                 &frame_tx,
                 &stop_w,
+                &device_lost_w,
             )
         })
         .map_err(|e| tracing::warn!(error = %e, screen, "screen decode thread did not start"))
         .ok();
     ScreenDecode {
         frames: frame_rx,
+        device_lost,
         stop,
         thread,
     }
@@ -1372,6 +1421,7 @@ fn screen_pump(
     vulkan: Option<&crate::video::VulkanDecodeDevice>,
     frame_tx: &async_channel::Sender<DecodedFrame>,
     stop: &AtomicBool,
+    device_lost: &AtomicBool,
 ) {
     crate::audio_rt::boost_and_log("screen-decode");
     let mut decoder: Option<Decoder> = None;
@@ -1401,11 +1451,22 @@ fn screen_pump(
                     .iter()
                     .find(|s| s.index == screen)
                     .map_or_else(|| connector.mode(), |s| s.mode);
-                decoder = open_decoder_for(&format, mode, pref, vulkan, connector)
-                    .map_err(|e| {
-                        tracing::warn!(error = %format!("{e:#}"), screen, "screen decoder did not open")
-                    })
-                    .ok();
+                decoder = match open_decoder_for(&format, mode, pref, vulkan, connector) {
+                    Ok(dec) => Some(dec),
+                    Err(e) if crate::video::is_vulkan_device_lost(&e) => {
+                        tracing::warn!(
+                            error = %format!("{e:#}"),
+                            screen,
+                            "screen Vulkan Video decode device lost"
+                        );
+                        device_lost.store(true, Ordering::Release);
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %format!("{e:#}"), screen, "screen decoder did not open");
+                        None
+                    }
+                };
             }
             current = decoder.as_ref().map(|_| format);
         }
@@ -1432,6 +1493,15 @@ fn screen_pump(
                 });
             }
             Ok(None) => {}
+            Err(e) if crate::video::is_vulkan_device_lost(&e) => {
+                tracing::warn!(
+                    error = %format!("{e:#}"),
+                    screen,
+                    "screen Vulkan Video decode device lost"
+                );
+                device_lost.store(true, Ordering::Release);
+                return;
+            }
             Err(e) => {
                 tracing::debug!(error = %e, screen, "screen decode error (asking for a keyframe)");
                 connector.request_screen_keyframe(screen);
@@ -1504,6 +1574,7 @@ fn pump(
             return;
         }
     };
+    params.take_over.store(false, Ordering::SeqCst);
     let _ = ev_tx.send_blocking(SessionEvent::Connected {
         connector: connector.clone(),
         mode: connector.mode(),
@@ -1581,6 +1652,8 @@ fn pump(
             ),
             ..Default::default()
         },
+        #[cfg(target_os = "linux")]
+        scan_answered: false,
         window_start: Instant::now(),
         total_frames: 0,
         picture: None,
@@ -1705,6 +1778,9 @@ struct Pump {
     /// Fixture capture of every AU as it reaches `decode_frame` (`au_dump.rs`).
     au_dump: Option<crate::au_dump::AuDump>,
     notices: WindowNotices,
+    /// This session answered a Wi-Fi scan ([`Pump::lock_after_scan`]).
+    #[cfg(target_os = "linux")]
+    scan_answered: bool,
     window_start: Instant,
     total_frames: u64,
     /// The last picture's size: the host may encode smaller than its mode.
@@ -1959,6 +2035,9 @@ impl Pump {
             // references with no reassembler drop. Three in a row ask for an IDR.
             Ok(None) => self.connector.recovery_on_no_output(),
             Err(e) => {
+                if crate::video::is_vulkan_device_lost(&e) {
+                    return self.fall_back(SessionEvent::DeviceLost(format!("{e:#}")));
+                }
                 // Last rung gone for this codec. Feeding more AUs would freeze the
                 // screen forever. End; the terminal event carries the retry.
                 let codec = self.connector.video_format().codec;
@@ -2173,6 +2252,31 @@ impl Pump {
         end_message(&self.connector)
     }
 
+    /// Once the first scan that stalled the stream is over, keep the Wi-Fi on its access point
+    /// so that no further one follows. Once per session: a reconnect that fails costs seconds.
+    #[cfg(target_os = "linux")]
+    fn lock_after_scan(&mut self) {
+        let fresh = crate::wifi_lock::SCAN_FRESH;
+        if self.scan_answered || !self.connector.wifi_scan_just_over(fresh) {
+            return;
+        }
+        self.scan_answered = true;
+        let client = Arc::downgrade(&self.connector);
+        let (host, port) = (self.params.host.clone(), self.params.port);
+        let spawned = std::thread::Builder::new()
+            .name("pf-wifi-lock".into())
+            .spawn(move || {
+                if crate::wifi_lock::after_scan(&host, port) {
+                    if let Some(client) = client.upgrade() {
+                        client.wifi_scans_stopped();
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "wifi lock did not start");
+        }
+    }
+
     /// Close the 1-second window: the notices it owes, then the decode facts. A notice names
     /// the size this device decodes, not the host's mode.
     fn tick_window(&mut self) {
@@ -2182,10 +2286,6 @@ impl Pump {
             .picture
             .map_or(m, |(width, height)| Mode { width, height, ..m });
         let scan_stalled = c.wifi_scan_stalled();
-        #[cfg(target_os = "linux")]
-        if scan_stalled != self.notices.scan_told {
-            crate::wifi_lock::note_stall();
-        }
         for notice in self.notices.tick(
             c.frames_behind(),
             self.total_frames,
@@ -2200,6 +2300,8 @@ impl Pump {
             decoder: self.dec_path,
             health: self.decoder.decode_health(),
         }));
+        #[cfg(target_os = "linux")]
+        self.lock_after_scan();
         if self.pump_start.elapsed() < PQ_PIN_KEEP_WAIT {
             self.keep_pq_pin();
         }
@@ -2235,7 +2337,9 @@ impl Pump {
         };
         // A decode failure ends with `end` empty: its words ride the event.
         let reason = match &last {
-            SessionEvent::CodecFallback { msg, .. } | SessionEvent::HostNotReady(msg) => Some(msg),
+            SessionEvent::CodecFallback { msg, .. }
+            | SessionEvent::HostNotReady(msg)
+            | SessionEvent::DeviceLost(msg) => Some(msg),
             SessionEvent::Ended(r) | SessionEvent::Lost(r) => r.as_ref(),
             _ => None,
         };
@@ -2328,7 +2432,7 @@ impl WindowNotices {
         let (behind, decoded) = (behind - self.behind_seen, decoded - self.decoded_seen);
         self.behind_seen += behind;
         self.decoded_seen += decoded;
-        if scan_stalled != self.scan_told {
+        if scan_stalled > self.scan_told {
             self.scan_told = scan_stalled;
             notices.push(pf_l10n::client::notice_wifi_scan().to_string());
         }
@@ -2379,6 +2483,9 @@ fn decode_end(
     negotiated: punktfunk_core::quic::Codec,
     advertised: u8,
 ) -> SessionEvent {
+    if crate::video::is_vulkan_device_lost(e) {
+        return SessionEvent::DeviceLost(format!("{e:#}"));
+    }
     exhausted(e, negotiated, advertised).unwrap_or_else(|| {
         let codec = negotiated.label();
         tracing::error!(codec, error = %format!("{e:#}"), "video decoder did not start");
@@ -3066,6 +3173,7 @@ mod tests {
         assert_eq!(said, [pf_l10n::client::notice_wifi_scan().to_string()]);
         assert!(said[0].contains("Wi-Fi is scanning"), "{}", said[0]);
         assert!(close(&mut w, 1).is_empty());
+        assert!(close(&mut w, 0).is_empty(), "the scans were stopped");
         assert_eq!(close(&mut w, 2).len(), 1, "the next scan is its own notice");
     }
 
@@ -3096,6 +3204,7 @@ mod tests {
                 host: "10.0.0.9".into(),
                 port: 9777,
                 pin: [9; 32],
+                advert_pq: None,
                 launch: None,
                 profile: None,
                 connect_timeout: Duration::from_secs(5),
@@ -3130,6 +3239,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 9,
             pin: [9; 32],
+            advert_pq: None,
             launch: None,
             profile: None,
             connect_timeout: Duration::from_secs(5),

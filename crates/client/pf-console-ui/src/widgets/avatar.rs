@@ -74,6 +74,38 @@ fn draw_picture(canvas: &Canvas, url: &str, cx: f32, cy: f32, r: f32) -> bool {
     })
 }
 
+/// A profile's face without its letters: its picture, or a circle in its accent and the ink that its
+/// initials take on that.
+pub(crate) fn draw_disc(
+    canvas: &Canvas,
+    ui: &Frame,
+    accent: Option<&str>,
+    picture: Option<&str>,
+    cx: f32,
+    cy: f32,
+    r: f64,
+) -> Option<Color4f> {
+    if picture.is_some_and(|url| draw_picture(canvas, url, cx, cy, r as f32)) {
+        return None;
+    }
+    let bg = (accent.and_then(crate::theme::hex_rgb)).unwrap_or_else(|| ui.accent(1.0));
+    canvas.draw_circle((cx, cy), r as f32, &fill(bg));
+    let luma = crate::theme::luma((f64::from(bg.r), f64::from(bg.g), f64::from(bg.b)));
+    Some(if luma > 0.6 {
+        Color4f::new(0.06, 0.06, 0.09, 1.0)
+    } else {
+        Color4f::new(1.0, 1.0, 1.0, 1.0)
+    })
+}
+
+/// What stands on the face of a profile with this name.
+pub(crate) fn letters(name: &str) -> String {
+    match initials(name) {
+        none if none.is_empty() => "?".into(),
+        letters => letters,
+    }
+}
+
 /// A profile's face in a circle of radius `r` at `cx, cy`: its picture, else its initials on
 /// its accent.
 #[allow(clippy::too_many_arguments)]
@@ -88,23 +120,10 @@ pub(crate) fn draw_face(
     cy: f32,
     r: f64,
 ) {
-    if picture.is_some_and(|url| draw_picture(canvas, url, cx, cy, r as f32)) {
+    let Some(ink) = draw_disc(canvas, ui, accent, picture, cx, cy, r) else {
         return;
-    }
-    let bg = (accent.and_then(crate::theme::hex_rgb)).unwrap_or_else(|| ui.accent(1.0));
-    canvas.draw_circle((cx, cy), r as f32, &fill(bg));
-    let luma = crate::theme::luma((f64::from(bg.r), f64::from(bg.g), f64::from(bg.b)));
-    let ink = if luma > 0.6 {
-        Color4f::new(0.06, 0.06, 0.09, 1.0)
-    } else {
-        Color4f::new(1.0, 1.0, 1.0, 1.0)
     };
-    let letters = initials(name);
-    let letters = if letters.is_empty() {
-        "?".into()
-    } else {
-        letters
-    };
+    let letters = letters(name);
     let size = r * 0.78;
     let tw = f64::from(fonts.measure(&letters, W::Bold, size));
     fonts.draw(

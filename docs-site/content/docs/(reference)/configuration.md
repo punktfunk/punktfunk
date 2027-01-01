@@ -28,7 +28,7 @@ console again, remove the line or the option and restart the host.
 |---|---|---|---|---|
 | GameStream | `PUNKTFUNK_GAMESTREAM` | `on` · `off` | `off` | after a restart |
 | Browser streaming | `PUNKTFUNK_WEBTRANSPORT` | `on` · `off` | `off` | after a restart |
-| New Automatic bitrate | `PUNKTFUNK_HOST_ABR` | `on` · `off` | `off` | next session |
+| New Automatic bitrate | `PUNKTFUNK_HOST_ABR` | `on` · `off` | `on` | next session |
 | Shared clipboard | `PUNKTFUNK_CLIPBOARD` | `off` · `text` · `files` | `off` | next session |
 | Host name | `PUNKTFUNK_HOST_NAME` | text, up to 63 characters | — | after a restart |
 | GameStream encryption | `PUNKTFUNK_GAMESTREAM_ENCRYPT` | `supported` · `video` · `off` · `required` | `supported` | after a restart |
@@ -63,6 +63,7 @@ console again, remove the line or the option and restart the host.
 | DualSense over USB/IP (Linux) | `PUNKTFUNK_DUALSENSE_USBIP` | `on` · `off` | `off` | next session |
 | Game Mode HDR (Linux) | `PUNKTFUNK_GAMESCOPE_HDR` | `on` · `off` | `on` | next session |
 | VR game on the host's screen (Linux) | `PUNKTFUNK_VR_GAME_ON_SCREEN` | `on` · `off` | `off` | at once |
+| Mouse speed (Linux) | `PUNKTFUNK_GAMESCOPE_MOUSE_SPEED` | 10–500 % | `100` | at once |
 | Force managed mode (Linux) | `PUNKTFUNK_GAMESCOPE_MANAGED` | `on` · `off` | `off` | next session |
 | Adaptive sync (Linux) | `PUNKTFUNK_GAMESCOPE_VRR` | `on` · `off` | `on` | next session |
 | SDR brightness (Linux) | `PUNKTFUNK_GAMESCOPE_SDR_NITS` | 1–10000 nits | `203` | next session |
@@ -81,6 +82,7 @@ console again, remove the line or the option and restart the host.
 | Stop an idle seat after (Linux, Windows) | `PUNKTFUNK_SEAT_IDLE_STOP_MIN` | 0–1440 min | `240` | after a restart |
 | End a seat's stream when its game exits (Linux, Windows) | `PUNKTFUNK_SEAT_END_ON_GAME_EXIT` | `on` · `off` | `on` | next session |
 | Highest mode per seat (Linux, Windows) | `PUNKTFUNK_SEAT_MAX_MODE` | text, up to 24 characters | — | next session |
+| Allow profile takeover (Linux, Windows) | `PUNKTFUNK_SEAT_TAKEOVER` | `on` · `off` | `on` | next session |
 | Seats update your games (Linux) | `PUNKTFUNK_SEAT_LIBRARY_WRITABLE` | `on` · `off` | `on` | next session |
 | Players keep their controllers (Windows) | `PUNKTFUNK_SEAT_BACKGROUND_INPUT` | `on` · `off` | `on` | at once |
 | Check for updates | `PUNKTFUNK_UPDATE_CHECK` | `on` · `off` | `on` | at once |
@@ -120,7 +122,7 @@ The settings on **Displays** are separate too. To reset one setting from a termi
 
 | Setting | What to know |
 |---|---|
-| **New Automatic bitrate** | For clients whose bitrate is on **Automatic**. On, the host sets the bitrate from what the app measures. Off, the app asks for the bitrate itself, as [Client settings](/docs/client-settings) describes. It works with Punktfunk apps that support it. An older app keeps the previous Automatic, and Moonlight has **Moonlight adaptive bitrate** instead. |
+| **New Automatic bitrate** | On, the host sets the bitrate from what the app measures. Off, the app asks for the bitrate itself, as before 1.0.0. An older app does that either way. [Bitrate](#bitrate) compares the two. Moonlight has **Moonlight adaptive bitrate** instead. |
 | **Host name** | The name devices show for this host. Leave it empty to use the computer's name. |
 | **GameStream encryption** | **Offer** lets Moonlight choose whether to encrypt video, audio and input. **Video only** offers encryption for the video alone. **Off** offers none. **Require** refuses a client that can't encrypt. |
 | **Moonlight adaptive bitrate** | While Moonlight reports lost packets, the host lowers the bitrate and adds error correction. |
@@ -137,7 +139,7 @@ The settings on **Displays** are separate too. To reset one setting from a termi
 | **Extra resolutions** | More sizes that games and Windows can choose for the virtual display, such as `2560x1440`. A size larger than the stream is skipped, and only the first 16 count. |
 | **Cursor capture** | How the screen capture picks up the mouse pointer. Leave it on `auto` unless the pointer looks wrong in the stream. |
 | **Vulkan encoding** | On, an AMD card encodes HEVC and AV1 through Vulkan Video, and an Intel card encodes AV1 that way. Off, both use VAAPI, which has no AV1. |
-| **Direct capture** | On Sway and other wlroots desktops, Hyprland and niri, the host captures the screen directly. Off, or when that fails, it uses the desktop's screen sharing. Umbriel and mango have no screen sharing, so they can't stream with this off. |
+| **Direct capture** | On Sway and other wlroots desktops, Hyprland and niri, the host captures the screen directly. Off, or when that fails, it uses the desktop's screen sharing. Umbriel and mango have no screen sharing, and the host doesn't use the one Aqueous has, so none of the three can stream with this off. |
 | **On-demand capture** | GNOME 49 and later. The virtual display draws each frame when the stream asks for it, instead of on a timer. |
 | **KWin capture pacing** | KDE Plasma. Turn it on if frames drop while the pointer moves. |
 | **PyroWave quality** | How many bits each pixel gets in a [PyroWave](/docs/pyrowave) stream. A client that sets its own **PyroWave quality** uses that instead. With the client's bitrate on **Automatic**, the stream uses between 0.5 and this value. With a fixed bitrate it always uses this value. |
@@ -226,7 +228,7 @@ session you are in, Game Mode or the desktop, and sets these variables itself on
 
 | Variable | Values | What it does |
 |---|---|---|
-| `PUNKTFUNK_COMPOSITOR` | `kwin` · `mutter` · `gamescope` · `wlroots` · `hyprland` · `niri` · `umbriel` · `mango` (also `kde`, `plasma`, `gnome`, `sway`, `wlr`, `river`, `hypr`, `biri`, `mangowm`, `mangowc`) | Sets the [compositor](/docs/how-it-works#words-used-here) the host works with, instead of the one it finds. The host then stops following the session you are in, so a switch between Game Mode and the desktop ends the stream. Set it only on a computer that always runs the same session. |
+| `PUNKTFUNK_COMPOSITOR` | `kwin` · `mutter` · `gamescope` · `wlroots` · `hyprland` · `niri` · `umbriel` · `mango` · `aqueous` (also `kde`, `plasma`, `gnome`, `sway`, `wlr`, `river`, `hypr`, `biri`, `mangowm`, `mangowc`) | Sets the [compositor](/docs/how-it-works#words-used-here) the host works with, instead of the one it finds. The host then stops following the session you are in, so a switch between Game Mode and the desktop ends the stream. Set it only on a computer that always runs the same session. |
 | `PUNKTFUNK_INPUT_BACKEND` | `libei` · `kwin` · `gamescope` · `wlr` · `wlr-layout` (Umbriel) | How the host sends input to the desktop. It counts only together with `PUNKTFUNK_COMPOSITOR`. Without that, the host picks the way that fits the desktop it finds. An unknown value is ignored. |
 | `PUNKTFUNK_VIDEO_SOURCE` | `virtual` (default) · `portal` | Moonlight only. `portal` streams a monitor you already have instead of a virtual display. Streaming a GNOME 50+ monitor in HDR needs it: [HDR](/docs/hdr#linux--gnome). |
 | `PUNKTFUNK_CAPTURE_MONITOR` | connector name, e.g. `DP-2`; on Windows the display name, e.g. `\\.\DISPLAY1`; on a Mac the display number | Streams this physical monitor instead of a virtual display, whatever the console says. On Linux and macOS, [`punktfunk-host list-monitors`](/docs/host-cli#list-monitors) lists the names. With a name that matches no monitor, a stream doesn't start. See [Stream a real monitor](/docs/stream-a-monitor). |
@@ -374,7 +376,7 @@ starts during the stream, or with PyroWave on the next connect. Moonlight doesn'
 |---|---|---|
 | `PUNKTFUNK_FRAME_DRIVEN` | `1` · `0` | Encodes each frame when it arrives, on by default. `0` encodes at fixed times instead, which adds about half a frame of delay. |
 | `PUNKTFUNK_GSO` | `1` · `0` | Sends several packets with one call to the system (UDP segmentation offload). On by default. When a client keeps losing packets, the host goes back to one packet per call for the rest of that session. `1` keeps it on even then. `0` turns it off, which takes more processor time, and above about 1 Gbps the host may not keep up. |
-| `PUNKTFUNK_DELIVERY` | `auto` · `wake` · `burst` · `capped` · `smooth` | How fast the packets of one frame are sent, whatever the client asks for. Unset, the host sends them at the speed the connection can carry, which the client measures. `wake` starts every frame with a small group of packets and a short gap. `burst` sends each frame as fast as the network port allows. `capped` sends at about 0.8 Gbit/s. `smooth` spreads each frame out at three times its bitrate, which adds a few milliseconds per frame. |
+| `PUNKTFUNK_DELIVERY` | `auto` · `wake` · `burst` · `capped` · `smooth` | How fast the packets of one frame are sent, whatever the client asks for. Unset, the host sends them at the speed the connection can carry, which the client measures. `wake` starts every frame with a small group of packets and a short gap. `burst` sends each frame as fast as the network port allows. `capped` sends at about 0.8 Gbit/s. `smooth` spreads each frame out at three times its bitrate, which adds a few milliseconds per frame. A stream on the [new Automatic](#bitrate) ignores this setting. |
 | `PUNKTFUNK_ACKED_REFS` | `on` · `off` | While packets are lost, the host builds each frame on one the client confirmed it received. A lost frame is then skipped, and the picture stays clean. Unset, this starts when the client reports loss and ends ten seconds after the last report. `on` keeps it on, `off` never uses it. Works with NVENC (H.264 and HEVC), Vulkan Video, VA-API, AMF and QSV. |
 | `PUNKTFUNK_SPLIT_ENCODE` | `0` · `1` · `2` · `3` | Splits each frame between the encoders of an NVIDIA card that has more than one, for very high resolutions and refresh rates. Unset, the host splits from about 4K at 120 Hz. `1` always splits, `2` and `3` split into two or three parts, `0` never splits. |
 | `PUNKTFUNK_NVENC_CLOCK_BOOST` | `1` | Windows, NVIDIA: keeps the graphics card at full speed while someone is connected. A stream alone leaves the card at its idle speed, where each frame takes two to three times as long to encode. Off by default, because it takes about 40 W more on a high-end card. |
@@ -382,7 +384,7 @@ starts during the stream, or with PyroWave on the next connect. Moonlight doesn'
 | `PUNKTFUNK_NVENC_PRESET` | `1` … `7` or `p1` … `p7` (default `1`) | The NVENC preset. A higher one looks better at the same bitrate, but each frame takes longer to encode. That adds delay and can drop frames at 4K or high refresh rates. Leave it at `1` unless the picture looks soft and the graphics card has time to spare. |
 | `PUNKTFUNK_NVENC_SPLIT_ARBITRATE` | `1` | Lets NVENC change the split during a session when the resolution or refresh rate changes. |
 | `PUNKTFUNK_GPU_PRIORITY_CLASS` | `realtime` (default) · `high` · `normal` · `off` | Windows: the priority of capture and encoding on the graphics card while a demanding game runs. `realtime` comes before the game and costs it some frame rate. Try `high` if NVENC freezes while hardware-accelerated GPU scheduling is on and the video memory is nearly full. The virtual display's driver has its own switch, [`PFVD_NO_RT_GPU`](#virtual-display-driver-switches). |
-| `PUNKTFUNK_IDD_ADAPTIVE` | `1` · `0` | Watches whether the encoder keeps up with the frame rate, on by default. While the encoder falls behind, the host does three things. It stops raising the bitrate, except with PyroWave. It pauses Instant Replay if **Pause Instant Replay** is `auto`. On Linux, it gives NVENC, VA-API and Vulkan Video about one frame more time. `0` turns all three off. Moonlight sessions don't use it. |
+| `PUNKTFUNK_IDD_ADAPTIVE` | `1` · `0` | Watches whether the encoder keeps up with the frame rate, on by default. While the encoder falls behind, the host does three things. It stops raising the bitrate of the [previous Automatic](#bitrate), except with PyroWave. It pauses Instant Replay if **Pause Instant Replay** is `auto`. On Linux, it gives NVENC, VA-API and Vulkan Video about one frame more time. `0` turns all three off. Moonlight sessions don't use it. |
 | `PYROWAVE_QUEUE_PRIORITY` | `realtime` (default) · `high` · `off` | [PyroWave](/docs/pyrowave) on Linux hosts: asks the graphics card to encode before it draws the game. On NVIDIA the default is `high`, because `realtime` is slower there. Set `off` if the desktop stutters while you stream. The priority needs `punktfunk-encode-worker`: [GPU scheduling priority](/docs/running-as-a-service#gpu-scheduling-priority). |
 | `PUNKTFUNK_ENCODE_WORKER` | path · `off` | Where the host finds `punktfunk-encode-worker`. The default is the host's own directory, then `PATH`, and the NixOS module sets it. With `off`, PyroWave and the conversion of frames for NVIDIA run in the host itself, at normal priority. |
 | `PUNKTFUNK_SCRIPTING` | path | Where the host finds the plugin runner, `punktfunk-scripting`. Set it when `punktfunk-host plugins add` works but the console says the runner isn't installed. The service's `PATH` can be shorter than your shell's. |
@@ -395,7 +397,7 @@ starts during the stream, or with PyroWave on the next connect. Moonlight doesn'
 | `RUST_LOG` | `info` · `debug` · `trace` | How much the host logs. Windows logs are in `%ProgramData%\punktfunk\logs\`. |
 | `PUNKTFUNK_VIDEO_DROP` | `1`–`90` (percent) | Loses that share of video packets on purpose, to test error correction. Testing only. |
 | `PUNKTFUNK_PACKET_LOG` | directory | Writes a binary file per session with the time every video packet was sent or received. The host and the native clients both read this variable. Testing only: the files grow by up to a few MB per second. |
-| `PUNKTFUNK_ABR_RECORD` | `0` | Keeps no session records. By default the host writes one for every session: when each video frame left and arrived, its size, and every bitrate change. Records hold no address, name or title. They stay on the host and take at most 200 MB per device and 1 GB in all. [`abr-record`](/docs/host-cli#abr-record) prints one. |
+| `PUNKTFUNK_ABR_RECORD` | `0` | Keeps no session records. By default the host writes one for every session: when each video frame left and arrived, its size, how coarsely it was coded if the encoder reports that, and every bitrate change. Records hold no address, name or title. They stay on the host and take at most 200 MB per device and 1 GB in all. [`abr-record`](/docs/host-cli#abr-record) prints one. |
 
 The host also reads debugging variables that this page doesn't list. They change between releases.
 
@@ -420,12 +422,12 @@ An on/off variable here is off at `0`, `false`, `off` or `no` (any case) and on 
 | `PUNKTFUNK_CONFIG_DIR` | path | Where this client keeps its key, saved hosts and settings. The default is `~/.config/punktfunk` (or `$XDG_CONFIG_HOME/punktfunk` where that is set), and `%APPDATA%\punktfunk` on Windows. The Flatpak uses `~/.var/app/io.unom.punktfunk/config/punktfunk`, and copies an older `~/.config/punktfunk` the first time it starts. Only the account that created the key can read it. In a new directory the client has a new key, so pair it with your hosts again. An empty value is ignored. |
 | `PUNKTFUNK_AUDIO_HIRES` | `1` · `48000` · `96000` · `<rate>/<bits>` · `0` | Asks for lossless audio, whatever the client's audio format setting says. `1` is 96 kHz and 24-bit. A rate alone is 24-bit. `48000/16` takes the least data. `0` or an empty value uses Opus, and anything else is ignored. On the host, the same name turns **Lossless audio** on or off. |
 | `PUNKTFUNK_NO_AEC` | `1` | Turns the microphone's echo cancellation off for this run. |
-| `PUNKTFUNK_PRESENT_MODE` | `mailbox` · `fifo` · `immediate` · `fifo_relaxed` | The Vulkan present mode. With V-sync on, the default is `mailbox`, or `fifo` where the driver has no mailbox, such as AMD's on Windows. In fullscreen, `FIFO_LATEST_READY` comes first where the driver offers it. With V-sync off, `immediate` comes first. On Wayland that asks the compositor to show frames that tear. |
+| `PUNKTFUNK_PRESENT_MODE` | `mailbox` · `fifo` · `immediate` · `fifo_relaxed` | The Vulkan present mode. With V-sync on, the default is `mailbox`, or `fifo` where the driver has no mailbox, such as AMD's on Windows. In fullscreen, `FIFO_LATEST_READY` comes first where the driver offers it. With V-sync off, `immediate` comes first, or `mailbox` on Windows with an NVIDIA card, where `immediate` turns HDR off. On Wayland `immediate` asks the compositor to show frames that tear. |
 | `PUNKTFUNK_PRESENTER` | `arrival` | Shows each frame as soon as it is decoded, without frame pacing. For diagnosis. |
 | `PUNKTFUNK_PRESENT_BACKEND` | `d3d11` · `vulkan` | Windows: how the client draws to the screen. Unset uses Vulkan where the GPU's Vulkan driver can show hardware-decoded video, and Direct3D 11 otherwise. Any other value is ignored. |
 | `PUNKTFUNK_VRR_FIFO` | `1` | Follows a variable-refresh screen on a driver that is too old for the newer mode. It adds delay on a screen with a fixed refresh rate. The Detailed [stats overlay](/docs/stats) shows `vrr yes` when it works. |
 | `PUNKTFUNK_VRR_PACE` | `0` | Shows each frame when it arrives. By default the client holds a frame for a moment so that frames are evenly spaced. On a screen with a fixed refresh rate, that can be up to one refresh. Try `0` if *Lowest latency* feels uneven or slow. |
-| `PUNKTFUNK_PACE_TAIL` | `0` | Makes that hold shorter: it covers the usual unevenness, and no longer the frames that came very late. Try it if the client holds frames too long. It has an effect on a variable-refresh screen, or where the driver gives no on-screen time. On a screen with a fixed refresh rate, the client times frames to the refresh. |
+| `PUNKTFUNK_PACE_TAIL` | `0` | Makes that hold shorter under *Smoothness*: it covers the usual unevenness, and no longer the frames that came very late. Try it if the client holds frames too long. It has an effect on a variable-refresh screen, or where the driver gives no on-screen time. On a screen with a fixed refresh rate, the client times frames to the refresh. |
 | `PUNKTFUNK_PRESENT_WAIT2` | `1` | Times frames with the newer `VK_KHR_present_wait2` where the driver's on-screen times aren't in use. Linux turns it on together with them. Elsewhere it is an experiment: with AMD's Windows driver the stream falls below the screen's refresh rate. |
 | `PUNKTFUNK_PRESENT_TIMING` | `0` or `1` | Reads from the driver when each frame reached the screen (`VK_EXT_present_timing`), instead of measuring it in the client. On by default on Linux, where Mesa and NVIDIA offer it. `0` turns it off, `1` tries it elsewhere. The client's log says `glass=timing` when it is in use. |
 | `PUNKTFUNK_SURFACE_FEEDBACK` | `0` | Linux: stops asking the compositor when each frame reached the screen (`wp_presentation`), and stops telling it that the window shows a game. By default the client asks. The words `scanout` and `composited` in the statistics come from that answer, and a Mesa without `VK_EXT_present_timing` needs it to time frames. |
@@ -437,16 +439,31 @@ An on/off variable here is off at `0`, `false`, `off` or `no` (any case) and on 
 | `PUNKTFUNK_DIRECT_PRESENT` | `0` | Draws every frame into an intermediate image and copies it to the window, instead of drawing directly into the window. For comparison only: the direct way is much faster on an integrated graphics card at 4K. |
 | `PUNKTFUNK_NATIVE_SCANOUT` | `1` · `flip` | Linux desktops with Wayland: gives decoded pictures directly to the compositor instead of drawing them with Vulkan, so the compositor can put them on the screen without a copy. Off by default. The client goes back to Vulkan where that doesn't work: after two seconds if the compositor still draws the picture itself, as KWin does, after one second without an answer, and where the compositor refuses the pictures, as GNOME does on NVIDIA. Vulkan also draws while the stats overlay is on, and pictures with black bars. HDR pictures take the direct way only after SDR ones did. `flip` switches between the two ways every three seconds, for testing. |
 | `PUNKTFUNK_VKDECODE_ARRANGEMENT` | `distinct` · `sampler` | Vulkan Video. `distinct` uses separate images for reference and output. Try it with a driver that crashes at the first frame. `sampler` reads each picture through a Y'CbCr sampler instead of one view per plane. A graphics card without those views does that on its own. |
-| `PUNKTFUNK_ABR_PROBE_KBPS` | kbps | The highest rate the client tries when it measures the connection at the start. |
-| `PUNKTFUNK_ABR_PROBE` | `0` | Doesn't measure the connection at the start. **Automatic** then begins at its starting rate and climbs. |
-| `PUNKTFUNK_ABR_MAX_MBPS` | Mbps | The highest bitrate **Automatic** may choose, for a client whose decoder can't keep up with a fast connection. |
+| `PUNKTFUNK_ABR_PROBE_KBPS` | kbps | [Previous Automatic](#bitrate): the highest rate the client tries when it measures the connection at the start. |
+| `PUNKTFUNK_ABR_PROBE` | `0` | Previous Automatic: doesn't measure the connection at the start. The bitrate then begins at the starting rate and climbs. |
+| `PUNKTFUNK_ABR_MAX_MBPS` | Mbps | Previous Automatic: the highest bitrate it may choose, for a client whose decoder can't keep up with a fast connection. |
 
 ## Bitrate
 
-The client chooses the bitrate, and the host has no setting for it. In a Punktfunk app, video, error
-correction and audio together stay within that bitrate. The apps start with **Automatic**, which
-measures the connection. Their speed test can suggest a fixed bitrate instead. With Moonlight, set
-the bitrate in Moonlight.
+The client chooses between **Automatic**, the default, and a fixed bitrate. The host has no setting for
+the rate. In a Punktfunk app, video, error correction and audio together stay within the bitrate. The
+app's speed test can suggest a fixed one. With Moonlight, set the bitrate in Moonlight.
+
+There are two versions of **Automatic**, and a stream uses one of them:
+
+| | New Automatic | Previous Automatic |
+|---|---|---|
+| **When** | The app and the host both have it, and **New Automatic bitrate** is on | The app or the host is older, or the setting is off |
+| **Who decides** | The host, from what the app reports about every frame | The app, which asks the host for each bitrate |
+| **Starts at** | What a few packets sent before the first picture show about the connection. 20 Mbit/s if they show nothing | 20 Mbit/s, or what a measurement before the first picture found |
+| **Follows** | The network, the host's encoder and the device's decoder | The same |
+| **Never below** | About 2 Mbit/s at 60 Hz, more at higher refresh rates. With [PyroWave](/docs/pyrowave#fitting-the-link), 0.5 bits per pixel | 2 Mbit/s. With PyroWave, 0.5 bits per pixel |
+
+The [advanced statistics](/docs/stats-advanced#what-sets-the-bitrate) show what sets the bitrate. With
+the new Automatic they also say when the network, the encoder or the decoder can't hold a fixed bitrate.
+
+Depending on the graphics card and the stream, the new Automatic stops spending bits on a picture once
+more of them would no longer show. A fixed bitrate spends everything.
 
 ## Multiple devices at once
 

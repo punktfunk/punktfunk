@@ -1,17 +1,15 @@
 //! The launch hold: one screen from the press on a title to the title.
 //!
-//! The cover leaves its shelf tile and holds, through the dial and then over the stream, until the
-//! host says the title is up. Every launch begins with the launcher's own window, which nobody
-//! asked to see. The host tells `launching` from `running` per lease and a paired client may read
-//! it, so the hold asks until that changes. It is raised at the press, because only then is the
-//! shelf on screen for the cover to fly from.
+//! The title's picture stays up, through the dial and then over the stream, until the host says the
+//! title is up. Every launch begins with the launcher's own window, which nobody asked to see. The
+//! host tells `launching` from `running` per lease and a paired client may read it, so the hold asks
+//! until that changes.
 //!
 //! On this device's own host nothing dials: the host's answer stands in for the dial, and once the
 //! title is up the console lets go of the screen until the title ends.
 
 use super::connect::Connect;
 use super::{Effect, Timer};
-use crate::anim::Spring;
 use crate::library::LibraryGame;
 use crate::model::ConsoleCmd;
 use pf_client_core::library::{DownloadProgress, LaunchVerdict, LocalLaunch};
@@ -22,13 +20,17 @@ pub(crate) const LAUNCH_POLL: f64 = 1.0;
 /// Seconds after which an answer is taken for lost and the host is asked again.
 pub(crate) const LAUNCH_POLL_STALL: f64 = 5.0;
 /// The host lists nothing for the title: the launch did not resolve
-/// (no recipe, launcher missing). The hold says so and waits for the player's press.
+/// (no recipe, launcher missing). The hold says so and waits for the player's press. Over a stream
+/// this and [`LAUNCH_HOLD_MAX`] count from [`Launching::limits`].
 /// Three [`LAUNCH_POLL_STALL`] retries, so a lost answer or two cannot end the hold.
 pub(crate) const LAUNCH_NO_LEASE: f64 = 15.0;
 /// A game still `launching`, or `running` without its window, this long is one
 /// the player wants to see for themselves: a cold Steam boot with shader work
 /// runs to minutes, and the host waits `START_GRACE` (`game::gamelease`) for it.
 pub(crate) const LAUNCH_HOLD_MAX: f64 = 120.0;
+/// Seconds a launcher holds once the host lists it. A host that can't see the launcher's window
+/// says all it will at once; the cover has landed by then, and the desktop is not hidden for long.
+pub(crate) const LAUNCHER_HOLD_MIN: f64 = 2.5;
 /// A title on this device the host lists no more for this long is gone: three polls at
 /// [`LAUNCH_POLL`], so one late answer does not end it.
 pub(crate) const LOCAL_GONE: f64 = 3.0;
@@ -51,15 +53,6 @@ impl LaunchHost {
             fp_hex: self.fp_hex.clone(),
         })
     }
-}
-
-/// Where a cover stands, in the shell's layout space.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Tile {
-    pub(crate) left: f32,
-    pub(crate) top: f32,
-    pub(crate) right: f32,
-    pub(crate) bottom: f32,
 }
 
 /// What the host's last `/status` read says of the held title.
@@ -92,28 +85,19 @@ pub(crate) struct Over {
     pub(crate) no_lease: bool,
     /// [`LAUNCH_HOLD_MAX`].
     pub(crate) longest: bool,
+    /// [`LAUNCHER_HOLD_MIN`].
+    pub(crate) shortest: bool,
 }
 
 pub(crate) struct Launching {
     pub(crate) host: LaunchHost,
     pub(crate) title: String,
-    /// `PC · 2024 · Steam`: where the host filed it, in the order a player scans it.
-    pub(crate) facts: String,
-    /// `Host: 1080p60 DualSense`: what the host set for this game; empty when nothing.
-    pub(crate) host_line: String,
-    /// Studio, and the genres joined; either may be empty, and an older host sends neither.
-    pub(crate) developer: String,
-    pub(crate) genres: String,
-    /// Backdrop and copy fade, 0 → 1.
+    /// It opens a launcher, not a game. The host waits for a launcher's window and then follows it
+    /// no further.
+    pub(crate) launcher: bool,
+    /// How far it is up, 0 → 1. It starts as far up as the takeover it follows: the shelf never
+    /// shows between a connect card and the hold.
     pub(crate) appear: f64,
-    /// How far a takeover's field was up when the hold began. The hold's field starts there:
-    /// the shelf never shows between a connect card and the hold.
-    pub(crate) ground: f64,
-    /// The cover's flight out of its tile, 0 (tile) → 1 (settled).
-    pub(crate) flight: Spring,
-    /// The tile it leaves. Empty is no tile to leave (a keyboard launch off a culled row), so it
-    /// arrives in place.
-    pub(crate) from: Tile,
     /// The dial landed. Before it, a press cancels the connect and there is no
     /// session to ask the host about; after it, a press shows the stream.
     pub(crate) connected: bool,
@@ -131,12 +115,15 @@ pub(crate) struct Launching {
     /// before that describes an earlier launch of the same title.
     read: Option<TitleStatus>,
     poll: Poll,
+    /// [`LAUNCH_NO_LEASE`] and [`LAUNCH_HOLD_MAX`] run ([`Self::limits`]).
+    limited: bool,
     over: Over,
     /// How long the host has listed nothing for the title on this device. A failed `/status` read
     /// lists nothing too, so one alone ends nothing.
     missing: Missing,
-    /// The host has listed the title on this device at least once. A title Steam starts has
-    /// no row until Steam hands it over, so an empty list before that is still a start.
+    /// The host has listed the title at least once since it took the launch. On this device a
+    /// title Steam starts has no row until Steam hands it over, so an empty list before that is
+    /// still a start. Kept for a launch on this device and for a launcher.
     seen: bool,
 }
 
@@ -163,41 +150,13 @@ pub(crate) struct PlayingHere {
 }
 
 impl Launching {
-    /// The hold for `game`, whose cover leaves the tile `from`, or `None` for a launcher tile: the
-    /// host tracks no launcher. Under a field already up, `field_up` of the way, no tile is seen
-    /// for the cover to leave.
-    pub(crate) fn new(
-        host: LaunchHost,
-        game: &LibraryGame,
-        from: Tile,
-        field_up: f64,
-    ) -> Option<Launching> {
-        if game.launcher {
-            return None;
-        }
-        let year = game.year.map(|y| y.to_string());
-        let facts = [
-            game.platform.as_deref(),
-            year.as_deref(),
-            Some(crate::library::store_label(&game.store)),
-        ];
-        Some(Launching {
+    /// The hold for `game`, `field_up` of the way up.
+    pub(crate) fn new(host: LaunchHost, game: &LibraryGame, field_up: f64) -> Launching {
+        Launching {
             host,
             title: game.title.clone(),
-            facts: Vec::from_iter(facts.into_iter().flatten()).join(" \u{b7} "),
-            host_line: (game.overrides.as_ref())
-                .and_then(pf_client_core::library::host_line)
-                .unwrap_or_default(),
-            developer: game.developer.clone().unwrap_or_default(),
-            genres: game.genres.join(" \u{b7} "),
-            appear: 0.0,
-            ground: field_up,
-            flight: Spring::rest(0.0),
-            from: if field_up > 0.0 {
-                Tile::default()
-            } else {
-                from
-            },
+            launcher: game.launcher,
+            appear: field_up,
             connected: false,
             window_wait: false,
             download: None,
@@ -205,21 +164,35 @@ impl Launching {
             local: false,
             read: None,
             poll: Poll::default(),
+            limited: false,
             over: Over::default(),
             missing: Missing::default(),
             seen: false,
-        })
+        }
     }
 
     /// The host opened the stream, or took the launch on its own screen: from here on what it
-    /// lists for the title is this launch's, and the limits run.
+    /// lists for the title is this launch's. On this device the limits run at once.
     fn begin(&mut self) -> Vec<Effect> {
         (self.connected, self.read, self.over) = (true, None, Over::default());
+        self.limited = false;
+        let mut effects = vec![Effect::ReadsFromNow, Effect::After(Timer::LaunchStall, 0.0)];
+        if self.local {
+            effects.extend(self.limits());
+        }
+        effects
+    }
+
+    /// The limits start, once per launch. Over a stream that is at its first picture, or when the
+    /// host first lists the title if that is sooner: the host starts a title only on a display
+    /// that shows a picture, and a Steam that updates first keeps it from one for minutes.
+    fn limits(&mut self) -> Vec<Effect> {
+        if std::mem::replace(&mut self.limited, true) {
+            return Vec::new();
+        }
         vec![
-            Effect::ReadsFromNow,
             Effect::After(Timer::LaunchNoLease, LAUNCH_NO_LEASE),
             Effect::After(Timer::LaunchLimit, LAUNCH_HOLD_MAX),
-            Effect::After(Timer::LaunchStall, 0.0),
         ]
     }
 
@@ -258,13 +231,22 @@ impl Launching {
         // desktop reads the same whether the host refused it or the game is merely slow.
         let stopped = read.and_then(|r| r.download.as_ref()?.stopped(&self.title));
         let why = stopped.filter(|_| word.is_none());
-        if let Some(why) = why.or_else(|| launch_gave_up(&self.title, word, self.over)) {
+        let gave_up = || {
+            let why = launch_gave_up(&self.title, word, self.over)?;
+            Some(match self.launcher {
+                true => pf_l10n::client::lib_hold_gave_up_not_opened(&self.title),
+                false => why,
+            })
+        };
+        if let Some(why) = why.or_else(gave_up) {
             return Some(End::Failed(why));
         }
         match row? {
             (word, _) if word == "launching" => None,
             // A Proton prefix or a splash can sit behind a running process for a minute.
             (word, true) if word == "running" && !self.over.longest => None,
+            // A launcher no host can see a window of reads `untracked` from the first answer.
+            _ if self.launcher && !self.over.shortest => None,
             // window, running, untracked, grace: the host has said all it will.
             _ => Some(End::Up),
         }
@@ -356,6 +338,8 @@ pub(crate) enum Event {
     Raise(Option<Box<Launching>>),
     /// The host opened the stream.
     Streaming,
+    /// The stream's first picture is there.
+    Picture,
     /// The host's own sentence for not starting the title of a stream.
     Refused(String),
     /// What the host said to a launch on its own screen.
@@ -425,6 +409,13 @@ pub(crate) fn step(connect: &mut Connect, event: Event) -> Vec<Effect> {
                 let listed = read.row.is_some() || (live.is_some() && !plays);
                 effects.extend(l.listed(listed));
             }
+            if l.connected && read.row.is_some() {
+                effects.extend(l.limits());
+            }
+            if l.launcher && l.connected && read.row.is_some() && !l.seen {
+                l.seen = true;
+                effects.push(Effect::After(Timer::LauncherShown, LAUNCHER_HOLD_MIN));
+            }
             if l.local || !l.connected {
                 l.download = live;
             }
@@ -437,8 +428,12 @@ pub(crate) fn step(connect: &mut Connect, event: Event) -> Vec<Effect> {
             }
         }
         Event::Due(Timer::LaunchStall) => ask = true,
-        Event::Due(Timer::LaunchNoLease) => l.over.no_lease = true,
-        Event::Due(Timer::LaunchLimit) => l.over.longest = true,
+        Event::Picture if l.connected => effects.extend(l.limits()),
+        // One left from an earlier launch comes before this one's limits run, or before the host
+        // lists it.
+        Event::Due(Timer::LaunchNoLease) => l.over.no_lease = l.limited,
+        Event::Due(Timer::LaunchLimit) => l.over.longest = l.limited,
+        Event::Due(Timer::LauncherShown) => l.over.shortest = l.seen,
         Event::Due(Timer::LaunchGone) if l.missing == Missing::Waits => l.missing = Missing::Gone,
         _ => return Vec::new(),
     }
@@ -560,13 +555,13 @@ mod tests {
     }
 
     fn raised() -> Launching {
-        Launching::new(host(), &game(false), Tile::default(), 0.0).expect("a title has a hold")
+        Launching::new(host(), &game(false), 0.0)
     }
 
-    /// Over the stream, with `f` done to it.
+    /// Over the stream, its limits running, with `f` done to it.
     fn stream(f: impl FnOnce(&mut Launching)) -> Launching {
         let mut l = raised();
-        l.connected = true;
+        (l.connected, l.limited) = (true, true);
         f(&mut l);
         l
     }
@@ -625,11 +620,13 @@ mod tests {
     }
 
     fn begins() -> Vec<Effect> {
+        vec![Effect::ReadsFromNow, Effect::After(Timer::LaunchStall, 0.0)]
+    }
+
+    fn limits() -> Vec<Effect> {
         vec![
-            Effect::ReadsFromNow,
             Effect::After(Timer::LaunchNoLease, LAUNCH_NO_LEASE),
             Effect::After(Timer::LaunchLimit, LAUNCH_HOLD_MAX),
-            Effect::After(Timer::LaunchStall, 0.0),
         ]
     }
 
@@ -640,6 +637,7 @@ mod tests {
                 l.connected,
                 l.window_wait,
                 l.poll,
+                l.limited,
                 l.over,
                 l.missing,
                 l.seen,
@@ -659,7 +657,11 @@ mod tests {
         let fails = || vec![Effect::Cue(MenuPulse::Fail)];
         use Connect::{Idle, Launching as Held, Watching};
         let due = Event::Due;
-        let over = |no_lease, longest| Over { no_lease, longest };
+        let over = |no_lease, longest| Over {
+            no_lease,
+            longest,
+            ..Over::default()
+        };
         let failed = |why: String| move |l: &mut Launching| l.failed = Some(why);
         let slow = pf_l10n::client::lib_hold_gave_up_slow("Dota 2");
         let none = pf_l10n::client::lib_hold_gave_up_not_started("Dota 2");
@@ -742,8 +744,40 @@ mod tests {
                     ..raised()
                 }),
                 Event::Streaming,
-                Held(stream(|l| l.poll = Poll::Answered)),
+                Held(stream(|l| {
+                    (l.poll, l.limited) = (Poll::Answered, false);
+                })),
                 begins(),
+            ),
+            (
+                "its first picture starts the limits",
+                Held(stream(|l| l.limited = false)),
+                Event::Picture,
+                Held(stream(|_| ())),
+                limits(),
+            ),
+            (
+                "a title listed before that starts them",
+                Held(stream(|l| l.limited = false)),
+                Event::Status(row("launching", false)),
+                Held(stream(|l| l.poll = Poll::Answered)),
+                limits(),
+            ),
+            (
+                "they start once",
+                Held(stream(|_| ())),
+                Event::Picture,
+                Held(stream(|_| ())),
+                vec![],
+            ),
+            (
+                "a limit left from an earlier launch is not this one's",
+                Held(stream(|l| {
+                    (l.read, l.limited) = (Some(unlisted()), false);
+                })),
+                due(Timer::LaunchNoLease),
+                Held(stream(|l| l.limited = false)),
+                vec![],
             ),
             (
                 "the title is up, and the stream shows",
@@ -845,7 +879,7 @@ mod tests {
                 }),
                 Event::Local(LocalLaunch::Started),
                 Held(here(|_| ())),
-                begins(),
+                [begins(), limits()].concat(),
             ),
             (
                 "or does not",
@@ -1004,9 +1038,98 @@ mod tests {
         }
     }
 
-    /// The host tracks no launcher, so there is nothing to wait for.
+    /// A launcher over the stream: the host's `word` for it, whether the host listed it before
+    /// (`seen`), and whether [`LAUNCHER_HOLD_MIN`] is over (`shortest`).
+    fn launcher(word: Option<&str>, seen: bool, shortest: bool) -> Launching {
+        let mut l = Launching::new(host(), &game(true), 0.0);
+        (l.connected, l.limited) = (true, true);
+        (l.seen, l.over.shortest) = (seen, shortest);
+        l.read = word.map(|w| row(w, false));
+        l
+    }
+
+    /// A launcher holds while the host waits for its window, and never less than its floor.
     #[test]
-    fn a_launcher_has_no_hold() {
-        assert!(Launching::new(host(), &game(true), Tile::default(), 0.0).is_none());
+    fn a_launcher_holds_for_its_window_and_no_shorter_than_its_floor() {
+        use Connect::Launching as Held;
+        let floor = || vec![Effect::After(Timer::LauncherShown, LAUNCHER_HOLD_MIN)];
+        let shows = || vec![Effect::ShowStream];
+        let says = |word| Event::Status(row(word, false));
+        let min = || Event::Due(Timer::LauncherShown);
+        let rows: Vec<(&str, Launching, Event, bool, Vec<Effect>)> = vec![
+            (
+                "all it will say, at once",
+                launcher(None, false, false),
+                says("untracked"),
+                true,
+                floor(),
+            ),
+            (
+                "the wait counts too",
+                launcher(None, false, false),
+                says("launching"),
+                true,
+                floor(),
+            ),
+            (
+                "inside the floor",
+                launcher(None, true, false),
+                says("untracked"),
+                true,
+                vec![],
+            ),
+            (
+                "the floor over",
+                launcher(Some("untracked"), true, false),
+                min(),
+                false,
+                shows(),
+            ),
+            (
+                "the window is up",
+                launcher(Some("launching"), true, true),
+                says("untracked"),
+                false,
+                shows(),
+            ),
+            (
+                "no window yet",
+                launcher(Some("launching"), true, false),
+                min(),
+                true,
+                vec![],
+            ),
+            (
+                "an earlier launch's floor",
+                launcher(None, false, false),
+                min(),
+                true,
+                vec![],
+            ),
+        ];
+        for (name, hold, event, held, effects) in rows {
+            let mut state = Held(hold);
+            assert_eq!(step(&mut state, event), effects, "{name}");
+            assert_eq!(matches!(state, Held(_)), held, "{name}");
+        }
+        // A game has no floor.
+        let mut game = Held(stream(|_| ()));
+        assert_eq!(step(&mut game, says("untracked")), shows());
+    }
+
+    /// A launcher that never opens says so in its own words, whichever way it did not.
+    #[test]
+    fn a_launcher_that_gives_up_names_the_launcher() {
+        let line = pf_l10n::client::lib_hold_gave_up_not_opened("Dota 2");
+        for (word, event) in [
+            (None, Event::Due(Timer::LaunchNoLease)),
+            (Some("launching"), Event::Due(Timer::LaunchLimit)),
+            (None, Event::Status(row("exited", false))),
+        ] {
+            let mut state = Connect::Launching(launcher(word, true, true));
+            step(&mut state, event);
+            let said = state.launching().and_then(|l| l.failed.clone());
+            assert_eq!(said.as_deref(), Some(line.as_str()), "{word:?}");
+        }
     }
 }

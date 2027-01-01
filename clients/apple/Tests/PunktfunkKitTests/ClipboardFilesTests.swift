@@ -57,6 +57,7 @@ final class ClipboardFilesTests: XCTestCase {
         /// Runs once, while the files are read.
         var duringRead: (() -> Void)?
         var placed: [[String]] = []
+        var clears = 0
 
         init(types: [String], files: [String] = []) {
             typeIdentifiers = types
@@ -75,11 +76,43 @@ final class ClipboardFilesTests: XCTestCase {
             changeCount += 1
             return changeCount
         }
+        func installFiles(
+            _ urls: [URL], utis: [String], fetch: @escaping ClipboardFetch
+        ) -> Int {
+            placed.append(urls.map(\.lastPathComponent) + utis)
+            changeCount += 1
+            return changeCount
+        }
         func installResolved(_ items: [(uti: String, data: Data)]) -> Int { changeCount }
-        func clear() -> Int { changeCount }
+        func clear() -> Int {
+            clears += 1
+            changeCount += 1
+            return changeCount
+        }
         let resolvesPendingOfferOnTeardown = false
         func startObserving(onActivate: @escaping () -> Void) {}
         func stopObserving() {}
+    }
+
+    /// Keeps what a sync asks it to show. A test answers when it likes.
+    private final class FakeShow: CopyShow, @unchecked Sendable {
+        private let lock = NSLock()
+        private var asked: [UInt32: @Sendable (ShownFiles) -> Void] = [:]
+        private var ended = false
+        var stopped: Bool { lock.withLock { ended } }
+        func show(_ seq: UInt32, _ shown: @escaping @Sendable (ShownFiles) -> Void) {
+            lock.withLock { asked[seq] = shown }
+        }
+        func offerSwitch() async {}
+        func stop() { lock.withLock { ended = true } }
+        /// Answers for offer `seq` once the sync has asked.
+        func answer(_ seq: UInt32, _ files: ShownFiles) {
+            let deadline = Date(timeIntervalSinceNow: 5)
+            while lock.withLock({ asked[seq] }) == nil, Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+            lock.withLock { asked[seq] }?(files)
+        }
     }
 
     private static let offered: ([String]) -> Bool = { $0.contains { $0.hasPrefix("offer") } }
@@ -207,19 +240,91 @@ final class ClipboardFilesTests: XCTestCase {
         XCTAssertEqual(pasteboard.placed, [])
     }
 
-    /// Nothing here starts a pull of the host's files, so its events show as no send.
-    func testAPullsEventsAreNoSends() {
-        for kind in [PUNKTFUNK_FILE_PULLING, PUNKTFUNK_FILE_PULLED] {
-            var event = PunktfunkFileEvent()
-            event.kind = UInt8(kind)
-            event.send = 7
-            XCTAssertNil(PunktfunkConnection.decodeFileEvent(event))
-        }
-        var event = PunktfunkFileEvent()
-        event.kind = UInt8(PUNKTFUNK_FILE_PROGRESS)
-        event.send = 7
+    private let shown = ShownFiles.files(["/shown/a.pdf", "/shown/Trip"].map { URL(fileURLWithPath: $0) })
+
+    private func hostCopies(_ seq: UInt32, _ mimes: [String], on host: FakeHost) {
+        host.send(.remoteOffer(seq: seq, kinds: mimes.map { .init(mime: $0) }))
+    }
+
+    /// Waits until the sync has looked for shown files and placed them.
+    private func looked(_ host: FakeHost) {
+        let (seen, deadline) = (host.polled, Date(timeIntervalSinceNow: 5))
+        while host.polled < seen + 3, Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
+    }
+
+    /// The text is there at once, for a paste before the files are, and stays for a text field.
+    /// The host hears of neither.
+    func testShownFilesJoinTheTextOfTheirOffer() {
+        let (host, pasteboard, show) = (FakeHost(), FakePasteboard(types: []), FakeShow())
+        let sync = ClipboardSync(wire: host, pasteboard: pasteboard, copies: show)
+        sync.start()
+        hostCopies(1, [text, ClipboardFormats.files], on: host)
+        show.answer(1, shown)
+        looked(host)
         XCTAssertEqual(
-            PunktfunkConnection.decodeFileEvent(event), .progress(send: 7, sent: 0, total: 0))
+            pasteboard.placed,
+            [["public.utf8-plain-text"], ["a.pdf", "Trip", "public.utf8-plain-text"]])
+        sync.stop()
+        // Nothing can read the files after the stream.
+        XCTAssertEqual(pasteboard.clears, 1)
+        XCTAssertTrue(show.stopped)
+        XCTAssertEqual(host.said, ["control true files true", "control false files false"])
+    }
+
+    func testFilesShownLateReplaceNoNewerCopy() {
+        let (host, pasteboard, show) = (FakeHost(), FakePasteboard(types: []), FakeShow())
+        let sync = ClipboardSync(wire: host, pasteboard: pasteboard, copies: show)
+        sync.start()
+        // The host copies again.
+        hostCopies(1, [ClipboardFormats.files], on: host)
+        hostCopies(2, [ClipboardFormats.files], on: host)
+        show.answer(2, .files([]))
+        show.answer(1, shown)
+        looked(host)
+        XCTAssertEqual(pasteboard.placed, [])
+        // The person copies on this device.
+        pasteboard.changeCount += 1
+        show.answer(2, shown)
+        looked(host)
+        XCTAssertEqual(pasteboard.placed, [])
+        sync.stop()
+        show.answer(2, shown)
+        XCTAssertEqual(pasteboard.placed, [])
+    }
+
+    /// The person is told once the files can't be shown, and pastes them once they can.
+    func testFilesMacOSKeepsOffAreSaidAndPlacedLater() {
+        let (host, pasteboard, show) = (FakeHost(), FakePasteboard(types: []), FakeShow())
+        let sync = ClipboardSync(wire: host, pasteboard: pasteboard, copies: show)
+        let said = expectation(description: "the person is told")
+        sync.onFilesOff = { said.fulfill() }
+        sync.start()
+        hostCopies(1, [ClipboardFormats.files], on: host)
+        show.answer(1, .off)
+        wait(for: [said], timeout: 5)
+        XCTAssertEqual(pasteboard.placed, [])
+        show.answer(1, shown)
+        looked(host)
+        XCTAssertEqual(pasteboard.placed, [["a.pdf", "Trip"]])
+        sync.stop()
+    }
+
+    /// A pull's events name the pull, and a drag's answer is no event of a transfer.
+    func testAPullsEventsNameThePull() {
+        var event = PunktfunkFileEvent()
+        event.send = 7
+        event.kind = UInt8(PUNKTFUNK_FILE_PULLING)
+        (event.sent, event.total) = (3, 9)
+        XCTAssertEqual(
+            PunktfunkConnection.decodeFileEvent(event), .pulling(pull: 7, got: 3, total: 9))
+        event.kind = UInt8(PUNKTFUNK_FILE_PULLED)
+        event.end = UInt8(PUNKTFUNK_FILE_END_CANCELLED)
+        XCTAssertEqual(PunktfunkConnection.decodeFileEvent(event), .pulled(pull: 7, end: .cancelled))
+        event.kind = UInt8(PUNKTFUNK_FILE_DRAGGED)
+        XCTAssertNil(PunktfunkConnection.decodeFileEvent(event))
+        event.kind = UInt8(PUNKTFUNK_FILE_PROGRESS)
+        XCTAssertEqual(
+            PunktfunkConnection.decodeFileEvent(event), .progress(send: 7, sent: 3, total: 9))
     }
 
     #if os(macOS)

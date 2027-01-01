@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "cursor-probe"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "pf-capture",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "display-disturb"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "pf-win-display",
  "windows 0.62.2",
@@ -1567,7 +1567,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "gen-headers"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "cbindgen",
  "punktfunk-core",
@@ -2046,7 +2046,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2264,7 +2264,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "hermir"
 version = "0.1.0"
-source = "git+https://github.com/unom-io/hermir?rev=3b32c2d82dd34ea511989252c69aa9ee93d6f1d8#3b32c2d82dd34ea511989252c69aa9ee93d6f1d8"
+source = "git+https://github.com/unom-io/hermir?rev=c3dbd6aca93729ebaed06223f5fa0d27d9b4cb97#c3dbd6aca93729ebaed06223f5fa0d27d9b4cb97"
 dependencies = [
  "flate2",
  "lzma-rust2 0.22.0",
@@ -2885,7 +2885,7 @@ dependencies = [
 
 [[package]]
 name = "libvpl-sys"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "bindgen 0.73.2",
  "cmake",
@@ -2935,7 +2935,7 @@ checksum = "b3bd0dd2cd90571056fdb71f6275fada10131182f84899f4b2a916e565d81d86"
 
 [[package]]
 name = "loss-harness"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "punktfunk-core",
 ]
@@ -3818,7 +3818,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pf-amcodec"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "pf-bitstream",
@@ -3828,7 +3828,7 @@ dependencies = [
 
 [[package]]
 name = "pf-audio"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "objc2",
@@ -3857,7 +3857,7 @@ dependencies = [
 
 [[package]]
 name = "pf-bitstream"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "cros-codecs",
  "tracing",
@@ -3865,7 +3865,7 @@ dependencies = [
 
 [[package]]
 name = "pf-bluetooth"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "tracing",
  "windows 0.62.2",
@@ -3877,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "pf-capture"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3921,7 +3921,7 @@ dependencies = [
 
 [[package]]
 name = "pf-client-core"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3940,12 +3940,14 @@ dependencies = [
  "pipewire",
  "punktfunk-core",
  "rand",
+ "rustix",
  "rustls",
  "sdl3",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "socket2",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-log",
@@ -3960,7 +3962,7 @@ dependencies = [
 
 [[package]]
 name = "pf-client-video"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -3987,7 +3989,7 @@ dependencies = [
 
 [[package]]
 name = "pf-clipboard"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -4007,13 +4009,15 @@ dependencies = [
  "tracing",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "windows 0.62.2",
+ "wtransport",
  "x11rb",
 ]
 
 [[package]]
 name = "pf-console-app"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "image",
@@ -4036,7 +4040,7 @@ dependencies = [
 
 [[package]]
 name = "pf-console-ui"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -4059,7 +4063,7 @@ dependencies = [
 
 [[package]]
 name = "pf-dmabuf"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "rustix",
@@ -4075,7 +4079,7 @@ dependencies = [
 
 [[package]]
 name = "pf-dxvadec"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "cros-codecs",
@@ -4085,7 +4089,7 @@ dependencies = [
 
 [[package]]
 name = "pf-encode"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -4121,10 +4125,11 @@ dependencies = [
 
 [[package]]
 name = "pf-encode-core"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "nvidia-video-codec-sdk",
+ "pf-bitstream",
  "pf-driver-proto",
  "pf-frame",
  "pf-video-codec",
@@ -4135,7 +4140,7 @@ dependencies = [
 
 [[package]]
 name = "pf-encode-session"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4149,7 +4154,7 @@ dependencies = [
 
 [[package]]
 name = "pf-encode-win"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "libvpl-sys",
@@ -4166,7 +4171,7 @@ dependencies = [
 
 [[package]]
 name = "pf-filemount"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "fuser",
  "tokio",
@@ -4175,7 +4180,7 @@ dependencies = [
 
 [[package]]
 name = "pf-fluent"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "windows 0.100.0",
  "windows-reactor",
@@ -4183,7 +4188,7 @@ dependencies = [
 
 [[package]]
 name = "pf-frame"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4199,7 +4204,7 @@ dependencies = [
 
 [[package]]
 name = "pf-gpu"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "objc2-metal",
@@ -4214,7 +4219,7 @@ dependencies = [
 
 [[package]]
 name = "pf-host-config"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "pf-paths",
  "serde_json",
@@ -4222,7 +4227,7 @@ dependencies = [
 
 [[package]]
 name = "pf-inject"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -4263,7 +4268,7 @@ dependencies = [
 
 [[package]]
 name = "pf-installer-fetch"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "aws-lc-rs",
  "hex",
@@ -4274,7 +4279,7 @@ dependencies = [
 
 [[package]]
 name = "pf-invite"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "chacha20poly1305",
  "hmac 0.13.0",
@@ -4283,14 +4288,14 @@ dependencies = [
 
 [[package]]
 name = "pf-l10n"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "sys-locale",
 ]
 
 [[package]]
 name = "pf-libva"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "cros-codecs",
@@ -4303,7 +4308,7 @@ dependencies = [
 
 [[package]]
 name = "pf-paths"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "pf-paths-win",
  "tracing",
@@ -4311,7 +4316,7 @@ dependencies = [
 
 [[package]]
 name = "pf-paths-win"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "tracing",
  "windows 0.62.2",
@@ -4319,7 +4324,7 @@ dependencies = [
 
 [[package]]
 name = "pf-portal"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -4329,8 +4334,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pf-power"
+version = "1.0.0"
+dependencies = [
+ "objc2-io-kit",
+ "windows 0.62.2",
+ "zbus",
+]
+
+[[package]]
 name = "pf-presenter"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -4353,7 +4367,7 @@ dependencies = [
 
 [[package]]
 name = "pf-psvr2"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "cc",
  "libc",
@@ -4374,7 +4388,7 @@ dependencies = [
 
 [[package]]
 name = "pf-seats"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "aws-lc-rs",
  "hex",
@@ -4404,7 +4418,7 @@ dependencies = [
 
 [[package]]
 name = "pf-update"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "pf-update-check",
  "serde",
@@ -4413,7 +4427,7 @@ dependencies = [
 
 [[package]]
 name = "pf-update-check"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -4427,7 +4441,7 @@ dependencies = [
 
 [[package]]
 name = "pf-v4l2"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "pf-bitstream",
@@ -4436,7 +4450,7 @@ dependencies = [
 
 [[package]]
 name = "pf-v4l2dec"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "cros-codecs",
  "pf-bitstream",
@@ -4444,7 +4458,7 @@ dependencies = [
 
 [[package]]
 name = "pf-vaapi"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "cros-codecs",
  "pf-bitstream",
@@ -4452,7 +4466,7 @@ dependencies = [
 
 [[package]]
 name = "pf-vdisplay"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -4494,15 +4508,16 @@ dependencies = [
  "wayland-scanner",
  "windows 0.62.2",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
 name = "pf-video-codec"
-version = "0.49.0"
+version = "1.0.0"
 
 [[package]]
 name = "pf-vkdecode"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "ash",
  "cros-codecs",
@@ -4513,7 +4528,7 @@ dependencies = [
 
 [[package]]
 name = "pf-vr"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "pf-capture",
@@ -4527,7 +4542,7 @@ dependencies = [
 
 [[package]]
 name = "pf-vr-proto"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "rustix",
@@ -4535,7 +4550,7 @@ dependencies = [
 
 [[package]]
 name = "pf-win-display"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "pf-paths",
@@ -4547,7 +4562,7 @@ dependencies = [
 
 [[package]]
 name = "pf-zerocopy"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -4818,7 +4833,7 @@ dependencies = [
 
 [[package]]
 name = "psvr2-recorder"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -4827,7 +4842,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-capture-worker"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4842,7 +4857,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-cli"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "pf-client-core",
@@ -4854,7 +4869,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-client-android"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -4881,8 +4896,9 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-client-apple"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
+ "anyhow",
  "objc2-metal",
  "pf-client-core",
  "pf-console-ui",
@@ -4897,7 +4913,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-client-kodi"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -4914,7 +4930,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-client-linux"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4933,12 +4949,13 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-client-session"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "pf-bluetooth",
  "pf-client-core",
  "pf-console-ui",
  "pf-l10n",
+ "pf-power",
  "pf-presenter",
  "punktfunk-core",
  "serde_json",
@@ -4948,7 +4965,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-client-windows"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "pf-client-core",
  "pf-fluent",
@@ -4963,7 +4980,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-core"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "aws-lc-rs",
@@ -5001,7 +5018,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-encode-worker"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "pf-encode",
  "pf-frame",
@@ -5013,7 +5030,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-ffi"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "opus",
@@ -5030,7 +5047,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-host"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -5064,6 +5081,7 @@ dependencies = [
  "omur",
  "opus",
  "pf-audio",
+ "pf-bitstream",
  "pf-capture",
  "pf-client-core",
  "pf-clipboard",
@@ -5079,6 +5097,7 @@ dependencies = [
  "pf-paths",
  "pf-paths-win",
  "pf-portal",
+ "pf-power",
  "pf-seats",
  "pf-update-check",
  "pf-vdisplay",
@@ -5125,7 +5144,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-probe"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "mdns-sd",
@@ -5140,7 +5159,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-seats"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "hermir",
@@ -5155,7 +5174,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-setup"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "console",
  "getrandom 0.4.3",
@@ -5171,7 +5190,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-setup-win"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "liblzma",
  "pf-fluent",
@@ -5192,7 +5211,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-tray"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ksni",
@@ -5212,7 +5231,7 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-vr-driver"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "ash",
  "cc",
@@ -5232,7 +5251,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "pyrowave-sys"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "bindgen 0.73.2",
  "cmake",
@@ -5309,7 +5328,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5649,7 +5668,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5707,7 +5726,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5825,7 +5844,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scroll-probe"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "pf-inject",
@@ -5981,9 +6000,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -5991,18 +6010,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6536,7 +6555,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7145,7 +7164,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vr-fake-driver"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "pf-vr-proto",
  "rustix",
@@ -7153,7 +7172,7 @@ dependencies = [
 
 [[package]]
 name = "vr-probe-host"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -7399,7 +7418,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "wgc-probe"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "pf-win-display",
  "windows 0.62.2",
@@ -7443,7 +7462,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7930,7 +7949,7 @@ dependencies = [
 
 [[package]]
 name = "wl-scanout-probe"
-version = "0.49.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -8078,9 +8097,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "02fe17943936ef422f1e867126531aff27e0380c0d7e4485deb083601536085b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -8114,9 +8133,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "3d49a8f2c32a21402df58d0ac294716baf057c957baddef07664074211a2c7cf"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -8353,9 +8372,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
-version = "5.15.1"
+version = "5.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80bf6d6cd6a4b601acb64cfb8284cdc643fcfa75ef26ae3c46ec8aa4e8a1fbb7"
+checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
 dependencies = [
  "endi",
  "enumflags2",
@@ -8381,9 +8400,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant_utils"
-version = "4.2.0"
+version = "4.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
+checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
 dependencies = [
  "proc-macro2",
  "quote",

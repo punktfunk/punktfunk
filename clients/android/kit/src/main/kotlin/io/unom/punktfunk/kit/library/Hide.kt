@@ -38,7 +38,7 @@ object Hide {
      * cached.
      */
     internal fun hiddenList(profile: String, base: String, get: (path: String) -> Pair<Int, String>): LibraryResult {
-        val walked = LibraryClient.walkPages(base, keep = { it.optBoolean("hidden") }) { cursor ->
+        val walked = LibraryClient.walkPages(base, profile, keep = { it.optBoolean("hidden") }) { cursor ->
             val page = "/api/v1/library/page?limit=${LibraryClient.PAGE_LIMIT}&hidden=true" +
                 (cursor?.let { "&cursor=" + query(it) } ?: "")
             get("$page&as=${query(profile)}")
@@ -66,7 +66,7 @@ object Hide {
         }
         return when (reply) {
             is MgmtReply.Answer -> HideOutcome.fromReply(reply.code, reply.apiError)
-            MgmtReply.Unreachable -> HideOutcome.Failed(reply.why)
+            is MgmtReply.Refused, MgmtReply.Unreachable -> HideOutcome.Failed(reply.why)
         }
     }
 
@@ -86,6 +86,8 @@ object Hide {
             hiddenList(profile, base) { path ->
                 client.newCall(Request.Builder().url(base + path).build()).execute().use { it.code to it.body.string() }
             }
+        } catch (e: HostRefused) {
+            e.result
         } catch (e: Exception) {
             Log.w(TAG, "hidden titles from $base", e)
             LibraryResult.Error(say(R.string.android_lib_error_unreachable))

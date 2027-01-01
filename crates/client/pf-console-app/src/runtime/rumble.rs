@@ -46,9 +46,19 @@ pub struct Rumble {
     hd: [Option<Hd>; SLOTS],
     /// The slots whose pad the host built as a Switch Pro.
     pro: [bool; SLOTS],
+    /// Controller rumble is off: neither reports nor levels reach a pad.
+    off: bool,
 }
 
 impl Rumble {
+    /// `on` is the player's Controller rumble setting.
+    pub fn new(on: bool) -> Self {
+        Self {
+            off: !on,
+            ..Self::default()
+        }
+    }
+
     /// Which slots hold a pad the host built as a Switch Pro, from now on. A slot that no longer
     /// does stops a playing report and gives its motors back to the levels.
     pub fn follow(&mut self, pads: &mut dyn Pads, pro: [bool; SLOTS]) {
@@ -81,7 +91,7 @@ impl Rumble {
             return;
         };
         let slot = usize::from(pad);
-        if !self.pro.get(slot).copied().unwrap_or(false) {
+        if self.off || !self.pro.get(slot).copied().unwrap_or(false) {
             return;
         }
         if self.hd[slot].is_none() {
@@ -94,7 +104,7 @@ impl Rumble {
 
     /// The host's motor levels for `slot`, unless its reports drive it.
     pub fn levels(&self, pads: &mut dyn Pads, slot: u8, low: u16, high: u16) {
-        if self.hd.get(usize::from(slot)).is_some_and(Option::is_some) {
+        if self.off || self.hd.get(usize::from(slot)).is_some_and(Option::is_some) {
             return;
         }
         pads.feedback(slot, &PadFeedback::Rumble { low, high });
@@ -202,6 +212,20 @@ mod tests {
         assert_eq!(given(&pads), [(1, hd(&switch_rumble::NEUTRAL))]);
         r.tick(&mut pads, t0 + Duration::from_millis(400));
         assert_eq!(given(&pads), [], "silence is written once");
+    }
+
+    /// With Controller rumble off, no way the host has to ask for rumble reaches a pad.
+    #[test]
+    fn rumble_off_plays_neither_reports_nor_levels() {
+        for (on, played) in [(true, 2), (false, 0)] {
+            let (mut pads, mut r) = (FakePads::default(), Rumble::new(on));
+            let t0 = Instant::now();
+            r.follow(&mut pads, [true, false, false, false]);
+            r.hidout(&mut pads, raw(0, &STRONG), t0);
+            r.levels(&mut pads, 1, 500, 600);
+            r.tick(&mut pads, t0);
+            assert_eq!(given(&pads).len(), played, "rumble {on}");
+        }
     }
 
     /// A pad that leaves while a report plays is stopped; a report for a slot that is not a

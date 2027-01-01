@@ -16,6 +16,10 @@ pub(crate) struct Run {
     /// Top and bottom of the ink.
     pub y0: f32,
     pub y1: f32,
+    /// The ink's place on the screen, px: a node on its way moves the canvas.
+    pub on: skia_safe::Rect,
+    /// How strong it is, 0–1, without the strength of a layer round it.
+    pub ink: f32,
     /// The width the caller gave the run, when it gave one.
     pub box_w: Option<f32>,
     /// The canvas clip: what clips the run when the caller gave no box, and hides the part of
@@ -52,6 +56,15 @@ pub(crate) fn bare() -> bool {
     BARE.with(Cell::get)
 }
 
+/// What was recorded up to here, while words are laid that nobody sees. [`resume`] takes it back.
+pub(crate) fn pause() -> Option<Vec<Run>> {
+    RUNS.take()
+}
+
+pub(crate) fn resume(runs: Option<Vec<Run>>) {
+    RUNS.set(runs);
+}
+
 /// Starts recording on this thread.
 pub(crate) fn begin() {
     LAYER.with(|l| l.set(0));
@@ -85,6 +98,7 @@ pub(crate) fn run(
     text: &str,
     (x, width): (f32, f32),
     (y0, y1): (f32, f32),
+    ink: f32,
     box_w: Option<f32>,
     missing: bool,
 ) {
@@ -101,6 +115,11 @@ pub(crate) fn run(
                 x1: x + width,
                 y0,
                 y1,
+                on: canvas
+                    .local_to_device_as_3x3()
+                    .map_rect(skia_safe::Rect::new(x, y0, x + width, y1))
+                    .0,
+                ink,
                 box_w,
                 clip: bounds,
                 layer: LAYER.with(Cell::get),

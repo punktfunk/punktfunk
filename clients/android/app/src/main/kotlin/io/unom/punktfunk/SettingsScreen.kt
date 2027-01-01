@@ -474,6 +474,7 @@ private fun PresetDialogs(
             preset = preset,
             boundHosts = hosts.count { it.presetId == preset.id },
             pinnedCards = hosts.count { preset.id in it.pinnedPresetIds },
+            boundGames = hosts.sumOf { host -> host.gamePresets.values.count { it == preset.id } },
             onConfirm = {
                 presetStore.delete(preset.id)
                 // Bindings and pins are left dangling on purpose: they resolve to "no preset" and
@@ -924,7 +925,7 @@ private fun DisplaySettings(
     // until an edit actually makes it custom (or a preset is re-picked). Custom itself is detected
     // from the stored size, never flagged (see [isCustomResolution]), so nothing new persists.
     var customPicked by remember { mutableStateOf(false) }
-    val (panel, panelSafe) = panelScreens(context)
+    val (panel, panelSafe) = panelScreens(context, s.secondScreen)
     val families = remember(panel, panelSafe) { Resolutions.families(panel, panelSafe) }
     val showCustom = customPicked || s.isCustomResolution(families)
     var customBitratePicked by remember { mutableStateOf(false) }
@@ -1039,7 +1040,7 @@ private fun DisplaySettings(
     val pyrowaveOn = s.codec == "pyrowave" && pyrowaveCapable
     // The toggle is off and locked without an HDR10 listing. With one but no headroom it works,
     // and turning it on asks first, once: the picture comes out darker than SDR.
-    val hdrDisplay = remember { displayHdr(context) }
+    val hdrDisplay = remember(s.secondScreen) { displayHdr(context, s.secondScreen) }
     val hdrOn = s.hdrOn(hdrDisplay)
     var hdrWarning by remember { mutableStateOf(false) }
     SettingsGroup(
@@ -1421,6 +1422,7 @@ private fun AudioSettings(s: Settings, update: (String, Settings) -> Unit, onMic
             s.audioFormat != d.audioFormat,
             s.audioOutput != d.audioOutput,
             s.echoCancel != d.echoCancel,
+            s.lowLatencyAudio != d.lowLatencyAudio,
         ),
         fields = setOf("audio_format", "audio_output", "echo_cancel"),
     ) {
@@ -1451,6 +1453,14 @@ private fun AudioSettings(s: Settings, update: (String, Settings) -> Unit, onMic
             field = "echo_cancel",
             onCheckedChange = { on -> update("echo_cancel", s.copy(echoCancel = on)) },
         )
+        DeviceScopeOnly {
+            ToggleRow(
+                title = stringResource(R.string.player_low_latency_audio),
+                subtitle = stringResource(R.string.player_low_latency_audio_hint),
+                checked = s.lowLatencyAudio,
+                onCheckedChange = { on -> update("android.low_latency_audio", s.copy(lowLatencyAudio = on)) },
+            )
+        }
     }
 }
 
@@ -1550,8 +1560,6 @@ private fun ControllerSettings(s: Settings, update: (String, Settings) -> Unit, 
                 enabled = s.gamepadForwarding,
                 onCheckedChange = { on -> update("pad_haptics", s.copy(padHaptics = on)) },
             )
-            // Off by default (see Settings.padSpeaker), and a silent pad speaker looks exactly like
-            // broken hardware, so the subtitle says the default out loud.
             ToggleRow(
                 title = stringResource(R.string.player_pad_speaker),
                 subtitle = stringResource(R.string.player_pad_speaker_hint),

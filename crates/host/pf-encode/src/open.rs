@@ -122,6 +122,9 @@ impl Encoder for TrackedEncoder {
     fn set_pipelined(&mut self, on: bool) -> bool {
         self.inner.set_pipelined(on)
     }
+    fn widen(&mut self) -> crate::Widened {
+        self.inner.widen()
+    }
     fn hold_to_one(&mut self, on: bool) {
         self.inner.hold_to_one(on)
     }
@@ -188,6 +191,9 @@ impl Encoder for TrackedEncoder {
     }
     fn applied_bitrate_bps(&self) -> Option<u64> {
         self.inner.applied_bitrate_bps()
+    }
+    fn min_qp(&self) -> Option<u8> {
+        self.inner.min_qp()
     }
     fn flush(&mut self) -> Result<()> {
         self.inner.flush()

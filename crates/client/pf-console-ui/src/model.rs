@@ -58,7 +58,7 @@ pub struct PresetChip {
 pub struct HostRow {
     /// Fingerprint when pinned, else `addr:port` — cursor identity across snapshot churn.
     pub key: String,
-    /// The store record's stable id (`KnownHost::id`), what "Make default host" points at.
+    /// The store record's stable id (`KnownHost::id`), which names the host in use.
     /// `None` on a merely discovered row; `serde(default)` for a producer that omits it.
     #[serde(default)]
     pub id: Option<String>,
@@ -72,6 +72,11 @@ pub struct HostRow {
     pub saved: bool,
     /// mDNS advert or last probe succeeded.
     pub online: bool,
+    /// Nobody knows yet whether the host answers: it has not been asked since the app started. Such
+    /// a row is not `online` and has no `can_wake`, and nothing says that its host is away. A producer
+    /// that leaves it out has asked every host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unasked: bool,
     /// Joined through an invite, and whether that invite ended. Such a host has no online state
     /// and answers no request. `None`, which a producer may leave out: no invite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,10 +176,15 @@ impl HostRow {
         self.paired && self.invite_ended.is_none()
     }
 
+    /// The host was asked and did not answer. This device's own is always here.
+    pub(crate) fn away(&self) -> bool {
+        !self.online && !self.unasked && !self.local
+    }
+
     /// OK on this card wakes its host before it connects: the host sleeps, has a MAC, and
     /// Auto-wake is on.
     pub fn wakes_on_ok(&self) -> bool {
-        !self.online && self.can_wake && !self.auto_wake_off
+        self.away() && self.can_wake && !self.auto_wake_off
     }
 
     /// The host half of [`Self::key`]: commands, bindings and the store address the host,
@@ -222,6 +232,32 @@ pub struct HostAction {
     pub available: bool,
     #[serde(default)]
     pub unavailable_reason: String,
+}
+
+/// What the device under this console can do to itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceVerb {
+    Sleep,
+    Restart,
+    ShutDown,
+}
+
+impl DeviceVerb {
+    pub fn label(self) -> &'static str {
+        match self {
+            DeviceVerb::Sleep => pf_l10n::console::console_power_sleep(),
+            DeviceVerb::Restart => pf_l10n::console::console_power_restart(),
+            DeviceVerb::ShutDown => pf_l10n::console::console_power_shutdown(),
+        }
+    }
+}
+
+/// One row of the device's own power menu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceAction {
+    pub verb: DeviceVerb,
+    /// Why the system does not allow it, in the player's words. The row still shows, disabled.
+    pub refused: Option<String>,
 }
 
 /// Pairing ceremony state. One at a time: the ceremony is modal.
@@ -379,6 +415,8 @@ struct Common {
     bluetooth: BluetoothView,
     /// This app's Bluetooth access is refused, so the Steam Controller switch reveals nothing.
     bluetooth_off: bool,
+    /// Empty where the device's power is not this console's to offer.
+    device_actions: Vec<DeviceAction>,
 }
 
 /// One console's answers, each taken by that console alone.
@@ -395,6 +433,8 @@ struct ConsoleState {
     answered: Option<bool>,
     /// The host's sentence for the held launch it did not start, taken on the next sync.
     launch_refused: Option<String>,
+    /// The stream under the console has its first picture, taken on the next sync.
+    first_picture: bool,
     /// The answer to the last [`ConsoleCmd::LaunchLocal`], taken on the next sync.
     local_launch: Option<pf_client_core::library::LocalLaunch>,
     /// This device's code, from a host whose identity loads after the console is built.
@@ -752,6 +792,16 @@ impl ConsoleShared {
         self.common.lock().unwrap().bluetooth_off
     }
 
+    /// What the device itself can do, in the order of the rows. With any, Back at the root opens
+    /// the power menu in place of the exit question.
+    pub fn set_device_actions(&self, actions: Vec<DeviceAction>) {
+        self.common.lock().unwrap().device_actions = actions;
+    }
+
+    pub(crate) fn device_actions(&self) -> Vec<DeviceAction> {
+        self.common.lock().unwrap().device_actions.clone()
+    }
+
     pub fn set_licenses(&self, sections: Vec<LicenseSection>) {
         self.common.lock().unwrap().licenses = Some(Arc::new(sections));
     }
@@ -1013,6 +1063,16 @@ impl ConsoleShared {
         self.own.lock().unwrap().launch_refused.take()
     }
 
+    /// The stream under the console has its first picture: a launch hold's limits start. Saying
+    /// it again changes nothing.
+    pub fn set_first_picture(&self) {
+        self.own.lock().unwrap().first_picture = true;
+    }
+
+    pub(crate) fn take_first_picture(&self) -> bool {
+        std::mem::take(&mut self.own.lock().unwrap().first_picture)
+    }
+
     /// What the host said to [`ConsoleCmd::LaunchLocal`]. With no hold up, a refusal is a toast.
     pub fn set_local_launch(&self, answer: pf_client_core::library::LocalLaunch) {
         self.own.lock().unwrap().local_launch = Some(answer);
@@ -1022,8 +1082,7 @@ impl ConsoleShared {
         self.own.lock().unwrap().local_launch.take()
     }
 
-    /// This device's code ([`crate::Device::code`]), for a host that
-    /// learns it after the console is built.
+    /// The code a wait for approval brought ([`crate::Device::code`]). An empty one clears the last.
     pub fn set_device_code(&self, code: String) {
         self.own.lock().unwrap().device_code = Some(code);
     }
@@ -1065,6 +1124,10 @@ pub enum ConsoleCmd {
         mgmt: u16,
         fp_hex: String,
         req: RequestKey,
+        /// The profile whose library it is: the one that this console plays as unasked. The sides
+        /// of a split screen can differ in it. A bridge has one side, and reads its own record.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     /// Re-read running titles (`GET /api/v1/status`) without touching the catalog.
     /// Not [`Self::FetchLibrary`]: that sets `Loading` and would replace the shelf
@@ -1133,6 +1196,9 @@ pub enum ConsoleCmd {
         port: u16,
         fp_hex: String,
         host_name: String,
+        /// As [`Self::FetchLibrary`]'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     /// The person left the pad session of `req`, or cancelled its dial: close its connection.
     LeavePadSession {
@@ -1357,6 +1423,14 @@ pub enum ConsoleCmd {
     /// sends a [`crate::Device::update`].
     #[serde(skip)]
     AppUpdate(UpdateAsk),
+    /// Sleep, restart or shut down the device this console runs on, after asking `also_host` to
+    /// sleep where there is one. Never crosses a bridge: only the desktop session publishes
+    /// [`ConsoleShared::set_device_actions`].
+    #[serde(skip)]
+    DevicePower {
+        verb: DeviceVerb,
+        also_host: Option<Box<HostRow>>,
+    },
     /// Start, resume, pause or remove a title's download (`/api/v1/library/install/{id}`).
     /// The outcome is a notice ([`pf_client_core::library::InstallOutcome::notice`]), then a
     /// running refresh.
@@ -1401,6 +1475,7 @@ impl ConsoleCmd {
             mgmt: host.mgmt_port,
             fp_hex: host.fp_hex.clone(),
             req: RequestKey::new(&host.fp_hex),
+            profile: host.remembered().map(|p| p.id.clone()),
         }
     }
 
@@ -1412,6 +1487,7 @@ impl ConsoleCmd {
             port: host.port,
             fp_hex: host.fp_hex.clone(),
             host_name: host.name.clone(),
+            profile: host.remembered().map(|p| p.id.clone()),
         }
     }
 

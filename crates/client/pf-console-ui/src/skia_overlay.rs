@@ -15,6 +15,7 @@ use ash::vk as avk;
 use ash::vk::Handle as _;
 use pf_client_core::haptics::Feel;
 use pf_client_core::menu_nav::MenuEvent;
+use pf_client_core::menu_sound::Sink;
 use pf_client_core::sides::{MapAction, Rect, SideId, Sides, Who};
 use pf_presenter::overlay::{
     FrameCtx, Overlay, OverlayAction, OverlayFrame, PointerInput, RingCommand, RingInput,
@@ -80,6 +81,8 @@ pub struct SkiaOverlay {
     sides: Vec<Side>,
     /// Builds the console of a side opened later. `None` for a plain `--connect` session.
     more: Option<MoreConsoles>,
+    /// Plays every console's menu sounds, mixed. `None` for a plain `--connect` session.
+    sounds: Option<Sink>,
     console_cost: FrameCost,
     /// The compact map across the window, and the controller it is open for.
     compact: Option<(u32, crate::Map)>,
@@ -123,6 +126,7 @@ impl SkiaOverlay {
             fonts: None,
             sides: vec![Side::new(SideId::FIRST, None)],
             more: None,
+            sounds: None,
             console_cost: FrameCost::default(),
             compact: None,
             compact_pace: Pace::default(),
@@ -141,6 +145,9 @@ impl SkiaOverlay {
         let mut o = SkiaOverlay::new();
         let (mut shell, fonts) = console.into_parts();
         shell.pictures = true;
+        let sounds = pf_client_core::menu_sound::player::on_desktop();
+        shell.play_sounds_on(sounds.clone());
+        o.sounds = Some(sounds);
         o.sides[0].shell = Some(shell);
         o.fonts = Some(fonts);
         Ok((o, handles))
@@ -396,7 +403,7 @@ impl Side {
             SessionPhase::Reconnecting(_) => self.stream.pause(),
             SessionPhase::Ended(_) => self.stream.end(),
             SessionPhase::Connecting
-            | SessionPhase::AwaitingApproval
+            | SessionPhase::AwaitingApproval(_)
             | SessionPhase::LaunchRefused(_) => {}
         }
         if let Some(shell) = &mut self.shell {
@@ -455,6 +462,13 @@ impl Side {
             resizing: ctx.resizing,
             ring: ctx.ring,
         };
+        if self.stream.ring.open() {
+            let shell = self.shell.as_ref();
+            let plays = shell.and_then(Shell::dialed_plays);
+            let k = shell.map_or(1.0, |s| s.last_k);
+            let picture = (plays.as_ref()).and_then(|p| crate::screens::map::picture(p, k));
+            self.stream.ring.set_plays(plays.as_ref(), picture);
+        }
         let plain = crate::theme::Frame::default();
         let (look, map) = over_stream(&mut self.shell, &plain, ctx);
         let draws = self.stream.set(&facts, map, look, fonts);
@@ -486,14 +500,25 @@ impl Side {
 }
 
 impl Drop for SkiaOverlay {
-    /// The run loop quiesces the queue before drop. Views + Skia surfaces (which
-    /// free their VkImages) can then go. The loop takes the slots here, so their surfaces
-    /// drop before `gpu` (declared first) drops the DirectContext.
     fn drop(&mut self) {
+        self.release_gpu();
+    }
+}
+
+impl Overlay for SkiaOverlay {
+    fn release_gpu(&mut self) {
+        // Drop backdrop offscreen surfaces/images before flushing and dropping `DirectContext`
+        // so no GPU-backed Skia objects outlive the presenter's `VkDevice`.
+        for side in &mut self.sides {
+            if let Some(shell) = &mut side.shell {
+                shell.release_gpu();
+            }
+            side.drew = None;
+        }
         if let Some(gpu) = &mut self.gpu {
             for slot in self.slots.iter_mut().flat_map(Option::take) {
-                // SAFETY: the view belongs to this slot and the overlay is being dropped, so no
-                // further recording can reference it; the flush/submit + queue guard below is what
+                // SAFETY: the view belongs to this slot and GPU resources are being released, so
+                // no further recording can reference it; the flush/submit + queue guard below
                 // retires any work that still could.
                 unsafe { gpu.device.destroy_image_view(slot.view, None) };
                 drop(slot.surface);
@@ -501,10 +526,11 @@ impl Drop for SkiaOverlay {
             let _q = gpu.queue_lock.guard(); // queue external sync vs FFmpeg's pump
             let _ = gpu.context.flush_and_submit();
         }
+        self.gpu = None;
+        self.current = 0;
+        self.compact_drew = false;
     }
-}
 
-impl Overlay for SkiaOverlay {
     fn init(&mut self, shared: &SharedDevice) -> Result<()> {
         // Skia resolves Vulkan entry points through us (same ash dispatch). The
         // DirectContext bakes the table in `make_vulkan`; this closure dies with `init`.
@@ -580,7 +606,10 @@ impl Overlay for SkiaOverlay {
             return;
         }
         let av1 = self.gpu.as_ref().map(|g| g.av1_decode);
-        let shell = self.more.as_mut().and_then(|m| m.console(side, av1));
+        let mut shell = self.more.as_mut().and_then(|m| m.console(side, av1));
+        if let (Some(shell), Some(sounds)) = (&mut shell, &self.sounds) {
+            shell.play_sounds_on(sounds.clone());
+        }
         self.sides.push(Side::new(side, shell));
     }
 
@@ -775,8 +804,8 @@ impl Overlay for SkiaOverlay {
         self.shell_mut(side)?.take_map_action()
     }
 
-    fn map_asked(&mut self, side: SideId) -> bool {
-        self.shell_mut(side).is_some_and(Shell::map_asked)
+    fn map_asked(&mut self, side: SideId) -> Option<Who> {
+        self.shell_mut(side)?.map_asked()
     }
 
     fn ring_asked_map(&mut self, side: SideId) -> bool {
@@ -997,7 +1026,7 @@ impl SkiaOverlay {
             skia_safe::AlphaType::Premul,
             None,
         );
-        let mut surface = gpu::surfaces::render_target(
+        let mut surface = match gpu::surfaces::render_target(
             &mut gpu.context,
             gpu::Budgeted::No,
             &info,
@@ -1006,8 +1035,14 @@ impl SkiaOverlay {
             None,
             false,
             None,
-        )
-        .context("Skia render-target surface")?;
+        ) {
+            Some(s) => s,
+            None if gpu.context.abandoned() => {
+                return Err(anyhow::Error::new(avk::Result::ERROR_DEVICE_LOST)
+                    .context("Skia render-target surface"));
+            }
+            None => anyhow::bail!("Skia render-target surface"),
+        };
         let texture = gpu::surfaces::get_backend_texture(
             &mut surface,
             skia_safe::surface::BackendHandleAccess::FlushRead,

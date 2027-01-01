@@ -71,7 +71,7 @@ something else: they hold stream settings such as the resolution.
 | **Default** | Most setups | Screen kept 10 s | Turn off | Gets its own screen |
 | **Play together** | Friends playing or watching one screen | Screen kept 10 s | Turn off | Shares the screen |
 | **Desk PC** | A PC you also use in person | Screen removed at once | Stay on | Gets its own screen |
-| **Hot-desk** | One person moving between devices | Screen kept 5 min | Turn off | Is told the host is busy |
+| **Hot-desk** | One person moving between devices | Screen kept 5 min | Turn off | Takes over the stream |
 | **Workstation** | Daily work on several screens you arranged yourself | Screen kept 5 min | Turn off | Gets its own screen |
 | **No monitor** | A PC with no monitor | Screen kept until released | Turn off | Takes over the stream |
 
@@ -125,10 +125,11 @@ Some hosts behave differently:
 | Host | What is different |
 |---|---|
 | **macOS** | It can't switch a monitor off. Under **Turn off**, your other displays show the stream's picture. |
-| **Sway, Hyprland, niri, Umbriel, mango** | They have no main screen, so **Stay on, stream is main** works like **Stay on**. The host moves the focus to the streamed screen when the stream starts, and before each game it launches from the library. A window that opens later appears where the focus is then. |
+| **Sway, Hyprland, niri, Umbriel, mango, Aqueous** | They have no main screen, so **Stay on, stream is main** works like **Stay on**. The host moves the focus to the streamed screen when the stream starts, and before each game it launches from the library. A window that opens later appears where the focus is then. |
 | **Hyprland** | The host turns your monitors back on with `hyprctl reload`. Changes you made with `hyprctl keyword` are lost, and `exec =` lines run again. |
 | **Umbriel** | Your monitors come back on mid-stream when you [save an output change](/docs/umbriel#config-save) in its config. |
 | **mango** | Your monitors come back on mid-stream when you reload its config. |
+| **Aqueous** | A monitor that `outputs.toml` turns on comes back on mid-stream when you reload its config. |
 
 ### A second device connects
 
@@ -139,6 +140,10 @@ Some hosts behave differently:
 - **Is told it's busy**: the connection is refused.
 
 A device that reconnects always gets its own stream back, whatever the answer.
+
+A [seat](/docs/profiles#what-a-seat-can-do) has only one screen. Under **Gets its own screen**, a
+second device there asks its player whether to take the profile over instead
+([When another device is playing](/docs/profiles#when-another-device-is-playing)).
 
 **Moonlight** differs in two ways, because the host streams to only one Moonlight device at a time:
 
@@ -154,7 +159,7 @@ settings such as its [scale](#persistent-scaling): **Per device** (the default),
 resolution**, or **Shared** by all devices. The **Hot-desk** preset uses **Per device and
 resolution**.
 
-On Hyprland, niri, Umbriel and mango it also decides the screen's name in your config: `PF-1`, `PF-2`
+On Hyprland, niri, Umbriel, mango and Aqueous it also decides the screen's name in your config: `PF-1`, `PF-2`
 and so on, one for each device, or `PF-0` for all of them under **Shared**.
 
 ## Dedicated game sessions
@@ -167,7 +172,8 @@ This is the last question in **Customize**:
   this is how a game streams in HDR. By default the game keeps running when you disconnect
   ([When a game ends](/docs/when-a-game-ends)).
 - **Auto**: a game opens in whatever the host shows at that moment: your desktop, Steam's Game Mode
-  or another gamescope.
+  or another gamescope. Game Mode shows only the games that Steam starts, so any other game gets a
+  gamescope of its own there.
 
 Steam can run only once for each account. So a Steam game with **Dedicated** affects the Steam that
 runs already:
@@ -204,7 +210,7 @@ the last device is gone and no screen is [kept](#keep-alive). A device that conn
 turns monitors off:
 
 - If it is set to **Only screen**, it gets **Main screen** instead, or **Second screen** on Sway,
-  Hyprland, niri, Umbriel and mango.
+  Hyprland, niri, Umbriel, mango and Aqueous.
 - If it is set to a monitor that is off, or that another device is streaming, it gets its own screen.
   A friend you invited with [**My screen**](/docs/friends-over-the-internet#what-your-friend-sees)
   still sees the streamed monitor.
@@ -260,7 +266,7 @@ If text on the device is too small or too large, change the scale in the host's 
 while the device streams. The device gets that scale back the next time it connects.
 
 Until you change it, the host picks a scale that fits the device's screen, for example 150% for a
-27-inch 4K monitor. On Umbriel and mango, the scale comes only from your config.
+27-inch 4K monitor. On Umbriel, mango and Aqueous, the scale comes only from your config.
 
 | Host | Where to change it |
 |---|---|
@@ -273,6 +279,7 @@ Until you change it, the host picks a scale that fits the device's screen, for e
 | **Sway** | The scale in your sway config. |
 | **Umbriel** | `scale` in the output's [config section](/docs/umbriel#output-name). |
 | **mango** | A monitor rule in your mango config. Without one, the scale is 1. |
+| **Aqueous** | `scale` in the screen's `[[output]]` entry in `outputs.toml`. Without one, the scale is 1. |
 | **Steam's Game Mode** | **UI Scale** in Steam's Display settings. With [`punktfunk-gamescope`](/docs/gamescope#hdr-on-gamescope), Steam already fits its interface to the device's screen. |
 
 ## Troubleshooting

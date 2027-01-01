@@ -170,7 +170,8 @@ pub struct Layout {
 #[serde(rename_all = "snake_case")]
 pub enum GameSession {
     /// Launch rides the box's current session (managed Steam, bare spawn,
-    /// or the live desktop on KWin/Mutter/wlroots).
+    /// or the live desktop on KWin/Mutter/wlroots). An app that Steam does
+    /// not start never shares a gamescope with Steam ([`crate::OwnGamescope`]).
     Auto,
     /// Own headless gamescope at the client's mode, game only. Degrades to
     /// `auto` when gamescope is missing. The default: KWin 6.8 and Mutter 51 virtual
@@ -277,7 +278,7 @@ pub enum Preset {
     GamingRig,
     /// Physical desktop: never blank real monitors, never linger virtuals.
     SharedDesktop,
-    /// One user at a time with fast reattach; a second user is refused.
+    /// One user moving between devices, with fast reattach: a second device takes over.
     Hotdesk,
     /// Multi-monitor: manual arrangement, per-client identity, exclusive.
     Workstation,
@@ -438,14 +439,14 @@ impl ClientOverlay {
         *self == ClientOverlay::default()
     }
 
-    /// What follows this device onto a seat: its cap, its scale, whether it shares an occupied
-    /// screen (`on_a_seat`), and its display identity where a seat has one to choose
-    /// ([`IDENTITY_FOLLOWS_A_SEAT`]).
-    pub fn seat_part(self) -> ClientOverlay {
+    /// What follows this device onto a seat: its cap, its scale, what it gets on an occupied
+    /// screen ([`on_a_seat`], without an ask), and its display identity where a seat has one to
+    /// choose ([`IDENTITY_FOLLOWS_A_SEAT`]). `takeover` is the box's **Allow profile takeover**.
+    pub fn seat_part(self, takeover: bool) -> ClientOverlay {
         ClientOverlay {
             max_mode: self.max_mode,
             scale: self.scale,
-            mode_conflict: self.mode_conflict.map(on_a_seat),
+            mode_conflict: self.mode_conflict.map(|c| on_a_seat(c, false, takeover)),
             identity: self.identity.filter(|_| IDENTITY_FOLLOWS_A_SEAT),
             ..ClientOverlay::default()
         }
@@ -895,7 +896,7 @@ pub fn preset_fields(preset: Preset) -> Option<EffectivePolicy> {
         Preset::Hotdesk => base(
             KeepAlive::Duration { seconds: 300 },
             Topology::Exclusive,
-            ModeConflict::Reject,
+            ModeConflict::Steal,
             Identity::PerClientMode,
             LayoutMode::AutoRow,
         ),
@@ -1043,21 +1044,50 @@ impl DisplayPolicyStore {
     }
 
     /// The contract with what follows a device from the box ([`ClientOverlay::seat_part`]). The
-    /// box's own second-device rule applies to a device with none, so a device the door refuses
-    /// for an occupied seat is refused here too, when it dials the seat itself.
+    /// box's own second-device rule applies to a device with none. Both read as a paired device
+    /// that asked nothing gets them; [`Self::conflict_for`] answers one that asked to take over,
+    /// and one a friend invite let in.
     fn contract_policy(&self) -> DisplayPolicy {
         let mut policy = seat_contract();
         if let Some(b) = &self.box_overlays {
             let boxed = b.current();
-            policy.mode_conflict = on_a_seat(boxed.effective().mode_conflict);
+            let takeover = pf_host_config::seat_defaults::takeover();
+            policy.mode_conflict = on_a_seat(boxed.effective().mode_conflict, false, takeover);
             policy.clients = boxed
                 .clients
                 .into_iter()
-                .map(|(fp, o)| (fp, o.seat_part()))
+                .map(|(fp, o)| (fp, o.seat_part(takeover)))
                 .filter(|(_, o)| !o.is_empty())
                 .collect();
         }
         policy
+    }
+
+    /// What device `fp` gets while another device streams the seat it picked: [`on_a_seat`] for
+    /// its own second-device rule on the box, else the box's, under the box's **Allow profile
+    /// takeover**. `asked` is its hello's `take_over`. For a device a friend invite let in
+    /// ([`crate::CAME_BY_INVITE`]) that setting is off, whatever its rule and its ask. The box's
+    /// hosts and a seat's own host give the same answer: each reads the box's policy and its
+    /// pairing list.
+    pub fn seat_rule(&self, fp: Option<&str>, asked: bool) -> ModeConflict {
+        let boxed = match &self.box_overlays {
+            Some(b) if self.contract => b.current(),
+            _ => self.get(),
+        };
+        let rule = boxed.effective_for(fp).mode_conflict;
+        let invited = (crate::CAME_BY_INVITE.get().zip(fp)).is_some_and(|(by, fp)| by(fp));
+        let takeover = !invited && pf_host_config::seat_defaults::takeover();
+        on_a_seat(rule, asked, takeover)
+    }
+
+    /// The second-device rule admission on this host applies to `fp`: a seat's
+    /// ([`Self::seat_rule`]), or on any other host the device's own, where `asked` changes
+    /// nothing: that host has a second screen to give.
+    pub fn conflict_for(&self, fp: Option<&str>, asked: bool) -> ModeConflict {
+        match self.contract {
+            true => self.seat_rule(fp, asked),
+            false => self.get().effective_for(fp).mode_conflict,
+        }
     }
 
     fn with_box_clients(&self, mut policy: DisplayPolicy) -> DisplayPolicy {
@@ -1330,6 +1360,7 @@ impl DisplayPolicyStore {
         }
         pf_paths::replace_secret_file(&self.path, &serde_json::to_vec_pretty(&policy)?)?;
         *self.cur.lock().unwrap() = Some(policy);
+        crate::tell_screen_news();
         Ok(())
     }
 }
@@ -1364,19 +1395,25 @@ fn box_overlays_file(role: pf_paths::seat::HostRole, trust: Option<PathBuf>) -> 
         .map(|dir| dir.join("display-settings.json"))
 }
 
-/// A second device on a seat's one screen shares it, or is refused: a seat has no screen to
-/// give it, nor an occupant it may stop. The door decides the same before it redirects.
-fn on_a_seat(conflict: ModeConflict) -> ModeConflict {
-    match conflict {
+/// What a device whose rule is `rule` gets on a seat another device streams: `Join`, `Steal`
+/// (the other device's stream ends) or `Reject`, never `Separate`. A seat has one screen, so
+/// `Separate` has none to give: that device takes the seat over once its app `asked` the person,
+/// and is refused otherwise. With `takeover` off, by the box's **Allow profile takeover** or for a
+/// device a friend invite let in, nobody's stream ends. The door decides by this before it
+/// redirects, a seat's host for a direct dial.
+pub fn on_a_seat(rule: ModeConflict, asked: bool, takeover: bool) -> ModeConflict {
+    match rule {
         ModeConflict::Join => ModeConflict::Join,
+        ModeConflict::Steal if takeover => ModeConflict::Steal,
+        ModeConflict::Separate if takeover && asked => ModeConflict::Steal,
         ModeConflict::Separate | ModeConflict::Steal | ModeConflict::Reject => ModeConflict::Reject,
     }
 }
 
 /// A seat's desktop (`design/web-console-structure-2026-10.md` §2.1): one virtual screen, the
 /// seat's own. It never mirrors, keeps lit or powers off a real monitor, and never routes a game
-/// to a session of its own. A second device shares the occupant's screen when the box would let
-/// it join, and is refused otherwise (`contract_policy`). Linger, topology and the box's
+/// to a session of its own. A second device shares the occupant's screen, takes it over or is
+/// refused, by the box's rule for it ([`on_a_seat`]). Linger, topology and the box's
 /// host-wide identity stay at the unconfigured host's defaults ([`DisplayPolicyStore::configured`]
 /// is `None`); a device's own identity still follows it onto a seat ([`IDENTITY_FOLLOWS_A_SEAT`]).
 pub fn seat_contract() -> DisplayPolicy {
@@ -1975,6 +2012,9 @@ mod tests {
             assert!(preset_fields(preset).is_some(), "{preset:?} must expand");
         }
         assert!(preset_fields(Preset::Custom).is_none());
+        // One person's next device must not be turned away by their last one.
+        let hotdesk = preset_fields(Preset::Hotdesk).unwrap();
+        assert_eq!(hotdesk.mode_conflict, ModeConflict::Steal);
     }
 
     #[test]
@@ -2117,7 +2157,7 @@ mod tests {
             let reads = (p.joins_desk(Some("aa")), p.shares_monitor(Some("aa")));
             assert_eq!(reads, (joins, shares), "{row:?}");
             assert!(!p.joins_desk(Some("bb")) && !p.joins_desk(None));
-            assert_eq!(row.seat_part().joins_desk, None);
+            assert_eq!(row.seat_part(true).joins_desk, None);
         }
         let flag = row(Some(true), None);
         assert!(!flag.is_empty());
@@ -2291,20 +2331,38 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A device dialing a seat directly gets the door's answer: it shares an occupied seat only
-    /// when the box joins it, by its own overlay or the box's rule, and is refused otherwise.
+    /// Every cell of the second-device table: a seat gives no screen of its own, ends a stream
+    /// only for a device that takes over, and ends none with takeover off.
     #[test]
-    fn a_contract_seat_joins_only_the_devices_the_box_joins() {
+    fn a_second_device_on_a_seat_gets_what_its_rule_says() {
+        use ModeConflict::{Join, Reject, Separate, Steal};
+        let asked_and_allowed = [(false, true), (true, true), (false, false), (true, false)];
+        for (rule, want) in [
+            (Join, [Join, Join, Join, Join]),
+            (Steal, [Steal, Steal, Reject, Reject]),
+            (Separate, [Reject, Steal, Reject, Reject]),
+            (Reject, [Reject, Reject, Reject, Reject]),
+        ] {
+            let got = asked_and_allowed.map(|(asked, takeover)| on_a_seat(rule, asked, takeover));
+            assert_eq!(got, want, "{rule:?}");
+        }
+    }
+
+    /// A device dialing a seat directly gets the door's answer, by its own overlay on the box or
+    /// the box's rule. The box's own store never lets an ask change what its host admits.
+    #[test]
+    fn a_contract_seat_and_the_box_give_a_device_one_answer() {
         let dir = std::env::temp_dir().join(format!("pf-disp-occupied-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let seat_on = |name: &str, boxed: &DisplayPolicy| {
             let box_file = dir.join(name);
             std::fs::write(&box_file, serde_json::to_vec(boxed).unwrap()).unwrap();
-            DisplayPolicyStore::load_from(dir.join("seat.json"))
-                .with_box_overlays(Some(box_file))
-                .with_contract(true)
-                .get()
+            let the_box = DisplayPolicyStore::load_from(box_file.clone());
+            (
+                DisplayPolicyStore::contract_seat(dir.join("seat.json"), box_file),
+                the_box,
+            )
         };
         let overlay = |conflict| ClientOverlay {
             mode_conflict: Some(conflict),
@@ -2317,17 +2375,55 @@ mod tests {
         boxed
             .clients
             .insert("stealer".into(), overlay(ModeConflict::Steal));
-        let conflict = |p: &DisplayPolicy, fp| p.effective_for(Some(fp)).mode_conflict;
+        boxed
+            .clients
+            .insert("busy".into(), overlay(ModeConflict::Reject));
+        use ModeConflict::{Join, Reject, Separate, Steal};
+        let answers = |(seat, the_box): &(DisplayPolicyStore, DisplayPolicyStore), fp| {
+            let unasked = seat.get().effective_for(Some(fp)).mode_conflict;
+            let answers = [false, true].map(|asked| seat.conflict_for(Some(fp), asked));
+            assert_eq!(unasked, answers[0], "{fp}: what the seat's policy shows");
+            let door = [false, true].map(|asked| the_box.seat_rule(Some(fp), asked));
+            assert_eq!(answers, door, "{fp}: the door's answer");
+            answers
+        };
 
-        let p = seat_on("separate.json", &boxed);
-        assert_eq!(conflict(&p, "joiner"), ModeConflict::Join);
-        assert_eq!(conflict(&p, "stealer"), ModeConflict::Reject);
-        assert_eq!(conflict(&p, "anyone"), ModeConflict::Reject);
+        let stores = seat_on("separate.json", &boxed);
+        assert_eq!(answers(&stores, "joiner"), [Join, Join]);
+        assert_eq!(answers(&stores, "stealer"), [Steal, Steal]);
+        assert_eq!(answers(&stores, "anyone"), [Reject, Steal]);
+        assert_eq!(answers(&stores, "busy"), [Reject, Reject]);
+        let on_the_box = [false, true].map(|asked| stores.1.conflict_for(Some("anyone"), asked));
+        assert_eq!(on_the_box, [Separate, Separate], "a second screen to give");
+
+        // A friend invite let these in: the seat acts as with takeover off, the box as for anyone.
+        let invited = Box::new(|fp: &str| fp.starts_with("friend"));
+        assert!(crate::CAME_BY_INVITE.set(invited).is_ok());
+        let rules = [
+            ("friend", None),
+            ("friend-steals", Some(Steal)),
+            ("friend-joins", Some(Join)),
+        ];
+        for (fp, rule) in rules {
+            if let Some(rule) = rule {
+                boxed.clients.insert(fp.into(), overlay(rule));
+            }
+        }
+        let (seat, the_box) = seat_on("invited.json", &boxed);
+        for (fp, rule) in rules {
+            let on_a_seat = if rule == Some(Join) { Join } else { Reject };
+            for asked in [false, true] {
+                assert_eq!(seat.conflict_for(Some(fp), asked), on_a_seat, "{fp}");
+                assert_eq!(the_box.seat_rule(Some(fp), asked), on_a_seat, "{fp}");
+                let own = the_box.conflict_for(Some(fp), asked);
+                assert_eq!(own, rule.unwrap_or(Separate), "{fp}");
+            }
+        }
 
         boxed.mode_conflict = ModeConflict::Join;
-        let p = seat_on("join.json", &boxed);
-        assert_eq!(conflict(&p, "anyone"), ModeConflict::Join);
-        assert_eq!(conflict(&p, "stealer"), ModeConflict::Reject);
+        let stores = seat_on("join.json", &boxed);
+        assert_eq!(answers(&stores, "anyone"), [Join, Join]);
+        assert_eq!(answers(&stores, "stealer"), [Steal, Steal]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

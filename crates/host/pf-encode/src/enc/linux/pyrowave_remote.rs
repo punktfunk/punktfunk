@@ -20,7 +20,9 @@ use super::worker::{self, FromWorker, PriorityOutcome, ToWorker, WireCursor};
 use crate::cursor_cache::{CursorCache, Key, Verdict};
 use crate::env_knobs::Knobs;
 use crate::pyrowave_wire::{wire_sequence, AuStream, FrameBudget, WINDOW_PREFIX};
-use crate::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams};
+use crate::{
+    AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams, Widened,
+};
 use anyhow::{bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload};
 use pf_zerocopy::ipc::{self, resolve_worker_path, WorkerPath, ENCODE_WORKER_BIN as WORKER_BIN};
@@ -830,6 +832,11 @@ impl Encoder for RemotePyroWave {
         false
     }
 
+    fn widen(&mut self) -> Widened {
+        // PyroWave encodes in one compute pass: there is no second engine to add.
+        Widened::No
+    }
+
     fn hold_to_one(&mut self, _on: bool) {
         // Encode is synchronous: no frame waits in flight behind another.
     }
@@ -1020,6 +1027,11 @@ impl Encoder for RemotePyroWave {
         let p = &self.params;
         let budget = FrameBudget::new(self.bitrate_bps, p.fps, p.width, p.height);
         Some(budget.applied_bitrate_bps())
+    }
+
+    /// PyroWave has no QP.
+    fn min_qp(&self) -> Option<u8> {
+        None
     }
 
     fn set_wire_chunking(&mut self, shard_payload: usize) {
@@ -1929,7 +1941,9 @@ mod tests {
             chroma: ChromaFormat::Yuv420,
             cursor_blend: false,
             slices: 1,
+            single_reference: false,
             full_range: true,
+            min_qp: Default::default(),
         }
     }
 

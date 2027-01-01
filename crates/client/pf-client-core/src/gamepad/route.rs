@@ -12,7 +12,7 @@
 //! No SDL type: the worker maps SDL events to [`PadInput`] and re-reads the pad when an action
 //! asks it to. The table tests below pin every route, alone and beside another side.
 
-use crate::menu_nav::{ring_sector, MenuEvent, MenuNav, MenuSample, BUTTON_EVENTS};
+use crate::menu_nav::{ring_sector, MenuEvent, MenuNav, MenuSample};
 use crate::overlay_actions::SlotId;
 use crate::shortcuts::{self, pad_events, Binding, Device, Engine, Event, Out, Phase};
 use crate::sides::SideId;
@@ -163,9 +163,10 @@ impl MenuSettle {
     }
 }
 
-/// Fold every open pad into the one sample [`MenuNav`] steps: buttons and dpad OR'd, stick
-/// from whoever is furthest off centre. Two pads pushing at once read as one hand instead of
-/// cancelling, and one `MenuNav` keeps one repeat clock — per-pad ones race on the same list.
+/// Fold every open pad into the one sample [`MenuNav`] steps: buttons and dpad OR'd, each
+/// trigger from whoever pulls it furthest, stick from whoever is furthest off centre. Two pads
+/// pushing at once read as one hand instead of cancelling, and one `MenuNav` keeps one repeat
+/// clock — per-pad ones race on the same list.
 pub(super) fn merge_samples(samples: &[MenuSample]) -> MenuSample {
     let mut out = MenuSample::default();
     let mut best = -1i64;
@@ -175,6 +176,9 @@ pub(super) fn merge_samples(samples: &[MenuSample]) -> MenuSample {
         }
         for i in 0..out.dpad.len() {
             out.dpad[i] |= s.dpad[i];
+        }
+        for i in 0..out.triggers.len() {
+            out.triggers[i] = out.triggers[i].max(s.triggers[i]);
         }
         // i64: two i16::MIN squares sum past i32::MAX.
         let mag = i64::from(s.lx).pow(2) + i64::from(s.ly).pow(2);
@@ -246,16 +250,16 @@ impl Steer {
         out
     }
 
-    /// The pad whose input made `event`: one that pressed its button, or turned its stick or
-    /// D-pad that way, since the last poll; else one that still holds it; else one that just
-    /// let it go, as a stick back in the centre ends a sector; else the first.
+    /// The pad whose input made `event`: one that pressed its button or trigger, or turned its
+    /// stick or D-pad that way, since the last poll; else one that still holds it; else one that
+    /// just let it go, as a stick back in the centre ends a sector; else the first.
     fn sender(&self, pads: &[(u32, MenuSample)], event: MenuEvent) -> Option<u32> {
         let makes = |s: &MenuSample| match event {
             MenuEvent::Move(dir) => {
                 MenuNav::resolve_dir(s) == Some(dir) || MenuNav::stick_holds(s, dir)
             }
             MenuEvent::Sector(_) => ring_sector(s.lx, s.ly, None).is_some(),
-            _ => (BUTTON_EVENTS.iter().zip(s.buttons)).any(|(e, down)| *e == event && down),
+            _ => s.holds(event),
         };
         let made = |id: u32| (self.was.iter()).any(|(pad, s)| *pad == id && makes(s));
         (pads.iter().find(|(id, s)| makes(s) && !made(*id)))
@@ -1318,7 +1322,7 @@ mod tests {
     fn a_button_held_across_attach_is_adopted() {
         use crate::menu_nav::{MenuEvent, MenuNav, MenuSample};
         let b = |down| MenuSample {
-            buttons: [false, down, false, false, false, false, false],
+            buttons: [false, down, false, false, false, false, false, false],
             ..MenuSample::default()
         };
         // What `menu_poll` does with one merged sample.
@@ -1402,7 +1406,7 @@ mod tests {
     }
     fn a_down(down: bool) -> MenuSample {
         MenuSample {
-            buttons: [down, false, false, false, false, false, false],
+            buttons: [down, false, false, false, false, false, false, false],
             ..MenuSample::default()
         }
     }
@@ -1459,7 +1463,7 @@ mod tests {
         let t = Instant::now();
         let ms = |n| t + Duration::from_millis(n);
         let held = |a, b, menu| MenuSample {
-            buttons: [a, b, false, false, false, false, menu],
+            buttons: [a, b, false, false, false, false, menu, false],
             ..MenuSample::default()
         };
         let poll = |sides: &mut [Side], four, nine, at| {
@@ -1486,6 +1490,17 @@ mod tests {
             [(9, MenuEvent::Menu)]
         );
         assert_eq!(sides[0].menu.last, Some(4), "☰ moves no detent");
+        // A trigger that rests a little way down on one controller does not stop another's pull.
+        let l2 = |travel| MenuSample {
+            triggers: [travel, 0],
+            ..idle
+        };
+        assert!(poll(&mut sides, l2(8_000), idle, ms(40)).is_empty());
+        assert_eq!(
+            poll(&mut sides, l2(8_000), l2(i16::MAX), ms(50)),
+            [(9, MenuEvent::PageBack)]
+        );
+        assert_eq!(sides[0].menu.last, Some(9));
     }
 
     /// How a controller is open follows what its side shows: a slot where the side streams, a
@@ -1690,7 +1705,7 @@ mod tests {
         let t = Instant::now();
         let mut sides = one_side(console());
         let menu = |held| MenuSample {
-            buttons: [false, false, false, false, false, false, held],
+            buttons: [false, false, false, false, false, false, held, false],
             ..MenuSample::default()
         };
         let mut poll = |held, at| {

@@ -14,7 +14,7 @@
 use super::{NativeClient, ProbeOutcome};
 use crate::quic::{HostLink, ProbeShaped, HOST_CAP2_RAMP};
 use crate::transport::ifinfo::LinkFacts;
-use crate::transport::IFACE_KIND_WIFI;
+use crate::transport::{IFACE_KIND_ETHERNET, IFACE_KIND_WIFI};
 use std::time::{Duration, Instant};
 
 const CLEAN_ROUND_MS: u32 = 2_000;
@@ -366,9 +366,14 @@ pub fn judge(
     let capped = legs.iter().find(|l| l.shape == LegShape::Capped);
     let bursts_loss = bursts.map(|l| l.outcome.loss_pct);
     let capped_loss = capped.map(|l| l.outcome.loss_pct);
-    let host_mbps = host.link_mbps;
-    let client_mbps = client.link.mbps;
-    let ports_differ = host_mbps > 0 && client_mbps > 0 && host_mbps > client_mbps;
+    // Wi-Fi states a radio rate and a tunnel any number. Neither is a port's speed.
+    let wired = [host.iface_kind, client.link.kind] == [IFACE_KIND_ETHERNET; 2];
+    let ports_differ = wired && client.link.mbps > 0 && host.link_mbps > client.link.mbps;
+    let (host_mbps, client_mbps) = if ports_differ {
+        (host.link_mbps, client.link.mbps)
+    } else {
+        (0, 0)
+    };
     let drops_in_bursts = bursts.and_then(|l| l.socket_drops);
 
     // The capped leg heals what the bursts lose, or the ports differ and it helps at all.
@@ -457,7 +462,7 @@ pub fn judge(
             } else {
                 Severity::Note
             },
-            numbers: [pct_x100(bursts_loss.unwrap_or(0.0)), client_mbps, 0],
+            numbers: [pct_x100(bursts_loss.unwrap_or(0.0)), client.link.mbps, 0],
         });
     }
     out
@@ -546,7 +551,7 @@ mod tests {
     fn wired(mbps: u32, rcvbuf_kb: u32) -> ClientFacts {
         ClientFacts {
             link: LinkFacts {
-                kind: crate::transport::IFACE_KIND_ETHERNET,
+                kind: IFACE_KIND_ETHERNET,
                 mbps,
             },
             rcvbuf_kb,
@@ -555,7 +560,7 @@ mod tests {
 
     fn host(link_mbps: u32, sndbuf_kb: u32) -> HostLink {
         HostLink {
-            iface_kind: crate::transport::IFACE_KIND_ETHERNET,
+            iface_kind: IFACE_KIND_ETHERNET,
             link_mbps,
             sndbuf_kb,
             ..HostLink::default()
@@ -613,6 +618,41 @@ mod tests {
             None,
         );
         assert!(!ids(&f).contains(&FindingId::SpeedMismatch));
+        // One that heals the loss names the mismatch, but no two equal speeds.
+        let f = judge(
+            &speed(0.0, 300),
+            &wired(1000, 32_768),
+            &host(1000, 32_768),
+            &legs(1.0, 0.1, Some(0)),
+            None,
+        );
+        assert_eq!(f[0].numbers, [0, 0, 100]);
+    }
+
+    /// Only two Ethernet ends have port speeds to compare or to name.
+    #[test]
+    fn f1_names_wired_ports_only() {
+        let run = |host_kind, client_kind, capped_loss| {
+            let mut client = wired(1000, 32_768);
+            client.link.kind = client_kind;
+            let mut host = host(2500, 32_768);
+            host.iface_kind = host_kind;
+            let legs = legs(1.0, capped_loss, Some(0));
+            judge(&speed(0.0, 300), &client, &host, &legs, None)
+        };
+        let other = crate::transport::IFACE_KIND_OTHER;
+        for (h, c) in [
+            (IFACE_KIND_ETHERNET, IFACE_KIND_WIFI),
+            (IFACE_KIND_ETHERNET, other),
+            (IFACE_KIND_WIFI, IFACE_KIND_ETHERNET),
+        ] {
+            let f = run(h, c, 0.6);
+            assert!(!ids(&f).contains(&FindingId::SpeedMismatch), "{h} {c}");
+            // A capped leg that heals the loss still names the mismatch, without speeds.
+            let f = run(h, c, 0.1);
+            assert_eq!(f[0].id, FindingId::SpeedMismatch);
+            assert_eq!(f[0].numbers, [0, 0, 100], "{h} {c}");
+        }
     }
 
     /// Bursts lose capped or not, smooth does not, the socket dropped nothing: the receiver.

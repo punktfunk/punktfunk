@@ -39,6 +39,13 @@ pub(crate) fn emit_display_event(ev: DisplayEvent) {
     }
 }
 
+/// Whether a friend invite let in the device with this fingerprint.
+pub type CameByInvite = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The answer of the host's pairing list. A device an invite let in ends nobody's stream on a seat
+/// ([`policy::DisplayPolicyStore::seat_rule`]). Unset, no device came through one.
+pub static CAME_BY_INVITE: std::sync::OnceLock<CameByInvite> = std::sync::OnceLock::new();
+
 /// What the display pool asks the host about games. Unset, keep-alive alone keeps a display.
 #[cfg(target_os = "linux")]
 pub static GAME_HOOKS: std::sync::OnceLock<GameHooks> = std::sync::OnceLock::new();
@@ -50,6 +57,8 @@ pub struct GameHooks {
     pub leaves: fn(stopped: bool) -> bool,
     /// A game the host can follow runs in this compositor process. Reads processes.
     pub runs_in: fn(u32) -> bool,
+    /// The host is ending the game this compositor process goes down with. Asked under no lock.
+    pub ends_in: fn(u32) -> bool,
 }
 
 /// Backend contract: [`DisplayOwnership`], [`VirtualOutput`], [`VirtualDisplay`].
@@ -57,15 +66,15 @@ pub struct GameHooks {
 #[path = "vdisplay/backend.rs"]
 pub(crate) mod backend;
 pub use backend::{
-    AudioHold, AudioNodes, DisplayAudio, DisplayOwnership, IdleWatch, Placing, SessionIsolation,
-    SessionParams, StartReport, VirtualDisplay, VirtualOutput,
+    AppKind, AudioHold, AudioNodes, DisplayAudio, DisplayOwnership, IdleWatch, Placing,
+    SessionIsolation, SessionParams, StartReport, VirtualDisplay, VirtualOutput,
 };
 #[cfg(target_os = "linux")]
 pub use backend::{DeferredCast, SessionCast, SessionCastParts};
 /// A screen the registry asks a backend for: its mode, its glass, whose it is.
 #[path = "vdisplay/screen.rs"]
 mod screen;
-pub use screen::{Glass, Screen};
+pub use screen::{size_from_page, Glass, Screen};
 /// What a backend changed on the desk, journaled before the step so teardown — or the next
 /// host, after a crash — takes it back ([`VirtualDisplay::undo`]).
 #[path = "vdisplay/topology_journal.rs"]
@@ -106,24 +115,25 @@ pub use toplevels::{
 #[path = "vdisplay/routing.rs"]
 pub(crate) mod routing;
 pub use routing::{
-    box_left_game_mode, cancel_pending_tv_restore, input_backend_id, managed_session_available,
-    mark_session, preflight_takeover_privilege, reclaim_topology_journal, release_autologin_mask,
-    resolve_gamescope_route, restore_managed_session, restore_takeover_now,
-    restore_takeover_on_startup, session_left, start_restore_worker, take_game_mode_ahead,
-    takeover_privilege_verdict, wants_dedicated_game_session, GamescopeRoute, SessionMark,
-    TakeoverInapplicable, TakeoverVerdict,
+    box_left_game_mode, cancel_pending_tv_restore, gamescope_installed, input_backend_id,
+    managed_session_available, mark_session, preflight_takeover_privilege,
+    reclaim_topology_journal, release_autologin_mask, resolve_gamescope_route,
+    restore_managed_session, restore_takeover_now, restore_takeover_on_startup, session_left,
+    start_restore_worker, take_game_mode_ahead, takeover_privilege_verdict,
+    wants_dedicated_game_session, GamescopeRoute, OwnGamescope, SessionMark, TakeoverInapplicable,
+    TakeoverVerdict,
 };
 #[cfg(target_os = "linux")]
 pub use routing::{
     cancel_tv_restore_unless, claim_workspace, dedicated_game_exited,
     flatpak_without_document_portal, focus_streamed_output, game_mode_takes_input,
-    gamescope_captured_pointer, gamescope_presenting, gamescope_xwayland_cursor_targets,
-    held_managed_session, home_steam_pid, launch_into_gamescope_session, launch_is_nested,
-    launch_is_steam, log_silent_gamescope, pin_tablet_to_streamed_head,
-    point_injector_at_game_mode, point_injector_at_managed_session, release_managed_session,
-    steam_appid_from_launch, steam_in_managed_session, steam_in_spawned_gamescope, steam_owns_desk,
-    steam_runs_beside, watch_steam_game_exit, GamescopeHdrContent, GamescopeHeldOnScreen,
-    TabletIdentity, WorkspaceClaim,
+    gamescope_captured_pointer, gamescope_presenting, gamescope_show_running_game,
+    gamescope_xwayland_cursor_targets, held_managed_session, home_steam_pid,
+    launch_into_gamescope_session, launch_is_nested, launch_is_steam, log_silent_gamescope,
+    pin_tablet_to_streamed_head, point_injector_at_game_mode, point_injector_at_managed_session,
+    release_managed_session, steam_appid_from_launch, steam_in_managed_session,
+    steam_in_spawned_gamescope, steam_owns_desk, steam_runs_beside, watch_steam_game_exit,
+    GamescopeHdrContent, GamescopeHeldOnScreen, TabletIdentity, WorkspaceClaim,
 };
 
 /// Each compositor's facts and how the host picks the one it drives.
@@ -170,6 +180,20 @@ impl Drop for RebuildProbeScope {
 /// True while any [`rebuild_probe_scope`] is live. Skip stop/relaunch/takeover-restart.
 pub fn rebuild_probe_active() -> bool {
     REBUILD_PROBES.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+/// Counts what can move the monitor a live mirror streams: a stored display policy, and a
+/// stream that moved to another monitor. A stream loop that sees it move asks its screen again.
+static SCREEN_NEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`SCREEN_NEWS`] now.
+pub fn screen_news() -> u64 {
+    SCREEN_NEWS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Move [`SCREEN_NEWS`]. The caller has stored what a stream loop reads next.
+pub(crate) fn tell_screen_news() {
+    SCREEN_NEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The host-wide monitor to mirror, or `None`: [`screen_target`] of a device with no row.
@@ -335,6 +359,7 @@ fn backend(compositor: Compositor) -> Result<Box<dyn VirtualDisplay>> {
         Compositor::Niri => Ok(Box::new(niri::NiriDisplay::new()?)),
         Compositor::Umbriel => Ok(Box::<umbriel::UmbrielDisplay>::default()),
         Compositor::Mango => Ok(Box::<mango::MangoDisplay>::default()),
+        Compositor::Aqueous => Ok(Box::<aqueous::AqueousDisplay>::default()),
         Compositor::Windows => {
             anyhow::bail!("the Windows virtual display needs a Windows host")
         }
@@ -387,6 +412,8 @@ pub fn probe(compositor: Compositor) -> Result<()> {
             Compositor::Umbriel => umbriel::probe(),
             // The IPC socket must answer.
             Compositor::Mango => mango::probe(),
+            // The output socket must answer, from an Aqueous that makes virtual outputs.
+            Compositor::Aqueous => aqueous::probe(),
             // Spawn / D-Bus / output-on-demand: nothing to pre-check beyond "Linux".
             Compositor::Gamescope | Compositor::Mutter | Compositor::Wlroots => Ok(()),
             Compositor::Windows => {
@@ -662,7 +689,7 @@ fn unconfigured_topology() -> policy::Topology {
 #[path = "vdisplay/linux/gamescope.rs"]
 mod gamescope;
 #[cfg(target_os = "linux")]
-pub use gamescope::{logs as gamescope_logs, GpuNeedsReset, NoVulkanDriver};
+pub use gamescope::{logs as gamescope_logs, GpuNeedsReset, NoVulkanDriver, SteamStillRunning};
 
 /// The SteamOS takeover's restart verdict. Unconditional so its table runs without systemd.
 #[path = "vdisplay/linux/gamescope/launch.rs"]
@@ -716,6 +743,31 @@ pub fn gamescope_composites_cursor(route: Option<&GamescopeRoute>) -> bool {
     )
 }
 
+/// May a session on `route` move its gamescope to another mode while it streams? The game in it
+/// keeps running. A build that paints no first frame for a capture that attaches again keeps its
+/// mode, and an attach shows a screen that is not the session's to change.
+pub fn gamescope_resizes(route: Option<&GamescopeRoute>) -> bool {
+    #[cfg(target_os = "linux")]
+    return match route {
+        Some(GamescopeRoute::Spawn | GamescopeRoute::Managed { .. }) => {
+            gamescope::gamescope_resizes_under_a_stream()
+        }
+        Some(GamescopeRoute::Attach { .. }) | None => false,
+    };
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = route;
+        false
+    }
+}
+
+/// Whether at most one stream shows the Game Mode session this host started, so that stream may
+/// move it to another mode.
+#[cfg(target_os = "linux")]
+pub fn game_mode_alone() -> bool {
+    gamescope::managed_viewers() <= 1
+}
+
 /// May the capture offer tiled dmabuf modifiers to this gamescope? Same two terms as
 /// [`gamescope_hdr_available`]; `false` keeps the LINEAR-only offer every gamescope links.
 pub fn gamescope_tiled_capture(route: Option<&GamescopeRoute>) -> bool {
@@ -765,9 +817,9 @@ pub fn gamescope_sdr10_capture(route: Option<&GamescopeRoute>) -> bool {
 /// and the monitor-pin mirror would otherwise answer "ours".
 ///
 /// Pass the session's own `route` ([`GamescopeRoute::captured`]). A caller without
-/// one gets the host-wide screen and the ladder re-run with `dedicated_launch =
-/// false`, which calls a dedicated spawn an attach as soon as any other gamescope
-/// runs on the box. `create_managed_session` can still degrade `Managed` to Attach
+/// one gets the host-wide screen and the ladder re-run with
+/// [`OwnGamescope::Never`], which calls a launch's own spawn an attach as soon as
+/// any other gamescope runs on the box. `create_managed_session` can still degrade `Managed` to Attach
 /// after this answer is due. `gamescope::cursor_args` never asks it, so the host
 /// checks [`gamescope_captured_pointer`] before it draws a pointer of its own.
 fn gamescope_ours_and(
@@ -782,7 +834,7 @@ fn gamescope_ours_and(
             return false;
         }
         let foreign = session_is_a_foreign_gamescope(capture_monitor().is_some(), route, || {
-            resolve_gamescope_route(Compositor::Gamescope, false)
+            resolve_gamescope_route(Compositor::Gamescope, OwnGamescope::Never)
         });
         if foreign {
             tracing::info!(
@@ -879,7 +931,12 @@ pub use umbriel::UmbrielIpcMismatch;
 #[path = "vdisplay/linux/mango/mod.rs"]
 mod mango;
 
-/// One head at a time over `zwlr_output_manager_v1`: Umbriel and mango.
+#[cfg(target_os = "linux")]
+#[path = "vdisplay/linux/aqueous/mod.rs"]
+mod aqueous;
+
+/// One head at a time over `zwlr_output_manager_v1`: Umbriel and mango. Aqueous reads its
+/// head list here.
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/output_mgmt.rs"]
 mod output_mgmt;
@@ -911,8 +968,8 @@ mod kwin_windows;
 mod gnome_windows;
 
 // DPMS of the box's own panels: gamescope honors `Topology::Exclusive` with
-// no desktop output. GNOME cannot (Mutter has no client DPMS). Outputs cannot
-// be disabled (KWin refuses zero enabled); DPMS-off is the translation.
+// no desktop output. GNOME cannot (Mutter has no client DPMS). KWin refuses zero enabled
+// outputs, so there a stand-in output of ours takes the desktop; elsewhere it is DPMS-off.
 // Refcounted; `gamescope` consumes it, best-effort. `mirror` and `desk` wake a head here.
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/panel_dpms.rs"]
@@ -952,6 +1009,8 @@ mod ddc;
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/mutter.rs"]
 mod mutter;
+#[cfg(target_os = "linux")]
+pub use mutter::dark::{keep_dark, DarkHeads};
 
 #[cfg(target_os = "windows")]
 #[path = "vdisplay/windows/pf_vdisplay.rs"]
@@ -998,6 +1057,10 @@ mod tests {
         assert_eq!(
             compositor_for_kind(ActiveKind::DesktopMango),
             Some(Compositor::Mango)
+        );
+        assert_eq!(
+            compositor_for_kind(ActiveKind::DesktopAqueous),
+            Some(Compositor::Aqueous)
         );
         // No live session → no backend; the caller maps this to handshake error / fallback.
         assert_eq!(compositor_for_kind(ActiveKind::None), None);
@@ -1135,6 +1198,7 @@ mod tests {
             (Niri, "niri"),
             (Umbriel, "umbriel"),
             (Mango, "mango"),
+            (Aqueous, "aqueous"),
         ] {
             let backend = backend(c).expect("a backend with no compositor to reach");
             assert_eq!(backend.name(), name, "{c:?}");
@@ -1162,6 +1226,10 @@ mod tests {
             ("biri", Some((K::DesktopNiri, 4))),
             ("umbriel", Some((K::DesktopUmbriel, 4))),
             ("mango", Some((K::DesktopMango, 4))),
+            ("aqueous", Some((K::DesktopAqueous, 4))),
+            // wanted: the launcher and the session helper are not the compositor
+            ("aqueous-wm", None),
+            ("aqueous-init", None),
             // wanted: any other process makes no session live
             ("plasmashell", None),
             ("Xorg", None),
@@ -1186,6 +1254,7 @@ mod tests {
             (K::DesktopNiri, false, Some("niri")),
             (K::DesktopUmbriel, false, Some("umbriel")),
             (K::DesktopMango, false, Some("mango")),
+            (K::DesktopAqueous, false, Some("Aqueous")),
             (K::Gaming, false, Some("gamescope")),
             (K::None, false, None),
         ];
@@ -1252,6 +1321,13 @@ mod tests {
             ),
             (
                 K::DesktopMango,
+                Lookups {
+                    wayland: true,
+                    ..NONE
+                },
+            ),
+            (
+                K::DesktopAqueous,
                 Lookups {
                     wayland: true,
                     ..NONE

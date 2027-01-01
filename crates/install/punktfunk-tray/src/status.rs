@@ -176,9 +176,10 @@ impl TrayStatus {
         }
     }
 
-    /// Pin or pending approval; the tray adds a menu entry.
+    /// A PIN, a pairing request or a friend waits for the operator; the tray adds a menu entry.
     pub fn pairing_attention(&self) -> bool {
-        matches!(self, TrayStatus::Running(s) if s.pin_pending || s.pending_approvals > 0)
+        matches!(self, TrayStatus::Running(s)
+            if s.pin_pending || s.pending_approvals > 0 || s.invite_knocks > 0)
     }
 
     /// The service is up or coming up, so Stop applies.
@@ -984,6 +985,9 @@ mod tests {
         assert!(TrayStatus::Running(s.clone()).pairing_attention());
         s.pending_approvals = 0;
         s.pin_pending = true;
+        assert!(TrayStatus::Running(s.clone()).pairing_attention());
+        s.pin_pending = false;
+        s.invite_knocks = 1;
         assert!(TrayStatus::Running(s).pairing_attention());
         assert!(!TrayStatus::Degraded.pairing_attention());
     }

@@ -93,7 +93,7 @@ pub(super) async fn admit(
         bail!("the PIN the hello announced didn't arrive whole")
     };
     // The check is slow by design: the client hears the host is still deciding.
-    let pending = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending {});
+    let pending = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
     let _ = tokio::time::timeout(super::PENDING_EVERY, pending).await;
     let paired = host.np.list().into_iter();
     let label = paired

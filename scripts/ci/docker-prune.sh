@@ -27,12 +27,14 @@ pull_in_flight() {
 
 # Per-SHA app tags older than 2 h, and ck-* tags whose image is no longer their repo's :latest
 # and is older than CK_MAX_AGE_H. A repo without a local :latest keeps its ck-* tags.
+# Tags of the registry's write port (:5011) go after 2 h too: they are what docker.yml pushed from
+# this box. Jobs pull from :5010, and the next build may run elsewhere and leave them behind.
 retired_tags() {
   now=$(date +%s)
   docker images --format '{{.Repository}} {{.Tag}} {{.ID}}' 2>/dev/null | while read -r repo tag id; do
-    case $tag in
-      sha-*) max=7200 ;;
-      ck-*)
+    case $repo:$tag in
+      *:5011/* | *:sha-*) max=7200 ;;
+      *:ck-*)
         latest=$(docker image inspect -f '{{.Id}}' "$repo:latest" 2>/dev/null) || continue
         case $latest in *"$id"*) continue ;; esac
         max=$((CK_MAX_AGE_H * 3600)) ;;

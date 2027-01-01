@@ -329,7 +329,7 @@ fn create_session(target_luid: Option<[u8; 8]>) -> Result<(Loader, Session, (u16
     }
 }
 
-/// `NumRefFrame`: 2 short-term + the 2 LTR slots.
+/// `NumRefFrame`: 2 short-term + the 2 LTR slots. A client that keeps one reference picture gets 1.
 const NUM_REF_FRAMES: u16 = 4;
 
 /// `mfxVideoParam` plus the ext-buffer storage `ExtParam` points into (must outlive the call).
@@ -437,6 +437,10 @@ struct EncodeConfig {
     low_power: bool,
     /// `NumSlice` on H.264 and HEVC; 0 and 1 leave it to the runtime.
     slices: u16,
+    /// The client's decoder keeps one reference picture.
+    single_reference: bool,
+    /// The minimum QP on H.264 and HEVC; 0 leaves it to the runtime.
+    min_qp: u8,
 }
 
 fn codec_id(codec: Codec) -> u32 {
@@ -454,6 +458,11 @@ fn codec_id(codec: Codec) -> u32 {
 /// ([`max_frame_bytes`]). The runtime floors its buffer at two frames and ignores a frame cap
 /// under CBR, so CBR lets a P frame reach four frames' share and an IDR ten. AV1 keeps CBR.
 fn build_params(cfg: &EncodeConfig) -> ParamSet {
+    let references = if cfg.single_reference {
+        1
+    } else {
+        NUM_REF_FRAMES
+    };
     // All-zero is VPL's documented initial state for every parameter and ext-buffer struct, and
     // bindgen's `Default` is all-zero for each one used here (no padding, or a zero-fill impl).
     let mut par = vpl::mfxVideoParam {
@@ -488,7 +497,7 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
         } else {
             vpl::MFX_RATECONTROL_CBR
         } as u16;
-        e.NumRefFrame = NUM_REF_FRAMES;
+        e.NumRefFrame = references;
         if cfg.slices > 1 && matches!(cfg.codec, Codec::H264 | Codec::H265) {
             e.NumSlice = cfg.slices;
         }
@@ -520,9 +529,10 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
     co.Header.BufferSz = std::mem::size_of::<vpl::mfxExtCodingOption>() as u32;
     co.NalHrdConformance = vpl::MFX_CODINGOPTION_OFF as u16;
     co.VuiNalHrdParameters = vpl::MFX_CODINGOPTION_OFF as u16;
-    co.MaxDecFrameBuffering = NUM_REF_FRAMES;
+    co.MaxDecFrameBuffering = references;
 
-    // The frame cap, and intra refresh when asked: AVC/HEVC only, as AV1 has no IntRefType.
+    // The frame cap, the minimum QP, and intra refresh when asked. AV1 takes none of them: it has no
+    // IntRefType and counts its quantizer on another scale.
     let co2 = capped(cfg.codec).then(|| {
         // SAFETY: all-zero is a valid `mfxExtCodingOption2`; header stamped below. Not
         // `Default`: this struct has padding, which the derived impl leaves unwritten.
@@ -530,6 +540,7 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
         b.Header.BufferId = vpl::MFX_EXTBUFF_CODING_OPTION2 as u32;
         b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtCodingOption2>() as u32;
         b.MaxFrameSize = max_frame_bytes(cfg.bitrate_bps, cfg.fps);
+        (b.MinQPI, b.MinQPP) = (cfg.min_qp, cfg.min_qp);
         if cfg.intra_refresh {
             b.IntRefType = 1; // vertical wave
             b.IntRefCycleSize = intra_refresh_period(cfg.fps);
@@ -1042,6 +1053,10 @@ pub struct QsvEncoder {
     low_power: bool,
     /// Slices per frame the client asked for ([`Self::set_slices`]).
     slices: u16,
+    /// The client's decoder keeps one reference picture ([`Self::set_single_reference`]).
+    single_reference: bool,
+    /// The minimum QP, 0 for the runtime's own minimum ([`Self::set_min_qp`]).
+    min_qp: u8,
     /// `NumSlice` of the live session: a bitrate Reset must repeat it.
     num_slice: u16,
 }
@@ -1126,6 +1141,8 @@ impl QsvEncoder {
             stall: Stall::Clear,
             low_power: true,
             slices: 1,
+            single_reference: false,
+            min_qp: 0,
             num_slice: 0,
         })
     }
@@ -1141,6 +1158,18 @@ impl QsvEncoder {
     /// runtime's choice.
     pub fn set_slices(&mut self, slices: u32) {
         self.slices = slices.clamp(1, 32) as u16;
+    }
+
+    /// The client's decoder keeps one reference picture, before the first frame: no long-term
+    /// picture, and an IDR answers a loss. AV1 states no reference count, so it keeps its own.
+    pub fn set_single_reference(&mut self, single: bool) {
+        self.single_reference = single && self.codec != Codec::Av1;
+    }
+
+    /// The minimum QP of an H.264 or HEVC session; 0 leaves the runtime's own minimum. Call before
+    /// the first frame.
+    pub fn set_min_qp(&mut self, qp: u8) {
+        self.min_qp = qp;
     }
 
     /// Whether to hand the runtime the caller's texture instead of a copy, and how many frames
@@ -1167,6 +1196,8 @@ impl QsvEncoder {
             hdr_meta: self.hdr_meta,
             low_power: self.low_power,
             slices: self.num_slice,
+            single_reference: self.single_reference,
+            min_qp: self.min_qp,
         }
     }
 
@@ -1202,7 +1233,7 @@ impl QsvEncoder {
         {
             set.par.AsyncDepth = self.async_depth;
         }
-        let ltr_active = ltr_wanted() && {
+        let ltr_active = ltr_wanted() && !self.single_reference && {
             let sts = query_reflist(session, &cfg);
             let ok = sts >= vpl::MFX_ERR_NONE;
             if !ok {
@@ -2250,6 +2281,8 @@ fn probe_query(
             hdr_meta: None,
             low_power,
             slices: 0,
+            single_reference: false,
+            min_qp: 0,
         };
         query(session.0, &cfg) >= vpl::MFX_ERR_NONE
     });
@@ -2305,6 +2338,8 @@ mod tests {
                     hdr_meta: None,
                     low_power: true,
                     slices: 0,
+                    single_reference: false,
+                    min_qp: 0,
                 });
                 let vsi = set.vsi.expect("signal info");
                 assert_eq!(vsi.VideoFullRange, u16::from(full_range), "{codec:?}");
@@ -2312,7 +2347,35 @@ mod tests {
         }
     }
 
-    /// H.264 and HEVC run VBR with each frame capped at its share of the rate; AV1 runs CBR.
+    /// A client that keeps one reference picture is promised one; others get room for the
+    /// long-term slots.
+    #[test]
+    fn the_reference_count_follows_the_client() {
+        for (single_reference, want) in [(true, 1), (false, NUM_REF_FRAMES)] {
+            let mut set = build_params(&EncodeConfig {
+                codec: Codec::H264,
+                input: PixelFormat::Nv12,
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                bitrate_bps: 20_000_000,
+                ten_bit: false,
+                hdr: false,
+                full_range: true,
+                intra_refresh: false,
+                hdr_meta: None,
+                low_power: true,
+                slices: 0,
+                single_reference,
+                min_qp: 0,
+            });
+            assert_eq!(enc_of(mfx_of(&mut set.par)).NumRefFrame, want);
+            assert_eq!(set.co.MaxDecFrameBuffering, want);
+        }
+    }
+
+    /// H.264 and HEVC run VBR with each frame capped at its share of the rate and the minimum
+    /// QP set; AV1 runs CBR.
     #[test]
     fn h264_and_hevc_cap_each_frame_at_its_share() {
         for codec in [Codec::H264, Codec::H265, Codec::Av1] {
@@ -2330,14 +2393,19 @@ mod tests {
                 hdr_meta: None,
                 low_power: true,
                 slices: 0,
+                single_reference: false,
+                min_qp: 18,
             });
             let rc = enc_of(mfx_of(&mut set.par)).RateControlMethod as u32;
             let cap = set.co2.as_ref().map(|b| (b.MaxFrameSize, b.IntRefType));
+            let min_qp = set.co2.as_ref().map(|b| (b.MinQPI, b.MinQPP));
             if codec == Codec::Av1 {
                 assert_eq!((rc, cap), (vpl::MFX_RATECONTROL_CBR as u32, None));
+                assert_eq!(min_qp, None);
             } else {
                 assert_eq!(rc, vpl::MFX_RATECONTROL_VBR as u32, "{codec:?}");
                 assert_eq!(cap, Some((62_500, 0)), "{codec:?}");
+                assert_eq!(min_qp, Some((18, 18)), "{codec:?}");
             }
         }
     }
@@ -2368,6 +2436,8 @@ mod tests {
                 hdr_meta: None,
                 low_power: true,
                 slices: asked,
+                single_reference: false,
+                min_qp: 0,
             });
             let got = enc_of(mfx_of(&mut set.par)).NumSlice;
             assert_eq!(got, want, "{codec:?} asked {asked}");
@@ -2767,30 +2837,19 @@ mod tests {
         }
     }
 
-    /// LTR anchors on hardware: the wave smokes' moving pattern with losses answered through
-    /// `invalidate_ref_frames`, shaped and dumped by [`crate::smoke_pattern::Soak`]. Once from
-    /// wire 0 and once from wire 1000, as `qsv-…` and `qsv-base1000-…`: a runtime that counts
-    /// its own frames decodes damaged in the second dump if a list holds a wire index.
-    #[test]
-    #[ignore = "requires an Intel GPU with QSV — run manually on the Intel VM (9200)"]
-    fn qsv_ltr_anchor_soak() {
-        use crate::{smoke_d3d11::nv12_scroll_frame, smoke_pattern::Soak};
+    /// A D3D11 device on the adapter the Intel runtime names.
+    fn intel_device() -> ID3D11Device {
         use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
-        use windows::Win32::Graphics::Direct3D11::{
-            D3D11CreateDevice, ID3D11Device, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-            D3D11_SDK_VERSION,
-        };
+        use windows::Win32::Graphics::Direct3D11::{D3D11CreateDevice, D3D11_SDK_VERSION};
         use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4};
-        init_tracing();
         let (_loader, impls) = intel_loader().expect("an Intel VPL loader");
         let imp = impls
             .iter()
             .find(|i| i.luid_valid)
             .expect("an Intel VPL implementation");
-        let soak = Soak::from_env();
         // SAFETY: test-only COM on one thread. `EnumAdapterByLuid` gets the LUID the runtime
         // reported; `D3D11CreateDevice` fills `device` only on success.
-        let device: ID3D11Device = unsafe {
+        unsafe {
             let luid = windows::Win32::Foundation::LUID {
                 LowPart: u32::from_le_bytes(imp.luid[..4].try_into().unwrap()),
                 HighPart: i32::from_le_bytes(imp.luid[4..].try_into().unwrap()),
@@ -2811,7 +2870,63 @@ mod tests {
             )
             .expect("d3d11 device on intel adapter");
             device.expect("device")
+        }
+    }
+
+    /// A client whose decoder keeps one reference gets a stream that states one and never names
+    /// an older picture; the usual stream is written beside it. `PF_WAVE_SMOKE` sizes both.
+    #[test]
+    #[ignore = "needs an Intel GPU with QSV"]
+    fn qsv_reference_count_live() {
+        use crate::{
+            smoke_d3d11::nv12_scroll_frame,
+            smoke_pattern::{reference_count_stream, Soak},
         };
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+        };
+        init_tracing();
+        let device = intel_device();
+        let bind = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
+        let Soak { w, h, .. } = Soak::from_env();
+        for codec in [Codec::H264, Codec::H265] {
+            for single in [false, true] {
+                let mut enc = QsvEncoder::open(
+                    codec,
+                    PixelFormat::Nv12,
+                    w,
+                    h,
+                    60,
+                    20_000_000,
+                    8,
+                    ChromaFormat::Yuv420,
+                    false,
+                    None,
+                )
+                .expect("QSV open");
+                enc.set_single_reference(single);
+                enc.prepare(&device).expect("prepare");
+                reference_count_stream(&mut enc, "qsv", codec, single, |i| {
+                    nv12_scroll_frame(&device, w, h, i, bind)
+                });
+            }
+        }
+    }
+
+    /// LTR anchors on hardware: the wave smokes' moving pattern with losses answered through
+    /// `invalidate_ref_frames`, shaped and dumped by [`crate::smoke_pattern::Soak`]. Once from
+    /// wire 0 and once from wire 1000, as `qsv-…` and `qsv-base1000-…`: a runtime that counts
+    /// its own frames decodes damaged in the second dump if a list holds a wire index.
+    #[test]
+    #[ignore = "requires an Intel GPU with QSV — run manually on the Intel VM (9200)"]
+    fn qsv_ltr_anchor_soak() {
+        use crate::{smoke_d3d11::nv12_scroll_frame, smoke_pattern::Soak};
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+        };
+        init_tracing();
+        let soak = Soak::from_env();
+        let device = intel_device();
         let bind = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
         let (w, h) = (soak.w, soak.h);
         for (name, base) in [("qsv", 0), ("qsv-base1000", 1000)] {

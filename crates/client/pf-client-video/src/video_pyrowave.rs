@@ -706,8 +706,8 @@ pub struct PyroWaveDecoder {
     chroma444: bool,
     /// Negotiated [`Welcome::color`]. The sequence header's colour bits go unread.
     color: ColorDesc,
-    /// Depth ≥10: `R16_UNORM` planes carry P010-style studio codes; the presenter
-    /// samples them as depth-10 MSB-packed rows.
+    /// Depth ≥10: `R16_UNORM` planes hold full-range 10-bit codes in their top bits; the
+    /// presenter samples them as depth-10 MSB-packed rows.
     hdr16: bool,
     /// Shard payload: parse-window size for chunk-aligned AUs. Each window holds whole
     /// self-delimiting packets, zero-padded.

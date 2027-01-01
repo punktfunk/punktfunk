@@ -16,12 +16,24 @@ const EMULATORS: Code = Code("emulators_own_account");
 /// What any other lane reads where the person's lane is open.
 const PLUGINS_BY_PERSON: Code = Code("plugins_own_account_person");
 
+/// The route the box's host uses to release a seat's held launch: admin lane only, runs no code
+/// as the person, and answers 404 to an unknown token. Allowed on Windows adopted accounts so
+/// the box's plugins still run for their launches (saves); refused on Linux under ADR 0003.
+const RELEASE_HOLD: &str = "/api/v1/game/holds/{token}/release";
+
 /// Why `method` on `path` is refused there, if it is: a write to a route that runs code as the
 /// person ([`Scope::ProfileExec`]), read as the router reads the path. Hooks refuse themselves,
 /// on every system. A catalog refresh only fetches the catalogs, so it stays with the reads.
 pub(super) fn refusal(method: &Method, path: &str) -> Option<Code> {
+    refusal_for(method, path, cfg!(windows))
+}
+
+fn refusal_for(method: &Method, path: &str, windows: bool) -> Option<Code> {
     if matches!(*method, Method::GET | Method::HEAD)
         || matches!(path, "/api/v1/store/refresh" | "/api/v1/hooks")
+        || (windows
+            && *method == Method::POST
+            && punktfunk_core::mgmt_routes::path_matches(RELEASE_HOLD, path))
     {
         return None;
     }
@@ -82,5 +94,22 @@ pub(super) async fn gate(State(st): State<Arc<MgmtState>>, req: Request, next: N
         Some(EMULATORS) if person => api_error_coded(StatusCode::FORBIDDEN, EMULATORS_YET.0),
         Some(said) => api_error_coded(StatusCode::FORBIDDEN, said.0),
         None => next.run(req).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hold_release_passes_on_windows_and_is_refused_on_linux() {
+        let path = "/api/v1/game/holds/tok-123/release";
+        assert_eq!(refusal_for(&Method::POST, path, false), Some(PLUGINS));
+        assert_eq!(refusal_for(&Method::POST, path, true), None);
+        // Other ProfileExec writes stay refused on Windows too.
+        assert_eq!(
+            refusal_for(&Method::POST, "/api/v1/store/install", true),
+            Some(PLUGINS)
+        );
     }
 }

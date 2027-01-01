@@ -16,7 +16,7 @@
 
 use super::acl::{reader_acl, set_acl, ACL_ACCESS, ACL_START, ACL_USER};
 use super::layout::{box_library_dir, io_err, make_dir, seat_dir, trust_dir};
-use super::library_copy::{lock_holder, open_source, sync_flat_dir, OWNER_POLICY};
+use super::library_copy::{lock_holder, open_source, sync_flat_dir, OWNER_SETTINGS};
 use super::safe_open;
 use crate::backend::{BackendError, HOST_CERT_FILE, HOST_MLDSA_CERT_FILE};
 use crate::model::SeatId;
@@ -34,10 +34,11 @@ const PAIRED: &str = "punktfunk1-paired.json";
 
 /// Box files a seat host reads; any may not exist yet. Never the box's identity: a seat host
 /// mints its own, and clients reach it through the pin the box's `Redirect` carries.
-pub(super) const TRUST_FILES: [&str; 4] = [
+pub(super) const TRUST_FILES: [&str; 5] = [
     PAIRED,
     "profiles.json",
     "display-settings.json",
+    "gpu-settings.json",
     // `pf_host_config::seat_defaults::FILE`: the Seat defaults a seat applies itself.
     "seat-defaults.json",
 ];
@@ -379,14 +380,14 @@ fn sync_trust(
     }
     let src = open_source(box_dir).map_err(|e| io("open the box directory", e))?;
     if let Some(src) = src {
-        // The display policy is the owner's, by way of the library copy, not the door's.
+        // These settings are the owner's, by way of the library copy, not the door's.
         let owner =
             open_source(&box_library_dir(state)).map_err(|e| io("open the box library", e))?;
         for name in TRUST_FILES
             .into_iter()
             .filter(|&n| admitted.is_none() || n != PAIRED)
         {
-            let from = if name == OWNER_POLICY {
+            let from = if OWNER_SETTINGS.contains(&name) {
                 owner.as_ref()
             } else {
                 Some(&src)
@@ -824,7 +825,8 @@ pub(super) mod tests {
     }
 
     /// A locked profile's seat admits only the devices its lock does and finds the lock beside
-    /// its pairing list, without the PIN; an open profile's keeps the box's whole list. The
+    /// its pairing list, without the PIN; an open profile's keeps the box's whole list. A record is
+    /// copied whole, so the seat's host knows a device that a friend invite let in. The
     /// owner's row follows the owner's lock, which every profile sharing that desktop opens
     /// with. A lock file that doesn't read admits nobody.
     #[test]
@@ -837,7 +839,8 @@ pub(super) mod tests {
         let reader = Reader::group(own_gid(box_dir));
         let (tv, phone) = ("aa".repeat(32), "bb".repeat(32));
         let paired = serde_json::json!({"clients": [
-            {"name": "TV", "fingerprint": tv}, {"name": "Phone", "fingerprint": phone}]});
+            {"name": "TV", "fingerprint": tv, "invited": true},
+            {"name": "Phone", "fingerprint": phone}]});
         std::fs::write(box_dir.join(PAIRED), paired.to_string()).unwrap();
         profiles_on(box_dir, id().as_str(), OTHER_SEAT);
         let owner = SeatId::parse("abcdefabcdefabcdefabcdefabcdefab").unwrap();
@@ -846,6 +849,7 @@ pub(super) mod tests {
             let file: serde_json::Value = serde_json::from_str(&text).unwrap();
             let clients = file["clients"].as_array().unwrap().iter();
             clients
+                .inspect(|&c| assert!(paired["clients"].as_array().unwrap().contains(c), "{c}"))
                 .map(|c| c["fingerprint"].as_str().unwrap().to_string())
                 .collect()
         };

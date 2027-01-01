@@ -5,8 +5,8 @@ description: How to get the newest Punktfunk app on each device, and how the Win
 
 Bring the Punktfunk app on your device up to date. Your saved hosts, pairing and settings stay.
 
-The app and the host don't need the same version, so you can update either one first. For the
-computer you stream from, see [Update the host](/docs/updating).
+The app and the host don't need the same version. An app on 1.0.0 or newer needs a host on 0.49.0 or
+newer, so update an older host first: [Update the host](/docs/updating).
 
 ## On your device
 
@@ -22,6 +22,7 @@ computer you stream from, see [Update the host](/docs/updating).
 | Samsung TV | In Apps2Samsung, open **On the TV** and click **Update** beside **punktfunk** ([Samsung TV](/docs/samsung-tv#update)) |
 | PlayStation 5 | Close Punktfunk, then upload the newer folder over the old one ([PlayStation 5](/docs/ps5#update)) |
 | Nintendo Switch | Replace `punktfunk.nro` on the SD card ([Nintendo Switch](/docs/nintendo-switch#update)) |
+| Kodi | Kodi updates the add-on by itself |
 | Xbox | The Microsoft Store |
 | Browser client | On the machine that runs the page, in the folder with `compose.yaml`: `docker compose pull`, then `docker compose up -d` |
 

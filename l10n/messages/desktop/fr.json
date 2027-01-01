@@ -179,5 +179,9 @@
 	"desktop_shortcut_description": "Diffuser depuis {label}",
 	"desktop_session_identity_failed": "Impossible de charger l’identité de cet appareil",
 	"desktop_session_settings_failed": "Impossible de charger les paramètres de ce streaming",
-	"desktop_session_unlock_failed": "Impossible de transmettre la connexion du profil au streaming"
+	"desktop_session_unlock_failed": "Impossible de transmettre la connexion du profil au streaming",
+	"desktop_nvidia_flatpak_title": "Impossible d’utiliser votre carte graphique NVIDIA",
+	"desktop_nvidia_flatpak_body": "Flatpak n’a pas votre pilote NVIDIA ({version}) : le streaming sera lent ou ne démarrera pas. Lancez « {command} » dans un terminal, puis rouvrez Punktfunk.",
+	"desktop_nvidia_flatpak_later_hint": "Si la commande ne trouve aucune mise à jour, le pilote n’est pas encore disponible. Réessayez demain.",
+	"desktop_nvidia_flatpak_copy": "Copier la commande"
 }

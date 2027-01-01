@@ -23,12 +23,13 @@ pub(crate) use crate::video_caps::resolve_decoder_pref;
 pub(crate) use crate::video_caps::VENDOR_INTEL;
 /// The capability and advertisement gates live in `video_caps`; call sites keep `video::` paths.
 pub use crate::video_caps::{
-    amd_vulkan_hdr_driver_notice, av1_advertised, av1_hardware_decodable, decodable_codecs,
-    decodable_codecs_for, decode_pinned_to_software, hdr_presentable, hevc_444_hardware_decodable,
-    last_rung_verdict, multi_slice_decodable, native_evidence, native_rung_admitted,
-    native_scanout_wanted, native_vulkan_usable, software_decodable_codecs, ten_bit_decodable,
-    usable_decode_ops, video_caps_for, LastRungVerdict, NativeRung, RungEvidence, RungLoss,
-    V4l2Summary, AMD_VULKAN_HDR_DRIVER_FLOOR,
+    allows_vulkan_fallback_for, amd_vulkan_hdr_driver_notice, av1_advertised,
+    av1_hardware_decodable, decodable_codecs, decodable_codecs_for, decode_pinned_to_software,
+    decode_pinned_to_vulkan_for, hdr_presentable, hevc_444_hardware_decodable, last_rung_verdict,
+    multi_slice_decodable, native_evidence, native_rung_admitted, native_scanout_wanted,
+    native_vulkan_usable, software_decodable_codecs, ten_bit_decodable, usable_decode_ops,
+    video_caps_for, LastRungVerdict, NativeRung, RungEvidence, RungLoss, V4l2Summary,
+    AMD_VULKAN_HDR_DRIVER_FLOOR,
 };
 #[cfg(target_os = "linux")]
 pub use crate::video_caps::{vaapi_av1_decodable, vaapi_hevc_decodable};
@@ -385,7 +386,7 @@ impl CpuPlanarFrame {
     ///
     /// Refuses rather than truncates: a short plane is a geometry disagreement,
     /// and reading the rows that are there would paint uninitialized memory.
-    pub(crate) fn from_i420(
+    pub fn from_i420(
         width: u32,
         height: u32,
         planes: [&[u8]; 3],
@@ -605,6 +606,17 @@ fn clears_demotion_streak(delivered: bool, concealed: bool) -> bool {
     delivered || !concealed
 }
 
+/// Whether `e` carries `VkDecodeError::DeviceLost` in its error chain. A lost shared `VkDevice`
+/// cannot recover via in-session demotion and must tear down the presenter instead.
+pub fn is_vulkan_device_lost(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        matches!(
+            c.downcast_ref::<pf_vkdecode::VkDecodeError>(),
+            Some(pf_vkdecode::VkDecodeError::DeviceLost)
+        )
+    })
+}
+
 /// `VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR` — raw flag in
 /// [`VulkanDecodeDevice::decode_video_caps`] (plain integers, no ash types).
 pub(crate) const VIDEO_CODEC_OP_DECODE_H264: u32 = 0x0000_0001;
@@ -645,6 +657,39 @@ pub(crate) fn native_codec(codec: Codec) -> Option<(BitstreamCodec, u32)> {
     Some((parsed, op))
 }
 
+/// Whether the GPU driver's video upscaler takes this stream: it is 8-bit 4:2:0, the launch
+/// wants upscaling, and the driver's upscaler runs ([`VulkanDecodeDevice::d3d11_upscale`]).
+/// In-band HDR is decided per picture by the hand-off.
+fn driver_upscales(vk: Option<&VulkanDecodeDevice>, stream: StreamFormat) -> bool {
+    let takes = stream.bit_depth == 8 && stream.chroma_format_idc == 1;
+    let link = vk.and_then(|v| Some((v, v.d3d11_upscale.as_ref()?)));
+    link.is_some_and(|(v, link)| takes && link.driver_runs(|| driver_probe(v)))
+}
+
+/// Ask the GPU driver whether its video upscaler runs right now. Only the Windows drivers
+/// have one; the probe scales a picture, so it costs tens of milliseconds.
+fn driver_probe(v: &VulkanDecodeDevice) -> bool {
+    #[cfg(all(windows, feature = "d3d11va"))]
+    return crate::video_d3d11_upscale::probe(v.adapter_luid, v.vendor_id).is_some();
+    #[cfg(not(all(windows, feature = "d3d11va")))]
+    {
+        let _ = v;
+        false
+    }
+}
+
+/// Put D3D11VA's try ahead of the other tries: the driver's upscaler sits on its video
+/// processor. A pin keeps its place, and a ladder without that try is left as it is.
+fn lead_with_d3d11va(steps: &mut Vec<Step>) {
+    let is_try = |s: &Step| matches!(s, Step::Try(_));
+    let d3d11 = (steps.iter()).position(|s| matches!(s, Step::Try(NativeRung::D3d11va)));
+    let first = steps.iter().position(is_try);
+    if let (Some(d3d11), Some(first)) = (d3d11, first) {
+        let step = steps.remove(d3d11);
+        steps.insert(first, step);
+    }
+}
+
 /// The ladder's first rung that opens for `codec` and `stream` under `choice`, else the CPU
 /// rung. The walk passes over `refused`. `?` can carry `NoSoftwareRung` (HEVC with no
 /// hardware), typed to the pump ([`last_rung_verdict`]).
@@ -655,7 +700,11 @@ fn first_rung(
     vk: Option<&VulkanDecodeDevice>,
     refused: &[NativeRung],
 ) -> Result<Box<dyn Rung>> {
-    for step in ladder(Os::HOST, choice, codec, vk) {
+    let mut steps = ladder(Os::HOST, choice, codec, vk);
+    if driver_upscales(vk, stream) {
+        lead_with_d3d11va(&mut steps);
+    }
+    for step in steps {
         let rung = match step {
             Step::Try(rung) | Step::Pin(rung) if refused.contains(&rung) => {
                 tracing::info!(
@@ -672,6 +721,7 @@ fn first_rung(
         };
         match build_rung(rung, codec, stream, vk) {
             Ok(built) => return Ok(built),
+            Err(e) if is_vulkan_device_lost(&e) => return Err(e),
             // A pin's failure warns: it must not be quieter than auto's, which only informs.
             Err(e) if matches!(step, Step::Pin(_)) => {
                 tracing::warn!(reason = %format!("{e:#}"),
@@ -725,7 +775,13 @@ fn build_rung(
                 v.d3d11_hdr10,
                 v.d3d11_fence,
             )?;
-            Box::new(d.with_planar(v.d3d11_nv12, v.d3d11_p010))
+            let d = d.with_planar(v.d3d11_nv12, v.d3d11_p010);
+            let which = crate::video_d3d11_upscale::DriverUpscaler::for_vendor(v.vendor_id)
+                .filter(|_| driver_upscales(Some(v), stream));
+            match (which, &v.d3d11_upscale) {
+                (Some(which), Some(link)) => Box::new(d.with_upscale(link.clone(), which)),
+                _ => Box::new(d),
+            }
         }
         #[cfg(target_os = "linux")]
         NativeRung::Vaapi => {
@@ -1033,29 +1089,31 @@ impl Decoder {
     }
 
     /// Demote from the failing `from` rung onto `rung`, built on this session's device.
-    /// False when it could not be built: the ladder tries the next one.
-    fn demote_into(&mut self, e: &anyhow::Error, from: &str, rung: NativeRung) -> bool {
+    /// `Ok(false)` when it could not be built: the ladder tries the next one.
+    /// `Err` when `build_rung` itself hit `VK_ERROR_DEVICE_LOST` on the shared device.
+    fn demote_into(&mut self, e: &anyhow::Error, from: &str, rung: NativeRung) -> Result<bool> {
         match build_rung(rung, self.codec, self.stream, self.vk.as_ref()) {
             Ok(built) => {
                 tracing::warn!(error = %format!("{e:#}"), fails = self.fails, from,
                     "hardware decode failing — demoting to {}", rung.name());
                 self.install(built);
-                true
+                Ok(true)
             }
+            Err(why) if is_vulkan_device_lost(&why) => Err(why),
             Err(why) => {
                 tracing::info!(reason = %format!("{why:#}"),
                     "{} unavailable for demotion — continuing down the ladder", rung.name());
-                false
+                Ok(false)
             }
         }
     }
 
     /// Leave the failing `from` rung for each hardware rung [`demotions`] offers, then the
-    /// CPU rung. `Err` is the CPU rung's typed refusal: HEVC has none, so the pump asks for
-    /// another codec.
+    /// CPU rung. `Err` is the CPU rung's typed refusal (HEVC has none, so the pump asks for
+    /// another codec) or `VK_ERROR_DEVICE_LOST` from a Vulkan Video build.
     fn demote(&mut self, e: &anyhow::Error, from: &str) -> Result<()> {
         for rung in demotions(Os::HOST, self.codec, self.vk.as_ref(), &self.ran) {
-            if self.demote_into(e, from, rung) {
+            if self.demote_into(e, from, rung)? {
                 return Ok(());
             }
         }
@@ -1181,6 +1239,11 @@ impl Decoder {
                 Ok(f)
             }
             Err(e) => {
+                // A lost shared `VkDevice` kills the presenter too; demoting onto the same dead
+                // device would only fail or trigger a bogus codec fallback.
+                if is_vulkan_device_lost(&e) {
+                    return Err(e);
+                }
                 let which = from.label();
                 self.fails += 1;
                 self.want_keyframe = true;
@@ -1209,6 +1272,7 @@ impl Decoder {
 mod tests {
     use super::*;
     use crate::video_caps::tests::decode_device;
+    use crate::video_upscale::UpscaleLink;
 
     /// A new format rebuilds onto a rung for its codec. One nothing here decodes leaves the
     /// decoder as it was, with the typed refusal the pump turns into a codec ask.
@@ -1224,6 +1288,53 @@ mod tests {
         assert_eq!(d.codec, Codec::H264, "the old decoder stays");
         d.reformat(Codec::H264, sdr).expect("software H.264 again");
         assert_eq!(d.codec, Codec::H264);
+    }
+
+    /// A running driver upscaler moves D3D11VA's try to the front of the tries. A pin, a
+    /// note and a ladder without that try stay as they are.
+    #[test]
+    fn a_driver_upscaler_puts_d3d11va_ahead_of_the_other_tries() {
+        use NativeRung::{D3d11va, Vulkan};
+        let note = Step::Note(Note::UnknownPreference);
+        let mut auto = vec![note, Step::Try(Vulkan), Step::Try(D3d11va)];
+        lead_with_d3d11va(&mut auto);
+        assert_eq!(auto, [note, Step::Try(D3d11va), Step::Try(Vulkan)]);
+
+        let mut pinned = vec![Step::Pin(Vulkan), Step::Try(D3d11va)];
+        lead_with_d3d11va(&mut pinned);
+        assert_eq!(pinned, [Step::Pin(Vulkan), Step::Try(D3d11va)]);
+
+        let mut without = vec![Step::Pin(D3d11va), Step::Try(Vulkan)];
+        lead_with_d3d11va(&mut without);
+        assert_eq!(without, [Step::Pin(D3d11va), Step::Try(Vulkan)]);
+
+        // A launch that wants upscaling, on a driver whose upscaler runs.
+        let on = UpscaleLink::default();
+        on.arm(true);
+        assert!(on.driver_runs(|| true));
+        let device = |upscale| VulkanDecodeDevice {
+            d3d11_upscale: upscale,
+            ..decode_device(crate::video_vk::VENDOR_NVIDIA, "test")
+        };
+        let ten_bit = StreamFormat {
+            bit_depth: 10,
+            ..StreamFormat::SDR_420_8
+        };
+        assert!(driver_upscales(
+            Some(&device(Some(on.clone()))),
+            StreamFormat::SDR_420_8
+        ));
+        assert!(!driver_upscales(Some(&device(Some(on))), ten_bit));
+        assert!(!driver_upscales(
+            Some(&device(None)),
+            StreamFormat::SDR_420_8
+        ));
+        let unwanted = UpscaleLink::default();
+        assert!(!driver_upscales(
+            Some(&device(Some(unwanted))),
+            StreamFormat::SDR_420_8
+        ));
+        assert!(!driver_upscales(None, StreamFormat::SDR_420_8));
     }
 
     /// DXGI packs the four Device Manager fields high to low, 16 bits each.
@@ -1362,5 +1473,86 @@ mod tests {
         // Discrete Arc advertises Vulkan Video and must still land on D3D11VA in auto.
         assert!(!decode_device(0x8086, "Intel(R) Arc(TM) B580 Graphics").prefer_vulkan_first());
         assert!(!decode_device(0x8086, "Intel(R) Arc(TM) Pro Graphics").prefer_vulkan_first());
+    }
+
+    #[test]
+    fn is_vulkan_device_lost_matches_only_vk_decode_device_lost() {
+        let lost: anyhow::Error = pf_vkdecode::VkDecodeError::DeviceLost.into();
+        assert!(is_vulkan_device_lost(&lost));
+        assert!(is_vulkan_device_lost(&lost.context("vulkan video decode")));
+
+        let other: anyhow::Error = pf_vkdecode::VkDecodeError::Timeout("fence").into();
+        assert!(!is_vulkan_device_lost(&other));
+        assert!(!is_vulkan_device_lost(&anyhow::anyhow!(
+            "VK_ERROR_DEVICE_LOST"
+        )));
+    }
+
+    /// `VkDecodeError::DeviceLost` from a rung propagates out of `Decoder::decode_au` without
+    /// incrementing the failure streak, asking for a keyframe, or demoting onto the dead device.
+    #[test]
+    fn device_lost_from_rung_propagates_without_demoting_or_mutating_streak() {
+        struct ScriptedVulkanRung {
+            outcomes: std::collections::VecDeque<Result<Option<DecodedImage>>>,
+        }
+
+        impl Rung for ScriptedVulkanRung {
+            fn id(&self) -> Option<NativeRung> {
+                Some(NativeRung::Vulkan)
+            }
+
+            fn name(&self) -> &'static str {
+                NativeRung::Vulkan.name()
+            }
+
+            fn decode(&mut self, _: &[u8], _: u32, _: bool) -> Result<Option<DecodedImage>> {
+                self.outcomes.pop_front().expect("scripted outcome")
+            }
+        }
+
+        let rung = ScriptedVulkanRung {
+            outcomes: std::collections::VecDeque::from([
+                Err(anyhow::Error::new(pf_vkdecode::VkDecodeError::DeviceLost)
+                    .context("vulkan video decode")),
+                Err(anyhow::Error::new(pf_vkdecode::VkDecodeError::Timeout(
+                    "fence",
+                ))),
+            ]),
+        };
+        let mut d = Decoder {
+            rung: Box::new(rung),
+            codec: Codec::H265,
+            fails: 0,
+            first_fail: None,
+            want_keyframe: false,
+            delivered: false,
+            vk: None,
+            stream: StreamFormat::SDR_420_8,
+            choice: "auto".into(),
+            ran: vec![NativeRung::Vulkan],
+            refused: Vec::new(),
+            retiring: None,
+            wake: None,
+        };
+
+        let err = match d.decode_au(punktfunk_core::au::AuBuf::from(vec![0u8; 4]), 0, true) {
+            Err(err) => err,
+            Ok(_) => panic!("DeviceLost must propagate"),
+        };
+        assert!(is_vulkan_device_lost(&err), "{err:#}");
+        assert_eq!(d.fails, 0);
+        assert!(d.first_fail.is_none());
+        assert!(!d.want_keyframe);
+        assert_eq!(d.rung.id(), Some(NativeRung::Vulkan));
+
+        // Control: a non-DeviceLost error still increments the failure streak and asks for an IDR.
+        let out = d
+            .decode_au(punktfunk_core::au::AuBuf::from(vec![0u8; 4]), 0, true)
+            .expect("Timeout is absorbed into the demotion streak");
+        assert!(out.is_none());
+        assert_eq!(d.fails, 1);
+        assert!(d.first_fail.is_some());
+        assert!(d.want_keyframe);
+        assert_eq!(d.rung.id(), Some(NativeRung::Vulkan));
     }
 }

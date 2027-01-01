@@ -180,10 +180,10 @@ const GAMES_GROUP: &str = "punktfunk-games";
 const SEATS_UNIT: &str = "punktfunk-seats.service";
 const DOOR_UNIT: &str = "punktfunk-door.service";
 const WEB_DOOR_UNIT: &str = "punktfunk-web-door.service";
-/// What the box's host keeps: identity, id, pairings, profiles, the console's password hash and
-/// what seals its sessions, so a signed-in console stays signed in across a switch. `profiles/`
-/// holds the avatars. The display policy and the hooks stay the owner's host's.
-const FILES: [&str; 12] = [
+/// What the box's host keeps: identity, id, pairings, friend invites, profiles, the console's
+/// password hash and what seals its sessions, so a signed-in console stays signed in across a
+/// switch. `profiles/` holds the avatars. The display policy and the hooks stay the owner's host's.
+const FILES: [&str; 13] = [
     "native-cert.pem",
     "native-key.pem",
     "native-mldsa87-cert.pem",
@@ -192,6 +192,7 @@ const FILES: [&str; 12] = [
     "browser-p384-key.pem",
     "uniqueid",
     "punktfunk1-paired.json",
+    "invites.json",
     "profiles.json",
     "web-password",
     "web-session-key",
@@ -1049,7 +1050,8 @@ impl Door {
                 .map_err(|e| die(&format!("write {}: {e}", self.hold().display())))?;
         }
         self.write_record(user)?;
-        if !self.mark().exists() {
+        let copied = !self.mark().exists();
+        if copied {
             // The box holds this member's files alone; only a gone owner's stay where this
             // member has none. `host-settings.json` is never handed back: the door sends its
             // rows to the owner's host before it switches off.
@@ -1070,6 +1072,12 @@ impl Door {
         remove(&[&self.hold()])?;
         wire(&[DOOR_UNIT, WEB_DOOR_UNIT])?;
         undo.disarm();
+        if copied {
+            // Without this file the door asks the owner's host for its clipboard setting, a
+            // `host.env` line included. A failed switch keeps the file, because the seat limit
+            // is read from it.
+            door_rm("seat-defaults.json");
+        }
         // The box's ports are the door's from here, so the user's console and host leave them
         // first. The host restarts on the owner row's contract: its own ports, the box's identity.
         status(owner.ctl(&["stop", "punktfunk-web.service"]));
@@ -2273,6 +2281,7 @@ mod tests {
             "browser-p384-cert.pem",
             "browser-p384-key.pem",
             "punktfunk1-paired.json",
+            "invites.json",
             "profiles.json",
             "web-session-key",
             "web-session-epoch",
@@ -2289,7 +2298,11 @@ mod tests {
         let over_gone = switch(on_takeover());
         let removes = |c: &String| c.contains(" -- rm -f ") || c == &avatars;
         let kept: Vec<&String> = over_gone.calls.iter().filter(|c| removes(c)).collect();
-        assert_eq!(kept, [&rm("door-on")], "a gone owner's files stay");
+        assert_eq!(
+            kept,
+            [&rm("door-on"), &rm("seat-defaults.json")],
+            "a gone owner's files stay"
+        );
     }
 
     /// With no fake installed the hands run real programs, as the shell runs a pipeline without
@@ -2358,6 +2371,8 @@ mod tests {
         r#"runuser -u punktfunk -- sh -c mv -f "$1.tmp" "$1" sh /var/lib/punktfunk/uniqueid"#,
         "runuser -u alice -- test -f /home/alice/.config/punktfunk/punktfunk1-paired.json",
         "runuser -u punktfunk -- rm -f /var/lib/punktfunk/punktfunk1-paired.json",
+        "runuser -u alice -- test -f /home/alice/.config/punktfunk/invites.json",
+        "runuser -u punktfunk -- rm -f /var/lib/punktfunk/invites.json",
         "runuser -u alice -- test -f /home/alice/.config/punktfunk/profiles.json",
         "runuser -u punktfunk -- rm -f /var/lib/punktfunk/profiles.json",
         "runuser -u alice -- test -f /home/alice/.config/punktfunk/web-password",
@@ -2387,6 +2402,7 @@ mod tests {
         "punktfunk-seats adopt-owner alice",
         "systemctl enable punktfunk-door.service",
         "systemctl enable punktfunk-web-door.service",
+        "runuser -u punktfunk -- rm -f /var/lib/punktfunk/seat-defaults.json",
         "runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user stop punktfunk-web.service",
         "runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user try-restart punktfunk-host.service",
         "systemctl restart punktfunk-door.service punktfunk-web-door.service",
@@ -2445,6 +2461,7 @@ mod tests {
         r#"runuser -u punktfunk -- sh -c umask 077; cat >"$1.tmp" sh /var/lib/punktfunk/uniqueid"#,
         r#"runuser -u punktfunk -- sh -c mv -f "$1.tmp" "$1" sh /var/lib/punktfunk/uniqueid"#,
         "runuser -u bob -- test -f /home/bob/.config/punktfunk/punktfunk1-paired.json",
+        "runuser -u bob -- test -f /home/bob/.config/punktfunk/invites.json",
         "runuser -u bob -- test -f /home/bob/.config/punktfunk/profiles.json",
         "runuser -u bob -- cat -- /home/bob/.config/punktfunk/profiles.json",
         r#"runuser -u punktfunk -- sh -c umask 077; cat >"$1.tmp" sh /var/lib/punktfunk/profiles.json"#,
@@ -2461,6 +2478,7 @@ mod tests {
         "punktfunk-seats adopt-owner bob",
         "systemctl enable punktfunk-door.service",
         "systemctl enable punktfunk-web-door.service",
+        "runuser -u punktfunk -- rm -f /var/lib/punktfunk/seat-defaults.json",
         "runuser -u bob -- env XDG_RUNTIME_DIR=/run/user/1001 systemctl --user stop punktfunk-web.service",
         "runuser -u bob -- env XDG_RUNTIME_DIR=/run/user/1001 systemctl --user try-restart punktfunk-host.service",
         "systemctl restart punktfunk-door.service punktfunk-web-door.service",
@@ -2498,6 +2516,8 @@ mod tests {
         r#"runuser -u punktfunk -- sh -c mv -f "$1.tmp" "$1" sh /var/lib/punktfunk/uniqueid"#,
         "runuser -u alice -- test -f /home/alice/.config/punktfunk/punktfunk1-paired.json",
         "runuser -u punktfunk -- rm -f /var/lib/punktfunk/punktfunk1-paired.json",
+        "runuser -u alice -- test -f /home/alice/.config/punktfunk/invites.json",
+        "runuser -u punktfunk -- rm -f /var/lib/punktfunk/invites.json",
         "runuser -u alice -- test -f /home/alice/.config/punktfunk/profiles.json",
         "runuser -u punktfunk -- rm -f /var/lib/punktfunk/profiles.json",
         "runuser -u alice -- test -f /home/alice/.config/punktfunk/web-password",
@@ -2522,6 +2542,7 @@ mod tests {
         "punktfunk-seats adopt-owner alice",
         "systemctl enable punktfunk-door.service",
         "systemctl enable punktfunk-web-door.service",
+        "runuser -u punktfunk -- rm -f /var/lib/punktfunk/seat-defaults.json",
         "runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user stop punktfunk-web.service",
         "runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user try-restart punktfunk-host.service",
         "systemctl restart punktfunk-door.service punktfunk-web-door.service",
@@ -2552,6 +2573,7 @@ mod tests {
         "runuser -u punktfunk -- cat -- /var/lib/punktfunk/punktfunk1-paired.json",
         r#"runuser -u alice -- sh -c umask 077; mkdir -p "$(dirname "$1")"; head -c "$(($2 + 1))" >"$1.tmp" && test "$(wc -c <"$1.tmp")" -le "$2" sh /home/alice/.config/punktfunk/punktfunk1-paired.json 8388608"#,
         r#"runuser -u alice -- sh -c mv -f "$1.tmp" "$1" sh /home/alice/.config/punktfunk/punktfunk1-paired.json"#,
+        "runuser -u punktfunk -- test -f /var/lib/punktfunk/invites.json",
         "runuser -u punktfunk -- test -f /var/lib/punktfunk/profiles.json",
         "runuser -u punktfunk -- test -f /var/lib/punktfunk/web-session-key",
         "runuser -u punktfunk -- test -f /var/lib/punktfunk/web-session-epoch",
@@ -2605,6 +2627,7 @@ mod tests {
         "runuser -u punktfunk -- cat -- /var/lib/punktfunk/punktfunk1-paired.json",
         r#"runuser -u alice -- sh -c umask 077; mkdir -p "$(dirname "$1")"; head -c "$(($2 + 1))" >"$1.tmp" && test "$(wc -c <"$1.tmp")" -le "$2" sh /home/alice/.config/punktfunk/punktfunk1-paired.json 8388608"#,
         r#"runuser -u alice -- sh -c mv -f "$1.tmp" "$1" sh /home/alice/.config/punktfunk/punktfunk1-paired.json"#,
+        "runuser -u punktfunk -- test -f /var/lib/punktfunk/invites.json",
         "runuser -u punktfunk -- test -f /var/lib/punktfunk/profiles.json",
         "runuser -u punktfunk -- test -f /var/lib/punktfunk/web-session-key",
         "runuser -u punktfunk -- test -f /var/lib/punktfunk/web-session-epoch",
@@ -2731,34 +2754,37 @@ mod tests {
         (40, 7, None, false, false),
         (41, 0, Some("alice"), true, true),
         (42, 7, None, false, false),
-        (43, 7, None, false, false),
+        (43, 0, Some("alice"), true, true),
         (44, 7, None, false, false),
-        (45, 0, Some("alice"), true, true),
+        (45, 7, None, false, false),
         (46, 7, None, false, false),
         (47, 0, Some("alice"), true, true),
         (48, 7, None, false, false),
         (49, 0, Some("alice"), true, true),
         (50, 7, None, false, false),
-        (51, 7, None, false, false),
+        (51, 0, Some("alice"), true, true),
         (52, 7, None, false, false),
-        (53, 0, Some("alice"), true, true),
+        (53, 7, None, false, false),
         (54, 7, None, false, false),
-        (55, 7, None, false, false),
-        (56, 0, Some("alice"), true, true),
-        (57, 0, Some("alice"), true, true),
+        (55, 0, Some("alice"), true, true),
+        (56, 7, None, false, false),
+        (57, 7, None, false, false),
         (58, 0, Some("alice"), true, true),
         (59, 0, Some("alice"), true, true),
-        (60, 7, None, false, false),
-        (61, 7, None, false, false),
+        (60, 0, Some("alice"), true, true),
+        (61, 0, Some("alice"), true, true),
         (62, 7, None, false, false),
-        (63, 0, Some("alice"), true, true),
+        (63, 7, None, false, false),
         (64, 7, None, false, false),
-        (65, 7, None, false, false),
-        (66, 0, Some("alice"), true, true),
-        (67, 0, Some("alice"), true, true),
+        (65, 0, Some("alice"), true, true),
+        (66, 7, None, false, false),
+        (67, 7, None, false, false),
         (68, 0, Some("alice"), true, true),
         (69, 0, Some("alice"), true, true),
-        (70, 7, Some("alice"), true, true),
+        (70, 0, Some("alice"), true, true),
+        (71, 0, Some("alice"), true, true),
+        (72, 0, Some("alice"), true, true),
+        (73, 7, Some("alice"), true, true),
     ];
 
     const ON_STEAMOS_FAILS: &[Fail] = &[
@@ -2804,22 +2830,25 @@ mod tests {
         (40, 0, Some("alice"), true, true),
         (41, 7, None, false, true),
         (42, 0, Some("alice"), true, true),
-        (43, 0, Some("alice"), true, true),
-        (44, 7, None, false, true),
-        (45, 7, None, false, true),
+        (43, 7, None, false, true),
+        (44, 0, Some("alice"), true, true),
+        (45, 0, Some("alice"), true, true),
         (46, 7, None, false, true),
         (47, 7, None, false, true),
         (48, 7, None, false, true),
         (49, 7, None, false, true),
-        (50, 0, Some("alice"), true, true),
-        (51, 0, Some("alice"), true, true),
-        (52, 7, None, false, true),
-        (53, 7, None, false, true),
-        (54, 0, Some("alice"), true, true),
-        (55, 0, Some("alice"), true, true),
+        (50, 7, None, false, true),
+        (51, 7, None, false, true),
+        (52, 0, Some("alice"), true, true),
+        (53, 0, Some("alice"), true, true),
+        (54, 7, None, false, true),
+        (55, 7, None, false, true),
         (56, 0, Some("alice"), true, true),
         (57, 0, Some("alice"), true, true),
-        (58, 7, Some("alice"), true, true),
+        (58, 0, Some("alice"), true, true),
+        (59, 0, Some("alice"), true, true),
+        (60, 0, Some("alice"), true, true),
+        (61, 7, Some("alice"), true, true),
     ];
 
     const OFF_OWNER_FAILS: &[Fail] = &[
@@ -2850,28 +2879,29 @@ mod tests {
         (25, 0, None, false, false),
         (26, 0, None, false, false),
         (27, 0, None, false, false),
-        (28, 7, Some("alice"), true, false),
+        (28, 0, None, false, false),
         (29, 7, Some("alice"), true, false),
         (30, 7, Some("alice"), true, false),
-        (31, 0, None, false, false),
+        (31, 7, Some("alice"), true, false),
         (32, 0, None, false, false),
         (33, 0, None, false, false),
         (34, 0, None, false, false),
-        (35, 7, Some("alice"), true, false),
+        (35, 0, None, false, false),
         (36, 7, Some("alice"), true, false),
         (37, 7, Some("alice"), true, false),
         (38, 7, Some("alice"), true, false),
-        (39, 0, None, false, false),
+        (39, 7, Some("alice"), true, false),
         (40, 0, None, false, false),
-        (41, 7, Some("alice"), true, false),
+        (41, 0, None, false, false),
         (42, 7, Some("alice"), true, false),
         (43, 7, Some("alice"), true, false),
-        (44, 0, None, false, false),
-        (45, 1, Some("alice"), false, false),
+        (44, 7, Some("alice"), true, false),
+        (45, 0, None, false, false),
         (46, 1, Some("alice"), false, false),
-        (47, 0, None, false, false),
+        (47, 1, Some("alice"), false, false),
         (48, 0, None, false, false),
         (49, 0, None, false, false),
         (50, 0, None, false, false),
+        (51, 0, None, false, false),
     ];
 }

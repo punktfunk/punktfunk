@@ -1,22 +1,21 @@
 //! Per-frame screen compose and transition.
 
-use crate::anim::approach;
-use crate::glyphs::{hint_bar_size, GlyphStyle, Hint, HintKey};
-use crate::icons::Icon;
+use crate::anim::{approach, springs, SpringSpec};
+use crate::glyphs::{GlyphStyle, Hint, HintKey};
+use crate::model::HostRow;
 use crate::render::{Absent, ScopeKey, Speed};
 use crate::screens::{Bg, Ctx, Outbox, Screen};
 use crate::stream::OpenMap;
-use crate::theme::{fade, scale_for, sized, space, Fonts, Styled, EDGE_INSET};
+use crate::theme::{fade, scale_for, sized, Fonts, EDGE_INSET};
+use crate::view::kit::{legend_top, OnHost, Pads, Person};
 #[cfg(any(
     test,
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
 ))]
 use crate::view::shell::seam;
-use crate::view::shell::{
-    title_shape, Chip, Passage, Scene, Shown, Shows, Strip, Title, ROOT_TAB, TAB_GAP, TAB_PAD,
-};
-use crate::widgets::Tag;
-use pf_client_core::menu_nav::{PadBattery, PadInfo};
+use crate::view::shell::{Passage, Scene, Shown, Shows, Top, TrayBlur};
+use crate::widgets::{Tag, TRAY_RAMP};
+use pf_client_core::menu_nav::PadInfo;
 #[cfg(any(
     test,
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
@@ -26,8 +25,8 @@ use skia_safe::{Canvas, Rect};
 use std::time::Instant;
 
 use super::{
-    Motion, NavKind, Shell, Tab, BOTTOM_BAND, NAV_ENTER_SCALE, NAV_EXIT_SCALE, NAV_REVEAL_ALPHA,
-    NAV_SLIDE_DP, TABS, TAB_SLIDE, TOP_BAND,
+    Motion, NavKind, Shell, Tab, BOTTOM_BAND, NAV_ENTER_SCALE, NAV_EXIT_SCALE, NAV_LEAVES_BY,
+    NAV_REVEAL_ALPHA, NAV_SLIDE_DP, TAB_SLIDE, TITLE_ENTER_SCALE, TOP_BAND,
 };
 
 impl Shell {
@@ -266,7 +265,9 @@ impl Shell {
             full_h - f64::from(ins.top) - f64::from(ins.bottom),
         );
         self.last_insets = (ins.left, ins.top);
-        self.last_full = (full_w as f32, full_h as f32);
+        let full = (full_w as f32, full_h as f32);
+        self.keep_sheet(full != self.last_full);
+        self.last_full = full;
         self.last_k = k;
 
         // A push that turned round pops its screen here.
@@ -312,13 +313,28 @@ impl Shell {
         }
     }
 
+    /// The page that `front` lies over, where that is a sheet.
+    fn under(&self, front: &Screen) -> Option<&Screen> {
+        let at = self.stack.iter().position(|s| std::ptr::eq(s, front));
+        let below = &self.stack[..at.unwrap_or(self.stack.len() - 1)];
+        let mut pages = below.iter().rev().filter(|s| !s.is_sheet());
+        pages.next().filter(|_| front.is_sheet())
+    }
+
     /// How the screen in front takes the place of the one before it, on a screen `w` design units wide.
     /// A push: it rises into place over the other, which steps back. A pop: it steps forward, and the
-    /// other sinks away over it. A tab: both slide a quarter of the width, towards the side it is on.
+    /// other sinks away over it. In both the one that leaves fades first ([`NAV_LEAVES_BY`]). A tab: both
+    /// slide a quarter of the width, towards the side it is on.
+    ///
+    /// A title's page is a picture as large as the screen. It stays where it is, and settles to its size
+    /// as fast as a cover flies onto it.
     fn passage(&self, w: f64) -> Option<Passage> {
-        let (k, c) = self.nav_spec().kc();
+        let on = |spring: SpringSpec| {
+            let (k, c) = spring.kc();
+            Speed::Spring(k, c)
+        };
         let away = Absent {
-            speed: Speed::Spring(k, c),
+            speed: on(self.nav_spec()),
             ..Absent::FADED
         };
         let low = Absent {
@@ -333,25 +349,56 @@ impl Shell {
             scale: NAV_EXIT_SCALE,
             ..away
         };
-        let to = |comes, goes, over| Some(Passage { comes, goes, over });
+        let large = Absent {
+            scale: TITLE_ENTER_SCALE,
+            speed: match self.reduce_motion() {
+                true => away.speed,
+                false => on(springs::ARRIVE),
+            },
+            ..away
+        };
+        // `other`, or how a title's page is while it is not there.
+        let of = |screen: Option<&Screen>, other| match screen {
+            Some(Screen::Title(_)) => large,
+            _ => other,
+        };
+        let falls = match self.reduce_motion() {
+            true => away.falls,
+            false => NAV_LEAVES_BY,
+        };
+        let to = |comes, goes, over| {
+            let goes = Absent { falls, ..goes };
+            Some(Passage { comes, goes, over })
+        };
         match &self.motion {
             Motion::None => None,
             Motion::Nav {
                 kind: NavKind::Push,
                 target,
                 ..
-            } => match *target == 0.0 {
-                true => to(back, small, false),
-                false => to(small, back, true),
-            },
-            Motion::Nav { .. } => {
+            } => {
+                let pushed = of(self.stack.last(), small);
+                // Both pages go at one speed, so the one is as far on its way as the other.
+                let speed = pushed.speed;
+                let back = Absent { speed, ..back };
+                match *target == 0.0 {
+                    true => to(back, pushed, false),
+                    false => to(pushed, back, true),
+                }
+            }
+            Motion::Nav { leaving, .. } => {
                 let opacity = NAV_REVEAL_ALPHA;
-                to(Absent { opacity, ..back }, low, false)
+                let popped = of(leaving.as_deref(), low);
+                to(Absent { opacity, ..back }, popped, false)
             }
             Motion::Tab { from, .. } => {
                 let right = from.index() < self.tab.index();
                 let x = if right { w * TAB_SLIDE } else { -w * TAB_SLIDE };
-                to(Absent { x, ..away }, Absent { x: -x, ..away }, true)
+                Some(Passage {
+                    comes: Absent { x, ..away },
+                    goes: Absent { x: -x, ..away },
+                    over: true,
+                })
             }
         }
     }
@@ -366,18 +413,18 @@ impl Shell {
         dt: f64,
         pad_pref: Option<punktfunk_core::config::GamepadPref>,
     ) {
-        let (t, w) = (self.t(), safe.size.0);
-        let Safe {
-            insets, size, k, ..
-        } = *safe;
-        let bg_target = match self.stack.last().expect("non-empty").background() {
+        let (t, now_ms, w) = (self.t(), self.now_ms(), safe.size.0);
+        let Safe { insets, k, .. } = *safe;
+        let page = self.stack.iter().rfind(|s| !s.is_sheet());
+        let page = page.unwrap_or_else(|| self.front());
+        let bg_target = match page.background() {
             Bg::Aurora => 0.0,
             Bg::Form => 1.0,
         };
         let mix = approach(self.backdrop.borrow().bg_mix, bg_target, dt, fade::FIELD);
         let near = (mix - bg_target).abs() < 0.005;
         self.backdrop.borrow_mut().bg_mix = if near { bg_target } else { mix };
-        self.step_cards(dt);
+        self.step_cards((safe.full, k), dt);
         self.ui.foot = (1.0 - self.toast_on_bar(t)) as f32;
 
         let tree = self.picture.tree().clone();
@@ -387,61 +434,64 @@ impl Shell {
             .chain(self.parked.iter_mut().flatten());
         on_stage.for_each(|s| s.view_mut().join(&tree));
         let root = self.stack.len() == 1;
-        let (front, how) = (self.front().view().scope(), self.passage(w / k));
-        self.picture.stage(front, how);
+        let (front, how) = (self.front(), self.passage(w / k));
+        let under = self.under(front).map(|page| page.view().scope());
+        let front = front.view().scope();
+        let opens = matches!(self.motion, Motion::Nav { .. });
+        tree.borrow_mut().share_pictures(opens);
+        self.picture.stage(front, under, how);
         let gone = |s: &Screen| !self.picture.standing().contains(&s.view().scope());
         self.parting.retain(|s| !gone(s));
         let parked = self.parked.iter().flatten();
         let roots = parked.chain(self.stack.first()).map(|s| s.view().scope());
         let roots: Vec<ScopeKey> = roots.collect();
-        self.picture.focus(self.strip_focus, roots.contains(&front));
-
-        let chips = self.chips(fonts, (w, k), pad_pref);
-        let (card, hold) = self.cards();
+        self.picture.focus(self.on_bar());
+        let (card, wait) = self.cards();
         // A takeover or the map owns the buttons while up: the screen's legend would name
         // buttons it ignores. The map's own hints stand in its sheet.
-        let show_hints = self.takeover().is_none() && self.map.is_none();
-        let remote = self.glyphs == GlyphStyle::Remote;
+        // An open sheet does too: its keys stand at its own foot.
+        let show_hints = self.takeover().is_none() && self.map.is_none() && self.sheet.is_none();
+        // A remote's legend is empty where the remote has a Back button, and the page has that room.
+        let bare = self.glyphs == GlyphStyle::Remote && !no_back_button(&self.device);
+        let legends = Legends {
+            band: if bare { EDGE_INSET } else { BOTTOM_BAND },
+            style: self.glyphs,
+            show: show_hints,
+            chip: self.on_bar() && self.on_chip(),
+            under,
+        };
         let scene = Scene {
             backdrop: self.backdrop.clone(),
             detail: self.field_detail(),
             insets,
-            foot: if remote { EDGE_INSET } else { BOTTOM_BAND },
+            foot: legends.band,
             reach: self.reach.clone(),
+            blur: self.blur.clone(),
         };
+        let covered = card.is_some() || wait.as_ref().is_some_and(|w| w.ground > 0.0);
+        let held = self.picture.hold(wait.as_ref(), &scene, k, covered);
         let edge = self.ui.edge(k);
         let still = self.ui.reduce_motion;
+        let top = Top {
+            // Under a sheet the tabs keep their focus, for when that closes.
+            at_root: roots.contains(&under.unwrap_or(front)),
+            ..self.over(pad_pref)
+        };
         let shown = Shows {
             k,
             edge: edge / k,
             room: (w - 2.0 * edge) / k,
             style: self.glyphs,
             screens: Vec::new(),
-            strip: None,
-            chips: Vec::new(),
+            top,
+            sheet: self.opened(),
             nobody: self.nobody_here(),
             card,
-            hold,
+            wait,
+            held,
             toast: self.toast_line(t),
             still,
             scene,
-        };
-        let strip = Strip {
-            of: Vec::new(),
-            tab: self.tab,
-            games: self.games_host().is_some(),
-            air: chips.air,
-            ends: (
-                edge / k - TAB_PAD * chips.air,
-                match chips.wide(chips.strip) {
-                    Some(_) => TAB_PAD * chips.air,
-                    None => edge / k - TAB_PAD * chips.air,
-                },
-            ),
-            cutout: self.ui.side_inset / k,
-            clear: chips
-                .wide(chips.strip)
-                .map_or(0.0, |cw| (edge + cw) / k + space::CONTROL_GAP * chips.air),
         };
         let Shell {
             stack,
@@ -463,6 +513,7 @@ impl Shell {
             keyboard: self.console.keyboard(),
             device: &self.device,
             t,
+            now_ms,
             profiles: &self.profiles,
             split: self.split.as_ref(),
             ui: &self.ui,
@@ -478,51 +529,91 @@ impl Shell {
             let at = all.iter().position(|s| s.view().scope() == *key);
             on.extend(at.map(|at| (*key, all.swap_remove(at))));
         }
-        let gauge = Gauge {
-            fonts,
-            chips: &chips,
-            style: self.glyphs,
-            show_hints,
-            size,
-            k,
-        };
         let surface = Rect::from_xywh(-insets[0], -insets[1], safe.full.0, safe.full.1);
         // What a screen says of itself can change as it is laid out, and is right in the same frame.
         let mut over_foot = Vec::new();
+        // From the top edge of the legend down a tray at the foot is whole. The row in focus stays as
+        // far from the foot where there is none.
+        let legend = match bare {
+            true => 0.0,
+            false => legend_top(w / k) + TRAY_RAMP - legends.band,
+        };
         for round in 0..2 {
             let mut shows = shown.clone();
             for (key, screen) in &on {
-                let (words, chip) = gauge.words(*key, screen, roots.contains(key), &ctx);
-                shows.beside(chip, &chips.steps, *key);
-                shows.screens.push(words);
+                let root = roots.contains(key);
+                shows.screens.push(legends.words(*key, screen, root, &ctx));
+                shows
+                    .top
+                    .roots
+                    .extend((root || screen.keeps_bar()).then_some(*key));
             }
-            let tabs = on
-                .iter()
-                .map(|(key, _)| *key)
-                .filter(|key| roots.contains(key));
-            let of: Vec<_> = tabs.collect();
-            shows.strip = (!of.is_empty()).then(|| Strip {
-                of,
-                ..strip.clone()
-            });
             if round == 1 && picture.shows(&shows) {
                 break;
             }
-            over_foot = shows.screens.iter().map(|s| gauge.over_foot(s)).collect();
+            let high = |s: &Shown| s.foot.as_ref().map_or(0.0, |f| f.high) * k;
+            over_foot = shows.screens.iter().map(|s| high(s) as f32).collect();
             let dt = if round == 0 { dt } else { 0.0 };
             picture.lay(shows, ctx.ui, fonts, surface, k, (t, dt));
-            for (key, screen) in on.iter_mut().filter(|_| round == 0) {
+            let screens = on.iter_mut().zip(&over_foot);
+            for ((key, screen), over) in screens.filter(|_| round == 0) {
                 let room = picture.room(*key).expect("a screen that stands");
+                let [left, top] = [room.left - surface.left, room.top - surface.top];
+                let [right, foot] = [surface.right - room.right, surface.bottom - room.bottom];
+                let past = [left, top, right, foot].map(|side| f64::from(side) / k);
+                ctx.ui.past.set(past);
+                // It is whole down to the last line of the page's title too.
+                let title = picture.title_foot(*key).map(f64::from);
+                let title = title.map_or(0.0, |foot| foot / k + TRAY_RAMP - TOP_BAND);
+                ctx.ui.trays.set([title, legend - f64::from(*over) / k]);
                 screen.view_mut().lay(room, k, dt, fonts, &mut ctx);
             }
         }
-        let asks = on.iter().zip(over_foot).map(|((key, screen), over)| {
+        let asks = on.iter().zip(&over_foot).map(|((key, screen), over)| {
             let (top, foot) = screen.trays();
             ((top, foot + over), picture.strength(*key))
         });
         self.reach.set(tray_reach(asks));
+        // The map stands in full from its first frame.
+        let mut covered = if self.map.is_some() {
+            1.0
+        } else {
+            picture.covered()
+        };
+        let (mut on_picture, mut scrolled) = (0.0_f32, 0.0_f32);
+        let (mut all, mut words) = (0.0_f32, 0.0_f32);
+        for ((key, stands), over) in on.iter().zip(&over_foot) {
+            let there = picture.strength(*key);
+            if stands.on_picture() {
+                on_picture = on_picture.max(there);
+            }
+            let (screen, own) = picture.runs_on(*key);
+            scrolled = scrolled.max(screen.past[0] * there);
+            all += there;
+            if *over > 0.0 || screen.over[1] > 0.0 {
+                words += there;
+            }
+            covered = covered.max(own * f64::from(there));
+        }
+        // It goes with the picture, which fades in and out on a page that stays, as its words do.
+        let was = self.blur.get();
+        let eased = |was: f32, to: f32, tau| {
+            let now = approach(was.into(), to.into(), dt, tau) as f32;
+            if (now - to).abs() < 0.001 {
+                to
+            } else {
+                now
+            }
+        };
+        self.blur.set(TrayBlur {
+            strength: 1.0 - covered as f32,
+            picture: eased(was.picture, on_picture, fade::FIELD),
+            scrolled,
+            words: eased(was.words, words / all.max(f32::MIN_POSITIVE), fade::STATE),
+        });
         canvas.save();
         canvas.translate((insets[0], insets[1]));
+        crate::kept::upload(canvas);
         picture.paint(canvas, ctx.ui, fonts, k, dt);
         canvas.restore();
         #[cfg(test)]
@@ -533,56 +624,55 @@ impl Shell {
         self.root_targets = root.then(|| self.picture.stops());
     }
 
-    /// The chip's shapes in a band `w` px wide, and which of them stands beside the tabs.
-    fn chips(
-        &self,
-        fonts: &Fonts,
-        (w, k): (f64, f64),
-        pad_pref: Option<punktfunk_core::config::GamepadPref>,
-    ) -> Chips {
+    /// What the bar shows: the tab, the controllers in use, the host and who plays there. The page that
+    /// asks who plays is that choice, so over it nobody does.
+    pub(super) fn over(&self, pad_pref: Option<punktfunk_core::config::GamepadPref>) -> Top {
         // The chip names the connected pad, so it draws that pad's family whatever drove last.
-        let mark =
-            crate::glyphs::device_icon(Some(pad_pref.unwrap_or_default()), self.device.platform);
-        let first = self.pads.first();
-        let battery = first.and_then(|p| p.battery);
-        let low = first.is_some_and(crate::screens::players::battery_low);
-        let tags = player_tags(&self.pads);
-        let this = (self.split.as_ref()).filter(|s| s.split()).map(|s| s.this);
-        let own: Vec<u8> = (self.pads.iter())
-            .filter(|p| this.is_some() && p.side == this)
-            .filter_map(|p| p.number)
-            .collect();
-        let steps = chip_shapes(self.chip.as_deref(), mark, (battery, low), tags, &own);
-        let widths: Vec<f64> = steps.iter().map(|c| c.wide(fonts, k)).collect();
-        // Where the tabs end unscrolled, with their air and the gap after them: a chip
-        // reaching past it gives way, step by step, until it fits or is least. This is the tab
-        // row's chip: beside a title the title gives way instead.
-        let edge = self.ui.edge(k);
-        let tabs_end = edge + tabs_run(fonts, TAB_PAD * k, TAB_GAP * k, k) + space::CONTROL_GAP * k;
-        let fits = widths.iter().position(|&cw| tabs_end <= w - edge - cw);
-        let mut strip = fits.unwrap_or(widths.len().saturating_sub(1));
-        // Where even the least chip leaves the tabs short, the row's air tightens: the space
-        // between two labels never under the mark gap. Short even then, the chip goes where
-        // that lets the row fit.
-        let air = (2 * TABS.len()) as f64 * TAB_PAD + (TABS.len() - 1) as f64 * TAB_GAP;
-        let least = space::MARK_GAP / (2.0 * TAB_PAD + TAB_GAP);
-        // With no chip the row's last pad stands on the margin, as its first does.
-        let share = |cw: Option<f64>| {
-            let bare = w - 2.0 * edge - tabs_run(fonts, 0.0, 0.0, k);
-            match cw {
-                Some(cw) => (bare - cw) / ((air + space::CONTROL_GAP) * k),
-                None => bare / ((air - 2.0 * TAB_PAD) * k),
-            }
-        };
-        if share(widths.get(strip).copied()) < least && share(None) >= least {
-            strip = widths.len();
+        let of = Some(pad_pref.unwrap_or_default());
+        let players = player_tags(&self.pads);
+        let named = self.chip.clone().or_else(|| {
+            let several = players.len() > 1;
+            several.then(|| Tab::Players.name().to_owned())
+        });
+        let pads = named.map(|name| Pads {
+            icon: crate::glyphs::device_icon(of, self.device.platform),
+            name,
+            battery: self.pads.first().and_then(|p| p.battery),
+            players,
+        });
+        let host = self.host_in_use();
+        let asks = matches!(self.stack.last(), Some(Screen::Profiles(_)));
+        Top {
+            roots: Vec::new(),
+            tab: self.tab,
+            at_root: true,
+            on_picture: self.front().on_picture(),
+            in_pill: self.stack.first().is_some_and(Screen::on_picture),
+            pads,
+            maps: self.split.is_some(),
+            person: host.filter(|_| !asks).and_then(|h| self.person(h)),
+            host: host.map(|h| OnHost {
+                name: h.name.clone(),
+                os: h.os.clone(),
+                on: (!h.unasked).then_some(h.online),
+            }),
         }
-        Chips {
-            air: share(widths.get(strip).copied()).clamp(least, 1.0),
-            strip,
-            steps,
-            widths,
+    }
+
+    /// Who plays on `host`, where that is a choice between two or more.
+    fn person(&self, host: &HostRow) -> Option<Person> {
+        let listed = self.profiles.listed(&host.fp_hex)?;
+        if listed.len() < 2 {
+            return None;
         }
+        let id = host.remembered().map(|p| p.id.as_str());
+        let id = id.or_else(|| self.profiles.last_pick(&host.fp_hex));
+        let on = listed.iter().find(|p| Some(p.id.as_str()) == id);
+        Some(on.map_or_else(Person::default, |p| Person {
+            name: p.display_name.clone(),
+            accent: p.accent.clone(),
+            picture: p.avatar.clone(),
+        }))
     }
 
     /// Applies what the screens of this frame asked for. One under the top one keeps it until it is
@@ -630,149 +720,62 @@ struct Safe {
     k: f64,
 }
 
-/// The chip's shapes from the widest to the least, and what the tabs leave it.
-struct Chips {
-    steps: Vec<Chip>,
-    /// Theirs, px.
-    widths: Vec<f64>,
-    /// The one beside the tabs: past the last one there is none.
-    strip: usize,
-    /// The share of its air that the tab row keeps, the gap to the chip's as its tabs'.
-    air: f64,
-}
-
-impl Chips {
-    fn wide(&self, at: usize) -> Option<f64> {
-        self.widths.get(at).copied()
-    }
-}
-
-/// What the shell measures the words of a screen with.
-struct Gauge<'a> {
-    fonts: &'a Fonts,
-    chips: &'a Chips,
+/// How the legends of a frame show.
+#[derive(Clone, Copy)]
+struct Legends {
+    /// The height of their band, design units.
+    band: f64,
     style: GlyphStyle,
-    show_hints: bool,
-    /// The safe area, px.
-    size: (f64, f64),
-    k: f64,
+    show: bool,
+    /// Focus is on a chip of the bar, which takes OK. The page keeps Back alone.
+    chip: bool,
+    /// This page has a sheet over it, which has all the keys.
+    under: Option<ScopeKey>,
 }
 
-impl Gauge<'_> {
-    /// What the shell shows for `screen`, a `root` or one that was pushed, and which shape of the chip
-    /// stands beside it.
-    fn words(&self, key: ScopeKey, screen: &Screen, root: bool, ctx: &Ctx) -> (Shown, usize) {
-        let (view, k, band) = (screen.view(), self.k, TOP_BAND * self.k);
-        let (mut top, mut chip, mut title) = (band, self.chips.strip, None);
-        if !root {
-            let words = view.title();
-            let (tag, line) = (view.title_tag(ctx), view.title_line(ctx));
-            let edge = ctx.ui.edge(k);
-            let room = |cw| title_room(self.size.0, edge, k, cw);
-            let (tagged, lined) = (tag.is_some(), line.is_some());
-            let shape = |cw| title_shape(ctx.ui, self.fonts, &words, tagged, lined, room(cw), k);
-            // The widest shape that leaves the title two lines at most, else the least.
-            let widths = &self.chips.widths;
-            let fits = widths.iter().position(|&cw| shape(Some(cw)).lines <= 2);
-            chip = fits.unwrap_or(widths.len().saturating_sub(1));
-            let beside = self.chips.wide(chip);
-            // The content starts past the title's last line and a control gap.
-            top = band.max(shape(beside).foot + space::CONTROL_GAP * k);
-            title = Some(Title {
-                room: room(beside) / k,
-                words,
-                tag,
-                line,
-            });
-        }
-        let hints = self.hints(screen, root, ctx);
-        let shown = Shown {
+impl Legends {
+    /// What the shell shows for `screen`, a `root` or one that was pushed.
+    fn words(&self, key: ScopeKey, screen: &Screen, root: bool, ctx: &Ctx) -> Shown {
+        let view = screen.view();
+        Shown {
             key,
-            top: top / k,
-            bottom: self.foot() + self.rise(&hints, ctx.ui.edge(k)) / k,
-            title,
-            hints,
+            bottom: self.band,
+            // A title's page has its name on its picture.
+            title: (!root
+                && !screen.keeps_bar()
+                && !screen.is_sheet()
+                && !matches!(screen, Screen::Title(_)))
+            .then(|| view.titled(ctx)),
+            hints: self.hints(screen, root, ctx),
+            sheet: screen.is_sheet() && !root,
+            under: self.under == Some(key),
+            on_picture: screen.on_picture(),
             foot: screen.foot(ctx),
-        };
-        (shown, chip)
+        }
     }
 
     fn hints(&self, screen: &Screen, root: bool, ctx: &Ctx) -> Vec<Hint> {
-        if !self.show_hints {
+        if !self.show {
             return Vec::new();
         }
         let (view, split) = (screen.view(), ctx.split.is_some());
         let back = no_back_button(ctx.device);
+        // An open field has the shoulders and Back to itself.
+        let root = root && !view.editing();
         let every = view.names_every_key();
-        shortcuts(view.hints(ctx), self.style, root, back, split, every)
-    }
-
-    /// The height of the hint bar's band, design units.
-    fn foot(&self) -> f64 {
-        match self.style {
-            GlyphStyle::Remote => EDGE_INSET,
-            _ => BOTTOM_BAND,
+        let mut hints = view.hints(ctx);
+        if self.chip {
+            hints.retain(|h| h.key == HintKey::Back);
+            let open = pf_l10n::common::common_open();
+            hints.insert(0, Hint::new(HintKey::Confirm, open));
         }
-    }
-
-    /// How far a bar of `hints` rises over its band, px, `edge` px from the screen's sides: the height
-    /// the hints take past one row where they wrap. The content ends above the top row.
-    fn rise(&self, hints: &[Hint], edge: f64) -> f64 {
-        let high = |room| hint_bar_size(self.fonts, hints, self.style, room, self.k).1;
-        high(self.size.0 - 2.0 * edge) - high(f64::INFINITY)
-    }
-
-    /// What `shown` has over the band at its foot, px: more rows of hints, and words.
-    fn over_foot(&self, shown: &Shown) -> f32 {
-        let words = shown.foot.as_ref().map_or(0.0, |f| f.high);
-        ((shown.bottom - self.foot() + words) * self.k) as f32
+        // A sheet of the page takes the shoulders and Back, as a pushed screen does.
+        let root = root && !view.has_sheet();
+        shortcuts(hints, self.style, root, back, split, every)
     }
 }
 
-/// The chip's shapes from the widest to the least, in the order they give way to the tabs.
-/// One controller: its mark, name and charge, then the mark and charge; then, its charge low
-/// (`battery`'s flag), the charge alone and its marked tag, else the mark alone. Two or more:
-/// the mark and the tags, then the tags alone, then fewer tags: this side's players (`own`) stay
-/// longest.
-fn chip_shapes(
-    name: Option<&str>,
-    mark: Icon,
-    (battery, low): (Option<PadBattery>, bool),
-    tags: Vec<Tag>,
-    own: &[u8],
-) -> Vec<Chip> {
-    let shape = |name: &str, mark, battery| Chip {
-        name: name.into(),
-        mark,
-        battery,
-        tags: Vec::new(),
-    };
-    let tagged = |mark, tags: &[Tag]| Chip {
-        mark,
-        tags: tags.to_vec(),
-        ..Chip::default()
-    };
-    if tags.len() >= 2 {
-        let mut steps = vec![tagged(Some(mark), &tags), tagged(None, &tags)];
-        let fewer = fewer_tags(&tags, own);
-        steps.extend(fewer.iter().map(|t| tagged(None, t)));
-        return steps;
-    }
-    let Some(name) = name else {
-        return Vec::new();
-    };
-    let mark = Some(mark);
-    let mut steps = vec![shape(name, mark, battery), shape("", mark, battery)];
-    steps.extend(battery.map(|_| match low {
-        true => shape("", None, battery),
-        false => shape("", mark, None),
-    }));
-    steps.extend((battery.is_some() && low && !tags.is_empty()).then(|| tagged(None, &tags)));
-    steps
-}
-
-/// One tag per controller in use, by number, each marked when its battery is low. Two or more
-/// put them in the chip in place of a name.
+/// One tag per controller in use, by number, each marked when its battery is low.
 pub(super) fn player_tags(pads: &[PadInfo]) -> Vec<Tag> {
     let mut tags: Vec<Tag> = (pads.iter().filter(|p| p.held.is_none()))
         .filter_map(|p| {
@@ -785,37 +788,6 @@ pub(super) fn player_tags(pads: &[PadInfo]) -> Vec<Tag> {
         .collect();
     tags.sort_by_key(|t| t.number);
     tags
-}
-
-/// `tags` cut to one fewer at a time, down to one: this side's own players (`own`) stay
-/// longest, then the lowest numbers. Each keeps the number order.
-fn fewer_tags(tags: &[Tag], own: &[u8]) -> Vec<Vec<Tag>> {
-    let mut rank = tags.to_vec();
-    rank.sort_by_key(|t| (!own.contains(&t.number), t.number));
-    (1..tags.len())
-        .rev()
-        .map(|n| {
-            let mut kept = rank[..n].to_vec();
-            kept.sort_by_key(|t| t.number);
-            kept
-        })
-        .collect()
-}
-
-/// A root tab's width, px: its label and `pad` px of air on each side.
-fn tab_width(label: Styled, tab: Tab, pad: f64) -> f64 {
-    f64::from(label.measure(tab.name())) + 2.0 * pad
-}
-
-/// The root tabs from the first one's left edge to the last one's right, px, each with `pad`
-/// px of air round its label and `gap` px to the next.
-fn tabs_run(fonts: &Fonts, pad: f64, gap: f64, k: f64) -> f64 {
-    let label = fonts.at(ROOT_TAB, k);
-    let gaps = gap * (TABS.len() - 1) as f64;
-    TABS.iter()
-        .map(|&tab| tab_width(label, tab, pad))
-        .sum::<f64>()
-        + gaps
 }
 
 /// The scale a console draws at in a part `h` px high of a window `window_h` px high, before
@@ -833,23 +805,26 @@ pub(crate) fn part_scale(h: u32, window_h: u32) -> f64 {
     }
 }
 
-/// How far the top and bottom trays reach into the content, px: the furthest any screen asks, times
-/// how strong that stands, so a tray recedes with the screen it serves.
+/// How far the top and bottom trays reach into the content, px: what each screen asks, by its share of
+/// how strong all of them stand. So a tray recedes with the screen it serves, and one that both screens
+/// of a push ask for stays as it is.
 fn tray_reach(asks: impl IntoIterator<Item = ((f32, f32), f32)>) -> (f32, f32) {
-    asks.into_iter().fold((0.0, 0.0), |far, (ask, there)| {
-        (far.0.max(ask.0 * there), far.1.max(ask.1 * there))
-    })
+    let mut all = 0.0;
+    let sum = asks.into_iter().fold((0.0, 0.0), |sum, (ask, there)| {
+        all += there;
+        (sum.0 + ask.0 * there, sum.1 + ask.1 * there)
+    });
+    let share = |sum: f32| if all > 0.0 { sum / all } else { 0.0 };
+    (share(sum.0), share(sum.1))
 }
 
-/// The legend keeps the shortcuts the device in hand has: Y, X, the shoulders (tabs, on a
-/// root) and named keys. OK and the directions are what the focus plate already says; a
-/// pad's Back is on the pad. A screen that `names_every_key` keeps those too. A remote has
-/// none of these, so it shows no bar. A keyboard keeps Back: for a mouse the legend is the
-/// only exit. So does a device keyed as a remote with no Back button to press
-/// (`no_back_button`): a tap on the legend is its way back. Where the host splits the screen
-/// (`map`), the legend ends on ☰, the map: a pad's button, or a keyboard's click.
+/// What the legend of a page names: the page's own `hints` in their order, and on a root the shoulders,
+/// which go along the tabs. A root's Back goes up to its tab, so a pad's legend leaves it out unless
+/// the page `names_every_key`; for a mouse the legend is the only way out. Where the host splits the
+/// screen (`map`) the legend ends on ☰, the map. A remote has none of these buttons and shows no
+/// legend, but one with no Back button to press (`no_back_button`) has Back there to tap.
 fn shortcuts(
-    hints: Vec<Hint>,
+    mut hints: Vec<Hint>,
     glyphs: GlyphStyle,
     root: bool,
     no_back_button: bool,
@@ -857,48 +832,29 @@ fn shortcuts(
     names_every_key: bool,
 ) -> Vec<Hint> {
     if glyphs == GlyphStyle::Remote {
-        return if no_back_button {
-            hints
-                .into_iter()
-                .filter(|h| h.key == HintKey::Back)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        hints.retain(|h| no_back_button && h.key == HintKey::Back);
+        return hints;
     }
-    let mut kept: Vec<Hint> = hints
-        .into_iter()
-        .filter(|h| match h.key {
-            _ if names_every_key => true,
-            HintKey::Secondary | HintKey::Tertiary | HintKey::Key(_) => true,
-            HintKey::Back => glyphs == GlyphStyle::Keyboard,
-            _ => false,
-        })
-        .collect();
     if root {
-        kept.insert(
-            0,
-            Hint::new(HintKey::Shoulders, pf_l10n::console::console_hint_tabs()),
-        );
+        hints.retain(|h| {
+            h.key != HintKey::Back || names_every_key || glyphs == GlyphStyle::Keyboard
+        });
+        let tabs = Hint::new(HintKey::Shoulders, pf_l10n::console::console_hint_tabs());
+        let back = hints.iter().position(|h| h.key == HintKey::Back);
+        hints.insert(back.unwrap_or(hints.len()), tabs);
     }
     if map {
-        kept.push(Hint::new(
+        hints.push(Hint::new(
             HintKey::Menu,
             pf_l10n::console::console_map_title(),
         ));
     }
-    kept
+    hints
 }
 
 /// The device is keyed as a remote, but has no Back button to press.
 fn no_back_button(device: &crate::screens::Device) -> bool {
     !device.platform.facts().back_button.given(device.tv)
-}
-
-/// A title's room, px, in a band `w` px wide beside a chip `chip` px wide. The 0.35 w floor
-/// stops a long chip from squeezing the title to nothing.
-fn title_room(w: f64, edge: f64, k: f64, chip: Option<f64>) -> f64 {
-    (w - 2.0 * edge - chip.unwrap_or(0.0) - space::CONTROL_GAP * k).max(w * 0.35)
 }
 
 /// Glyphs follow the last input source. Keys speak the platform's key device

@@ -638,6 +638,8 @@ fn a_recorded_launch_credits_its_run_to_the_library_stats() {
             spec: crate::library::DetectSpec::dir(tmp.path()),
             nested: false,
             scope_pid: None,
+            #[cfg(target_os = "linux")]
+            gamescope: None,
             launcher: false,
             child: Some((child, true)),
             spawned: None,
@@ -927,6 +929,26 @@ async fn provider_reconcile_validation() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
+/// A plugin's whole set passes the body limit up to `PLUGIN_SET_MAX`, and one byte more doesn't.
+/// The bodies are blank, so neither is a set to store.
+#[tokio::test]
+async fn a_plugins_whole_set_is_at_most_64_mib() {
+    let app = test_app(test_state(), None);
+    let max = crate::mgmt::library::PLUGIN_SET_MAX;
+    for path in ["provider", "metadata"] {
+        for (len, want) in [
+            (max, StatusCode::BAD_REQUEST),
+            (max + 1, StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let put = axum::http::Request::put(format!("/api/v1/library/{path}/romm"))
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(Body::from(vec![b' '; len]))
+                .unwrap();
+            assert_eq!(send(&app, put).await.0, want, "{path}, {len} bytes");
+        }
+    }
+}
+
 /// The plugin runner starts every store at once, so their first syncs land together.
 #[test]
 fn concurrent_provider_syncs_keep_every_row() {
@@ -1133,4 +1155,145 @@ async fn the_steam_map_round_trips_and_hides_what_was_synced() {
     for synced in &all[..2] {
         assert!(!after.iter().any(|id| id == synced), "{synced} is left out");
     }
+}
+
+/// `id` → first-seen time of the listed titles.
+fn first_seen() -> std::collections::BTreeMap<String, u64> {
+    crate::library::all_games()
+        .into_iter()
+        .filter_map(|g| Some((g.id, g.first_seen_unix_ms?)))
+        .collect()
+}
+
+/// A title's time is that of its first listing: a rescan, a restart and a leave and return
+/// keep it, and a title under a new library id keeps the time of its source's own id.
+#[test]
+fn a_title_keeps_the_time_it_was_first_listed() {
+    let _tmp = ConfigDirOverride::new();
+    let sync = |ids: &[&str]| {
+        let inputs = ids
+            .iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({"external_id": id, "title": id}))
+                    .expect("a provider entry")
+            })
+            .collect();
+        crate::library::reconcile_provider("playnite", None, inputs).expect("reconcile");
+        let games = crate::library::all_games();
+        games
+            .into_iter()
+            .filter(|g| g.provider.is_some())
+            .map(|g| (g.title, (g.id, g.first_seen_unix_ms.expect("a time"))))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let start = sync(&["alpha"]);
+    assert_eq!(start["alpha"].1, 0, "the first listing is the baseline");
+
+    let before = crate::clock::unix_ms();
+    let added = sync(&["alpha", "bravo"]);
+    let bravo = added["bravo"].1;
+    assert!(bravo >= before, "a later title is new: {bravo}");
+    assert_eq!(added["alpha"].1, 0);
+
+    let gone = sync(&["alpha"]);
+    assert!(!gone.contains_key("bravo"));
+    let back = sync(&["alpha", "bravo"]);
+    assert_ne!(back["bravo"].0, added["bravo"].0, "a new library id");
+    assert_eq!(back["bravo"].1, bravo);
+
+    // A restart holds nothing in memory: another input rebuilds the list from the files.
+    std::fs::write(pf_paths::config_dir().join("library-stats.json"), "{}").expect("write");
+    assert_eq!(sync(&["alpha", "bravo"])["bravo"].1, bravo);
+}
+
+/// A library that is there before the file is gets 0 for every title, the ones of a source
+/// that is switched off and a profile's own included.
+#[test]
+fn a_library_from_before_is_not_new() {
+    let tmp = ConfigDirOverride::new();
+    seed_title("alpha", "PS2");
+    seed_title("bravo", "PS2");
+    let layer = tmp.path().join("library-profiles/a1b2c3d4e5f6");
+    std::fs::create_dir_all(&layer).expect("layer");
+    std::fs::write(
+        layer.join("own-titles.json"),
+        r#"{"titles":[{"id":"own:0123456789ab","title":"Mara's"}]}"#,
+    )
+    .expect("own titles");
+
+    let times = first_seen();
+    assert_eq!(times.len(), 2);
+    assert!(times.values().all(|t| *t == 0), "{times:?}");
+    let file = std::fs::read_to_string(tmp.path().join("title-first-seen.json")).expect("file");
+    assert!(file.contains("\"own:0123456789ab\": 0"), "{file}");
+}
+
+/// The door's titles carry the times the owner's host kept. A door file full of zeros, as one from
+/// before the copy is, holds none of them back. A title that is new to the door gets a time there
+/// and keeps it, and a copy that is broken or gone takes no time away.
+#[tokio::test]
+async fn the_door_gives_each_title_the_time_the_box_first_listed_it() {
+    use super::profile_view::{box_lists, profiles, profiles_state, row, SEAT_P};
+    if !super::seat_stats::is_door_child() {
+        let (config, library) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let module = module_path!().split_once("::").expect("crate::module").1;
+        let test = format!("{module}::the_door_gives_each_title_the_time_the_box_first_listed_it");
+        super::seat_stats::run_door_child(&test, config.path(), library.path());
+        return;
+    }
+    let (config, library) = (pf_paths::config_dir(), pf_paths::seat::library_dir());
+    let copy = library.join("title-first-seen.json");
+    let titles = |names: &[&str]| {
+        let row = |name: &&str| serde_json::json!({"id": name, "title": name});
+        let entries: Vec<_> = names.iter().map(row).collect();
+        let file = serde_json::json!({ "entries": entries });
+        std::fs::write(library.join("library.json"), file.to_string()).unwrap();
+    };
+    let owners = |times: serde_json::Value| {
+        let file = serde_json::json!({ "titles": times });
+        std::fs::write(&copy, file.to_string()).unwrap();
+    };
+
+    titles(&["alpha", "bravo", "charlie"]);
+    assert!(first_seen().values().all(|t| *t == 0), "no copy yet");
+    owners(serde_json::json!({"custom:alpha": 1000, "custom:bravo": 0}));
+    let times = first_seen();
+    let known = ["custom:alpha", "custom:bravo", "custom:charlie"];
+    assert_eq!(known.map(|id| times[id]), [1000, 0, 0]);
+
+    let before = crate::clock::unix_ms();
+    titles(&["alpha", "bravo", "charlie", "delta"]);
+    let delta = first_seen()["custom:delta"];
+    assert!(delta >= before, "new since the copy: {delta}");
+    owners(serde_json::json!({"custom:alpha": 3000, "custom:charlie": 5000, "custom:delta": 0}));
+    let times = first_seen();
+    assert_eq!(known.map(|id| times[id]), [1000, 0, 5000]);
+    assert_eq!(times["custom:delta"], delta, "the owner's file is younger");
+    owners(serde_json::json!({ "custom:delta": delta + 60_000 }));
+    assert_eq!(first_seen(), times, "the owner's host listed it later");
+
+    std::fs::write(&copy, "{ not json").unwrap();
+    assert_eq!(first_seen(), times, "a broken copy");
+    std::fs::remove_file(&copy).unwrap();
+    assert_eq!(first_seen(), times, "no copy");
+
+    // A door that starts with the copy has a baseline: the owner's.
+    std::fs::remove_file(config.join("title-first-seen.json")).unwrap();
+    owners(serde_json::json!({ "custom:alpha": 1000 }));
+    titles(&["alpha", "echo"]);
+    let times = first_seen();
+    assert_eq!(times["custom:alpha"], 1000);
+    assert!(times["custom:echo"] >= before, "{times:?}");
+
+    // A title that only a seat has is in no file of the owner's: the door keeps its time.
+    let layer = library.join("library-profiles").join(SEAT_P);
+    std::fs::create_dir_all(&layer).unwrap();
+    let own = r#"{"titles":[{"id":"own:0123456789ab","title":"Mara's"}]}"#;
+    std::fs::write(layer.join("own-titles.json"), own).unwrap();
+    let app = test_app(profiles_state(&config, profiles()), None);
+    let mara = |json: serde_json::Value| row(&json, "Mara's")["first_seen_unix_ms"].as_u64();
+    let first = mara(box_lists(&app, SEAT_P).await);
+    assert!(first >= Some(before), "{first:?}");
+    titles(&["alpha", "echo", "foxtrot"]);
+    assert_eq!(mara(box_lists(&app, SEAT_P).await), first);
 }

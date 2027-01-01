@@ -119,26 +119,26 @@ class DecoderProbeTest {
             DecoderFacts("c2.amlogic.hevc.decoder", hevc, hardware = true, profiles = main10, partialFrame = true),
             DecoderFacts("c2.amlogic.av1.decoder", av1, hardware = true, fits = false),
         )
-        val tv = DecoderSnapshot(box, false, pyrowave = true, api = 33, vendorApi = 202404, listed = true, census = "")
+        val tv = DecoderSnapshot(box, false, pyrowave = true, api = 33, vendorApi = 202404, soc = "", listed = true, census = "")
         assertEquals(DecodeCaps(1 or 2 or 8, false), tv.decode)
         assertEquals(
             listOf("c2.amlogic.avc.decoder", "c2.amlogic.hevc.decoder", "c2.amlogic.av1.decoder"),
             tv.picks.map { it.second?.name },
         )
-        assertFalse(tv.multiSliceTolerant || tv.partialFrameCapable || tv.showsFullRangeAsStudio)
+        assertFalse(tv.multiSliceTolerant || tv.partialFrameCapable || tv.needsStudioSdr)
 
         val qti = listOf(
             DecoderFacts("c2.qti.avc.decoder", "video/avc", hardware = true, partialFrame = true),
             DecoderFacts("c2.qti.hevc.decoder", hevc, hardware = true, partialFrame = true),
         )
-        val phone = DecoderSnapshot(qti, false, pyrowave = false, api = 33, vendorApi = 32, listed = true, census = "")
+        val phone = DecoderSnapshot(qti, false, pyrowave = false, api = 33, vendorApi = 32, soc = "", listed = true, census = "")
         assertEquals(DecodeCaps(1 or 2, false), phone.decode)
-        assertTrue(phone.multiSliceTolerant && phone.partialFrameCapable && phone.showsFullRangeAsStudio)
+        assertTrue(phone.multiSliceTolerant && phone.partialFrameCapable && phone.needsStudioSdr)
 
         // No codec list: H.264 alone, no flag, and no decoder opened for the caps line.
-        val none = DecoderSnapshot(emptyList(), true, pyrowave = false, api = 33, vendorApi = 0, listed = false, census = "")
+        val none = DecoderSnapshot(emptyList(), true, pyrowave = false, api = 33, vendorApi = 0, soc = "", listed = false, census = "")
         assertEquals(DecodeCaps(1, false), none.decode)
-        assertFalse(none.multiSliceTolerant || none.partialFrameCapable || none.showsFullRangeAsStudio)
+        assertFalse(none.multiSliceTolerant || none.partialFrameCapable || none.needsStudioSdr)
         assertEquals("codec list unavailable", none.capsReport())
     }
 

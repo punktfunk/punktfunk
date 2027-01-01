@@ -86,7 +86,7 @@ punktfunk-host ctl approve 3
 
 | Verb | What it does |
 |---|---|
-| `status` | The host's state, and how many sessions and paired devices it has. |
+| `status` | The host's state, its [fingerprint](/docs/security#remembered-devices), and how many sessions and paired devices it has. |
 | `sessions` | The active sessions and any launched game. |
 | `summary` | Host version, what is streaming and to which device, how many devices are paired, and other streaming hosts on this computer. |
 | `pair status` | Whether the host accepts a PIN now, and whether a Moonlight client waits for one. |
@@ -96,7 +96,7 @@ punktfunk-host ctl approve 3
 | `approve <ID>` | Let one in. Takes `--name`, `--preset` and `--expires-in`. |
 | `deny <ID>` | Refuse one. |
 | `pin <PIN> <UNIQUEID> <FP> <PEER_IP>` | Submit a Moonlight client's PIN, with the other three values exactly as `ctl pair status` shows them. |
-| `clients` | Paired devices, Moonlight clients included. |
+| `clients` | Paired devices, Moonlight clients included. It marks a pairing that no longer works. |
 | `rename <FP> <NAME>` | Name a device. |
 | `access <FP> <PRESET>` | Set a device's [access level](/docs/access-levels): `full`, `controller` or `view`. |
 | `unpair <FP>` | Remove one device. `unpair --all` removes every device, Moonlight clients included. It asks first, unless you add `--yes`. |
@@ -405,7 +405,7 @@ of the host's service: [HDR → Check it](/docs/hdr#check-it) has the command an
 
 `probe-compositor` exits 0 once the [compositor](/docs/how-it-works#words-used-here) is ready, so a
 script can wait for the desktop. It checks that KWin offers its screencast interface, and that
-Hyprland, niri, Umbriel and mango answer on their control sockets. GNOME, gamescope, Sway and the
+Hyprland, niri, Umbriel, mango and Aqueous answer on their control sockets. GNOME, gamescope, Sway and the
 other wlroots compositors pass once the host finds them.
 
 On Windows, `hdr-p010-selftest` checks how the graphics card converts HDR pictures, with no display

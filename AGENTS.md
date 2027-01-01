@@ -153,6 +153,9 @@ workspace. See `docs/agents/domain.md`.
   such dumps frame by frame and exits 0 only when every frame is equal or listed.
 - `python3 scripts/console-token-census.py . --check` fails when a directory types more text
   sizes, ink strengths, outlines, fade times or colours than `scripts/ci/console-token-census.txt`.
+- `sh scripts/ci/check-console-motion.sh` fails on a spring or a motion's time outside `anim.rs`, and
+  on a page that reads the system's clock. `sh scripts/ci/check-console-painters.sh` fails on a new
+  painter under `screens/`.
 
 ## Vulkan verification
 
@@ -165,3 +168,7 @@ workspace. See `docs/agents/domain.md`.
   views takes (Pascal on Linux, which we do not own). The script runs pf-vkdecode's tests that way.
 - On NVIDIA an H.264 decode faults inside the driver under the layer (615.78), and that ends its
   test binary. Run those tests bare, and the layer with `--skip h264`.
+- Validation layer 1.4.341 reports six import errors in pf-zerocopy's
+  `fused_convert_matches_the_cpu_reference`, each against a recorded `allocationSize (0)`. The
+  record is the layer's own, of a semaphore descriptor whose number the slot memory reuses.
+  Layer 1.4.350 keeps no such record.

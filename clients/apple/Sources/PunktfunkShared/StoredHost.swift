@@ -10,8 +10,8 @@ import Foundation
 /// it without the shared module taking a dependency on the kit.
 public let punktfunkDefaultMgmtPort: UInt16 = 47990
 
-/// A host's ML-DSA-87 pin: the SHA-256 of its ML-DSA-87 certificate. `confirmed` once a connect
-/// ran on it, and from then the host is dialed on nothing else.
+/// A host's ML-DSA-87 pin: the SHA-256 of its ML-DSA-87 certificate, which every dial of the host
+/// must be shown. `confirmed` once a connect ran on it.
 public struct PQPin: Codable, Hashable, Sendable {
     public var sha256: Data
     public var confirmed: Bool
@@ -27,11 +27,12 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
     public var name: String
     public var address: String
     public var port: UInt16 = 9777
-    /// SHA-256 of the host's certificate, set after the user explicitly trusted it. It is the
-    /// host's name: the record is keyed by it for good, also once the host's pin moves to `pqPin`.
+    /// SHA-256 of the host's P-256 certificate, set after the user explicitly trusted it. It is
+    /// the host's name: adverts state it and the record is keyed by it. `pqPin` proves the host.
     public var pinnedSHA256: Data?
-    /// The host's ML-DSA-87 pin, learned by a connect on this paired record. nil until then, and
-    /// again after pairing anew. Optional for the same forward-compat reason as `mgmtPort`.
+    /// The host's ML-DSA-87 pin, from its pairing or from a connect of an older app version. A
+    /// paired record without one has to pair again: nothing else vouches for the certificate.
+    /// Optional for the same forward-compat reason as `mgmtPort`.
     public var pqPin: PQPin?
     /// Last time a streaming session actually started (nil until the first one).
     public var lastConnected: Date?
@@ -298,5 +299,13 @@ private struct FailableHost: Decodable {
     let host: StoredHost?
     init(from decoder: Decoder) throws {
         host = try? StoredHost(from: decoder)
+    }
+}
+
+extension [StoredHost] {
+    /// How many titles always stream with `presetID`. A title on two hosts counts twice: each host
+    /// holds its own choice.
+    public func gameCount(presetID: String) -> Int {
+        reduce(0) { $0 + ($1.gamePresets ?? [:]).values.filter { $0 == presetID }.count }
     }
 }

@@ -181,7 +181,7 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
             if scene == "join-code" {
                 host.invite = Some(Box::new(crate::trust::HostInvite {
                     server: "invite.example".into(),
-                    secret: [0; 10],
+                    code: [0; 20],
                     pq: [0; 32],
                     rejoin: None,
                     ended: false,
@@ -190,11 +190,12 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
             let slot = crate::app::gate::WaitingSlot::default();
             // The window takes its first focus after this callback, and that clears the one a
             // dialog presented before it asks for.
-            let (window, identity) = (ctx.window.clone(), ctx.identity.clone());
+            let (window, code) = (ctx.window.clone(), "4F2A 91C3 07BE D512".to_string());
             glib::idle_add_local_once(move || {
-                crate::app::gate::present_waiting(&window, &slot, &host, &identity, || {});
+                crate::app::gate::present_waiting(&window, &slot, &host, Some(code), || {});
             });
         }
+        "nvidia-driver" => crate::app::driver::present_missing(&ctx.window, "535.161.07"),
         "addhost" | "06-addhost" => {
             let _ = hosts.send(HostsMsg::ShowAddHost);
         }
@@ -294,9 +295,12 @@ fn mock_library() -> (
             developer: None,
             release_year: None,
             genres: Vec::new(),
+            description: None,
+            players: None,
             age_ratings: Vec::new(),
             role: None,
             icon: None,
+            first_seen_unix_ms: None,
             stats: (played > 0).then_some(pf_client_core::library::GameStats {
                 last_played_unix_ms: 1_700_000_000_000 + played * 3_600_000,
                 play_time_ms: played * 3_600_000,
@@ -351,9 +355,12 @@ fn bench_library(n: usize) -> Vec<pf_client_core::library::GameEntry> {
             developer: None,
             release_year: None,
             genres: Vec::new(),
+            description: None,
+            players: None,
             age_ratings: Vec::new(),
             role: (i < 5).then(|| "launcher".to_string()),
             icon: None,
+            first_seen_unix_ms: None,
             stats: (i % 50 == 0).then(|| pf_client_core::library::GameStats {
                 last_played_unix_ms: 1_700_000_000_000 + i as u64,
                 play_time_ms: i as u64 * 1000,

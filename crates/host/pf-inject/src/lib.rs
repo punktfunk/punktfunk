@@ -475,9 +475,11 @@ fn backend_for_pin_or_desktop(pin: Option<&str>, desktop: impl FnOnce() -> Strin
         match pref {
             C::Gamescope => return Backend::GamescopeEi,
             C::Kwin => return Backend::KwinFakeInput,
-            // Hyprland, niri and mango serve the wlr virtual-input protocols, as sway and river
-            // do.
-            C::Wlroots | C::Hyprland | C::Niri | C::Mango => return Backend::WlrVirtual,
+            // Hyprland, niri, mango and Aqueous serve the wlr virtual-input protocols, as sway
+            // and river do.
+            C::Wlroots | C::Hyprland | C::Niri | C::Mango | C::Aqueous => {
+                return Backend::WlrVirtual
+            }
             C::Umbriel => return Backend::WlrLayout,
             // Mutter reads the desktop below, as a pin that names no backend does.
             C::Mutter | C::Auto | C::Windows => {}
@@ -515,21 +517,23 @@ pub fn default_backend() -> Backend {
 
 /// Whether this backend can type committed text ([`InputKind::TextInput`], `HOST_CAP_TEXT_INPUT`).
 /// Windows always (`KEYEVENTF_UNICODE`). Linux on wlroots (Unicode virtual keyboard), on KWin
-/// with `keyboard_keysym`, and in gamescope through its input method; GNOME's libei can only
-/// press host-layout keycodes. Welcome-time cap; a mid-session switch to libei drops text.
+/// with `keyboard_keysym`, in gamescope through its input method, and on GNOME whose Mutter takes
+/// a keymap; libei elsewhere can only press host-layout keycodes and drops text.
 #[cfg(target_os = "windows")]
 pub fn text_input_supported() -> bool {
     true
 }
 
-/// Linux types text through the wlroots virtual keyboard, KWin 6.5+ keysyms and gamescope's
-/// input method.
+/// Linux types text through the wlroots virtual keyboard, KWin 6.5+ keysyms, gamescope's
+/// input method, and a keymap GNOME takes from Mutter 50.1.
 #[cfg(target_os = "linux")]
 pub fn text_input_supported() -> bool {
     match default_backend() {
         Backend::WlrVirtual | Backend::WlrLayout | Backend::GamescopeEi => true,
         Backend::KwinFakeInput => kwin_fake_input::keysym_supported(),
-        Backend::Libei => false,
+        Backend::Libei => {
+            libei_ei_source() == libei::EiSource::MutterEis && mutter_text::supported()
+        }
     }
 }
 
@@ -1003,6 +1007,7 @@ fn eis_compositor_for(pin: Option<&str>, desktop: &str) -> EisCompositor {
         | C::Niri
         | C::Umbriel
         | C::Mango
+        | C::Aqueous
         | C::Windows => EisCompositor::Other,
     });
     if pinned == Some(EisCompositor::Mutter) || desktop.contains("GNOME") {
@@ -1052,6 +1057,7 @@ mod pin_tests {
         "niri",
         "umbriel",
         "mango",
+        "Aqueous",
         "gamescope",
         "XFCE",
         "kde",
@@ -1086,6 +1092,7 @@ mod pin_tests {
             ("mango", Some(WlrVirtual)),
             ("mangowm", Some(WlrVirtual)),
             ("mangowc", Some(WlrVirtual)),
+            ("aqueous", Some(WlrVirtual)),
             ("gamescope", Some(GamescopeEi)),
             // wanted: these four are wire values; a pin names a backend or nothing
             ("auto", None),
@@ -1127,6 +1134,7 @@ mod pin_tests {
             ("niri", WlrVirtual),
             ("umbriel", WlrLayout),
             ("mango", WlrVirtual),
+            ("Aqueous", WlrVirtual),
             // accident: detection stores `gamescope` for a Game Mode session and no arm reads it
             ("gamescope", WlrVirtual),
             ("XFCE", WlrVirtual),
@@ -1181,6 +1189,7 @@ mod pin_tests {
             ("mango", Other),
             ("mangowm", Other),
             ("mangowc", Other),
+            ("aqueous", Other),
             ("gamescope", Other),
             ("auto", Other),
             ("detect", Other),
@@ -1215,6 +1224,7 @@ mod pin_tests {
             ("niri", Other),
             ("umbriel", Other),
             ("mango", Other),
+            ("Aqueous", Other),
             ("gamescope", Other),
             ("XFCE", Other),
             ("kde", Kwin),
@@ -1678,6 +1688,10 @@ mod libei;
 #[cfg(target_os = "linux")]
 #[path = "inject/linux/mouse.rs"]
 mod mouse;
+/// Committed text on GNOME, on spare keys of its keymap.
+#[cfg(target_os = "linux")]
+#[path = "inject/linux/mutter_text.rs"]
+mod mutter_text;
 #[cfg(target_os = "windows")]
 #[path = "inject/windows/sendinput.rs"]
 mod sendinput;

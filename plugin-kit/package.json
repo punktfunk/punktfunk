@@ -1,6 +1,6 @@
 {
 	"name": "@punktfunk/plugin-kit",
-	"version": "0.18.0",
+	"version": "0.19.1",
 	"description": "Effect-based framework for punktfunk plugins: lifecycle runtime, config/state, sync engine, UI serving, CLI scaffold, and browser helpers.",
 	"type": "module",
 	"license": "MIT OR Apache-2.0",
@@ -78,6 +78,6 @@
 	},
 	"overrides": {
 		"undici": "^8.12.2",
-		"ws": "^8.23.0"
+		"ws": "^8.23.2"
 	}
 }

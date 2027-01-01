@@ -21,7 +21,7 @@
 //! Evidence: `csc_depth_packing` table tests; `design/pyrowave-444-hdr.md`.
 
 use super::gpu::*;
-use super::present_timing::SLICE_NS;
+use super::present_timing::{Turn, SLICE_NS};
 use super::reconfig::{Applied, Input};
 use super::sides::{self, Route, RouteFacts, SidePicture};
 use super::{BusyOn, DirectLast, DirectSrc, FrameInput, Held, Presented, Presenter, Retired};
@@ -137,8 +137,9 @@ struct FramePlan {
     source: Option<(vk::Image, u32, u32)>,
     /// Where `source` lands on the swapchain image; `None` when nothing would show.
     placement: Option<Placement>,
-    /// A fractional scale the filter ladder (`scale.rs`) draws.
-    filtered: Option<Placement>,
+    /// A placement the scale pass (`scale.rs`) draws, and how: the filter ladder for a
+    /// fractional scale, or the upscaler.
+    filtered: Option<(Placement, crate::scale::Filter)>,
     /// The planes this frame's CSC samples and how; a `Redraw` replays them.
     last: Option<DirectLast>,
     /// The CSC pass draws straight into the swapchain image here.
@@ -182,6 +183,19 @@ impl DirectSrc {
 }
 
 impl Presenter {
+    /// Upscale a growing picture or not, as the player's setting says. `PUNKTFUNK_UPSCALE`
+    /// stands in for the setting where it is set. On is the GPU driver's video upscaler
+    /// where the next launch finds it running, and FSR 1 elsewhere.
+    pub fn set_upscale(&mut self, on: bool) {
+        let setting = (on.then_some(crate::scale::Upscale { sharpen: true }), on);
+        let (upscale, driver) = self.upscale_knob.unwrap_or(setting);
+        self.upscale = upscale;
+        #[cfg(windows)]
+        self.upscale_link.arm(driver);
+        #[cfg(not(windows))]
+        let _ = driver;
+    }
+
     /// How a frame of another aspect fills `side`'s part of the window. Opens the side;
     /// takes effect on its next present.
     pub fn set_video_fit(&mut self, side: SideId, fit: VideoFit) {
@@ -487,6 +501,15 @@ impl Presenter {
         Ok(())
     }
 
+    /// Wait until the GPU has drawn the last present, for a caller that picks its frame after
+    /// that wait. The claim keeps the present waiter off the swapchain: held to the present,
+    /// its acquire finds the lock free. The present meets a failed wait again and reports it.
+    pub(crate) fn wait_drawn(&mut self) -> Option<Turn> {
+        let turn = self.glass.turn();
+        self.quiesce_own().ok();
+        turn
+    }
+
     /// The swapchain image this present draws into: the one the glass gate took, or the
     /// next one. `None`: the swapchain is out of date and the frame drops. The image stays
     /// in `acquired` until the submit waits `acquire_sem`, so an error before then leaves
@@ -577,22 +600,14 @@ impl Presenter {
     /// Point the overlay pass at `o`. Only after the fence wait, which leaves the
     /// descriptor set idle.
     fn bind_overlay(&self, o: &OverlayFrame) {
-        let infos = [vk::DescriptorImageInfo::default()
-            .image_view(o.view)
-            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
-        let writes = [vk::WriteDescriptorSet::default()
-            .dst_set(self.overlay_pipe.desc_set)
-            .dst_binding(0)
-            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .image_info(&infos)];
-        // SAFETY: overlay `desc_set` is owned here; the fence wait before this call means no
-        // in-flight cmd buf samples it. `writes`/`infos` outlive the call.
-        unsafe { self.device.update_descriptor_sets(&writes, &[]) };
+        let under = self.targets.overlay.under_view();
+        self.overlay_pipe.bind(&self.device, o.view, under);
     }
 
     /// Where side `at`'s picture lands in its `rect` of swapchain image `index`, and which
-    /// path draws it ([`sides::route`] over `sides` sides in this present). A fractional scale
-    /// goes through the filter ladder (`scale.rs`); whole-number scales blit exactly. Both
+    /// path draws it ([`sides::route`] over `sides` sides in this present). The scale pass
+    /// (`scale.rs`) takes a fractional scale through the filter ladder and, with the upscaler
+    /// on, any growth through it; other whole-number scales blit exactly. Both
     /// shader paths draw through the overlay's framebuffers, so those must exist. Direct CSC
     /// into the swapchain image takes the whole picture at an exact scale, from a lane that
     /// samples on this device; everything else takes the video image. A real frame from the
@@ -610,7 +625,7 @@ impl Presenter {
         let side = &self.sides[at];
         #[cfg(windows)]
         let slot = match lane {
-            Lane::D3d11(d, f) if f.planes.is_none() => Some((*f, d.width, d.height)),
+            Lane::D3d11(d, f) if f.planes.is_none() => Some((*f, d.extent.0, d.extent.1)),
             _ => side.retained_slot.filter(|_| redraw),
         };
         #[cfg(windows)]
@@ -621,6 +636,17 @@ impl Presenter {
         #[cfg(windows)]
         let source = slot.map(|(f, w, h)| (f.image, w, h)).or(source);
         let area = sides::area(self.targets.extent, rect);
+        // The size the picture is drawn at, for a D3D11VA hand-off that scales to it.
+        #[cfg(windows)]
+        if let Lane::D3d11(d, _) = lane {
+            let sent = (d.width, d.height);
+            let p = punktfunk_core::video_fit::place(side.fit, (area.w, area.h), sent);
+            let whole = (p.src_x, p.src_y, p.src_w, p.src_h)
+                == (0.0, 0.0, f64::from(sent.0), f64::from(sent.1));
+            let grows = sides == 1 && whole && crate::scale::upscales((p.scale_x, p.scale_y));
+            let drawn = (grows && !p.is_empty()).then_some((p.dst_w, p.dst_h));
+            self.upscale_link.set_drawn(drawn);
+        }
         let placement = source
             .map(|(_, w, h)| punktfunk_core::video_fit::place(side.fit, (area.w, area.h), (w, h)))
             .filter(|p| !p.is_empty())
@@ -631,6 +657,7 @@ impl Presenter {
             });
         let targets_ready = self.targets.overlay.framebuffers.len() == self.targets.images.len();
         let last = self.sampled_planes(at, lane);
+        let filter = placement.and_then(|p| crate::scale::filter_for(self.upscale, &p));
         let route = match (source, placement) {
             (Some((_, w, h)), Some(p)) => sides::route(RouteFacts {
                 sides,
@@ -638,7 +665,7 @@ impl Presenter {
                 src: last.map(|l| l.src),
                 from_slot,
                 targets_ready,
-                fractional: crate::scale::needs_filter(&p),
+                filtered: filter.is_some(),
                 whole: p.src_x == 0.0
                     && p.src_y == 0.0
                     && p.src_w == f64::from(w)
@@ -646,11 +673,11 @@ impl Presenter {
             }),
             _ => Route::Blit,
         };
-        let filtered = match (route, placement, &self.sides[at].video) {
-            (Route::Filtered, Some(p), Some(v)) => {
-                self.scale
-                    .prepare(&self.device, &self.mem_props, v.height, &p, v.view)?;
-                Some(p)
+        let filtered = match (route, placement, filter, &self.sides[at].video) {
+            (Route::Filtered, Some(p), Some(filter), Some(v)) => {
+                let mem = &self.mem_props;
+                (self.scale).prepare(&self.device, mem, v.height, &p, v.view, filter)?;
+                Some((p, filter))
             }
             _ => None,
         };
@@ -686,8 +713,11 @@ impl Presenter {
             // stays a bilinear blit until the import also asks for SAMPLED.
             let path = if direct.is_some() {
                 "direct"
-            } else if filtered.is_some() {
-                "filtered"
+            } else if let Some((_, filter)) = filtered {
+                match filter {
+                    crate::scale::Filter::Ladder => "filtered",
+                    crate::scale::Filter::Upscale(_) => "upscaled",
+                }
             } else if crate::scale::needs_filter(&p) {
                 "bilinear blit"
             } else {
@@ -1084,7 +1114,7 @@ impl Presenter {
     }
 
     /// Put the sides' pictures on swapchain image `index` where the direct pass did not: a lone
-    /// side's filter ladder for a fractional scale, else a clear around the pictures and a
+    /// side's scale pass where its plan filters, else a clear around the pictures and a
     /// blit of each. Returns the layout the image is left in.
     ///
     /// # Safety
@@ -1101,7 +1131,7 @@ impl Presenter {
         }
         let filtered =
             lone.and_then(|plan| Some((plan.filtered?, self.sides[plan.at].video.as_ref()?)));
-        if let Some((p, v)) = filtered {
+        if let Some(((p, filter), v)) = filtered {
             // The CSC pass leaves the video image in TRANSFER_SRC; the blit path and the
             // next `Redraw` expect it back there.
             barrier(
@@ -1111,6 +1141,9 @@ impl Presenter {
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             );
+            // The video image holds PQ codes only for an HDR10 swapchain: without one the CSC
+            // pass tone-maps PQ to SDR.
+            let pq = self.hdr_active;
             // SAFETY: `cmd_buf` is recording (`# Safety` above); `plan` prepared the pass.
             unsafe {
                 self.scale.record(
@@ -1120,6 +1153,8 @@ impl Presenter {
                     &p,
                     self.targets.overlay.framebuffers[index as usize],
                     self.targets.extent,
+                    filter,
+                    pq,
                 )
             };
             barrier(
@@ -1224,12 +1259,13 @@ impl Presenter {
         vk::ImageLayout::TRANSFER_DST_OPTIMAL
     }
 
-    /// Blend `overlay` over swapchain image `index`, which the overlay pass leaves ready to
+    /// Draw `overlay` over swapchain image `index`, which the overlay pass leaves ready to
     /// present; without one, or with nothing drawn, move the image from `swap_layout` to
-    /// PRESENT_SRC. The pass loads and stores the bounds of the overlay's drawn rects and
-    /// blends each rect alone; outside them the overlay is transparent. An HDR switch swaps
-    /// in a fresh overlay pipe and leaves the swapchain to `recreate_swapchain`, which keeps
-    /// the old one while the window has no extent (a display-topology flip). Until that
+    /// PRESENT_SRC. The pass loads and stores the bounds of the overlay's drawn rects and draws
+    /// each rect alone; outside them the overlay is transparent. On an HDR10 swapchain the
+    /// video under those rects is copied out first, for the pass to mix with. An HDR switch
+    /// swaps in a fresh overlay pipe and leaves the swapchain to `recreate_swapchain`, which
+    /// keeps the old one while the window has no extent (a display-topology flip). Until that
     /// recreate lands the pipe has no framebuffers: the video presents alone rather than
     /// index past them.
     ///
@@ -1266,6 +1302,18 @@ impl Presenter {
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
         );
+        let targets = &self.targets.overlay;
+        // SAFETY: `cmd_buf` is recording (`# Safety` above); the composite left the image in
+        // `swap_layout`, and each scissor lies inside the extent.
+        let swap_layout = unsafe {
+            targets.copy_under(
+                &self.device,
+                self.cmd_buf,
+                swap_image,
+                swap_layout,
+                &scissors,
+            )
+        };
         barrier(
             &self.device,
             self.cmd_buf,
@@ -1277,47 +1325,15 @@ impl Presenter {
         // `index` and its set are owned here, and the set points at `overlay`. `area` and
         // each scissor lie inside the extent, and `area` holds every scissor.
         unsafe {
-            self.device.cmd_begin_render_pass(
+            self.overlay_pipe.record(
+                &self.device,
                 self.cmd_buf,
-                &vk::RenderPassBeginInfo::default()
-                    .render_pass(self.overlay_pipe.pass.render_pass)
-                    .framebuffer(self.targets.overlay.framebuffers[index])
-                    .render_area(area),
-                vk::SubpassContents::INLINE,
-            );
-            self.device.cmd_bind_pipeline(
-                self.cmd_buf,
-                vk::PipelineBindPoint::GRAPHICS,
-                self.overlay_pipe.pass.pipeline,
-            );
-            self.device.cmd_set_viewport(
-                self.cmd_buf,
-                0,
-                &[vk::Viewport {
-                    x: 0.0,
-                    y: 0.0,
-                    width: self.targets.extent.width as f32,
-                    height: self.targets.extent.height as f32,
-                    min_depth: 0.0,
-                    max_depth: 1.0,
-                }],
-            );
-            self.device.cmd_bind_descriptor_sets(
-                self.cmd_buf,
-                vk::PipelineBindPoint::GRAPHICS,
-                self.overlay_pipe.pass.pipeline_layout,
-                0,
-                &[self.overlay_pipe.desc_set],
-                &[],
-            );
-            // The full-extent triangle under each rect's scissor keeps the image's UVs.
-            for scissor in &scissors {
-                self.device
-                    .cmd_set_scissor(self.cmd_buf, 0, std::slice::from_ref(scissor));
-                self.device.cmd_draw(self.cmd_buf, 3, 1, 0, 0);
-            }
-            self.device.cmd_end_render_pass(self.cmd_buf);
-        }
+                targets.framebuffers[index],
+                self.targets.extent,
+                area,
+                &scissors,
+            )
+        };
     }
 
     /// Submit the recording: wait the acquire, each native lane's decode timeline and each
@@ -2030,5 +2046,185 @@ mod tests {
                 raw.0
             );
         }
+    }
+
+    /// What a present records that touches an image, in order, through a device whose commands
+    /// note themselves here first.
+    #[cfg(target_os = "linux")]
+    mod recorded {
+        use super::*;
+        use std::sync::{Mutex, OnceLock};
+
+        static REAL: OnceLock<ash::DeviceFnV1_0> = OnceLock::new();
+        static SEEN: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+        /// `$field`, noted as `$name` and passed on.
+        macro_rules! noted {
+            ($fns:ident.$field:ident as $name:literal, $($arg:ident: $ty:ty),+ => $ret:ty) => {{
+                // panic-in-extern-ok: a test shim; an abort here fails the test.
+                unsafe extern "system" fn note($($arg: $ty),+) -> $ret {
+                    SEEN.lock().unwrap().push($name);
+                    // SAFETY: the caller's own arguments, to the entry point it named.
+                    unsafe { (REAL.get().unwrap().$field)($($arg),+) }
+                }
+                $fns.$field = note;
+            }};
+        }
+
+        /// `device` with the commands that write an image noted.
+        pub fn noting(device: &ash::Device) -> ash::Device {
+            let mut fns = REAL.get_or_init(|| device.fp_v1_0().clone()).clone();
+            type Layout = vk::ImageLayout;
+            noted!(fns.cmd_begin_render_pass as "pass", cmd: vk::CommandBuffer,
+                info: *const vk::RenderPassBeginInfo<'_>, contents: vk::SubpassContents => ());
+            noted!(fns.cmd_copy_image as "copy", cmd: vk::CommandBuffer, src: vk::Image,
+                from: Layout, dst: vk::Image, to: Layout, n: u32, r: *const vk::ImageCopy => ());
+            noted!(fns.cmd_blit_image as "blit", cmd: vk::CommandBuffer, src: vk::Image,
+                from: Layout, dst: vk::Image, to: Layout, n: u32, r: *const vk::ImageBlit,
+                filter: vk::Filter => ());
+            noted!(fns.cmd_clear_color_image as "clear", cmd: vk::CommandBuffer, image: vk::Image,
+                layout: Layout, value: *const vk::ClearColorValue, n: u32,
+                r: *const vk::ImageSubresourceRange => ());
+            noted!(fns.create_image as "allocate", device: vk::Device,
+                info: *const vk::ImageCreateInfo<'_>,
+                alloc: *const vk::AllocationCallbacks<'_>, image: *mut vk::Image
+                => vk::Result);
+            ash::Device::from_parts_1_3(
+                device.handle(),
+                fns,
+                device.fp_v1_1().clone(),
+                device.fp_v1_2().clone(),
+                device.fp_v1_3().clone(),
+            )
+        }
+
+        pub fn take() -> Vec<&'static str> {
+            std::mem::take(&mut SEEN.lock().unwrap())
+        }
+    }
+
+    /// Each window size, SDR, HDR and SDR again: a present without the overlay records the same
+    /// on both, the overlay adds its pass, and only HDR adds a copy of the video under it. No
+    /// present makes an image. Needs an ICD with headless surfaces; lavapipe does.
+    /// `cargo test -p pf-presenter --lib overlay_adds -- --ignored`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a Vulkan device with headless surfaces"]
+    fn the_overlay_adds_one_pass_and_on_hdr_one_copy() {
+        use pf_client_core::video::ColorDesc;
+        use punktfunk_core::reanchor::LocalRecovery;
+
+        sdl3::hint::set("SDL_VIDEO_DRIVER", "offscreen");
+        let sdl = sdl3::init().expect("SDL");
+        let video = sdl.video().expect("SDL's offscreen driver");
+        let mut window = (video.window("overlay", 640, 360).vulkan().resizable())
+            .build()
+            .expect("window");
+        let exts = window.vulkan_instance_extensions().expect("extensions");
+        let knobs = crate::knobs::read();
+        let pref = super::super::PresentPref::default();
+        let mut p = Presenter::new(&window, &exts, pref, &knobs, false).expect("presenter");
+        // A headless surface offers no HDR10 colour space. The presenter's HDR mode takes its
+        // formats from here, so it runs whole on the surface's own.
+        p.hdr10_format = Some(p.targets.format);
+        p.device = recorded::noting(&p.device);
+
+        // A console image the size of the first window, idle in SHADER_READ_ONLY_OPTIMAL.
+        let size = vk::Extent2D {
+            width: 640,
+            height: 360,
+        };
+        let format = vk::Format::R8G8B8A8_UNORM;
+        let info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(format)
+            .extent(size.into())
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .usage(vk::ImageUsageFlags::SAMPLED);
+        let local = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+        let console = image_with_memory(&p.device, &p.mem_props, &info, local).expect("console");
+        p.wait_fence().expect("idle");
+        // SAFETY: test harness; the fence wait left `cmd_buf` idle, and the queue is drained
+        // before the presenter records it again.
+        unsafe {
+            let begin = vk::CommandBufferBeginInfo::default();
+            p.device.begin_command_buffer(p.cmd_buf, &begin).unwrap();
+            let read = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+            let undefined = vk::ImageLayout::UNDEFINED;
+            barrier(&p.device, p.cmd_buf, console.0, undefined, read);
+            p.device.end_command_buffer(p.cmd_buf).unwrap();
+            let cmds = [p.cmd_buf];
+            let submit = vk::SubmitInfo::default().command_buffers(&cmds);
+            (p.device.queue_submit(p.queue, &[submit], vk::Fence::null())).unwrap();
+            p.device.queue_wait_idle(p.queue).unwrap();
+        }
+        let rect = |x, y, width, height| vk::Rect2D {
+            offset: vk::Offset2D { x, y },
+            extent: vk::Extent2D { width, height },
+        };
+        let overlay = OverlayFrame {
+            image: console.0,
+            view: console.2,
+            format,
+            width: size.width,
+            height: size.height,
+            rects: Some([rect(8, 8, 90, 30), rect(500, 300, 100, 40)].into()),
+        };
+
+        let grey = vec![120u8; 640 * 360];
+        let frame = |transfer, primaries, matrix| {
+            let color = ColorDesc {
+                primaries,
+                transfer,
+                matrix,
+                full_range: false,
+            };
+            let planes = [&grey[..], &grey[..], &grey[..]];
+            let recovery = LocalRecovery::NONE;
+            CpuPlanarFrame::from_i420(640, 360, planes, [640, 320, 320], color, true, recovery)
+                .expect("frame")
+        };
+        let (sdr, hdr) = (frame(1, 1, 1), frame(16, 9, 9));
+
+        let show = |p: &mut Presenter, window: &sdl3::video::Window, frame, overlay| {
+            recorded::take();
+            for _ in 0..200 {
+                let mut pics = [SidePicture::whole(FrameInput::Cpu(frame))];
+                match p.present(window, &mut pics, overlay).expect("present") {
+                    Presented::Shown => return recorded::take(),
+                    _ => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+            panic!("no present in 200 tries");
+        };
+        for (w, h) in [(640, 360), (960, 540), (900, 700), (640, 360)] {
+            window.set_size(w, h).expect("resize");
+            p.recreate_swapchain(&window).expect("recreate");
+            let extent = p.targets.extent;
+            assert_eq!((extent.width, extent.height), (w, h));
+            let mut without = Vec::new();
+            for (frame, on) in [(&sdr, false), (&hdr, true), (&sdr, false)] {
+                // The mode follows the frame, and each path's images are made with it.
+                show(&mut p, &window, frame, None);
+                assert_eq!(p.hdr_active, on);
+                let hidden = show(&mut p, &window, frame, None);
+                let shown = show(&mut p, &window, frame, Some(&overlay));
+                println!("{w}x{h}, HDR {on}: hidden {hidden:?}, shown {shown:?}");
+                let added: &[&str] = if on { &["copy", "pass"] } else { &["pass"] };
+                assert_eq!(shown, [&hidden[..], added].concat());
+                assert_eq!(show(&mut p, &window, frame, None), hidden);
+                without.push(hidden);
+            }
+            assert_eq!(
+                without[1], without[0],
+                "HDR costs a frame without the overlay nothing"
+            );
+            assert_eq!(without[2], without[0]);
+        }
+        // SAFETY: test harness; the presents above are done with the console image.
+        unsafe { p.device.device_wait_idle().unwrap() };
+        destroy_image_with_memory(&p.device, console);
     }
 }

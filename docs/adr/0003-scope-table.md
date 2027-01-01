@@ -33,8 +33,9 @@ logs. A lane for a person managing their own profile would have been one more li
   display policy, the GPU preference and the browser plane's hash. The console called none of
   them through a seat.
 - A seat on a person's own Linux account also refuses plugin registration and log ingest, a
-  provider's library writes and a launch hold's release. Hooks keep their own refusal, on both
-  systems.
+  provider's library writes and a launch hold's release. On Windows an adopted account lets
+  `POST /game/holds/{token}/release` pass, because the box's plugins handle its saves and that
+  route runs no code as the person. Hooks keep their own refusal, on both systems.
 - Rejected: deriving the proxy's rule from the door's tables (another question), and a mark on
   each handler (a handler nobody marked would pass).
 

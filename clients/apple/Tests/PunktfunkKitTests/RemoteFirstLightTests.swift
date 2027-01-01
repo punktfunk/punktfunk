@@ -30,15 +30,16 @@ final class RemoteFirstLightTests: XCTestCase {
         }
         let port = env["PUNKTFUNK_REMOTE_PORT"].flatMap(UInt16.init) ?? 9777
 
-        let identity = try generateIdentity()
-        let fingerprint = try pair(
-            host: host, port: port, identity: identity, pin: pin, name: "remote-test"
-        ).fingerprint
+        let (identity, pq) = (try generateIdentity(), try generateIdentityMLDSA87())
+        let paired = try pair(
+            host: host, port: port, identity: identity, pq: pq, pin: pin, name: "remote-test")
+        let fingerprint = paired.fingerprint
         XCTAssertEqual(fingerprint.count, 32)
 
         let conn = try PunktfunkConnection(
             host: host, port: port, width: 1280, height: 720, refreshHz: 60,
-            pinSHA256: fingerprint, identity: identity)
+            pinSHA256: fingerprint, identity: identity,
+            pq: PQTrust(identity: pq, hostPin: paired.pqPin))
         defer { conn.close() }
         XCTAssertEqual(conn.hostFingerprint, fingerprint)
         var got = 0

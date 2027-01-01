@@ -7,13 +7,17 @@
 //! in the **paths file**, `openvrpaths.vrpath`, where SteamVR looks up the drivers that are not
 //! its own. The first VR ask does both. Once a host run a copy that is there is brought up to the
 //! package, and where that fails the next ask tries again. SteamVR reads the paths file once, as
-//! its server starts. The host never writes SteamVR's settings, so a driver that SteamVR or the
-//! user turned off there stays off.
+//! its server starts.
+//!
+//! The host writes one key of SteamVR's settings: it takes back the safe-mode block on its own
+//! driver, which SteamVR sets after a crash and no client can lift. A driver the user turned off
+//! stays off.
 
 use super::VrRefusal;
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// SteamVR's Steam app id.
 pub(super) const APP_ID: u32 = 250_820;
@@ -69,6 +73,12 @@ const DRIVER_FILES: [&str; 2] = ["bin/linux64/driver_punktfunk.so", "driver.vrdr
 /// SteamVR's settings, in the config folder the paths file names first.
 const SETTINGS_FILE: &str = "steamvr.vrsettings";
 
+/// The record of the OpenXR links the host made, under the home ([`super::openxr`]).
+const LINKS: &str = ".local/share/punktfunk/steamvr/openxr-links";
+
+/// How long before its launch reaper a game's note of a launch in VR can be.
+const VR_LAUNCH_SLACK: Duration = Duration::from_secs(10);
+
 /// The Flatpak Steam's own home, under the account's.
 const FLATPAK_HOME: &str = ".var/app/com.valvesoftware.Steam";
 
@@ -84,12 +94,19 @@ pub(crate) trait Steamvr: Send + Sync {
     fn driver_registered(&self) -> bool;
     /// Give SteamVR the Punktfunk driver unless it has one, and say whether this call did.
     fn register_driver(&self) -> std::result::Result<bool, VrRefusal>;
-    /// Whether SteamVR's settings keep it from loading the driver.
-    fn driver_blocked(&self) -> bool;
+    /// What in SteamVR's settings keeps it from loading the driver.
+    fn driver_block(&self) -> Option<Block>;
+    /// Lift [`Block::SafeMode`], and say whether this call did. Only with no SteamVR running:
+    /// SteamVR writes its settings itself.
+    fn unblock_driver(&self) -> Result<bool>;
     fn steam_running(&self) -> bool;
-    /// Make SteamVR the account's OpenXR runtime when none is set. An error says why OpenXR games
-    /// may not use it ([`openxr`](super::openxr)).
+    /// Whether OpenXR games would use SteamVR once [`Self::link_openxr`] ran; writes nothing. An
+    /// error says why they may not ([`openxr`](super::openxr)).
     fn openxr(&self) -> Result<()>;
+    /// Make SteamVR the account's OpenXR runtime when none is set.
+    fn link_openxr(&self) -> Result<()>;
+    /// Take back the links [`Self::link_openxr`] made, in this run of the host or an earlier one.
+    fn unlink_openxr(&self);
     /// This account's SteamVR processes, each pinned to its start time.
     fn processes(&self) -> Vec<ProcRef>;
     /// This account's SteamVR servers.
@@ -111,6 +128,9 @@ pub(crate) trait Steamvr: Send + Sync {
     /// The launch reaper of each game Steam runs for this account now, flat or VR. SteamVR is
     /// none. One read of all of `/proc`.
     fn games(&self) -> Vec<ProcRef>;
+    /// How long ago Steam started `game`, one of [`Self::games`], if it did so in VR. `None` when
+    /// SteamVR has no note of that, as for a game that is no Steam app.
+    fn launched_in_vr(&self, game: ProcRef) -> Option<Duration>;
     /// `(pid, parent)` for each process of this account. One read of all of `/proc`.
     fn parents(&self) -> Vec<(u32, u32)>;
     /// Now, on the process-start clock ([`crate::procscan::launch_stamp`]).
@@ -135,6 +155,15 @@ pub(crate) trait Steamvr: Send + Sync {
 }
 
 pub(crate) use crate::procscan::ProcRef;
+
+/// Why SteamVR's settings keep the driver unloaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Block {
+    /// The switch on SteamVR's add-ons page: the user's own.
+    Off,
+    /// SteamVR's safe mode after a crash of its server: every add-on driver stays unloaded.
+    SafeMode,
+}
 
 /// What runs of SteamVR's setup.
 #[derive(Default)]
@@ -222,8 +251,48 @@ impl Real {
             .collect()
     }
 
+    /// Whether SteamVR's note of `app`'s last launch in VR is of the run that started at `started`.
+    /// Steam tells a running SteamVR of each such launch in the second it starts the game, and
+    /// SteamVR keeps the time in a file per app.
+    fn noted_vr_launch(&self, app: u64, started: SystemTime) -> bool {
+        let noted = || {
+            let paths = read_json(&self.paths_file())?;
+            let config = Path::new(listed(&paths, "config").next()?);
+            let note = config.join(format!("vrappconfig/steam.app.{app}.vrappconfig"));
+            let secs = read_json(&note)?["last_launch_time"]
+                .as_str()?
+                .parse()
+                .ok()?;
+            SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs))
+        };
+        let earliest = started.checked_sub(VR_LAUNCH_SLACK);
+        noted()
+            .zip(earliest)
+            .is_some_and(|(at, earliest)| at >= earliest)
+    }
+
     fn copy(&self) -> PathBuf {
         self.home.join(COPY)
+    }
+
+    /// SteamVR's settings file, there or not: in the config folder the paths file names first.
+    fn settings_file(&self) -> Option<PathBuf> {
+        let paths = read_json(&self.paths_file()).unwrap_or_default();
+        let config = listed(&paths, "config").next().map(Path::new);
+        config.map(|config| config.join(SETTINGS_FILE))
+    }
+
+    /// Where the games of the native Steam look for their OpenXR runtime.
+    fn openxr_places(&self) -> super::openxr::Places {
+        let steam = crate::vdisplay::home_steam_pid(&self.home);
+        let environ = steam.and_then(|pid| std::fs::read(format!("/proc/{pid}/environ")).ok());
+        let var = |key: &str| match &environ {
+            Some(environ) => value_of(environ, key),
+            // The host runs as the same user, so its environment stands in for Steam's.
+            None => std::env::var_os(key),
+        };
+        let (config, links) = (self.home.join(".config"), self.home.join(LINKS));
+        super::openxr::Places::new(var, config, links)
     }
 
     /// Whether `dir` is the copy's folder, there or not, by either path to a linked home.
@@ -356,7 +425,6 @@ impl Real {
     /// order of the list, stay. A file that is no paths file is an error, and so is one that is
     /// read-only or another account's: its owner keeps it that way, and a rename would not ask.
     fn with_copy(&self) -> Result<Option<(PathBuf, Vec<u8>)>> {
-        use std::os::unix::fs::MetadataExt;
         let at = || self.paths_file().display().to_string();
         let (target, paths) = self.read_paths()?;
         let copy = self.copy();
@@ -390,14 +458,7 @@ impl Real {
             return Ok(None);
         }
         drivers.push(copy.into());
-        if let Ok(file) = std::fs::metadata(&target) {
-            let ours = file.uid() == rustix::process::geteuid().as_raw();
-            ensure!(
-                ours && file.mode() & 0o200 != 0,
-                "{} is read-only for this account",
-                at()
-            );
-        }
+        ensure_writable(&target)?;
         Ok(Some((target, serde_json::to_vec_pretty(&paths)?)))
     }
 
@@ -423,6 +484,21 @@ impl Real {
             .filter_map(|(pid, _)| crate::procscan::resolve(pid))
             .collect()
     }
+}
+
+/// An error when the file at `path` is read-only or another account's: its owner keeps it that
+/// way, and a rename would not ask. No file is fine.
+fn ensure_writable(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(file) = std::fs::metadata(path) {
+        let ours = file.uid() == rustix::process::geteuid().as_raw();
+        ensure!(
+            ours && file.mode() & 0o200 != 0,
+            "{} is read-only for this account",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 /// Whether the command line of the process at `path` in `/proc` holds `text`.
@@ -586,14 +662,41 @@ impl Steamvr for Real {
         }
     }
 
-    /// SteamVR sets `blocked_by_safe_mode` after a crash it blames on a driver, and its add-ons
-    /// page `enable`.
-    fn driver_blocked(&self) -> bool {
-        let paths = read_json(&self.paths_file()).unwrap_or_default();
-        let config = listed(&paths, "config").next().map(Path::new);
-        let settings = config.and_then(|config| read_json(&config.join(SETTINGS_FILE)));
+    /// The user's switch wins over safe mode: lifting the latter would not load the driver.
+    fn driver_block(&self) -> Option<Block> {
+        let settings = self.settings_file().and_then(|file| read_json(&file));
         let driver = &settings.unwrap_or_default()[format!("driver_{DRIVER_NAME}")];
-        driver["blocked_by_safe_mode"] == true || driver["enable"] == false
+        if driver["enable"] == false {
+            Some(Block::Off)
+        } else {
+            (driver["blocked_by_safe_mode"] == true).then_some(Block::SafeMode)
+        }
+    }
+
+    /// Only `blocked_by_safe_mode` of the driver's section changes, and only from `true`. The file
+    /// is replaced whole, through a link to it.
+    fn unblock_driver(&self) -> Result<bool> {
+        let Some(path) = self.settings_file() else {
+            return Ok(false);
+        };
+        let at = || path.display().to_string();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e).with_context(|| format!("read {}", at())),
+        };
+        let mut settings: Value =
+            serde_json::from_str(&text).with_context(|| format!("parse {}", at()))?;
+        let driver = settings.get_mut(format!("driver_{DRIVER_NAME}"));
+        let flag = driver.and_then(|driver| driver.get_mut("blocked_by_safe_mode"));
+        let Some(flag) = flag.filter(|flag| **flag == true) else {
+            return Ok(false);
+        };
+        *flag = false.into();
+        ensure_writable(&path)?;
+        let text = serde_json::to_vec_pretty(&settings)?;
+        pf_paths::replace_through_link(&path, &text).with_context(|| format!("write {}", at()))?;
+        Ok(true)
     }
 
     fn steam_running(&self) -> bool {
@@ -604,18 +707,23 @@ impl Steamvr for Real {
 
     /// With no SteamVR of the native Steam there is no runtime to set, and nothing is said.
     fn openxr(&self) -> Result<()> {
-        let installs = self.installs();
-        if installs.is_empty() {
-            return Ok(());
+        match self.installs() {
+            installs if installs.is_empty() => Ok(()),
+            installs => self.openxr_places().check(&installs),
         }
-        let steam = crate::vdisplay::home_steam_pid(&self.home);
-        let environ = steam.and_then(|pid| std::fs::read(format!("/proc/{pid}/environ")).ok());
-        let var = |key: &str| match &environ {
-            Some(environ) => value_of(environ, key),
-            // The host runs as the same user, so its environment stands in for Steam's.
-            None => std::env::var_os(key),
-        };
-        super::openxr::Places::new(var, self.home.join(".config")).set_steamvr(&installs)
+    }
+
+    fn link_openxr(&self) -> Result<()> {
+        match self.installs() {
+            installs if installs.is_empty() => Ok(()),
+            installs => self.openxr_places().set_steamvr(&installs),
+        }
+    }
+
+    fn unlink_openxr(&self) {
+        if let Err(e) = self.openxr_places().unset() {
+            tracing::warn!(error = %format!("{e:#}"), "openxr links not taken back");
+        }
     }
 
     fn processes(&self) -> Vec<ProcRef> {
@@ -687,6 +795,14 @@ impl Steamvr for Real {
 
     fn games(&self) -> Vec<ProcRef> {
         crate::procscan::Scanner::system().steam_games(Some(APP_ID))
+    }
+
+    fn launched_in_vr(&self, game: ProcRef) -> Option<Duration> {
+        let scanner = crate::procscan::Scanner::system();
+        let age = scanner.age(game)?;
+        let started = SystemTime::now().checked_sub(age)?;
+        self.noted_vr_launch(scanner.steam_app(game)?, started)
+            .then_some(age)
     }
 
     fn parents(&self) -> Vec<(u32, u32)> {
@@ -789,7 +905,7 @@ mod tests {
         let snaps = home.path().join("snap/steam/common");
         steam_with_steamvr(&snaps);
         assert!(!real.installed());
-        real.openxr().unwrap();
+        real.link_openxr().unwrap();
         assert!(!home.path().join(".config").exists());
 
         let config = home.path().join(".config/openvr");
@@ -812,12 +928,21 @@ mod tests {
         std::fs::create_dir_all(home.path().join(".steam")).unwrap();
         let pid = home.path().join(".steam/steam.pid");
         std::fs::write(pid, child.id().to_string()).unwrap();
-        let set = real.openxr();
+        let checked = real.openxr();
+        let untouched = !config.join("openxr").exists();
+        let set = real.link_openxr();
         let _ = (child.kill(), child.wait());
+        checked.unwrap();
+        assert!(untouched, "the check wrote");
         set.unwrap();
-        let link = config.join("openxr/1/active_runtime.json").read_link();
-        assert_eq!(link.unwrap(), native.join("steamxr_linux64.json"));
+        let link = config.join("openxr/1/active_runtime.json");
+        assert_eq!(
+            link.read_link().unwrap(),
+            native.join("steamxr_linux64.json")
+        );
         assert!(!home.path().join(".config/openxr").exists());
+        real.unlink_openxr();
+        assert!(link.symlink_metadata().is_err(), "the link stayed");
     }
 
     /// A variable is found by its whole name, and one with no value is an empty one.
@@ -1452,14 +1577,37 @@ mod tests {
         }
     }
 
-    /// Either key turns the driver off. Settings that are missing or broken, or name neither,
-    /// block nothing. Nothing is written.
+    /// The note counts for the run that began in its second, not for a later one: that one was
+    /// started flat. A note that is missing or broken says nothing.
+    #[test]
+    fn steamvrs_note_says_which_run_was_started_in_vr() {
+        let (home, host) = with_steamvr();
+        let at = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        assert!(!host.noted_vr_launch(546560, at(1_000)), "no paths file");
+        assert_eq!(host.register_driver(), Ok(true));
+        let notes = home.path().join(".local/share/Steam/config/vrappconfig");
+        std::fs::create_dir_all(&notes).unwrap();
+        assert!(!host.noted_vr_launch(546560, at(1_000)), "no note");
+        let note = notes.join("steam.app.546560.vrappconfig");
+        std::fs::write(&note, r#"{"autolaunch":false,"last_launch_time":"1000"}"#).unwrap();
+        for (started, want) in [(999, true), (1_000, true), (1_010, true), (1_011, false)] {
+            assert_eq!(host.noted_vr_launch(546560, at(started)), want, "{started}");
+        }
+        assert!(!host.noted_vr_launch(546561, at(1_000)), "another app");
+        for broken in ["{", "{}", r#"{"last_launch_time":"soon"}"#] {
+            std::fs::write(&note, broken).unwrap();
+            assert!(!host.noted_vr_launch(546560, at(0)), "{broken}");
+        }
+    }
+
+    /// Either key turns the driver off, and the user's switch is named when both do. Settings that
+    /// are missing or broken, or name neither, block nothing. Nothing is written.
     #[test]
     fn steamvrs_settings_say_whether_the_driver_is_blocked() {
         let (home, host) = with_steamvr();
-        assert!(!host.driver_blocked(), "no paths file");
+        assert_eq!(host.driver_block(), None, "no paths file");
         assert_eq!(host.register_driver(), Ok(true));
-        assert!(!host.driver_blocked(), "no settings");
+        assert_eq!(host.driver_block(), None, "no settings");
         let config = home.path().join(".local/share/Steam/config");
         std::fs::create_dir(&config).unwrap();
         // SteamVR reads the first config folder alone.
@@ -1470,24 +1618,57 @@ mod tests {
         let mut listed = read_json(&host.paths_file()).unwrap();
         listed["config"] = serde_json::json!([config, second]);
         std::fs::write(host.paths_file(), listed.to_string()).unwrap();
-        assert!(!host.driver_blocked(), "the second folder's settings");
-        for (driver, blocked) in [
-            (r#"{"blocked_by_safe_mode":true}"#, true),
-            (r#"{"enable":false}"#, true),
-            (r#"{"blocked_by_safe_mode":true,"enable":true}"#, true),
-            (r#"{"blocked_by_safe_mode":false,"enable":true}"#, false),
-            (r#"{"blocked_by_safe_mode":false"#, false),
-            ("{}", false),
-            ("[]", false),
+        assert_eq!(host.driver_block(), None, "the second folder's settings");
+        let (off, safe) = (Some(Block::Off), Some(Block::SafeMode));
+        for (driver, block) in [
+            (r#"{"blocked_by_safe_mode":true}"#, safe),
+            (r#"{"enable":false}"#, off),
+            (r#"{"blocked_by_safe_mode":true,"enable":false}"#, off),
+            (r#"{"blocked_by_safe_mode":true,"enable":true}"#, safe),
+            (r#"{"blocked_by_safe_mode":false,"enable":true}"#, None),
+            (r#"{"blocked_by_safe_mode":false"#, None),
+            ("{}", None),
+            ("[]", None),
         ] {
             for (name, ours) in [("driver_punktfunk", true), ("driver_lighthouse", false)] {
                 let text = format!(r#"{{"steamvr":{{"enable":false}},"{name}":{driver}}}"#);
                 std::fs::write(config.join(SETTINGS_FILE), &text).unwrap();
                 let before = listing(home.path());
-                assert_eq!(host.driver_blocked(), blocked && ours, "{text}");
+                assert_eq!(host.driver_block(), block.filter(|_| ours), "{text}");
                 assert_eq!(listing(home.path()), before);
             }
         }
+    }
+
+    /// Lifting safe mode's block changes that one key, through a link to the settings. A missing
+    /// file or a flag that is not set writes nothing.
+    #[test]
+    fn lifting_the_safe_mode_block_changes_that_key_alone() {
+        let (home, host) = with_steamvr();
+        assert_eq!(host.register_driver(), Ok(true));
+        let config = home.path().join(".local/share/Steam/config");
+        std::fs::create_dir_all(&config).unwrap();
+        let mut listed = read_json(&host.paths_file()).unwrap();
+        listed["config"] = serde_json::json!([config]);
+        std::fs::write(host.paths_file(), listed.to_string()).unwrap();
+        let settings = config.join(SETTINGS_FILE);
+        assert!(!host.unblock_driver().unwrap(), "no file");
+        assert!(!settings.exists());
+        let kept = home.path().join("kept.vrsettings");
+        std::os::unix::fs::symlink(&kept, &settings).unwrap();
+        let written = |flag: bool| {
+            serde_json::json!({
+                "steamvr": { "blocked_by_safe_mode": true },
+                "driver_punktfunk": { "blocked_by_safe_mode": flag, "enable": false },
+            })
+        };
+        std::fs::write(&kept, written(true).to_string()).unwrap();
+        assert!(host.unblock_driver().unwrap());
+        assert_eq!(read_json(&settings), Some(written(false)));
+        assert!(settings.is_symlink());
+        let before = std::fs::read(&kept).unwrap();
+        assert!(!host.unblock_driver().unwrap(), "already lifted");
+        assert_eq!(std::fs::read(&kept).unwrap(), before);
     }
 
     #[test]
@@ -1773,6 +1954,9 @@ pub(crate) mod fake {
         /// The launches, counted from 1, that start no server, as [`Setup::server_waits`] makes
         /// all do.
         pub(crate) stalls: std::ops::Range<u32>,
+        /// The launches, counted from 1, during which SteamVR enters safe mode and so loads no
+        /// driver.
+        pub(crate) blocks: std::ops::Range<u32>,
         /// The owner starts SteamVR right after the first scan for reapers of SteamVR's app.
         pub(crate) owner_at_scan: bool,
         /// Room setup that never ends starts SteamVR's monitor again once the server has gone
@@ -1807,6 +1991,7 @@ pub(crate) mod fake {
                 reaper_first: false,
                 server_waits: false,
                 stalls: 0..0,
+                blocks: 0..0,
                 owner_at_scan: false,
                 monitor_restarts: false,
                 term_relaunches: false,
@@ -1881,6 +2066,15 @@ pub(crate) mod fake {
         pub(crate) kills: u32,
         /// Where the account's OpenXR runtime led at the newest launch.
         pub(crate) openxr: Option<PathBuf>,
+        /// A block that no settings file holds.
+        pub(crate) block: Option<Block>,
+        /// [`State::block`] as the newest launch found it.
+        pub(crate) block_at_launch: Option<Block>,
+        /// The calls that link and unlink the OpenXR runtime.
+        pub(crate) links: u32,
+        pub(crate) unlinks: u32,
+        /// The OpenXR links fail to be made.
+        pub(crate) link_fails: bool,
         /// Every process a signal named, in order.
         pub(crate) signalled: Vec<Signal>,
         /// The reports of the drivers that ended.
@@ -2049,6 +2243,8 @@ pub(crate) mod fake {
         pub(crate) games: Mutex<Vec<ProcRef>>,
         /// Looks for a game that Steam runs.
         pub(crate) game_looks: AtomicU32,
+        /// The launch reaper of a game that Steam started in VR, and how long ago.
+        pub(crate) vr_launch: Mutex<Option<(ProcRef, Duration)>>,
         /// How many of the next looks miss every game.
         pub(crate) game_misses: AtomicU32,
         /// Reads of Steam's folders that have begun: whether SteamVR is installed, and its
@@ -2082,6 +2278,7 @@ pub(crate) mod fake {
                 game: AtomicBool::new(false),
                 games: Mutex::default(),
                 game_looks: AtomicU32::new(0),
+                vr_launch: Mutex::default(),
                 game_misses: AtomicU32::new(0),
                 disk_reads: AtomicU32::new(0),
                 disk_hangs: AtomicBool::new(false),
@@ -2309,6 +2506,12 @@ pub(crate) mod fake {
             st.runs[run].procs.push(server);
             st.runs[run].driver = Some(driver(&self.setup, Duration::ZERO));
         }
+
+        /// [`Setup::home`] as a host's own.
+        fn account(&self) -> Option<Real> {
+            let home = self.setup.home.clone();
+            home.map(|home| Real::new(Some(home.into())).expect("an absolute home"))
+        }
     }
 
     /// A stand-in driver on the host's socket, `after` from now.
@@ -2353,9 +2556,20 @@ pub(crate) mod fake {
             files.map_or(Ok(false), |files| files.register_driver())
         }
 
-        fn driver_blocked(&self) -> bool {
+        fn driver_block(&self) -> Option<Block> {
             let files = self.setup.files.as_ref();
-            files.is_some_and(|files| files.driver_blocked())
+            let block = self.state().block;
+            block.or_else(|| files.and_then(|files| files.driver_block()))
+        }
+
+        fn unblock_driver(&self) -> Result<bool> {
+            let lifted = self
+                .state()
+                .block
+                .take_if(|b| *b == Block::SafeMode)
+                .is_some();
+            let files = self.setup.files.as_ref();
+            Ok(files.map_or(Ok(false), |files| files.unblock_driver())? || lifted)
         }
 
         fn steam_running(&self) -> bool {
@@ -2363,9 +2577,22 @@ pub(crate) mod fake {
         }
 
         fn openxr(&self) -> Result<()> {
-            let home = self.setup.home.clone();
-            let real = |home: PathBuf| Real::new(Some(home.into())).expect("an absolute home");
-            home.map_or(Ok(()), |home| real(home).openxr())
+            self.account().map_or(Ok(()), |real| real.openxr())
+        }
+
+        fn link_openxr(&self) -> Result<()> {
+            let mut st = self.state();
+            st.links += 1;
+            ensure!(!st.link_fails, "no link on demand");
+            drop(st);
+            self.account().map_or(Ok(()), |real| real.link_openxr())
+        }
+
+        fn unlink_openxr(&self) {
+            self.state().unlinks += 1;
+            if let Some(real) = self.account() {
+                real.unlink_openxr();
+            }
         }
 
         fn processes(&self) -> Vec<ProcRef> {
@@ -2428,6 +2655,11 @@ pub(crate) mod fake {
                 return Vec::new();
             }
             self.running_games()
+        }
+
+        fn launched_in_vr(&self, game: ProcRef) -> Option<Duration> {
+            let launch = *self.vr_launch.lock().unwrap();
+            launch.filter(|(vr, _)| *vr == game).map(|(_, ago)| ago)
         }
 
         fn parents(&self) -> Vec<(u32, u32)> {
@@ -2509,6 +2741,10 @@ pub(crate) mod fake {
             let config = pf_paths::xdg_home("XDG_CONFIG_HOME", ".config");
             let active = config.join("openxr/1/active_runtime.json");
             st.openxr = active.read_link().ok();
+            st.block_at_launch = st.block;
+            if self.setup.blocks.contains(&st.launches) {
+                st.block = Some(Block::SafeMode);
+            }
             st.current();
             // Steam counts the app as running while a reaper of it lives.
             let reaper = st.runs.iter().any(|r| r.first(Role::Reaper).is_some());
@@ -2526,7 +2762,8 @@ pub(crate) mod fake {
             }
             st.untouchable.push(procs[0].at);
             let files = self.setup.files.as_ref();
-            let loads = files.is_none_or(|f| f.driver_registered() && !f.driver_blocked());
+            let loads = files.is_none_or(|f| f.driver_registered() && f.driver_block().is_none())
+                && st.block.is_none();
             let driver = (server && loads && self.setup.draws).then(|| driver(&self.setup, slow));
             st.runs.push(Run {
                 procs,

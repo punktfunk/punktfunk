@@ -52,17 +52,6 @@ public struct HostInvite: Codable, Hashable, Sendable {
         return String(clean)
     }
 
-    /// Whether `text` names an invite server: `host[:port]`, an IPv4 address or a DNS name. No
-    /// IPv6, which an invite server has no address in.
-    static func isServer(_ text: String) -> Bool {
-        let parts = text.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        guard let host = parts.first, (1...253).contains(host.utf8.count),
-              host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-._".contains($0)) })
-        else { return false }
-        guard parts.count == 2 else { return true }
-        return parts[1].allSatisfy { ("0"..."9").contains($0) } && (UInt16(parts[1]) ?? 0) != 0
-    }
-
     /// The server Punktfunk runs, as an invite link names it.
     static let punktfunkServer = "invite.punktfunk.unom.io"
 

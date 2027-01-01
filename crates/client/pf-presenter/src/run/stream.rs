@@ -37,6 +37,60 @@ impl StreamState {
             handle.frames.clone(),
             std::task::Waker::from(Arc::new(FrameWaker(wake))),
         );
+        StreamState::from_parts(
+            handle,
+            frames,
+            retry_params,
+            force_software,
+            priority,
+            knobs,
+            chosen,
+            preset,
+            source_interval_ns,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_handle_for_test(
+        handle: SessionHandle,
+        params: SessionParams,
+        force_software: Arc<AtomicBool>,
+    ) -> StreamState {
+        let preset = params.hud_preset();
+        let frames = FrameQueue::new(handle.frames.clone(), std::task::Waker::noop().clone());
+        let knobs = crate::knobs::read();
+        StreamState::from_parts(
+            handle,
+            frames,
+            params,
+            force_software,
+            PresentPriority::resolve("", 0),
+            &knobs,
+            Chosen {
+                video_fit: VideoFit::default(),
+                stats: StatsVerbosity::from_index(0),
+                touch_mode: TouchMode::from_name(""),
+                mouse_mode: MouseMode::from_name(""),
+                invert_scroll: false,
+            },
+            preset,
+            16_666_666,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_parts(
+        handle: SessionHandle,
+        frames: FrameQueue,
+        params: SessionParams,
+        force_software: Arc<AtomicBool>,
+        priority: PresentPriority,
+        knobs: &crate::knobs::Knobs,
+        chosen: Chosen,
+        preset: Option<String>,
+        source_interval_ns: i64,
+    ) -> StreamState {
+        let retry_params = params;
         StreamState {
             handle,
             frames,
@@ -55,6 +109,7 @@ impl StreamState {
             cursor: crate::cursor_model::CursorModel::new(Instant::now()),
             force_software,
             canceled: false,
+            user_stopping: false,
             redial: Redial::default(),
             ready_announced: false,
             hdr_meta: None,
@@ -132,6 +187,7 @@ impl StreamState {
     /// User exit: release capture, close with QUIT_CLOSE_CODE so the host tears down
     /// instead of lingering, stop the pump. The pump then emits `Ended(None)`.
     pub(super) fn request_quit(&mut self) {
+        self.user_stopping = true;
         if let Some(cap) = &mut self.capture {
             cap.release(true);
         }
@@ -442,8 +498,8 @@ pub(super) fn resize_decision(
 
 /// The host runs on another compositor, which may take the size the last one refused: forget
 /// the last ask and restamp the debounce. [`resize_decision`] still skips a size that streams.
-/// Game Mode (`pinned`) never takes a window's size, so arriving there asks nothing and shows
-/// no scrim; leaving it asks.
+/// Game Mode (`pinned`) starts at the size last asked, or keeps its own, so arriving there asks
+/// nothing and shows no scrim; leaving it asks.
 fn ask_again(
     pinned: bool,
     pending: &mut Option<Instant>,
@@ -616,6 +672,8 @@ pub(super) fn ring_facts(
         pad_type,
         mode: (m.width, m.height, m.refresh_hz),
         native_mode: st.native_mode,
+        mode_refusals: c.mode_refusals(),
+        measured: st.last_snap.as_ref().map(Into::into).unwrap_or_default(),
         addr: st.params.host.clone(),
         mgmt_port: c.mgmt_port(),
         fp_hex: st.fp_hex.clone(),
@@ -658,7 +716,7 @@ impl Shell {
         &mut self,
         side: &mut Side,
         others: bool,
-    ) -> ControlFlow<Outcome> {
+    ) -> Result<ControlFlow<Outcome>> {
         let id = side.id;
         while let Some(st) = side.stream.as_mut() {
             let Ok(ev) = st.handle.events.try_recv() else {
@@ -672,12 +730,15 @@ impl Shell {
                 break;
             }
             match ev {
+                SessionEvent::DeviceLost(msg) => {
+                    return Err(anyhow::Error::new(ash::vk::Result::ERROR_DEVICE_LOST).context(msg));
+                }
                 // The host parked the dial for its operator: the parent shell and the console
                 // both show the approval wait.
-                SessionEvent::AwaitingApproval => {
-                    emit(SessionLine::AwaitingApproval);
+                SessionEvent::AwaitingApproval(code) => {
+                    emit(SessionLine::AwaitingApproval(&code));
                     if let Some(o) = self.overlay.as_mut() {
-                        o.session_phase(id, SessionPhase::AwaitingApproval);
+                        o.session_phase(id, SessionPhase::AwaitingApproval(&code));
                     }
                 }
                 SessionEvent::Connected {
@@ -711,10 +772,10 @@ impl Shell {
                     msg,
                     trust_rejected,
                     refused,
-                } => return self.on_failed(side, others, msg, trust_rejected, refused),
+                } => return Ok(self.on_failed(side, others, msg, trust_rejected, refused)),
                 SessionEvent::JoinFailed { msg, why } => {
                     if aim::on_end(self.browse, others) == aim::End::Exit {
-                        return ControlFlow::Break(Outcome::JoinFailed { msg, why });
+                        return Ok(ControlFlow::Break(Outcome::JoinFailed { msg, why }));
                     }
                     let end = match st.canceled {
                         true => ConnectOutcome::Cancelled,
@@ -731,7 +792,7 @@ impl Shell {
                     }
                     self.release_stream(id, st);
                     if aim::on_end(self.browse, others) == aim::End::Exit {
-                        return ControlFlow::Break(Outcome::Ended(reason));
+                        return Ok(ControlFlow::Break(Outcome::Ended(reason)));
                     }
                     self.window.set_title(&self.opts.window_title).ok();
                     let end = match st.canceled {
@@ -751,7 +812,7 @@ impl Shell {
                 }
             }
         }
-        ControlFlow::Continue(())
+        Ok(ControlFlow::Continue(()))
     }
 
     /// Dial the stream's host again as `r` says, on a clone of its params in the HDR `r` names
@@ -1103,8 +1164,8 @@ impl Shell {
     /// Take the settings a console launch on `side` resolved: the console outlives every
     /// stream, and the player may change them between two. Not in `start_stream`: a retry
     /// rebuilds from a clone of these params and would undo a stats chord the player just made.
-    /// The present mode is the window's: only a launch with no other side streaming
-    /// (`alone`) sets it and renews the swapchain.
+    /// The present mode and the upscaler are the window's: only a launch with no other side
+    /// streaming (`alone`) sets them and renews the swapchain.
     fn adopt_launch(&mut self, side: SideId, p: &SessionParams, alone: bool) {
         self.stats_verbosity = p.stats_verbosity;
         if self.pacing_active {
@@ -1120,6 +1181,9 @@ impl Shell {
         }
         o.video_fit = p.video_fit;
         self.presenter.set_video_fit(side, p.video_fit);
+        if alone {
+            self.presenter.set_upscale(p.upscale);
+        }
         if p.fullscreen && !self.fullscreen {
             self.fullscreen = true;
             if let Err(e) = self.window.set_fullscreen(true) {
@@ -1157,7 +1221,7 @@ impl Shell {
     }
 
     /// Hand back what the stream of `side` held: that side's pads, then its capture.
-    fn release_stream(&mut self, side: SideId, st: &mut StreamState) {
+    pub(super) fn release_stream(&mut self, side: SideId, st: &mut StreamState) {
         self.gamepad.detach(side);
         if let Some(cap) = &mut st.capture {
             cap.release(true);
@@ -1286,8 +1350,10 @@ fn files_tick(st: &mut StreamState, host: &str) {
                 st.sends.retain(|running| *running != send);
                 pf_client_core::file_send::ended(&report, host)
             }
-            // This client starts no pull.
-            FileEvent::Pulling { .. } | FileEvent::Pulled { .. } => continue,
+            // This client starts no pull and asks about no drag.
+            FileEvent::Pulling { .. } | FileEvent::Pulled { .. } | FileEvent::Dragged { .. } => {
+                continue
+            }
         };
         st.session_notice = Some((said, Instant::now()));
     }
@@ -1564,6 +1630,7 @@ impl Shell {
             }
             RingCommand::DisconnectLinger => {
                 // Leave without the quit close code: the host lingers for a reconnect.
+                st.user_stopping = true;
                 if let Some(cap) = &mut st.capture {
                     cap.release(true);
                 }
@@ -2041,6 +2108,7 @@ mod tests {
             host: "192.168.1.50".into(),
             port: 9777,
             pin: [7; 32],
+            advert_pq: None,
             launch: None,
             profile: None,
             connect_timeout: Duration::from_secs(5),

@@ -18,6 +18,8 @@ public enum InviteFailure: Error, CaseIterable, Sendable {
     case serverOutdated
     /// The host let this device in, and no path between the two opened.
     case noPath
+    /// What answered is not the host the invite names.
+    case identityChanged
     /// This device's Keychain gave no identity or no invite, so nothing was sent.
     case keychain
 
@@ -43,6 +45,7 @@ public enum InviteFailure: Error, CaseIterable, Sendable {
         case .appOutdated: return String(localized: L10n.joinAppOutdated)
         case .serverOutdated: return String(localized: L10n.joinServerOutdated)
         case .noPath: return String(localized: L10n.joinNoPath)
+        case .identityChanged: return String(localized: L10n.joinIdentityChanged)
         case .keychain: return String(localized: L10n.appleTrustKeychainReadFailed)
         }
     }
@@ -50,7 +53,7 @@ public enum InviteFailure: Error, CaseIterable, Sendable {
     /// Whether the same invite may work on another try.
     var retryHelps: Bool {
         switch self {
-        case .ended, .appOutdated, .serverOutdated: return false
+        case .ended, .appOutdated, .serverOutdated, .identityChanged: return false
         case .serverUnreachable, .gone, .tooManyWaiting, .noPath, .keychain: return true
         }
     }
@@ -59,7 +62,8 @@ public enum InviteFailure: Error, CaseIterable, Sendable {
     var isPassing: Bool {
         switch self {
         case .serverUnreachable, .gone, .noPath: return true
-        case .ended, .tooManyWaiting, .appOutdated, .serverOutdated, .keychain: return false
+        case .ended, .tooManyWaiting, .appOutdated, .serverOutdated, .identityChanged, .keychain:
+            return false
         }
     }
 }
@@ -69,8 +73,8 @@ public struct InviteJoin: Identifiable, Equatable, Sendable {
         /// The person hasn't agreed yet, and nothing was sent anywhere.
         case ask
         case joining
-        /// The host asked its operator: this device's code is on screen.
-        case waiting
+        /// The host asked its operator, who sees this device under `code`.
+        case waiting(code: String)
         case failed(String, retry: Bool)
     }
 
@@ -122,14 +126,19 @@ public struct InviteJoin: Identifiable, Equatable, Sendable {
     }
 
     /// A stream's own redial, which the host now holds for its operator. It dials already.
-    public init(waitingFor host: StoredHost) {
+    public init(waitingFor host: StoredHost, code: String) {
         self.init(host: host)
         dials = 0
-        step = .waiting
+        step = .waiting(code: code)
     }
 
     public var attempt: Attempt? { dials == 0 ? nil : Attempt(join: id, count: dials) }
-    public var isDialing: Bool { step == .joining || step == .waiting }
+    public var isDialing: Bool {
+        switch step {
+        case .joining, .waiting: return true
+        case .ask, .failed: return false
+        }
+    }
     /// A card's join shows the ordinary connect screen until there is something to read.
     public var isShown: Bool { step != .joining || link != nil }
 
@@ -140,8 +149,8 @@ public struct InviteJoin: Identifiable, Equatable, Sendable {
         dial()
     }
 
-    public mutating func waiting() {
-        if isDialing { step = .waiting }
+    public mutating func waiting(code: String) {
+        if isDialing { step = .waiting(code: code) }
     }
 
     /// The dial failed. One that was in the background and lost its network runs again: the
@@ -199,26 +208,18 @@ public struct InviteJoin: Identifiable, Equatable, Sendable {
             return (why.userMessage, why.retryHelps)
         case PunktfunkClientError.rejected(let why, let said):
             switch why {
-            case .denied, .accessExpired, .pairAgain, .wireVersionMismatch, .hostNeedsUpdate,
+            // An invited device has no pairing to make again.
+            case .pairAgain: return (InviteFailure.identityChanged.userMessage, false)
+            case .denied, .accessExpired, .wireVersionMismatch, .hostNeedsUpdate,
                  .launchNotPermitted:
                 return (said ?? why.userMessage, false)
+            // A friend has no web console to approve this device in.
+            case .approvalTimeout: return (String(localized: L10n.joinNotApproved), true)
             default:
                 return (said ?? why.userMessage, true)
             }
         default:
             return (String(localized: L10n.errorHostTimeout), true)
         }
-    }
-}
-
-public extension ClientIdentity {
-    /// The code this device shows while a host's operator decides. A join presents the ML-DSA-87
-    /// certificate alone, so the operator sees that one's code; every other wait is about the
-    /// P-256 one.
-    static func waitingCode(
-        byInvite: Bool, p256: @autoclosure () -> ClientIdentity?,
-        mlDsa87: @autoclosure () -> ClientIdentity?
-    ) -> String? {
-        (byInvite ? mlDsa87() : p256())?.deviceCode
     }
 }

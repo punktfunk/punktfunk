@@ -222,10 +222,10 @@ fn run(
         tracing::info!(%dpy, "gamescope clipboard: following the session's Xwayland");
         {
             let mut slot = shared.live.lock().unwrap();
-            if shared.owed.swap(false, Ordering::SeqCst) {
-                if let Err(e) = live.take_clipboard() {
-                    tracing::debug!(%dpy, error = format!("{e:#}"), "gamescope clipboard: offer not taken");
-                }
+            if shared.owed.swap(false, Ordering::SeqCst)
+                && let Err(e) = live.take_clipboard()
+            {
+                tracing::debug!(%dpy, error = format!("{e:#}"), "gamescope clipboard: offer not taken");
             }
             *slot = Some(Arc::clone(&live));
         }
@@ -505,10 +505,11 @@ mod tests {
     fn a_host_copy_is_offered_once_after_gamescope_takes_it() {
         let foreign = AtomicBool::new(false);
         let mut owners = Owners::default();
+        let before = Instant::now();
         owners.changed(40, OURS, &foreign); // the game copies
         owners.changed(41, OURS, &foreign); // gamescope takes its copy
         assert!(foreign.load(Ordering::SeqCst));
-        assert!(!owners.due(Instant::now()));
+        assert!(!owners.due(before));
         let settled = Instant::now() + SETTLE;
         assert!(owners.due(settled));
         assert!(!owners.due(settled), "one offer per settled copy");

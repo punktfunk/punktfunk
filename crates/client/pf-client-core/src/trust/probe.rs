@@ -6,9 +6,9 @@ use crate::connect::CardKey;
 use crate::host_list::{same_host, Adverts};
 use anyhow::Result;
 use punktfunk_core::client::NativeClient;
-#[cfg(any(fetch, test))]
+#[cfg(any(desktop, fetch, test))]
 use punktfunk_core::discovery::DiscoveredHost;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(desktop)]
 use std::sync::Arc;
@@ -28,10 +28,11 @@ const PROBE_POOL: usize = 32;
 #[cfg(any(fetch, test))]
 const UNSAVED_ASKS: usize = PROBE_POOL;
 
-/// Who answered a sweep as themselves, by [`CardKey`]. A front-end draws [`sweep`]'s.
+/// Who answered a sweep as themselves and who did not, by [`CardKey`]. A front-end draws
+/// [`sweep`]'s.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Presence {
-    online: BTreeSet<CardKey>,
+    up: BTreeMap<CardKey, bool>,
 }
 
 impl Presence {
@@ -39,13 +40,23 @@ impl Presence {
     /// screenshot scene or a test. Nothing that draws a real host list builds one.
     pub fn as_if_swept(answered: impl IntoIterator<Item = CardKey>) -> Presence {
         Presence {
-            online: answered.into_iter().collect(),
+            up: answered.into_iter().map(|key| (key, true)).collect(),
         }
     }
 
     /// Whether the host of this card key answered as itself.
     pub fn online(&self, key: &CardKey) -> bool {
-        self.online.contains(key)
+        self.up.get(key) == Some(&true)
+    }
+
+    /// Whether a sweep has asked the host of this card key. Until then it is neither up nor down.
+    pub fn asked(&self, key: &CardKey) -> bool {
+        self.up.contains_key(key)
+    }
+
+    /// Takes one host's answer. `true`: it is news.
+    pub fn note(&mut self, key: CardKey, up: bool) -> bool {
+        self.up.insert(key, up) != Some(up)
     }
 }
 
@@ -56,6 +67,13 @@ impl Presence {
 /// forgotten, then [`sweep_asks`]'s loopback list is asked whether it is this device's own host.
 #[cfg(fetch)]
 pub fn sweep(known: &KnownHosts, adverts: &Adverts) -> Presence {
+    sweep_each(known, adverts, &|_, _| ())
+}
+
+/// [`sweep`], which hands `each` a paired host's answer the moment it is known: a silent host is
+/// waited for in two rounds, and one that is up is not to wait with it.
+#[cfg(fetch)]
+pub fn sweep_each(known: &KnownHosts, adverts: &Adverts, each: &Tell<'_>) -> Presence {
     let (saved, fresh, here) = sweep_asks(known, adverts);
     let timeout = PROBE_TIMEOUT;
     let listed = (known.hosts.iter().map(|h| h.fp_hex.as_str()))
@@ -67,15 +85,19 @@ pub fn sweep(known: &KnownHosts, adverts: &Adverts) -> Presence {
         .collect();
     let (saved_up, fresh_up) = std::thread::scope(|s| {
         let fresh_up = s.spawn(move || probe_reachable_many(targets, timeout));
-        let saved_up = probe_known(&saved, adverts, timeout);
+        let saved_up = probe_each(&saved, adverts, timeout, each);
         (saved_up, fresh_up.join().unwrap_or_default())
     });
     let keys = (saved.iter().map(CardKey::of)).chain(fresh.into_iter().map(CardKey::of_advert));
-    let online = keys.zip(saved_up.into_iter().chain(fresh_up));
-    Presence {
-        online: online.filter_map(|(key, up)| up.then_some(key)).collect(),
+    let mut presence = Presence::default();
+    for (key, up) in keys.zip(saved_up.into_iter().chain(fresh_up)) {
+        *presence.up.entry(key).or_default() |= up;
     }
+    presence
 }
+
+/// Takes whether the host of a card key is up, on the thread that asked it.
+type Tell<'a> = dyn Fn(CardKey, bool) + Sync + 'a;
 
 /// What one sweep asks, in three lists. Each saved host with an address and no invite, as saved,
 /// so one that keeps its address is asked there alone. The first [`UNSAVED_ASKS`] adverts no saved host
@@ -182,11 +204,27 @@ pub fn add_typed(edit: &HostEdit) -> Result<TypedAdd> {
 /// shows each at on this network) and write what the answers settle to the store
 /// ([`KnownHosts::settle`]). Result index matches `hosts`: `true` = online.
 pub fn probe_known(hosts: &[KnownHost], adverts: &Adverts, timeout: Duration) -> Vec<bool> {
+    probe_each(hosts, adverts, timeout, &|_, _| ())
+}
+
+/// [`probe_known`], and `each` as [`sweep_each`] has it. What a host saved by address alone
+/// answers is settled with the others', so it is not told early.
+fn probe_each(
+    hosts: &[KnownHost],
+    adverts: &Adverts,
+    timeout: Duration,
+    each: &Tell<'_>,
+) -> Vec<bool> {
     let advert = |h: &KnownHost| {
         let a = adverts.values().find(|a| same_host(h, a))?;
         Some((a.addr.clone(), a.port))
     };
-    let found = ask_known(hosts, &advert, timeout);
+    let tell = |i: usize, found: &Answered| {
+        if found.who.is_none() {
+            each(CardKey::of(&hosts[i]), found.at.is_some());
+        }
+    };
+    let found = ask_known(hosts, &advert, timeout, &tell);
     let mut up: Vec<bool> = found.iter().map(|f| f.at.is_some()).collect();
     let _ = KnownHosts::update_if(|known| {
         let changed;
@@ -196,15 +234,44 @@ pub fn probe_known(hosts: &[KnownHost], adverts: &Adverts, timeout: Duration) ->
     up
 }
 
+/// Whether the host of `known` that holds `invite` answers as itself at an address this device
+/// paired with it at, or else where `look` finds it on this network. Blocks for up to two rounds
+/// of probes and one look; a host only ever joined costs none.
+#[cfg(desktop)]
+pub(crate) fn answers_without(
+    known: &KnownHosts,
+    invite: &super::HostInvite,
+    look: impl FnOnce() -> Vec<DiscoveredHost>,
+) -> bool {
+    let asked: Vec<_> = (known.hosts.iter())
+        .filter_map(|h| h.without(invite))
+        .collect();
+    let answers = |advert_of: &(dyn Fn(&KnownHost) -> Option<(String, u16)> + Sync)| {
+        let found = ask_known(&asked, advert_of, PROBE_TIMEOUT, &|_, _| ());
+        found.iter().any(|f| f.at.is_some())
+    };
+    if asked.is_empty() || answers(&|_| None) {
+        return !asked.is_empty();
+    }
+    let adverts = look();
+    let advert = |h: &KnownHost| {
+        let a = adverts.iter().find(|a| same_host(h, a))?;
+        Some((a.addr.clone(), a.port))
+    };
+    asked.iter().any(|h| advert(h).is_some()) && answers(&advert)
+}
+
 /// Ask every host of `hosts` where it could be, in parallel, each for up to `timeout` a
-/// round. Writes nothing: [`KnownHosts::settle`] takes the answers. A pinned host is asked by
-/// [`where_answers`], with the address `advert_of` says it advertises on this network. A
+/// round. `each` is handed the index of a host and its answer the moment that is known, on the
+/// thread that asked. Writes nothing: [`KnownHosts::settle`] takes the answers. A pinned host is
+/// asked by [`where_answers`], with the address `advert_of` says it advertises on this network. A
 /// host saved by address alone is asked there only, and the answer names who replied. A host
 /// with an invite is not asked: it has no online state.
 pub fn ask_known(
     hosts: &[KnownHost],
     advert_of: &(dyn Fn(&KnownHost) -> Option<(String, u16)> + Sync),
     timeout: Duration,
+    each: &(dyn Fn(usize, &Answered) + Sync),
 ) -> Vec<Answered> {
     let on_frame = punktfunk_core::discovery::hosts_frame_adapter();
     let ask = |h: &KnownHost| {
@@ -226,7 +293,15 @@ pub fn ask_known(
         Answered { at, who: None }
     };
     std::thread::scope(|s| {
-        let handles: Vec<_> = hosts.iter().map(|h| s.spawn(|| ask(h))).collect();
+        let asks = |(i, h)| {
+            let ask = &ask;
+            s.spawn(move || {
+                let found = ask(h);
+                each(i, &found);
+                found
+            })
+        };
+        let handles: Vec<_> = hosts.iter().enumerate().map(asks).collect();
         (handles.into_iter())
             .map(|j| j.join().unwrap_or_default())
             .collect()
@@ -390,27 +465,107 @@ fn frame_link_addr(h: &KnownHost, on_frame: bool) -> Option<&str> {
 mod tests {
     use super::*;
 
-    /// A dial is left only when its address is silent and the host answers elsewhere, and only
-    /// one that reached nobody runs again. A stop ends it like any dial.
+    /// A host on this machine that answers handshakes while the runtime lives: its pin, and where.
     #[cfg(desktop)]
-    #[test]
-    fn a_dial_goes_where_the_host_answers() {
+    fn a_host() -> (tokio::runtime::Runtime, String, (String, u16)) {
         use punktfunk_core::quic::{endpoint, v2::registry::ALPN};
         let (cert, key) = endpoint::generate_identity().unwrap();
         let fp_hex = hex(&endpoint::fingerprint_of_pem(&cert).unwrap());
         let rt = tokio::runtime::Runtime::new().unwrap();
         let certs = endpoint::host_certs_minting_mldsa87(&cert, &key).unwrap();
-        let (up, _media) = {
+        let (up, media) = {
             let _in_runtime = rt.enter();
             let any = ([127, 0, 0, 1], 0).into();
             endpoint::server_shared(any, certs, Duration::from_secs(5), &[ALPN]).unwrap()
         };
         let answers = ("127.0.0.1".to_string(), up.local_addr().unwrap().port());
         rt.spawn(async move {
+            let _media = media;
             while let Some(incoming) = up.accept().await {
                 tokio::spawn(async move { incoming.await.map(|_| ()) });
             }
         });
+        (rt, fp_hex, answers)
+    }
+
+    /// A host that is up is told at once, and a silent one before it in the list once its time is
+    /// up. Until then nobody has asked it, as far as [`Presence`] says.
+    #[cfg(desktop)]
+    #[test]
+    fn a_sweep_tells_a_host_that_is_up_before_it_gives_a_silent_one_up() {
+        let (_rt, fp_hex, answers) = a_host();
+        let quiet = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let host = |fp_hex: String, port| KnownHost {
+            addr: "127.0.0.1".into(),
+            port,
+            fp_hex,
+            ..Default::default()
+        };
+        let silent = host("b".repeat(64), quiet.local_addr().unwrap().port());
+        let hosts = [silent, host(fp_hex, answers.1)];
+        let heard = std::sync::Mutex::new((Presence::default(), Vec::new()));
+        let began = std::time::Instant::now();
+        let each = |i: usize, found: &Answered| {
+            let ((presence, told), up) = (&mut *heard.lock().unwrap(), found.at.is_some());
+            assert!(presence.note(CardKey::of(&hosts[i]), up));
+            let asked = [0, 1].map(|i| presence.asked(&CardKey::of(&hosts[i])));
+            told.push((up, asked, began.elapsed()));
+        };
+        let found = ask_known(&hosts, &|_| None, PROBE_TIMEOUT, &each);
+        assert_eq!([0, 1].map(|i| found[i].at.is_some()), [false, true]);
+        let told = heard.into_inner().unwrap().1;
+        assert_eq!((told[0].0, told[0].1), (true, [false, true]));
+        assert_eq!((told[1].0, told[1].1), (false, [true, true]));
+        assert!(told[0].2 < PROBE_TIMEOUT / 2 && told[1].2 >= PROBE_TIMEOUT);
+    }
+
+    /// Only the paired host that holds the very invite is asked, and only its own answer counts.
+    #[cfg(desktop)]
+    #[test]
+    fn a_paired_host_answers_without_its_invite() {
+        let (_rt, fp_hex, answers) = a_host();
+        let invite = |code: u8| super::super::HostInvite {
+            server: "a.example".into(),
+            code: [code; 20],
+            pq: [0xb1; 32],
+            rejoin: None,
+            ended: false,
+        };
+        let holds = |fp_hex: String| KnownHosts {
+            hosts: vec![KnownHost {
+                addr: answers.0.clone(),
+                port: answers.1,
+                fp_hex,
+                invite: Some(Box::new(invite(1))),
+                ..Default::default()
+            }],
+        };
+        let none = Vec::new;
+        assert!(answers_without(&holds(fp_hex.clone()), &invite(1), none));
+        assert!(!answers_without(&holds(fp_hex.clone()), &invite(2), none));
+        assert!(!answers_without(&holds("b".repeat(64)), &invite(1), none));
+        assert!(!answers_without(&holds(invite(1).key()), &invite(1), none));
+
+        // The host has another address now, and says so on this network.
+        let mut moved = holds(fp_hex.clone());
+        moved.hosts[0].port = 1;
+        let seen = |fp_hex: &str| {
+            let mut advert = crate::host_list::tests::host("k", "k.local", &answers.0);
+            (advert.port, advert.fp_hex) = (answers.1, fp_hex.into());
+            vec![advert]
+        };
+        assert!(answers_without(&moved, &invite(1), || seen(&fp_hex)));
+        assert!(!answers_without(&moved, &invite(1), || seen(
+            &"b".repeat(64)
+        )));
+    }
+
+    /// A dial is left only when its address is silent and the host answers elsewhere, and only
+    /// one that reached nobody runs again. A stop ends it like any dial.
+    #[cfg(desktop)]
+    #[test]
+    fn a_dial_goes_where_the_host_answers() {
+        let (_rt, fp_hex, answers) = a_host();
         // Bound and never read: it takes packets and says nothing.
         let quiet = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let silent = ("127.0.0.1".to_string(), quiet.local_addr().unwrap().port());

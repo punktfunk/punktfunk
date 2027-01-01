@@ -23,6 +23,8 @@ pub const H265_BEAR: &[u8] =
     include_bytes!("../vendor/cros-codecs/src/codec/h265/test_data/bear.h265");
 pub const H265_BBB: &[u8] =
     include_bytes!("../vendor/cros-codecs/src/codec/h265/test_data/bbb.h265");
+/// x265 with a 4-bit picture order count: one IDR, 47 P pictures on the picture before, 64x64.
+pub const H265_POC4: &[u8] = include_bytes!("../tests/vectors/x265-poc4.h265");
 /// IVF: 250 temporal units, 274 coded frames.
 pub const AV1_25FPS: &[u8] =
     include_bytes!("../vendor/cros-codecs/src/codec/av1/test_data/test-25fps.ivf.av1");

@@ -191,6 +191,9 @@ pub(crate) async fn uninstall_library_entry(
     if !manages(&st, lane, device.as_ref()) {
         return manage_refused();
     }
+    if let Some(refused) = played_on_a_seat(&st, &id).await {
+        return refused;
+    }
     act(id, Action::Uninstall, None).await
 }
 
@@ -205,7 +208,11 @@ pub(super) fn granted(st: &MgmtState, fp: Option<&str>, bit: u32) -> bool {
 }
 
 /// The operator, or a paired device holding the manage-games grant.
-fn manages(st: &MgmtState, lane: AuthLane, device: Option<&Extension<PairedDevice>>) -> bool {
+pub(super) fn manages(
+    st: &MgmtState,
+    lane: AuthLane,
+    device: Option<&Extension<PairedDevice>>,
+) -> bool {
     match lane {
         AuthLane::Admin => true,
         AuthLane::Cert => granted(st, device.map(|d| d.0 .0.as_str()), GRANT_MANAGE_GAMES),
@@ -284,6 +291,18 @@ async fn act(id: String, action: Action, by: Option<String>) -> Response {
         }
         Action::Pause | Action::Cancel => StatusCode::NO_CONTENT.into_response(),
     }
+}
+
+/// The refusal to remove `id`'s files while a seat's host lists it as [`in_use`] does. The seats
+/// share the box's game files, and the host that removes them sees its own games alone.
+pub(super) async fn played_on_a_seat(st: &MgmtState, id: &str) -> Option<Response> {
+    let seats = st.seats_snapshot().await;
+    let games = |s: &serde_json::Value| s["games"].as_array().cloned().unwrap_or_default();
+    let mut games = seats.statuses.values().flat_map(games);
+    let played = games.find(|g| g["app_id"] == id)?;
+    let title = played["title"].as_str().unwrap_or(id);
+    let refusal = ApiError::coded("title_in_use").param("title", title);
+    Some(refusal.respond(StatusCode::CONFLICT))
 }
 
 /// A session plays the title, waits to launch it, or it runs on with no session.

@@ -15,12 +15,12 @@ public enum PadDial {
 
     /// Blocks on the handshake: never on the main thread. `settings` are the session's
     /// (`EffectiveSettings.forPadSession`). Only a paired host is dialed. One too old for pad
-    /// sessions refuses with `hostNeedsUpdate` and never streams instead. `unlock` and
-    /// `onPending` are `PunktfunkConnection.init`'s.
+    /// sessions refuses with `hostNeedsUpdate` and never streams instead. `unlock`, `onPending`
+    /// and `cancel` are `PunktfunkConnection.init`'s.
     public static func connect(
         host: StoredHost, settings: EffectiveSettings, gamepad: PunktfunkConnection.GamepadType,
         identity: ClientIdentity?, pq: PQTrust?, profileID: String? = nil,
-        unlock: ProfileUnlock? = nil, onPending: (@Sendable () -> Void)? = nil
+        unlock: ProfileUnlock? = nil, onPending: OnPending? = nil, cancel: ConnectCancel? = nil
     ) throws -> PunktfunkConnection {
         guard let pin = host.pinnedSHA256 else { throw PunktfunkClientError.invalidPin }
         return try PunktfunkConnection(
@@ -28,6 +28,6 @@ public enum PadDial {
             width: mode.width, height: mode.height, refreshHz: mode.hz,
             pinSHA256: pin, identity: identity, pq: pq, gamepad: gamepad, clientCaps: clientCaps,
             profileID: profileID, deliveryFlags: PunktfunkConnection.deliveryPadOnly,
-            settings: settings, unlock: unlock, onPending: onPending)
+            settings: settings, unlock: unlock, onPending: onPending, cancel: cancel)
     }
 }

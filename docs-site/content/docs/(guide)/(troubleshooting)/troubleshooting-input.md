@@ -19,13 +19,13 @@ controller. The page lights up everything that reaches the host.
 
    | App | Where |
    |---|---|
-   | Controller interface | **Controllers** → the controller's card → **Test controller** |
+   | Controller interface, except on Samsung TV and in the browser | **Controllers** → **Test controller**, below the controller |
    | Mac, iPhone, iPad, Apple TV | **Settings** → **Controllers** → **Test controller…** |
    | Android | **Settings** → **Connected controllers** → **Test inputs** |
 
    If the test shows nothing either, connect the controller to the device again. On Android, the
-   controller interface also has a **Not showing?** card. It lists the access that some controllers
-   need.
+   controller interface also has **Not showing?**, below **Add a controller**. It lists the access
+   that some controllers need.
 2. On Linux and Windows, click the picture. The app sends a controller only while its window is in
    front and has [captured your input](/docs/shortcuts#getting-your-input-back).
 3. Check that **Forward controllers** is on in the app's settings under **Controllers**. The row
@@ -92,10 +92,10 @@ Check these in order:
 
 1. The profile's seat runs. While it is stopped, nobody can use the controller. Start the seat from
    the profile's card on **Profiles**.
-2. The controller is in the USB port it was in when you gave it. A controller without a serial number
-   is recognized by its port.
-3. The controller is connected by cable or by its own USB receiver. Controllers paired to the PC over
-   Bluetooth can't be given to a profile.
+2. A controller with a cable is in the USB port it was in when you gave it. A controller without a
+   serial number is recognized by its port.
+3. The controller is connected the way it was when you gave it. One that you gave over Bluetooth has to
+   be given again when you use it with a cable, and the other way round.
 4. On a Linux host, run `sudo punktfunk-seats doctor`. If it says that the installed seat rule can't
    give controllers to profiles, reinstall the `punktfunk-seats` package.
 
@@ -107,6 +107,21 @@ with **Run as administrator**.
 
 A few games still list such a controller:
 [Seats on Windows](/docs/windows-seats#a-controller-plugged-into-the-pc-appears-on-a-seat).
+
+### My iPhone, iPad, Apple TV or Mac doesn't read my Steam Controller
+
+On an iPhone, iPad or Apple TV, the controller doesn't show up. On a Mac, it plays as a plain controller
+and also types or moves the mouse. Punktfunk isn't allowed to read it. Other controllers don't need this
+permission.
+
+| Device | Allow Punktfunk here |
+|---|---|
+| iPhone, iPad | **Settings** → **Apps** → **Punktfunk** → **Bluetooth** |
+| Apple TV | **Settings** → **General** → **Privacy & Security** → **Bluetooth** |
+| Mac, over Bluetooth | **System Settings** → **Privacy & Security** → **Bluetooth** |
+| Mac, by cable or with its dongle | **System Settings** → **Privacy & Security** → **Input Monitoring** |
+
+Also pair the controller in the device's own Bluetooth settings first, unless it uses a cable or its dongle.
 
 ### Steam doesn't list my Steam Controller 2
 
@@ -184,8 +199,8 @@ If Game Mode still types US characters, the host's log says `this build ignores 
 
 With **Mouse input** set to **Capture (games)**, the host treats your mouse like one that is plugged
 into it. The host's own mouse setting decides the speed. [Pointer speed](/docs/input#pointer-speed)
-says where each host keeps that setting. Games ignore it and read the mouse directly, so change the
-sensitivity in the game, or the DPI of your mouse.
+says where each host keeps that setting. A game on the host's desktop ignores it and reads the mouse
+directly, so change the sensitivity in the game, or the DPI of your mouse.
 
 On a Linux host, the stream uses a virtual mouse where the desktop accepts one. Two lines in
 [`host.env`](/docs/configuration) change that after a restart of the host:

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use pf_driver_proto::encode::{self, au, EncodeCtlRequest, SetEncodeRequest};
 use pf_driver_proto::section::SectionView;
-use pf_encode_core::{AuChunk, EncodedFrame, Encoder, EncoderCaps};
+use pf_encode_core::{AuChunk, EncodedFrame, Encoder, EncoderCaps, Widened};
 use pf_frame::CapturedFrame;
 
 use super::au_assembly::{AuAssembly, AuDump, Clocks};
@@ -53,8 +53,8 @@ impl std::fmt::Display for DriverEncodeOpenError {
 impl std::error::Error for DriverEncodeOpenError {}
 
 impl DriverEncodeOpenError {
-    /// Windows assigned the monitor no swap-chain within the driver's wait: it committed the
-    /// path inactive, as it does while the console display is off. A driver reload changes nothing.
+    /// Windows has assigned the monitor no swap-chain: it has only just arrived, or its path is
+    /// inactive, as it is while the console display is off. A driver reload changes nothing.
     pub fn is_no_swap_chain(&self) -> bool {
         self.status == encode::SET_ENCODE_NO_DEVICE && self.name == "noswap"
     }
@@ -163,6 +163,45 @@ impl Poke {
     }
 }
 
+/// How long an open waits for Windows to assign a monitor that has just arrived its swap chain.
+/// The host's own topology settle has the same bound and says nothing about the swap chain.
+const SWAP_CHAIN_WAIT: Duration = Duration::from_millis(1500);
+
+/// The pause between two asks. The driver takes the assignment only while no IOCTL runs.
+const SWAP_CHAIN_POLL: Duration = Duration::from_millis(25);
+
+/// [`open_once`], asked again for [`SWAP_CHAIN_WAIT`] while the monitor has no swap chain. A
+/// driver that waits inside `SET_ENCODE` spends the whole bound on the first ask, so the last
+/// ask starts after the bound.
+pub(crate) fn open(
+    t: &dyn Transport,
+    params: &DriverEncodeParams,
+    clocks: Clocks,
+    poke: &Poke,
+) -> Result<Box<dyn Encoder>> {
+    let started = (clocks.now)();
+    loop {
+        let waited = (clocks.now)().saturating_duration_since(started);
+        let opened = open_once(t, params, clocks, poke);
+        let no_swap_chain = opened.as_ref().err().is_some_and(|e| {
+            e.downcast_ref::<DriverEncodeOpenError>()
+                .is_some_and(DriverEncodeOpenError::is_no_swap_chain)
+        });
+        if !no_swap_chain || waited >= SWAP_CHAIN_WAIT {
+            if !waited.is_zero() {
+                tracing::info!(
+                    target_id = t.endpoint().target_id,
+                    waited_ms = waited.as_millis() as u64,
+                    assigned = !no_swap_chain,
+                    "driver encode: waited for the monitor's swap chain"
+                );
+            }
+            return opened;
+        }
+        std::thread::sleep(SWAP_CHAIN_POLL);
+    }
+}
+
 /// Open the far side's encoder for `params` and hand back the stream loop's [`Encoder`]: plant
 /// a section in its process, stamp the header, send `SET_ENCODE`. Structured failure:
 /// [`DriverEncodeOpenError`] when the far side walked the list and none opened, else the
@@ -171,7 +210,7 @@ impl Poke {
 /// The heap holds the session's peak rate, so an IDR after a climb still fits. The framing
 /// rides the request's v10 tail, after the surface size a far side that reads no framing
 /// opens at; caps say whether it framed ([`caps_from_wire`]).
-pub(crate) fn open(
+fn open_once(
     t: &dyn Transport,
     params: &DriverEncodeParams,
     clocks: Clocks,
@@ -216,11 +255,18 @@ pub(crate) fn open(
             0
         } else {
             encode::SET_ENCODE_FLAG_STUDIO_RANGE
+        } | if params.single_reference {
+            encode::SET_ENCODE_FLAG_SINGLE_REFERENCE
+        } else {
+            0
         },
         slices: params.slices,
         // The host process carries `host.env`, so its environment is the knob source; the
         // driver reads these instead of WUDFHost's own (machine) environment.
-        knobs: pf_encode_core::knobs::dev_override::from_env(),
+        knobs: encode::EncodeKnobs {
+            min_qp: params.min_qp,
+            ..pf_encode_core::knobs::dev_override::from_env()
+        },
         encode_width: params.encode_width,
         encode_height: params.encode_height,
         src_rect: params.src_rect,
@@ -274,6 +320,8 @@ pub(crate) fn open(
         encode = ?(params.encode_width, params.encode_height),
         ?caps,
         applied_kbps = reply.applied_bitrate_kbps,
+        min_qp = au::min_qp_taken(header.min_qp)
+            .map_or("not reported".into(), |qp| qp.to_string()),
         sdr_fp16 = params.sdr_fp16,
         full_range = params.full_range,
         heap_bytes = heap,
@@ -590,6 +638,11 @@ impl Encoder for EncoderProxy {
         false
     }
 
+    fn widen(&mut self) -> Widened {
+        // The driver's encode loop watches its own cadence and takes the idle engine itself.
+        Widened::No
+    }
+
     fn hold_to_one(&mut self, _on: bool) {
         // The driver's encode thread retrieves: the host holds no queue to bound.
     }
@@ -718,6 +771,10 @@ impl Encoder for EncoderProxy {
         Some(u64::from(h.applied_bitrate_kbps) * 1000)
     }
 
+    fn min_qp(&self) -> Option<u8> {
+        au::min_qp_taken(self.snapshot().min_qp)
+    }
+
     /// Linux NVENC only: the Windows driver encodes out of process and its ring carries no
     /// quantizer. Written out for `the_proxy_writes_every_trait_method`.
     fn last_avg_qp(&self) -> Option<u32> {
@@ -772,7 +829,10 @@ mod tests {
     /// reaps both, a short reply (adopted) and a status refusal (adopted, then refused) none.
     #[test]
     fn a_planted_section_is_reaped_only_when_nothing_adopted_it() {
-        let no_swap = Refusal::Status(encode::SET_ENCODE_NO_DEVICE);
+        let no_swap = Refusal::NoSwapChain {
+            asks: u32::MAX,
+            held: SWAP_CHAIN_WAIT,
+        };
         for (refusal, reaped) in [
             (Refusal::Ioctl, true),
             (Refusal::ShortReply, false),
@@ -792,10 +852,51 @@ mod tests {
                 vec![]
             };
             assert_eq!(far.closed, want, "{refusal:?}");
-            if let Refusal::Status(_) = refusal {
+            if let Refusal::NoSwapChain { .. } = refusal {
                 let e = err.downcast_ref::<DriverEncodeOpenError>().unwrap();
                 assert!(e.is_no_swap_chain(), "{e}");
             }
+        }
+    }
+
+    /// A swap chain assigned after the first ask still opens the encoder, whether the driver
+    /// answers at once or waits out the whole bound itself. A display that stays dark ends the
+    /// open at the bound. Every ask plants a section of its own: the driver took the last one.
+    #[test]
+    fn an_open_asks_again_until_windows_assigns_a_swap_chain() {
+        let ms = Duration::from_millis;
+        for (asks, held, opens, sent) in [
+            (3, ms(100), true, 4),
+            (1, SWAP_CHAIN_WAIT, true, 2),
+            (u32::MAX, ms(500), false, 4),
+        ] {
+            let (t, far) = fake::transport(EncoderSite::Driver);
+            far.lock().unwrap().refuse = Some(Refusal::NoSwapChain { asks, held });
+            let params = fake::params(1920, 1080, false, 0);
+            let opened = open(&t, &params, fake::clock::CLOCKS, &Poke::default());
+            assert_eq!(opened.is_ok(), opens, "{asks} asks refused");
+            let far = far.lock().unwrap();
+            let sections: std::collections::HashSet<u64> =
+                far.set_encodes.iter().map(|r| r.section).collect();
+            assert_eq!((far.set_encodes.len(), sections.len()), (sent, sent));
+            assert!(far.closed.is_empty());
+        }
+    }
+
+    /// The session's minimum QP goes out with the request. The one that took comes back in the
+    /// header, unless the driver predates that field or its encoder can't tell.
+    #[test]
+    fn the_driver_says_which_minimum_qp_it_took() {
+        for taken in [None, Some(0), Some(14)] {
+            let (t, far) = fake::transport(EncoderSite::Driver);
+            far.lock().unwrap().min_qp = taken;
+            let params = DriverEncodeParams {
+                min_qp: 255,
+                ..fake::params(1920, 1080, false, 0)
+            };
+            let enc = open(&t, &params, fake::clock::CLOCKS, &Poke::default()).expect("an encoder");
+            assert_eq!(far.lock().unwrap().set_encodes[0].knobs.min_qp, 255);
+            assert_eq!(enc.min_qp(), taken);
         }
     }
 

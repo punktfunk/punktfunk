@@ -22,7 +22,7 @@ You don't need a running stream. The host has to be paired and online.
 | --- | --- |
 | Linux, Windows, Android, iPhone, iPad, Mac, Apple Vision Pro | The info button on the host card, or **Host details…** in the card's menu → **Send logs to host** |
 | Apple TV | Press and hold the host card → **Host details…** → **Send logs to host** |
-| LG TV, PlayStation 5, Nintendo Switch, and the [controller interface](/docs/how-it-works#words-used-here) on a Steam Deck, TV or PC | The host's options → **Host details…** → **Logs** → **Send logs to host** |
+| LG TV, PlayStation 5, Nintendo Switch, and the [controller interface](/docs/how-it-works#words-used-here) on a Steam Deck, TV or PC | The host's options → **Host details…** → **Send logs to host** |
 | Web browser | **Host actions**, the server button at the top of the library → **Send logs to host** |
 
 If sending fails, a firewall probably blocks TCP port 47990 on the host: see [Ports](/docs/ports). You
@@ -41,6 +41,8 @@ For an older stream, or a problem without a stream, choose **Report a problem** 
 You get a zip file under 10 MB. It holds:
 
 - the host's logs, settings and health checks, and which graphics card it has
+- on a host with seats, the log of each seat that is running, or for a stream on a seat, that seat's
+  own logs
 - a record of the stream's bitrate and why it changed
 - the logs your device sent since the stream began
 - the system's own log for the time of the stream, on Linux and Windows

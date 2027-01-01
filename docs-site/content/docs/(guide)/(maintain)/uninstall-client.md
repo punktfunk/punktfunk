@@ -21,6 +21,7 @@ host's [web console](/docs/web-console) and
 | Samsung TV | Delete it from the TV's **Apps** page ([Samsung TV](/docs/samsung-tv#remove)). |
 | PlayStation 5 | Delete the app's folder, then the app: [PlayStation 5](/docs/ps5#remove) |
 | Nintendo Switch | Delete the app's folder on the SD card: [Nintendo Switch](/docs/nintendo-switch#remove) |
+| Kodi | **Add-ons** → **My add-ons** → **Program add-ons** → **Punktfunk** → **Uninstall**, then the same for **Punktfunk repository** |
 | Browser client | On the machine that runs the page, run `docker compose down -v` in the folder with `compose.yaml`. In the browser, clear the page's site data. |
 
 ## Mac

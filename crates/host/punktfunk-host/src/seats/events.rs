@@ -5,8 +5,9 @@
 //! in the owner's session. The two kind sets are disjoint, so nothing comes back around.
 //!
 //! A seat's `game.*` also reaches the host with the plugins: the owner's on Linux, the box host
-//! itself on Windows, which tails its seats' games and library changes alone. A held launch is
-//! released on the seat once those plugins are done. An event that already names a seat is one a
+//! itself on Windows, which tails its seats' games, downloads and library changes alone. A held
+//! launch is released on the seat once those plugins are done, and a title a launch waits for is
+//! downloaded by them ([`super::install`]). An event that already names a seat is one a
 //! host relayed and is never taken back. A seat's own titles go to the library's writer when its
 //! tail starts and on each `library.changed` it sends ([`publish_own_titles`]).
 //!
@@ -21,7 +22,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Event kinds the door hands to the owner's host: what happens on the door alone.
-const RELAYED: &[&str] = &["pairing.*", "access.*", "host.*", "action.*", "update.*"];
+const RELAYED: &[&str] = &[
+    "pairing.*",
+    "access.*",
+    "invite.*",
+    "host.*",
+    "action.*",
+    "update.*",
+];
 
 /// Whether `kind` is the door's own, handed to the owner's host. A `packaged` install updates
 /// through the owner's host (`mgmt::update`), so there `update.*` is the owner's row's.
@@ -143,13 +151,14 @@ fn tail(
             .insert(id.clone(), ev.seq);
         if publishes(&ev, seat.kind.is_owner()) {
             publish_own_titles(seat, &profile);
-            // The Windows box's bus carries its seats' games alone.
-            if cfg!(windows) {
-                continue;
-            }
         }
         let what = take(&ev, seat.kind.is_owner(), packaged());
-        if what == Take::Skip {
+        if let (Take::Install, EventKind::DownloadsChanged { app, .. }) = (what, &ev.kind) {
+            super::install::follow(seat.clone(), app.clone());
+            continue;
+        }
+        // The Windows box's bus carries its seats' games alone.
+        if what == Take::Skip || (cfg!(windows) && what == Take::Emit) {
             continue;
         }
         if cfg!(target_os = "linux") && levels(&ev, seat.kind.is_owner()) {
@@ -172,15 +181,25 @@ enum Take {
     Emit,
     /// Emit, and hand it to the host with the plugins.
     HandOn,
+    /// A launch on the seat waits for this title: the host with the plugins downloads it.
+    Install,
 }
 
 /// One that names a seat already was relayed there, and the door's own kinds start here: both
-/// skipped. An update is taken from the owner's row alone. A game goes on to the plugins.
+/// skipped. An update is taken from the owner's row alone. A game goes on to the plugins, and so
+/// does the title a seat wants.
 fn take(ev: &HostEvent, from_owner: bool, packaged: bool) -> Take {
     let kind = ev.kind.name();
     let update = crate::events::kind_matches("update.*", kind);
+    let wanted = matches!(&ev.kind, EventKind::DownloadsChanged { state, .. }
+        if state == crate::library::downloads::WANTED);
     if ev.seat.is_some() || relayed(kind, packaged) || (update && !from_owner) {
         Take::Skip
+    } else if wanted {
+        match from_owner {
+            true => Take::Skip,
+            false => Take::Install,
+        }
     } else if crate::events::kind_matches("game.*", kind) {
         Take::HandOn
     } else {
@@ -202,7 +221,7 @@ fn levels(ev: &HostEvent, from_owner: bool) -> bool {
 
 /// Has the supervisor copy the owner's library to the box now. One that doesn't answer in time
 /// copies it on its next tick, and the change goes out ahead of it.
-fn sync_library() {
+pub(super) fn sync_library() {
     if let Err(error) = super::call(pf_seats::ipc::Command::SyncLibrary) {
         tracing::debug!(code = ?error.code, error = %error.message, "box library not synced ahead of its change");
     }
@@ -323,7 +342,8 @@ fn hand_on(seat: &pf_seats::Seat, ev: &HostEvent) {
     let Some(token) = hold else {
         return;
     };
-    let call = super::hosts::Forwarded {
+    use super::hosts::{Answer, Forwarded};
+    let call = Forwarded {
         method: "POST".into(),
         target: format!("game/holds/{token}/release"),
         content_type: None,
@@ -334,8 +354,17 @@ fn hand_on(seat: &pf_seats::Seat, ev: &HostEvent) {
         stream: false,
         start: false,
     };
-    if super::forward(seat, call).is_none() {
-        tracing::debug!(seat = %seat.name, "seat's launch hold not released");
+    match super::forward(seat, call) {
+        Some(Answer::Reply(204, ..)) => {}
+        Some(Answer::Reply(404, ..)) => {
+            tracing::debug!(seat = %seat.name, "seat's launch hold already gone");
+        }
+        Some(Answer::Reply(status, ..)) => {
+            tracing::warn!(seat = %seat.name, status, "seat did not release its launch hold");
+        }
+        _ => {
+            tracing::debug!(seat = %seat.name, "seat's launch hold not released");
+        }
     }
 }
 
@@ -358,7 +387,7 @@ fn to_owner(ev: &HostEvent, held: bool) {
     } else {
         super::PROXY_TIMEOUT
     };
-    if !post_relay(owner, ev, timeout) {
+    if !post_relay(owner, &serde_json::json!({ "event": ev }), timeout) {
         tracing::debug!(
             kind = ev.kind.name(),
             "seat's game not relayed to the owner's host"
@@ -366,10 +395,10 @@ fn to_owner(ev: &HostEvent, held: bool) {
     }
 }
 
-/// `ev` to the owner's host's `POST /events/relay`, answered within `timeout`. `false` when it
+/// `body` to the owner's host's `POST /events/relay`, answered within `timeout`. `false` when it
 /// wasn't.
-fn post_relay(owner: &pf_seats::Seat, ev: &HostEvent, timeout: Duration) -> bool {
-    let Ok(body) = serde_json::to_vec(&serde_json::json!({ "event": ev })) else {
+fn post_relay(owner: &pf_seats::Seat, body: &serde_json::Value, timeout: Duration) -> bool {
+    let Ok(body) = serde_json::to_vec(body) else {
         return false;
     };
     let call = super::hosts::Forwarded {
@@ -384,6 +413,31 @@ fn post_relay(owner: &pf_seats::Seat, ev: &HostEvent, timeout: Duration) -> bool
         start: false,
     };
     super::forward_within(owner, call, timeout).is_some()
+}
+
+/// Tells the owner's host every [`TICK`] how many devices wait at this door's friend invites, and
+/// once more when none does. The owner's status icon asks that host alone. A stopped one isn't
+/// started for it: its icon is gone too.
+pub(crate) async fn tell_owner_who_waits(invites: Arc<crate::invites::Invites>) {
+    let mut told = 0;
+    loop {
+        tokio::time::sleep(TICK).await;
+        let count = invites.asking_count();
+        if count == 0 && told == 0 {
+            continue;
+        }
+        let sent = tokio::task::spawn_blocking(move || {
+            let ledger = super::ledger();
+            let owner = ledger.owner().ok().flatten();
+            let running = owner.filter(|o| o.runtime.state == pf_seats::RuntimeState::Running);
+            let body = serde_json::json!({ "invite_knocks": count });
+            running.is_some_and(|owner| post_relay(owner, &body, super::PROXY_TIMEOUT))
+        });
+        if !sent.await.unwrap_or(false) {
+            tracing::debug!(count, "waiting devices not told to the owner's host");
+        }
+        told = count;
+    }
 }
 
 /// How long a knock waits for the owner's host to come up before its hooks are skipped.
@@ -465,7 +519,8 @@ pub(crate) async fn relay_to_owner() {
                     _ => return,
                 };
                 if owner.runtime.state == pf_seats::RuntimeState::Running {
-                    if !post_relay(owner, &ev, super::PROXY_TIMEOUT) {
+                    let body = serde_json::json!({ "event": ev });
+                    if !post_relay(owner, &body, super::PROXY_TIMEOUT) {
                         tracing::debug!(
                             kind = ev.kind.name(),
                             "event not relayed to the owner's host"
@@ -518,6 +573,12 @@ mod tests {
         assert!(!look(), "not a library file");
         write("library-metadata/steam.json", "{}");
         assert!(look(), "the metadata folder is the library's");
+        write(pf_paths::seat::PLAY_STATS, "{}");
+        write(
+            "seat-stats/0123456789abcdef0123456789abcdef/library-stats.json",
+            "{}",
+        );
+        assert!(!look(), "play stats move once a minute");
     }
 
     /// What the door originates goes to the owner; what a seat originates comes to the door.
@@ -527,6 +588,7 @@ mod tests {
         for kind in [
             "pairing.pending",
             "access.granted",
+            "invite.knock",
             "host.started",
             "update.applied",
         ] {
@@ -558,6 +620,25 @@ mod tests {
         assert!(relayed("pairing.pending", true));
         assert_eq!(take(&applied, true, false), Take::Skip, "a Deck build");
         assert!(relayed("update.applied", false));
+    }
+
+    /// Only a seat's own ask makes the box download a title, and it is no news on this bus. A
+    /// person's own account runs plugins of its own: their downloads are.
+    #[test]
+    fn a_title_a_seat_wants_is_downloaded_by_the_box() {
+        let ev = |state: &str, seat: Option<&str>| {
+            let mut ev: HostEvent =
+                serde_json::from_value(serde_json::json!({"seq": 1, "ts_ms": 1,
+                "schema": 1, "kind": "downloads.changed", "app": "epic:quail", "title": "Quail",
+                "state": state}))
+                .unwrap();
+            ev.seat = seat.map(str::to_string);
+            ev
+        };
+        assert_eq!(take(&ev("wanted", None), false, true), Take::Install);
+        assert_eq!(take(&ev("wanted", Some("kid")), false, true), Take::Skip);
+        assert_eq!(take(&ev("wanted", None), true, true), Take::Skip);
+        assert_eq!(take(&ev("downloading", None), false, true), Take::Emit);
     }
 
     /// A seat's games go on to the plugins; anything already tagged with a seat came from a

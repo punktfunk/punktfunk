@@ -44,6 +44,22 @@ it depends on the device:
 To change when it opens by itself, use **Controller interface** and **Show it** in the app's
 [settings](/docs/client-settings).
 
+The bar at the top has four tabs, and shows the host in use and who plays there:
+
+| In the bar | What it is for |
+|---|---|
+| **Home** | Your games in rows: **Continue** with the desktop and what you played last, then rows such as **Not played yet** and **Recently added** |
+| **Games** | Every game of the host, with search, filters and **Sort** |
+| **Controllers** | [Who is Player 1](/docs/players), and Bluetooth pairing |
+| **Settings** | The app's [settings](/docs/client-settings), with **Home layout** and **Home rows** under **General** |
+| The host's name | Opens **Hosts**: use another host, or **Add host**. **Y** on a host opens its options, with **Host details…** |
+| The person's name | Who plays, on a host with two or more [profiles](/docs/profiles) |
+
+On Linux and Windows, press **B** on the main screen until **Power** opens. There you put the device
+in front of you to sleep, restart it, shut it down or leave the app. If the host in use is on and
+[lets this device put it to sleep](/docs/host-power), one row sleeps both. In Steam's Gaming Mode, use
+Steam's own power menu.
+
 ## A host with more than one address
 
 A host can have several addresses: one at home, one in your VPN, and perhaps one on a direct cable or
@@ -62,7 +78,7 @@ Open **Host details…** in the menu of the host's card. **Addresses** lists eac
   address doesn't answer. To move to another one, choose **Use this address** beside it.
 
 These settings are in the Linux, Windows, Apple and Android apps. In the controller interface of the
-same apps, **Keep this address** is in the host's options.
+same apps, **Keep this address** is in **Host details…** under **Connection**.
 
 To reach your host over a VPN, follow [Play away from home](/docs/away-from-home).
 
@@ -141,6 +157,7 @@ Each of these has its own page, with what it can show and which buttons it uses:
 - [Samsung TV](/docs/samsung-tv)
 - [PlayStation 5](/docs/ps5)
 - [Nintendo Switch](/docs/nintendo-switch)
+- [Kodi](/docs/kodi)
 - [Browser client](/docs/browser-client)
 
 On Xbox Series X and S, there is [Duett](https://duett.tinyoverflow.me), a community app by
@@ -183,6 +200,8 @@ punktfunk network-check <host-ref>            # the speed test, then what slows 
 - `join` takes the invite link from stdin with `-`, or from a file with `--link-file`. It prints this
   device's code, waits for the approval and saves the host. After that, use `launch`.
 - `open` asks before it connects, unless the link names the host by its id. `--yes` answers for you.
+- `launch` and `punktfunk-session` ask for a locked profile's account password or PIN with echo off
+  on a Linux terminal (cancelling exits 0).
 
 A script can read the exit code:
 

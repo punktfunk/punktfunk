@@ -3,7 +3,6 @@ use crate::pointer::PointerKind;
 use crate::screens::{Nav, ScreenView};
 use crate::testbed::Testbed;
 use crate::view::kit::tests::column;
-use crate::widgets::{FOOT_DETAIL_H, TAB_STRIP_H};
 use pf_client_core::audio_format::AUDIO_FORMAT_OPUS;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 use pf_client_core::presets::SettingsOverlay;
@@ -25,7 +24,6 @@ fn drawn(screen: SettingsScreen, settings: Settings) -> Bed {
     let mut bed = Testbed::new(Hosted::of(screen), &[]);
     bed.store = crate::store::SnapshotStore::new(settings.clone(), screen_presets(&bed));
     bed.settings = settings;
-    bed.draw_over();
     bed.rect = Rect::from_ltrb(0.0, 64.0, 1280.0, 714.0);
     bed.frames(1);
     bed
@@ -349,7 +347,12 @@ fn rows_match_the_settings_catalog() {
                 .find(|e| e["key"] == key)
                 .unwrap_or_else(|| panic!("{key} ({id:?}) is not in the catalogue"));
             let spec = row_spec(id, &ctx, &[]);
-            let label = match pf_l10n::get(&format!("player_{key}")) {
+            // The console's name for it: its Home reads the setting, and the desktop apps' library.
+            let named = match key {
+                "library_sections" => "console_home_rows".to_owned(),
+                _ => format!("player_{key}"),
+            };
+            let label = match pf_l10n::get(&named) {
                 Some(m) => m.text(),
                 None => {
                     assert_eq!(key, "vsync", "{key} has no player_{key} message");
@@ -1512,23 +1515,28 @@ fn the_reset_ends_general_and_asks_first() {
     );
 }
 
-/// A platform's own fresh value is not a change: Android starts the pad speaker off.
+/// A platform's own fresh value is not a change: Apple starts V-Sync off, Linux and Windows on.
 #[test]
 fn a_platform_default_is_not_counted_as_changed() {
-    let mut settings = Settings {
-        pad_speaker: "off".into(),
-        ..Settings::default()
-    };
+    use crate::platform::Platform;
     let library = crate::library::LibraryShared::default();
-    let android = crate::screens::Device {
-        platform: crate::platform::Platform::Android,
-        ..crate::screens::Device::test()
+    let counted = |platform| {
+        let mut settings = Settings {
+            vsync: false,
+            ..Settings::default()
+        };
+        let device = crate::screens::Device {
+            platform,
+            ..crate::screens::Device::test()
+        };
+        let ctx = Ctx {
+            device: &device,
+            ..Ctx::test(&mut settings, &library)
+        };
+        changed_advanced(tab_of(RowId::Vsync), &ctx).contains(&RowId::Vsync)
     };
-    let ctx = Ctx {
-        device: &android,
-        ..Ctx::test(&mut settings, &library)
-    };
-    assert!(changed_advanced(tab_of(RowId::PadSpeaker), &ctx).is_empty());
+    assert!(counted(Platform::Desktop));
+    assert!(!counted(Platform::Apple));
 }
 
 #[test]
@@ -1717,6 +1725,31 @@ fn console_title_rows_follow_what_the_title_reads() {
         assert!(p.can_quit(), "{p:?}");
     }
     assert!(row_on(RowId::Hdr, Platform::Ps5));
+}
+
+/// The Switch's presenter has the sharpen pass. The PS5 and Kodi share the Switch's row list
+/// and never show the row; on the Switch it flips the stored switch.
+#[test]
+fn the_sharpen_row_is_the_switch_alone() {
+    use crate::platform::Platform;
+    let library = crate::library::LibraryShared::default();
+    for p in Platform::ALL {
+        let mut settings = Settings::default();
+        let device = crate::screens::Device {
+            platform: p,
+            ..crate::screens::Device::test()
+        };
+        let ctx = &mut Ctx {
+            device: &device,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let shown = row_on(RowId::Sharpen, p) && row_applies(RowId::Sharpen, ctx);
+        assert_eq!(shown, p == Platform::Switch, "{p:?}");
+        if shown {
+            assert!(adjust(RowId::Sharpen, 1, true, ctx));
+            assert!(ctx.settings.sharpen);
+        }
+    }
 }
 
 /// A Samsung set fronts the same page as the browser, so it answers the row tables exactly as
@@ -1916,12 +1949,11 @@ fn console_off_switch_needs_a_fallback_ui() {
     );
 }
 
-/// webOS bounds its own slider at 200 Mbps and clamps the document to it, so the shell
-/// must not offer more there — and must not take anything away from the others.
+/// A TV offers a fixed rate up to 400 Mbps. The other platforms keep the whole ladder.
 #[test]
 fn the_bitrate_ceiling_is_webos_only() {
     use crate::platform::Platform;
-    assert_eq!(bitrate_ceiling_kbps(Platform::WebOS), 200_000);
+    assert_eq!(bitrate_ceiling_kbps(Platform::WebOS), 400_000);
     assert_eq!(
         bitrate_ceiling_kbps(Platform::Desktop),
         *BITRATES.last().expect("rungs"),
@@ -1944,24 +1976,24 @@ fn the_bitrate_ceiling_is_webos_only() {
             device: &webos,
             ..Ctx::test(&mut settings, &library)
         };
-        ctx.settings.bitrate_kbps = 150_000;
+        ctx.settings.bitrate_kbps = 300_000;
         assert!(adjust(RowId::Bitrate, 1, false, ctx));
-        assert_eq!(ctx.settings.bitrate_kbps, 200_000);
+        assert_eq!(ctx.settings.bitrate_kbps, 400_000);
         assert!(
             !adjust(RowId::Bitrate, 1, false, ctx),
-            "200 Mbps is the last rung a TV may reach"
+            "400 Mbps is the last rung a TV may reach"
         );
-        assert_eq!(ctx.settings.bitrate_kbps, 200_000);
+        assert_eq!(ctx.settings.bitrate_kbps, 400_000);
         // Down still works, so the cap is a ceiling and not a trap.
         assert!(adjust(RowId::Bitrate, -1, false, ctx));
-        assert_eq!(ctx.settings.bitrate_kbps, 150_000);
+        assert_eq!(ctx.settings.bitrate_kbps, 300_000);
     }
 
     // The same step on a desktop keeps climbing.
     with_ctx(|ctx| {
-        ctx.settings.bitrate_kbps = 200_000;
+        ctx.settings.bitrate_kbps = 400_000;
         assert!(adjust(RowId::Bitrate, 1, false, ctx));
-        assert_eq!(ctx.settings.bitrate_kbps, 250_000);
+        assert_eq!(ctx.settings.bitrate_kbps, 500_000);
     });
 }
 
@@ -2000,7 +2032,7 @@ fn every_row_has_exactly_one_tab() {
             seen.push(*id);
         }
     }
-    assert_eq!(seen.len(), 79, "{seen:?}");
+    assert_eq!(seen.len(), 83, "{seen:?}");
     assert!(
         !seen.contains(&RowId::AdvancedChanged),
         "built per tab, never listed"
@@ -2057,65 +2089,64 @@ fn the_follow_system_row_exists_only_where_a_theme_is_published() {
 }
 
 #[test]
-fn shoulders_cycle_tabs_and_keep_each_cursor() {
+fn each_section_keeps_the_row_that_was_left() {
     let mut bed = drawn(
         SettingsScreen::with_presets(Vec::new()),
         Settings::default(),
     );
     let place = |bed: &mut Bed| bed.with(|s, ctx, _| s.at(&s.row_ids(ctx)));
-    assert_eq!(bed.screen.tab, 0);
+    let turn = |bed: &mut Bed, dir| {
+        bed.pad(MenuEvent::Back);
+        bed.go(dir);
+        bed.go(MenuDir::Right);
+        bed.frames(1);
+    };
     for _ in 0..3 {
         bed.go(MenuDir::Down);
     }
-    bed.pad(MenuEvent::JumpForward);
-    assert_eq!(bed.screen.tab, 1);
-    bed.frames(1);
-    assert_eq!(place(&mut bed), 0, "a fresh tab starts at its first row");
+    turn(&mut bed, MenuDir::Down);
+    let at = (bed.screen.tab, place(&mut bed));
+    assert_eq!(at, (1, 0), "a section starts at its first row");
     bed.go(MenuDir::Down);
     bed.go(MenuDir::Down);
     assert_eq!(place(&mut bed), 2);
-    bed.pad(MenuEvent::JumpBack);
-    bed.frames(1);
-    assert_eq!(
-        (bed.screen.tab, place(&mut bed)),
-        (0, 3),
-        "it kept its place"
-    );
+    turn(&mut bed, MenuDir::Up);
+    let at = (bed.screen.tab, place(&mut bed));
+    assert_eq!(at, (0, 3), "it kept its place");
     let on = row(&mut bed).map(|row| format!("{row:?}"));
     assert_eq!(bed.focus(), on);
-    bed.pad(MenuEvent::JumpBack);
-    bed.frames(1);
-    assert_eq!(bed.screen.tab, TABS.len() - 1, "About, the last");
-    assert_eq!(place(&mut bed), 0);
-    bed.pad(MenuEvent::JumpForward);
-    assert_eq!(bed.screen.tab, 0);
     assert!(bed.fx.nav.is_none() && bed.fx.cmds.is_empty());
 }
 
-/// TV remotes have no shoulders and no Tab key: Up from row 0 focuses the strip.
+/// A remote has no shoulders: B and the directions reach every section, and lead back to the rows.
 #[test]
-fn dpad_alone_reaches_every_tab() {
-    let mut bed = drawn(
-        SettingsScreen::with_presets(Vec::new()),
-        Settings::default(),
-    );
-    bed.go(MenuDir::Up);
-    assert!(bed.screen.strip, "Up from the top row lands on the strip");
-    bed.go(MenuDir::Right);
-    assert_eq!(bed.screen.tab, 1);
-    assert!(bed.screen.strip, "switching keeps the strip focused");
-    bed.go(MenuDir::Left);
-    bed.go(MenuDir::Left);
-    assert_eq!(
-        bed.screen.tab,
-        TABS.len() - 1,
-        "the strip wraps like the shoulders do"
-    );
-    bed.go(MenuDir::Down);
-    assert!(!bed.screen.strip, "Down drops back into the list");
-    bed.go(MenuDir::Down);
-    assert!(!bed.screen.strip);
-    assert!(bed.fx.nav.is_none() && bed.fx.cmds.is_empty());
+fn directions_alone_reach_every_section() {
+    for wide in [1280.0, 800.0, 390.0] {
+        let screen = SettingsScreen::with_presets(Vec::new());
+        let mut bed = drawn(screen, Settings::default());
+        bed.rect.right = wide;
+        bed.settle();
+        // The sections stand in a strip over the rows on a narrow screen, else in a column.
+        let (on, aside) = match wide < 600.0 {
+            true => (MenuDir::Right, MenuDir::Down),
+            false => (MenuDir::Down, MenuDir::Right),
+        };
+        bed.pad(MenuEvent::Back);
+        assert!(bed.screen.strip, "B leads from a row to the sections");
+        for tab in 1..TABS.len() {
+            bed.go(on);
+            assert_eq!((bed.screen.tab, bed.screen.strip), (tab, true));
+        }
+        bed.go(on);
+        assert_eq!(bed.screen.tab, TABS.len() - 1, "the last one is the end");
+        bed.settle();
+        bed.go(aside);
+        assert!(
+            !bed.screen.strip,
+            "{wide}: a step aside returns to the rows"
+        );
+        assert!(bed.fx.nav.is_none() && bed.fx.cmds.is_empty());
+    }
 }
 
 /// Assert against `audio_format` constants so a spelling change there reds this
@@ -2210,7 +2241,7 @@ fn palette_row_names_the_pick_and_opens_the_cards() {
     let mut fx = Outbox::default();
     s.act(RowId::Palette, None, &mut ctx, &mut fx);
     assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(ref b))
-        if matches!(**b, Screen::Palette(_))));
+        if matches!(**b, Screen::Style(_))));
 }
 
 /// Input lists Shortcuts right after Quick actions on every platform, and a press opens the
@@ -2255,8 +2286,8 @@ fn input_opens_the_shortcuts_page_on_every_platform() {
     }
 }
 
-/// The value names where a launch will land, not what the key holds: with no
-/// default host every setting resolves to the list, and the row must say so.
+/// The value names where a launch will land, not what the key holds: with no host stored every
+/// choice lands on Home, and the row must say so. The key of Home is the one of the old host list.
 #[test]
 fn the_start_in_row_cycles_and_names_the_host() {
     use pf_client_core::trust::{KnownHost, KnownHosts};
@@ -2273,11 +2304,11 @@ fn the_start_in_row_cycles_and_names_the_host() {
     };
     let value = |ctx: &Ctx| row_spec(RowId::StartIn, ctx, &[]).value.unwrap();
 
-    // The fresh default is the list by choice, so the row reads plainly, not as a fallback.
-    assert_eq!(value(&ctx), "Host list");
+    // The fresh default is Home by choice, so the row reads plainly, not as a fallback.
+    assert_eq!(value(&ctx), "Home");
     assert!(adjust(RowId::StartIn, 1, false, &mut ctx));
     assert_eq!(ctx.settings.start_in, "library");
-    assert_eq!(value(&ctx), "Host list (no default host)");
+    assert_eq!(value(&ctx), "Home (no host picked yet)");
     store.set_known_hosts(KnownHosts {
         hosts: vec![KnownHost {
             name: "Desk".into(),
@@ -2302,11 +2333,7 @@ fn the_start_in_row_cycles_and_names_the_host() {
     );
     assert!(adjust(RowId::StartIn, 1, true, &mut ctx));
     assert_eq!(ctx.settings.start_in, "hosts");
-    assert_eq!(
-        value(&ctx),
-        "Host list",
-        "a resolved default host does not dress up the list"
-    );
+    assert_eq!(value(&ctx), "Home", "a stored host does not dress up Home");
 }
 
 /// The phone's own motor and gyro: only a console that has the phone's screen offers them,
@@ -2330,64 +2357,6 @@ fn the_phone_rows_need_the_phones_screen() {
         ..ctx
     };
     assert!(phone_rows.iter().all(|id| row_applies(*id, &ctx)));
-}
-
-/// With Controller type set to Steam Controller 2 on an Apple TV, the switch it needs sits
-/// directly under that row, outside Advanced, and the type's hint names it while it is off.
-/// It stays once on. A Mac never offers the switch.
-#[test]
-fn the_steam_controller_switch_sits_under_its_type() {
-    let tv = crate::screens::Device {
-        platform: crate::platform::Platform::Apple,
-        tv: true,
-        ..crate::screens::Device::test()
-    };
-    let mut settings = Settings {
-        gamepad: "steamcontroller2".into(),
-        ..Settings::default()
-    };
-    set_extra_bool(&mut settings, device_keys::SC2, false);
-    let library = crate::library::LibraryShared::default();
-    let store = crate::store::SnapshotStore::new(settings.clone(), Vec::new());
-    let mut ctx = Ctx {
-        device: &tv,
-        store: &store,
-        ..Ctx::test(&mut settings, &library)
-    };
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    s.tab = tab_of(RowId::PadType);
-    let ids = s.row_ids(&ctx);
-    let at = ids.iter().position(|id| *id == RowId::PadType).unwrap();
-    assert_eq!(ids.get(at + 1), Some(&RowId::Sc2Passthrough), "{ids:?}");
-    assert_eq!(s.spec(RowId::Sc2Passthrough, &ids, &ctx).header, None);
-    let needed = pf_l10n::client::pad_sc2_capture_needed();
-    assert!(detail(RowId::PadType, &ctx).ends_with(needed));
-
-    assert!(adjust(RowId::Sc2Passthrough, 1, false, &mut ctx));
-    let ids = s.row_ids(&ctx);
-    assert_eq!(
-        ids.get(at + 1),
-        Some(&RowId::Sc2Passthrough),
-        "it stays once on"
-    );
-    assert!(!detail(RowId::PadType, &ctx).contains(needed));
-    assert!(!ids.contains(&RowId::AdvancedChanged), "{ids:?}");
-
-    ctx.settings.gamepad = "auto".into();
-    assert!(
-        !s.row_ids(&ctx).contains(&RowId::Sc2Passthrough),
-        "back in Advanced"
-    );
-
-    let mac = crate::screens::Device {
-        tv: false,
-        ..tv.clone()
-    };
-    let ctx = Ctx {
-        device: &mac,
-        ..ctx
-    };
-    assert!(!row_applies(RowId::Sc2Passthrough, &ctx));
 }
 
 /// An OS that answers takes the row's place; no answer puts the row back.
@@ -2646,62 +2615,31 @@ fn a_presets_hdr_yes_leaves_the_device_off() {
     ));
 }
 
-/// The sections stand where every strip has them, in every room.
-#[test]
-fn the_sections_stand_on_the_margin() {
-    use crate::view::kit::tests::tabs::{the_strip_stands, ROOMS};
-    let names = TABS.map(|t| t.0.name());
-    for (k, w, h) in ROOMS {
-        for (tab, strip) in (0..names.len()).flat_map(|t| [(t, true), (t, false)]) {
-            // A section with no rows has focus on its name.
-            if !strip && TABS[tab].1.is_empty() {
-                continue;
-            }
-            let screen = SettingsScreen {
-                tab,
-                strip,
-                ..SettingsScreen::with_presets(Vec::new())
-            };
-            let mut bed = Testbed::new(Hosted::of(screen), &[]);
-            (bed.k, bed.rect) = (k, Rect::from_ltrb(0.0, (88.0 * k as f32).round(), w, h));
-            let top = bed.rect.top;
-            the_strip_stands(bed, top, &names, (tab, strip, k == 2.0));
-        }
-    }
-}
-
 mod platforms;
+mod shots;
 
-/// Rows run on under the section strip and the explainer, on the shell's trays. Each tray
-/// reaches a run-up past its band; the top one only once rows lie under the strip, so the
-/// first row rests sharp.
+/// Where the screen is not wide, the words over the legend stand on the shell's tray, which reaches up
+/// over them.
 #[test]
-fn the_trays_run_up_into_the_rows_under_the_strip_and_the_explainer() {
-    let settings = Settings {
-        show_advanced: true,
-        ..Settings::default()
+fn the_words_over_the_legend_stand_on_the_shells_tray() {
+    let lead = crate::widgets::TRAY_LEAD as f32;
+    let words = |bed: &mut Bed| {
+        let all = bed.screen.tree().stand();
+        let mut all = all.into_iter().filter(|(_, id, ..)| id == "explainer");
+        all.next().map(|(_, _, rect, _)| rect)
     };
-    let mut bed = drawn(SettingsScreen::with_presets(Vec::new()), settings);
-    bed.surface = skia_safe::surfaces::raster_n32_premul((1280, 486)).unwrap();
-    bed.rect = Rect::from_ltrb(0.0, 88.0, 1280.0, 400.0);
-    bed.settle();
-    let (strip, lead) = (TAB_STRIP_H as f32, crate::widgets::TRAY_LEAD as f32);
-    let first = bed.with(|s, ctx, _| s.row_ids(ctx)[0]);
-    let top = bed.place(&format!("{first:?}")).top;
-    assert_eq!(
-        bed.screen.trays(),
-        (strip, FOOT_DETAIL_H as f32 + lead),
-        "at rest"
-    );
-    while !matches!(bed.go(MenuDir::Down), Some(MenuPulse::Boundary)) {}
-    bed.settle();
-    let scrolled = top - bed.place(&format!("{first:?}")).top;
-    assert!(scrolled > lead, "the section scrolls here");
-    assert_eq!(
-        bed.screen.trays().0,
-        strip + lead,
-        "rows lie under the strip"
-    );
+    for wide in [1280.0, 800.0, 390.0] {
+        let mut bed = drawn(at(RowId::Bitrate, Vec::new()), Settings::default());
+        bed.rect.right = wide;
+        bed.settle();
+        let (stand, tray) = (words(&mut bed).unwrap(), bed.screen.trays().1);
+        if wide == 1280.0 {
+            assert!(tray < 2.0 * lead, "they stand beside the rows: {tray}");
+            continue;
+        }
+        let top = bed.rect.bottom - tray;
+        assert!(top < stand.top, "{wide}: {top} and {stand:?}");
+    }
 }
 
 /// A hint that wraps takes the band it needs: the rows end above it, and its last line ends
@@ -2733,8 +2671,7 @@ fn a_wrapped_hint_grows_its_band() {
         w,
     );
     assert!(h > 40.0, "the hint wraps onto three lines or more: {h}");
-    let (_, tray) = bed.screen.trays();
-    let band_top = f64::from(rect.bottom - tray) + crate::widgets::TRAY_LEAD * k;
+    let band_top = f64::from(rect.bottom - bed.screen.peek().runs_on().over[1]);
     let last_line = band_top + 6.0 * k + h; // the detail stands 6 dp into its band
     assert!(
         last_line <= f64::from(rect.bottom),
@@ -2808,27 +2745,24 @@ fn the_update_rows_need_an_updater() {
     assert_eq!(s.row_ids(&ctx), [RowId::Version, RowId::Licenses]);
 }
 
-/// Through the rows and onto the strip, to other sections, a value on, and a field open and closed.
-/// The row under the strip and the words that grow move with the rest.
+/// Through the rows and onto the sections, to another one, a value on, and a field open and closed.
 #[test]
 fn it_moves_by_the_rules() {
     let start = |row| move || drawn(at(row, Vec::new()), Settings::default());
     let down: fn(&mut Bed) = |bed| _ = bed.go(MenuDir::Down);
     let up: fn(&mut Bed) = |bed| _ = bed.go(MenuDir::Up);
     let right: fn(&mut Bed) = |bed| _ = bed.go(MenuDir::Right);
-    let next: fn(&mut Bed) = |bed| _ = bed.pad(MenuEvent::JumpForward);
-    let last: fn(&mut Bed) = |bed| _ = bed.pad(MenuEvent::JumpBack);
     let back: fn(&mut Bed) = |bed| _ = bed.pad(MenuEvent::Back);
     let open: fn(&mut Bed) = |bed| _ = bed.pad(MenuEvent::Secondary);
     Testbed::walk(
         start(RowId::Resolution),
         120,
-        &[right, down, up, up, up, right, down, down],
+        &[right, down, up, up, back, down, right, down],
     );
     Testbed::walk(
         start(RowId::Bitrate),
         200,
-        &[down, down, down, next, next, down, last],
+        &[down, down, back, down, down, up, right],
     );
     for ms in [50, 100, 200, 300] {
         let field = [open, right, back, down, open, back];

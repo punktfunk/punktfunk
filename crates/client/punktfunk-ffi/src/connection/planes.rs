@@ -341,6 +341,23 @@ pub unsafe extern "C" fn punktfunk_connection_request_audio(
     with_conn!(c => { status_of(c.inner.request_audio(wanted)) })
 }
 
+/// Stop the video (`true`) while nobody sees it, such as with the app in the background, or start
+/// it again (`false`). Sound, input and the session go on, and the host encodes no screen. No
+/// access unit comes in a pause, and none of the queued ones is left. The first after it is a
+/// keyframe, so ask for the video again when the decoder is ready for it. The same call twice is
+/// one. `Unsupported` for a host that can't pause: it sends on, and you drop its frames.
+///
+/// # Safety
+/// `c` is a valid connection handle. Callable from any thread.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_set_video_paused(
+    c: *mut PunktfunkConnection,
+    paused: bool,
+) -> PunktfunkStatus {
+    with_conn!(c => { status_of(c.inner.set_video_paused(paused)) })
+}
+
 /// Mute this client's own speakers. Local only: the host keeps encoding and a session joined
 /// to the same display keeps hearing the game. Audio keeps arriving and decoding — zero only
 /// what you queue for the device — so unmute lands in step instead of re-syncing. Does not

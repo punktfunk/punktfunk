@@ -97,14 +97,14 @@ In Moonlight, lower the bitrate in Moonlight's own settings.
 
 If the stutter comes back at regular intervals, look at
 [Wi-Fi scans](#the-stream-stutters-for-a-few-seconds-every-few-minutes),
-[ProMotion on a MacBook](#the-stream-stutters-on-a-macbook-with-promotion) and
-[repeated freezes from a Windows host](#the-picture-freezes-for-a-moment-over-and-over-windows).
+[ProMotion on a MacBook](#the-stream-stutters-on-a-macbook-with-promotion),
+[repeated freezes from a Windows host](#the-picture-freezes-for-a-moment-over-and-over-windows) and
+[a Windows host that refuses part of the stream](#windows-refuses-part-of-the-stream).
 
 ### The picture is blocky, or the bitrate stays low
 
-With **Bitrate** on **Automatic**, a stream starts at 20 Mbps and climbs as far as the network
-carries it. It never goes below 2 Mbps. A menu or a paused game needs little data, so a low `bitrate`
-there is normal.
+With **Bitrate** on **Automatic**, the bitrate follows what the network, the host and your device can
+handle. A menu or a paused game needs little data, so a low `bitrate` there is normal.
 
 To see what holds it back, turn on **Advanced statistics** in the app's settings and set **Statistics
 overlay** to **Detailed**. Both are under **General**; the first one needs **Show advanced**. Then
@@ -112,13 +112,13 @@ read the line below the columns:
 
 | The overlay says | Cause | What helps |
 |---|---|---|
-| `bitrate lowered: packet loss` or `decode repairs` | The network loses data | Use a cable or 5 GHz Wi-Fi |
-| `bitrate lowered: network delay` | Something else fills the network | Pause downloads and uploads, also on other devices |
-| `bitrate lowered: slow decoding` | Your device can't keep up | Lower **Resolution** or **Refresh rate**, or try another **Video codec** |
-| `bitrate lowered: slow host encoding` | The host's graphics card is busy | Close recorders, and stop streams you don't need |
+| `the link loses 2% of its packets`, `bitrate lowered: packet loss` or `decode repairs` | The network loses data | Use a cable or 5 GHz Wi-Fi |
+| `the link is falling behind` or `bitrate lowered: network delay` | Something else fills the network | Pause downloads and uploads, also on other devices |
+| `the decoder is slower than the refresh rate` or `bitrate lowered: slow decoding` | Your device can't keep up | Lower **Resolution** or **Refresh rate**, or try another **Video codec** |
+| `the encoder is slower than the refresh rate`, `the host is sending late` or `bitrate lowered: slow host encoding` | The host's graphics card is busy | Close recorders, and stop streams you don't need |
 
-`N loss repairs/min` counts how often the picture had to be repaired. If it keeps climbing, the
-network is the problem. [Advanced statistics](/docs/stats-advanced) explains every other line.
+The lines with `bitrate lowered` come from an older app or host. `N loss repairs/min` counts how often
+the picture had to be repaired. If it keeps climbing, the network is the problem. [Advanced statistics](/docs/stats-advanced) explains every other line.
 
 Also check:
 
@@ -164,10 +164,15 @@ finishes.** This happens on a Steam Deck or Linux device that knows your Wi-Fi t
 access point, such as a mesh system. The device then looks for a better access point every five
 minutes, and gets no pictures while it looks.
 
-- In the app's settings under **General**, turn on **Stay on one Wi-Fi access point**. The
-  controller interface also offers this after such a stream. Starting a stream then takes about eight
-  seconds longer.
+The app stops this after the first time: it keeps the device on its access point, which costs one more
+second. The next scan can come only after the device connects to Wi-Fi again, for example after sleep.
+
+- To avoid the first one too, turn on **Stay on one Wi-Fi access point** in the app's settings under
+  **General**. Starting a stream then takes up to eight seconds longer.
 - Or use a cable.
+
+If it keeps coming back every few minutes, the app couldn't stop it by itself, or you chose **Not now**
+when it asked. Turn the setting on.
 
 If the setting is missing on your device, see
 [Stay on one Wi-Fi access point](/docs/client-settings#stay-on-one-wi-fi-access-point).
@@ -211,6 +216,25 @@ the line names the cause:
   2. Close SteelSeries GG and SignalRGB, which ask every display for its state.
   3. Set another **Refresh rate** in the app.
 
+### Every device stutters every few minutes (Windows) [#windows-refuses-part-of-the-stream]
+
+`lost` rises on every device, also on one with a cable, and a lower bitrate only makes it rarer. In
+the web console, the health check **Outgoing packets** says that Windows refused to send part of a
+stream. Windows slows network traffic down while sound plays, which can cause this.
+
+1. On the host, open PowerShell with **Run as administrator** and turn the throttling off:
+
+   ```powershell
+   reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" /v NetworkThrottlingIndex /t REG_DWORD /d 0xffffffff /f
+   ```
+
+2. Restart the host computer.
+
+If the check warns again, update the network adapter's driver, or lower **Bitrate** in the app.
+
+The setting applies to all of Windows. To go back to the default, run the same command with `/d 10`
+and restart.
+
 ## Messages from the app
 
 ### The app says why the stream didn't start
@@ -227,9 +251,9 @@ the line names the cause:
 | The host is set to stream the monitor “…”, but finds no monitors at all. | Turn that setting off on **Displays**: [Stream a real monitor](/docs/stream-a-monitor) |
 | The host isn't allowed to record its screen. | Allow it: [Black screen from a Mac host](#black-screen-from-a-mac-host) |
 
-niri, Umbriel and mango have their own messages: [niri](/docs/niri#troubleshooting),
-[Umbriel](/docs/umbriel#troubleshooting), [mango](/docs/mango#troubleshooting). If the app
-can't reach the host or isn't let in, see [Connecting and pairing](/docs/troubleshooting-connect).
+niri, Umbriel, mango and Aqueous have their own messages: [niri](/docs/niri#troubleshooting),
+[Umbriel](/docs/umbriel#troubleshooting), [mango](/docs/mango#troubleshooting),
+[Aqueous](/docs/aqueous#troubleshooting). If the app can't reach the host or isn't let in, see [Connecting and pairing](/docs/troubleshooting-connect).
 
 ### "The host accepted the connection but couldn't start the stream"
 

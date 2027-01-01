@@ -350,6 +350,7 @@ mod imp {
         client.register_hot_thread();
         let mut hint: Option<crate::adpf::HintSession> = None;
         let mut hint_tried = false;
+        crate::session::resume_video(client, shutdown);
 
         while !shutdown.load(Ordering::Relaxed) {
             // Live mode switch (`NativeClient::request_mode`, or the host's own resize): the
@@ -357,6 +358,12 @@ mod imp {
             // dimension-independent and stay; the swapchain follows the view, not the stream
             // ([`Present::follow`]).
             let now_mode = client.mode();
+            if now_mode.millihz() != mode.millihz() {
+                present.follow_rate(now_mode.millihz() as f32 / 1000.0);
+                // The hint session's target is one frame at the rate it opened at.
+                hint = None;
+                hint_tried = false;
+            }
             if now_mode.width != mode.width || now_mode.height != mode.height {
                 log::info!(
                     "pyro: mode {}x{} -> {}x{}, rebuilding the decoder",
@@ -368,11 +375,11 @@ mod imp {
                 // Drop first: the old decoder's plane ring is freed before the new one
                 // allocates, which matters on a 4 GB TV box at 4K.
                 drop(decoder);
-                mode = now_mode;
-                decoder = open_decoder(client, &dev, mode, &format)?;
+                decoder = open_decoder(client, &dev, now_mode, &format)?;
                 lent = read_in_place(client, &mut decoder, &dev, lent);
                 split = SplitWindow::default();
             }
+            mode = now_mode;
 
             let frame = match client.next_frame(Duration::from_millis(5)) {
                 Ok(f) => f,

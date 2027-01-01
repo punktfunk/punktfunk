@@ -254,6 +254,13 @@ impl<'d> Present<'d> {
         Ok(())
     }
 
+    /// The stream now runs at `hz`. A swapchain's window takes its vote from Kotlin.
+    pub(super) fn follow_rate(&mut self, hz: f32) {
+        if let Some(asc) = &mut self.asc {
+            asc.frame_rate = hz;
+        }
+    }
+
     /// The size the swapchain should have ([`pyro_ring::target_extent`]).
     fn target_extent(&self, caps: &vk::SurfaceCapabilitiesKHR) -> vk::Extent2D {
         let wh = |e: vk::Extent2D| (e.width, e.height);

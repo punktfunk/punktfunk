@@ -32,7 +32,7 @@ use crate::rfi::{
     plan_frame, FramePlan, FrameRef, MidWave, Pending, Recovery, RecoveryPolicy, Wave,
 };
 use crate::unspent::Unspent;
-use crate::{Codec, EncodedFrame, Encoder, EncoderCaps};
+use crate::{Codec, EncodedFrame, Encoder, EncoderApi, EncoderCaps, MinQp};
 use anyhow::{bail, ensure, Context, Result};
 use ash::vk;
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
@@ -96,6 +96,9 @@ const CSC_FULL_RANGE_SPEC_ID: u32 = 0;
 /// HEVC 17, AV1 9). Also the RFI recovery window. An H.264 stream uses the first
 /// [`level::h264`] of them.
 const DPB_SLOTS: u32 = 8;
+/// The slots an [`OpenSpec::single_reference`] session uses: its one reference and the picture
+/// being coded, which trade places.
+const ONE_REFERENCE_SLOTS: u32 = 2;
 /// The side of H.264's macroblock: the unit of its coded size, its slices and its wave's stripes.
 const MB: u32 = 16;
 /// In-flight captures with GPU work outstanding. 2 overlaps CSC+encode with the next capture;
@@ -462,6 +465,8 @@ struct EncodeCaps {
     /// ([`slice_cut`]). Not for AV1.
     max_slices: u32,
     slices_unaligned: bool,
+    /// The least and the most QP of the driver's H.264 or HEVC rate control. Not for AV1.
+    qp_range: (i32, i32),
     /// The driver codes H.264's 8×8 transform.
     h264_transform_8x8: bool,
     /// HEVC CTB and largest transform, log2 ([`h265_block_log2`]).
@@ -529,18 +534,20 @@ unsafe fn query_encode_caps(
         rate_controlled(caps.encode.rate_control_modes),
         "encode without a bitrate mode: the driver has neither CBR nor VBR"
     );
-    let (max_level, (max_slices, slices_unaligned)) = match codec {
+    let (max_level, (max_slices, slices_unaligned), qp_range) = match codec {
         Codec::H264 => (
             caps.h264.max_level_idc,
             (
                 caps.h264.max_slice_count,
                 (caps.h264.flags).contains(H264Cap::ROW_UNALIGNED_SLICE),
             ),
+            (caps.h264.min_qp, caps.h264.max_qp),
         ),
-        Codec::Av1 => (caps.av1.max_level, (0, false)),
+        Codec::Av1 => (caps.av1.max_level, (0, false), (0, 0)),
         Codec::H265 | Codec::PyroWave => (
             caps.h265.max_level_idc,
             h265_slice_limits(caps.h265.max_slice_segment_count, caps.h265.flags),
+            (caps.h265.min_qp, caps.h265.max_qp),
         ),
     };
     Ok(EncodeCaps {
@@ -556,6 +563,7 @@ unsafe fn query_encode_caps(
         max_level,
         max_slices,
         slices_unaligned,
+        qp_range,
         h264_transform_8x8: (caps.h264.std_syntax_flags)
             .contains(vk::VideoEncodeH264StdFlagsKHR::TRANSFORM_8X8_MODE_FLAG_SET),
         h265_blocks: h265_block_log2(caps.h265.ctb_sizes, caps.h265.transform_block_sizes),
@@ -1243,9 +1251,10 @@ impl RefSlots {
 
     /// File the picture submitted as frame `wire` in `slot`. A frame that leaves the chain (an
     /// IDR, an anchor, a confirmed reference) is whole, and so is the close of a wave begun
-    /// since the distrust. Any other frame is worth what the chain before it is.
+    /// since the distrust. Any other frame is worth what the chain before it is. In a session of
+    /// [`ONE_REFERENCE_SLOTS`] the client drops the picture before this one, so its slot empties.
     fn store(&mut self, plan: &FramePlan, slot: usize, wire: i64, poc: i32) {
-        if plan.refs == FrameRef::Idr {
+        if plan.refs == FrameRef::Idr || self.wire.len() == ONE_REFERENCE_SLOTS as usize {
             self.wire.fill(-1);
             self.poc.fill(-1);
         }
@@ -1507,8 +1516,19 @@ struct OpenSpec {
     src_rgb_fmt: vk::Format,
     /// Slices per picture the client asked for. AV1 has none.
     slices: u32,
+    /// H.264 and HEVC state one reference picture and keep no older one to recover from. AV1
+    /// states no count, and names an older picture only to answer a loss.
+    single_reference: bool,
+    /// The minimum QP asked for ([`VulkanVideoEncoder::least_qp`]).
+    min_qp: MinQp,
     /// The env knobs the session opened with.
     knobs: Knobs,
+}
+
+/// `min_qp` inside the `(least, most)` QP the driver's rate control takes. `None` leaves the
+/// driver its own minimum: none asked, or a driver that reports no range.
+fn min_qp_in(min_qp: u8, (least, most): (i32, i32)) -> Option<i32> {
+    (min_qp > 0 && least <= most).then(|| i32::from(min_qp).clamp(least, most))
 }
 
 pub struct VulkanVideoEncoder {
@@ -1636,6 +1656,10 @@ pub struct VulkanVideoEncoder {
     /// H.264 wave pictures are coded without the deblocking filter. RADV repaints no overlap rows
     /// for it, so the filter would smear the dirty rows over the edge of the clean ones.
     wave_unfiltered: bool,
+    /// The session GPU's PCI vendor.
+    vendor_id: u32,
+    /// The QP bounds the driver takes ([`Self::least_qp`]).
+    qp_range: (i32, i32),
     /// The AV1 frame size the bitstream states ([`av1_coded_frame`]). Unused for the others.
     av1_frame: vk::Extent2D,
     /// AV1 tile columns and rows ([`record::av1_tile_layout`]). Unused for the others.
@@ -1695,6 +1719,7 @@ impl VulkanVideoEncoder {
         // The session's range. A producer's NV12 or P010 arrives at it from capture's pod.
         full_range: bool,
         slices: u32,
+        single_reference: bool,
         knobs: &Knobs,
     ) -> Result<Self> {
         // A producer's own planar picture: NV12 at eight bits, P010 at ten.
@@ -1737,6 +1762,8 @@ impl VulkanVideoEncoder {
             full_range,
             src_rgb_fmt,
             slices,
+            single_reference: single_reference && codec != Codec::Av1,
+            min_qp: MinQp::Off,
             knobs: knobs.clone(),
         })?;
         enc.cursor_switch = cursor_blend
@@ -1744,6 +1771,24 @@ impl VulkanVideoEncoder {
             && knobs.vulkan_rgb_direct != Some(false)
             && enc.rgb_capable;
         Ok(enc)
+    }
+
+    /// The session's minimum QP. Call before the first frame. A session this one builds later
+    /// takes the same.
+    pub fn set_min_qp(&mut self, min_qp: MinQp) {
+        self.spec.min_qp = min_qp;
+    }
+
+    /// The minimum QP of this session's rate control ([`min_qp_in`]). CBR takes none: it fills
+    /// what a small frame leaves.
+    pub fn least_qp(&self) -> Option<i32> {
+        if self.rc_mode == vk::VideoEncodeRateControlModeFlagsKHR::CBR {
+            return None;
+        }
+        let (spec, depth) = (&self.spec, if self.spec.ten_bit { 10 } else { 8 });
+        let (api, vendor) = (EncoderApi::Vulkan, self.vendor_id);
+        let qp = (spec.min_qp).limit(api, vendor, spec.codec, depth, spec.is_hdr);
+        min_qp_in(qp, self.qp_range)
     }
 
     /// This session's spec for one on the EFC (`want_rgb`) or the CSC, at the rate it runs now.
@@ -1811,6 +1856,8 @@ impl VulkanVideoEncoder {
                 vk::Format::B8G8R8A8_UNORM
             },
             slices: tests::smoke_slices(),
+            single_reference: false,
+            min_qp: MinQp::Off,
             knobs: Knobs::from_env(),
         })
     }
@@ -1841,6 +1888,7 @@ impl VulkanVideoEncoder {
             is_hdr,
             full_range,
             src_rgb_fmt,
+            single_reference,
             ..
         } = spec;
         // H.264 and HEVC crop the coded size in the SPS; AV1 signals the crop via render_size.
@@ -1954,6 +2002,7 @@ impl VulkanVideoEncoder {
             max_level,
             max_slices,
             slices_unaligned,
+            qp_range,
             h264_transform_8x8,
             h265_blocks,
             av1_superblock128,
@@ -2148,10 +2197,20 @@ impl VulkanVideoEncoder {
             height: h,
             fps,
         };
-        let mut ref_slots = DPB_SLOTS;
+        let mut ref_slots = if single_reference {
+            ONE_REFERENCE_SLOTS
+        } else {
+            DPB_SLOTS
+        };
         let (params, header, frame_prefix) = if codec == Codec::H264 {
             let (level_idc, slots) = level::h264(stream, max_level);
-            ref_slots = slots;
+            // One picture more than the slots: the placeholder a decoder files for a lost one.
+            let mut references = slots + 1;
+            if single_reference {
+                references = 1;
+            } else {
+                ref_slots = slots;
+            }
             let (p, hdr) = build_parameters_h264(
                 &device,
                 &vq_dev,
@@ -2160,7 +2219,7 @@ impl VulkanVideoEncoder {
                 (w, h),
                 (rw, rh),
                 level_idc,
-                slots,
+                references,
                 h264_transform_8x8,
                 quality_level,
                 full_range,
@@ -2196,6 +2255,7 @@ impl VulkanVideoEncoder {
                 rw,
                 rh,
                 level::h265(stream, DPB_SLOTS, max_level),
+                ref_slots,
                 h265_blocks,
                 quality_level,
                 ten_bit,
@@ -2253,10 +2313,10 @@ impl VulkanVideoEncoder {
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_IMAGE)
                 .descriptor_count(2 * nframes as u32),
-            // Binding 4: a LINEAR source's words.
+            // Binding 4 (a LINEAR source's words) + binding 5 (the decode tables) per set.
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(nframes as u32),
+                .descriptor_count(2 * nframes as u32),
         ];
         let csc_pool = device.create_descriptor_pool(
             &vk::DescriptorPoolCreateInfo::default()
@@ -2400,6 +2460,8 @@ impl VulkanVideoEncoder {
             height: h,
             slices,
             wave_unfiltered: radv && codec == Codec::H264,
+            vendor_id,
+            qp_range,
             av1_frame,
             av1_tiles: record::av1_tile_layout(av1_frame, av1_superblock128),
             av1_min_q: if nvidia && ten_bit { 8 } else { 1 },
@@ -3130,7 +3192,7 @@ impl Encoder for VulkanVideoEncoder {
 
     fn caps(&self) -> EncoderCaps {
         EncoderCaps {
-            supports_rfi: true,
+            supports_rfi: !self.spec.single_reference,
             // Only CSC composites (`CursorPlane::prep`); a switching session reaches it on the first
             // cursor. Native NV12 has no blend.
             blends_cursor: (self.rgb.is_none() || self.cursor_switch) && !self.spec.native_nv12,
@@ -3323,6 +3385,7 @@ impl Encoder for VulkanVideoEncoder {
                 &self.mem_props,
                 rect,
                 (self.spec.width, self.spec.height),
+                self.spec.is_hdr,
                 self.frames.len(),
             )?
         });

@@ -32,7 +32,7 @@ pub struct Media {
 pub struct MediaPipeline {
     video_thread: std::thread::JoinHandle<()>,
     audio_thread: std::thread::JoinHandle<()>,
-    /// The pads' voice coils, where the platform has them.
+    /// The pads' voice coils and speakers, where the platform has them.
     haptics_thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -79,9 +79,10 @@ impl MediaPipeline {
                 return Err(e);
             }
         };
-        // Haptics are an extra: a thread that won't start leaves the motors' rumble.
-        let haptics_thread = media.audio.haptics().then(|| {
-            crate::session::haptics::spawn(client.clone(), media.audio.clone(), stop.clone())
+        // A pad's sound is an extra: a thread that won't start leaves the motors' rumble.
+        let caps = params.pad_audio_caps;
+        let haptics_thread = (caps != 0).then(|| {
+            crate::session::haptics::spawn(client.clone(), media.audio.clone(), caps, stop.clone())
                 .map_err(|e| tracing::warn!("haptics: {e:#}"))
                 .ok()
         });
@@ -161,7 +162,7 @@ impl Opener {
 
 /// The decoder's view of the stream's live format.
 fn spec_of(client: &NativeClient, smoothing: usize) -> StreamSpec {
-    let (mode, format) = (client.mode(), client.video_format());
+    let (mode, format) = (client.picture_mode(), client.video_format());
     StreamSpec {
         codec: format.codec,
         width: mode.width,
@@ -210,7 +211,7 @@ fn spawn_video_thread(
     present_priority: pf_client_core::trust::PresentPriority,
 ) -> Result<std::thread::JoinHandle<()>> {
     let cfg = SinkConfig {
-        mode: client.mode(),
+        mode: client.picture_mode(),
         report_decode_latency: client.wants_decode_latency(),
         present_priority,
     };

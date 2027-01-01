@@ -201,6 +201,7 @@ async fn admit_session(
         })?;
         let (key, alg) = verify(&auth, &nonce, serving)?;
         if serving.plane.pairing.refuses(Some(alg)) {
+            serving.plane.pairing.note_refused(&hex::encode(key));
             return Err(rejected(RejectReason::IdentityRequired));
         }
         // The session is keyed by the record's name, whichever key of the device signed. A key
@@ -374,7 +375,7 @@ mod tests {
     use punktfunk_core::quic::v2::hello::ClientHello;
     use punktfunk_core::quic::v2::msg::V2Message;
     use punktfunk_core::quic::{Hello, Refused};
-    use rcgen::{KeyPair, PublicKeyData as _, SigningKey as _, PKCS_ECDSA_P256_SHA256};
+    use rcgen::{KeyPair, PublicKeyData as _, SigningKey as _, PKCS_ECDSA_P384_SHA384};
 
     fn store(tag: &str) -> Arc<crate::native_pairing::NativePairing> {
         let path = crate::test_support::scratch().join(format!("pf-wt-auth-{tag}.json"));
@@ -411,7 +412,7 @@ mod tests {
     #[test]
     fn a_device_proves_its_key_over_this_nonce_on_this_channel() {
         let s = serving(store("verify"));
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let nonce = [0x77u8; 32];
         let auth = respond(&key, &s.cert_hash, &nonce);
         assert_eq!(
@@ -419,7 +420,7 @@ mod tests {
             (sha256(&key.subject_public_key_info()), KeyAlgorithm::P256),
             "the session is keyed by the device fingerprint"
         );
-        for alg in [&rcgen::PKCS_ECDSA_P384_SHA384, &rcgen::PKCS_ML_DSA_87] {
+        for alg in [&PKCS_ECDSA_P384_SHA384, &rcgen::PKCS_ML_DSA_87] {
             let key = KeyPair::generate_for(alg).unwrap();
             let auth = respond(&key, &s.cert_hash, &nonce);
             let (fp, _) = verify(&auth, &nonce, &s).unwrap();
@@ -435,7 +436,7 @@ mod tests {
         );
 
         // Another key's signature proves that key, never this one's fingerprint.
-        let other = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let other = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut claimed = respond(&other, &s.cert_hash, &nonce);
         claimed.device_key = auth.device_key.clone();
         assert!(verify(&claimed, &nonce, &s).is_err());
@@ -483,6 +484,7 @@ mod tests {
             rollover: None,
             vr: None,
             stamp_error_us: None,
+            take_over: false,
             hello,
             client_label: None,
             abr_features: 0,
@@ -609,15 +611,19 @@ mod tests {
     /// One `PairRequest` over loopback WebTransport, by `relay`; returns the refusal's close
     /// code. Pairing is never armed here, so an answered attempt reads "not armed".
     async fn pair_over_loopback(s: &Serving, relay: Relay) -> u32 {
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-        let req = PairRequest {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        send_pair_request(s, relay, unsigned(&key)).await
+    }
+
+    /// A pairing request for `key` with no signature by it.
+    fn unsigned(key: &KeyPair) -> PairRequest {
+        PairRequest {
             name: "Safari on Mac".into(),
             spake_a: vec![0; 33],
             device_key: key.subject_public_key_info(),
             rollover: None,
             device_sig: Vec::new(),
-        };
-        send_pair_request(s, relay, req).await
+        }
     }
 
     /// [`pair_over_loopback`] for a request the test built.
@@ -670,7 +676,7 @@ mod tests {
     async fn only_a_signed_request_pairs_a_browser_again() {
         use punktfunk_core::reject::{PAIR_DENIED_CLOSE_CODE, PAIR_NOT_ARMED_CLOSE_CODE};
         let np = store("repair");
-        let victim = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let victim = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let name = hex::encode(sha256(&victim.subject_public_key_info()));
         np.add("Enrico's browser", &name).unwrap();
         // A fresh serving per attempt: each has its own pairing clock.
@@ -693,7 +699,7 @@ mod tests {
 
         let too_old = RejectReason::WireVersionMismatch.close_code();
         assert_eq!(attempt(request("Squat", Vec::new())).await, too_old);
-        let other = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let other = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let forged = request("Squat", sign(&other, "Squat"));
         assert_eq!(attempt(forged).await, PAIR_DENIED_CLOSE_CODE);
         let renamed = request("Squat", sign(&victim, "Enrico's browser"));
@@ -713,11 +719,12 @@ mod tests {
     #[tokio::test]
     async fn a_p256_key_is_not_paired_once_p256_is_refused() {
         let np = store("refused-pair");
-        np.refuse_p256();
         let s = serving(np);
         let too_old = RejectReason::WireVersionMismatch.close_code();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         for _ in 0..2 {
-            assert_eq!(pair_over_loopback(&s, Relay::Unnamed).await, too_old);
+            let refused = send_pair_request(&s, Relay::Unnamed, unsigned(&key)).await;
+            assert_eq!(refused, too_old);
         }
     }
 
@@ -727,7 +734,7 @@ mod tests {
     async fn an_admitted_browser_is_keyed_by_its_device() {
         let np = store("keyed");
         let s = serving(np.clone());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let fp = sha256(&key.subject_public_key_info());
         np.add("Enrico's browser", &hex::encode(fp)).unwrap();
 
@@ -738,14 +745,35 @@ mod tests {
         assert!(admitted.knock.is_none(), "a paired device streams at once");
     }
 
+    /// A page server is one address for every browser behind it. A browser is on the path of
+    /// the visitor the page server names, and one it names nobody for stays at its address.
+    #[tokio::test]
+    async fn a_relayed_browser_is_on_the_path_of_its_visitor() {
+        let s = serving(store("visitor-path"));
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let first = hello("Safari on Mac", None);
+        let visitor: std::net::IpAddr = "198.51.100.7".parse().unwrap();
+        for (relay, named) in [
+            (Relay::For(visitor), Some(visitor)),
+            (Relay::Unnamed, None),
+            (Relay::Direct, None),
+        ] {
+            let via = crate::webtransport::via(relay, None, &s);
+            let (_browser, _rx, admitted) = admit_over_loopback(&s, &key, &first, via).await;
+            let link = admitted.link;
+            let peer = link.remote_address().ip();
+            assert_eq!(link.path_ip(), named.unwrap_or(peer), "{relay:?}");
+        }
+    }
+
     /// A browser that registered a P-384 key is still its record when that key signs, and the
     /// signature makes it the record's pin.
     #[tokio::test]
     async fn a_browser_on_its_next_key_is_keyed_by_its_record() {
         let np = store("next-key");
         let s = serving(np.clone());
-        let old = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-        let next = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let old = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let next = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let name = sha256(&old.subject_public_key_info());
         let next_fp = sha256(&next.subject_public_key_info());
         np.add("Enrico's browser", &hex::encode(name)).unwrap();
@@ -760,15 +788,14 @@ mod tests {
         assert_eq!(record.key_algorithm.as_deref(), Some("p384"));
     }
 
-    /// Once P-256 is refused (1.0.0), a browser that signs in with a P-256 key is refused with
-    /// the code that says to pair. One on a P-384 key is admitted.
+    /// A browser that signs in with a P-256 key is refused with the code that says to pair. One
+    /// on a P-384 key is admitted.
     #[tokio::test]
     async fn a_refused_p256_browser_key_is_told_to_pair() {
         use punktfunk_core::quic::v2::{io, msg};
         let np = store("refuse-p256");
-        np.refuse_p256();
         let s = serving(np.clone());
-        let old = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let old = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let first = hello("Safari on Mac", None);
         let (server, dial) = loopback();
         let browser = async {
@@ -791,7 +818,7 @@ mod tests {
         let code = tokio::join!(browser, host).1;
         assert_eq!(code, RejectReason::IdentityRequired.close_code());
 
-        let next = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let next = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let (_browser, _rx, admitted) = admit_over_loopback(&s, &next, &first, Via::DIRECT).await;
         assert!(admitted.link.is_web());
     }
@@ -873,7 +900,7 @@ mod tests {
         use crate::native_pairing::{ApproveOutcome, KnockSource};
         let np = store("evil-page");
         let s = serving(np.clone());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         let via = crate::webtransport::via(Relay::Direct, Some("https://evil.example".into()), &s);
         let first = hello("Chrome on Mac", None);
@@ -923,7 +950,7 @@ mod tests {
     async fn a_paired_session_fills_in_a_missing_origin() {
         let np = store("fill-origin");
         let s = serving(np.clone());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         np.add("Enrico's browser", &fp_hex).unwrap();
         let page = |origin: &str| Via {
@@ -993,7 +1020,7 @@ mod tests {
     async fn an_unpaired_browser_knocks_and_approval_admits_it() {
         let np = store("knock");
         let s = serving(np.clone());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         let first = hello("Safari on Mac", None);
         let (_browser, _rx, admitted) = admit_over_loopback(&s, &key, &first, Via::DIRECT).await;
@@ -1038,7 +1065,7 @@ mod tests {
     async fn a_parked_knock_holds_its_unadmitted_slot() {
         let np = store("parked-slot");
         let s = Arc::new(serving(np.clone()));
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         let pool = Arc::new(super::super::Unadmitted::default());
         let (server, dial) = loopback();
@@ -1078,7 +1105,7 @@ mod tests {
     /// title rather than leaving it running.
     #[tokio::test]
     async fn a_browser_link_reports_the_close_code() {
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let s = serving(store("closed"));
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         s.plane.pairing.add("Enrico's browser", &fp_hex).unwrap();
@@ -1102,7 +1129,7 @@ mod tests {
         use punktfunk_core::quic::{Refused, GRANT_ALL, GRANT_LAUNCH};
         let np = store("pf2-refused");
         let s = serving(np.clone());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let no_launch = crate::native_pairing::Access {
             grants: GRANT_ALL & !GRANT_LAUNCH,
             expires_unix: None,
@@ -1157,20 +1184,21 @@ mod tests {
         serving: Arc<Serving>,
         key: KeyPair,
         sup: Arc<crate::native::unlock::fake::Fake>,
-        /// The supervisor answers for the browser, for Jane's profile and for its seat's plane.
+        /// The supervisor answers for the browser and for Jane's profile, and the seat's host for
+        /// its status and its browser plane.
         _armed: Vec<Box<dyn std::any::Any>>,
     }
 
     type Answer = fn(&Command) -> Result<CommandResult, ApiError>;
 
     /// `profile` is the id Jane's profile has here, unique to the test: the fake supervisor is
-    /// armed under it. `listed` is whether the supervisor lists the seat. The seat's browser
-    /// plane answers from the second time it is asked on.
+    /// armed under it. `listed` is whether the supervisor lists the seat. The seat's host says that
+    /// nobody streams there. Its browser plane answers from the second time it is asked on.
     fn one_seat(profile: &str, own_account: bool, listed: bool, answer: Answer) -> OneSeat {
         use crate::native::unlock::fake::{self, Fake};
         let np = store(profile);
         let mut s = serving(np.clone());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         np.add("Jane's browser", &fp_hex).unwrap();
         let seat_id = hex::encode(&sha256(profile.as_bytes())[..16]);
@@ -1196,6 +1224,9 @@ mod tests {
             let nth = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             (nth > 0).then(|| serde_json::json!({"port": 9784, "cert_hash_sha256": PLANE}))
         });
+        let host = crate::seats::placement::plane_fake::arm_host(&seat_id, |_| {
+            Some(serde_json::json!({"sessions": [], "controllers": []}))
+        });
         OneSeat {
             serving: Arc::new(s),
             key,
@@ -1203,6 +1234,7 @@ mod tests {
                 Box::new(fake::arm(&fp_hex, sup.clone())),
                 Box::new(fake::arm(profile, sup.clone())),
                 Box::new(plane),
+                Box::new(host),
             ],
             sup,
         }
@@ -1465,7 +1497,7 @@ mod tests {
         use std::time::Duration;
 
         let seat = fake::person(&"d0d0".repeat(8), 9780); // browser_port = 9784
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let s = serving(store("await-plane"));
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         s.plane.pairing.add("Browser", &fp_hex).unwrap();
@@ -1608,7 +1640,7 @@ mod tests {
     #[tokio::test]
     async fn a_redirect_reaches_the_client_before_the_server_hello() {
         use punktfunk_core::quic::v2::msg::{Redirect, V2Message};
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let s = serving(store("redirect"));
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         s.plane.pairing.add("Enrico's browser", &fp_hex).unwrap();
@@ -1637,5 +1669,288 @@ mod tests {
         let (sent, got) = tokio::join!(host, read);
         sent.unwrap();
         assert_eq!(got, to);
+    }
+
+    /// A live browser session with clipboard configured as `files` advertises `HOST_CAP_CLIPBOARD`
+    /// without `FEATURE_FILES`, answers `ClipControl` with text-only policy (`CLIP_POLICY_TEXT`),
+    /// and declines a bi-stream fetch cleanly when no display backend exists.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_browser_session_advertises_text_clipboard_and_declines_fetches() {
+        const CHILD: &str = "PF_TEST_WEB_CLIPBOARD_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let test = "webtransport::session::tests::a_browser_session_advertises_text_clipboard_and_declines_fetches";
+            let mut child =
+                std::process::Command::new(std::env::current_exe().expect("this test binary"));
+            child.args(["--exact", test, "--nocapture"]);
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("PUNKTFUNK_") {
+                    child.env_remove(key);
+                }
+            }
+            let out = child
+                .env(CHILD, "1")
+                .env("PUNKTFUNK_CLIPBOARD", "files")
+                .output()
+                .expect("run the child");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{stdout}{stderr}");
+            assert!(stdout.contains("1 passed"), "no test ran: {stdout}");
+            return;
+        }
+
+        use punktfunk_core::quic::v2::hello::{Ready, ServerHello};
+        use punktfunk_core::quic::v2::msg::V2Message;
+        use punktfunk_core::quic::v2::registry::FEATURE_FILES;
+        use punktfunk_core::quic::{
+            clipstream, ClipControl, ClipFetch, ClipState, CLIP_FETCH_UNAVAILABLE,
+            CLIP_FILE_INDEX_NONE, CLIP_FLAG_FILES, CLIP_POLICY_TEXT,
+            CLIP_REASON_BACKEND_UNAVAILABLE, HOST_CAP_CLIPBOARD, QUIT_CLOSE_CODE,
+        };
+
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let np = store("web-clip");
+        let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
+        np.add("Test Browser", &fp_hex).unwrap();
+        let mut s = serving(np);
+        // Outlive the ClipControl + ClipFetch exchange instead of exiting after 0 synthetic frames.
+        Arc::get_mut(&mut s.host.opts).unwrap().frames = 600;
+        let s = Arc::new(s);
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let (server, dial) = loopback();
+
+        let host_task = tokio::spawn({
+            let s = s.clone();
+            async move {
+                let conn = server.accept().await.await.unwrap().accept().await.unwrap();
+                let pool = Arc::new(super::super::Unadmitted::default());
+                let (unadmitted, _evict) = pool.take(conn.remote_address().ip()).unwrap();
+                let _ = run(conn, s, sem, Arc::new(Via::DIRECT), unadmitted).await;
+            }
+        });
+
+        let (browser, mut tx, mut rx) = dial.await;
+        let first = hello("Test Browser", None);
+        tx.write_all(&first).await.unwrap();
+        let (ty, body) = rx.read_frame().await.unwrap();
+        let nonce = decode::<AuthChallenge>(ty, &body).unwrap().nonce;
+        v2io::send(&mut tx, &respond(&key, &s.cert_hash, &nonce))
+            .await
+            .unwrap();
+
+        let server_hello = loop {
+            let (ty, body) = rx.read_frame().await.unwrap();
+            if ty == ServerHello::TYPE {
+                break ServerHello::from_body(&body).unwrap();
+            }
+        };
+        assert_ne!(
+            server_hello.welcome.host_caps & HOST_CAP_CLIPBOARD,
+            0,
+            "browser welcome advertises HOST_CAP_CLIPBOARD"
+        );
+        assert!(
+            !server_hello.features.has(FEATURE_FILES),
+            "browser welcome must not advertise FEATURE_FILES"
+        );
+
+        v2io::send(&mut tx, &Ready {}).await.unwrap();
+        v2io::send(
+            &mut tx,
+            &ClipControl {
+                enabled: true,
+                flags: CLIP_FLAG_FILES,
+            },
+        )
+        .await
+        .unwrap();
+
+        let state = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let (ty, body) = rx.read_frame().await.unwrap();
+                if ty == ClipState::TYPE {
+                    break ClipState::from_body(&body).unwrap();
+                }
+            }
+        })
+        .await
+        .expect("host replies with ClipState");
+        assert!(!state.enabled);
+        assert_eq!(state.policy, CLIP_POLICY_TEXT);
+        assert_eq!(state.reason, CLIP_REASON_BACKEND_UNAVAILABLE);
+
+        // Fetch on a bi-stream is declined cleanly by spawn_decline_loop(ClipConn::Web).
+        let (mut fetch_tx, mut fetch_rx) = browser.open_bi().await.unwrap().await.unwrap();
+        clipstream::write_fetch_request(
+            &mut fetch_tx,
+            &ClipFetch {
+                seq: 1,
+                file_index: CLIP_FILE_INDEX_NONE,
+                mime: "text/plain;charset=utf-8".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let hdr = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            clipstream::read_fetch_hdr(&mut fetch_rx),
+        )
+        .await
+        .expect("fetch reply arrives")
+        .unwrap();
+        assert_eq!(hdr.status, CLIP_FETCH_UNAVAILABLE);
+
+        browser.close(wtransport::VarInt::from_u32(QUIT_CLOSE_CODE), b"");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), host_task).await;
+
+        // A browser that comes through a page server's bridge is offered the clipboard too.
+        {
+            let (srv, dial) = loopback();
+            let relayed = tokio::spawn({
+                let s = s.clone();
+                async move {
+                    let conn = srv.accept().await.await.unwrap().accept().await.unwrap();
+                    let pool = Arc::new(super::super::Unadmitted::default());
+                    let (unadmitted, _evict) = pool.take(conn.remote_address().ip()).unwrap();
+                    let via = Via {
+                        relay: Relay::Unnamed,
+                        ..Via::DIRECT
+                    };
+                    let sem = Arc::new(tokio::sync::Semaphore::new(1));
+                    let _ = run(conn, s, sem, Arc::new(via), unadmitted).await;
+                }
+            });
+            let (browser, mut tx, mut rx) = dial.await;
+            tx.write_all(&hello("Test Browser", None)).await.unwrap();
+            let welcome = loop {
+                let (ty, body) = rx.read_frame().await.unwrap();
+                if ty == ServerHello::TYPE {
+                    break ServerHello::from_body(&body).unwrap().welcome;
+                }
+                let nonce = decode::<AuthChallenge>(ty, &body).unwrap().nonce;
+                v2io::send(&mut tx, &respond(&key, &s.cert_hash, &nonce))
+                    .await
+                    .unwrap();
+            };
+            assert_ne!(welcome.host_caps & HOST_CAP_CLIPBOARD, 0);
+            browser.close(wtransport::VarInt::from_u32(QUIT_CLOSE_CODE), b"");
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), relayed).await;
+        }
+
+        // With a non-None target, `start_clipboard` on SessionLink::Web spawns the live
+        // coordinator (cmd_tx stays open) instead of returning an inert handle, and keeps drags
+        // off for browsers.
+        {
+            let (srv2, dial2) = loopback();
+            let (host_conn, browser_conn) = tokio::join!(
+                async { srv2.accept().await.await.unwrap().accept().await.unwrap() },
+                async {
+                    let (conn, _tx, _rx) = dial2.await;
+                    conn
+                }
+            );
+            let link = crate::native::link::SessionLink::Web(
+                host_conn,
+                None,
+                Arc::new(crate::native::link::V2Session::new()),
+                Arc::new(Via::DIRECT),
+            );
+            let coord = crate::native::start_clipboard(
+                &link,
+                Arc::new(std::sync::atomic::AtomicU32::new(
+                    punktfunk_core::quic::GRANT_ALL,
+                )),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                pf_clipboard::ClipTarget::Session,
+                Arc::new(|| None),
+            )
+            .await;
+            assert!(coord.drags.is_none());
+            assert!(
+                coord
+                    .cmd_tx
+                    .send(pf_clipboard::ClipCoordCmd::SetEnabled(true))
+                    .is_ok(),
+                "start_clipboard on WebTransport must spawn the coordinator, not an inert handle"
+            );
+            browser_conn.close(wtransport::VarInt::from_u32(QUIT_CLOSE_CODE), b"");
+        }
+
+        // With an available backend, a browser asking for CLIP_FLAG_FILES still gets
+        // CLIP_POLICY_TEXT + CLIP_REASON_NO_FILES and dispatches WantsFiles(false).
+        {
+            use pf_clipboard::{ClipCoord, ClipCoordCmd};
+            use punktfunk_core::quic::CLIP_REASON_NO_FILES;
+            let (_avail_tx, available) = tokio::sync::watch::channel(true);
+            let (cmd_tx, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+            let (_offers_tx, offer_rx) = tokio::sync::mpsc::unbounded_channel();
+            crate::native::tests::script_clipboard(ClipCoord {
+                available,
+                cmd_tx,
+                offer_rx,
+                drags: None,
+            });
+
+            let sem2 = Arc::new(tokio::sync::Semaphore::new(1));
+            let (srv3, dial3) = loopback();
+            let host_task3 = tokio::spawn({
+                let s = s.clone();
+                async move {
+                    let conn = srv3.accept().await.await.unwrap().accept().await.unwrap();
+                    let pool = Arc::new(super::super::Unadmitted::default());
+                    let (unadmitted, _evict) = pool.take(conn.remote_address().ip()).unwrap();
+                    let _ = run(conn, s, sem2, Arc::new(Via::DIRECT), unadmitted).await;
+                }
+            });
+
+            let (browser3, mut tx3, mut rx3) = dial3.await;
+            tx3.write_all(&hello("Test Browser", None)).await.unwrap();
+            let (ty, body) = rx3.read_frame().await.unwrap();
+            let nonce = decode::<AuthChallenge>(ty, &body).unwrap().nonce;
+            v2io::send(&mut tx3, &respond(&key, &s.cert_hash, &nonce))
+                .await
+                .unwrap();
+            loop {
+                let (ty, _) = rx3.read_frame().await.unwrap();
+                if ty == ServerHello::TYPE {
+                    break;
+                }
+            }
+            v2io::send(&mut tx3, &Ready {}).await.unwrap();
+            v2io::send(
+                &mut tx3,
+                &ClipControl {
+                    enabled: true,
+                    flags: CLIP_FLAG_FILES,
+                },
+            )
+            .await
+            .unwrap();
+
+            let state = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let (ty, body) = rx3.read_frame().await.unwrap();
+                    if ty == ClipState::TYPE {
+                        break ClipState::from_body(&body).unwrap();
+                    }
+                }
+            })
+            .await
+            .expect("host replies with ClipState");
+            assert!(state.enabled);
+            assert_eq!(state.policy, CLIP_POLICY_TEXT);
+            assert_eq!(state.reason, CLIP_REASON_NO_FILES);
+            assert!(matches!(
+                cmds.try_recv(),
+                Ok(ClipCoordCmd::WantsFiles(false))
+            ));
+            assert!(matches!(
+                cmds.try_recv(),
+                Ok(ClipCoordCmd::SetEnabled(true))
+            ));
+
+            browser3.close(wtransport::VarInt::from_u32(QUIT_CLOSE_CODE), b"");
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), host_task3).await;
+        }
     }
 }

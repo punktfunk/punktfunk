@@ -58,6 +58,7 @@ desktop, set `PUNKTFUNK_COMPOSITOR=gamescope` in
 | [niri](/docs/niri) | The [biri](/docs/niri#get-biri) fork, built 2026-09-04 or later; stock niri can't host |
 | [Umbriel](/docs/umbriel) | Built 2026-09-28 or later. Needs a graphics card that encodes video |
 | [mango](/docs/mango) | 0.17.1. Needs a graphics card that encodes video |
+| [Aqueous](/docs/aqueous) | 1.8.0. Needs a graphics card that encodes video |
 | [Omarchy](/docs/omarchy) | Omarchy 4.0 |
 | [gamescope](/docs/gamescope) | 3.16.22; 3.16.23 for the Steam overlay; HDR needs `punktfunk-gamescope` |
 | [COSMIC](/docs/cosmic) | Games only, through gamescope |

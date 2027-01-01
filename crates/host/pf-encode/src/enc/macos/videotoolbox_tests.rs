@@ -101,7 +101,9 @@ fn params(codec: Codec, width: u32, height: u32, bitrate_bps: u64) -> OpenParams
         chroma: ChromaFormat::Yuv420,
         cursor_blend: false,
         slices: 1,
+        single_reference: false,
         full_range: false,
+        min_qp: Default::default(),
     }
 }
 
@@ -566,33 +568,36 @@ fn slice_qps(codec: Codec, aus: &[EncodedFrame]) -> Vec<i32> {
 }
 
 /// Capture hands over a frame only when the screen changed, one to four 120 Hz slots apart. Five
-/// FEC steps, a drop and a rise must not starve that calm stream. It rests at QP 4 at 60 Mbit/s
-/// and at QP 20 from 30 to 45; a starved stream sits at 51.
-/// HEVC only: H.264 keeps the one-frame limit window, which starves it.
+/// FEC steps, a drop and a rise must not starve that calm stream. HEVC rests at QP 4 at 60 Mbit/s
+/// and at QP 20 from 30 to 45, H.264 at its floor; a starved stream sits at 51.
 #[test]
 #[ignore = "needs the media engine"]
 fn bitrate_changes_keep_a_calm_frame_driven_stream_sharp() {
-    let codec = Codec::H265;
-    let mut p = params(codec, 1920, 1080, 60_000_000);
-    p.fps = 120;
-    let mut enc = VtEncoder::open(&p).unwrap();
-    let mut pts = 0;
-    let frames = (0..240u32).map(|n| {
-        pts += [8_333_333, 16_666_667, 33_333_333, 12_500_000][n as usize % 4];
-        pointer_frame(1920, 1080, n, pts)
-    });
-    let aus = run(&mut enc, frames, |i, e| {
-        let bps = match i {
-            60 | 62 | 64 | 66 | 68 => 60_000_000 + u64::from(i - 58) * 500_000,
-            120 => 30_000_000,
-            180 => 45_000_000,
-            _ => return,
-        };
-        assert!(e.reconfigure_bitrate(bps));
-    });
-    let qps = slice_qps(codec, &aus);
-    let after = *qps[90..].iter().max().unwrap();
-    assert!(after <= 26, "QP {after} after the changes: {qps:?}");
+    for codec in CODECS {
+        let mut p = params(codec, 1920, 1080, 60_000_000);
+        p.fps = 120;
+        let mut enc = VtEncoder::open(&p).unwrap();
+        let mut pts = 0;
+        let frames = (0..240u32).map(|n| {
+            pts += [8_333_333, 16_666_667, 33_333_333, 12_500_000][n as usize % 4];
+            pointer_frame(1920, 1080, n, pts)
+        });
+        let aus = run(&mut enc, frames, |i, e| {
+            let bps = match i {
+                60 | 62 | 64 | 66 | 68 => 60_000_000 + u64::from(i - 58) * 500_000,
+                120 => 30_000_000,
+                180 => 45_000_000,
+                _ => return,
+            };
+            assert!(e.reconfigure_bitrate(bps));
+        });
+        let qps = slice_qps(codec, &aus);
+        let after = *qps[90..].iter().max().unwrap();
+        assert!(
+            after <= 26,
+            "{codec:?}: QP {after} after the changes: {qps:?}"
+        );
+    }
 }
 
 /// YUV pixel buffers keep their own range; BGRA comes out studio whatever the session asks,
@@ -1443,6 +1448,84 @@ fn a_queue_ends_low_latency() {
     assert!(!enc.set_pipelined(false) && !enc.leaves_low_latency());
     enc.submit(&cpu_frame(1280, 720, 2)).expect("submit");
     assert!(!owed(&mut enc).expect("an AU").keyframe);
+}
+
+/// An ordinary HEVC session holds every slice at the minimum QP it took. Auto has one for 10-bit
+/// SDR, one for HDR and none in 8-bit. A low-latency session ignores it until it becomes ordinary.
+/// H.264 holds [`H264_MIN_QP`] whatever was asked, or a higher number.
+#[test]
+#[ignore = "needs the media engine"]
+fn a_minimum_qp_reaches_an_ordinary_session_alone() {
+    use crate::MinQp;
+    let coded = |enc: &mut VtEncoder| {
+        let ten_bit = enc.cfg.ten_bit;
+        let frames = (0..12).map(|n| match ten_bit {
+            true => pixel_frame(
+                1280,
+                720,
+                n,
+                kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+            ),
+            false => cpu_frame(1280, 720, n),
+        });
+        run(enc, frames, |_, _| {})
+    };
+    let finest = |codec, aus: &[EncodedFrame]| slice_qps(codec, aus).into_iter().min().unwrap();
+    for (codec, bit_depth, hdr, least) in [
+        (Codec::H264, 8, false, H264_MIN_QP),
+        (Codec::H265, 8, false, 0),
+        (Codec::H265, 10, false, 10),
+        (Codec::H265, 10, true, 6),
+    ] {
+        let opened = |min_qp, low| {
+            let mut p = params(codec, 1280, 720, 200_000_000);
+            p.min_qp = min_qp;
+            if bit_depth == 10 {
+                (p.bit_depth, p.hdr, p.format) = (10, hdr, PixelFormat::P010);
+            }
+            let mut enc = VtEncoder::open(&p).unwrap();
+            enc.cfg.low_latency &= low;
+            assert!(enc.reset());
+            enc
+        };
+        let ordinary = |min_qp| {
+            let mut enc = opened(min_qp, false);
+            (enc.session.min_qp, finest(codec, &coded(&mut enc)))
+        };
+        let [(took_none, off), (took, auto), (took_24, at_24)] =
+            [MinQp::Off, MinQp::Auto, MinQp::At(24)].map(ordinary);
+        let what = format!("{codec:?} {bit_depth}-bit, HDR {hdr}");
+        println!("{what}, ordinary: off {off}, auto {auto}, 24 {at_24}");
+        assert_eq!((took, took_24), (least, 24), "{what}");
+        assert!(at_24 >= 24, "{what}");
+        if codec == Codec::H264 || least == 0 {
+            assert_eq!((took_none, off), (least, auto), "{what}");
+        } else {
+            assert!(took_none == 0 && off < auto, "{what}");
+        }
+        if least > 0 {
+            assert_eq!(auto, i32::from(least), "{what}");
+        }
+    }
+    let low = |min_qp| {
+        let p = OpenParams {
+            min_qp,
+            ..params(Codec::H265, 1280, 720, 200_000_000)
+        };
+        let mut enc = VtEncoder::open(&p).unwrap();
+        assert!(
+            enc.session.low_latency,
+            "this Mac opens no low-latency session"
+        );
+        assert_eq!(enc.session.min_qp, 0);
+        let before = slice_qps(Codec::H265, &coded(&mut enc));
+        enc.cfg.low_latency = false;
+        (before, finest(Codec::H265, &coded(&mut enc)))
+    };
+    let ((off, _), (at_20, after)) = (low(MinQp::Off), low(MinQp::At(20)));
+    println!("low latency: off {off:?}, 20 {at_20:?}, then ordinary {after}");
+    assert_eq!(off, at_20, "low latency takes no minimum");
+    assert!(after >= 20);
 }
 
 /// The modes a stream opens at in low latency.

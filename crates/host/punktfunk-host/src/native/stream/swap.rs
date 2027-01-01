@@ -21,6 +21,8 @@ use super::state::StreamState;
 pub(super) enum SwapReason {
     /// Gaming↔Desktop: a new display on another backend.
     SessionSwitch,
+    /// A mirror of another monitor on the same backend.
+    Monitor,
     /// The client's accepted mode.
     ModeSwitch,
     /// An exclusive-topology eviction bounced the display's modes.
@@ -68,8 +70,8 @@ impl SwapReason {
     }
 
     /// `enc_src` follows the frame where the site publishes the delivered mode itself, or
-    /// rebuilds at the mode it had. A session switch and a capture loss can land on a backend
-    /// that delivers another size: left stale, `follow_source_mode` sees it, sets the intent,
+    /// rebuilds at the mode it had. A session switch, another monitor and a capture loss can
+    /// deliver another size: left stale, `follow_source_mode` sees it, sets the intent,
     /// re-resolves the rate and tells the client. A rate rebuild leaves a source change it did
     /// not make to it too.
     fn rereads_enc_src(self) -> bool {
@@ -79,7 +81,10 @@ impl SwapReason {
             | SwapReason::SourceMode
             | SwapReason::Format
             | SwapReason::Pointer => true,
-            SwapReason::SessionSwitch | SwapReason::CaptureLost | SwapReason::Bitrate => false,
+            SwapReason::SessionSwitch
+            | SwapReason::Monitor
+            | SwapReason::CaptureLost
+            | SwapReason::Bitrate => false,
         }
     }
 }
@@ -144,6 +149,7 @@ impl StreamState {
                 }
             }
         }
+        self.paused.closed = false;
         *self.shared.frame_map.framing() = self.live.geometry.reframe();
         self.clock.inflight.clear();
         self.clock.watchdog.on_au();
@@ -238,6 +244,7 @@ impl StreamState {
         let p = &mut self.pipelining;
         (p.run, p.queued_fps, p.verdict_fps, p.no_gain) = (None, None, None, None);
         p.clean_since = None;
+        p.widen_asked = false;
         self.diag.chain = Default::default();
         p.held_to_one = false;
         if self.pipelining.deescalating {
@@ -389,7 +396,7 @@ pub(super) mod tests {
     }
 
     /// An encoder alone, with the first frame of `resized` when the display was resized in place.
-    fn encoder(resized: Option<(u32, u32)>) -> Next {
+    pub(in crate::native::stream) fn encoder(resized: Option<(u32, u32)>) -> Next {
         Next::Encoder {
             enc: Box::new(NullEnc),
             geometry: geometry(resized.unwrap_or(SMALL)),
@@ -527,6 +534,7 @@ pub(super) mod tests {
             },
             capture_rebuilds: 0,
             seen_reassert_gen: 0,
+            followed: None,
             last_hdr_meta: None,
             hdr_meta_owed: false,
             diag: Diag::new(now),
@@ -581,6 +589,7 @@ pub(super) mod tests {
                 adaptive: true,
                 behind_score: 0,
                 depth_frames: 0,
+                widen_asked: false,
                 pipeline_asked: true,
                 pipelined_active: true,
                 deescalating: true,
@@ -630,6 +639,7 @@ pub(super) mod tests {
                 crate::session_status::Registration::fake("swap-test"),
             ),
             screens: None,
+            paused: Default::default(),
             send: super::super::send::SendThread::new(
                 Arc::new(frame_tx),
                 std::thread::spawn(|| {}),
@@ -669,9 +679,11 @@ pub(super) mod tests {
                 gamescope_cursor: false,
                 sdr10_native: false,
                 slices: 1,
+                single_reference: false,
                 mirrored: false,
                 rgb_full_range: crate::encode::RgbFullRange::BOTH,
                 studio_asked: crate::session_plan::StudioAsk::default(),
+                min_qp: crate::encode::MinQp::Off,
             },
             bit_depth: 8,
             shared: Shared {
@@ -860,6 +872,17 @@ pub(super) mod tests {
             retarget_forgotten: true,
             enc_src_reread: false,
             retired: None,
+        },
+        Row {
+            site: "another monitor",
+            why: SwapReason::Monitor,
+            next: || pipeline(WIDE),
+            source_moved_first: false,
+            epoch_moved: true,
+            ceiling_cleared: true,
+            retarget_forgotten: true,
+            enc_src_reread: false,
+            retired: Some(1),
         },
         Row {
             site: "mode switch",

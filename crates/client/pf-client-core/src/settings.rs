@@ -196,11 +196,11 @@ impl PresentPriority {
 /// What a client's stream fills. [`Settings::stream_mode`] reads the player's size and rate by it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StreamSurface {
-    /// A window on a desktop, fullscreen or not. Each axis of the size can be native alone,
-    /// render scale applies, and a native rate under 30 Hz reads 30.
+    /// A window on a desktop, fullscreen or not. Each axis of the size can be native alone, and
+    /// a native rate under 30 Hz reads 30.
     Window,
     /// The device's whole output, as on a console. The size is the output's or the one picked,
-    /// never scaled, and a native rate is the output's own, 24 Hz included.
+    /// and a native rate is the output's own, 24 Hz included.
     Output,
 }
 
@@ -344,6 +344,17 @@ pub struct Settings {
     /// hint. A setting there would have to fight that, not merely gate it.
     #[serde(default = "default_true")]
     pub allow_vrr: bool,
+    /// Upscale a stream shown larger than it was sent: the GPU driver's video upscaler
+    /// where it runs, FSR 1 elsewhere (`pf_presenter` `set_upscale`). Default off, since it
+    /// costs GPU time on this device. Only the desktop clients draw the row, so a file
+    /// saved with it off keeps no key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upscale: bool,
+    /// Sharpen the stream's picture as it is drawn, at its own size too. Default off, since
+    /// it costs GPU time on this device. Only the Switch draws the row and has the pass, so
+    /// a file saved with it off keeps no key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sharpen: bool,
     /// Legacy on/off for the stats overlay — kept in sync with `stats_verbosity`
     /// so pre-tier binaries reading the same file keep working. `alias`: older
     /// WinUI shells persisted this as `show_hud`.
@@ -387,6 +398,10 @@ pub struct Settings {
     /// shipped one this binary does not know).
     #[serde(default = "default_ui_palette")]
     pub ui_palette: String,
+    /// The gamepad UI's sound font, by [`crate::menu_sound::Font::id`]. `"original"`, the
+    /// default, ticks on a DualSense's speaker; the others play on this device's output.
+    #[serde(default = "default_menu_sounds")]
+    pub menu_sounds: String,
     /// Follow the desktop theme where the platform exposes one (Omarchy on Linux).
     /// While on, [`ui_palette`](Self::ui_palette) stays stored but does not draw.
     /// Default on: following the desk is the integration; the switch is the way out.
@@ -423,9 +438,10 @@ pub struct Settings {
     /// hosts, where broadcast never reaches and the wait only adds delay.
     #[serde(default = "default_true")]
     pub auto_wake: bool,
-    /// A stream keeps this device's Wi-Fi on the access point it is on (`wifi_lock`). Only a
-    /// Linux client under NetworkManager reads it, so the key is written only when on and
-    /// every other device's file stays as it was. Device-wide.
+    /// A stream keeps this device's Wi-Fi on the access point it is on from its start; without
+    /// it, from the first scan that stalled it (`wifi_lock`). Only a Linux client under
+    /// NetworkManager reads it, so the key is written only when on and every other device's
+    /// file stays as it was. Device-wide.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wifi_lock: bool,
     /// Reverse wheel/trackpad scroll sent to the host. Default off = host matches this machine.
@@ -448,7 +464,8 @@ pub struct Settings {
     #[serde(default)]
     pub mic_device: String,
     /// Off, the client plays no rumble on any pad, whatever the host sends, and the console
-    /// plays no menu pulses. DualSense voice-coil haptics stay under `pad_haptics`.
+    /// plays no menu pulses. DualSense voice-coil haptics stay under `pad_haptics` where a client
+    /// offers it, and follow this elsewhere.
     #[serde(default = "default_true")]
     pub pad_rumble: bool,
     /// DualSense voice-coil haptics (0xD1 kind 0) on the pad, over USB or Bluetooth.
@@ -572,6 +589,10 @@ fn default_ui_palette() -> String {
     "violet".into()
 }
 
+fn default_menu_sounds() -> String {
+    crate::menu_sound::Font::default().id().into()
+}
+
 fn default_pad_speaker() -> String {
     "pad".into()
 }
@@ -585,22 +606,17 @@ fn default_pyrowave_bpp() -> f64 {
 }
 
 impl Settings {
-    /// The mode a connect asks for on `surface`, where `0` means `native`'s size or refresh. A
-    /// `0` refresh takes the display's exact rate, 59.94 Hz say; a picked one is whole hertz.
+    /// The mode a connect asks for on `surface`, where `0` means `native`'s size or refresh, at
+    /// the render scale. A `0` refresh takes the display's exact rate, 59.94 Hz say; a picked one
+    /// is whole hertz.
     pub fn stream_mode(
         &self,
         native: punktfunk_core::Mode,
         surface: StreamSurface,
     ) -> punktfunk_core::Mode {
-        let (width, height) = match surface {
-            StreamSurface::Window => {
-                let (w, h) = self.stream_base(native);
-                let max = punktfunk_core::render_scale::max_dimension(&self.codec);
-                punktfunk_core::render_scale::apply(w, h, self.render_scale, max)
-            }
-            StreamSurface::Output if self.follows_output() => (native.width, native.height),
-            StreamSurface::Output => (self.width, self.height),
-        };
+        let (w, h) = self.stream_base(native, surface);
+        let max = punktfunk_core::render_scale::max_dimension(&self.codec);
+        let (width, height) = punktfunk_core::render_scale::apply(w, h, self.render_scale, max);
         let native_hz = match surface {
             StreamSurface::Window => native.refresh_hz.max(30),
             StreamSurface::Output => native.refresh_hz,
@@ -626,8 +642,12 @@ impl Settings {
 
     /// The size [`Self::stream_mode`] shows the picture at, when render scale makes the mode
     /// larger ([`punktfunk_core::render_scale::view`]).
-    pub fn stream_view(&self, native: punktfunk_core::Mode) -> Option<(u32, u32)> {
-        let (w, h) = self.stream_base(native);
+    pub fn stream_view(
+        &self,
+        native: punktfunk_core::Mode,
+        surface: StreamSurface,
+    ) -> Option<(u32, u32)> {
+        let (w, h) = self.stream_base(native, surface);
         punktfunk_core::render_scale::view(
             w,
             h,
@@ -636,8 +656,31 @@ impl Settings {
         )
     }
 
-    /// The chosen size before render scale; a `0` axis takes `native`'s.
-    fn stream_base(&self, native: punktfunk_core::Mode) -> (u32, u32) {
+    /// What a connect asks for: [`Self::stream_mode`] with a launched game's `overrides` fitted
+    /// to `native`, and the [`Self::stream_view`] beside it while that mode is larger.
+    pub fn stream_ask(
+        &self,
+        native: punktfunk_core::Mode,
+        surface: StreamSurface,
+        overrides: Option<&punktfunk_core::game_overrides::GameOverrides>,
+    ) -> (punktfunk_core::Mode, Option<(u32, u32)>) {
+        let mut mode = self.stream_mode(native, surface);
+        if let Some(o) = overrides {
+            let max = punktfunk_core::render_scale::max_dimension(&self.codec);
+            mode = punktfunk_core::game_overrides::fit(mode, native, o, max);
+        }
+        let view = self.stream_view(native, surface).filter(|&(w, h)| {
+            mode.width >= w && mode.height >= h && (mode.width, mode.height) != (w, h)
+        });
+        (mode, view)
+    }
+
+    /// The chosen size before render scale. A `0` axis takes `native`'s, and an output's size is
+    /// `native`'s whole.
+    fn stream_base(&self, native: punktfunk_core::Mode, surface: StreamSurface) -> (u32, u32) {
+        if surface == StreamSurface::Output && self.follows_output() {
+            return (native.width, native.height);
+        }
         (
             pick(self.width, native.width),
             pick(self.height, native.height),
@@ -662,7 +705,7 @@ impl Settings {
     ) -> (String, Option<String>) {
         let mode = self.stream_mode(native, StreamSurface::Window);
         let (width, height) = self
-            .stream_view(native)
+            .stream_view(native, StreamSurface::Window)
             .unwrap_or((mode.width, mode.height));
         let picture = punktfunk_core::Mode {
             width,
@@ -826,8 +869,9 @@ impl Settings {
             .insert(MIC_MUTED_KEY.into(), serde_json::Value::Bool(muted));
     }
 
-    /// Note that a Wi-Fi scan stalled a stream. `false`: it is noted already. The session
-    /// writes it, because a stream started by Steam or a command line has no interface to tell.
+    /// Note that a Wi-Fi scan stalled a stream and the session couldn't stop further ones.
+    /// `false`: it is noted already. The session writes it, because a stream started by Steam
+    /// or a command line has no interface to tell.
     pub fn note_wifi_scan_stall(&mut self) -> bool {
         let new = !self.extra_bool(WIFI_SCAN_STALLED_KEY, false);
         self.extra.insert(WIFI_SCAN_STALLED_KEY.into(), true.into());
@@ -840,6 +884,11 @@ impl Settings {
         !self.wifi_lock
             && self.extra_bool(WIFI_SCAN_STALLED_KEY, false)
             && !self.extra_bool(WIFI_LOCK_ASKED_KEY, false)
+    }
+
+    /// The player was asked and left the lock off.
+    pub fn wifi_lock_declined(&self) -> bool {
+        !self.wifi_lock && self.extra_bool(WIFI_LOCK_ASKED_KEY, false)
     }
 
     /// The player's answer. Any answer ends the asking, in every interface of this device; the
@@ -975,6 +1024,8 @@ impl Default for Settings {
             smooth_buffer: 0,
             vsync: true,
             allow_vrr: true,
+            upscale: false,
+            sharpen: false,
             show_stats: true,
             stats_verbosity: None,
             advanced_stats: false,
@@ -986,6 +1037,7 @@ impl Default for Settings {
             show_advanced: false,
             fullscreen_on_stream: true,
             ui_palette: default_ui_palette(),
+            menu_sounds: default_menu_sounds(),
             follow_os_theme: true,
             reduce_motion: false,
             library_sort: String::new(),
@@ -1326,6 +1378,8 @@ mod tests {
         assert_eq!(s.smooth_buffer, 0);
         assert!(s.vsync);
         assert!(s.allow_vrr);
+        assert!(!s.upscale);
+        assert!(!s.sharpen);
         assert_eq!(s.present_priority(), PresentPriority::Latency);
 
         assert_eq!(
@@ -1534,16 +1588,18 @@ mod tests {
         assert!(!s.wifi_lock_asks(), "no scan stalled a stream");
         assert!(s.note_wifi_scan_stall());
         assert!(!s.note_wifi_scan_stall(), "noted already");
-        assert!(s.wifi_lock_asks());
+        assert!(s.wifi_lock_asks() && !s.wifi_lock_declined());
 
         let mut on = s.clone();
         on.wifi_lock = true;
         assert!(!on.wifi_lock_asks(), "the lock is on");
         on.answer_wifi_lock(false);
         assert!(on.wifi_lock, "a no turns nothing off");
+        assert!(!on.wifi_lock_declined(), "the lock is on");
 
         s.answer_wifi_lock(false);
         assert!(!s.wifi_lock && !s.wifi_lock_asks(), "asked before");
+        assert!(s.wifi_lock_declined());
     }
 
     /// A reset reads back as a fresh install, `extra` settings included, and keeps the default

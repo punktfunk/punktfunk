@@ -1,17 +1,18 @@
 //! Video pacing: frame intake, the window's clock, each side's share of its glass stamps,
 //! and the 1 Hz window.
 
-use super::pace_step::{PaceAction, PaceFacts, PaceState, SideFacts, SideStep};
+use super::pace_step::{waits_for_gpu, PaceAction, PaceFacts, PaceState, SideFacts, SideStep};
 use super::*;
-use crate::present_pace::{CadenceProbe, LatchClock, PresentGate};
+use crate::present_pace::{pull_in, CadenceProbe, LatchClock, PresentGate};
 use crate::slot_pick::SlotPick;
 use crate::vk::PresentedSample;
 use std::collections::VecDeque;
 
 impl Shell {
     /// This pass's video over every side with a stream: HDR metadata, the glass fold, intake,
-    /// one pace step over the sides and its action, and the 1 Hz window. `true` when a frame
-    /// reached the swapchain, carrying the overlay with it.
+    /// the wait for the GPU where it comes before the pick, one pace step over the sides and
+    /// its action, and the 1 Hz window. `true` when a frame reached the swapchain, carrying
+    /// the overlay with it.
     pub(super) fn video_tick(&mut self, sides: &mut [Side]) -> Result<bool> {
         let mut streams: Vec<(SideId, &mut StreamState)> = (sides.iter_mut())
             .filter_map(|side| Some((side.id, side.stream.as_mut()?)))
@@ -46,11 +47,19 @@ impl Shell {
         }
         for (_, st) in streams.iter_mut() {
             st.intake();
-            if let Some((turn, frame)) = &st.newest_turn {
-                turn.begin(*frame);
-            }
             st.win.ticks += 1;
         }
+        // The frames stay in their stores through the wait, and the pick below sees what
+        // landed in it. The present waiter stays off the swapchain until the present.
+        let (fifo, now_ns) = (self.presenter.needs_glass_gate(), session::now_ns());
+        let waits = |st: &StreamState| waits_for_gpu(fifo, &st.pacer, st.front_due_ns(), now_ns);
+        let _turn = if streams.iter().any(|(_, st)| waits(st)) {
+            let turn = self.presenter.wait_drawn();
+            streams.iter_mut().for_each(|(_, st)| st.intake());
+            turn
+        } else {
+            None
+        };
         // A side's first SDR picture waits while another side still shows HDR, so the screen
         // turns once.
         let hdr_shown = (streams.iter()).any(|(_, st)| st.ready_announced && st.hdr);
@@ -59,7 +68,17 @@ impl Shell {
                 && hdr_shown
                 && (st.store.front()).is_some_and(|p| !is_pq(&p.frame.image));
         }
-        self.clock.note_refresh(&self.presenter);
+        // gamescope's root window where there is one: its presentation feedback never sends
+        // the zero. Elsewhere the compositor's feedback, while fullscreen only: Mutter 48 to
+        // 51 sends the zero for a window too, with variable refresh merely switched on.
+        #[cfg(target_os = "linux")]
+        let compositor_vrr = match &self.overlay_focus {
+            Some(of) => Some(of.vrr()),
+            None => (self.presenter.compositor_variable()).map(|on| on && self.fullscreen),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let compositor_vrr = None;
+        self.clock.note_refresh(&self.presenter, compositor_vrr);
         let now_ns = session::now_ns();
         let facts = (self.clock).facts(&self.presenter, self.pacing_active, now_ns, streams.len());
         let side_facts: Vec<SideFacts> = (streams.iter_mut())
@@ -150,7 +169,7 @@ impl Shell {
             let (fw, fh) = paced.frame.image.dimensions();
             st.resize_overlay.decoded(fw, fh);
             st.last_video = Some((fw, fh));
-            if let Some((laned, image)) = st.lane(&mut self.presenter, paced, lone) {
+            if let Some((laned, image)) = st.lane(&mut self.presenter, paced, lone)? {
                 lanes.push((i, laned, image));
             }
         }
@@ -505,9 +524,9 @@ impl StreamState {
         }
     }
 
-    /// Intake into the intent store. PyroWave collapses smoothness to latency: its
-    /// plane-ring retirement assumes the newest-wins hand-off, and all-intra frames
-    /// make buffering moot.
+    /// Intake into the intent store, taking up the newest wavelet frame's present turn.
+    /// PyroWave collapses smoothness to latency: its plane-ring retirement assumes the
+    /// newest-wins hand-off, and all-intra frames make buffering moot.
     pub(super) fn intake(&mut self) {
         while let Some(f) = self.frames.try_recv() {
             let repeat = f.repeat;
@@ -547,7 +566,13 @@ impl StreamState {
                 hold_us = (due_ns - f.decoded_ns as i64) / 1000 * i64::from(due_ns != 0),
                 "frame in"
             );
-            self.store.submit(Paced { frame: f, due_ns });
+            let (now_ns, interval_ns) = (session::now_ns() as i64, self.source_interval_ns.max(0));
+            self.store.submit_paced(Paced { frame: f, due_ns }, |p| {
+                pull_in(&mut p.due_ns, now_ns, interval_ns)
+            });
+        }
+        if let Some((turn, frame)) = &self.newest_turn {
+            turn.begin(*frame);
         }
     }
 
@@ -582,7 +607,7 @@ impl StreamState {
         presenter: &mut Presenter,
         paced: Paced,
         lone: bool,
-    ) -> Option<(Laned, Option<DecodedImage>)> {
+    ) -> Result<Option<(Laned, Option<DecodedImage>)>> {
         let Paced {
             frame:
                 DecodedFrame {
@@ -650,6 +675,7 @@ impl StreamState {
                     Native::Shown => (native(laned, true), None),
                     Native::Dropped => (native(laned, false), None),
                     Native::Declined(d) => (laned, Some(DecodedImage::NativeDmabuf(d))),
+                    Native::DeviceLost(e) => return Err(e).context("GPU device lost"),
                 }
             }
             #[cfg(target_os = "linux")]
@@ -661,7 +687,7 @@ impl StreamState {
                     );
                     self.force_software.store(true, Ordering::Relaxed);
                 }
-                return None;
+                return Ok(None);
             }
             // D3D11VA: shared-texture import, same gate + failure-streak demotion
             // as dmabuf.
@@ -685,7 +711,7 @@ impl StreamState {
                     );
                     self.force_software.store(true, Ordering::Relaxed);
                 }
-                return None;
+                return Ok(None);
             }
             // Native Vulkan Video: decoded on the presenter's own device —
             // present is views + CSC, no import step. Same failure-streak demotion.
@@ -707,9 +733,9 @@ impl StreamState {
                     Native::Declined(v) => (laned, Some(DecodedImage::NativeVk(v))),
                 }
             }
-            DecodedImage::NativeVk(_) => return None, // demoted — drain until rebuild
+            DecodedImage::NativeVk(_) => return Ok(None), // demoted — drain until rebuild
         };
-        Some((laned, image))
+        Ok(Some((laned, image)))
     }
 
     /// What became of this stream's frame through `l`'s lane. `Ok(true)`: it reached the
@@ -868,6 +894,17 @@ impl PresentWindow {
         self.repeats = 0;
         self.ticks = 0;
         self.exact = 0;
+    }
+}
+
+/// Variable refresh as the engine or the compositor states it; `None` where neither speaks.
+/// The compositor's word counts off the FIFO family only. Under FIFO the stamps are evidence,
+/// and a variable verdict there turns the glass gate off while gamescope's frame limiter
+/// still queues FIFO presents.
+fn stated_vrr(engine: Option<bool>, compositor: Option<bool>, vblank_locked: bool) -> Option<bool> {
+    match (engine, compositor) {
+        (None, None) => None,
+        (e, c) => Some(e == Some(true) || (c == Some(true) && !vblank_locked)),
     }
 }
 
@@ -1379,18 +1416,23 @@ impl WindowClock {
     /// probe trusts only where presents wait for vblank, and the engine's own refresh. Its
     /// cycle is the grid presents quantize to, where the display mode's rate is a rounded
     /// claim, and an unbounded interval is variable refresh by the engine's word.
-    fn note_refresh(&mut self, presenter: &Presenter) {
+    /// `compositor_vrr`: the compositor's own word on variable refresh, where it gives one.
+    fn note_refresh(&mut self, presenter: &Presenter, compositor_vrr: Option<bool>) {
         if let Some(refresh_ns) = presenter.measured_refresh_ns() {
             if presenter.vblank_locked() {
                 self.cadence.note_refresh(refresh_ns, self.mode_period_ns);
             }
         }
-        if let Some((cycle_ns, interval_ns)) = presenter.engine_refresh() {
+        let engine = presenter.engine_refresh();
+        if let Some((cycle_ns, _)) = engine {
             // 1 to 100 ms: 1000 Hz down to 10 Hz.
             if (1_000_000..=100_000_000).contains(&cycle_ns) {
                 self.mode_period_ns = cycle_ns;
             }
-            self.cadence.note_engine_variable(interval_ns == u64::MAX);
+        }
+        let engine_vrr = engine.map(|(_, interval_ns)| interval_ns == u64::MAX);
+        if let Some(on) = stated_vrr(engine_vrr, compositor_vrr, presenter.vblank_locked()) {
+            self.cadence.note_engine_variable(on);
         }
     }
 
@@ -1449,10 +1491,6 @@ pub(super) fn frame_interval_ns(refresh_mhz: u32, fallback_mhz: u32) -> i64 {
     punktfunk_core::config::millihz_period_ns(mhz) as i64
 }
 
-/// Whether a present error is `VK_ERROR_DEVICE_LOST` in its chain. A lost device is
-/// unrecoverable by spec — every object on it is dead, and demote-to-software would
-/// rebuild the decoder against that same dead device. Fail the session and let the
-/// shell relaunch.
 /// The frame carries PQ (HDR10) colour.
 fn is_pq(image: &DecodedImage) -> bool {
     match image {
@@ -1467,6 +1505,9 @@ fn is_pq(image: &DecodedImage) -> bool {
     }
 }
 
+/// Whether a present error is `VK_ERROR_DEVICE_LOST` in its chain. A lost device is dead —
+/// demote-to-software would rebuild the decoder against that same dead device — so the shell
+/// either rebuilds the presenter without Vulkan Video or ends the session.
 pub(super) fn device_lost(e: &anyhow::Error) -> bool {
     e.chain()
         .any(|c| c.downcast_ref::<ash::vk::Result>() == Some(&ash::vk::Result::ERROR_DEVICE_LOST))
@@ -2075,6 +2116,30 @@ mod tests {
             [(left, 30, 31, 4_005, 0, 0)]
         );
         assert!(claim(&mut w, stamp(30, 31, 4_005), None).is_empty());
+    }
+
+    /// Either word turns variable refresh on, and the compositor's is dropped under FIFO.
+    /// An engine between swapchains says nothing, which leaves the last word standing.
+    #[test]
+    fn the_engine_or_the_compositor_states_variable_refresh() {
+        let (yes, no) = (Some(true), Some(false));
+        // (engine, compositor, vblank locked) → stated
+        for (engine, compositor, locked, want) in [
+            (None, None, false, None),
+            (None, yes, false, yes),
+            (None, no, false, no),
+            (None, yes, true, no),
+            (yes, None, true, yes),
+            (yes, no, false, yes),
+            (no, yes, false, yes),
+            (no, yes, true, no),
+        ] {
+            assert_eq!(
+                stated_vrr(engine, compositor, locked),
+                want,
+                "engine {engine:?}, compositor {compositor:?}, locked {locked}"
+            );
+        }
     }
 
     /// With more than one side a variable panel is paced as a fixed one; the probe still

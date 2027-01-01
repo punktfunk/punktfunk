@@ -120,10 +120,12 @@ on:
       - 'crates/core/pf-fluent/**'
       - 'crates/core/pf-installer-fetch/**'
       - 'crates/core/pf-invite/**'
+      - 'crates/core/pf-power/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
       - 'crates/core/vendor/mdns-sd/**'
+      - 'ci/skia-binaries.sh'
       - 'l10n/**'
       - 'Cargo.lock'
       - 'Cargo.toml'
@@ -149,10 +151,12 @@ on:
       - 'crates/core/pf-fluent/**'
       - 'crates/core/pf-installer-fetch/**'
       - 'crates/core/pf-invite/**'
+      - 'crates/core/pf-power/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
       - 'crates/core/vendor/mdns-sd/**'
+      - 'ci/skia-binaries.sh'
       - 'l10n/**'
       - 'Cargo.lock'
       - 'Cargo.toml'
@@ -229,7 +233,7 @@ jobs:
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository
       && needs.gate.outputs.heavy == 'true')
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -313,6 +317,16 @@ jobs:
             Remove-Item $info -Force
             Write-Warning "dropped a failed compiler probe cached in $info"
           }
+
+      # The download inside skia-bindings' build script has no retry, and a failed one starts a
+      # source build this runner can't do. The folder outlives the job.
+      - name: Prebuilt Skia from disk
+        shell: pwsh
+        run: |
+          $env:SKIA_BINARIES_DIR = 'C:/Users/Public/skia-binaries'
+          & "$env:ProgramFiles\Git\bin\bash.exe" ci/skia-binaries.sh ${{ matrix.target }}
+          if ($LASTEXITCODE) { throw "prebuilt Skia" }
+          "SKIA_BINARIES_URL=file://$env:SKIA_BINARIES_DIR/skia-binaries-{key}.tar.gz" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # All three client packages, ONCE, in release. The shell spawns punktfunk-session.exe (a
       # package sibling) for every stream, and punktfunk-cli builds the `punktfunk.exe` the manifest

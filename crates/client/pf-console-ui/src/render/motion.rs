@@ -1,16 +1,18 @@
 //! What moves a node by itself: its place, its size, its strength, and a number its painter
 //! draws from. An owner names a goal ([`To`]) and the tree gets there. A node can also arrive
-//! ([`Enter`]), leave ([`Absent`]), and recoil from a refused move ([`Recoil`]).
+//! ([`Enter`]), leave ([`Absent`]), recoil from a refused move ([`Recoil`]), and go to the new place
+//! that a layout gave it ([`super::Attr::MovesChildren`]).
 //!
 //! Motion changes how a node is drawn and never how it is laid out, so a frame in which only
 //! motion runs edits nothing and lays nothing out. Each frame [`Tree::run`] leaves what came of
 //! it in the node ([`Moved`]). The drawing, the rectangles a pointer hits and the focus plate all
 //! read that.
 
-use super::tree::{Follow, Kind, Node, Tree};
-use super::{Axis, Event, Fire, Swap};
+use super::tree::{id, Follow, Kind, Node, Tree};
+use super::{Axis, Event, Fire, Painted, Swap};
 use crate::anim::{approach, entrances, Entrance, EntranceAt, Spring};
 use crate::anim::{springs, BUMP_V, ENTER_RISE, ENTER_SCALE, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
+use crate::theme::fade;
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Matrix, Point, Rect};
 use taffy::{NodeId, TaffyTree};
@@ -26,8 +28,8 @@ pub(crate) struct To(pub(crate) f64, pub(crate) (f64, f64));
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Numbers(pub(crate) Vec<f64>, pub(crate) Speed);
 
-/// How a node arrives, once, and for all but the last its place in the order at that time. Rows and
-/// cards arrive outward from the place of the focused one.
+/// How a node arrives, once, and for all but the last three its place in the order at that time. Rows,
+/// cards and covers arrive outward from the place of the focused one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) enum Enter {
@@ -41,9 +43,20 @@ pub(crate) enum Enter {
     /// As a card ([`entrances::CARDS`]). The tree raises it to its size and place, and fades it in.
     /// One that comes later than the first arrives on its own. It leaves as [`Absent::CARD`].
     Card(usize),
-    /// As a cell of a grid ([`entrances::GRID`]), so many steps after the first. Its painter draws
-    /// it coming and going, as that of a row does.
+    /// As a cover in a row ([`entrances::CARDS`]). The tree raises it as it does a card, but only with
+    /// the first covers of its page: one that a scroll, a filter or another order brings stands at once,
+    /// and one that is removed goes at once.
+    Cover(usize),
+    /// As a part of a page ([`entrances::PARTS`]), from the first one on. The tree raises it to its
+    /// place and fades it in. It keeps its size: a line as wide as the page would shift its first word.
+    /// Under Reduce Motion it is there with its page.
+    Part(usize),
+    /// As a cover in a grid ([`entrances::GRID`]), so many steps after the first, and else as
+    /// [`Enter::Cover`].
     Cell(usize),
+    /// As a whole row of covers that one painter draws ([`entrances::CARDS`]). That draws each of them
+    /// coming, by how many steps it is from the first one ([`super::Look::arrives`]).
+    Line,
     /// On its own, from there. It leaves the same way.
     From(Absent),
     /// On its own, at the first speed, and it leaves at the second. The painters in it draw it coming
@@ -89,6 +102,9 @@ pub(crate) struct Absent {
     /// Times its size, about its middle.
     pub(crate) scale: f64,
     pub(crate) opacity: f64,
+    /// Its strength between the two goes by how much of it is there to this power. At 1 it fades evenly,
+    /// at more it is as good as gone before it has left.
+    pub(crate) falls: f64,
     pub(crate) speed: Speed,
 }
 
@@ -99,6 +115,7 @@ impl Absent {
         y: 0.0,
         scale: 1.0,
         opacity: 0.0,
+        falls: 1.0,
         speed: Speed::Spring(TRAY_K, TRAY_C),
     };
     /// As a card is before it arrives.
@@ -107,6 +124,15 @@ impl Absent {
         scale: ENTER_SCALE,
         ..Absent::FADED
     };
+
+    /// How strong it is while it is so far `off`, and how fast that changes.
+    fn strength(&self, off: Spring) -> Spring {
+        let (all, there) = (1.0 - self.opacity, (1.0 - off.pos).max(0.0));
+        Spring {
+            pos: self.opacity + all * there.powf(self.falls),
+            vel: -all * self.falls * there.powf(self.falls - 1.0) * off.vel,
+        }
+    }
 }
 
 /// The speed that a bent way's own spring starts with, 1/s: it then gets about as far as 1 on the
@@ -291,15 +317,45 @@ pub(super) struct Motion {
     pub(super) behind: Spring,
     /// [`super::Attr::Glides`]
     pub(super) glides: bool,
+    /// How far its left, top, right and bottom side still are from where the last layout put them, px
+    /// ([`super::Attr::MovesChildren`]), and what a layout has added to that since the last frame.
+    sides: [Spring; 4],
+    sets_out: [f64; 4],
     pub(super) recoil: Option<Recoil>,
     /// [`super::Attr::Lifts`]
     pub(super) lifts: Option<String>,
     pub(super) setting: Option<Setting>,
+    /// [`super::Attr::Crossfades`]
+    pub(super) former: Option<Former>,
     /// [`super::Attr::Numbers`], and where each of them is.
     numbers: Option<(Numbers, Vec<Spring>)>,
 }
 
+/// The painter that a node had before, on its way out.
+pub(super) struct Former {
+    pub(super) painter: Painted,
+    /// How wide and high it was laid out, px.
+    pub(super) size: (f32, f32),
+    /// How strong it still is, 1–0. The new one has the rest.
+    pub(super) left: f64,
+}
+
 impl Motion {
+    /// `was` makes way for the painter that the node has now. One that comes while most of the last is
+    /// still there makes way itself.
+    pub(super) fn make_way(&mut self, was: Painted, size: (f32, f32)) {
+        let steps = |s: &Setting| s.stepped != 0 || s.was.is_some();
+        if self.setting.as_ref().is_some_and(steps) {
+            self.former = None;
+        } else if self.former.as_ref().is_none_or(|f| f.left < 0.5) {
+            self.former = Some(Former {
+                painter: was,
+                size,
+                left: 1.0,
+            });
+        }
+    }
+
     /// Gives its painter's numbers their goals. One more than there were starts on its own.
     pub(super) fn count(&mut self, to: Option<Numbers>) {
         let had = self.numbers.take().map_or_else(Vec::new, |n| n.1);
@@ -347,7 +403,7 @@ impl Motion {
         match self.enter? {
             Enter::From(absent) => Some(absent),
             Enter::Card(_) => Some(Absent::CARD),
-            Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_) | Enter::Drawn(..) => None,
+            _ => None,
         }
     }
 
@@ -417,15 +473,16 @@ impl Motion {
         let Some(was) = self.absent.replace(to).filter(|_| off.pos != 0.0) else {
             return;
         };
-        let part = |by: f64, left: Absent, per: f64| Absent {
+        let part = |by: f64, fades: f64, left: Absent, per: f64| Absent {
             x: ((was.x - to.x) * by + left.x) / per,
             y: ((was.y - to.y) * by + left.y) / per,
             scale: ((was.scale - to.scale) * by + left.scale) / per,
-            opacity: ((was.opacity - to.opacity) * by + left.opacity) / per,
-            speed: to.speed,
+            opacity: (fades + left.opacity) / per,
+            ..to
         };
-        let far = part(off.pos, self.bent(|s| s.pos), 1.0);
-        let fast = part(off.vel, self.bent(|s| s.vel), BENT_V);
+        let [is, goes_by] = [was, to].map(|way| way.strength(off));
+        let far = part(off.pos, is.pos - goes_by.pos, self.bent(|s| s.pos), 1.0);
+        let fast = part(off.vel, is.vel - goes_by.vel, self.bent(|s| s.vel), BENT_V);
         let goes = Spring {
             pos: 0.0,
             vel: BENT_V,
@@ -449,6 +506,34 @@ impl Motion {
         sum
     }
 
+    /// How far each side has to go to where the last layout put it, px, and how fast it goes.
+    pub(super) fn sides_left(&self) -> [Spring; 4] {
+        std::array::from_fn(|i| Spring {
+            pos: self.sides[i].pos + self.sets_out[i],
+            vel: self.sides[i].vel,
+        })
+    }
+
+    /// Each side has so much further to go, and goes so much faster.
+    pub(super) fn set_out(&mut self, by: [Spring; 4]) {
+        for (i, by) in by.into_iter().enumerate() {
+            self.sets_out[i] += by.pos;
+            self.sides[i].vel += by.vel;
+        }
+    }
+
+    /// One step of its sides. What the last layout added `waits` for the next frame.
+    fn go_on(&mut self, dt: f64, waits: bool) {
+        let sets_out = std::mem::take(&mut self.sets_out);
+        for (side, by) in self.sides.iter_mut().zip(sets_out) {
+            let later = if waits { by } else { 0.0 };
+            side.pos += by - later;
+            side.step_spec(0.0, springs::FOCUS, dt);
+            side.settle(0.0, 0.25, 4.0);
+            side.pos += later;
+        }
+    }
+
     /// Has it stand where it goes to, at once: there, or gone.
     pub(super) fn settle(&mut self) {
         self.off = Spring::rest(f64::from(u8::from(self.leaves)));
@@ -462,6 +547,7 @@ impl Motion {
         for t in self.tracks.iter_mut().flatten() {
             t.now = Spring::rest(t.to.0);
         }
+        (self.sides, self.sets_out) = Default::default();
         self.reckon(0.0, true);
     }
 
@@ -520,8 +606,10 @@ impl Motion {
         let held = self.held.is_some() && !self.leaves;
         let there = there && self.off.vel == 0.0 && (self.off.pos == 0.0 || held || self.gone());
         there
+            && self.sides_left() == [Spring::default(); 4]
             && self.bent.is_none()
             && self.setting.as_ref().is_none_or(|s| s.was.is_none())
+            && self.former.is_none()
             && self.coming.is_none()
             && self.tracks.iter().flatten().all(Track::still)
             && (self.numbers.iter()).all(|(to, now)| {
@@ -545,23 +633,36 @@ impl Motion {
 pub(super) struct Moved {
     /// px
     pub(super) by: (f32, f32),
-    /// How fast it goes to the place the last layout gave it, px a second ([`Motion::behind`]).
+    /// How fast it goes to the place the last layout gave it, px a second ([`Motion::behind`],
+    /// [`Motion::sides`]).
     pub(super) glides: (f32, f32),
+    /// How much wider and higher it is drawn than it was laid out, px, and how fast that grows, px a
+    /// second ([`Motion::sides`]). What it holds stands where that was laid out.
+    pub(super) grown: (f32, f32),
+    pub(super) grows: (f32, f32),
     /// About the node's middle, across and down.
     pub(super) scale: (f32, f32),
     pub(super) opacity: f32,
+    /// The part of `by`, down, and of `scale` that it has only until it has arrived.
+    pub(super) comes: (f32, f32),
     pub(super) number: Option<f64>,
     pub(super) arrived: Option<EntranceAt>,
+    /// The entrance of a [`Enter::Line`], and how long the tree has been drawn.
+    pub(super) line: Option<(Entrance, f64)>,
 }
 
 impl Moved {
     pub(super) const STILL: Moved = Moved {
         by: (0.0, 0.0),
         glides: (0.0, 0.0),
+        grown: (0.0, 0.0),
+        grows: (0.0, 0.0),
         scale: (1.0, 1.0),
         opacity: 1.0,
+        comes: (0.0, 1.0),
         number: None,
         arrived: None,
+        line: None,
     };
 
     /// Takes a node that was laid out at `rect`, and all it holds, to where it is drawn.
@@ -581,11 +682,22 @@ impl Moved {
 /// Where motion and scrolls have `node`, and how much larger than laid out: on screen from the
 /// tree's corner, or inside of `within`, a node around it: in a scroll that is in its content.
 pub(super) fn stands(nodes: &TaffyTree<Node>, node: NodeId, within: Option<NodeId>) -> (Rect, f32) {
+    let rect = nodes.get_node_context(node).expect("a live node").drawn();
+    carried(nodes, rect, node, within)
+}
+
+/// Where motion and scrolls have `rect`, a place in the node `at` as laid out: as [`stands`] says.
+pub(super) fn carried(
+    nodes: &TaffyTree<Node>,
+    mut rect: Rect,
+    mut at: NodeId,
+    within: Option<NodeId>,
+) -> (Rect, f32) {
     let get = |n| nodes.get_node_context(n).expect("a live node");
-    let (mut rect, mut scale, mut at) = (get(node).rect, 1.0, node);
+    let mut scale = 1.0;
     loop {
         let n = get(at);
-        if let Some(m) = n.moved.place(n.rect) {
+        if let Some(m) = n.moved.place(n.drawn()) {
             rect = m.map_rect(rect).0;
             scale *= n.moved.scale.0;
         }
@@ -600,31 +712,53 @@ pub(super) fn stands(nodes: &TaffyTree<Node>, node: NodeId, within: Option<NodeI
     }
 }
 
+/// Where `node`, drawn `on` screen now, is at the place the last layout gave it
+/// ([`super::Attr::MovesChildren`]), px.
+pub(super) fn laid_out(nodes: &TaffyTree<Node>, node: NodeId, on: Rect) -> Rect {
+    let get = |n| nodes.get_node_context(n).expect("a live node");
+    let grown = get(node).moved.grown;
+    let up = std::iter::successors(Some(node), |n| nodes.parent(*n));
+    let left = up.map(|n| get(n).sides_left().map(|s| s.pos as f32));
+    let by = left.fold((0.0, 0.0), |by, s| (by.0 - s[0], by.1 - s[1]));
+    let size = (on.width() - grown.0, on.height() - grown.1);
+    Rect::from_xywh(on.left + by.0, on.top + by.1, size.0, size.1)
+}
+
 impl Tree {
     /// Lets the nodes with an [`Enter`] arrive, from the first frame that has any until the last
-    /// of them has. A row and a cell that come after that stand at once, and so does a part of a
-    /// tree that comes whole ([`Tree::land_in_place`]).
+    /// of them has. Covers do so apart from the rest: a page may be there before its titles are. But for
+    /// a card what comes after that stands at once, and so does a part of a tree that comes whole
+    /// ([`Tree::land_in_place`]).
     pub(super) fn arrive(&mut self) {
         let reduced = self.reduced;
         let place = |n: &Node| match n.motion.as_ref()?.enter? {
-            Enter::Row(i) | Enter::Card(i) | Enter::Cell(i) => Some(i),
+            Enter::Row(i) | Enter::Card(i) | Enter::Cover(i) => Some(i),
+            Enter::Cell(i) | Enter::Part(i) => Some(i),
+            Enter::Line => Some(0),
             Enter::Anew(_) | Enter::From(_) | Enter::Drawn(..) => None,
         };
-        let first = !self.came && self.moving().iter().any(|n| place(self.node(*n)).is_some());
-        if first {
-            self.came = true;
-            let mut up = std::iter::successors(self.focus, |n| self.nodes.parent(*n));
-            let from = up.find_map(|n| place(self.node(n))).unwrap_or(0);
-            let new = |spec, from| Entrance::new(spec, from, self.age, reduced);
-            self.entrance = Some([
-                new(entrances::ROWS, from),
-                new(entrances::CARDS, from),
-                new(entrances::GRID, 0),
-            ]);
+        let covers = |e| matches!(e, Enter::Cover(_) | Enter::Cell(_) | Enter::Line);
+        let (mut first, age) = ([false; 2], self.age);
+        for of in [0, 1] {
+            let comes = |n: &Node| {
+                let enter = n.motion.as_ref().and_then(|m| m.enter);
+                place(n).is_some() && enter.is_some_and(|e| usize::from(covers(e)) == of)
+            };
+            if !self.came[of] && self.moving().iter().any(|n| comes(self.node(*n))) {
+                (self.came[of], first[of]) = (true, true);
+                let mut up = std::iter::successors(self.focus, |n| self.nodes.parent(*n));
+                let from = up.find_map(|n| place(self.node(n))).unwrap_or(0);
+                let new = |spec, from| Entrance::new(spec, from, age, reduced);
+                self.entrance[of] = Some([
+                    new(entrances::ROWS, from),
+                    new(entrances::CARDS, from),
+                    new(entrances::GRID, 0),
+                    new(entrances::PARTS, 0),
+                ]);
+            }
+            self.entrance[of] = (self.entrance[of]).filter(|all| all.iter().any(|e| !e.done(age)));
         }
-        let age = self.age;
-        self.entrance = (self.entrance).filter(|all| all.iter().any(|e| !e.done(age)));
-        let all = self.entrance;
+        let (entrance, [first, _]) = (self.entrance, first);
         let whole = self.in_place && self.fresh && reduced;
         for i in 0..self.moving().len() {
             let n = self.moving()[i];
@@ -632,6 +766,7 @@ impl Tree {
             let motion = motion.expect("listed as moving");
             if let (Some(enter), false) = (motion.enter, motion.begun) {
                 motion.begun = true;
+                let all = entrance[usize::from(covers(enter))];
                 motion.coming = match enter {
                     Enter::Row(i) => all.map(|e| (e[0], i)),
                     Enter::Anew(i) => Some((Entrance::new(entrances::ROWS, 0, age, reduced), i)),
@@ -639,7 +774,10 @@ impl Tree {
                         Some(e) => (e[1], i),
                         None => (Entrance::new(entrances::CARDS, i, age, reduced), i),
                     }),
+                    Enter::Cover(i) => all.map(|e| (e[1], i)),
+                    Enter::Line => all.map(|e| (e[1], 0)),
                     Enter::Cell(i) => all.map(|e| (e[2], i)),
+                    Enter::Part(i) => all.filter(|_| !reduced).map(|e| (e[3], i)),
                     Enter::From(_) | Enter::Drawn(..) => {
                         motion.absent = motion.comes_from();
                         if !whole {
@@ -654,8 +792,8 @@ impl Tree {
     }
 
     /// Whether the next frame moves something though nobody acts: what arrives or leaves, a value on
-    /// its way to a goal, a focused look, the plate, a recoil, a scroll, or a painter in view that
-    /// reads the clock. As of the last frame.
+    /// its way to a goal, a focused look, the plate, a recoil, a scroll, a painter in view that reads the
+    /// clock, or a picture on its way to another scope. As of the last frame.
     pub(crate) fn animating(&self) -> bool {
         let gliding = |n: &NodeId| match &self.node(*n).kind {
             Kind::Scroll(s) => {
@@ -668,6 +806,7 @@ impl Tree {
         let lit = |n: &NodeId| f64::from(u8::from(focus == Some(*n)));
         self.fresh
             || self.clock_shows
+            || !self.flights.air.is_empty()
             || self.plate.busy()
             || self.flash != 0.0
             || self.bump.pos != 0.0
@@ -679,7 +818,8 @@ impl Tree {
     }
 
     /// Puts each row that hangs from another under the node that one goes by, where this frame
-    /// draws it. The lift of that node is about its middle and moves nothing under it.
+    /// draws it, on its way to a new place too. The lift of that node is about its middle and moves
+    /// nothing under it.
     pub(super) fn hang(&mut self) {
         for i in 0..self.scrolls().len() {
             let scroll = self.scrolls()[i];
@@ -692,7 +832,9 @@ impl Tree {
             let up = std::iter::successors(self.nodes.parent(on), |n| self.nodes.parent(*n));
             let moved = |n| self.node(n).moved.by.0;
             let moved: f32 = up.take_while(|n| *n != row).map(moved).sum();
-            let from = self.node(on).rect.left - s.offset().0 + moved + self.node(row).moved.by.0;
+            let on = self.node(on);
+            let left = on.rect.left + on.sides_left()[0].pos as f32;
+            let from = left - s.offset().0 + moved + self.node(row).moved.by.0;
             let rect = self.node(scroll).rect;
             let s = self.scrolled(scroll).expect("a scroll");
             s.lead = from - rect.left;
@@ -714,9 +856,11 @@ impl Tree {
             let Some((on, at)) = s.current.filter(|_| !s.rested) else {
                 continue;
             };
-            let near = (self.node(on).motion.as_ref()).is_none_or(|m| m.near());
+            let least = LEFT * self.pitch(scroll, at);
+            let near = |m: &Motion| m.near() && m.sides_left().iter().all(|s| s.pos.abs() <= least);
+            let near = self.node(on).motion.as_deref().is_none_or(near);
             let to_go = (s.scroll.offset - s.scroll.destination()).abs();
-            if !near || s.scroll.moving() || f64::from(to_go) >= LEFT * self.pitch(scroll, at) {
+            if !near || s.scroll.moving() || f64::from(to_go) >= least {
                 continue;
             }
             self.scrolled(scroll).expect("a scroll").rested = true;
@@ -776,6 +920,12 @@ impl Tree {
                 Some(s) => (self.axis(s), (SPRING_K, SPRING_C)),
                 None => (Axis::Vertical, (TRAY_K, TRAY_C)),
             };
+            // A list follows focus from the next frame on ([`Self::aim`]). What it holds sets out with
+            // it, so that the focused row stands still on screen.
+            let waits = around.is_some_and(|s| match &self.node(s).kind {
+                Kind::Scroll(s) => s.to != Some(Follow::Start) && !s.scroll.moving(),
+                _ => false,
+            });
             let bump = match self.recoiling == Some(node) {
                 true => self.bump.pos,
                 false => 0.0,
@@ -798,6 +948,10 @@ impl Tree {
             if let Some(setting) = &mut motion.setting {
                 setting.step(dt, fresh || reduced);
             }
+            if let Some(former) = &mut motion.former {
+                former.left = approach(former.left, 0.0, dt, fade::STATE);
+            }
+            (motion.former).take_if(|f| fresh || f.left < 0.01);
             motion.behind.step(0.0, spring.0, spring.1, dt);
             motion.behind.settle(0.0, 0.25, 4.0);
             let along = |v: f64| match axis {
@@ -805,11 +959,23 @@ impl Tree {
                 Axis::Vertical => (0.0, v as f32),
             };
             let (behind, glides) = (along(motion.behind.pos), along(motion.behind.vel));
-            let (mut row, mut card) = (None, EntranceAt::SETTLED);
+            if motion.sides_left() != [Spring::default(); 4] {
+                motion.go_on(dt, waits);
+                if fresh || reduced {
+                    motion.sides = Default::default();
+                }
+            }
+            let sides = motion.sides;
+            let longer = |of: fn(&Spring) -> f64| {
+                let by = |i: usize| (of(&sides[i + 2]) - of(&sides[i])) as f32;
+                (by(0), by(1))
+            };
+            let (mut row, mut card, mut line) = (None, EntranceAt::SETTLED, None);
             if let Some((entrance, i)) = motion.coming {
                 match motion.enter {
-                    Some(Enter::Card(_)) => card = entrance.at(i, age),
-                    _ => row = Some(entrance.at(i, age)),
+                    Some(Enter::Row(_) | Enter::Anew(_)) => row = Some(entrance.at(i, age)),
+                    Some(Enter::Line) => line = Some((entrance, age)),
+                    _ => card = entrance.at(i, age),
                 }
             }
             let was = motion.gone();
@@ -823,11 +989,12 @@ impl Tree {
                 let faded = Some(absent.opacity).filter(|o| *o < 1.0);
                 absent = Absent {
                     opacity: faded.unwrap_or(0.0),
+                    falls: absent.falls,
                     ..Absent::FADED
                 };
             }
             let painter = match motion.enter {
-                Some(Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_)) => !reduced,
+                Some(Enter::Row(_) | Enter::Anew(_)) => !reduced,
                 Some(Enter::Drawn(..)) => true,
                 _ => false,
             };
@@ -850,9 +1017,13 @@ impl Tree {
             };
             let px = |moves, more| (adds(moves, k) + more * k) as f32;
             let rise = (1.0 - card.travel) * ENTER_RISE + absent.y * off + bent.y;
-            let grown = ENTER_SCALE + (1.0 - ENTER_SCALE) * card.travel;
+            let grown = match motion.enter {
+                Some(Enter::Part(_)) => 1.0,
+                _ => ENTER_SCALE + (1.0 - ENTER_SCALE) * card.travel,
+            };
+            let comes = (((1.0 - card.travel) * ENTER_RISE * k) as f32, grown as f32);
             let grown = grown * (1.0 + (absent.scale - 1.0) * off + bent.scale);
-            let strength = 1.0 + (absent.opacity - 1.0) * off + bent.opacity;
+            let strength = absent.strength(motion.off).pos + bent.opacity;
             let strength = card.fade * strength;
             // A spring runs past its goal, and nothing is smaller than gone.
             let scale = |len: f32| {
@@ -863,14 +1034,21 @@ impl Tree {
             let opacity = motion.now(Moves::Opacity).unwrap_or(1.0) * strength;
             n.moved = Moved {
                 by: (
-                    px(Moves::X, right + absent.x * off + bent.x) + behind.0,
-                    px(Moves::Y, rise + down) + behind.1,
+                    px(Moves::X, right + absent.x * off + bent.x) + behind.0 + sides[0].pos as f32,
+                    px(Moves::Y, rise + down) + behind.1 + sides[1].pos as f32,
                 ),
-                glides,
+                glides: (
+                    glides.0 + sides[0].vel as f32,
+                    glides.1 + sides[1].vel as f32,
+                ),
+                grown: longer(|s| s.pos),
+                grows: longer(|s| s.vel),
                 scale: (scale(n.rect.width()), scale(n.rect.height())),
                 opacity: opacity.clamp(0.0, 1.0) as f32,
+                comes,
                 number: motion.now(Moves::Number),
                 arrived: row,
+                line,
             };
         }
         if gone {
@@ -884,16 +1062,17 @@ impl Tree {
     }
 
     /// Has each node that lifts another one ([`super::Attr::Lifts`]) as far on the way to that one's
-    /// place as it is from being there.
+    /// place and size as it is from being there. One that goes back shows what it showed there, and the
+    /// node itself then turns from that into what it shows now. It has the focus plate as it is back.
     pub(super) fn lift(&mut self) {
-        self.lifted.clear();
+        let were = std::mem::take(&mut self.lifted);
         for i in 0..self.moving().len() {
             let node = self.moving()[i];
             let motion = self.node(node).motion.as_deref().expect("listed as moving");
-            let Some(id) = motion.lifts.as_ref() else {
+            let Some(name) = motion.lifts.as_ref() else {
                 continue;
             };
-            let called = |n: &Node| n.id.as_ref() == Some(id);
+            let called = |n: &Node| n.id.as_ref() == Some(name);
             let (off, leaves) = (motion.off.pos as f32, motion.leaves);
             let Some(from) = self.find(self.root(), &called) else {
                 continue;
@@ -904,10 +1083,23 @@ impl Tree {
                 continue;
             }
             self.lifted.push((from, node));
-            let [from, to] = [from, node].map(|n| stands(&self.nodes, n, None).0);
-            let by = &mut self.node_mut(node).moved.by;
-            by.0 += (from.left - to.left) * off;
-            by.1 += (from.top - to.top) * off;
+            let [at, to] = [from, node].map(|n| stands(&self.nodes, n, None).0);
+            let moved = &mut self.node_mut(node).moved;
+            moved.by.0 += (at.left - to.left) * off;
+            moved.by.1 += (at.top - to.top) * off;
+            moved.grown.0 += (at.width() - to.width()) * off;
+            moved.grown.1 += (at.height() - to.height()) * off;
+            let former = self.node_mut(from).motion.as_mut();
+            if let Some(former) = former.and_then(|m| m.former.as_mut()).filter(|_| leaves) {
+                former.left = 1.0;
+            }
+        }
+        if self.lifted.iter().any(|l| self.plate.goes_to(id(l.0))) {
+            self.plate.stay_behind();
+        }
+        let is = |all: &[(NodeId, NodeId)]| all.iter().any(|l| Some(l.0) == self.focus);
+        if is(&were) && !is(&self.lifted) {
+            self.plate.start_over();
         }
     }
 }

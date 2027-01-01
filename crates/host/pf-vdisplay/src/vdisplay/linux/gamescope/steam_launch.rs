@@ -81,7 +81,7 @@ fn make_way_for_steam(cmd: &str, seat: &str) -> Result<bool> {
     // The host does not recognise every desktop. When it finds none, only a gamescope it did not
     // spawn means Game Mode.
     let desktop = crate::session::is_desktop_kind(crate::detect_active_session().kind);
-    if (desktop || !foreign_gamescope_running()) && free_desktop_steam()? {
+    if (desktop || !foreign_gamescope_running()) && free_desktop_steam(None)? {
         let away = DesktopSteamAway::begin();
         let kept = on_live_spawn(seat, |spawn| spawn.desktop_steam = Some(away.clone()));
         // The kept app can quit while Steam closes. Its gamescope is gone then, and `away` gives
@@ -130,49 +130,82 @@ pub(super) const STEAM_STOP_WAIT: Duration = Duration::from_secs(8);
 
 /// Ask the box's Steam at `pid` to quit over its pipe, or by signal when it is only Steam's
 /// update window, then wait out `wait` from the call. `true` once it is gone.
+///
+/// A Steam that starts runs itself again as a child, after about a second or its own update. The
+/// first process then stays, but closes the pipe, and a request it got is lost: the child that
+/// takes over is asked too. A Steam that keeps the pipe open is asked once, however long it takes
+/// to close a game.
 pub(super) fn shut_steam_down(pid: u32, wait: Duration) -> bool {
     let deadline = Instant::now() + wait;
-    if is_update_window(pid) {
+    let update_window = is_update_window(pid);
+    if update_window {
         // SAFETY: `kill` takes two integers and no pointer. `/proc/{pid}/cmdline` was just read,
         // so `pid` is one process's id: never 0 or negative, which would signal a group.
         unsafe { libc::kill(pid as i32, libc::SIGTERM) };
-    } else {
-        let mut cmd = Command::new("steam");
-        cmd.arg("-shutdown")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        pf_host_config::session::export_to(&mut cmd);
-        // Reaped: dropping Child does not wait, and the loop below polls the TARGET, not this
-        // helper.
-        let _ = crate::proc::status_within(&mut cmd, wait.min(STEAM_SHUTDOWN_SEND_BUDGET));
     }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let mut asked = None;
     loop {
         if !crate::proc::pid_alive(pid) {
             return true;
         }
-        if Instant::now() >= deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
             return false;
         }
-        // A takeover's connect waits on this exit, and a look reads one `/proc` entry.
-        std::thread::sleep(Duration::from_millis(25));
+        // An update window that exits still has the pipe open, but no arguments to tell it by.
+        let reads = |p| {
+            let args = cmdline(p);
+            !args.is_empty() && !names_update_window(&args)
+        };
+        let readers: Vec<u32> = steam_pipe_holders(&home)
+            .filter(|&p| descends_from(p, pid) && reads(p))
+            .collect();
+        // With no reader, `steam -shutdown` starts a Steam of its own instead.
+        if !update_window && !readers.is_empty() && asked.is_none_or(|p| !readers.contains(&p)) {
+            asked = readers.first().copied();
+            tracing::info!(pid = asked, "gamescope: sending Steam the request to quit");
+            let mut cmd = Command::new("steam");
+            cmd.arg("-shutdown")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            pf_host_config::session::export_to(&mut cmd);
+            // Reaped: dropping Child does not wait, and the loop polls the TARGET, not this
+            // helper.
+            let _ = crate::proc::status_within(&mut cmd, left.min(STEAM_SHUTDOWN_SEND_BUDGET));
+        }
+        // A connect waits on this exit, and a look at `pid` reads one `/proc` entry. Finding the
+        // readers walks every process, so that runs once in ten looks.
+        let again = Instant::now() + Duration::from_millis(250);
+        while crate::proc::pid_alive(pid) && Instant::now() < again {
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 }
 
 /// Is `pid` the window Steam shows while it updates? It has `steam.pipe` open too, and can outlive
 /// its Steam when the update fails. Launches and `-shutdown` then go into a pipe nobody reads.
 pub(super) fn is_update_window(pid: u32) -> bool {
-    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|args| {
-        args.split(|b| *b == 0)
-            .any(|arg| arg == b"-child-update-ui")
-    })
+    names_update_window(&cmdline(pid))
+}
+
+fn names_update_window(args: &[u8]) -> bool {
+    args.split(|b| *b == 0)
+        .any(|arg| arg == b"-child-update-ui")
+}
+
+/// The arguments of `pid`, each with a NUL behind it. Empty once it exits, before its files close.
+fn cmdline(pid: u32) -> Vec<u8> {
+    std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default()
 }
 
 /// Close the desktop's Steam, or the update window it left behind: either one holds the single
 /// instance, and stopping the autologin session does not reach it. One that is only starting is
 /// stopped too ([`stop_starting_desktop_steam`]). The host's own Steam is exempt.
 /// `true` when one was closed: the caller starts the desktop's Steam again later
-/// ([`restart_swallowed_desktop_steam`]). A timeout is an error the user can act on.
-pub(super) fn free_desktop_steam() -> Result<bool> {
+/// ([`restart_swallowed_desktop_steam`]). `report` hears that Steam is closing. A timeout is a
+/// [`SteamStillRunning`].
+pub(super) fn free_desktop_steam(report: Option<&crate::StartReport>) -> Result<bool> {
     let Some(pid) = desktop_steam_pid() else {
         return Ok(spawned_steam_pid().is_none() && stop_starting_desktop_steam());
     };
@@ -181,15 +214,40 @@ pub(super) fn free_desktop_steam() -> Result<bool> {
         update_window = is_update_window(pid),
         "freeing Steam: a desktop-session Steam holds the single instance — asking it to quit"
     );
+    say(report, StartStage::ClosingSteam);
     if shut_steam_down(pid, STEAM_SHUTDOWN_WAIT) {
         tracing::info!(pid, "desktop Steam exited — single instance free");
         return Ok(true);
     }
-    bail!(
-        "stop the desktop session's Steam (pid {pid}): still running {}s after being asked to \
-         quit — close Steam on the host, then launch again",
-        STEAM_SHUTDOWN_WAIT.as_secs()
-    )
+    Err(SteamStillRunning { pid }.into())
+}
+
+/// The desktop's Steam did not quit within [`STEAM_SHUTDOWN_WAIT`] of being asked.
+#[derive(Debug)]
+pub struct SteamStillRunning {
+    pub pid: u32,
+}
+
+impl std::fmt::Display for SteamStillRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "stop the desktop session's Steam (pid {}): still running {}s after being asked to \
+             quit — close Steam on the host, then launch again",
+            self.pid,
+            STEAM_SHUTDOWN_WAIT.as_secs()
+        )
+    }
+}
+
+impl std::error::Error for SteamStillRunning {}
+
+impl SteamStillRunning {
+    /// The sentence the client shows.
+    pub fn user_message(&self) -> &'static str {
+        "Steam on the host's desktop didn't close, so this stream can't start. Close Steam \
+         there, then try again."
+    }
 }
 
 /// The Steam client `home` runs, from its `.steam/steam.pid`. `None` once that pid is not Steam.
@@ -381,7 +439,8 @@ pub(super) fn spawned_steam_pid() -> Option<u32> {
 /// One that still streams stays.
 pub(super) fn end_kept_steam() {
     if let Some(spawn) = spawned_steam_pid().and_then(live_spawn_of) {
-        crate::registry::retire_kept_compositor(|pid| pid == spawn);
+        let why = "retired (the session about to start needs its Steam)";
+        crate::registry::retire_kept_compositor(why, |pid| pid == spawn);
     }
 }
 
@@ -532,11 +591,22 @@ fn opens_desktop_window(app: &str) -> bool {
     !rest.contains(&"-gamepadui") && rest.contains(&DESKTOP_WINDOW)
 }
 
-/// Whether gamescope runs `app` with `--steam`. It then shows only the apps on
+/// [`AppKind::of`]. With `--steam` gamescope shows only the apps on
 /// `GAMESCOPECTRL_BASELAYER_APPID`, and only Steam's Big Picture adds a game to that list: one
-/// started from the desktop window would play unseen. Without the flag the newest window shows.
+/// started from the desktop window, or by anything but Steam, would play unseen.
+pub(crate) fn app_kind(app: &str) -> AppKind {
+    if !is_steam_launch(app) {
+        AppKind::Other
+    } else if opens_desktop_window(app) {
+        AppKind::SteamWindow
+    } else {
+        AppKind::SteamMode
+    }
+}
+
+/// Whether gamescope runs `app` with `--steam`.
 pub(super) fn wants_steam_mode(app: &str) -> bool {
-    is_steam_launch(app) && !opens_desktop_window(app)
+    app_kind(app) == AppKind::SteamMode
 }
 
 /// A Steam launch gets the words its first shell command's kind needs, each missing one right
@@ -718,6 +788,8 @@ pub(super) fn hand_launch_to_steam_when_up(uri: String, runs_in: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gamescope::tests::steam_pipe;
+    use punktfunk_core::quic::StartStatus;
 
     /// Only an autostart that ran and is gone is started again, however it exited: one still
     /// running is the desktop's Steam, one that never ran is the desktop's to start, a missing
@@ -800,14 +872,14 @@ mod tests {
                 "LoadState=loaded\nActiveState=active\nMainPID=0\n",
             ] {
                 show(left_alone);
-                assert!(!free_desktop_steam().unwrap(), "{left_alone}");
+                assert!(!free_desktop_steam(None).unwrap(), "{left_alone}");
             }
             assert_eq!(stops(), 0);
             let queued = "LoadState=loaded\nActiveState=inactive\nMainPID=0\nJob=812\n";
             let running = "LoadState=loaded\nActiveState=active\nMainPID=4711\n";
             for (n, starting) in [queued, running].into_iter().enumerate() {
                 show(starting);
-                assert!(free_desktop_steam().unwrap(), "{starting}");
+                assert!(free_desktop_steam(None).unwrap(), "{starting}");
                 assert_eq!(stops(), n + 1, "{starting}");
             }
 
@@ -818,7 +890,7 @@ mod tests {
                 assert!(Instant::now() < until, "no Steam at {}", own.id());
                 std::thread::sleep(Duration::from_millis(10));
             }
-            assert!(!free_desktop_steam().unwrap(), "the host's own runs");
+            assert!(!free_desktop_steam(None).unwrap(), "the host's own runs");
             assert_eq!(stops(), 2);
             drop(own.stdin.take());
             own.wait().unwrap();
@@ -842,17 +914,10 @@ kill "$(cat "$HOME/desktop-steam")"
         let (fake, path) = crate::fake::fake_tool(name, "steam", script);
         crate::fake::in_child(module_path!(), name, &[("PATH", &path)], || {
             let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
-            let dir = home.join(".steam");
-            std::fs::create_dir(&dir).unwrap();
+            let pipe = steam_pipe(&home);
             let mut gone = Command::new("true").spawn().unwrap();
             gone.wait().unwrap();
-            std::fs::write(dir.join("steam.pid"), format!("{}\n", gone.id())).unwrap();
-            let pipe = dir.join("steam.pipe");
-            assert!(Command::new("mkfifo")
-                .arg(&pipe)
-                .status()
-                .unwrap()
-                .success());
+            std::fs::write(home.join(".steam/steam.pid"), format!("{}\n", gone.id())).unwrap();
             // Every fake Steam reads until this write end closes, so none outlives a failed test.
             let mut open = std::fs::OpenOptions::new();
             let _writer = open.read(true).write(true).open(&pipe).unwrap();
@@ -881,7 +946,11 @@ kill "$(cat "$HOME/desktop-steam")"
                 std::fs::write(home.join("desktop-steam"), pid.to_string()).unwrap();
                 seen(pid);
                 assert_eq!(desktop_steam_pid(), Some(pid), "{arg}");
-                assert!(free_desktop_steam().unwrap(), "{arg}");
+                let (tx, said) = std::sync::mpsc::channel();
+                let report: crate::StartReport =
+                    std::sync::Arc::new(move |s: StartStatus| tx.send(s.stage).unwrap());
+                assert!(free_desktop_steam(Some(&report)).unwrap(), "{arg}");
+                assert_eq!(said.try_recv(), Ok(StartStage::ClosingSteam), "{arg}");
                 assert!(!crate::proc::pid_alive(pid), "{arg}");
                 let calls = crate::fake::home_lines("steam-calls");
                 assert_eq!(!calls.is_empty(), asked, "{arg}");
@@ -911,8 +980,9 @@ pid=$(cat "$HOME/.steam/steam.pid" 2>/dev/null)
 [ "$1" = -shutdown ] && {
     kill $(cat "$HOME/ends-meanwhile" 2>/dev/null) "$pid"; rm "$HOME/.steam/steam.pid"; exit; }
 [ "$pid" ] && kill -0 "$pid" 2>/dev/null && exit
+exec 3<>"$HOME/.steam/steam.pipe"
 echo $$ >"$HOME/.steam/steam.pid"
-sleep 30 >/dev/null 2>&1
+sleep 30 >/dev/null 2>&1 3>&-
 "#;
         let systemctl = r#"
 echo "$*" >>"$HOME/systemctl-calls"
@@ -923,6 +993,7 @@ printf '%s\n' LoadState=loaded ActiveState=inactive ExecMainStartTimestampMonoto
         let path = format!("{}:{path}", units.display());
         crate::fake::in_child(module_path!(), name, &[("PATH", &path)], || {
             let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+            steam_pipe(&home);
             std::fs::create_dir_all(home.join(".steam/steam/logs")).unwrap();
             let steam_after = |old: Option<u32>| {
                 let until = Instant::now() + Duration::from_secs(5);
@@ -1060,6 +1131,18 @@ printf '%s\n' LoadState=loaded ActiveState=inactive ExecMainStartTimestampMonoto
             assert_eq!(calls().split_off(steams), ["desktop: -shutdown"]);
             let units = crate::fake::home_lines("systemctl-calls").split_off(units);
             assert!(units.iter().any(|c| c.contains(" start ")), "{units:?}");
+            drop(ending);
+
+            // With no Steam to close, the launch starts one on the display all the same.
+            let kept = spawn("60");
+            launch("steam -gamepadui", seat);
+            let inside = steam_after(None);
+            assert!(crate::steam_runs_beside(seat));
+            drop(kept);
+            assert!(
+                !crate::proc::pid_alive(inside),
+                "Steam outlived its display"
+            );
         });
         for dir in [fake, units] {
             let _ = std::fs::remove_dir_all(dir);
@@ -1091,6 +1174,75 @@ echo "$*" >>"$HOME/steam-calls"
             assert!(crate::proc::pid_alive(own.id()), "Steam was quit");
             own.kill().unwrap();
             own.wait().unwrap();
+        });
+        let _ = std::fs::remove_dir_all(&fake);
+    }
+
+    /// A Steam that starts hands over to a child and loses the request it got. The child is asked
+    /// when it reads the pipe, and only once although it takes a second to quit. In between only
+    /// the update window has the pipe open, and nothing is asked. `steam` is a fake on the PATH.
+    #[test]
+    fn a_steam_that_is_still_starting_is_closed() {
+        let name = "a_steam_that_is_still_starting_is_closed";
+        let script = r#"
+pipe="$HOME/.steam/steam.pipe"
+case "$1" in
+-shutdown)
+    [ -e "$HOME/reads" ] && echo asked >>"$HOME/steam-calls" || echo unread >>"$HOME/steam-calls"
+    echo quit >"$pipe" ;;
+-child)
+    echo $$ >"$HOME/.steam/steam.pid"
+    read -r _
+    sleep 1 ;;
+-child-update-ui)
+    exec <"$pipe"
+    sleep 1 ;;
+*)
+    touch "$HOME/reads"
+    read -r _
+    exec </dev/null
+    rm "$HOME/reads"
+    touch "$HOME/hands-over"
+    steam -child-update-ui </dev/null
+    touch "$HOME/reads"
+    # Without the subshell, dash opens the pipe in this process too.
+    (exec steam -child <"$pipe") ;;
+esac
+"#;
+        let (fake, path) = crate::fake::fake_tool(name, "steam", script);
+        crate::fake::in_child(module_path!(), name, &[("PATH", &path)], || {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+            let pipe = steam_pipe(&home);
+            // Every fake Steam reads until this write end closes, so none outlives a failed test.
+            let mut open = std::fs::OpenOptions::new();
+            let mut writer = open.read(true).write(true).open(&pipe).unwrap();
+            for (handing_over, calls) in [(false, &["asked", "asked"][..]), (true, &["asked"])] {
+                let _ = std::fs::remove_file(home.join("steam-calls"));
+                let _ = std::fs::remove_file(home.join("reads"));
+                let _ = std::fs::remove_file(home.join("hands-over"));
+                // The shell exits at once, so its child is nobody's descendant here.
+                let out = Command::new("sh")
+                    .args(["-c", "steam -silent <\"$0\" >/dev/null 2>&1 & echo $!"])
+                    .arg(&pipe)
+                    .output()
+                    .unwrap();
+                std::fs::write(home.join(".steam/steam.pid"), &out.stdout).unwrap();
+                let until = Instant::now() + Duration::from_secs(5);
+                let wait_for = |file: &str| {
+                    while !home.join(file).exists() {
+                        assert!(Instant::now() < until, "the fake Steam did not start");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                };
+                wait_for("reads");
+                if handing_over {
+                    std::io::Write::write_all(&mut writer, b"go\n").unwrap();
+                    wait_for("hands-over");
+                }
+                assert!(free_desktop_steam(None).unwrap());
+                assert_eq!(desktop_steam_pid(), None);
+                assert_eq!(crate::fake::home_lines("steam-calls"), calls);
+            }
         });
         let _ = std::fs::remove_dir_all(&fake);
     }

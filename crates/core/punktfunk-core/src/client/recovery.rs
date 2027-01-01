@@ -30,7 +30,8 @@ pub(crate) struct RfiRecovery {
     /// `observe`, `tail_short` or `flush` after the window opens. Otherwise a second gap
     /// inside the window (a lost recovery anchor) asks nothing until the 500 ms backstop.
     pending: Option<(u32, u32)>,
-    /// Frames an ask at a tail already named, newest last.
+    /// Frames that need no ask, newest last: an ask at a tail named them, or they arrived
+    /// and an all-intra drain skipped them.
     asked: std::collections::VecDeque<u32>,
     /// The newest anchor the decoder took. It references only frames this client holds, so
     /// the gap it ends asks nothing.
@@ -145,6 +146,15 @@ impl RfiRecovery {
             self.widen((first, frame_index));
         }
         self.flush(now)
+    }
+
+    /// The AU at `frame_index` arrived and the decoder never takes it: an all-intra drain
+    /// skipped it. The gap it leaves still shows, and asks nothing for this frame.
+    pub(crate) fn skipped(&mut self, frame_index: u32) {
+        if self.asked.len() == ASKED_TAILS {
+            self.asked.pop_front();
+        }
+        self.asked.push_back(frame_index);
     }
 
     /// `[first, last]` less the frames asked for at their tail at either end; `None`
@@ -362,6 +372,15 @@ impl RecoveryDriver {
         self.arm_order = 0;
         self.arms_seen = 0;
         self.own = false;
+    }
+
+    /// The next frame is a keyframe after a stretch with no video: no frame before it is lost,
+    /// so none is asked for, and no freeze waits for one.
+    pub fn restart(&mut self) {
+        *self = RecoveryDriver {
+            all_intra: self.all_intra,
+            ..RecoveryDriver::default()
+        };
     }
 
     /// The freeze is up.
@@ -586,6 +605,12 @@ impl RecoveryDriver {
     /// side alone.
     pub fn observe(&mut self, index: u32, now: Instant) -> (FrameOrder, RecoveryAsk) {
         self.rfi.observe(index, now)
+    }
+
+    /// The AU at `index` arrived and an all-intra drain skipped it. Say it before the
+    /// [`RecoveryEvent::Arrived`] of the AU handed out in its place.
+    pub fn skipped(&mut self, index: u32) {
+        self.rfi.skipped(index);
     }
 
     /// The AU at `index`, a recovery anchor, goes to the decoder. Say it before that AU's
@@ -883,6 +908,7 @@ mod rfi_recovery_tests {
 mod driver_tests {
     use super::{
         Decoded, FrameOrder, RecoveryAsk, RecoveryDriver, RecoveryEvent as E, RecoveryStep,
+        RFI_THROTTLE,
     };
     use crate::packet::{FLAG_SOF, USER_FLAG_RECOVERY_ANCHOR, USER_FLAG_RECOVERY_POINT};
     use crate::reanchor::{AnchorEvidence, LocalRecovery};
@@ -1030,6 +1056,27 @@ mod driver_tests {
                 (1, RecoveryAsk::Rfi(101, 101)),
                 (41, RecoveryAsk::Rfi(104, 108))
             ]
+        );
+    }
+
+    /// A frame far past the last one is no loss after a restart.
+    #[test]
+    fn a_restart_owes_no_frame_from_before_it() {
+        let t = Instant::now();
+        let mut d = engaged();
+        let _ = d.step(au(1), t);
+        assert_ne!(
+            d.step(au(5), t).ask,
+            RecoveryAsk::None,
+            "frames 2 to 4 are lost"
+        );
+        d.restart();
+        assert!(!d.pending());
+        d.engage(3);
+        let step = d.step(au(90), t + RFI_THROTTLE);
+        assert_eq!(
+            (step.ask, step.hold, step.gap),
+            (RecoveryAsk::None, false, 0)
         );
     }
 

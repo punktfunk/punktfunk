@@ -201,10 +201,13 @@ enum DirectSrc {
     Pyro,
 }
 
-/// Premultiplied-alpha quad blended over the swapchain image after the video blit.
-/// Recorded only when an overlay frame arrives.
+/// The premultiplied overlay drawn over the swapchain image after the video. Recorded only
+/// when an overlay frame arrives.
 #[derive(Default)]
 struct OverlayPipe {
+    /// An HDR10 swapchain: the pass reads the video under the overlay and writes the mix,
+    /// where an SDR one blends.
+    pq: bool,
     pass: gpu::Pass,
     desc_set: vk::DescriptorSet,
 }
@@ -270,6 +273,15 @@ pub struct Presenter {
     /// Filtered video scale into the swapchain; its output pass shares the overlay's
     /// framebuffers. Rebuilt with the overlay pipe on an HDR flip.
     scale: crate::scale::ScalePass,
+    /// The upscaler a picture that grows is drawn with ([`Self::set_upscale`]). `None`
+    /// keeps the filter ladder.
+    upscale: Option<crate::scale::Upscale>,
+    /// What `PUNKTFUNK_UPSCALE` names, which then stands in for the player's setting.
+    upscale_knob: Option<setup::UpscaleChoice>,
+    /// Shared with a D3D11VA hand-off whose video processor upscales
+    /// (`VulkanDecodeDevice::d3d11_upscale`).
+    #[cfg(windows)]
+    upscale_link: pf_client_core::video_upscale::UpscaleLink,
     /// CSC straight into the swapchain image; rebuilt with the overlay pipe on an HDR flip.
     direct: crate::csc::DirectPass,
     /// The sides this window shows, each with what it keeps between presents, in the order
@@ -567,6 +579,11 @@ impl Presenter {
         let point = match self.vaapi_point(key) {
             Ok(p) => p,
             Err(e) => {
+                if e.chain()
+                    .any(|c| c.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST))
+                {
+                    return Outcome::DeviceLost(e);
+                }
                 tracing::warn!(error = %format!("{e:#}"), "native scanout: acquire point");
                 return Outcome::Dropped;
             }
@@ -1200,6 +1217,11 @@ impl Presenter {
     #[cfg(target_os = "linux")]
     pub(crate) fn take_scanout(&mut self) -> Option<(u32, u32)> {
         self.glass.take_scanout()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn compositor_variable(&self) -> Option<bool> {
+        self.glass.compositor_variable()
     }
 
     /// (zero-copy, presented) the native lane counted since the last call.

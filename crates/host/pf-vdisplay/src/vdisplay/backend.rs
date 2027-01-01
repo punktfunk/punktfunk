@@ -58,6 +58,41 @@ impl DisplayOwnership {
     }
 }
 
+/// The kind of an app, which decides how gamescope has to run to show it. With `--steam`,
+/// gamescope shows only the apps that Steam lists. Without it, gamescope shows the newest window.
+/// A running gamescope can't switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppKind {
+    /// An app that Steam doesn't start: Steam never lists it, so `--steam` hides it.
+    Other,
+    /// Steam's desktop window, which runs without `--steam`.
+    SteamWindow,
+    /// Big Picture or a Steam game, which runs with `--steam`.
+    SteamMode,
+}
+
+impl AppKind {
+    /// The kind of the app that the shell command `cmd` starts.
+    pub fn of(cmd: &str) -> AppKind {
+        #[cfg(target_os = "linux")]
+        return gamescope::app_kind(cmd);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = cmd;
+            AppKind::Other
+        }
+    }
+
+    /// Whether an app of this kind can start in a kept gamescope made for a `kept` one. Steam
+    /// needs one made for the same kind. Any other app needs one without `--steam`.
+    pub(crate) fn starts_in(self, kept: AppKind) -> bool {
+        match self {
+            AppKind::Other => kept != AppKind::SteamMode,
+            AppKind::SteamWindow | AppKind::SteamMode => kept == self,
+        }
+    }
+}
+
 /// Isolation identity for an independent gamescope bare-spawn (`design/gamescope-multiuser.md`).
 /// Private planes instead of host-lifetime shared ones. Carried on the backend like
 /// [`GamescopeRoute`] (`VirtualDisplay::set_session_isolation`); only the spawn path consumes it.
@@ -671,16 +706,15 @@ pub trait VirtualDisplay: Send {
     /// A game runs in the compositor kept for this session: the acquire takes that one over, with
     /// or without gamescope's `--steam`. Default no-op.
     fn set_game_kept(&mut self, _on: bool) {}
-    /// Whether this request's launch needs a Steam gamescope with `--steam` or one without. The
-    /// registry retires a kept one of any other kind instead of reusing it. `None`, the default,
-    /// takes every kind.
-    fn needs_steam_mode(&self) -> Option<bool> {
+    /// The app this request starts in a kept gamescope. The registry retires a kept one that the
+    /// app can't start in ([`AppKind::starts_in`]). `None`, the default, takes every kept one.
+    fn launches(&self) -> Option<AppKind> {
         None
     }
-    /// Whether the gamescope the last [`create`](Self::create) started around Steam runs with
-    /// `--steam`. `None`, the default, for one started around no Steam and any other compositor.
-    fn steam_mode(&self) -> Option<bool> {
-        None
+    /// The app that the last [`create`](Self::create) started its gamescope around. `Other`, the
+    /// default, for one started around no app and for any other compositor.
+    fn made_for(&self) -> AppKind {
+        AppKind::Other
     }
     /// A guard the pool holds from before the first teardown of an acquire until its create is
     /// over. On gamescope it keeps the desktop's Steam from starting in between. Default none.
@@ -732,6 +766,13 @@ pub trait VirtualDisplay: Send {
     /// The kept display on `seat` goes to this session as `screen`, at the mode it already
     /// has. Default no-op; gamescope tells it the size of `screen`'s picture on the glass.
     fn rejoin_kept(&mut self, _seat: Option<&str>, _screen: &crate::Screen) {}
+    /// Move the display this session streams to `screen`'s mode, its capture stopped, and
+    /// block until the compositor reports it. The rate it runs then, in millihertz. `None`
+    /// (the default, and any refusal or timeout) leaves it at its mode. `seat` is the pooled
+    /// display's; one the pool does not hold has none.
+    fn resize_live(&mut self, _seat: Option<&str>, _screen: &crate::Screen) -> Option<u32> {
+        None
+    }
 }
 
 /// Whether the session's `topology`, else `client_fp`'s ([`crate::create_topology`]), darkens

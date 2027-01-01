@@ -484,7 +484,7 @@ fn a_ten_bit_session_keeps_packed_rgb_at_444() {
         (PixelFormat::X2Bgr10, F::NV_ENC_BUFFER_FORMAT_ABGR10),
     ] {
         assert_eq!(
-            raw_copy_format(fmt, true, &session_facts(10, true), false),
+            raw_copy_format(fmt, true, false, &session_facts(10, true), false),
             want
         );
         assert!(full_chroma_input(want), "{fmt:?} must keep 4:4:4");
@@ -508,12 +508,106 @@ fn a_ten_bit_session_keeps_packed_rgb_at_444() {
         (PixelFormat::P010, false, 10, false, true, p010),
     ] {
         assert_eq!(
-            raw_copy_format(fmt, chroma_444, &session_facts(depth, hdr), nv12_knob),
+            raw_copy_format(
+                fmt,
+                chroma_444,
+                false,
+                &session_facts(depth, hdr),
+                nv12_knob
+            ),
             want,
             "{fmt:?} 444={chroma_444} depth={depth} hdr={hdr} nv12={nv12_knob}"
         );
     }
     assert!(full_chroma_input(argb));
+}
+
+/// A held packed 10-bit frame, `modifier` 0 for a LINEAR one, with a pointer that shows or not.
+fn ten_bit_dmabuf(fmt: PixelFormat, modifier: u64, pointer: bool) -> CapturedFrame {
+    CapturedFrame {
+        provenance: Default::default(),
+        width: 128,
+        height: 128,
+        pts_ns: 0,
+        format: fmt,
+        payload: FramePayload::Dmabuf(DmabufFrame {
+            fd: std::fs::File::open("/dev/null").expect("a file").into(),
+            fourcc: pf_frame::drm_fourcc(fmt).expect("a fourcc"),
+            modifier,
+            plane1: None,
+            offset: 0,
+            stride: 512,
+            hold: None,
+            health: pf_zerocopy::zero_copy_health(0x5010),
+            rebuild: Default::default(),
+        }),
+        cursor: pointer.then(|| pf_frame::CursorOverlay {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            rgba: std::sync::Arc::new(vec![0xFF; 4]),
+            serial: 1,
+            hot_x: 0,
+            hot_y: 0,
+            visible: true,
+        }),
+    }
+}
+
+/// The worker's pass writes P010 for a packed 10-bit frame of a 4:2:0 session. A frame NVENC can
+/// read in place, a 4:4:4 session and one that reframes keep the producer's packed layout, and a
+/// pointer changes none of them.
+#[test]
+fn the_worker_converts_packed_ten_bit_rgb_to_p010() {
+    use nv::NV_ENC_BUFFER_FORMAT as F;
+    const TILED: u64 = 0x0300_0000_0060_6010;
+    let p010 = F::NV_ENC_BUFFER_FORMAT_YUV420_10BIT;
+    for (fmt, packed) in [
+        (PixelFormat::X2Rgb10, F::NV_ENC_BUFFER_FORMAT_ARGB10),
+        (PixelFormat::X2Bgr10, F::NV_ENC_BUFFER_FORMAT_ABGR10),
+    ] {
+        // (modifier, in-place lane, 4:4:4, reframes) → slot
+        for (modifier, in_place, chroma_444, reframes, want) in [
+            (TILED, true, false, false, p010),
+            (TILED, false, false, false, p010),
+            (0, false, false, false, p010),
+            (0, true, false, false, packed),
+            (0, true, true, false, packed),
+            (0, false, true, false, packed),
+            (TILED, true, true, false, packed),
+            (TILED, true, false, true, packed),
+            (0, true, false, true, packed),
+        ] {
+            for (hdr, pointer) in [(true, false), (true, true), (false, false), (false, true)] {
+                let mut enc = stub::closed(Facts {
+                    direct_wanted: in_place,
+                    ..session_facts(10, hdr)
+                });
+                enc.chroma_444_asked = chroma_444;
+                enc.reframe = reframes.then(|| NvReframe {
+                    crop: [0, 0, 128, 128],
+                    out: (64, 64),
+                    src: (128, 128),
+                    staging: Vec::new(),
+                });
+                let frame = ten_bit_dmabuf(fmt, modifier, pointer);
+                let FramePayload::Dmabuf(d) = &frame.payload else {
+                    unreachable!()
+                };
+                let slot = enc.raw_buffer_format(&frame, d);
+                assert_eq!(
+                    slot, want,
+                    "{fmt:?} modifier={modifier:#x} in_place={in_place} 444={chroma_444} \
+                     reframes={reframes} hdr={hdr} pointer={pointer}"
+                );
+                // The stream's depth and colour are what the packed layout gives it.
+                enc.take_input_format(&frame, slot);
+                assert_eq!((enc.s.bit_depth, enc.s.hdr), (10, hdr));
+                assert_eq!(enc.s.chroma_444, chroma_444);
+            }
+        }
+    }
 }
 
 /// What `resolve_split_mode` actually reads (`query_caps` latch).
@@ -903,6 +997,30 @@ fn a_shrunk_cursor_keeps_its_colour_at_a_soft_edge() {
     // A half-covered block keeps full red at half alpha, not a darkened red.
     let out = shrink_rgba(&row, 4, 2, 1, 1);
     assert_eq!(out, vec![255, 0, 0, 127]);
+}
+
+/// A reframed PQ pointer shrinks as sRGB: white beside black gives sRGB mid grey, not the far
+/// darker mean of their PQ codes.
+#[test]
+fn a_shrunk_pq_cursor_averages_srgb() {
+    let ov = pf_frame::CursorOverlay {
+        x: 0,
+        y: 0,
+        w: 2,
+        h: 1,
+        rgba: std::sync::Arc::new(vec![255, 255, 255, 255, 0, 0, 0, 255]),
+        serial: 1,
+        hot_x: 0,
+        hot_y: 0,
+        visible: true,
+    };
+    let grey = pf_frame::hdr::srgb_rgba_to_pq(&[127, 127, 127, 255]);
+    assert_eq!(*blend_bitmap(&ov, Some((1, 1)), true), grey);
+    assert_eq!(
+        *blend_bitmap(&ov, Some((1, 1)), false),
+        [127, 127, 127, 255]
+    );
+    assert_eq!(blend_bitmap(&ov, None, false), ov.rgba);
 }
 
 /// Hardware: a reframed session encodes the crop at half size. The decoded picture's edges
@@ -2620,6 +2738,98 @@ fn nvenc_cuda_h264_shows_each_picture_in_its_own_au() {
     println!("{} AUs planned, output lags {lags:?}", stored.len());
     assert!(stored.len() >= 30, "only {} AUs produced", stored.len());
     assert_eq!(lags, vec![0; stored.len()]);
+}
+
+/// Hardware: a one-reference session states one reference picture, sends no anchor and answers a
+/// loss with an IDR. Each stream lands in the temp dir for a decoder that is strict about it.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver — run manually on the RTX box (.21)"]
+fn nvenc_cuda_single_reference_session() {
+    const W: u32 = 1920;
+    const H: u32 = 1080;
+    const STRIDE: usize = W as usize + 600;
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    let cell = |x: usize, y: usize| ((x / 8 * 37) ^ (y / 8 * 91)).wrapping_mul(0x9E37_79B1) >> 13;
+    let texture: Vec<u8> = (0..STRIDE * H as usize)
+        .map(|at| cell(at % STRIDE, at / STRIDE) as u8)
+        .collect();
+    for codec in [Codec::H264, Codec::H265, Codec::Av1] {
+        for single in [false, true] {
+            let mut enc = NvencCudaEncoder::open(
+                codec,
+                PixelFormat::Nv12,
+                W,
+                H,
+                60,
+                20_000_000,
+                true,
+                8,
+                false,
+                ChromaFormat::Yuv420,
+                false,
+                1,
+                true,
+                &Knobs::from_env(),
+            )
+            .expect("open NVENC CUDA session");
+            enc.set_single_reference(single);
+            let (mut stream, mut refs) = (Vec::new(), None);
+            for i in 0..300u32 {
+                let frame = panned_nv12_frame(W, H, i, &texture, STRIDE);
+                enc.submit_indexed(&frame, i).expect("submit");
+                while let Some(au) = enc.poll().expect("poll") {
+                    assert_eq!(au.keyframe, i == 0, "{codec:?} frame {i}");
+                    if refs.is_none() {
+                        refs = stated_references(codec, &au.data);
+                    }
+                    stream.extend_from_slice(&au.data);
+                }
+            }
+            println!("{codec:?} single={single}: references {refs:?}");
+            if codec != Codec::Av1 {
+                assert_eq!(refs == Some(1), single, "{codec:?}: {refs:?}");
+            }
+            assert_eq!(enc.caps().supports_rfi, !single, "{codec:?}");
+            assert_eq!(enc.invalidate_ref_frames(297, 298), !single, "{codec:?}");
+            let name = format!("pf-refs-{}-{single}.bin", codec.as_str());
+            std::fs::write(std::env::temp_dir().join(name), stream).expect("write the stream");
+        }
+    }
+}
+
+/// A frame cut from `texture`, whose rows are `stride` bytes, two pixels further each time.
+/// A strict decoder passes a blank picture whatever its slice names, so the test needs detail.
+fn panned_nv12_frame(w: u32, h: u32, i: u32, texture: &[u8], stride: usize) -> CapturedFrame {
+    let frame = nv12_frame(w, h, i);
+    let FramePayload::Cuda(buf) = &frame.payload else {
+        unreachable!("a device frame")
+    };
+    let (uv_ptr, uv_pitch) = buf.uv().expect("NV12 buffer has a UV plane");
+    let (w, h, shift) = (w as usize, h as usize, i as usize * 2);
+    let rows = texture.chunks_exact(stride).take(h);
+    let y: Vec<u8> = rows.flat_map(|row| &row[shift..][..w]).copied().collect();
+    // SAFETY: `buf` is the live `w`×`h` NV12 allocation of `frame`, UV at `uv_pitch`; the caller
+    // made the shared context current. `y` holds `h` rows, and the UV plane reads half of them.
+    unsafe {
+        pf_zerocopy::cuda::write_plane_from_host(buf.ptr, buf.pitch, &y, w, h).expect("Y plane");
+        pf_zerocopy::cuda::write_plane_from_host(uv_ptr, uv_pitch, &y, w, h / 2).expect("UV plane");
+    }
+    frame
+}
+
+/// The reference pictures the parameter sets of `au` tell a decoder to keep. AV1 states none.
+fn stated_references(codec: Codec, au: &[u8]) -> Option<u32> {
+    match codec {
+        Codec::H264 => {
+            let plan = pf_vaapi::H264Planner::new().plan_au(au).expect("plan");
+            Some(u32::from(plan.sps.max_num_ref_frames))
+        }
+        Codec::H265 => {
+            let plan = pf_vaapi::H265Planner::new().plan_au(au).expect("plan");
+            Some(u32::from(plan.sps.max_dec_pic_buffering_minus1[0]))
+        }
+        Codec::Av1 | Codec::PyroWave => None,
+    }
 }
 
 /// Hardware: drop with encodes in flight, then a fresh session must still open.
@@ -4372,6 +4582,81 @@ fn nvenc_cuda_convert_lane_444_keeps_the_session_depth() {
     }
 }
 
+/// Hardware: packed 10-bit RGB through the worker reaches NVENC as P010, HDR and SDR. A red line
+/// on an odd column is a quarter of the light of the chroma sample on each side of it, so both
+/// come back the same. A converter that averages a column pair leaves the right one neutral. Run
+/// alone: it sets process env.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver with 10-bit encode, and ffmpeg"]
+fn nvenc_cuda_convert_lane_ten_bit_chroma_is_left_sited() {
+    const W: u32 = 1280;
+    const H: u32 = 720;
+    let env = env_guard(&[
+        ("PUNKTFUNK_ZEROCOPY_INPROC", "1"),
+        ("PUNKTFUNK_NVENC_DIRECT", "0"),
+    ]);
+    let bytes: Vec<u8> = (0..W * H)
+        .flat_map(|i| (if i % 4 == 1 { 769u32 << 20 } else { 0 }).to_le_bytes())
+        .collect();
+    let buf = LinearDmabuf::new(&bytes);
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    let mut results = Vec::new();
+    for hdr in [true, false] {
+        let mut enc = NvencCudaEncoder::open(
+            Codec::H265,
+            PixelFormat::X2Rgb10,
+            W,
+            H,
+            60,
+            80_000_000,
+            false,
+            10,
+            hdr,
+            ChromaFormat::Yuv420,
+            false,
+            1,
+            true,
+            &Knobs::from_env(),
+        )
+        .expect("open NVENC CUDA session");
+        let mut stream = Vec::new();
+        for i in 0..3 {
+            let frame = buf.frame(PixelFormat::X2Rgb10, b"XR30", W, H, W * 4, i);
+            enc.submit_indexed(&frame, i).expect("submit");
+            while let Some(au) = enc.poll().expect("poll") {
+                stream.extend_from_slice(&au.data);
+            }
+        }
+        results.push((hdr, enc, stream));
+    }
+    drop(env);
+    for (hdr, enc, stream) in results {
+        assert!(enc.worker.is_some(), "no frame went through the worker");
+        assert_eq!(
+            enc.s.buffer_fmt,
+            nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV420_10BIT
+        );
+        assert_eq!((enc.s.bit_depth, enc.s.hdr), (10, hdr));
+        let out = decode_first(&stream, "convert-lane-10bit.h265", "p010le");
+        // Cr of the chroma samples at columns 400 and 402, either side of the line at 401.
+        let cr = |x: u32| {
+            let i = 2 * (W * H + H / 4 * W + x + 1) as usize;
+            u32::from(u16::from_le_bytes([out[i], out[i + 1]]) >> 6)
+        };
+        assert!(
+            cr(400) > 600,
+            "hdr={hdr}: the line has no colour: {}",
+            cr(400)
+        );
+        close(
+            cr(402),
+            cr(400),
+            16,
+            &format!("hdr={hdr}: right of the line"),
+        );
+    }
+}
+
 /// Ten switches between 8-bit SDR and 10-bit HDR at a headset's size, the way a VR session makes
 /// them: through [`crate::open_video`], with `punktfunk-encode-worker` beside the test binary or
 /// on `PATH`. It prints each switch's steps beside the encoder's and the worker's own log lines,
@@ -4399,7 +4684,9 @@ fn range_switches(codec: Codec, bitrate_bps: u64) {
         chroma: ChromaFormat::Yuv420,
         cursor_blend: false,
         slices: 1,
+        single_reference: false,
         full_range: true,
+        min_qp: Default::default(),
     };
     fn format_of(hdr: bool) -> (PixelFormat, &'static [u8; 4]) {
         match hdr {

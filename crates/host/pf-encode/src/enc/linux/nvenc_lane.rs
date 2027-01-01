@@ -129,7 +129,7 @@ pub(crate) enum Where {
 /// A session's input layout, as its depth sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Input {
-    /// Packed 10-bit RGB or a producer's P010.
+    /// Packed 10-bit RGB or P010.
     TenBit,
     /// Packed 8-bit RGB, which NVENC widens to 10 bits.
     PackedRgb,

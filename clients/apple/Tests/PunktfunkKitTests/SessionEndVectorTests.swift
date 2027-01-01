@@ -63,6 +63,7 @@ final class SessionEndVectorTests: XCTestCase {
     private static let rejections: [String: HostRejection] = [
         "access-expired": .accessExpired, "setup-failed": .setupFailed,
         "host-power": .hostPower, "profile-locked": .profileLocked,
+        "taken-over": .takenOver,
     ]
 
     func testEachClassHasTheCoresByte() throws {

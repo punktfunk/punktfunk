@@ -14,7 +14,8 @@
 //! monotonic clock. A reader skips a kind it does not know and ignores bytes past the end of a
 //! value it does. All ones in a measured field means "not measured", `None` here.
 //!
-//! A record holds timings, sizes and counts: no address, no name of a host or a device, no title.
+//! A record holds timings, sizes, counts and quantizers: no address, no name of a host or a
+//! device, no title.
 
 use super::frame_rule::{self, Stage, Why};
 use crate::error::{PunktfunkError, Result};
@@ -29,8 +30,9 @@ pub(crate) use replay::decisions;
 pub use replay::replay;
 
 const MAGIC: [u8; 8] = *b"PFABRREC";
-/// A file of version 1 ends its config and its sent frames earlier, and reads the same.
-const VERSION: u16 = 2;
+/// Every older version reads the same: its config ends earlier, and it never sets the flag bits
+/// of the newer fields in a sent frame.
+const VERSION: u16 = 3;
 /// Bytes of a file before its first entry.
 pub const HEADER_LEN: usize = 20;
 /// Bytes of an entry before its value.
@@ -55,6 +57,8 @@ const SENT_REPEAT: u8 = 1 << 1;
 const SENT_QUEUED: u8 = 1 << 2;
 /// The value holds [`Sent::encode_stay_us`].
 const SENT_STAY: u8 = 1 << 3;
+/// The value holds [`Sent::qp`].
+const SENT_QP: u8 = 1 << 4;
 
 /// Most runs one frame keeps.
 pub const RUNS_MAX: usize = 16;
@@ -166,6 +170,10 @@ pub struct Sent {
     pub encode_stay_us: Option<u32>,
     /// From the capture until that hand-over.
     pub encode_wait_us: Option<u32>,
+    /// The frame's average quantizer in the codec's own scale. `None` for a repeat and for an
+    /// encoder that reports none. `SENT_QP` alone says whether it is there: 255 is a real
+    /// AV1 value.
+    pub qp: Option<u8>,
     pub runs: Runs,
 }
 
@@ -376,8 +384,8 @@ impl Config {
 
 impl Sent {
     /// 24 bytes: `index u32 ‖ flags u8 ‖ packets u16 ‖ refused u16 ‖ parity u8 ‖ pace u32 ‖
-    /// target u32 ‖ encode u24 ‖ wait u24`, 3 more with [`SENT_STAY`]: `stay u24`, then 9 a run:
-    /// `start u24 ‖ bytes u24 ‖ fed u24`.
+    /// target u32 ‖ encode u24 ‖ wait u24`, 3 more with [`SENT_STAY`]: `stay u24`, 1 more with
+    /// [`SENT_QP`]: `qp u8`, then 9 a run: `start u24 ‖ bytes u24 ‖ fed u24`.
     fn put(&self, out: &mut Vec<u8>) {
         out.extend(self.index.to_le_bytes());
         let flag = |on: bool, bit: u8| if on { bit } else { 0 };
@@ -385,7 +393,8 @@ impl Sent {
             flag(self.key, SENT_KEY)
                 | flag(self.repeat, SENT_REPEAT)
                 | flag(self.queued, SENT_QUEUED)
-                | flag(self.encode_stay_us.is_some(), SENT_STAY),
+                | flag(self.encode_stay_us.is_some(), SENT_STAY)
+                | flag(self.qp.is_some(), SENT_QP),
         );
         put_count::<2>(out, self.packets);
         put_count::<2>(out, self.refused);
@@ -397,6 +406,7 @@ impl Sent {
         if self.encode_stay_us.is_some() {
             put::<3>(out, self.encode_stay_us);
         }
+        out.extend(self.qp);
         for run in self.runs.iter() {
             for n in [run.start_us, run.bytes, run.fed_us] {
                 put_count::<3>(out, n);
@@ -422,6 +432,10 @@ impl Sent {
             encode_stay_us: match flags & SENT_STAY {
                 0 => None,
                 _ => take::<3, _>(v)?,
+            },
+            qp: match flags & SENT_QP {
+                0 => None,
+                _ => Some(front::<1>(v)? as u8),
             },
             runs: Runs::default(),
         };
@@ -711,6 +725,7 @@ mod tests {
             encode_us: Some(4_100),
             encode_stay_us: Some(21_300),
             encode_wait_us: None,
+            qp: Some(u8::MAX),
             runs: runs(&[(0, 40, 80_000), (900, 940, 80_000)]),
         };
         let arrival = Arrival {
@@ -769,7 +784,7 @@ mod tests {
         assert_eq!((record.skipped, record.cut_at), (0, None));
         assert!(read(b"PFPKTLOG").is_err());
         let mut newer = file(&[]);
-        newer[8] = 3;
+        newer[8] = 4;
         assert!(read(&newer).is_err());
     }
 
@@ -808,24 +823,49 @@ mod tests {
         newest(&[7; 64], 30);
     }
 
-    /// Version 1 has no [`SENT_STAY`] and no `lower_kbps`, and its entries read the same.
+    /// The bytes of a sent frame as versions 1 and 2 wrote them: neither has [`SENT_QP`], and
+    /// version 1 has no [`SENT_STAY`].
     #[test]
-    fn a_file_of_version_1_reads() {
-        let mut f = file(&[(0, Entry::Decision(DECISION))]);
-        assert_eq!(f[8..10], [2, 0]);
-        f[8] = 1;
-        assert_eq!(read(&f).unwrap().entries.len(), 1);
+    fn a_file_of_an_older_version_reads() {
+        let head = |flags| [7, 0, 0, 0, flags, 171, 0, 2, 0, 10];
+        let rates = [160, 187, 13, 0, 32, 78, 0, 0];
+        let (encode, wait, stay) = ([4, 16, 0], [255; 3], [52, 83, 0]);
+        let run = [0, 0, 0, 128, 56, 1, 40, 0, 0];
+        let v1 = [&head(1)[..], &rates, &encode, &wait, &run].concat();
+        let v2 = [&head(9)[..], &rates, &encode, &wait, &stay, &run].concat();
+        for (version, value, encode_stay_us) in [(1, v1, None), (2, v2, Some(21_300))] {
+            let mut f = file(&[]);
+            assert_eq!(f[8..10], [3, 0]);
+            f[8] = version;
+            f.extend([KIND_SENT, value.len() as u8, 0, 5, 0, 0, 0, 0, 0]);
+            f.extend(value);
+            let sent = Sent {
+                index: 7,
+                key: true,
+                packets: 171,
+                refused: 2,
+                parity_pct: 10,
+                pace_kbps: 900_000,
+                target_kbps: 20_000,
+                encode_us: Some(4_100),
+                encode_stay_us,
+                runs: runs(&[(0, 40, 80_000)]),
+                ..Sent::default()
+            };
+            assert_eq!(read(&f).unwrap().entries, [(5, Entry::Sent(sent))]);
+        }
     }
 
     /// A frame with its report at one run, as a client on a clean link leaves it.
     #[test]
-    fn a_frame_takes_112_bytes() {
+    fn a_frame_takes_113_bytes() {
         let mut out = Vec::new();
         for (_, entry) in every_kind() {
             match entry {
                 Entry::Sent(s) if s.runs.is_empty() => {
                     let runs = runs(&[(0, 40, 80_000)]);
-                    Entry::Sent(Sent { runs, ..s }).encode(1, &mut out);
+                    let qp = Some(14);
+                    Entry::Sent(Sent { qp, runs, ..s }).encode(1, &mut out);
                 }
                 Entry::Arrival(_) | Entry::HandedToDecoder(_) | Entry::PictureOut(_) => {
                     entry.encode(1, &mut out)
@@ -833,7 +873,7 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(out.len(), 112);
+        assert_eq!(out.len(), 113);
     }
 
     #[test]

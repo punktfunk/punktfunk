@@ -15,10 +15,11 @@ public enum ConsoleJSON {
         return String(data: data, encoding: .utf8) ?? "null"
     }
 
-    /// The `dialEnd` push for a dial the host closed with `profile-locked`, `said` its own
-    /// sentence: the console reopens its prompt under it, or bare.
-    public static func profileLocked(_ said: String?) -> String {
-        string(["msg": said ?? "", "refused": "profile-locked", "trust_rejected": false])
+    /// The `dialEnd` push for a dial refused for `token`, the core's name of the reason, with
+    /// `said` its sentence. `profile-locked` reopens the console's prompt under it, or bare, and
+    /// `pair-again` the Pair screen of the host the console dialed.
+    public static func dialRefused(_ token: String, said: String?) -> String {
+        string(["msg": said ?? "", "refused": token, "trust_rejected": false])
     }
 
     /// The `seatWake` push for profile `id`'s wake that failed with `error`: a 403 is the host
@@ -130,7 +131,8 @@ public enum ConsoleJSON {
     /// The home carousel: saved hosts in store order, which is the order they were added, each
     /// followed by its pinned preset cards, then the discovered-but-unsaved by name. The console
     /// applies the player's sort on top. `autoWake` is the player's Auto-wake: off, a saved row
-    /// says so, and OK on a sleeping card dials without a wake.
+    /// says so, and OK on a sleeping card dials without a wake. `asked` holds the hosts a probe
+    /// has answered for; any other saved row says `unasked`. Nil: every host was asked.
     /// `clients/shared/host-row-vectors.json` holds this, the desktop service's `build_rows` and
     /// the Android producer to the same rows.
     public static func hostRows(
@@ -138,13 +140,18 @@ public enum ConsoleJSON {
         presets: [StreamPreset], autoWake: Bool = true,
         actions hostActions: [String: [HostAction]] = [:],
         running: [String: String] = [:], resume: [String: RunningGame] = [:],
-        screens: [String: DisplayTargets] = [:]
+        screens: [String: DisplayTargets] = [:], asked: Set<StoredHost.ID>? = nil
     ) -> String {
         var out: [[String: Any]] = []
         for host in saved {
             let advert = discovered.first { host.matches($0) }
             var base = row(host, advert: advert, online: online.contains(host.id),
                            presets: presets, hostActions: hostActions, running: running)
+            // A host with an invite is never probed: it has no online state to wait for.
+            if let asked, host.invite == nil, !online.contains(host.id), !asked.contains(host.id) {
+                base["unasked"] = true
+                base["can_wake"] = false
+            }
             base["resume"] = resume[fingerprint(host)].flatMap { g in
                 g.appID.map { ["id": $0, "title": g.title] }
             } ?? NSNull()
@@ -240,13 +247,15 @@ public enum ConsoleJSON {
     }
 
     /// `{"pair": HostRow}`: the console's Pair screen for this host, over Home. The screen
-    /// offers a request for access only on a row with a `fingerprint`.
+    /// offers a request for access only on a row with a fingerprint, so the row has the name in
+    /// `pins` or none, a saved host's own included: a request could not get past a pairing that
+    /// has to start over.
     public static func pairEntry(
-        _ host: StoredHost, fingerprint: Data? = nil, presets: [StreamPreset]
+        _ host: StoredHost, pins: HostPins? = nil, presets: [StreamPreset]
     ) -> String {
         var row = row(
             host, advert: nil, online: true, presets: presets, hostActions: [:], running: [:])
-        if host.pinnedSHA256 == nil, let fingerprint { row["fp_hex"] = hex(fingerprint) }
+        row["fp_hex"] = pins.map { hex($0.name) } ?? ""
         return string(["pair": row])
     }
 
@@ -477,6 +486,7 @@ public enum ConsoleJSON {
         ("bitrate_kbps", { $0.bitrateKbps }),
         ("pyrowave_bpp", { $0.pyrowaveBpp }),
         ("render_scale", { $0.renderScale }),
+        ("upscale", { $0.upscale }),
         ("video_fit", { $0.videoFit }),
         ("screens", { $0.screens }),
         ("host_screen", { $0.hostScreen }),
@@ -562,7 +572,8 @@ public enum ConsoleJSON {
 
     /// One `LibraryGame` — the desktop service's `to_model` mapping. Without `stats` the Recent
     /// and Most played sorts fall back to host order. `overrides` only when the host set some, and
-    /// `age_ratings` only when the title has one.
+    /// `age_ratings` only when the title has one. `art` holds each picture the host names, and is
+    /// left out when it names none: the shell shows such a title by its name.
     private static func libraryGame(_ g: GameEntry) -> [String: Any] {
         var row: [String: Any] = [
             "id": g.id, "title": g.title, "store": g.store,
@@ -590,6 +601,12 @@ public enum ConsoleJSON {
         if let ratings = g.ageRatings?.known, !ratings.isEmpty {
             row["age_ratings"] = ratings.map(\.name)
         }
+        var art: [String: String] = [:]
+        art["portrait"] = g.art.portrait
+        art["hero"] = g.art.hero
+        art["header"] = g.art.header
+        art["logo"] = g.art.logo
+        if !art.isEmpty { row["art"] = art }
         return row
     }
 
@@ -628,10 +645,13 @@ public enum ConsoleJSON {
         return json.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
-    public static func libraryError(_ req: Any, title: String, body: String, canRetry: Bool)
-        -> String
-    {
-        libraryPhase(req, ["Error": ["title": title, "body": body, "can_retry": canRetry]])
+    /// `pair`: pairing the host again is what helps, and the shelf offers it.
+    public static func libraryError(
+        _ req: Any, title: String, body: String, canRetry: Bool, pair: Bool = false
+    ) -> String {
+        var error: [String: Any] = ["title": title, "body": body, "can_retry": canRetry]
+        if pair { error["pair"] = true }
+        return libraryPhase(req, ["Error": error])
     }
 
     /// `/status` games; an entry without an id has no tile.

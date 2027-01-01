@@ -354,13 +354,16 @@ mod tests {
             Some(pf_host_config::seat_defaults::SeatDefaults {
                 end_on_game_exit,
                 max_mode: None,
+                takeover: true,
                 library_writable: false,
                 dualsense_usbip: false,
+                mouse_speed: 100,
                 browser: false,
                 browser_origins: Vec::new(),
                 background_input: false,
                 ipv6: false,
                 ipv6_public: false,
+                clipboard: None,
                 seat_limit: 6,
             })
         };
@@ -379,13 +382,16 @@ mod tests {
         let ends = Some(pf_host_config::seat_defaults::SeatDefaults {
             end_on_game_exit: true,
             max_mode: None,
+            takeover: true,
             library_writable: false,
             dualsense_usbip: false,
+            mouse_speed: 100,
             browser: false,
             browser_origins: Vec::new(),
             background_input: false,
             ipv6: false,
             ipv6_public: false,
+            clipboard: None,
             seat_limit: 6,
         });
         let own = SessionSettings {

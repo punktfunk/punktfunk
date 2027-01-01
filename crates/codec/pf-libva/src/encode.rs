@@ -10,7 +10,8 @@
 //! entry would be advertised and ignored. Which one is the point: every reference
 //! lives in a slot, and a loss is answered by predicting from a slot the client still
 //! has, not by an IDR. H.264 keeps the slots as long-term pictures; HEVC lists them
-//! in every slice header's reference picture set.
+//! in every slice header's reference picture set. A session of one slot is for a client
+//! that holds one reference: H.264's is then a plain short-term picture.
 //!
 //! A picture is cut into the slices the client asks for, as far as the driver takes
 //! them. Every slice names the picture's one reference, so slices change no recovery.
@@ -105,7 +106,8 @@ pub struct EncodedPicture {
 struct Slot {
     surface: VaSurfaceId,
     wire: i64,
-    /// HEVC's picture order count, what its reference picture set names it by.
+    /// Pictures since the IDR: HEVC's picture order count, what its reference picture set
+    /// names it by, and what H.264's `frame_num` counts.
     poc: i32,
     /// The client may not hold this picture: [`Encoder::distrust`] cleared it, or the
     /// picture was built on an untrusted one. Never an anchor, and predicted from only
@@ -221,7 +223,7 @@ pub struct Encoder {
     recon: Vec<VaSurfaceId>,
     /// Reconstruction surfaces no slot holds.
     free: Vec<VaSurfaceId>,
-    /// The long-term references, by `LongTermFrameIdx`.
+    /// The references: H.264's by `LongTermFrameIdx`, unless there is one slot.
     slots: Vec<Option<Slot>>,
     /// Wires a P-frame never replaces ([`Self::keep`]).
     kept: [Option<i64>; 2],
@@ -873,6 +875,7 @@ impl Encoder {
                     &pps,
                     recon,
                     coded,
+                    poc,
                     slice,
                     stripe,
                     owns_source,
@@ -1093,6 +1096,7 @@ impl Encoder {
         pps: &cros_codecs::codec::h264::parser::Pps,
         recon: VaSurfaceId,
         coded: VaBufferId,
+        poc: i32,
         slice: PictureSlice,
         stripe: Option<Stripe>,
         owns_source: bool,
@@ -1130,16 +1134,28 @@ impl Encoder {
             pic_init_qp: self.params.initial_qp,
             ..Default::default()
         };
-        // For a long-term picture `frame_idx` is its `LongTermFrameIdx` — the slot.
-        let long_term = |surface: VaSurfaceId, slot: u8| pf_vaapi::va::VaPictureH264 {
-            picture_id: surface,
-            frame_idx: u32::from(slot),
-            flags: pf_vaapi::va::VA_PICTURE_H264_LONG_TERM_REFERENCE,
-            top_field_order_cnt: 0,
-            bottom_field_order_cnt: 0,
-            va_reserved: [0; 4],
+        // For a long-term picture `frame_idx` is its `LongTermFrameIdx` — the slot — and for a
+        // short-term one its `frame_num`. Every picture is a reference, so the order count of
+        // type 2 is twice the pictures since the IDR.
+        let max_frame_num = 1 << (sps.log2_max_frame_num_minus4 + 4);
+        let entry = |surface: VaSurfaceId, slot: u8, poc: i32| {
+            let (frame_idx, order, flags) = if slice.max_slots > 1 {
+                let flags = pf_vaapi::va::VA_PICTURE_H264_LONG_TERM_REFERENCE;
+                (u32::from(slot), 0, flags)
+            } else {
+                let flags = pf_vaapi::va::VA_PICTURE_H264_SHORT_TERM_REFERENCE;
+                (poc as u32 % max_frame_num, 2 * poc, flags)
+            };
+            pf_vaapi::va::VaPictureH264 {
+                picture_id: surface,
+                frame_idx,
+                flags,
+                top_field_order_cnt: order,
+                bottom_field_order_cnt: order,
+                va_reserved: [0; 4],
+            }
         };
-        pic.curr_pic = long_term(recon, slice.slot);
+        pic.curr_pic = entry(recon, slice.slot, poc);
         pic.pic_fields = va_pic_fields(pps, is_idr);
         // The whole DPB, trusted or not: the driver's eviction must match the
         // decoder's, and a distrusted slot is still a picture the decoder holds.
@@ -1149,9 +1165,9 @@ impl Encoder {
                 .slots
                 .iter()
                 .enumerate()
-                .filter_map(|(i, s)| s.map(|s| (i as u8, s.surface)));
-            for (n, (slot, surface)) in live.enumerate() {
-                pic.reference_frames[n] = long_term(surface, slot);
+                .filter_map(|(i, s)| s.map(|s| (i as u8, s.surface, s.poc)));
+            for (n, (slot, surface, poc)) in live.enumerate() {
+                pic.reference_frames[n] = entry(surface, slot, poc);
                 if Some(slot) == slice.reference_slot {
                     reference_list_entry = Some(pic.reference_frames[n]);
                 }

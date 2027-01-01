@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use punktfunk_core::audio::{
-    crossfade_drop, crossfade_insert, AvSync, AvSyncObservation, JitterPolicy, JitterTuning,
+    apply_gain, crossfade_drop, crossfade_insert, AvSync, AvSyncObservation, JitterPolicy,
+    JitterTuning,
 };
 use punktfunk_core::client::NativeClient;
 
@@ -292,8 +293,9 @@ impl AudioSink for AudioOutSink {
     }
 }
 
-/// Plays grains until stopped. A grain the ring cannot fill plays the policy's silence or the
-/// short read padded with zeros, so the port's clock never stalls.
+/// Plays grains until stopped, each at the port's stream gain with its peaks rounded off. A
+/// grain the ring cannot fill plays the policy's silence or the short read padded with zeros,
+/// so the port's clock never stalls.
 fn write_loop(shared: &Shared, mut port: Box<dyn AudioPort>, channels: usize) {
     let want = port.grain_frames() * channels;
     let mut grain = vec![0f32; want];
@@ -319,6 +321,7 @@ fn write_loop(shared: &Shared, mut port: Box<dyn AudioPort>, channels: usize) {
                 (std::mem::take(&mut ring.window), target_ms, offset_ms)
             })
         };
+        apply_gain(&mut grain, port.stream_gain());
         if let Err(e) = port.write(&grain) {
             tracing::warn!("audio out: {e:#}");
             std::thread::sleep(Duration::from_millis(5));
@@ -656,5 +659,62 @@ mod tests {
             grains.iter().any(|g| g.contains(&0.5)),
             "no fed sample reached the port"
         );
+    }
+
+    /// A port that plays a stream at twice its level until `docked`.
+    struct Handheld {
+        docked: Arc<AtomicBool>,
+        peaks: Arc<Mutex<Vec<f32>>>,
+    }
+
+    impl AudioPort for Handheld {
+        fn grain_frames(&self) -> usize {
+            GRAIN / 2
+        }
+
+        fn write(&mut self, pcm: &[f32]) -> Result<()> {
+            std::thread::sleep(Duration::from_millis(1));
+            let peak = pcm.iter().fold(0f32, |m, s| m.max(s.abs()));
+            self.peaks.lock().unwrap().push(peak);
+            Ok(())
+        }
+
+        fn stream_gain(&self) -> f32 {
+            if self.docked.load(Ordering::Relaxed) {
+                1.0
+            } else {
+                2.0
+            }
+        }
+    }
+
+    /// The stream plays at the port's gain, follows it when the console docks, and a peak the
+    /// gain would push over full scale stays under it.
+    #[test]
+    fn a_stream_plays_at_the_ports_gain() {
+        let (docked, peaks) = (Arc::new(AtomicBool::new(false)), Arc::default());
+        let port = Handheld {
+            docked: docked.clone(),
+            peaks: Arc::clone(&peaks),
+        };
+        let sink = AudioOutSink::start(Box::new(port), 2, SyncCells::default()).unwrap();
+        let hears = |level: f32, want: &dyn Fn(f32) -> bool| {
+            peaks.lock().unwrap().clear();
+            for _ in 0..400 {
+                sink.feed(Samples::F32(&[level; GRAIN]), 0).unwrap();
+                std::thread::sleep(Duration::from_millis(1));
+                if peaks.lock().unwrap().iter().any(|p| want(*p)) {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(hears(0.25, &|p| p == 0.5), "handheld");
+        assert!(
+            hears(0.9, &|p| p > 0.95 && p < 1.0),
+            "a peak over full scale"
+        );
+        docked.store(true, Ordering::Relaxed);
+        assert!(hears(0.25, &|p| p == 0.25), "docked");
     }
 }

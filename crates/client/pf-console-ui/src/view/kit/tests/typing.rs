@@ -5,7 +5,8 @@ use super::*;
 use crate::input::Key as Hard;
 use crate::platform::Platform;
 use crate::screens::Focus;
-use crate::view::kit::{Blurb, Keyboard, Typed, Typing};
+use crate::theme::Type;
+use crate::view::kit::{Keyboard, Typed, Typing};
 use crate::widgets::{key_rows, permits, Charset, Entry, Key, Layer};
 
 #[derive(Debug)]
@@ -106,7 +107,10 @@ impl ScreenState for Form {
 fn Fields(rows: Vec<RowSpec>, typing: Option<Typing>, line: bool) -> Element {
     rsx! {
         if line {
-            Blurb { words: "What this device is called", yields: true }
+            column { yields: true,
+                text { style: Type::CAPTION, "What this device is called" }
+                column { height: 20.0, yields: true }
+            }
         }
         List {
             rows: rows.clone(),
@@ -154,7 +158,10 @@ fn the_line_gives_way_before_the_keys_shrink() {
     let high = (Rect::from_ltrb(0.0, 88.0, 1280.0, 714.0), 1.0);
     // The keyboard with its field, and 25 more.
     let tight = |tall: f32| (Rect::from_ltrb(0.0, 88.0, 1280.0, 88.0 + tall + 25.0), 1.0);
-    for (field, key, tall) in [(NAME, "key 1 0", 340.0), (PIN, "key 0 0", 294.0)] {
+    for (field, key, tall, full) in [
+        (NAME, "key 1 0", 344.0, 46.0),
+        (PIN, "key 0 0", 338.0, 56.0),
+    ] {
         let rooms = [low, tight(tall), high].map(|(rect, k)| {
             let mut bed = form(0);
             bed.screen.state_mut().line = true;
@@ -184,7 +191,7 @@ fn the_line_gives_way_before_the_keys_shrink() {
             (air - 12.0).abs() < 1.0,
             "the field takes all the room: {air}"
         );
-        assert!(small < whole && whole == 42.0, "{small} {whole}");
+        assert!(small < whole && whole == full, "{small} {whole}");
     }
 }
 
@@ -409,8 +416,8 @@ fn the_shell_learns_what_is_open_and_where() {
     let (row, caret) = place(&mut bed);
     assert_eq!(
         row,
-        Rect::from_xywh(330.0, 472.0, 620.0, 50.0),
-        "over the keys"
+        Rect::from_xywh(339.0, 468.0, 602.0, 50.0),
+        "over the keys, as wide as their tray"
     );
     let plain = Shot::of(&mut bed);
     bed.ui.preedit = "k".into();
@@ -623,7 +630,7 @@ fn a_pin_has_a_pad_of_digits() {
     bed.go(Right);
     assert!(refused(bed.go(Right)) && refused(bed.go(Down)));
     let high = bed.place("key 3 0").bottom - bed.place("key 0 0").top;
-    assert_eq!(high, 4.0 * 42.0 + 3.0 * 7.0);
+    assert_eq!(high, 4.0 * 56.0 + 3.0 * 8.0);
     assert!(confirmed(bed.ok()) && bed.screen.open.is_none());
 }
 
@@ -637,7 +644,7 @@ fn a_press_outside_of_the_keyboard_closes_the_field() {
     assert_eq!(bed.holds(NAME), "w");
     assert_eq!(bed.focus().as_deref(), Some("key 1 1"));
     let between = Point::new((q.right + w.left) / 2.0, q.top - 3.0);
-    let pad = Point::new(q.left - 8.0, bed.rect.bottom - 4.0);
+    let pad = Point::new(q.left - 4.0, bed.rect.bottom - 4.0);
     for at in [between, pad] {
         assert!(bed.point(at, PointerKind::Press), "it is on the keyboard");
         assert!(bed.holds(NAME) == "w" && bed.screen.open.is_some());

@@ -66,6 +66,7 @@ async fn a_refreshed_plugin_token_takes_effect_live() {
         false,
         None,
         None,
+        None,
     ));
     *tokens
         .write()
@@ -166,6 +167,7 @@ async fn every_plugin_scoped_write_checks_the_owner_first() {
         ("PUT", "/library/provider/steam"),
         ("DELETE", "/library/provider/steam"),
         ("PUT", "/library/provider/steam/running"),
+        ("PUT", "/library/provider/steam/accounts"),
         ("PUT", "/library/metadata/steam"),
         ("DELETE", "/library/metadata/steam"),
         ("PUT", "/plugins/rom-manager"),

@@ -7,9 +7,9 @@ use crate::library::{LibraryGame, LibraryShared};
 use crate::model::{ConsoleBus, ConsoleShared, HostRow};
 use crate::screens::home::HomeScreen;
 use crate::screens::library::LibraryScreen;
-use crate::screens::palette::PaletteScreen;
 use crate::screens::players::PlayersScreen;
-use crate::screens::profiles::{ProfileBook, ProfilesScreen};
+use crate::screens::profiles::ProfilesScreen;
+use crate::screens::style::{Part, StyleScreen};
 use crate::screens::{ConnectIntent, ProfileAsk, Screen};
 use crate::shell::{ConsoleOptions, Shell};
 use crate::store::SnapshotStore;
@@ -123,25 +123,11 @@ fn who_plays_keeps_focus_in_the_window() {
 }
 
 #[test]
-fn host_and_profile_keeps_focus_in_the_window() {
-    check(
-        "Host and profile",
-        |w| w.under_each(),
-        || {
-            let h = &hosts()[0];
-            let book = ProfileBook::with(&h.fp_hex, profiles());
-            let screen = ProfilesScreen::games(h, &hosts(), &book);
-            Setup::over_home(Screen::Profiles(Hosted::of(screen)))
-        },
-    );
-}
-
-#[test]
 fn background_keeps_focus_in_the_window() {
     check(
         "Background",
         |w| w.lines(),
-        || Setup::over_home(Screen::Palette(Hosted::of(PaletteScreen))),
+        || Setup::over_home(Screen::Style(Hosted::of(StyleScreen::at(Part::Background)))),
     );
 }
 
@@ -412,13 +398,9 @@ fn games() -> Vec<LibraryGame> {
         "Tunic",
         "Portal 2",
     ];
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
     let played = |ago: u64| {
         Some(pf_client_core::library::GameStats {
-            last_played_unix_ms: now - ago,
+            last_played_unix_ms: *crate::screens::NOW_MS - ago,
             ..Default::default()
         })
     };

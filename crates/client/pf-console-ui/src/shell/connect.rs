@@ -3,7 +3,7 @@
 
 use super::{Shell, ToastKind};
 pub(super) use crate::core::connect::{Connect, Connecting, Event};
-use crate::core::hold::{self, LaunchHost, Launching, Tile};
+use crate::core::hold::{self, LaunchHost, Launching};
 use crate::core::{connect, seat, Events};
 use crate::library::LibraryGame;
 use crate::model::{ConsoleCmd, HostRow};
@@ -14,7 +14,6 @@ use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::profiles::{ListedProfile, UnlockNeed};
 use pf_client_core::unlock::{self, Gate, Pending};
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
-use skia_safe::Rect;
 
 /// The last dial the shell raised, which its end is read against.
 pub(super) struct Dialed {
@@ -24,22 +23,6 @@ pub(super) struct Dialed {
     attempt: ConnectAttempt,
     /// The dial streamed: an unknown profile after that is a toast.
     streamed: bool,
-}
-
-/// Where a title's tile stands, for the hold to have its cover leave from.
-fn tile(r: Rect) -> Tile {
-    Tile {
-        left: r.left,
-        top: r.top,
-        right: r.right,
-        bottom: r.bottom,
-    }
-}
-
-impl From<Tile> for Rect {
-    fn from(t: Tile) -> Rect {
-        Rect::new(t.left, t.top, t.right, t.bottom)
-    }
 }
 
 impl Shell {
@@ -205,21 +188,28 @@ impl Shell {
     /// What this console's stream plays, for the other sides: [`Self::dialed_plays`] from the
     /// host's answer to the stream's end. The run loop tells the sides at the answer, while the
     /// connect card is still up, and not again at the first picture.
-    #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
     pub(crate) fn plays(&self) -> Option<crate::Plays> {
         self.dialed_plays()
             .filter(|_| self.dialed.as_ref().is_some_and(|d| d.streamed))
     }
 
     /// What this console dialed, for the map and the mixer: the host's name as listed, the
-    /// game when the dial launched one, the profile it plays as. `None` with no dial.
-    #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
+    /// game and its id when the dial launched one, the profile it plays as. `None` with no dial.
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
     pub(crate) fn dialed_plays(&self) -> Option<crate::Plays> {
         let intent = &self.dialed.as_ref()?.intent;
         let listed = self.hosts.iter().find(|h| h.fp_hex == intent.fp_hex);
         Some(crate::Plays {
             host: listed.map_or_else(|| intent.title.clone(), |h| h.name.clone()),
             game: intent.launch.as_ref().map(|_| intent.title.clone()),
+            app_id: intent.launch.clone(),
             profile: (intent.seat.as_ref()).map(|s| s.row.display_name.clone()),
             fp_hex: intent.fp_hex.clone(),
             profile_id: intent.profile.clone(),
@@ -254,13 +244,14 @@ impl Shell {
     }
 
     /// The stream's first picture is up: the connect card goes. A launch hold stays over the
-    /// stream until its game is up.
+    /// stream until its game is up, and gives up on it no sooner than its limits after this.
     pub(crate) fn first_picture(&mut self) {
         self.start = None;
         if self.pictures && self.connect.card().is_some() {
             self.connect_step(connect::Event::CardOver);
-            self.in_stream = true;
+            self.enter_stream();
         }
+        self.hold_step(hold::Event::Picture);
     }
 
     /// The host answered. The connect card goes, or with [`Shell::pictures`] stays until the
@@ -268,13 +259,18 @@ impl Shell {
     pub(crate) fn session_streaming(&mut self) {
         if let Some(d) = &mut self.dialed {
             d.attempt.on_ready();
+            // A redial of this stream takes nothing over.
+            d.intent.take_over = false;
             d.streamed = true;
         }
         if self.pictures && self.connect.card().is_some() {
             return;
         }
         self.connect_step(connect::Event::CardOver);
-        self.in_stream = self.connect.launching().is_none();
+        match self.connect.launching() {
+            None => self.enter_stream(),
+            Some(_) => self.in_stream = false,
+        }
         self.hold_step(hold::Event::Streaming);
     }
 
@@ -283,16 +279,15 @@ impl Shell {
         self.carry_out(effects);
     }
 
-    /// The hold for a launched title, or `None` when there is nothing to wait for: a launcher
-    /// tile (the host never tracks those), or a title the shelf no longer lists.
+    /// The hold for a launched title, or `None` for one the shelf no longer lists.
     ///
     /// Every platform, not just the desktop. The console is the launch screen wherever it is
     /// the launcher — a host that has a stream view of its own waits for
     /// [`OverlayAction::ShowStream`] before switching to it, rather than drawing a second
     /// launch screen of its own on top of this one.
-    fn launch_hold(&self, host: LaunchHost, from: Tile) -> Option<Launching> {
+    fn launch_hold(&self, host: LaunchHost) -> Option<Launching> {
         let game = Events::title(&self.library, &host.id)?;
-        Launching::new(host, &game, from, self.field_up)
+        Some(Launching::new(host, &game, self.field_up))
     }
 
     /// The hold takes the place of the card of a title that its shelf lists only now, while the
@@ -305,17 +300,15 @@ impl Shell {
         else {
             return;
         };
-        let hold = Launching::new(host.clone(), game, Tile::default(), self.field_up);
-        if let Some(hold) = hold {
-            self.hold_step(hold::Event::Raise(Some(Box::new(hold))));
-        }
+        let hold = Launching::new(host.clone(), game, self.field_up);
+        self.hold_step(hold::Event::Raise(Some(Box::new(hold))));
     }
 
     /// The hold is down, and the stream comes through. A host that swaps to a stream view of its
     /// own has held the session since the dial landed, and this releases it; one that composites
     /// this console over its stream ignores it.
     pub(super) fn show_stream(&mut self) {
-        self.in_stream = true;
+        self.enter_stream();
         self.actions.push_back(OverlayAction::ShowStream);
     }
 
@@ -425,6 +418,14 @@ impl Shell {
         }
     }
 
+    /// Asks the host in use who plays there, until it said so: the bar shows them.
+    pub(super) fn ask_who_plays(&mut self) {
+        let asks = |h: &&HostRow| h.online && self.profiles.listed(&h.fp_hex).is_none();
+        if let Some(host) = self.host_in_use().filter(asks).cloned() {
+            self.ask_profiles(&host);
+        }
+    }
+
     /// Asks for the pictures that a paired host shows and nobody has asked for.
     pub(super) fn ask_pictures(&mut self) {
         if !self.profiles.asks() {
@@ -512,15 +513,16 @@ impl Shell {
             attempt,
             streamed: false,
         });
+        self.device.code = None;
         if self.prompts_unlock {
             self.console.put_unlock(unlock);
         }
         let at = self.launch_from(&intent);
-        match (at.clone()).and_then(|(host, from)| self.launch_hold(host, from)) {
+        match (at.clone()).and_then(|host| self.launch_hold(host)) {
             Some(hold) => self.hold_step(hold::Event::Raise(Some(Box::new(hold)))),
             None => {
                 let mut card = Connecting::new(Some(intent.title.clone()), self.field_up);
-                card.unlisted = at.map(|(host, _)| host);
+                card.unlisted = at;
                 self.connect_step(connect::Event::Card(Box::new(card)));
             }
         }
@@ -532,43 +534,46 @@ impl Shell {
             title: intent.title,
             preset: intent.preset,
             profile: intent.profile,
+            take_over: intent.take_over,
         });
     }
 
-    /// Where a title launched off a shelf is asked after, and the tile its cover leaves: the
-    /// shelf knows the host's management port and where it drew the tile. A picker or a
-    /// prompt on top is leaving: its shelf is under it.
-    fn launch_from(&self, intent: &ConnectIntent) -> Option<(LaunchHost, Tile)> {
+    /// Where a title launched off a shelf is asked after: the shelf knows the host's management port.
+    fn launch_from(&self, intent: &ConnectIntent) -> Option<LaunchHost> {
         let id = intent.launch.as_ref()?;
-        let screen = (self.stack.iter().rev())
-            .find(|s| !matches!(s, Screen::Profiles(_) | Screen::Unlock(_)))?;
-        let lib = screen.shelf()?;
-        let host = LaunchHost {
+        let lib = self.stack[self.shelf_at()?].shelf()?;
+        Some(LaunchHost {
             id: id.clone(),
             addr: intent.addr.clone(),
-            mgmt: lib.host_mgmt_port(),
+            mgmt: lib.host()?.1,
             fp_hex: intent.fp_hex.clone(),
-        };
-        Some((host, tile(screen.tile_rect(id))))
+        })
+    }
+
+    /// Which screen a launch leaves from. A picker or a prompt on top is leaving: its shelf is under it.
+    pub(super) fn shelf_at(&self) -> Option<usize> {
+        let asks = |s: &Screen| matches!(s, Screen::Profiles(_) | Screen::Unlock(_));
+        self.stack.iter().rposition(|s| !asks(s))
     }
 
     /// Ask this device's own host to start `intent`'s title, under the hold. Nothing dials. A
-    /// title off no shelf holds from where it stands; one with no title has nothing to start.
+    /// title off no shelf holds from where it stands; one with no title has nothing to start. A
+    /// launcher gets no hold: the host lists it no further than its start, so nothing would say
+    /// when it is gone and the console may take the screen back.
     /// The launch replaces any watch left by an earlier one.
     fn launch_here(&mut self, intent: ConnectIntent) {
         let Some(app_id) = intent.launch.clone() else {
             let line = pf_l10n::client::error_local_nothing_to_stream();
             return self.show_toast_kind(line.into(), ToastKind::Error);
         };
-        let (host, from) = self.launch_from(&intent).unwrap_or_else(|| {
+        let host = self.launch_from(&intent).unwrap_or_else(|| {
             let row = (self.hosts.iter()).find(|h| h.fp_hex == intent.fp_hex);
-            let host = LaunchHost {
+            LaunchHost {
                 id: app_id.clone(),
                 addr: intent.addr.clone(),
                 mgmt: row.map_or(pf_client_core::library::DEFAULT_MGMT_PORT, |h| h.mgmt_port),
                 fp_hex: intent.fp_hex.clone(),
-            };
-            (host, Tile::default())
+            }
         });
         // An answer left from an earlier launch is not this one's.
         self.events.drop_local_launch(&self.console);
@@ -578,7 +583,8 @@ impl Shell {
             fp_hex: intent.fp_hex,
             app_id,
         });
-        let hold = self.launch_hold(host, from).map(|mut hold| {
+        let hold = self.launch_hold(host).filter(|hold| !hold.launcher);
+        let hold = hold.map(|mut hold| {
             hold.local = true;
             Box::new(hold)
         });

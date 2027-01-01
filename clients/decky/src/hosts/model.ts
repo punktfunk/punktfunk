@@ -39,6 +39,8 @@ export interface HostView {
   fp: string;
   /** What the host is advertising right now, if anything — what request access would pin. */
   advertisedFp: string;
+  /** The ML-DSA-87 fingerprint beside it; "" from an older host. */
+  advertisedPq: string;
   paired: boolean;
   online: boolean;
   /**
@@ -155,6 +157,7 @@ export function mergeHosts(saved: SavedHost[], discovered: DiscoveredHost[]): Ho
       port: advert?.port ?? s.port,
       fp: s.fp_hex,
       advertisedFp: advert?.fp ?? "",
+      advertisedPq: advert?.pq ?? "",
       paired: s.paired,
       // The probe decides, not the advert: a suspending host sends no mDNS goodbye, so its
       // record lingers for up to 75 minutes — green pip, hidden Wake row, asleep machine.
@@ -182,6 +185,7 @@ export function mergeHosts(saved: SavedHost[], discovered: DiscoveredHost[]): Ho
       // No record, so nothing is pinned — whatever it advertises is an OFFER, not a pin.
       fp: "",
       advertisedFp: a.fp,
+      advertisedPq: a.pq ?? "",
       paired: false, // no record, so no pairing: an older CLI may still say otherwise
       online: true,
       wakeable: false, // no record, so no MAC

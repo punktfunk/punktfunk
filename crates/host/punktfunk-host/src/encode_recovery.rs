@@ -492,7 +492,8 @@ pub(crate) fn build_with_retry<T>(
             }
             Err(e) => {
                 let chain = format!("{e:#}");
-                let permanent = is_permanent_build_error(&chain) && !cycled_driver_for(&e);
+                let permanent = steam_wont_quit(&e, attempt)
+                    || is_permanent_build_error(&chain) && !cycled_driver_for(&e);
                 // A display whose app still starts is blank for that reason, not for a fault.
                 let starting = !permanent && vd.first_frame_wait().is_some();
                 if permanent || (attempt == last && !starting) {
@@ -609,6 +610,18 @@ fn cycled_driver_for(_: &anyhow::Error) -> bool {
     false
 }
 
+/// The desktop's Steam ignored a second request to quit. After the first it may still be
+/// closing a game, so that one is retried.
+#[cfg(target_os = "linux")]
+fn steam_wont_quit(e: &anyhow::Error, attempt: u32) -> bool {
+    attempt > 1 && e.is::<pf_vdisplay::SteamStillRunning>()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn steam_wont_quit(_: &anyhow::Error, _: u32) -> bool {
+    false
+}
+
 /// `SET_ENCODE` answered `NO_DEVICE` for a render device that would not create. A missing
 /// swap-chain is Windows' decision, which a reload does not change.
 #[cfg(target_os = "windows")]
@@ -648,6 +661,8 @@ pub(crate) fn is_permanent_build_error(chain: &str) -> bool {
         "can't name a virtual output",
         // A nested mango makes windows, not screens, for as long as it runs nested.
         "its virtual outputs are windows",
+        // An Aqueous older than 1.8.0 stays so until it is updated.
+        "can't make a virtual output",
         // The screen's one stream stays in the other session's format while that one lives.
         "shared capture is taken",
         // Another session is on the picture this build would only look at.
@@ -1238,6 +1253,10 @@ pub(crate) mod tests {
             "create virtual output: mango runs nested (WL-1): its virtual outputs are windows, not \
              screens"
         ));
+        assert!(is_permanent_build_error(
+            "create virtual output: this Aqueous can't make a virtual output; update it to 1.8.0 \
+             or newer"
+        ));
         assert!(!is_permanent_build_error(
             "create virtual output: KWin created the virtual output disabled and refused to \
              stream it (stream_virtual_output failed: Não foi possível encontrar saída); enabled \
@@ -1286,6 +1305,18 @@ pub(crate) mod tests {
             let chain = format!("{:#}", e.context("create virtual output"));
             assert!(is_permanent_build_error(&chain), "{chain}");
         }
+    }
+
+    /// A Steam that is slow to close its game gets a second request, one that ignores both ends
+    /// the build. Reads the error under the contexts it travels in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_steam_that_wont_quit_is_asked_twice() {
+        let e = anyhow::Error::new(pf_vdisplay::SteamStillRunning { pid: 7 })
+            .context("create virtual output");
+        assert!(!is_permanent_build_error(&format!("{e:#}")));
+        assert_eq!([1, 2].map(|n| steam_wont_quit(&e, n)), [false, true]);
+        assert!(!steam_wont_quit(&anyhow::anyhow!("first frame"), 2));
     }
 
     #[cfg(target_os = "windows")]

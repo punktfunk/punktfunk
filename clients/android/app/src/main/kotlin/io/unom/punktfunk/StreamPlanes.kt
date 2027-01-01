@@ -31,9 +31,9 @@ internal class StreamPlanes(
     private val ui: StreamUi,
     private val isTv: Boolean,
     private val isChromeOs: Boolean,
-    /** The stream's exact rate in hertz, 59.94 where the host delivers that; 0 = unknown. */
-    private val streamHz: Float,
-    private val streamSize: Pair<Int, Int>?,
+    /** The stream's exact rate in hertz now, 59.94 where the host delivers that; 0 = unknown. */
+    private val streamHz: () -> Float,
+    private val streamSize: () -> Pair<Int, Int>?,
 ) {
     private val handle = session.handle
     private val settings = session.settings
@@ -75,7 +75,8 @@ internal class StreamPlanes(
 
     /** Starts video on [holder]'s surface, then audio, then the mic when it is wanted and granted. */
     fun surfaceCreated(holder: SurfaceHolder, view: SurfaceView) {
-        // Ends the keep-alive's drain, if one runs: the decode thread takes the frame queue back.
+        // Ends the drain of a stream that was off screen, if one runs: the decode thread takes the
+        // frame queue back, and asks the host for video again once its decoder is up.
         NativeBridge.nativeVideoDrain(handle, false)
         // Low-latency mode ranks MediaCodecList decoders for the MIME and hands the pick to Rust,
         // which creates it by name with the per-SoC vendor keys. Off: the platform's default.
@@ -95,7 +96,7 @@ internal class StreamPlanes(
             // The panel's refresh from the mode TABLE: display.refreshRate reports a per-uid
             // override, not the panel. A TV in low-latency mode reads it from the mode its pin
             // decided from ([MainActivity.setTvStreamMode]). Fallback: the live rate.
-            view.display?.streamPanelFps(streamHz, streamSize, tvPlayerMode(), tvMatch())
+            view.display?.streamPanelFps(streamHz(), streamSize(), tvPlayerMode(), tvMatch())
                 ?.takeIf { it > 0 }
                 ?: (view.display?.refreshRate ?: 0f).roundToInt(),
             view.display?.appVsyncOffsetNanos ?: 0L,
@@ -142,13 +143,21 @@ internal class StreamPlanes(
         // layer left on the start-up rect paints the picture small, top-left. The view's own
         // size, not the buffer geometry: the layer composites in the view's space.
         NativeBridge.nativeVideoSurfaceSize(handle, view.width, view.height)
-        // Re-assert the frame-rate vote on every geometry change, so a build that drops it with
-        // the geometry keeps the stream's rate. ALWAYS lets a phone leave the 60 Hz Android 15+
-        // holds a game at; a TV forces its HDMI switch only in low-latency mode. Same rule as
-        // the native `force_rate_switch`.
-        if (streamHz > 0f) runCatching {
+        // On every geometry change, so a build that drops the vote with the geometry keeps the
+        // stream's rate.
+        voteRate(holder)
+    }
+
+    /**
+     * Votes the stream's rate on the video window. ALWAYS lets a phone leave the 60 Hz Android 15+
+     * holds a game at; a TV forces its HDMI switch only in low-latency mode. Same rule as the
+     * native `force_rate_switch`. No-op without a surface.
+     */
+    fun voteRate(holder: SurfaceHolder) {
+        val hz = streamHz()
+        if (hz > 0f) runCatching {
             holder.surface.setFrameRate(
-                streamHz,
+                hz,
                 Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
                 if (!isTv || lowLatencyMode) {
                     Surface.CHANGE_FRAME_RATE_ALWAYS
@@ -164,12 +173,12 @@ internal class StreamPlanes(
         if (!closed.get()) {
             micGen.incrementAndGet()
             stopMic()
-            // The keep-alive keeps audio running. Video stops either way, but a held session must
-            // keep popping access units, or the queue stands and the client asks the host for a
-            // keyframe every two seconds until the player is back.
+            // The keep-alive keeps audio running.
             if (!keepAlive) NativeBridge.nativeStopAudio(handle)
             NativeBridge.nativeStopVideo(handle)
-            if (keepAlive) NativeBridge.nativeVideoDrain(handle, true)
+            // The session goes on with the keep-alive, and for minutes under the file picker. The
+            // drain asks the host to send no video, and drops what an older host sends on.
+            if (keepAlive || ui.picking) NativeBridge.nativeVideoDrain(handle, true)
         }
     }
 

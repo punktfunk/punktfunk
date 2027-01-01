@@ -57,7 +57,6 @@ pub use probe::{ProbeReport, RampStep, RampStepEnd, RampSummary};
 pub use sample::{DelayTrend, WindowActivity, WindowSample, WINDOW};
 pub use shape::{Shape, ShapeState};
 pub use verdict::{shows_head_loss, shows_loss_shape, Reason};
-#[cfg(feature = "quic")]
 pub(crate) use window::WindowAccumulator;
 
 use std::time::Instant;
@@ -348,7 +347,8 @@ impl Driver {
         }
     }
 
-    /// Both ends' ports: the host's from its `StreamConfig`, this device's from the dial.
+    /// Both ends' ports: the host's from its `StreamConfig`, this device's as the embedder
+    /// states it. Two known Ethernet ports make `L`.
     pub fn set_ports(&mut self, host: crate::quic::LinkFacts, client: crate::quic::LinkFacts) {
         self.link.set_ports(host, client);
     }
@@ -655,6 +655,18 @@ impl Driver {
     /// raise: a congested moment must not shrink what a measurement proved.
     pub fn set_ceiling(&mut self, kbps: u32) {
         self.abr.set_ceiling(kbps);
+    }
+
+    /// This device's own wired port carries `port_kbps`. The host sends the ramp and the burst
+    /// slower than that, so neither one meets the port as a wall. Every ceiling keeps under
+    /// what such a wall licenses, whatever is measured and whichever mode runs; the opening
+    /// rate and the ramp stay sized by the stream. PyroWave keeps the pin it opens at where
+    /// that fits a tenth under the port.
+    pub fn cap_at_port(&mut self, port_kbps: u32) {
+        let hold = port_kbps - port_kbps / controller::LINK_HOLD_DIV;
+        if self.floor.is_none() || hold < self.stream_cap_kbps {
+            self.abr.cap_ceiling(probe::wall_ceiling_kbps(port_kbps));
+        }
     }
 
     /// This window describes something other than the link.
@@ -1249,7 +1261,7 @@ mod tests {
                 crate::quic::LinkFacts::default(),
             );
             let feed = feed::Feed::new(facts, links.0, links.1, base);
-            asks_for_a_rate(&ramp_session(feed.driver, base, 93_000, 2_500).2)
+            asks_for_a_rate(&ramp_session(feed.driver, base, (93_000, u32::MAX), 2_500).2)
         };
         for stored in [0, 20_000, 80_000] {
             assert!(asks(CODEC_PYROWAVE, stored), "stored {stored}");
@@ -1532,16 +1544,18 @@ mod tests {
     /// ramp came to, and every action with its time. None of them is ever a `SetBitrate`.
     fn fixed_session(link_kbps: u32, video_ms: u64) -> (Driver, RampSummary, Vec<(u64, Action)>) {
         let base = Instant::now();
-        let session = ramp_session(Driver::new(fixed_config(), base), base, link_kbps, video_ms);
+        let d = Driver::new(fixed_config(), base);
+        let session = ramp_session(d, base, (link_kbps, u32::MAX), video_ms);
         assert!(!asks_for_a_rate(&session.2), "{:?}", session.2);
         session
     }
 
-    /// [`fixed_session`] for any driver built at `base`.
+    /// [`fixed_session`] for any driver built at `base`, against a host that sends no step
+    /// faster than `sends_kbps`.
     fn ramp_session(
         mut d: Driver,
         base: Instant,
-        link_kbps: u32,
+        (link_kbps, sends_kbps): (u32, u32),
         video_ms: u64,
     ) -> (Driver, RampSummary, Vec<(u64, Action)>) {
         let mut st = Stats::default();
@@ -1571,7 +1585,7 @@ mod tests {
                     ramp: true,
                 } = a
                 {
-                    let r = stretched_step(target_kbps, duration_ms, link_kbps);
+                    let r = stretched_step(target_kbps.min(sends_kbps), duration_ms, link_kbps);
                     step = Some((ms + u64::from(r.client_interval_ms) + 1, r));
                 }
                 out.push((ms, a));
@@ -1624,7 +1638,7 @@ mod tests {
     fn a_fixed_pyrowave_rate_is_never_lowered_by_the_wall() {
         let base = Instant::now();
         let d = Driver::new(pyrowave_fixed_config(), base);
-        let (d, ramp, acts) = ramp_session(d, base, 700_000, 2_500);
+        let (d, ramp, acts) = ramp_session(d, base, (700_000, u32::MAX), 2_500);
         assert!(!asks_for_a_rate(&acts), "{acts:?}");
         assert!(ramp.wall, "{ramp:?}");
         assert!(ramp.proven_kbps < 1_000_000, "{ramp:?}");
@@ -1644,6 +1658,73 @@ mod tests {
         let (d, ramp, _) = fixed_session(10_000_000, 2_500);
         assert!(!ramp.wall && ramp.proven_kbps >= 640_000, "{ramp:?}");
         assert_eq!(d.link(), (LINK_FLOOR_KBPS, LinkSource::Floor));
+    }
+
+    /// The host sends no ramp step past a tenth under the slower port, so the ramp there ends
+    /// with no wall. This device's own port then bounds every ceiling, whatever is learned later
+    /// and whichever mode runs, down to PyroWave's floor. It leaves the opening rate to the mode
+    /// and the ramp, and a PyroWave pin that fits the port alone.
+    #[test]
+    fn this_devices_own_port_bounds_every_ceiling() {
+        let base = Instant::now();
+        let hevc = DriverConfig {
+            start_kbps: 20_000,
+            stream_cap_kbps: 240_000,
+            fixed_kbps: None,
+            ..fixed_config()
+        };
+        let operator = DriverConfig {
+            ceiling_cap_kbps: Some(50_000),
+            ..hevc
+        };
+        let above = DriverConfig {
+            start_kbps: 100_000,
+            ..hevc
+        };
+        let pyrowave = DriverConfig {
+            start_kbps: 2_000_000,
+            stream_cap_kbps: 2_000_000,
+            pin_kbps: None,
+            floor_kbps: Some(600_000),
+            ..pyrowave_fixed_config()
+        };
+        let fits = DriverConfig {
+            start_kbps: 796_000,
+            stream_cap_kbps: 796_000,
+            floor_kbps: Some(249_000),
+            ..pyrowave
+        };
+        // The config, the port, the ceiling, the opening rate. A pin the session opened at is
+        // asked for again only where the port takes it down.
+        let rows = [
+            (hevc, 100_000, 70_000, Some(46_000)),
+            (hevc, 1_000_000, 240_000, Some(48_000)),
+            (operator, 100_000, 50_000, Some(46_000)),
+            (above, 100_000, 70_000, Some(46_000)),
+            (fits, 1_000_000, 796_000, None),
+            (pyrowave, 1_000_000, 700_000, Some(700_000)),
+            (pyrowave, 100_000, 600_000, Some(600_000)),
+        ];
+        for (cfg, port, ceiling, opens) in rows {
+            let why = format!("{:?} at {} on {port}", cfg.codec, cfg.start_kbps);
+            let mut d = Driver::new(cfg, base);
+            d.cap_at_port(port);
+            let speeds = (port / 100 * 94, port / 10 * 9);
+            let (mut d, ramp, acts) = ramp_session(d, base, speeds, 2_500);
+            assert!(!ramp.wall, "{why}: {ramp:?}");
+            assert_eq!(d.abr.ceiling_kbps, ceiling, "{why}");
+            let opened = acts.iter().find_map(|&(_, a)| match a {
+                Action::SetBitrate(kbps) => Some(kbps / 1_000 * 1_000),
+                _ => None,
+            });
+            assert_eq!(opened, opens, "{why}");
+            if cfg.floor_kbps.is_none() {
+                d.on_mode_switch(3_840, 2_160, 120);
+                d.set_ceiling(u32::MAX);
+                let bound = cfg.ceiling_cap_kbps.unwrap_or(port / 10 * 7);
+                assert_eq!(d.abr.ceiling_kbps, bound, "{why}");
+            }
+        }
     }
 
     /// Video two steps into the ramp cuts it short: no burst follows beside the fixed

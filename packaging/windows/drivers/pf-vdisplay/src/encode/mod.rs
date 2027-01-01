@@ -32,28 +32,6 @@ const STATUS_UNSUCCESSFUL: NTSTATUS = 0xC000_0001u32 as NTSTATUS;
 /// (10 s) must still see the IOCTL return.
 const OPEN_BOUND: Duration = Duration::from_secs(5);
 
-/// How long `SET_ENCODE` waits for the OS to assign the monitor a swap chain. The host opens the
-/// encoder once its CCD topology settle returns, and that settle says nothing about the swap
-/// chain, so a monitor that has just arrived — a mid-stream resize re-arrives one — is routinely
-/// still without it. 1.5 s matches the host's own settle bound.
-const SWAP_BOUND: Duration = Duration::from_millis(1500);
-
-/// The monitor's render adapter, waiting up to [`SWAP_BOUND`] for the assignment. `None` means the
-/// monitor never got a swap chain (or went away), which is the one thing an encoder cannot open
-/// without — failing immediately instead would reject an open that is merely early.
-fn wait_render_luid(monitor: &Monitor) -> Option<windows::Win32::Foundation::LUID> {
-    let deadline = std::time::Instant::now() + SWAP_BOUND;
-    loop {
-        if let Some(luid) = monitor.render_luid() {
-            return Some(luid);
-        }
-        if monitor.gone() || std::time::Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 /// Names of the backends this build links, for the load-time log: the x86-64 build adds NVENC,
 /// QSV and PyroWave to AMF and Media Foundation.
 pub fn backends_linked() -> &'static [&'static str] {
@@ -112,7 +90,9 @@ pub fn set_encode(owner: u32, req: &SetEncodeRequest) -> Result<SetEncodeReply, 
             crate::direct_3d_device::last_init_error().map_or((-5, stage), |hr| (hr, "d3d11"));
         fail_reply(wire::SET_ENCODE_NO_DEVICE, fail)
     };
-    let Some(luid) = wait_render_luid(&monitor) else {
+    // The OS runs `assign_swap_chain` only between IOCTLs, so a wait here holds back the
+    // assignment it waits for. The host asks again instead.
+    let Some(luid) = monitor.render_luid() else {
         return Ok(no_device("noswap"));
     };
     let Some(device) = crate::direct_3d_device::pooled_device(luid) else {

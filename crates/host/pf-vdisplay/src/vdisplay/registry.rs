@@ -112,6 +112,25 @@ pub fn acquire(
     }
 }
 
+/// Move the display of `generation`, which a session streams, to `mode` in place, for the
+/// screen [`acquire`] would resolve. The caller stopped its capture: the compositor's capture
+/// node changes size here. `None` for the generation is a display the pool does not hold.
+///
+/// Answers the rate it runs then, in millihertz. `None` leaves it at its mode: another session
+/// is on it, or the backend moves no display under a stream
+/// ([`resize_live`](super::VirtualDisplay::resize_live)).
+#[cfg(target_os = "linux")]
+pub fn resize_live(
+    vd: &mut dyn super::VirtualDisplay,
+    generation: Option<u64>,
+    mode: super::Mode,
+    who: Option<[u8; 32]>,
+    glass: super::Glass,
+) -> Option<u32> {
+    let screen = super::Screen::resolve(vd.kind(), mode, who, glass);
+    linux::resize_live(vd, &screen, generation)
+}
+
 /// Pre-warm a display for a seat and keep it until a session claims it
 /// (`design/steam-seats-warm-launch-implementation-plan.md` WP-S2).
 ///
@@ -296,17 +315,35 @@ pub fn release(slot: Option<u64>) -> usize {
 /// Release the displays kept for `device` that keep the host's monitor `connector` off, which
 /// lights it again ([`crate::lifecycle::frees_monitor`]). `false` when nothing was released: a
 /// session uses one of them, or the host did not turn that monitor off. Blocks for the teardown.
-/// Only Windows records which monitors a display turned off; elsewhere this is `false`.
+/// On KWin it lights the one monitor a game stream has off, whoever plays. Elsewhere `false`: no
+/// record says which monitors a display turned off.
 pub fn relight(connector: &str, device: Option<[u8; 32]>) -> bool {
     #[cfg(target_os = "windows")]
     {
         super::manager::relight(connector, device)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = device;
+        crate::panel_dpms::enable_held(connector).unwrap_or_else(|e| {
+            tracing::error!(connector, error = %format!("{e:#}"), "monitor did not light again");
+            false
+        })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (connector, device);
         false
     }
+}
+
+/// The desk's main monitor while a game stream has every monitor off on KWin. [`relight`] turns
+/// it on.
+pub fn main_monitor_off() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return crate::panel_dpms::held_main();
+    #[cfg(not(target_os = "linux"))]
+    None
 }
 
 /// Host stopping: run every display's topology restore and drop every output, active ones
@@ -344,10 +381,11 @@ pub fn retire(generation: u64) {
     let _ = generation;
 }
 
-/// Tear down the kept displays whose compositor's pid `ends` picks. An active one is left alone.
+/// Tear down the kept displays whose compositor's pid `ends` picks, logged with `why`. An active
+/// one is left alone. Blocks for the teardown.
 #[cfg(target_os = "linux")]
-pub(crate) fn retire_kept_compositor(ends: impl Fn(u32) -> bool) {
-    linux::retire_kept_compositor(ends);
+pub fn retire_kept_compositor(why: &'static str, ends: impl Fn(u32) -> bool) {
+    linux::retire_kept_compositor(why, ends);
 }
 
 /// A hold on the display of `generation` beside its owner's, for a second picture of it, and the
@@ -397,7 +435,7 @@ pub fn seat_for(pool_gen: u64) -> Option<String> {
 }
 
 /// Whether the pooled display with this `pool_gen` is a gamescope with `--steam`
-/// ([`super::VirtualDisplay::steam_mode`]). `true` for a display the pool doesn't hold.
+/// ([`super::VirtualDisplay::made_for`]). `true` for a display the pool doesn't hold.
 #[cfg(target_os = "linux")]
 pub fn steam_mode_for(pool_gen: u64) -> bool {
     linux::steam_mode_for(pool_gen)
@@ -550,9 +588,9 @@ mod pool {
         pub(super) hdr: bool,
         /// [`crate::VirtualDisplay::ends_with_app`] at create.
         pub(super) ends_with_app: bool,
-        /// [`crate::VirtualDisplay::steam_mode`] at create. A running gamescope can't change it:
-        /// a launch that needs it the other way retires a kept one.
-        pub(super) steam_mode: Option<bool>,
+        /// [`crate::VirtualDisplay::made_for`] at create. A launch that can't start in a gamescope
+        /// made for this retires a kept one.
+        pub(super) made_for: crate::AppKind,
         /// The last release left a game running in it.
         pub(super) for_game: Option<ForGame>,
         /// Pre-warmed for a seat, with no session yet ([`super::park`]). It outlives the
@@ -1142,7 +1180,7 @@ mod pool {
                 hw_cursor: false,
                 hdr: false,
                 ends_with_app: false,
-                steam_mode: None,
+                made_for: crate::AppKind::Other,
                 for_game: None,
                 parked: false,
             }
@@ -2174,12 +2212,12 @@ mod linux {
         /// Run the restores, then drop the entries: outside the pool lock (a keepalive `Drop`
         /// can block), restore first so the compositor never sees zero outputs. Returns the
         /// count torn down.
-        fn finish(self, why: &str) -> usize {
+        fn finish(mut self, why: &str) -> usize {
             for restore in self.restores {
                 restore();
             }
-            for (backend, seqs) in &self.undos {
-                run_undo(backend, seqs);
+            for (backend, seqs) in self.undos {
+                run_undo(backend, seqs, &mut self.entries);
             }
             let n = self.entries.len();
             for e in self.entries {
@@ -2194,12 +2232,19 @@ mod linux {
 
     /// Run an emptied group's journaled undos through a fresh backend of its kind, before its
     /// output drops. No backend to open (the compositor is gone) leaves them in the journal
-    /// for a later reclaim. Heads that were asleep before the stream go back to sleep once
-    /// that output is gone ([`crate::topology_journal::sleep_later`]).
-    fn run_undo(backend: &'static str, seqs: &[u64]) {
+    /// for a later reclaim, and a game stream that still wants the monitors off takes them over,
+    /// with the outputs of the group's `leaving` displays ([`crate::panel_dpms::inherit`]). Heads
+    /// that were asleep before the stream go back to sleep once that output is gone
+    /// ([`crate::topology_journal::sleep_later`]).
+    fn run_undo(backend: &'static str, seqs: Vec<u64>, leaving: &mut [Entry]) {
         if seqs.is_empty() {
             return;
         }
+        let mut outputs: Vec<Box<dyn Send>> = (leaving.iter_mut())
+            .filter(|e| e.backend == backend)
+            .map(|e| std::mem::replace(&mut e.keepalive, Box::new(())))
+            .collect();
+        let seqs = &crate::panel_dpms::inherit(backend, seqs, &mut outputs)[..];
         match crate::backend_by_id(backend) {
             Some(mut b) => {
                 let asleep = crate::topology_journal::apply(seqs, &mut *b);
@@ -2372,8 +2417,8 @@ mod linux {
         ensure_timer();
         let backend = vd.name();
         // Reuse keys: isolation must match; epoch is current. The launch command is not one, only
-        // the `--steam` a Steam launch needs: a kept spawn serves any other title. Keyed on it,
-        // each game would spawn a second compositor, which breaks the socket lock and Steam.
+        // its `AppKind`: keyed on the command, each game would spawn a second compositor, which
+        // breaks the socket lock and Steam.
         let isolation = vd.isolation_key();
         let cur_epoch = crate::session_epoch();
         let r = reg();
@@ -2390,6 +2435,9 @@ mod linux {
         // Held across the reuse probe and the create below: a second create on this seat is a
         // second compositor under one Steam home, and a waiter must see what the first publishes.
         let _seat = create_slot(backend, &isolation);
+        if vd.sole_instance() {
+            let_game_close(backend, &isolation);
+        }
         if let Some(out) = try_reuse(vd, screen, &isolation, cur_epoch, park, &quit) {
             return Ok(out);
         }
@@ -2464,7 +2512,7 @@ mod linux {
     /// Reuse a kept display that matches this acquire and that the backend accepts (who may take
     /// it is [`VirtualDisplay::accepts_kept`]'s answer), resizing it in place when the mode is
     /// the only mismatch. `None` means create: nothing matched, the kept one refused the mode,
-    /// can't run this Steam launch ([`VirtualDisplay::needs_steam_mode`]), was made under another
+    /// this launch can't start in it ([`VirtualDisplay::launches`]), it was made under another
     /// topology (retired here, so its group's restore gives the monitors back first), its
     /// compositor was dead (torn down here, restore handed on), or the recast failed.
     ///
@@ -2608,8 +2656,8 @@ mod linux {
 
     /// Whether an acquire of `vd` in the range `hdr` may take the kept entry `e`. A backend that
     /// can move a kept display to another mode is offered one whose only mismatch is the mode;
-    /// every other key has to match exactly. A Steam launch also needs a gamescope made for Steam,
-    /// with the `--steam` it asks for.
+    /// every other key has to match exactly. A launch also needs a gamescope it can start in
+    /// ([`crate::AppKind::starts_in`]).
     fn takes(
         vd: &dyn VirtualDisplay,
         e: &Entry,
@@ -2630,9 +2678,7 @@ mod linux {
                 vd.can_resize_kept(),
             )
             && pin_current(e)
-            && vd
-                .needs_steam_mode()
-                .is_none_or(|on| e.steam_mode == Some(on))
+            && vd.launches().is_none_or(|app| app.starts_in(e.made_for))
             && vd.accepts_kept(e.identity_slot, e.output_name.as_deref())
     }
 
@@ -2689,21 +2735,7 @@ mod linux {
         e.parked = park;
         // The compositor has confirmed the new mode, so the entry is at it: its reuse key, and
         // what the capture is told to expect.
-        if e.mode != mode {
-            let from = e.mode;
-            e.mode = mode;
-            e.preferred_mode = Some((mode.width, mode.height, mode.refresh_hz));
-            e.refresh_mhz = None;
-            tracing::info!(
-                backend,
-                node_id,
-                seat = e.seat.as_deref().unwrap_or("-"),
-                from = %format!("{}x{}@{}", from.width, from.height, from.refresh_hz),
-                to = %format!("{}x{}@{}", mode.width, mode.height, mode.refresh_hz),
-                "virtual display: kept compositor resized for this session — \
-                 nothing inside it restarts"
-            );
-        }
+        moved_to(e, mode);
         tracing::info!(
             backend,
             node_id,
@@ -2728,6 +2760,50 @@ mod linux {
             quit.clone(),
             true,
         )
+    }
+
+    /// Record that the compositor has confirmed `e` at `mode`.
+    fn moved_to(e: &mut Entry, mode: Mode) {
+        let from = std::mem::replace(&mut e.mode, mode);
+        if from == mode {
+            return;
+        }
+        e.preferred_mode = Some((mode.width, mode.height, mode.refresh_hz));
+        e.refresh_mhz = None;
+        tracing::info!(
+            backend = e.backend,
+            node_id = e.node_id,
+            seat = e.seat.as_deref().unwrap_or("-"),
+            from = %format!("{}x{}@{}", from.width, from.height, from.refresh_hz),
+            to = %format!("{}x{}@{}", mode.width, mode.height, mode.refresh_hz),
+            "virtual display: compositor resized for this session — nothing inside it restarts"
+        );
+    }
+
+    /// [`super::resize_live`] on a resolved screen. The compositor is asked outside the pool
+    /// lock, as in [`try_reuse`].
+    pub(super) fn resize_live(
+        vd: &mut dyn VirtualDisplay,
+        screen: &crate::Screen,
+        generation: Option<u64>,
+    ) -> Option<u32> {
+        let Some(generation) = generation else {
+            return vd.resize_live(None, screen);
+        };
+        let r = REG.get()?;
+        let seat = {
+            let es = r.entries.lock().unwrap();
+            if super::pool::shared(&es, generation) {
+                return None;
+            }
+            es.iter().find(|e| e.generation == generation)?.seat.clone()
+        };
+        let mhz = vd.resize_live(seat.as_deref(), screen)?;
+        let mut es = r.entries.lock().unwrap();
+        if let Some(e) = es.iter_mut().find(|e| e.generation == generation) {
+            moved_to(e, screen.mode());
+        }
+        Some(mhz)
     }
 
     /// The scale the compositor shows output `name` at, from its head list. 1 where the backend
@@ -2824,7 +2900,7 @@ mod linux {
             hw_cursor: vd.hw_cursor(),
             hdr: vd.hdr(),
             ends_with_app: vd.ends_with_app(),
-            steam_mode: vd.steam_mode(),
+            made_for: vd.made_for(),
             for_game: None,
             parked: park,
         };
@@ -2991,7 +3067,7 @@ mod linux {
         let Some(r) = REG.get() else { return };
         let mut undo = Vec::new();
         let game = leaves_game(generation, force_immediate, access);
-        let (torn_down, restore, idle) = {
+        let (mut torn_down, restore, idle) = {
             let mut es = r.entries.lock().unwrap();
             let Some(idx) = es.iter().position(|e| e.generation == generation) else {
                 return; // stale lease (entry reused + re-stamped, or already gone) — no-op
@@ -3077,8 +3153,8 @@ mod linux {
         if let Some(restore) = restore {
             restore();
         }
-        if let Some(e) = &torn_down {
-            run_undo(e.backend, &undo);
+        if let Some(e) = &mut torn_down {
+            run_undo(e.backend, undo, std::slice::from_mut(e));
         }
         if let Some(e) = torn_down {
             if force_immediate {
@@ -3163,9 +3239,11 @@ mod linux {
 
     /// Host stopping: every entry, active ones included. The process exits without running a
     /// destructor, so a restore or output left here stays on the box. Heads asleep under a
-    /// wake watch are woken first: no later sleep starts one, and no one would wake them.
+    /// wake watch, or kept dark for a stream that has not laid out yet, are woken first: no later
+    /// sleep starts one, and no one would wake them.
     pub(super) fn teardown_all() -> usize {
         crate::wake_watch::wake_all();
+        crate::mutter::dark::light();
         let Some(r) = REG.get() else { return 0 };
         let drained = {
             let mut es = r.entries.lock().unwrap();
@@ -3200,7 +3278,7 @@ mod linux {
         let es = r.entries.lock().unwrap();
         es.iter()
             .find(|e| e.generation == pool_gen)
-            .is_none_or(|e| e.steam_mode == Some(true))
+            .is_none_or(|e| e.made_for == crate::AppKind::SteamMode)
     }
 
     pub(super) fn compositor_pid_for(pool_gen: u64) -> Option<u32> {
@@ -3209,6 +3287,28 @@ mod linux {
         es.iter()
             .find(|e| e.generation == pool_gen)
             .and_then(|e| e.pid)
+    }
+
+    /// Longer than the host gives a game to close before it kills it.
+    const GAME_CLOSE: Duration = Duration::from_secs(12);
+
+    /// While the host ends the game a kept compositor goes down with, wait until that compositor
+    /// is gone. A session that took it would lose its display, and a create would retire it
+    /// before the game has saved.
+    fn let_game_close(backend: &'static str, isolation: &Option<String>) {
+        let Some(hooks) = crate::GAME_HOOKS.get() else {
+            return;
+        };
+        let pids: Vec<u32> = (reg().entries.lock().unwrap().iter())
+            .filter(|e| kept(e) && e.backend == backend && e.isolation == *isolation)
+            .filter_map(|e| e.pid)
+            .collect();
+        let deadline = Instant::now() + GAME_CLOSE;
+        for pid in pids.into_iter().filter(|&pid| (hooks.ends_in)(pid)) {
+            while crate::proc::pid_alive(pid) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
     }
 
     /// Tear down every kept display of `backend` sharing `isolation`, so a sole-instance
@@ -3229,17 +3329,14 @@ mod linux {
     }
 
     /// [`super::retire_kept_compositor`]. `ends` runs outside the pool lock.
-    pub(super) fn retire_kept_compositor(ends: impl Fn(u32) -> bool) {
+    pub(super) fn retire_kept_compositor(why: &'static str, ends: impl Fn(u32) -> bool) {
         let Some(r) = REG.get() else { return };
         let pids: Vec<(u64, u32)> = {
             let es = r.entries.lock().unwrap();
             (es.iter().filter_map(|e| Some((e.generation, e.pid?)))).collect()
         };
         for (g, _) in pids.into_iter().filter(|&(_, pid)| ends(pid)) {
-            release_kept(
-                Some(g),
-                "retired (the session about to start needs its Steam)",
-            );
+            release_kept(Some(g), why);
         }
     }
 
@@ -3295,7 +3392,7 @@ mod linux {
     /// outside the lock. Idempotent (already gone → no-op).
     pub(super) fn mark_failed(generation: u64) {
         let Some(r) = REG.get() else { return };
-        let (torn, restore, undo) = {
+        let (mut torn, restore, undo) = {
             let mut es = r.entries.lock().unwrap();
             let Some(idx) = es.iter().position(|e| e.generation == generation) else {
                 return; // already gone — the subsequent stale-generation lease drop no-ops too
@@ -3313,7 +3410,7 @@ mod linux {
         if let Some(rst) = restore {
             rst(); // outside the lock, before the keepalive drops
         }
-        run_undo(torn.backend, &undo);
+        run_undo(torn.backend, undo, std::slice::from_mut(&mut torn));
         tracing::warn!(
             backend = torn.backend,
             "virtual display: reused kept display was dead on first frame — torn down"

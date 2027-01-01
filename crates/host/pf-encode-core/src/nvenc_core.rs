@@ -869,7 +869,8 @@ fn split_verdicts() -> &'static std::sync::Mutex<std::collections::HashMap<Split
 }
 
 #[cfg(any(target_os = "linux", windows))]
-/// Split mode a previous arbitration found fastest for `key` this process.
+/// Split mode an earlier session settled on for `key` this process: an arbitration's winner,
+/// or the split a session behind cadence widened to.
 /// Advisory like [`cached_ceiling`]: not persisted — a driver update can
 /// change the answer, and a disk verdict would outlive its evidence.
 pub fn cached_split_verdict(key: &SplitKey) -> Option<u32> {
@@ -894,8 +895,7 @@ pub fn open_split_mode(static_mode: u32, key: &SplitKey) -> u32 {
             tracing::info!(
                 from = static_mode,
                 to = known,
-                "NVENC: using the split mode a previous arbitration measured as fastest for \
-                 this config"
+                "NVENC: opening at the split mode an earlier session of this config settled on"
             );
             known
         }
@@ -968,9 +968,27 @@ mod tests {
             hdr: false,
             full_range: false,
             rfi_supported: false,
+            single_reference: false,
             intra_refresh_cnt: 0,
             slices: 0,
             ltr_frames: 0,
+            min_qp: 0,
+        }
+    }
+
+    /// The limit covers keyframes and the frames between them; 0 leaves NVENC's own minimum.
+    #[test]
+    fn a_minimum_qp_reaches_the_rate_control() {
+        let limited = |codec, min_qp| {
+            let mut cfg = seed_config();
+            let base = low_latency_cfg(codec, false, 8);
+            apply_low_latency_config(&mut cfg, LowLatencyConfig { min_qp, ..base });
+            let rc = cfg.rcParams;
+            (rc.enableMinQP(), rc.minQP.qpInterP, rc.minQP.qpIntra)
+        };
+        for codec in [Codec::H264, Codec::H265] {
+            assert_eq!(limited(codec, 12), (1, 12, 12));
+            assert_eq!(limited(codec, 0), (0, 0, 0));
         }
     }
 
@@ -1003,6 +1021,34 @@ mod tests {
         let off = open(Codec::H265, false);
         // SAFETY: same HEVC arm.
         assert_eq!(unsafe { off.encodeCodecConfig.hevcConfig }.enableLTR(), 0);
+    }
+
+    /// A client that keeps one reference gets a pool of one; any other gets the RFI pool.
+    #[test]
+    fn the_reference_pool_follows_the_client() {
+        for (single_reference, dpb) in [(true, 1), (false, super::RFI_DPB)] {
+            let open = |codec| {
+                let mut cfg = nv::NV_ENC_CONFIG {
+                    version: nv::NV_ENC_CONFIG_VER,
+                    ..seed_config()
+                };
+                apply_low_latency_config(
+                    &mut cfg,
+                    LowLatencyConfig {
+                        rfi_supported: !single_reference,
+                        single_reference,
+                        ..low_latency_cfg(codec, false, 8)
+                    },
+                );
+                cfg.encodeCodecConfig
+            };
+            // SAFETY: an H.264 session's union arm is `h264Config`, the one this path wrote.
+            let avc = unsafe { open(Codec::H264).h264Config };
+            // SAFETY: an HEVC session's union arm is `hevcConfig`, the one this path wrote.
+            let hevc = unsafe { open(Codec::H265).hevcConfig };
+            assert_eq!(avc.maxNumRefFrames, dpb);
+            assert_eq!(hevc.maxNumRefFramesInDPB, dpb);
+        }
     }
 
     #[test]
@@ -1535,6 +1581,9 @@ pub struct LowLatencyConfig {
     /// conversion follows the VUI.
     pub full_range: bool,
     pub rfi_supported: bool,
+    /// Hold one reference picture and state one in the SPS. The preset's own count is the
+    /// driver's choice. `rfi_supported` is off beside it.
+    pub single_reference: bool,
     /// Arm the on-demand intra refresh wave: the mode on with a period that never fires, so
     /// a per-picture `forceIntraRefreshWithFrameCnt` runs one when an RFI declines. The
     /// longest cycle the backend will force; 0 leaves the mode off.
@@ -1544,6 +1593,8 @@ pub struct LowLatencyConfig {
     /// Long-term slots for confirmed references (AVC, HEVC), inside the RFI DPB. 0 leaves
     /// long-term references off.
     pub ltr_frames: u32,
+    /// The minimum QP, 0 for none ([`crate::MinQp::limit`]).
+    pub min_qp: u8,
 }
 
 /// Long-term slots a session asks for, under `NV_ENC_CAPS_NUM_MAX_LTR_FRAMES`: three keep a
@@ -1620,7 +1671,7 @@ pub fn build_init_params(
 }
 
 /// Low-latency NVENC config onto a **preset-seeded** `cfg`: CBR, infinite GOP,
-/// P-only, ~1-frame VBV, per-codec tier/level, chroma + bit depth, colour
+/// P-only, the minimum QP, ~1-frame VBV, per-codec tier/level, chroma + bit depth, colour
 /// signaling, the H.264 reorder bound, RFI DPB. Caller seeds from the session's
 /// preset under ULL tuning for [`LowLatencyConfig::codec`], which names the union
 /// arm every access here uses.
@@ -1633,6 +1684,15 @@ pub fn apply_low_latency_config(cfg: &mut nv::NV_ENC_CONFIG, c: LowLatencyConfig
     let bps = c.bitrate.min(u32::MAX as u64) as u32;
     cfg.rcParams.averageBitRate = bps;
     cfg.rcParams.maxBitRate = bps;
+    if c.min_qp > 0 {
+        let qp = u32::from(c.min_qp);
+        cfg.rcParams.set_enableMinQP(1);
+        cfg.rcParams.minQP = nv::NV_ENC_QP {
+            qpInterP: qp,
+            qpInterB: qp,
+            qpIntra: qp,
+        };
+    }
     // Shrink VBV with bitrate (NVENC validates it against the level ceiling),
     // but only when the GPU advertises custom-VBV — else keep the preset default.
     if c.custom_vbv {
@@ -1775,20 +1835,22 @@ pub fn apply_low_latency_config(cfg: &mut nv::NV_ENC_CONFIG, c: LowLatencyConfig
         }
     }
 
-    // RFI: deeper DPB + `numRefL0 = 1` (single-reference P-frames).
-    if c.rfi_supported {
+    // RFI: deeper DPB + `numRefL0 = 1` (single-reference P-frames). A client that keeps one
+    // reference gets a DPB of one.
+    if c.rfi_supported || c.single_reference {
+        let dpb = if c.single_reference { 1 } else { RFI_DPB };
         let one = nv::NV_ENC_NUM_REF_FRAMES::NV_ENC_NUM_REF_FRAMES_1;
         match c.codec {
             Codec::H264 => {
-                cfg.encodeCodecConfig.h264Config.maxNumRefFrames = RFI_DPB;
+                cfg.encodeCodecConfig.h264Config.maxNumRefFrames = dpb;
                 cfg.encodeCodecConfig.h264Config.numRefL0 = one;
             }
             Codec::H265 => {
-                cfg.encodeCodecConfig.hevcConfig.maxNumRefFramesInDPB = RFI_DPB;
+                cfg.encodeCodecConfig.hevcConfig.maxNumRefFramesInDPB = dpb;
                 cfg.encodeCodecConfig.hevcConfig.numRefL0 = one;
             }
             Codec::Av1 => {
-                cfg.encodeCodecConfig.av1Config.maxNumRefFramesInDPB = RFI_DPB;
+                cfg.encodeCodecConfig.av1Config.maxNumRefFramesInDPB = dpb;
             }
             Codec::PyroWave => unreachable!("PyroWave never opens the direct-NVENC backend"),
         }

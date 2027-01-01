@@ -39,6 +39,31 @@ pub(crate) const VIDEO_CODECS: [&std::ffi::CStr; 3] = [
     c"VK_KHR_video_decode_av1",
 ];
 
+/// `VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR` (absent from ash 0.38 headers).
+const DECODE_AV1_BIT: vk::VideoCodecOperationFlagsKHR =
+    vk::VideoCodecOperationFlagsKHR::from_raw(0x0000_0004);
+
+/// Keep only the queue codec bits whose per-codec device extension is actually offered.
+/// Drivers like Mesa 26.3 on Intel without HuC firmware still list `DECODE_H265` on the decode
+/// queue while withholding `VK_KHR_video_decode_h265`; attempting to decode against an unoffered
+/// extension hangs the GPU into `VK_ERROR_DEVICE_LOST`.
+pub(crate) fn decode_caps_for_exts(
+    queue_caps: vk::VideoCodecOperationFlagsKHR,
+    codec_exts: &[&std::ffi::CStr],
+) -> vk::VideoCodecOperationFlagsKHR {
+    let mut offered = vk::VideoCodecOperationFlagsKHR::empty();
+    for &ext in codec_exts {
+        if ext == ash::khr::video_decode_h264::NAME {
+            offered |= vk::VideoCodecOperationFlagsKHR::DECODE_H264;
+        } else if ext == ash::khr::video_decode_h265::NAME {
+            offered |= vk::VideoCodecOperationFlagsKHR::DECODE_H265;
+        } else if ext == c"VK_KHR_video_decode_av1" {
+            offered |= DECODE_AV1_BIT;
+        }
+    }
+    queue_caps & offered
+}
+
 /// All five conjuncts of "this device can host Vulkan Video decode".
 /// [`DecodeProbe::usable`] is its only caller outside tests.
 pub(crate) fn video_decode_gate(
@@ -120,13 +145,19 @@ impl DecodeProbe {
         }
     }
 
+    fn decode_caps(&self) -> vk::VideoCodecOperationFlagsKHR {
+        self.family
+            .map(|(_, ops)| decode_caps_for_exts(ops, &self.codec_exts))
+            .unwrap_or_default()
+    }
+
     fn usable(&self) -> bool {
         video_decode_gate(
             self.api_1_3,
             self.features_ok,
             self.family.is_some(),
             self.base_missing.is_empty(),
-            !self.codec_exts.is_empty(),
+            !self.decode_caps().is_empty(),
         )
     }
 }
@@ -422,6 +453,7 @@ impl DeviceCaps {
         surface: vk::SurfaceKHR,
         caps2: Option<&ash::khr::get_surface_capabilities2::Instance>,
         knobs: &Knobs,
+        disable_vulkan_decode: bool,
     ) -> Result<DeviceCaps> {
         // SAFETY: read-only query on the live instance; `pdev` was enumerated from it.
         let available = unsafe { instance.enumerate_device_extension_properties(pdev) }?;
@@ -518,8 +550,14 @@ impl DeviceCaps {
             && have_f13.subgroup_size_control == vk::TRUE
             && have_f13.compute_full_subgroups == vk::TRUE
             && have_f13.synchronization2 == vk::TRUE;
-        let (decode_qf, decode_caps) = decode.family.unwrap_or((qfi, Default::default()));
-        let video_ext_names = video_ext_names(&decode, has, &dev_props, decode_caps, decode_qf);
+        let (video_ok, decode_qf, decode_caps, video_ext_names) = if disable_vulkan_decode {
+            (false, qfi, Default::default(), Vec::new())
+        } else {
+            let decode_qf = decode.family.map_or(qfi, |(qf, _)| qf);
+            let decode_caps = decode.decode_caps();
+            let video_ext_names = video_ext_names(&decode, has, &dev_props, decode_caps, decode_qf);
+            (decode.usable(), decode_qf, decode_caps, video_ext_names)
+        };
         Ok(DeviceCaps {
             dev_props,
             adapter_luid,
@@ -541,7 +579,7 @@ impl DeviceCaps {
             use_wait2,
             timing_stages,
             pyrowave_ok,
-            video_ok: decode.usable(),
+            video_ok,
             decode_qf,
             decode_caps,
             video_ext_names,
@@ -762,6 +800,7 @@ impl Presenter {
         instance_extensions: &[String],
         pref: PresentPref,
         knobs: &Knobs,
+        disable_vulkan_decode: bool,
     ) -> Result<Presenter> {
         // SAFETY: dlopens libvulkan; no instance exists yet.
         let entry = unsafe { ash::Entry::load() }.context("libvulkan not loadable")?;
@@ -807,7 +846,15 @@ impl Presenter {
 
         let caps2_i = has_caps2_ext
             .then(|| ash::khr::get_surface_capabilities2::Instance::new(&entry, &instance));
-        let caps = DeviceCaps::probe(&instance, pdev, qfi, surface, caps2_i.as_ref(), knobs)?;
+        let caps = DeviceCaps::probe(
+            &instance,
+            pdev,
+            qfi,
+            surface,
+            caps2_i.as_ref(),
+            knobs,
+            disable_vulkan_decode,
+        )?;
         // Exclusive fullscreen, opt-in and fullscreen sessions only.
         #[cfg(windows)]
         let caps = DeviceCaps {
@@ -906,6 +953,8 @@ impl Presenter {
         });
         #[cfg(windows)]
         let mut video_export = video_export;
+        #[cfg(windows)]
+        let upscale_link = pf_client_core::video_upscale::UpscaleLink::default();
 
         let (format, hdr10_format) =
             pick_formats(&surface_i, pdev, surface, has_colorspace_ext, knobs)?;
@@ -919,10 +968,13 @@ impl Presenter {
                 caps.win_capable && crate::d3d11::planar_allowed(v.vendor_id, knobs.d3d11_planar);
             v.d3d11_nv12 = planar && caps.import.nv12;
             v.d3d11_p010 = planar && caps.import.p010;
+            v.d3d11_upscale = caps.win_capable.then(|| upscale_link.clone());
         }
         let mut pref = pref;
         pref.vrr_fifo_opt_in = knobs.vrr_fifo;
         pref.fifo_latest_ready = caps.flr_ok;
+        // 0x10DE is NVIDIA. No other vendor's driver is known to do this.
+        pref.immediate_is_exclusive = cfg!(windows) && caps.dev_props.vendor_id == 0x10DE;
         let pinned = knobs.present_mode.as_deref();
         let present_mode = pick_present_mode(&surface_i, pdev, surface, pref, pinned)?;
         tracing::info!(
@@ -970,6 +1022,10 @@ impl Presenter {
             video_export,
             overlay_pipe: m.overlay_pipe,
             scale: m.scale,
+            upscale: None,
+            upscale_knob: upscale_knob(knobs),
+            #[cfg(windows)]
+            upscale_link,
             direct: m.direct,
             sides: Vec::new(),
             last_submit_us: 0,
@@ -1352,6 +1408,8 @@ fn decode_export(
         d3d11_fence: caps.win_capable && caps.import.fence,
         #[cfg(not(windows))]
         d3d11_fence: false,
+        // `Presenter::new` sets it where the device imports D3D11 slots.
+        d3d11_upscale: None,
         #[cfg(windows)]
         d3d11_device: None,
         #[cfg(windows)]
@@ -1654,6 +1712,33 @@ pub fn list_adapters() -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// What `PUNKTFUNK_UPSCALE` names: the FSR 1 pass to draw a growing picture with, and
+/// whether the GPU driver's video upscaler goes first where it runs.
+pub(crate) type UpscaleChoice = (Option<crate::scale::Upscale>, bool);
+
+/// `PUNKTFUNK_UPSCALE` as a choice: `on` is what the player's setting turns on, `fsr1` both
+/// FSR 1 passes without the driver's upscaler, `easu` the upscale pass alone, `off` none.
+/// `None` leaves the setting in charge: the variable is unset, or names nothing known.
+fn upscale_knob(knobs: &Knobs) -> Option<UpscaleChoice> {
+    let value = knobs.upscale.as_deref()?;
+    let choice = match value {
+        "on" => (Some(crate::scale::Upscale { sharpen: true }), true),
+        "fsr1" => (Some(crate::scale::Upscale { sharpen: true }), false),
+        "easu" => (Some(crate::scale::Upscale { sharpen: false }), false),
+        "off" => (None, false),
+        _ => {
+            tracing::warn!(
+                value,
+                "PUNKTFUNK_UPSCALE takes on, fsr1, easu or off; ignoring it"
+            );
+            return None;
+        }
+    };
+    let (upscale, driver) = choice;
+    tracing::info!(?upscale, driver, "PUNKTFUNK_UPSCALE overrides the setting");
+    Some(choice)
+}
+
 /// Whether the device the knobs would present on imports D3D11 textures (`win_capable`:
 /// both win32 extensions and an importable BGRA8), asked before any window exists. The
 /// device is `pick_device`'s, ranked the same way, minus the present-queue check that needs
@@ -1869,7 +1954,14 @@ pub struct PresentPref {
     /// The window is fullscreen as the stream starts. Re-picked at each console launch
     /// ([`Presenter::set_present_pref`]); F11 mid-stream does not re-pick.
     pub fullscreen: bool,
+    /// The driver puts a covering window in exclusive fullscreen for IMMEDIATE, and Windows
+    /// holds the monitor in SDR for that long. Set during device creation, never by callers.
+    pub immediate_is_exclusive: bool,
 }
+
+/// On Windows NVIDIA's fullscreen MAILBOX flips the moment a frame is ready, between
+/// vblanks too.
+const MAILBOX_TEARS: bool = cfg!(windows);
 
 /// First offered mode from this ladder; FIFO always last (spec-guaranteed).
 ///
@@ -1879,15 +1971,21 @@ pub struct PresentPref {
 /// vblank-locked family first — MAILBOX would re-quantize to the compositor.
 /// LATEST_READY is newest-wins in the driver; plain FIFO waits a full refresh,
 /// so without LATEST_READY that rung is opt-in.
-/// Otherwise MAILBOX first so an arrival-paced presenter does not block.
+/// Otherwise MAILBOX first so an arrival-paced presenter does not block — unless
+/// `mailbox_tears`: there a served LATEST_READY leads every fullscreen V-sync ladder.
 /// V-sync off: IMMEDIATE, FIFO_RELAXED, MAILBOX, then LATEST_READY where enabled.
-fn present_mode_chain(pref: PresentPref) -> Vec<vk::PresentModeKHR> {
+/// Where `immediate_is_exclusive`, MAILBOX leads: it tears there too, and the monitor
+/// keeps HDR.
+fn present_mode_chain(pref: PresentPref, mailbox_tears: bool) -> Vec<vk::PresentModeKHR> {
     use vk::PresentModeKHR as M;
     let flr = pref.fifo_latest_ready.then_some(fifo_latest_ready::MODE);
-    let mut chain: Vec<M> = if !pref.vsync {
+    let follows_panel =
+        pref.allow_vrr && pref.fullscreen && (pref.fifo_latest_ready || pref.vrr_fifo_opt_in);
+    let mut chain: Vec<M> = if !pref.vsync && pref.immediate_is_exclusive {
+        vec![M::MAILBOX, M::IMMEDIATE, M::FIFO_RELAXED]
+    } else if !pref.vsync {
         vec![M::IMMEDIATE, M::FIFO_RELAXED, M::MAILBOX]
-    } else if pref.allow_vrr && pref.fullscreen && (pref.fifo_latest_ready || pref.vrr_fifo_opt_in)
-    {
+    } else if follows_panel || (mailbox_tears && pref.fullscreen && pref.fifo_latest_ready) {
         flr.into_iter().chain([M::FIFO, M::MAILBOX]).collect()
     } else {
         vec![M::MAILBOX].into_iter().chain(flr).collect()
@@ -1951,7 +2049,7 @@ pub(super) fn pick_present_mode(
         available = ?modes,
         "surface present modes"
     );
-    let chain = present_mode_chain(serve_offered(pref, &modes));
+    let chain = present_mode_chain(serve_offered(pref, &modes), MAILBOX_TEARS);
     let chosen = chain
         .iter()
         .copied()
@@ -2052,15 +2150,16 @@ mod tests {
             fullscreen: true,
             vrr_fifo_opt_in: false,
             fifo_latest_ready: true,
+            ..Default::default()
         };
         let listed = [fifo_latest_ready::MODE, M::MAILBOX, M::FIFO];
         assert_eq!(
-            present_mode_chain(serve_offered(pref(), &listed))[0],
+            present_mode_chain(serve_offered(pref(), &listed), false)[0],
             fifo_latest_ready::MODE
         );
         let unlisted = [M::MAILBOX, M::FIFO];
         assert_eq!(
-            present_mode_chain(serve_offered(pref(), &unlisted))[0],
+            present_mode_chain(serve_offered(pref(), &unlisted), false)[0],
             M::MAILBOX
         );
     }
@@ -2075,44 +2174,59 @@ mod tests {
             fullscreen,
             vrr_fifo_opt_in: true, // the ladder under test; default is off (see below)
             fifo_latest_ready: false,
+            ..Default::default()
         };
         let flr = fifo_latest_ready::MODE;
 
         // V-sync off: IMMEDIATE first, even when VRR+fullscreen.
-        assert_eq!(present_mode_chain(pref(false, true, true))[0], M::IMMEDIATE);
         assert_eq!(
-            present_mode_chain(pref(false, false, false))[0],
+            present_mode_chain(pref(false, true, true), false)[0],
             M::IMMEDIATE
         );
         assert_eq!(
-            present_mode_chain(pref(false, true, true))[1],
+            present_mode_chain(pref(false, false, false), false)[0],
+            M::IMMEDIATE
+        );
+        assert_eq!(
+            present_mode_chain(pref(false, true, true), false)[1],
             M::FIFO_RELAXED,
             "tears only on a late frame — the gentler tearing rung"
         );
 
         // Tear-free + VRR + fullscreen prefers vblank-locked, but only when opted in.
-        assert_eq!(present_mode_chain(pref(true, true, true))[0], M::FIFO);
+        assert_eq!(
+            present_mode_chain(pref(true, true, true), false)[0],
+            M::FIFO
+        );
         // Without the opt-in, MAILBOX-first stands: plain FIFO waits a full refresh.
         assert_eq!(
-            present_mode_chain(PresentPref {
-                vsync: true,
-                allow_vrr: true,
-                fullscreen: true,
-                vrr_fifo_opt_in: false,
-                fifo_latest_ready: false,
-            })[0],
+            present_mode_chain(
+                PresentPref {
+                    vsync: true,
+                    allow_vrr: true,
+                    fullscreen: true,
+                    vrr_fifo_opt_in: false,
+                    fifo_latest_ready: false,
+                    ..Default::default()
+                },
+                false
+            )[0],
             M::MAILBOX,
             "without a queue-free vblank mode the VRR ladder would lead with plain FIFO, \
              which measured ~27 ms worse — so it stays opt-in there"
         );
         assert_eq!(
-            present_mode_chain(PresentPref {
-                vsync: true,
-                allow_vrr: true,
-                fullscreen: true,
-                vrr_fifo_opt_in: false,
-                fifo_latest_ready: true,
-            })[0],
+            present_mode_chain(
+                PresentPref {
+                    vsync: true,
+                    allow_vrr: true,
+                    fullscreen: true,
+                    vrr_fifo_opt_in: false,
+                    fifo_latest_ready: true,
+                    ..Default::default()
+                },
+                false
+            )[0],
             fifo_latest_ready::MODE,
             "with LATEST_READY available, following the panel costs 0.6 ms over MAILBOX \
              instead of 27 — cheap enough to be automatic"
@@ -2126,6 +2240,7 @@ mod tests {
             fullscreen,
             vrr_fifo_opt_in: true,
             fifo_latest_ready: true,
+            ..Default::default()
         };
         for p in [
             pref(true, false, false),
@@ -2133,11 +2248,11 @@ mod tests {
             pref(false, true, true),
         ] {
             assert!(
-                !present_mode_chain(p).contains(&flr),
+                !present_mode_chain(p, false).contains(&flr),
                 "never requested unless the device enabled the extension"
             );
         }
-        let default_flr = present_mode_chain(with_flr(true, false, false));
+        let default_flr = present_mode_chain(with_flr(true, false, false), false);
         assert_eq!(
             default_flr[0],
             M::MAILBOX,
@@ -2150,7 +2265,7 @@ mod tests {
             "LATEST_READY must outrank plain FIFO — it is FIFO minus the standing queue"
         );
         assert_eq!(
-            present_mode_chain(with_flr(true, true, true))[0],
+            present_mode_chain(with_flr(true, true, true), false)[0],
             flr,
             "the VRR ladder takes the queue-free vblank mode first"
         );
@@ -2164,7 +2279,7 @@ mod tests {
             with_flr(true, false, false),
         ] {
             assert!(
-                present_mode_chain(p).contains(&M::FIFO),
+                present_mode_chain(p, false).contains(&M::FIFO),
                 "FIFO is the guaranteed landing"
             );
         }
@@ -2183,13 +2298,17 @@ mod tests {
             (true, false, true, true),
             (false, true, true, true),
         ] {
-            let chain = present_mode_chain(PresentPref {
-                vsync: true,
-                allow_vrr,
-                fullscreen,
-                vrr_fifo_opt_in,
-                fifo_latest_ready,
-            });
+            let chain = present_mode_chain(
+                PresentPref {
+                    vsync: true,
+                    allow_vrr,
+                    fullscreen,
+                    vrr_fifo_opt_in,
+                    fifo_latest_ready,
+                    ..Default::default()
+                },
+                false,
+            );
             assert!(
                 !chain.contains(&M::IMMEDIATE) && !chain.contains(&M::FIFO_RELAXED),
                 "tear-free intent, tearing rung in {chain:?}"
@@ -2200,5 +2319,94 @@ mod tests {
                 "{chain:?} on an IMMEDIATE/FIFO surface"
             );
         }
+    }
+
+    /// Where MAILBOX can tear, a fullscreen V-sync ladder leads with LATEST_READY. A window,
+    /// a surface without the mode and V-sync off keep the ladder of every platform.
+    #[test]
+    fn a_tearing_mailbox_yields_to_latest_ready_in_fullscreen() {
+        let pref = |vsync, allow_vrr, fullscreen, fifo_latest_ready| PresentPref {
+            vsync,
+            allow_vrr,
+            fullscreen,
+            vrr_fifo_opt_in: false,
+            fifo_latest_ready,
+            ..Default::default()
+        };
+        for allow_vrr in [false, true] {
+            let chain = present_mode_chain(pref(true, allow_vrr, true, true), true);
+            assert_eq!(chain[0], fifo_latest_ready::MODE, "{chain:?}");
+            assert!(!chain.contains(&M::IMMEDIATE) && !chain.contains(&M::FIFO_RELAXED));
+        }
+        for same in [
+            pref(true, false, false, true),
+            pref(true, false, true, false),
+            pref(false, false, true, true),
+        ] {
+            assert_eq!(
+                present_mode_chain(same, true),
+                present_mode_chain(same, false)
+            );
+        }
+        assert_eq!(
+            present_mode_chain(pref(true, false, true, true), false)[0],
+            M::MAILBOX,
+            "elsewhere MAILBOX waits for the vblank"
+        );
+    }
+
+    /// Where IMMEDIATE means exclusive fullscreen, V-sync off leads with MAILBOX and keeps
+    /// IMMEDIATE for a surface without it. V-sync on never reads the fact.
+    #[test]
+    fn an_exclusive_immediate_yields_to_mailbox() {
+        let pref = |vsync, immediate_is_exclusive| PresentPref {
+            vsync,
+            fullscreen: true,
+            fifo_latest_ready: true,
+            immediate_is_exclusive,
+            ..Default::default()
+        };
+        let chain = present_mode_chain(pref(false, true), true);
+        assert_eq!(chain[..2], [M::MAILBOX, M::IMMEDIATE], "{chain:?}");
+        assert_eq!(
+            present_mode_chain(pref(false, false), true)[0],
+            M::IMMEDIATE
+        );
+        assert_eq!(
+            present_mode_chain(pref(true, true), true),
+            present_mode_chain(pref(true, false), true)
+        );
+    }
+
+    #[test]
+    fn decode_caps_drops_codecs_whose_extension_is_absent() {
+        let queue_all = vk::VideoCodecOperationFlagsKHR::DECODE_H264
+            | vk::VideoCodecOperationFlagsKHR::DECODE_H265
+            | DECODE_AV1_BIT;
+        // Mesa 26.3 on Intel without HuC lists DECODE_H265 on the queue while withholding
+        // VK_KHR_video_decode_h265: only H.264 survives.
+        assert_eq!(
+            decode_caps_for_exts(queue_all, &[ash::khr::video_decode_h264::NAME]),
+            vk::VideoCodecOperationFlagsKHR::DECODE_H264
+        );
+        // Queue without H.265 stays H.264-only even if the extension is offered.
+        assert_eq!(
+            decode_caps_for_exts(
+                vk::VideoCodecOperationFlagsKHR::DECODE_H264,
+                &[
+                    ash::khr::video_decode_h264::NAME,
+                    ash::khr::video_decode_h265::NAME,
+                ]
+            ),
+            vk::VideoCodecOperationFlagsKHR::DECODE_H264
+        );
+        // Disjoint queue cap vs offered extension yields empty caps.
+        assert!(decode_caps_for_exts(
+            vk::VideoCodecOperationFlagsKHR::DECODE_H265,
+            &[ash::khr::video_decode_h264::NAME],
+        )
+        .is_empty());
+        // All three extensions offered keep all three bits.
+        assert_eq!(decode_caps_for_exts(queue_all, &VIDEO_CODECS), queue_all);
     }
 }

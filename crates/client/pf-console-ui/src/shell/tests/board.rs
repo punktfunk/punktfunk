@@ -1,5 +1,5 @@
 //! The board's marks outside the board: the title band's chip, the notice a controller gives
-//! when it comes into use or runs low, a controller's tag in its menu's title, and Change
+//! when it comes into use or runs low, a controller's tag in its test's title, and Change
 //! order.
 
 use super::shell;
@@ -35,10 +35,11 @@ fn frames(s: &mut crate::shell::Shell, label: Option<&str>, pads: &[PadInfo]) ->
     crate::textprobe::end()
 }
 
-/// The chip's line on the title band, right of the middle.
-fn chip(runs: &[Run]) -> Vec<String> {
-    let band = |r: &&Run| r.y1 < 70.0 && r.x0 > 640.0;
-    runs.iter().filter(band).map(|r| r.text.clone()).collect()
+/// What the controllers' chip says.
+fn chip(s: &crate::shell::Shell, runs: &[Run]) -> Vec<String> {
+    let at = s.chip_rect().expect("a chip");
+    let on = |r: &&Run| r.y1 < 70.0 && r.x0 > at.left && r.x1 < at.right;
+    runs.iter().filter(on).map(|r| r.text.clone()).collect()
 }
 
 /// One controller in use: the chip names it, as it always has. Three: one tag each, by
@@ -49,10 +50,8 @@ fn the_chip_names_one_controller_and_tags_three() {
     s.fake_clock = Some((100.0, 0.5));
     let one = [player("Xbox Wireless Controller", 1)];
     let label = Some("Xbox Wireless Controller");
-    assert_eq!(
-        chip(&frames(&mut s, label, &one)),
-        ["Xbox Wireless Controller"]
-    );
+    let runs = frames(&mut s, label, &one);
+    assert_eq!(chip(&s, &runs), ["Xbox Wireless Controller"]);
     let mut three = [
         player("Xbox Wireless Controller", 1),
         player("DualSense", 3),
@@ -62,7 +61,8 @@ fn the_chip_names_one_controller_and_tags_three() {
         percent: 12,
         charging: false,
     });
-    assert_eq!(chip(&frames(&mut s, label, &three)), ["1", "2", "3"]);
+    let runs = frames(&mut s, label, &three);
+    assert_eq!(chip(&s, &runs), ["1", "2", "3"]);
     let tags = super::super::render::player_tags(&three);
     assert_eq!(
         tags.iter().map(|t| t.low).collect::<Vec<_>>(),
@@ -161,10 +161,9 @@ fn find<'a>(runs: &'a [Run], text: &str) -> &'a Run {
     run.unwrap_or_else(|| panic!("{text:?} is drawn: {runs:?}"))
 }
 
-/// Change order at each size: the number it waits on, the prompt, then one place per
-/// controller. Player 1's tag sits over its name, the place that waits says to press, the place
-/// still to come keeps its number, Done and Keep the old order stand in the legend under the
-/// places, and every word is inside the window.
+/// Change order at each size: the place of the player it waits on stands whole in the window, its number
+/// over the prompt, and the place still to come after it. A place that is taken has its tag over the
+/// controller's name. Done and Keep the old order stand in the legend under the places.
 #[test]
 fn change_order_lays_out_at_every_size() {
     let waits = |p: PadInfo| PadInfo {
@@ -177,7 +176,6 @@ fn change_order_lays_out_at_every_size() {
         waits(player("Pro Controller", 3)),
     ];
     let prompt = pf_l10n::console::console_change_order_prompt();
-    let press = pf_l10n::console::console_change_order_press();
     for size in SIZES {
         let (mut s, _console, _library) = shell(vec![
             Screen::Home(HomeScreen::new()),
@@ -185,27 +183,28 @@ fn change_order_lays_out_at_every_size() {
         ]);
         let runs = runs_at(&mut s, size, &pads);
         let (w, h) = (size.0 as f32, size.1 as f32);
-        for r in &runs {
+        let (title, line) = (find(&runs, "Player 2"), find(&runs, prompt));
+        let (done, keep) = buttons(&runs);
+        for r in [title, line, done, keep] {
             let inside = r.x0 >= 0.0 && r.x1 <= w && r.y0 >= 0.0 && r.y1 <= h;
             assert!(inside, "{size:?}: {r:?} leaves the window");
         }
-        let (title, line) = (find(&runs, "Player 2"), find(&runs, prompt));
-        let (one, name) = (find(&runs, "1"), find(&runs, "Xbox"));
-        let (waiting, later) = (find(&runs, press), find(&runs, "3"));
-        let (done, keep) = buttons(&runs);
         assert!(
-            title.y1 < line.y0 && line.y1 < one.y0,
-            "{size:?}: the row is under the copy"
+            title.y1 < line.y0,
+            "{size:?}: the prompt is under the number"
         );
-        assert!(one.y1 < name.y0, "{size:?}: the name is under its tag");
-        // In reading order: on along a row, or on a row lower down.
-        let after = |a: &Run, b: &Run| a.x1 < b.x0 || a.y1 < b.y0;
+        let later = find(&runs, "Player 3");
         assert!(
-            after(one, waiting) && after(waiting, later),
+            title.x1 < later.x0,
             "{size:?}: the places stand in number order"
         );
+        let taken = find(&runs, "Xbox");
+        let tag = runs
+            .iter()
+            .find(|r| r.text == "1" && r.x0 < title.x0 && r.y1 < taken.y0);
+        assert!(tag.is_some(), "{size:?}: the name is under its tag");
         assert!(
-            name.y1 < done.y0 && done.y0 == keep.y0 && done.x1 < keep.x0,
+            line.y1 < done.y0 && done.y0 == keep.y0 && done.x1 < keep.x0,
             "{size:?}: the legend sits under the places: {done:?} {keep:?}"
         );
     }
@@ -260,6 +259,122 @@ fn change_order_starts_on_top_and_ends_when_it_leaves() {
     }
 }
 
+/// Controllers at 1280 × 800 on a console whose window can be split, with three controllers in use and
+/// focus on Change order. The bar has all its parts.
+fn on_change_order() -> (Shell, crate::model::ConsoleShared) {
+    use pf_client_core::sides::Sides;
+    let (mut s, console) = super::bar::console(super::bar::home(), 2);
+    let sides = Sides::new(4);
+    s.set_sides(&sides, sides.keyboard(), |_| None);
+    s.switch_tab(Tab::Players);
+    bar(&mut s, None);
+    let row = pf_l10n::console::console_pad_row_change_order();
+    let down = MenuEvent::Move(pf_client_core::menu_nav::MenuDir::Down);
+    super::press_until(&mut s, down, row, |s| {
+        s.focus_announcement()
+            .is_some_and(|said| said.contains(row))
+    });
+    (s, console)
+}
+
+/// The pixels of the bar once `s` stands, with the order at the controller that `waits_on` names. Each
+/// is read at one time of the background, which moves under the bar.
+fn bar(s: &mut Shell, waits_on: Option<u8>) -> Vec<u8> {
+    let pads = [("Xbox", 1), ("DualSense", 2), ("Pro Controller", 3)].map(|(name, n)| PadInfo {
+        waits_on,
+        ..player(name, n)
+    });
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    for (step, frames) in [(1.0 / 30.0, 30), (0.0, 1)] {
+        s.fake_clock = Some((100.0, step));
+        for _ in 0..frames {
+            s.render(surface.canvas(), 1280, 800, &fonts, None, None, &pads);
+        }
+    }
+    // The rim of a column reaches one pixel up into it.
+    let size = (1280, crate::theme::size::BAR_BAND as i32 - 1);
+    super::consoles::pixels(&mut surface, (0, 0), size)
+}
+
+/// While the order is set the bar stays as Controllers had it, and no key goes into it or past it to
+/// another tab. Back keeps the old order, and Change order has focus again.
+#[test]
+fn the_order_keeps_the_bar() {
+    use crate::model::ConsoleCmd;
+    use pf_client_core::menu_nav::MenuDir;
+    let (mut s, _console) = on_change_order();
+    let (tab, focus) = (bar(&mut s, None), s.focus_announcement());
+    s.handle_menu(MenuEvent::Confirm);
+    assert!(tab == bar(&mut s, Some(1)), "the bar is another one");
+    let around = [MenuDir::Up, MenuDir::Left, MenuDir::Right, MenuDir::Down].map(MenuEvent::Move);
+    let aside = [
+        MenuEvent::JumpBack,
+        MenuEvent::JumpForward,
+        MenuEvent::Secondary,
+    ];
+    for ev in around.into_iter().chain(aside).chain(around) {
+        s.handle_menu(ev);
+        assert!(tab == bar(&mut s, Some(1)), "{ev:?} changes the bar");
+        let order = matches!(s.stack[..], [Screen::Players(_), Screen::ChangeOrder(_)]);
+        assert!(order && s.tab == Tab::Players, "{ev:?} leaves the order");
+        assert!(!s.on_bar(), "{ev:?} goes into the bar");
+    }
+    s.bus.drain();
+    s.handle_menu(MenuEvent::Back);
+    assert!(tab == bar(&mut s, None), "the bar is another one after it");
+    let back = |c: &ConsoleCmd| matches!(c, ConsoleCmd::PadAction { action, .. } if action == "order_back");
+    assert!(s.bus.drain().iter().any(back), "the old order stays");
+    assert!(s.stack.len() == 1 && !s.on_bar());
+    assert_eq!(s.focus_announcement(), focus);
+}
+
+/// A press on any part of the bar does nothing while the order is set.
+#[test]
+fn a_held_bar_answers_no_press() {
+    use crate::pointer::{Pointer, PointerKind};
+    let (mut s, _console) = on_change_order();
+    s.handle_menu(MenuEvent::Confirm);
+    bar(&mut s, Some(1));
+    let chips = ["pads", "host", "person"];
+    let chips = chips.map(|id| s.picture.place(id).unwrap_or_else(|| panic!("no {id}")));
+    let waits = [("Xbox", 1), ("DualSense", 2)].map(|(name, n)| PadInfo {
+        waits_on: Some(1),
+        ..player(name, n)
+    });
+    let runs = frames(&mut s, None, &waits);
+    let tabs = crate::shell::TABS.map(|tab| {
+        let r = find(&runs, tab.name());
+        skia_safe::Rect::from_ltrb(r.x0, r.y0, r.x1, r.y1)
+    });
+    for part in chips.into_iter().chain(tabs) {
+        for kind in [PointerKind::Move, PointerKind::Press, PointerKind::Release] {
+            let (x, y) = (part.center_x().into(), part.center_y().into());
+            s.pointer(Pointer { x, y, kind });
+        }
+        let order = matches!(s.stack[..], [Screen::Players(_), Screen::ChangeOrder(_)]);
+        assert!(order && s.tab == Tab::Players, "{part:?} leaves the order");
+        assert!(!s.on_bar() && s.sheet.is_none(), "{part:?} takes focus");
+        assert_eq!(s.map_asked(), None, "{part:?} asks for the map");
+    }
+}
+
+/// L1 and R1 step the tab from any other page that was pushed.
+#[test]
+fn another_page_leaves_the_bar_free() {
+    for (ev, tab) in [
+        (MenuEvent::JumpBack, Tab::Games),
+        (MenuEvent::JumpForward, Tab::Settings),
+    ] {
+        let (mut s, _console) = on_change_order();
+        let details = crate::screens::card_menu::CardMenu::host_details(&s.hosts[0]);
+        s.push_screen(Screen::CardMenu(Hosted::of(details)));
+        bar(&mut s, None);
+        s.handle_menu(ev);
+        assert!(s.tab == tab && s.stack.len() == 1, "{ev:?}");
+    }
+}
+
 /// A press on the legend's Done keeps the new order; a press on its Keep the old order keeps
 /// the old one.
 #[test]
@@ -311,31 +426,40 @@ fn the_workers_end_closes_change_order() {
     assert!(matches!(s.stack.last(), Some(Screen::Home(_))));
 }
 
-/// A controller's menu leads its title with the player's tag, its middle on the name's
-/// capitals. A resting controller's menu has none.
+/// A controller's test leads its title with the player's tag, its middle on the title's own. A
+/// resting controller's test has none.
 #[test]
-fn a_controllers_menu_leads_its_title_with_the_tag() {
-    use crate::screens::pad_menu::{PadMenuScreen, Row};
+fn a_controllers_test_leads_its_title_with_the_tag() {
+    use crate::screens::input_test::InputTestScreen;
     let pads = [player("Xbox", 1), player("Xbox Wireless Controller", 2)];
     let resting = PadInfo {
         number: None,
         ..pads[1].clone()
     };
     for (pad, tagged) in [(&pads[1], true), (&resting, false)] {
-        let menu = Hosted::of(PadMenuScreen::new(pad, vec![Row::Identify]));
-        let (mut s, _console, _library) =
-            shell(vec![Screen::Home(HomeScreen::new()), Screen::PadMenu(menu)]);
+        let test = Hosted::of(InputTestScreen::new(&pad.id, pad.pref));
+        let (mut s, _console, _library) = shell(vec![
+            Screen::Home(HomeScreen::new()),
+            Screen::InputTest(test),
+        ]);
         s.fake_clock = Some((100.0, 0.5));
         let list = [pads[0].clone(), pad.clone()];
         let runs = frames(&mut s, None, &list);
         let band = |r: &&Run| r.y1 < 70.0 && r.x0 < 640.0;
-        let title = find(&runs, "Xbox Wireless Controller");
+        let title = find(&runs, pf_l10n::console::console_pad_test_title());
         let tag = runs.iter().filter(band).find(|r| r.text == "2");
         assert_eq!(tag.is_some(), tagged, "{tagged}: {runs:?}");
         if let Some(tag) = tag {
             assert!(tag.x1 < title.x0, "the tag leads: {tag:?} {title:?}");
             let mid = |r: &Run| (r.y0 + r.y1) / 2.0;
-            assert!((mid(tag) - mid(title)).abs() < 3.0, "{tag:?} {title:?}");
+            // The title's block has a line of state under the name; the tag's middle is that block's.
+            let foot = (runs
+                .iter()
+                .filter(|r| r.x0 == title.x0 && r.y0 > title.y0 && r.y1 < 104.0))
+            .map(|r| r.y1)
+            .fold(title.y1, f32::max);
+            let block = (title.y0 + foot) / 2.0;
+            assert!((mid(tag) - block).abs() < 4.0, "{tag:?} {title:?} {foot}");
         }
     }
 }
@@ -480,8 +604,8 @@ fn a_click_on_the_legends_menu_asks_for_the_map() {
         y: f64::from(rect.center_y()),
         kind: crate::pointer::PointerKind::Press,
     }));
-    assert!(s.map_asked());
-    assert!(!s.map_asked(), "asked once");
+    assert_eq!(s.map_asked(), Some(pf_client_core::sides::Who::Keyboard));
+    assert_eq!(s.map_asked(), None, "asked once");
 }
 
 /// The map over a console takes its menu events until it answers: OK hops to the other side,
@@ -564,58 +688,28 @@ fn the_map_draws_alone_over_a_clear_canvas() {
     assert!(drawn && text.iter().any(|t| t == pick), "{text:?}");
 }
 
-/// A controller's menu with three and with six players, the focused one in the middle: in
-/// English, German and French, at the Deck and a TV's quarter, the row of tags draws "This
-/// controller" whole and never cuts a name.
+/// The column that adds a controller is whole beside three controllers at 1280, on Controllers and while
+/// their order changes.
 #[test]
-fn the_row_of_tags_never_cuts_a_name() {
-    use crate::screens::pad_menu::{PadMenuScreen, Row};
-    let more = [
-        ("Xbox Elite Controller", GamepadPref::XboxElite),
-        ("DUALSHOCK 4 Wireless Controller", GamepadPref::DualShock4),
-        ("8BitDo Ultimate 2", GamepadPref::EightBitDoUltimate2),
-    ];
-    let mut six = trio().to_vec();
-    for (i, (name, pref)) in more.into_iter().enumerate() {
-        six.push(PadInfo {
-            id: (i + 4).to_string(),
-            name: name.into(),
-            pref,
-            number: Some(i as u8 + 4),
-            ..six[0].clone()
-        });
-    }
-    let three = trio().to_vec();
-    for lang in ["en", "de", "fr"] {
-        pf_l10n::with_language(lang, || {
-            let this = pf_l10n::console::console_pad_this_controller();
-            for size in [(1280, 800, None), (960, 540, Some(0.9))] {
-                for pads in [&three, &six] {
-                    let focused = &pads[pads.len() / 2];
-                    let rows = vec![Row::Player, Row::Identify, Row::Forget];
-                    let (mut s, _c, _l) = shell(vec![
-                        Screen::Home(HomeScreen::new()),
-                        Screen::PadMenu(Hosted::of(PadMenuScreen::new(focused, rows))),
-                    ]);
-                    let runs = runs_at(&mut s, size, pads);
-                    let at = format!("{lang} {size:?} {} players", pads.len());
-                    find(&runs, this);
-                    let cut = runs.iter().find(|r| {
-                        let head = r.text.trim_end_matches('\u{2026}');
-                        r.text.ends_with('\u{2026}')
-                            && (pads.iter().any(|p| p.name.starts_with(head))
-                                || this.starts_with(head))
-                    });
-                    assert!(cut.is_none(), "{at}: {cut:?} is cut");
-                }
-            }
-        });
+fn three_controllers_leave_room_to_add_one() {
+    for orders in [false, true] {
+        let mut stack = vec![Screen::Home(HomeScreen::new())];
+        stack.extend(orders.then(|| Screen::ChangeOrder(Hosted::of(ChangeOrderScreen))));
+        let (mut s, _c, _l) = shell(stack);
+        assert!(orders || s.switch_tab(Tab::Players));
+        let runs = runs_at(&mut s, (1280, 800, None), &trio());
+        let add = runs.iter().find(|r| r.text == "Add a controller");
+        let add = add.unwrap_or_else(|| panic!("orders: {orders}"));
+        let (at, last) = ((add.x0 + add.x1) / 2.0, 1280.0 - 40.0 - 288.0 / 2.0);
+        assert!((at - last).abs() < 1.0, "orders: {orders}, {at}");
+        let cut = runs.iter().find(|r| r.cut);
+        assert!(cut.is_none(), "orders: {orders}, {cut:?}");
     }
 }
 
 /// Change order's places, read from their tags' numbers: the lowest run of each, under the
-/// chip's. They hold still from the first wait to everyone in at the Deck and its quarter, and
-/// at 640 × 800 three share one row.
+/// chip's. They hold still from the first wait to everyone in where they fit, and share one row where
+/// they do not.
 #[test]
 fn the_places_hold_still_and_share_a_row() {
     let tags = |size, waits: u8| {
@@ -635,11 +729,10 @@ fn the_places_hold_still_and_share_a_row() {
             (lowest.x0, lowest.y0, lowest.x1, lowest.y1)
         })
     };
-    for size in [(1280, 800, None), (640, 400, Some(0.9))] {
-        let first = tags(size, 1);
-        for waits in 2..=4 {
-            assert_eq!(tags(size, waits), first, "{size:?}: waits on {waits}");
-        }
+    let size = (1280, 800, None);
+    let first = tags(size, 1);
+    for waits in 2..=4 {
+        assert_eq!(tags(size, waits), first, "{size:?}: waits on {waits}");
     }
     let row = tags((640, 800, None), 2);
     assert!(

@@ -4,6 +4,9 @@ import androidx.annotation.StringRes
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
 
+/** The [ConnectErrors] token of a host this device has to be paired with again, by the host's PIN. */
+const val PAIR_AGAIN = "pair-again"
+
 /**
  * Cause-specific user-facing messages for failed pair/connect attempts, keyed on the stable
  * machine token from [NativeBridge.nativeTakeLastError]. One vocabulary for both the PIN
@@ -38,16 +41,21 @@ object ConnectErrors {
      */
     @StringRes
     fun joinMessage(token: String): Int = when (token) {
-        "crypto", "pair-again" -> R.string.join_identity_changed
+        "crypto", PAIR_AGAIN -> R.string.join_identity_changed
         "timeout" -> transport(token)
+        // A friend has no web console to approve this device in.
+        "approval-timeout" -> R.string.join_not_approved
         // Nothing here has an address to check or a local network to be on.
         else -> shared(token) ?: R.string.join_host_away
     }
 
-    /** Whether another join with the same invite, app and server can end differently. */
+    /**
+     * Whether another join with the same invite, app and server can end differently. A host
+     * remembers for the whole invite that it declined this device.
+     */
     fun joinsAgain(token: String): Boolean = token !in setOf(
-        "invite-ended", "invite-app-outdated", "invite-server-outdated",
-        "wire-version", "host-needs-update", "access-expired", "pair-again", "crypto",
+        "denied", "invite-ended", "invite-app-outdated", "invite-server-outdated",
+        "wire-version", "host-needs-update", "access-expired", PAIR_AGAIN, "crypto",
     )
 
     /**
@@ -70,8 +78,9 @@ object ConnectErrors {
         "seat-unavailable" -> R.string.reject_seat_unavailable
         // Where no prompt follows: a redial, or a host whose profiles didn't list.
         "profile-locked" -> R.string.reject_profile_locked
-        "pair-again" -> R.string.reject_pair_again
+        PAIR_AGAIN -> R.string.reject_pair_again
         "host-needs-update" -> R.string.reject_host_needs_update
+        "taken-over" -> R.string.reject_taken_over
         "busy" -> R.string.reject_busy
         "access-expired" -> R.string.reject_access_expired
         "launch-not-permitted" -> R.string.reject_launch_not_permitted

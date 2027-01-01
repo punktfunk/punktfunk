@@ -121,6 +121,17 @@ class LibraryClientTest {
     }
 
     @Test
+    fun a_title_carries_each_picture_the_host_names() {
+        val art = """{"portrait":"/p","header":"/w","hero":"https://cdn.example/h.jpg","logo":"/l"}"""
+        val walked = LibraryClient.walkPages("https://h:47990") {
+            200 to """{"items":[{"id":"a","store":"custom","title":"a","art":$art}],"total":1,"platforms":[]}"""
+        } as LibraryClient.Walk.Done
+        val want = Artwork("https://h:47990/p", "https://h:47990/w", "https://cdn.example/h.jpg", "https://h:47990/l")
+        assertEquals(want, walked.games.single().art)
+        assertEquals("a logo is no poster", listOf(want.portrait, want.header, want.hero), want.posterCandidates)
+    }
+
+    @Test
     fun a_game_carries_the_hosts_overrides_and_an_older_host_none() {
         val body = """{"items":[
             {"id":"steam:1","store":"steam","title":"A","art":{},
@@ -214,17 +225,16 @@ class LibraryClientTest {
     private val name = "a".repeat(64)
     private val pq = "b".repeat(64)
 
-    /** The ML-DSA-87 identity and pin go out once a pin is saved; before that the P-256 identity and the name. */
+    /** The host is shown the ML-DSA-87 identity alone, and held to its ML-DSA-87 pin, else to its name. */
     @Test
-    fun a_call_takes_the_lane_the_pin_has_reached() {
-        val p256 = MgmtCerts("p256-cert", "p256-key", name)
-        val moved = MgmtCerts("mldsa-cert", "mldsa-key", pq)
-        assertEquals(p256, identity.mgmtCerts(HostPins(name)))
-        // The host may have retired the P-256 certificate before this device heard so.
-        assertEquals(moved, identity.mgmtCerts(HostPins(name, pq, pqConfirmed = false)))
-        assertEquals(moved, identity.mgmtCerts(HostPins(name, pq, pqConfirmed = true)))
-        // A saved pin with no ML-DSA-87 identity to dial with falls back rather than send blanks.
-        assertEquals(p256, ClientIdentity("p256-cert", "p256-key").mgmtCerts(HostPins(name, pq, pqConfirmed = true)))
+    fun a_call_shows_the_mldsa87_identity_whatever_pin_is_saved() {
+        assertEquals(MgmtCerts("mldsa-cert", "mldsa-key", name, pqPinned = false), identity.mgmtCerts(HostPins(name)))
+        for (confirmed in listOf(false, true)) {
+            assertEquals(
+                MgmtCerts("mldsa-cert", "mldsa-key", pq, pqPinned = true),
+                identity.mgmtCerts(HostPins(name, pq, confirmed)),
+            )
+        }
     }
 
     private class Wires(val tunnel: ByteArray?, val https: ByteArray?) {
@@ -241,8 +251,13 @@ class LibraryClientTest {
     private fun status(code: Int, body: String = "") =
         byteArrayOf((code shr 8).toByte(), code.toByte()) + body.toByteArray()
 
-    private fun call(w: Wires, streamPort: Int, url: String = "https://192.168.1.9:47990/api/v1/library?x=1"): Response {
-        val certs = identity.mgmtCerts(HostPins(name, pq, pqConfirmed = true))
+    private fun call(
+        w: Wires,
+        streamPort: Int,
+        url: String = "https://192.168.1.9:47990/api/v1/library?x=1",
+        pins: HostPins = HostPins(name, pq, pqConfirmed = true),
+    ): Response {
+        val certs = identity.mgmtCerts(pins)
         val client = OkHttpClient.Builder()
             .addInterceptor(HostLanes("192.168.1.9", streamPort, certs, w.wire("tunnel", w.tunnel), w.wire("https", w.https)))
             .addInterceptor { chain ->
@@ -290,6 +305,40 @@ class LibraryClientTest {
         assertThrows(SSLPeerUnverifiedException::class.java) { call(Wires(status(404), status(0)), streamPort = 0) }
         val none = assertThrows(IOException::class.java) { call(Wires(null, null), streamPort = 0) }
         assertTrue(none !is SSLPeerUnverifiedException)
+    }
+
+    /**
+     * `[0, 1]` is a host with no ML-DSA-87 certificate, on either lane and with any pin, and
+     * `[0, 0]` without a saved ML-DSA-87 pin a host to pair again. Neither is asked a second time.
+     */
+    @Test
+    fun a_refusal_the_player_has_to_act_on_ends_the_call() {
+        val old = HostPins(name)
+        for (pins in listOf(old, HostPins(name, pq))) {
+            val tunnel = Wires(tunnel = status(1), https = status(200, "https"))
+            assertThrows(HostRefused.NeedsUpdate::class.java) { call(tunnel, streamPort = 9777, pins = pins) }
+            assertEquals(listOf("tunnel 192.168.1.9:9777/api/v1/library?x=1"), tunnel.calls)
+            val https = Wires(tunnel = null, https = status(1))
+            assertThrows(HostRefused.NeedsUpdate::class.java) { call(https, streamPort = 9777, pins = pins) }
+        }
+        // The stream port gives a wrong pin no answer, so HTTPS says what it is.
+        val moved = Wires(tunnel = null, https = status(0))
+        assertThrows(HostRefused.PairAgain::class.java) { call(moved, streamPort = 9777, pins = old) }
+        assertEquals("mldsa-cert" to name, moved.sent.last())
+    }
+
+    /** Each refusal keeps its own sentence, and a wake's retries stop at it. */
+    @Test
+    fun a_refusal_says_the_next_move_and_is_not_waited_out() {
+        val update = HostRefused.NeedsUpdate().result
+        assertEquals(LibraryResult.Error(say(R.string.reject_host_needs_update), settled = true), update)
+        val again = HostRefused.PairAgain().result
+        assertEquals(LibraryResult.Unauthorized(say(R.string.reject_pair_again)), again)
+        for (refusal in listOf(update, again)) {
+            val run = Run()
+            assertEquals(refusal, fetch(waking = true, answers = { refusal }, run = run))
+            assertEquals(1, run.fetches)
+        }
     }
 
     /** A request to anywhere else (a CDN's art) takes no identity and no native call. */

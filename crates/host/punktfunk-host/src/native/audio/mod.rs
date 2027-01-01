@@ -604,6 +604,14 @@ fn parts_have_room(
     true
 }
 
+/// Whether a PCM frame has to wait for buffer room before it is queued: one in parts, or one
+/// datagram the buffer cannot hold twice, which would evict the frame before it.
+fn needs_room(frame: &[Vec<u8>]) -> bool {
+    use punktfunk_core::config::{DATAGRAM_QUEUE_OVERHEAD, DATAGRAM_SEND_BUFFER};
+    let queued = |d: &Vec<u8>| d.len() + 1 + DATAGRAM_QUEUE_OVERHEAD;
+    frame.len() > 1 || frame.iter().any(|d| queued(d) * 2 > DATAGRAM_SEND_BUFFER)
+}
+
 /// The wire side of one run: the sequence, departures scored per stats window, refused drops.
 struct Egress {
     /// Survives reopens and a plane switch, so the client sees a gap, not a restart.
@@ -723,15 +731,15 @@ impl Egress {
         !self.stalled
     }
 
-    /// A frame in parts the datagram buffer had no room for within one frame: the connection
-    /// is not draining. `seq` advances so the client sees a gap and conceals it.
+    /// A frame the datagram buffer had no room for within one frame's time: the connection is
+    /// not draining. `seq` advances so the client sees a gap and conceals it.
     fn congested(&mut self) {
         self.congested_drops += 1;
         if self.congested_drops.is_power_of_two() {
             tracing::warn!(
                 count = self.congested_drops,
-                "no room in the datagram buffer for an audio frame's parts — dropping the \
-                 frame and continuing (the connection is not draining)"
+                "no room in the datagram buffer for an audio frame — dropping it and \
+                 continuing (the connection is not draining)"
             );
         }
         self.seq = self.seq.wrapping_add(1);
@@ -924,9 +932,9 @@ fn run_plane(args: &PlaneArgs, plane: super::handshake::AudioPlane, seq_io: &mut
             if datagrams.is_empty() && !refused {
                 continue;
             }
-            // A PCM frame's parts queue together or not at all, within one frame's time.
+            // A large PCM frame queues whole or not at all, within one frame's time.
             if fmt.pcm
-                && datagrams.len() > 1
+                && needs_room(&datagrams)
                 && !egress.parts_fit(|| args.conn.datagram_space(), &datagrams, fmt.interval)
             {
                 datagrams.clear();
@@ -1111,71 +1119,145 @@ mod tests {
         assert!(out[0].len() > DGRAM);
     }
 
+    /// A client whose adapter carries 9000-byte frames. Built here because a loopback dial
+    /// never advertises them.
+    fn jumbo_client() -> quinn::Endpoint {
+        use punktfunk_core::{quic::v2::registry::ALPN, tls};
+        let verify = tls::PinVerify::new(None);
+        let mut crypto = tls::pinned_builder(verify).unwrap().with_no_client_auth();
+        crypto.alpn_protocols = vec![ALPN.to_vec()];
+        let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(crypto).unwrap();
+        let mut config = quinn::EndpointConfig::default();
+        config.max_udp_payload_size(8972).unwrap();
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let runtime = Arc::new(quinn::TokioRuntime);
+        let mut client = quinn::Endpoint::new(config, None, socket, runtime).unwrap();
+        client.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+        client
+    }
+
+    /// The host's link to `client` over loopback once its path carries `mtu`, and the handles
+    /// that keep it open.
+    async fn link_to(
+        client: quinn::Endpoint,
+        mtu: u16,
+    ) -> (super::super::link::SessionLink, impl Sized) {
+        let server =
+            punktfunk_core::quic::endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = server.local_addr().unwrap();
+        let (far, conn) = tokio::join!(
+            async { client.connect(addr, "punktfunk").unwrap().await.unwrap() },
+            async { server.accept().await.unwrap().await.unwrap() },
+        );
+        let t0 = Instant::now();
+        while conn.stats().path.current_mtu < mtu {
+            assert!(t0.elapsed() < Duration::from_secs(30), "the MTU climbs");
+            tokio::time::sleep(MS(5)).await;
+        }
+        let socket = Arc::new(std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+        let v2 = Arc::new(super::super::link::V2Link::new(conn.clone(), socket));
+        let link = super::super::link::SessionLink::QuicV2(conn, v2);
+        (link, (server, client, far))
+    }
+
+    /// Every lossless format a jumbo path is granted leaves in frames the connection takes: the
+    /// send buffer, not the path, is what bounds a datagram there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_lossless_format_leaves_on_a_jumbo_path() {
+        let (link, _open) = link_to(jumbo_client(), 8972).await;
+        let max_datagram = link.max_datagram_size();
+        for rate_hz in [44_100, 48_000, 88_200, 96_000, 176_400] {
+            for bits in [pcm::BITS_16, pcm::BITS_24] {
+                for channels in [2, 6, 8] {
+                    let plane = super::super::handshake::resolve_audio_plane(
+                        true,
+                        true,
+                        rate_hz,
+                        bits,
+                        channels,
+                        crate::audio::CaptureRate::Declared,
+                        1_000_000,
+                        max_datagram,
+                        true,
+                    );
+                    let what = format!("{rate_hz} Hz {bits}-bit {channels} channels");
+                    // The one format no frame length carries stays Opus.
+                    let too_big = (rate_hz, bits, channels) == (176_400, pcm::BITS_24, 8);
+                    assert_eq!(plane.is_pcm(), !too_big, "{what}");
+                    if too_big {
+                        continue;
+                    }
+                    let fmt = PlaneFormat::new(plane, channels);
+                    let mut wire = WireEnc::open(&fmt, plane, budget(), true).unwrap();
+                    let (silence, mut out) = (vec![0.0f32; fmt.frame_len], Vec::new());
+                    assert!(wire.datagrams(0, 0, &silence, max_datagram.unwrap(), &mut out));
+                    for d in out {
+                        let len = d.len();
+                        let sent = matches!(
+                            link.send_datagram(d),
+                            super::super::link::DatagramSend::Sent
+                        );
+                        assert!(sent, "{what}: {} us, {len} B", fmt.frame_us);
+                    }
+                }
+            }
+        }
+    }
+
     /// Frames sent back to back over a real connection all leave whole: the sender waits for
     /// buffer room, where the buffer would otherwise evict the frame before. Counted at the
     /// sender: a datagram the network loses is not this test's.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn back_to_back_parted_frames_all_leave() {
-        use punktfunk_core::quic::endpoint;
+    async fn back_to_back_pcm_frames_all_leave() {
         const FRAMES: u32 = 40;
-        let server = endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
-        let addr = server.local_addr().unwrap();
-        let accept = tokio::spawn(async move {
-            let conn = server.accept().await.unwrap().await.unwrap();
-            (server, conn)
-        });
-        let client = endpoint::client_insecure().unwrap();
-        let _client_conn = client.connect(addr, "punktfunk").unwrap().await.unwrap();
-        let (_server, conn) = accept.await.unwrap();
-        let sender = conn.clone();
-        let socket = Arc::new(std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
-        let link = super::super::link::SessionLink::QuicV2(
-            conn.clone(),
-            Arc::new(super::super::link::V2Link::new(conn, socket)),
-        );
-
-        // The audio thread is a plain thread; so is this sender.
-        let queued = tokio::task::spawn_blocking(move || {
-            // A loaded test box drains slowly; the wait is the thing under test.
-            let wait = std::time::Duration::from_secs(30);
-            let max_datagram = link.max_datagram_size().unwrap();
-            let (fmt, plane) = parted_plane(max_datagram);
-            let mut wire = WireEnc::open(&fmt, plane, budget(), true).unwrap();
-            let silence = vec![0.0f32; fmt.frame_len];
-            let (mut out, mut queued) = (Vec::new(), 0u64);
-            for seq in 0..FRAMES {
-                assert!(wire.datagrams(seq, 0, &silence, max_datagram, &mut out));
-                assert!(out.len() > 1, "{max_datagram} B a datagram");
-                queued += out.len() as u64;
-                assert!(
-                    parts_have_room(|| link.datagram_space(), &out, wait),
-                    "the connection drains"
-                );
-                for d in out.drain(..) {
-                    assert!(matches!(
-                        link.send_datagram(d),
-                        super::super::link::DatagramSend::Sent
-                    ));
+        let plain = punktfunk_core::quic::endpoint::client_insecure().unwrap();
+        // The same frame in parts, and whole in one datagram.
+        for (client, mtu) in [(plain, 1200), (jumbo_client(), 8972)] {
+            let (link, _open) = link_to(client, mtu).await;
+            let sender = link.quic().clone();
+            // The audio thread is a plain thread; so is this sender.
+            let queued = tokio::task::spawn_blocking(move || {
+                // A loaded test box drains slowly; the wait is the thing under test.
+                let wait = Duration::from_secs(30);
+                let max_datagram = link.max_datagram_size().unwrap();
+                let (fmt, plane) = parted_plane(max_datagram);
+                let mut wire = WireEnc::open(&fmt, plane, budget(), true).unwrap();
+                let silence = vec![0.0f32; fmt.frame_len];
+                let (mut out, mut queued) = (Vec::new(), 0u64);
+                for seq in 0..FRAMES {
+                    assert!(wire.datagrams(seq, 0, &silence, max_datagram, &mut out));
+                    assert_eq!(out.len() > 1, mtu < 8972, "{max_datagram} B a datagram");
+                    queued += out.len() as u64;
+                    assert!(
+                        !needs_room(&out) || parts_have_room(|| link.datagram_space(), &out, wait),
+                        "the connection drains"
+                    );
+                    for d in out.drain(..) {
+                        assert!(matches!(
+                            link.send_datagram(d),
+                            super::super::link::DatagramSend::Sent
+                        ));
+                    }
                 }
-            }
-            // Empty again: every part left, or was evicted. An empty buffer reports its size
-            // less one record, which also pins quinn's accounting the sizing relies on.
-            use punktfunk_core::config::{DATAGRAM_QUEUE_OVERHEAD, DATAGRAM_SEND_BUFFER};
-            let empty = Some(DATAGRAM_SEND_BUFFER - DATAGRAM_QUEUE_OVERHEAD);
-            let t0 = std::time::Instant::now();
-            while link.datagram_space() != empty {
-                assert!(t0.elapsed() < wait, "the connection drains");
-                std::thread::yield_now();
-            }
-            queued
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            sender.stats().frame_tx.datagram,
-            queued,
-            "a part the buffer evicted never leaves"
-        );
+                // Empty again: every datagram left, or was evicted. An empty buffer reports its
+                // size less one record, which also pins quinn's accounting the sizing relies on.
+                use punktfunk_core::config::{DATAGRAM_QUEUE_OVERHEAD, DATAGRAM_SEND_BUFFER};
+                let empty = Some(DATAGRAM_SEND_BUFFER - DATAGRAM_QUEUE_OVERHEAD);
+                let t0 = Instant::now();
+                while link.datagram_space() != empty {
+                    assert!(t0.elapsed() < wait, "the connection drains");
+                    std::thread::yield_now();
+                }
+                queued
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                sender.stats().frame_tx.datagram,
+                queued,
+                "mtu {mtu}: a datagram the buffer evicted never leaves"
+            );
+        }
     }
 
     /// A full datagram buffer is re-checked after a sleep, not in a spin, for one frame. While

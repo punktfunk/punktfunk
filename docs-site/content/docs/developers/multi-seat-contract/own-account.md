@@ -87,22 +87,76 @@ and reach only the row's own unit.
 ### The account stays as it is [#a-guest-on-the-account]
 
 The supervisor changes nothing on the account. It runs no `useradd`, `usermod` or `userdel`, adds no
-group, changes neither the mode nor the owner of the home folder, and writes nothing inside it.
+group, changes neither the mode nor the owner of the home folder, and writes nothing inside it. What
+the person's desktop itself saves is the exception: a stream of
+[their login at the desk](#the-monitor-wins) turns the monitors off, and a desktop such as KDE keeps
+its screen layout in the home folder.
 
 - The row's files are under `/var/lib/punktfunk-seats` and `/run`. Only root can change its
   environment file.
 - The seat host keeps its identity in `seats/<id>/config`, not in `~/.config/punktfunk`. That folder
   belongs to the person, with mode `0700`.
-- Stopping the seat ends the row's unit. No other process of the person ends, such as their own
-  login or an SSH session.
+- Stopping the seat ends the row's unit, or the row's host in the person's login at the desk. No other
+  process of the person ends, such as that login or an SSH session.
 - Deleting the seat removes what the row made. The account and its home stay.
 
 ### When the person logs in at the desk [#the-monitor-wins]
 
-A person has one desktop at a time, and the one on the monitor comes first. While the person has a
-session on a logind seat, starting their seat answers `account_at_desk`. When the seat is running, it
-ends within 2 seconds of their login. The supervisor neither starts nor stops a `punktfunk-host` that
-the person runs in their own login.
+A person has one desktop at a time, and the one on the monitor comes first. When their seat runs and
+they log in at the desk, the seat ends within 2 seconds. While they have a session on a logind seat,
+the seat's own desktop never starts. A device that proved itself gets the login at the desk instead,
+as logind describes it:
+
+| The login at the desk | The device gets |
+|---|---|
+| In the foreground and locked (`LockedHint`) | The login |
+| In the foreground and unlocked | The login, when the device would take a seat over from another device under [its rule](/docs/developers/multi-seat-contract/door#a-second-device-on-a-seat): `steal`, or `separate` with `take_over` in its hello. Otherwise `account_at_desk` |
+| Behind another user's session | `account_at_desk` |
+
+The same table holds for each device that comes back or joins while the login is streamed. A desktop
+that never sets `LockedHint` counts as unlocked. A controller-only session and a speed test follow the
+table too, and neither lifts the lock screen. Once a device streams the login, a second device also
+meets the rules for [a second device on a seat](/docs/developers/multi-seat-contract/door#a-second-device-on-a-seat).
+
+**The profile list.** While the person has a login at the desk, the seat's `in_use` is
+`{"by": "desk", "last_used_s": null, "may_take": …}`. `may_take` is true when the login is unlocked in
+the foreground and the door's `separate` row applies to the asking device, so its app asks first. It is
+false for a device under `steal`, which gets the login without asking. It is also false for a locked
+login, which opens without a question, and for one behind another user's session, which opens for
+nobody. While another device streams the login, `by` is `device`.
+
+**The host.** The supervisor starts the user unit `punktfunk-seat-desk@<seat id>.service` in the
+person's own systemd manager. It is the seat's host, with the seat's ports, identity and trust copy,
+and with `PUNKTFUNK_SEAT_DESK=1`. With that variable the host follows the seat contract but runs no
+session of its own: it streams the desktop that is already there. Nothing enables the unit. It ends:
+
+- 10 minutes after the last device left. Then every device proves itself again, also one that stays
+  signed in.
+- when another user's session comes to the foreground, within 2 seconds. Input would reach that user, so
+  every session on this host ends with `account_at_desk`: streams, controller-only sessions and speed
+  tests. The lock screen goes back up, and every device proves itself again.
+- when the person logs out, or somebody stops the seat. The login itself stays.
+
+**Its environment.** The unit runs as the person, so it can't read the seat's own environment file.
+The supervisor writes a copy to `/run/punktfunk/seats/<seat id>.env`, which only that person can read.
+The file exists only while the host does.
+
+**The lock screen.** The device has just proved what the lock screen would ask for. So the host asks
+logind to unlock the session (`loginctl unlock-session`) when a stream starts, and to lock it again
+when the last stream ends, before the monitors come back. A desktop that was found unlocked is left
+unlocked.
+
+- While the lock screen is lifted, the file `lifted` in the unit's runtime folder
+  (`/run/user/<uid>/punktfunk-seat-desk-<seat id>`) names the session. The table above then still
+  counts that login as locked.
+- After a crash, the unit's `ExecStopPost=` finds that file and locks the session. Then systemd starts
+  the next host, which lifts the lock screen again for its first stream. The same happens when the
+  supervisor ends a host that answers nothing.
+- The person can write that file. It opens nothing but their own desktop, and only to devices that are
+  on the seat's list.
+- The owner's row never lifts a lock screen, because a paired device opens that row without a password.
+
+The supervisor neither starts nor stops a `punktfunk-host` that the person runs in their own login.
 
 ### What stays the owner's [#what-it-does-not-take]
 
@@ -123,7 +177,7 @@ systemd user manager, which the seat's login session starts.
   seat's host starts the runner at each of its own starts while that file is there, and when the
   person switches the runner on.
 - The seat's host stops the runner when the person switches it off. `seat-session` stops it when the
-  seat stops.
+  seat stops, and `punktfunk-seat-desk@` when the host at the desk stops.
 - The unit is never enabled. Its drop-in with the folders it may use is in
   `$XDG_RUNTIME_DIR/systemd/user`. So nothing of the runner is written into the person's home.
 - It reads the seat's config directory. Of `/var/lib/punktfunk-seats` it sees only the folders that
@@ -443,7 +497,7 @@ reads ([Requests and answers](/docs/developers/multi-seat-contract/supervisor#re
 
 | Command | Answers | Rules |
 |---|---|---|
-| `unlock {id, device: {fingerprint, name}, proof}` | `unlocked {seat, started}` | It answers this only when the session runs and the device is admitted. `started` is true when this unlock started the session. `proof` is described below. |
+| `unlock {id, device: {fingerprint, name}, proof, take_over}` | `unlocked {seat, started}` | It answers this only when the session runs and the device is admitted. `started` is true when this unlock started the session. `proof` is described below. `take_over` says that the device may have an unlocked [login at the desk](#the-monitor-wins). It is left out when false. |
 | `unlock_state {id, fingerprint}` | `unlock_state {needs}` | `none` when the session runs and the device is admitted. Otherwise `key` when the device has a key, and `password` when it has none. |
 | `challenge {id, fingerprint}` | `challenge {challenge, seat}` | 32 random bytes as 64 hex characters. A challenge works once, within 120 seconds, and a new one replaces the device's last one. A device with no key gets `unlock_required`. |
 | `left {id, fingerprint}` | `left` | The door sends it when the device disconnects. The device's presence then ends 600 seconds later, unless it comes back. |
@@ -465,7 +519,7 @@ The `proof` in `unlock` has a `kind`:
 | `key` | `signature` | A device with a key |
 
 **`none`**: the device comes back to a session that runs. When the session doesn't run, or the device
-isn't admitted, the answer is `unlock_required`.
+isn't admitted, the answer is `unlock_required`. At the desk it can also be `account_at_desk`.
 
 **`password`**:
 
@@ -569,3 +623,6 @@ is that of any contract seat, with two differences: `PUNKTFUNK_SEAT_OWN_ACCOUNT=
 session on a D-Bus of its own, leaves the person's other desktop processes alone, and writes none of
 the settings that a made seat gets into the person's home. It does the same for
 `PUNKTFUNK_SEAT_OWNER` on the owner's row.
+
+The host in the person's login at the desk gets the same values from
+[a file of its own](#the-monitor-wins).

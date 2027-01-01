@@ -1,5 +1,5 @@
-//! Face-button glyphs, device marks, the bottom-leading hint-bar pill and the key text on a
-//! shortcut's disc.
+//! Face-button glyphs, device marks, the keys of a row of hints and the key text on a shortcut's
+//! disc.
 //!
 //! Style is the last driver (`glyph_style` in `shell/render.rs`): PlayStation shapes, Nintendo
 //! engravings, ABXY letters, desktop keycaps, or Android TV-remote marks. A
@@ -12,10 +12,7 @@
 
 use crate::icons::{self, Icon};
 use crate::platform::Platform;
-use crate::theme::{
-    fill, space, stroke, Fonts, Frame, Tone, Type, FLOAT_REST, GLYPH_STROKE, HAIRLINE, W,
-};
-use crate::widgets::{Look, Pill, Size};
+use crate::theme::{fill, stroke, Fonts, Frame, Tone, Type, GLYPH_STROKE, HAIRLINE, W};
 use pf_client_core::ring::SLOT_DIAMETER as SLOT_D;
 use pf_client_core::shortcuts::Press;
 use punktfunk_core::config::GamepadPref;
@@ -30,6 +27,9 @@ pub enum GlyphStyle {
     /// Switch: south is B, east is A. Without this the legend says "A Select"
     /// over the engraved B.
     Nintendo,
+    /// Switch 2 GameCube controller: named as [`Self::Nintendo`], but it has no −, so
+    /// [`HintKey::View`] resolves to `None`.
+    GameCube,
     /// Desktop keys: keycaps, not a remote.
     Keyboard,
     /// Android keys: TV remote. No Y/X/shoulders — those hints resolve to `None`.
@@ -52,8 +52,8 @@ impl GlyphStyle {
             | GamepadPref::EightBitDoPro2
             | GamepadPref::EightBitDoPro3
             | GamepadPref::JoyConPair
-            | GamepadPref::Switch2Pro
-            | GamepadPref::Switch2GameCube => GlyphStyle::Nintendo,
+            | GamepadPref::Switch2Pro => GlyphStyle::Nintendo,
+            GamepadPref::Switch2GameCube => GlyphStyle::GameCube,
             GamepadPref::Auto
             | GamepadPref::Xbox360
             | GamepadPref::XboxOne
@@ -223,6 +223,10 @@ pub enum HintKey {
     /// A pad's Menu button (☰): the map of the screen's sides. A keyboard and a remote have
     /// none, so they show no glyph for it.
     Menu,
+    /// The button across from ☰, by its mark on the pad. No key device has it, nor has every pad.
+    View,
+    /// L2 and R2. Only a pad has them.
+    Triggers,
     Key(&'static str),
 }
 
@@ -241,22 +245,122 @@ impl Hint {
     }
 }
 
-const BADGE_D: f64 = 22.0; // dp
-/// The legend pill's inner pad, dp: a bar placed this far left of a column starts its
-/// first glyph on it.
-pub const HINT_PAD: f64 = 13.0;
-/// Between one hint and the next, and between a hint's glyph and its label, dp.
-const HINT_GAP: f64 = 18.0;
-const GLYPH_GAP: f64 = 7.0;
+pub(crate) const BADGE_D: f64 = 22.0; // dp
+/// Between one hint and the next, and how far a hint takes a press over and under the middle of its row,
+/// dp.
+const HINT_GAP: f64 = 20.0;
+const HINT_REACH: f64 = 24.0;
+/// A key: its side and height, its sides to its words, and its corner where it holds more than one
+/// letter.
+const KEY: f64 = 22.0;
+const KEY_PAD: f64 = 5.0;
+const KEY_CORNER: f64 = 6.0;
+const KEY_LINE: f32 = 0.55;
+/// An icon on a key.
+const KEY_ICON: f64 = 14.0;
+/// Between the two keys of a pair, and from a key to its words.
+pub(crate) const PAIR_GAP: f64 = 4.0;
+pub(crate) const WORDS_GAP: f64 = 8.0;
+
+/// The shapes on a PlayStation pad, as icons.
+const CROSS: Icon = Icon(pf_client_core::lucide::X);
+const CIRCLE: Icon = Icon("M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0 -16z");
+const SQUARE: Icon = Icon("M5 5h14v14h-14z");
+const TRIANGLE: Icon = Icon("M12 3.5l9.5 16h-19z");
+const LEFT_RIGHT: Icon = Icon("M9 7l-5 5l5 5M15 7l5 5l-5 5");
+/// The mark on the button across from ☰: two windows on most pads, three rays on a PlayStation pad
+/// and a minus on a Nintendo one.
+const WINDOWS: Icon = Icon(pf_client_core::lucide::COPY);
+const RAYS: Icon = Icon("M12 14v-8M6.5 16l-4 -6M17.5 16l4 -6");
+const MINUS: Icon = Icon("M6 12h12");
+
+/// What stands on one key.
+#[derive(Clone, Copy)]
+pub(crate) enum Cap {
+    Word(&'static str),
+    Icon(Icon),
+}
+
+impl Cap {
+    pub(crate) fn wide(&self, fonts: &Fonts, k: f64) -> f64 {
+        match self {
+            Cap::Word(word) => {
+                let own = f64::from(fonts.at(Type::BADGE, k).measure(word)) / k;
+                (own + 2.0 * KEY_PAD).max(KEY)
+            }
+            Cap::Icon(_) => KEY,
+        }
+    }
+
+    /// Its left side is at `x` and its middle at `cy`, px.
+    pub(crate) fn draw(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, x: f64, cy: f64, k: f64) {
+        let (w, h) = (self.wide(fonts, k) * k, KEY * k);
+        let at = Rect::from_xywh(x as f32, (cy - h / 2.0) as f32, w as f32, h as f32);
+        let round = match self {
+            Cap::Word(word) if word.chars().count() > 1 => KEY_CORNER,
+            Cap::Word(_) | Cap::Icon(_) => KEY / 2.0,
+        };
+        let (round, line) = ((round * k) as f32, (HAIRLINE * k) as f32);
+        let inside = at.with_inset((line / 2.0, line / 2.0));
+        let edge = RRect::new_rect_xy(inside, round, round);
+        canvas.draw_rrect(edge, &stroke(ui.fg(KEY_LINE), line));
+        let ink = ui.ink(Tone::TEXT);
+        match self {
+            Cap::Word(word) => {
+                let style = fonts.at(Type::BADGE, k);
+                style.mid_centered(canvas, word, x + w / 2.0, cy, ink);
+            }
+            Cap::Icon(icon) => {
+                let (cx, side) = ((x + w / 2.0) as f32, (KEY_ICON * k) as f32);
+                icons::draw_icon(canvas, *icon, cx, cy as f32, side, k as f32, ink);
+            }
+        }
+    }
+}
+
+/// The keys that `key` is on a device of this `style`: none where it has no such key.
+pub(crate) fn caps(key: HintKey, style: GlyphStyle) -> Vec<Cap> {
+    use GlyphStyle::{GameCube, Keyboard, Letters, Nintendo, Remote, Shapes};
+    let icon = |icon| vec![Cap::Icon(icon)];
+    match (key, style) {
+        (HintKey::Secondary | HintKey::Tertiary | HintKey::Menu, Remote) => Vec::new(),
+        (HintKey::View | HintKey::Triggers, Keyboard | Remote) => Vec::new(),
+        (HintKey::View, GameCube) => Vec::new(),
+        (HintKey::View, Letters) => icon(WINDOWS),
+        (HintKey::View, Shapes) => icon(RAYS),
+        (HintKey::View, Nintendo) => icon(MINUS),
+        (HintKey::Triggers, _) => vec![Cap::Word("L2"), Cap::Word("R2")],
+        (HintKey::Up, _) | (HintKey::Shoulders, Remote) => icon(icons::CHEVRON_UP),
+        (HintKey::Down, _) => icon(icons::CHEVRON_DOWN),
+        (HintKey::Adjust, _) => icon(LEFT_RIGHT),
+        (HintKey::Menu, _) => icon(icons::MENU),
+        (HintKey::Back, Remote) => icon(icons::CORNER_DOWN_LEFT),
+        (HintKey::Confirm, Shapes) => icon(CROSS),
+        (HintKey::Back, Shapes) => icon(CIRCLE),
+        (HintKey::Tertiary, Shapes) => icon(SQUARE),
+        (HintKey::Secondary, Shapes) => icon(TRIANGLE),
+        (HintKey::Shoulders, style) if style != Keyboard => {
+            vec![Cap::Word("L1"), Cap::Word("R1")]
+        }
+        _ => vec![Cap::Word(button_name(key, style))],
+    }
+}
+
+/// How wide the keys that `key` is are, px, or `None` where the device has no such key.
+fn keys_width(fonts: &Fonts, key: HintKey, style: GlyphStyle, k: f64) -> Option<f64> {
+    let caps = caps(key, style);
+    let own: f64 = caps.iter().map(|c| c.wide(fonts, k) + PAIR_GAP).sum();
+    (!caps.is_empty()).then_some((own - PAIR_GAP) * k)
+}
 
 /// The width and height [`hint_row`] takes for `hints` in `style`, px, without drawing it.
-/// A hint the style has no glyph for takes no room; with none left the row is empty.
+/// A hint the style has no key for takes no room; with none left the row is empty.
 pub fn hint_row_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -> (f64, f64) {
     let label = fonts.at(Type::STRONG, k);
     let (mut shown, mut w) = (0, 0.0);
     for h in hints {
-        if let Some(gw) = glyph_width(fonts, h.key, style, k) {
-            w += gw + GLYPH_GAP * k + f64::from(label.measure(&h.label));
+        if let Some(keys) = keys_width(fonts, h.key, style, k) {
+            w += keys + WORDS_GAP * k + f64::from(label.measure(&h.label));
             shown += 1;
         }
     }
@@ -266,90 +370,8 @@ pub fn hint_row_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -
     (w + HINT_GAP * k * (shown - 1) as f64, BADGE_D * k)
 }
 
-/// The hints in rows no wider than `room` px: a row breaks before a hint that would run past
-/// it, so no hint is cut and none is dropped.
-fn hint_lines<'h>(
-    fonts: &Fonts,
-    hints: &'h [Hint],
-    style: GlyphStyle,
-    room: f64,
-    k: f64,
-) -> Vec<&'h [Hint]> {
-    let mut rows = Vec::new();
-    let mut start = 0;
-    for end in 1..=hints.len() {
-        let wide = hint_row_size(fonts, &hints[start..end], style, k).0 > room;
-        if wide && end - start > 1 {
-            rows.push(&hints[start..end - 1]);
-            start = end - 1;
-        }
-    }
-    if start < hints.len() {
-        rows.push(&hints[start..]);
-    }
-    rows
-}
-
-/// A row's height in a bar of several, and the air between two rows, px.
-fn line_pitch(k: f64) -> f64 {
-    (BADGE_D + space::MARK_GAP) * k
-}
-
-/// The width and height [`hint_bar`] takes with its words in `room` px: its rows of
-/// [`hint_row_size`] and the pill's pad round them.
-pub fn hint_bar_size(
-    fonts: &Fonts,
-    hints: &[Hint],
-    style: GlyphStyle,
-    room: f64,
-    k: f64,
-) -> (f64, f64) {
-    let rows = hint_lines(fonts, hints, style, room, k);
-    let w = (rows.iter().map(|r| hint_row_size(fonts, r, style, k).0)).fold(0.0, f64::max);
-    if w == 0.0 {
-        return (0.0, 0.0);
-    }
-    let pad = HINT_PAD * k;
-    let h = BADGE_D * k + (rows.len() - 1) as f64 * line_pitch(k);
-    (w + 2.0 * pad, h + 2.0 * pad)
-}
-
-/// The middle of a bar whose bottom is at `bottom`, px: what stands in the bar's band centres
-/// on it.
-pub fn hint_bar_mid(bottom: f64, k: f64) -> f64 {
-    bottom - (BADGE_D / 2.0 + HINT_PAD) * k
-}
-
-/// Draws the bar: its capsule in `rect`, px, and in it the hints with the pad before the first at
-/// `x`, a [`hint_row`] for each row that they wrap onto in `room` px. The last one stands on the
-/// capsule's foot.
-#[allow(clippy::too_many_arguments)]
-pub fn hint_bar(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    hints: &[Hint],
-    style: GlyphStyle,
-    rect: Rect,
-    x: f64,
-    room: f64,
-    k: f64,
-) {
-    // The wash separates the bar from the aurora under it; the outline alone does not.
-    let size = Size::Own(BADGE_D + 2.0 * HINT_PAD);
-    let body = Pill::new(size, Look::Fill(ui.shade(FLOAT_REST)), "");
-    body.capsule(canvas, ui, rect, k);
-    let (pad, bottom) = (HINT_PAD * k, f64::from(rect.bottom));
-    let rows = hint_lines(fonts, hints, style, room, k);
-    let n = rows.len();
-    for (i, row) in rows.into_iter().enumerate() {
-        let foot = bottom - pad - (n - 1 - i) as f64 * line_pitch(k);
-        hint_row(canvas, ui, fonts, row, style, x + pad, foot, k);
-    }
-}
-
-/// Draws the hints bare, each a glyph and its word, with the row's bottom-left at `(x, bottom)`,
-/// px. Returns each hint's box, as tall as a hint bar's.
+/// Draws the hints with no capsule, each its keys and its words, with the row's bottom-left at
+/// `(x, bottom)`, px. Returns each hint's box.
 #[allow(clippy::too_many_arguments)]
 pub fn hint_row(
     canvas: &Canvas,
@@ -364,38 +386,18 @@ pub fn hint_row(
     let label = fonts.at(Type::STRONG, k);
     let cy = bottom - BADGE_D * k / 2.0;
     let mut rects = Vec::with_capacity(hints.len());
-    for (hint, glyph, word, rect) in hint_places(fonts, hints, style, x, bottom, k) {
-        draw_glyph(canvas, ui, fonts, hint.key, style, glyph, cy, k);
+    for (hint, mut key, word, rect) in hint_places(fonts, hints, style, x, bottom, k) {
+        for cap in caps(hint.key, style) {
+            cap.draw(canvas, ui, fonts, key, cy, k);
+            key += (cap.wide(fonts, k) + PAIR_GAP) * k;
+        }
         label.mid(canvas, &hint.label, word, cy, ui.ink(Tone::TEXT));
         rects.push((hint.key, rect));
     }
     rects
 }
 
-/// The box of each hint of a [`hint_bar`], px from the bar's corner: empty for one that the style has
-/// no glyph for.
-pub(crate) fn hint_boxes(
-    fonts: &Fonts,
-    hints: &[Hint],
-    style: GlyphStyle,
-    room: f64,
-    k: f64,
-) -> Vec<Rect> {
-    let pad = HINT_PAD * k;
-    let rows = hint_lines(fonts, hints, style, room, k);
-    let boxes = rows.into_iter().enumerate().flat_map(|(i, row)| {
-        let foot = pad + BADGE_D * k + i as f64 * line_pitch(k);
-        let mut places = hint_places(fonts, row, style, pad, foot, k).peekable();
-        let of = move |hint: &Hint| {
-            let here = places.next_if(|(on, ..)| std::ptr::eq(*on, hint));
-            here.map_or_else(Rect::new_empty, |(_, _, _, at)| at)
-        };
-        row.iter().map(of).collect::<Vec<_>>()
-    });
-    boxes.collect()
-}
-
-/// Each hint of a [`hint_row`] that the style has a glyph for: where its glyph and its word start,
+/// Each hint of a [`hint_row`] that the style has a key for: where its keys and its words start,
 /// and its box, px. A box reaches half the gap to its neighbour, so none lies over another.
 pub(crate) fn hint_places<'h>(
     fonts: &Fonts,
@@ -405,22 +407,22 @@ pub(crate) fn hint_places<'h>(
     bottom: f64,
     k: f64,
 ) -> impl Iterator<Item = (&'h Hint, f64, f64, Rect)> {
-    let (gap_hint, gap_glyph) = (HINT_GAP * k, GLYPH_GAP * k);
+    let (gap_hint, gap_words) = (HINT_GAP * k, WORDS_GAP * k);
     let cy = bottom - BADGE_D * k / 2.0;
-    let reach = (BADGE_D / 2.0 + HINT_PAD) * k;
+    let reach = HINT_REACH * k;
     let mut pen = x;
     hints.iter().filter_map(move |hint| {
-        let gw = glyph_width(fonts, hint.key, style, k)?;
+        let keys = keys_width(fonts, hint.key, style, k)?;
         let lw = f64::from(fonts.at(Type::STRONG, k).measure(&hint.label));
-        let (glyph, word) = (pen, pen + gw + gap_glyph);
+        let (key, word) = (pen, pen + keys + gap_words);
         pen = word + lw + gap_hint;
         let rect = Rect::from_xywh(
-            (glyph - gap_glyph / 2.0) as f32,
+            (key - gap_words / 2.0) as f32,
             (cy - reach) as f32,
-            (gw + gap_glyph + lw + gap_hint / 2.0) as f32,
+            (keys + gap_words + lw + gap_hint / 2.0) as f32,
             (2.0 * reach) as f32,
         );
-        Some((hint, glyph, word, rect))
+        Some((hint, key, word, rect))
     })
 }
 
@@ -428,7 +430,7 @@ pub(crate) fn hint_places<'h>(
 fn glyph_width(fonts: &Fonts, key: HintKey, style: GlyphStyle, k: f64) -> Option<f64> {
     Some(match resolved(key, style)? {
         Resolved::Badge(_) | Resolved::Adjust => BADGE_D * k,
-        Resolved::Shoulders => 2.0 * shoulder_w(fonts, k) + 3.0 * k,
+        Resolved::Pair(_) => 2.0 * shoulder_w(fonts, k) + 3.0 * k,
         Resolved::Up | Resolved::Down | Resolved::Ok | Resolved::BackArrow | Resolved::Menu => {
             BADGE_D * k
         }
@@ -446,7 +448,8 @@ fn keycap_w(fonts: &Fonts, text: &str, k: f64) -> f64 {
 
 enum Resolved {
     Badge(Face),
-    Shoulders,
+    /// Two buttons that go one way and the other.
+    Pair([&'static str; 2]),
     Adjust,
     /// Style-free: a direction, not a pad-labelled button.
     Up,
@@ -466,7 +469,7 @@ enum Face {
     Y,
 }
 
-/// `None` when the style has no glyph (a remote has no Y/X). Advertising a
+/// `None` when the style has no glyph (a remote has no Y/X, a GameCube pad no −). Advertising a
 /// missing button is worse than silence. Touch loses those two bar buttons
 /// in Remote too; Remote only rules while keys drove last, and each action
 /// still has an on-screen path.
@@ -484,6 +487,7 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
             HintKey::Down => Resolved::Down,
             // No key is ☰: the badge is there for the mouse to click.
             HintKey::Menu => Resolved::Menu,
+            HintKey::View | HintKey::Triggers => return None,
             HintKey::Key(t) => Resolved::Key(t),
         });
     }
@@ -497,7 +501,7 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
             HintKey::Adjust => Some(Resolved::Adjust),
             HintKey::Up => Some(Resolved::Up),
             HintKey::Down => Some(Resolved::Down),
-            HintKey::Menu => None,
+            HintKey::Menu | HintKey::View | HintKey::Triggers => None,
             HintKey::Key(t) => Some(Resolved::Key(t)),
         };
     }
@@ -506,32 +510,36 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
         HintKey::Back => Resolved::Badge(Face::B),
         HintKey::Tertiary => Resolved::Badge(Face::X),
         HintKey::Secondary => Resolved::Badge(Face::Y),
-        HintKey::Shoulders => Resolved::Shoulders,
+        HintKey::Shoulders => Resolved::Pair(["L1", "R1"]),
+        HintKey::Triggers => Resolved::Pair(["L2", "R2"]),
         HintKey::Adjust => Resolved::Adjust,
         HintKey::Down => Resolved::Down,
         HintKey::Up => Resolved::Up,
         HintKey::Menu => Resolved::Menu,
+        HintKey::View => Resolved::Key(match style {
+            GlyphStyle::GameCube => return None,
+            GlyphStyle::Shapes => "Create",
+            GlyphStyle::Nintendo => "Minus",
+            _ => "Select",
+        }),
         HintKey::Key(t) => Resolved::Key(t),
     })
 }
 
 /// Nintendo swaps both pairs (south is B, east is A).
 fn face_letter(face: Face, style: GlyphStyle) -> &'static str {
-    match (style, face) {
-        (GlyphStyle::Nintendo, Face::A) => "B",
-        (GlyphStyle::Nintendo, Face::B) => "A",
-        (GlyphStyle::Nintendo, Face::X) => "Y",
-        (GlyphStyle::Nintendo, Face::Y) => "X",
-        (_, Face::A) => "A",
-        (_, Face::B) => "B",
-        (_, Face::X) => "X",
-        (_, Face::Y) => "Y",
+    let swaps = matches!(style, GlyphStyle::Nintendo | GlyphStyle::GameCube);
+    match (face, swaps) {
+        (Face::A, false) | (Face::B, true) => "A",
+        (Face::B, false) | (Face::A, true) => "B",
+        (Face::X, false) | (Face::Y, true) => "X",
+        (Face::Y, false) | (Face::X, true) => "Y",
     }
 }
 
 /// What a sentence calls `key` in `style`: the letter or shape on a pad, the keycap or the
 /// remote key the hint bar draws. A remote has no X or Y, so those keep the pad's letter.
-/// A direction or the shoulder pair is no one button and names none. A shape's name is a
+/// A direction or a pair of buttons is no one button and names none. A shape's name is a
 /// word, so it is a message.
 pub fn button_name(key: HintKey, style: GlyphStyle) -> &'static str {
     match resolved(key, style).or_else(|| resolved(key, GlyphStyle::Letters)) {
@@ -546,7 +554,7 @@ pub fn button_name(key: HintKey, style: GlyphStyle) -> &'static str {
         Some(Resolved::BackArrow) => "Back",
         Some(Resolved::Key(text)) => text,
         Some(
-            Resolved::Shoulders | Resolved::Adjust | Resolved::Up | Resolved::Down | Resolved::Menu,
+            Resolved::Pair(_) | Resolved::Adjust | Resolved::Up | Resolved::Down | Resolved::Menu,
         )
         | None => "",
     }
@@ -633,9 +641,9 @@ fn draw_glyph(
         }
         Resolved::BackArrow => badge_icon(canvas, ui, crate::icons::CORNER_DOWN_LEFT, x, cy, k),
         Resolved::Menu => badge_icon(canvas, ui, crate::icons::MENU, x, cy, k),
-        Resolved::Shoulders => {
+        Resolved::Pair(labels) => {
             let mut pen = x;
-            for label in ["L1", "R1"] {
+            for label in labels {
                 let w = shoulder_w(fonts, k);
                 let h = 15.0 * k;
                 let rect = Rect::from_xywh(pen as f32, (cy - h / 2.0) as f32, w as f32, h as f32);
@@ -1006,54 +1014,40 @@ pub(crate) fn draw_keycap_disc(
 mod tests {
     use super::*;
 
-    /// Five German hints in the least quartered side (593 dp wide at 0.9): the bar wraps onto a
-    /// second row, no word runs past the bar's right edge, and the bar stays inside the side
-    /// by the page margin, as far in as it starts.
+    /// A hint has a key on it exactly where a chord has a glyph for it.
     #[test]
-    fn a_bar_too_wide_wraps_inside_the_side() {
-        let fonts = crate::theme::build_fonts().unwrap();
-        let ui = Frame::default();
-        let (w, k) = (534.0, 0.9);
-        let hint = |key, label: &str| Hint::new(key, label);
-        let hints = [
-            hint(HintKey::Shoulders, "Tabs"),
-            hint(HintKey::Up, "Optionen"),
-            hint(HintKey::Tertiary, "Einstellungen"),
-            hint(HintKey::Back, "Beenden"),
-            hint(HintKey::Menu, "Geteilter Bildschirm"),
+    fn every_device_has_the_keys_that_it_has() {
+        let fonts = crate::theme::test_fonts(&[]);
+        let keys = [
+            HintKey::Confirm,
+            HintKey::Back,
+            HintKey::Secondary,
+            HintKey::Tertiary,
+            HintKey::Shoulders,
+            HintKey::Adjust,
+            HintKey::Up,
+            HintKey::Down,
+            HintKey::Menu,
+            HintKey::View,
+            HintKey::Triggers,
+            HintKey::Key("Tab"),
         ];
-        let mut surface = skia_safe::surfaces::raster_n32_premul((534, 450)).unwrap();
-        let (x, room) = (ui.edge(k) - HINT_PAD * k, w - 2.0 * ui.edge(k));
-        crate::textprobe::begin();
-        let style = GlyphStyle::Letters;
-        let (wide, high) = hint_bar_size(&fonts, &hints, style, room, k);
-        let rect = Rect::from_ltrb(x as f32, 440.0 - high as f32, (x + wide) as f32, 440.0);
-        hint_bar(
-            surface.canvas(),
-            &ui,
-            &fonts,
-            &hints,
-            style,
-            rect,
-            x,
-            room,
-            k,
-        );
-        let runs = crate::textprobe::end();
-        let right = x + wide;
-        assert!(
-            right <= w - x + 0.01,
-            "the bar ends at {right}, past {}",
-            w - x
-        );
-        for h in &hints {
-            let run = runs.iter().find(|r| r.text == h.label).expect("drawn");
-            assert!(f64::from(run.x1) <= right, "{} runs past {right}", h.label);
+        for style in [
+            GlyphStyle::Letters,
+            GlyphStyle::Shapes,
+            GlyphStyle::Nintendo,
+            GlyphStyle::GameCube,
+            GlyphStyle::Keyboard,
+            GlyphStyle::Remote,
+        ] {
+            for key in keys {
+                let all = caps(key, style);
+                let there = glyph_width(&fonts, key, style, 1.0).is_some();
+                assert_eq!(!all.is_empty(), there, "{key:?} on {style:?}");
+                let empty = |c: &Cap| matches!(c, Cap::Word(""));
+                assert!(!all.iter().any(empty), "{key:?} on {style:?}");
+            }
         }
-        assert!(
-            high > (BADGE_D + 2.0 * HINT_PAD) * k,
-            "it wraps onto a second row"
-        );
     }
 
     /// A chord splits into badges and the words between them; a letter is a face button
@@ -1194,6 +1188,20 @@ mod tests {
         assert_eq!(face_letter(Face::X, GlyphStyle::Nintendo), "Y");
         assert_eq!(face_letter(Face::Y, GlyphStyle::Nintendo), "X");
         assert_eq!(face_letter(Face::A, GlyphStyle::Letters), "A");
+    }
+
+    /// ⧉ is drawn and named as the pad in hand has it.
+    #[test]
+    fn the_view_button_is_the_pads_own() {
+        use GlyphStyle::{Letters, Nintendo, Shapes};
+        let of = |style| match caps(HintKey::View, style)[..] {
+            [Cap::Icon(icon)] => (icon.0, button_name(HintKey::View, style)),
+            _ => panic!("{style:?} has one mark for it"),
+        };
+        assert_eq!(of(Letters), (WINDOWS.0, "Select"));
+        assert_eq!(of(Shapes), (RAYS.0, "Create"));
+        assert_eq!(of(Nintendo), (MINUS.0, "Minus"));
+        assert!(caps(HintKey::View, GlyphStyle::GameCube).is_empty());
     }
 
     #[test]

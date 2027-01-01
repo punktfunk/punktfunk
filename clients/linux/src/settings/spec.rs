@@ -179,6 +179,8 @@ specs! {
         client::player_smooth_buffer_hint(), Display, true, Stream;
     RENDER_SCALE: "render_scale", client::player_render_scale(),
         client::player_render_scale_hint(), Display, true, Stream;
+    UPSCALE: "upscale", client::player_upscale(), client::player_upscale_hint(),
+        Display, true, Stream;
     CODEC: "codec", client::player_codec(), client::player_codec_hint(), Display, false, Stream;
     PYROWAVE_QUALITY: "pyrowave_bpp", client::player_pyrowave_bpp(), "", Display, false, Stream;
     CHROMA: "enable_444", client::player_enable_444(), client::player_enable_444_hint(),
@@ -252,6 +254,7 @@ mod tests {
     /// the desktop session draws has them.
     const CONSOLE_ONLY: &[(&str, &str)] = &[
         ("ui_palette", "the console's own look"),
+        ("menu_sounds", "the console's own sound"),
         ("reduce_motion", "the console's own look"),
         ("library_view", "the console's library"),
         ("library_sections", "Customize on the Library header"),

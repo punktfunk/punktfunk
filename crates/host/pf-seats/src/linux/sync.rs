@@ -12,11 +12,11 @@
 //! the backend is dropped.
 
 use super::copy_lock::CopyGuard;
-use super::owner_host::{owner_at_desk, refresh_box_library, user_host};
+use super::owner_host::{door_reader, owner_at_desk, refresh_box_library, user_host};
 use super::presence::person_trust;
 use super::resources::UnitChange;
 use super::start::{rewrite_env, stop_unit};
-use super::{accounts, acl, firefox, library_copy, reach, safe_open, session, trust_copy};
+use super::{accounts, acl, desk, firefox, library_copy, reach, safe_open, session, trust_copy};
 use super::{Inner, SeatAccount, Tracked, ACL_EVERY, REACH_EVERY, TRUST_TICK};
 use crate::backend::BackendError;
 use crate::model::{Seat, SeatId};
@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 /// The sync thread. Every [`TRUST_TICK`] it brings what the seats read up to date with the box,
 /// one job after another:
 ///
-/// 1. the box's library copy, under the copy lock
+/// 1. the box's library copy and every seat's play stats beside it, under the copy lock
 /// 2. the console's certificate in Firefox, and its pins for the seats ([`console_pins`])
 /// 3. each running seat's copies, and the desk yield of a row on the owner's or a person's own
 ///    account
@@ -45,6 +45,7 @@ pub(super) fn sync_loop(inner: Weak<Inner>) {
     let mut failing: HashSet<SeatId> = HashSet::new();
     let mut explained: HashMap<SeatId, String> = HashMap::new();
     let mut library_failing = false;
+    let mut stats_failing = false;
     let mut firefox_failing = false;
     let mut pins_failing = false;
     loop {
@@ -52,8 +53,12 @@ pub(super) fn sync_loop(inner: Weak<Inner>) {
         let Some(inner) = inner.upgrade() else { return };
         let guard = inner.copy_lock.lock();
         let library = refresh_box_library(&inner);
+        let stats = door_reader(&inner)
+            .map(|reader| library_copy::refresh_seat_stats(&inner.state, reader))
+            .transpose();
         drop(guard);
         once_per_outage(library, &mut library_failing, "box library not copied");
+        once_per_outage(stats, &mut stats_failing, "seats' play stats not copied");
         once_per_outage(
             firefox::sync(&inner.box_dir),
             &mut firefox_failing,
@@ -226,9 +231,13 @@ fn acl_due(dirty: bool, seat_up: bool, since: Duration) -> bool {
 
 /// The physical login wins: when the row's user has a session at the machine and the row's
 /// headless unit is up, the unit ends. The owner's own host then takes the row; another person's
-/// row stays down. Their session is never touched, so what they have on the monitor stays as it
-/// is.
+/// row stays down until a device opens it in that login. Their session is never touched, so what
+/// they have on the monitor stays as it is. A row already served in that login is followed there
+/// ([`desk::follow`]).
 pub(super) fn yield_to_the_desk(inner: &Inner, seat: &Seat) {
+    if desk::up(&seat.id) {
+        return desk::follow(inner, seat);
+    }
     let account = &seat.account;
     let live = session::state(account).is_ok_and(|s| s.live());
     if !seat.kind.yields_to_the_desk() || !live || !owner_at_desk(account) {

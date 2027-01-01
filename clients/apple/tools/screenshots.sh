@@ -36,6 +36,7 @@
 #   OUT=~/Desktop/shots tools/screenshots.sh all
 #   PUNKTFUNK_SHOT_HERO=~/frame.png tools/screenshots.sh ios   # real captured frame for the hero
 #   PUNKTFUNK_SHOT_FPS=120 tools/screenshots.sh ios ipad       # HUD refresh; Simulators report 60
+#   PUNKTFUNK_SHOT_ART=~/art tools/screenshots.sh ios          # the library's covers, <index>.png
 #   PF_SHOT_LANG=de OUT=~/shots/de tools/screenshots.sh ios    # one language per run; default en
 #
 # Keep SCENES in sync with ShotScenes.all.
@@ -189,8 +190,12 @@ shoot_sim() {
   plutil -replace AppleLocale -string "$SHOT_LOCALE" "$gprefs"
   xcrun simctl boot "$udid" 2>/dev/null || true
   xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 || true
-  # One clock on every capture. tvOS and visionOS have no status bar to override.
-  xcrun simctl status_bar "$udid" override --time "9:41" --batteryState charged --batteryLevel 100 \
+  # One clock and one date on every capture: an iPad's status bar shows the day too. The
+  # override sets the date only from an instant in UTC with milliseconds. tvOS and visionOS
+  # have no status bar to override.
+  local clock
+  clock="$(TZ=UTC date -j -r "$(date -j -f '%Y-%m-%d %H:%M:%S' '2027-01-09 09:41:00' +%s)" +%Y-%m-%dT%H:%M:%S.000Z)"
+  xcrun simctl status_bar "$udid" override --time "$clock" --batteryState charged --batteryLevel 100 \
     --wifiBars 3 >/dev/null 2>&1 || true
   # Every scene is a dark-mode scene. The in-app `.environment(\.colorScheme, .dark)` override
   # does NOT cross a presentation boundary — a `.sheet` gets its own environment and follows the
@@ -205,20 +210,15 @@ shoot_sim() {
   local dd owned=0
   if [ -n "${PF_SHOT_DERIVED_DATA:-}" ]; then dd="$PF_SHOT_DERIVED_DATA"; else dd="$(mktemp -d)"; owned=1; fi
   mkdir -p "$dd"
-  # tvOS-SIMULATOR trap (Xcode 26.6 and the 27 beta, local only so far): the build planner
-  # schedules the SwiftPM MACRO plugin targets that swiftui-navigation-transitions pulls in
-  # (OnceMacro/SwizzlingMacro/AssociationMacro) for the *tvOS* triple and never plans their
-  # swift-syntax dependencies at all — "unable to resolve module dependency: 'SwiftSyntax'".
-  # Device archives and iOS builds don't hit it (only the tvOS target links that package), and
-  # prebuilt-vs-source swift-syntax makes no difference. Until Xcode fixes the planner, the
-  # workaround is temporarily unlinking SwiftUINavigationTransitions from the tvOS target
-  # (HomeView's use is canImport-guarded — the push transition degrades to the crossfade).
+  # No -sdk: it applies to every target, so the macro plugins the tvOS app links would build for
+  # the simulator instead of this Mac. The destination alone picks the platform.
   # -skipMacroValidation: nobody is there to approve a package's macros in a headless build.
   xcodebuild -project Punktfunk.xcodeproj -scheme "$scheme" -configuration Debug \
-    -sdk "$sdk" -destination "id=$udid" -derivedDataPath "$dd" -skipMacroValidation \
+    -destination "id=$udid" -derivedDataPath "$dd" -skipMacroValidation \
     CODE_SIGNING_ALLOWED=NO build >/dev/null \
     || die "$prefix: xcodebuild failed"
-  local app; app="$(find "$dd/Build/Products" -maxdepth 2 -name '*.app' -type d | head -1)"
+  # A pinned root holds the app of every platform built there: look only at this one's.
+  local app; app="$(find "$dd/Build/Products/Debug-$sdk" -maxdepth 1 -name '*.app' -type d | head -1)"
   [ -n "$app" ] || die "$prefix: no .app built"
   if [ "$prefix" = ipad-13 ]; then
     # The iPad set is landscape and the simulator boots upright. An app that only asks for a
@@ -241,6 +241,8 @@ shoot_sim() {
       && envs+=("SIMCTL_CHILD_PUNKTFUNK_SHOT_HERO=$PUNKTFUNK_SHOT_HERO")
     [ -n "${PUNKTFUNK_SHOT_FPS:-}" ] \
       && envs+=("SIMCTL_CHILD_PUNKTFUNK_SHOT_FPS=$PUNKTFUNK_SHOT_FPS")
+    [ -n "${PUNKTFUNK_SHOT_ART:-}" ] \
+      && envs+=("SIMCTL_CHILD_PUNKTFUNK_SHOT_ART=$PUNKTFUNK_SHOT_ART")
     # In OUT, not mktemp: the simulator writes nothing to a file under /var/folders.
     local applog="$OUT/.$prefix-$scene.log"
     rm -f "$applog"

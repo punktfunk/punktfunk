@@ -27,7 +27,7 @@ final class BackgroundPolicyTests: XCTestCase {
 
     /// Before the stream nothing happens: a dial that lands in the background is decided then.
     func testNothingBeforeTheStream() {
-        let phases: [SessionPhase] = [.idle, .connecting, .awaitingTrust(fingerprint: Data([1]))]
+        let phases: [SessionPhase] = [.idle, .connecting, .awaitingTrust(HostPins(name: Data([1]), pq: nil))]
         for phase in phases {
             for keepAlive in [true, false] {
                 XCTAssertEqual(

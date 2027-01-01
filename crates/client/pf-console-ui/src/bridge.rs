@@ -3,6 +3,7 @@
 //! Android (JNI) and Apple (C ABI) both speak it, so Kotlin and Swift encode one contract. A
 //! push that answers a command carries the command's `req` verbatim.
 
+use crate::library::LibraryShared;
 use crate::screens::EditField;
 use crate::store::PresetEntry;
 use crate::{
@@ -12,6 +13,7 @@ use crate::{
 use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, SessionPhase};
 use pf_client_core::haptics::{self, Feel, Hands};
+use pf_client_core::library::ArtKind;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, PadBattery, PadInfo, PadLink};
 use pf_client_core::trust::{KnownHosts, Settings};
 use punktfunk_core::config::GamepadPref;
@@ -312,7 +314,7 @@ pub enum Event {
     Action(OverlayAction),
     Feel(Feel),
     Editing(bool),
-    /// The field an `Editing(true)` opens, raised just before it.
+    /// The field an `Editing(true)` opens for the host's own keyboard, raised just before it.
     EditField(crate::screens::EditField),
     /// What the console's focus now reads as. Raised only when it changes; the host hands it
     /// to the screen reader.
@@ -385,7 +387,7 @@ impl Published {
         let editing = console.editing();
         self.field(
             editing,
-            editing.then(|| console.edit_field()).flatten(),
+            editing.then(|| console.system_field()).flatten(),
             &mut emit,
         );
         let announce = console.focus_announcement();
@@ -429,7 +431,8 @@ pub enum MenuCode {
 }
 
 /// 0..3 move up/down/left/right, 4 confirm, 5 back, 6 secondary (Y), 7 tertiary (X),
-/// 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up, 12 ☰.
+/// 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up, 12 ☰, 13 ⧉,
+/// 14 page back (L2), 15 page forward (R2). A trigger's repeats are the caller's to send.
 pub fn menu_code(code: u8) -> Option<MenuCode> {
     Some(MenuCode::Menu(match code {
         0 => MenuEvent::Move(MenuDir::Up),
@@ -444,6 +447,9 @@ pub fn menu_code(code: u8) -> Option<MenuCode> {
         9 => MenuEvent::JumpForward,
         10 | 11 => return Some(MenuCode::Ok(code == 10)),
         12 => MenuEvent::Menu,
+        13 => MenuEvent::View,
+        14 => MenuEvent::PageBack,
+        15 => MenuEvent::PageForward,
         _ => return None,
     }))
 }
@@ -496,7 +502,8 @@ pub fn key_code(code: u8) -> Option<Key> {
 }
 
 /// 0 connecting, 1 streaming, 2 failed, 3 ended (an empty `message` is a clean end),
-/// 4 reconnecting, 6 awaiting the host operator's approval. 5 and 7 are retired: a refusal the
+/// 4 reconnecting, 6 awaiting the host operator's approval (`message` is the code the operator
+/// sees, empty where [`Push::DeviceCode`] brings it). 5 and 7 are retired: a refusal the
 /// host typed goes as [`Push::DialEnd`].
 pub fn phase_code(code: u8, message: &str) -> Option<SessionPhase<'_>> {
     Some(match code {
@@ -507,7 +514,7 @@ pub fn phase_code(code: u8, message: &str) -> Option<SessionPhase<'_>> {
             (!message.is_empty()).then(|| message.into()),
         )),
         4 => SessionPhase::Reconnecting(message),
-        6 => SessionPhase::AwaitingApproval,
+        6 => SessionPhase::AwaitingApproval(message),
         _ => return None,
     })
 }
@@ -584,6 +591,9 @@ pub enum Push {
     /// `{"req", "phase": PadSessionPhase | null}` under the `PadSession` command's `req`: the
     /// pad session moved on, or with `null` ended.
     PadSession = 27,
+    /// Any JSON: the stream under the console has its first picture. Saying it again changes
+    /// nothing.
+    FirstPicture = 28,
 }
 
 impl Push {
@@ -617,6 +627,7 @@ impl Push {
         Push::DialEnd,
         Push::SeatWake,
         Push::PadSession,
+        Push::FirstPicture,
     ];
 
     /// The kind a host's code names; `None` past the last.
@@ -757,8 +768,44 @@ pub fn apply_push(
             Some(phase) => console.advance_pad_session(&v.req, phase),
             None => console.end_pad_session(&v.req),
         }),
+        Push::FirstPicture => {
+            console.set_first_picture();
+            Some(())
+        }
     };
     applied.map(|()| Routed::Done)
+}
+
+/// The wide pictures and logos that pages have asked for since the last call, the most wanted
+/// first, as `[{"id", "kind"}]`; `None` when there are none. `kind` is the title's art field that
+/// serves it: `hero`, `header` or `logo`. The host answers each with [`push_picture`].
+pub fn picture_asks(library: &LibraryShared) -> Option<String> {
+    let asks: Vec<_> = (library.take_picture_asks().into_iter())
+        .filter_map(|(id, kind)| {
+            let field = picture_field(kind)?;
+            Some(serde_json::json!({ "id": id, "kind": field }))
+        })
+        .collect();
+    (!asks.is_empty()).then(|| serde_json::Value::from(asks).to_string())
+}
+
+/// The answer to one of [`picture_asks`]: the picture, encoded. Empty where there is none. A
+/// `kind` that names no art field is dropped.
+pub fn push_picture(library: &LibraryShared, id: &str, kind: &str, bytes: Vec<u8>) {
+    let kinds = [ArtKind::Wide, ArtKind::Header, ArtKind::Logo];
+    if let Some(kind) = (kinds.into_iter()).find(|k| picture_field(*k) == Some(kind)) {
+        library.push_picture(id, kind, Some(bytes).filter(|b| !b.is_empty()));
+    }
+}
+
+/// The art field a page's ask of `kind` is served by. A cover comes unasked.
+fn picture_field(kind: ArtKind) -> Option<&'static str> {
+    match kind {
+        ArtKind::Cover => None,
+        ArtKind::Wide => Some("hero"),
+        ArtKind::Header => Some("header"),
+        ArtKind::Logo => Some("logo"),
+    }
 }
 
 fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Option<T> {
@@ -794,6 +841,7 @@ pub fn slots_for_test(
         ("speed", json(c.speed().map(|s| s.phase))),
         ("notice", json(c.take_notice())),
         ("launch_refused", json(c.take_launch_refused())),
+        ("first_picture", json(c.take_first_picture())),
         ("device_code", json(c.take_device_code())),
         ("licenses", json(c.licenses().as_deref())),
         ("pad_test", json(c.take_pad_test())),
@@ -888,7 +936,7 @@ mod tests {
             (d.name.as_str(), d.code.as_deref()),
             ("Pixel", Some("K7Q-4M2"))
         );
-        assert_eq!(d.version, crate::VERSION);
+        assert_eq!(d.version, "9.8.7-ci65");
         let screen = |full, safe| Some(DeviceScreen { full, safe });
         assert_eq!(d.screen, screen((2400, 1080), (2320, 1080)));
         assert!(d.native_mode.is_none());
@@ -899,6 +947,7 @@ mod tests {
             serde_json::json!({"device_name": "TV", "gpu_cache_bytes": 0, "settings": {}});
         let d = device_of(bare.clone());
         assert!(d.av1_ok && d.code.is_none() && d.screen.is_none());
+        assert_eq!(d.version, crate::VERSION);
         assert!(!(d.tv || d.spatial || d.fallback_ui || d.system_keyboard || d.hides));
         assert!(!(d.pyrowave_ok || d.hdr_no_headroom));
         bare["screen"] = serde_json::json!([2400, 1080]);
@@ -1038,6 +1087,9 @@ mod tests {
                 "ok_down" => MenuCode::Ok(true),
                 "ok_up" => MenuCode::Ok(false),
                 "menu" => MenuCode::Menu(MenuEvent::Menu),
+                "view" => MenuCode::Menu(MenuEvent::View),
+                "page_back" => MenuCode::Menu(MenuEvent::PageBack),
+                "page_forward" => MenuCode::Menu(MenuEvent::PageForward),
                 _ => panic!("menu code {code} names {name}"),
             };
             assert_eq!(menu_code(code as u8), Some(want), "menu {code}");
@@ -1053,7 +1105,7 @@ mod tests {
                 ("failed", Some(SessionPhase::Ended(o))) => o == O::ConnectFailed(m()),
                 ("ended", Some(SessionPhase::Ended(o))) => o == O::Ended(Some(m())),
                 ("reconnecting", Some(SessionPhase::Reconnecting(msg))) => msg == "m",
-                ("awaiting_approval", Some(SessionPhase::AwaitingApproval)) => true,
+                ("awaiting_approval", Some(SessionPhase::AwaitingApproval(_))) => true,
                 ("retired", None) => true,
                 _ => panic!("phase code {code} names {name}"),
             };
@@ -1281,6 +1333,33 @@ mod tests {
         assert_eq!(push(sample.clone()), Some(PadSessionPhase::Live { leave }));
         let ended = serde_json::json!({"req": sample["req"], "phase": null});
         assert_eq!(push(ended), None);
+    }
+
+    /// Each ask leaves once, named by its art field. The answer comes back under that name: bytes,
+    /// or none for a picture the host does not have. An unknown name answers nothing.
+    #[test]
+    fn a_picture_ask_is_answered_under_its_art_field() {
+        use ArtKind::{Header, Logo, Wide};
+        let library = LibraryShared::default();
+        assert_eq!(picture_asks(&library), None, "no page yet");
+        let size = (1920.0, 1080.0);
+        let lacks = [Wide, Header, Logo].map(|kind| ("a".to_string(), kind, [size; 2]));
+        library.ask_pictures(lacks.to_vec());
+        let asks: serde_json::Value =
+            serde_json::from_str(&picture_asks(&library).unwrap()).unwrap();
+        let want =
+            ["hero", "header", "logo"].map(|kind| serde_json::json!({"id": "a", "kind": kind}));
+        assert_eq!(asks, serde_json::json!(want));
+        assert_eq!(picture_asks(&library), None, "taken once");
+        push_picture(&library, "a", "hero", b"wide".to_vec());
+        push_picture(&library, "a", "logo", Vec::new());
+        push_picture(&library, "a", "portrait", b"cover".to_vec());
+        push_picture(&library, "b", "hero", b"unasked".to_vec());
+        let bytes = |kind| library.take_picture("a", kind, size);
+        assert_eq!(bytes(Wide).flatten().as_deref(), Some(&b"wide"[..]));
+        assert_eq!(bytes(Logo), Some(None), "the host has none");
+        assert_eq!(bytes(Header), None, "still out");
+        assert_eq!(library.take_picture("b", Wide, size), None);
     }
 
     /// A failed dial reads as core's outcome: a known refusal by its reason, a token this build

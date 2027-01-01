@@ -539,6 +539,11 @@ let
           "PUNKTFUNK_HOST_BIN=/pf-stub/system-punktfunk-host/bin/punktfunk-host";
     }
     {
+      # The packaged unit names /usr/bin/punktfunk-host too.
+      name = "seats points a desk login's host at the system's host build";
+      ok = has seats "punktfunk-seat-desk@" "ExecStart=/pf-stub/system-punktfunk-host/bin/punktfunk-host serve";
+    }
+    {
       # The console turns the door on through the helper templates, which only this group starts.
       name = "seats put the host's users in punktfunk-update, and only with seats on";
       ok =

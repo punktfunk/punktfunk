@@ -1015,7 +1015,10 @@ impl fmt::Debug for AudioStream {
 }
 
 impl AudioStream {
-    fn as_ptr(&self) -> *mut ffi::AAudioStream {
+    /// [punktfunk vendored patch] Public so callers can bind `AAudioStream_*` entry points the
+    /// wrapper doesn't expose (here: `AAudioStream_isMMapUsed`). The pointer is valid for
+    /// `&self`'s lifetime; callers must not close or delete the stream through it.
+    pub fn as_ptr(&self) -> *mut ffi::AAudioStream {
         self.inner.as_ptr()
     }
 

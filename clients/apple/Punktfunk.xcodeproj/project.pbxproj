@@ -23,6 +23,8 @@
 		1A1000000000000000000014 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 1A1000000000000000000011 /* InfoPlist.xcstrings */; };
 		1A1000000000000000000015 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 1A1000000000000000000011 /* InfoPlist.xcstrings */; };
 		1A1000000000000000000016 /* AppShortcuts.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 1A1000000000000000000012 /* AppShortcuts.xcstrings */; };
+		F11E50000000000000000012 /* PunktfunkShared in Frameworks */ = {isa = PBXBuildFile; productRef = F11E50000000000000000013 /* PunktfunkShared */; };
+		F11E50000000000000000015 /* PunktfunkFilesExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F11E50000000000000000002 /* PunktfunkFilesExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -32,6 +34,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = E2955696300948B9009F939C;
 			remoteInfo = PunktfunkWidgetsExtension;
+		};
+		F11E50000000000000000017 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA000000000000000000000D /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F11E50000000000000000001;
+			remoteInfo = PunktfunkFilesExtension;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -43,6 +52,17 @@
 			dstSubfolderSpec = 13;
 			files = (
 				E29556A9300948BA009F939C /* PunktfunkWidgetsExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F11E50000000000000000014 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				F11E50000000000000000015 /* PunktfunkFilesExtension.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -60,6 +80,8 @@
 		1A1000000000000000000001 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; name = Localizable.xcstrings; path = Sources/PunktfunkShared/Generated/Localizable.xcstrings; sourceTree = "<group>"; };
 		1A1000000000000000000011 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; name = InfoPlist.xcstrings; path = Sources/PunktfunkShared/Generated/InfoPlist.xcstrings; sourceTree = "<group>"; };
 		1A1000000000000000000012 /* AppShortcuts.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; name = AppShortcuts.xcstrings; path = Sources/PunktfunkShared/Generated/AppShortcuts.xcstrings; sourceTree = "<group>"; };
+		F11E50000000000000000002 /* PunktfunkFilesExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PunktfunkFilesExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F11E50000000000000000003 /* PunktfunkFilesExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PunktfunkFilesExtension.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -69,6 +91,13 @@
 				Info.plist,
 			);
 			target = E2955696300948B9009F939C /* PunktfunkWidgetsExtension */;
+		};
+		F11E50000000000000000005 /* Exceptions for "PunktfunkFiles" folder in "PunktfunkFilesExtension" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = F11E50000000000000000001 /* PunktfunkFilesExtension */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -89,6 +118,14 @@
 				E29556AD300948BA009F939C /* Exceptions for "PunktfunkWidgets" folder in "PunktfunkWidgetsExtension" target */,
 			);
 			path = PunktfunkWidgets;
+			sourceTree = "<group>";
+		};
+		F11E50000000000000000004 /* PunktfunkFiles */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				F11E50000000000000000005 /* Exceptions for "PunktfunkFiles" folder in "PunktfunkFilesExtension" target */,
+			);
+			path = PunktfunkFiles;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -129,6 +166,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F11E50000000000000000007 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F11E50000000000000000012 /* PunktfunkShared in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -136,12 +181,14 @@
 			isa = PBXGroup;
 			children = (
 				E295577B30094CE5009F939C /* PunktfunkWidgetsExtension.entitlements */,
+				F11E50000000000000000003 /* PunktfunkFilesExtension.entitlements */,
 				1A1000000000000000000001 /* Localizable.xcstrings */,
 				1A1000000000000000000011 /* InfoPlist.xcstrings */,
 				1A1000000000000000000012 /* AppShortcuts.xcstrings */,
 				AA0000000000000000000002 /* App */,
 				AA0000000000000000000003 /* Sources/PunktfunkClient */,
 				E295569D300948B9009F939C /* PunktfunkWidgets */,
+				F11E50000000000000000004 /* PunktfunkFiles */,
 				E2955698300948B9009F939C /* Frameworks */,
 				AA0000000000000000000008 /* Products */,
 			);
@@ -154,6 +201,7 @@
 				BB0000000000000000000001 /* Punktfunk-iOS.app */,
 				CC0000000000000000000001 /* Punktfunk-tvOS.app */,
 				E2955697300948B9009F939C /* PunktfunkWidgetsExtension.appex */,
+				F11E50000000000000000002 /* PunktfunkFilesExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -177,10 +225,12 @@
 				AA000000000000000000000B /* Sources */,
 				AA0000000000000000000004 /* Frameworks */,
 				AA000000000000000000000C /* Resources */,
+				F11E50000000000000000014 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				F11E50000000000000000016 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AA0000000000000000000002 /* App */,
@@ -268,6 +318,29 @@
 			productReference = E2955697300948B9009F939C /* PunktfunkWidgetsExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		F11E50000000000000000001 /* PunktfunkFilesExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F11E50000000000000000009 /* Build configuration list for PBXNativeTarget "PunktfunkFilesExtension" */;
+			buildPhases = (
+				F11E50000000000000000006 /* Sources */,
+				F11E50000000000000000007 /* Frameworks */,
+				F11E50000000000000000008 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				F11E50000000000000000004 /* PunktfunkFiles */,
+			);
+			name = PunktfunkFilesExtension;
+			packageProductDependencies = (
+				F11E50000000000000000013 /* PunktfunkShared */,
+			);
+			productName = PunktfunkFilesExtension;
+			productReference = F11E50000000000000000002 /* PunktfunkFilesExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -282,6 +355,9 @@
 						CreatedOnToolsVersion = 26.0;
 					};
 					E2955696300948B9009F939C = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					F11E50000000000000000001 = {
 						CreatedOnToolsVersion = 27.0;
 					};
 				};
@@ -307,6 +383,7 @@
 				BB0000000000000000000009 /* Punktfunk-iOS */,
 				CC0000000000000000000009 /* Punktfunk-tvOS */,
 				E2955696300948B9009F939C /* PunktfunkWidgetsExtension */,
+				F11E50000000000000000001 /* PunktfunkFilesExtension */,
 			);
 		};
 /* End PBXProject section */
@@ -348,6 +425,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F11E50000000000000000008 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -379,6 +463,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F11E50000000000000000006 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -387,6 +478,11 @@
 			platformFilter = ios;
 			target = E2955696300948B9009F939C /* PunktfunkWidgetsExtension */;
 			targetProxy = E29556A7300948BA009F939C /* PBXContainerItemProxy */;
+		};
+		F11E50000000000000000016 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F11E50000000000000000001 /* PunktfunkFilesExtension */;
+			targetProxy = F11E50000000000000000017 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -593,6 +689,8 @@
 				INFOPLIST_KEY_GCSupportsControllerUserInteraction = YES;
 				INFOPLIST_KEY_GCSupportsGameMode = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
+				"INFOPLIST_KEY_NSAccessoryTrackingUsageDescription[sdk=xros*]" = "Punktfunk sends the position and movement of your controllers to your host, so your hands move in VR games.";
+				"INFOPLIST_KEY_NSAccessoryTrackingUsageDescription[sdk=xrsimulator*]" = "Punktfunk sends the position and movement of your controllers to your host, so your hands move in VR games.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Face ID opens your own account on a host without its password.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Punktfunk connects directly to your Punktfunk host on the local network to stream video, audio, and input.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Your microphone is streamed to the connected Punktfunk host, where it appears as a virtual microphone.";
@@ -640,6 +738,8 @@
 				INFOPLIST_KEY_GCSupportsControllerUserInteraction = YES;
 				INFOPLIST_KEY_GCSupportsGameMode = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
+				"INFOPLIST_KEY_NSAccessoryTrackingUsageDescription[sdk=xros*]" = "Punktfunk sends the position and movement of your controllers to your host, so your hands move in VR games.";
+				"INFOPLIST_KEY_NSAccessoryTrackingUsageDescription[sdk=xrsimulator*]" = "Punktfunk sends the position and movement of your controllers to your host, so your hands move in VR games.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Face ID opens your own account on a host without its password.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Punktfunk connects directly to your Punktfunk host on the local network to stream video, audio, and input.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Your microphone is streamed to the connected Punktfunk host, where it appears as a virtual microphone.";
@@ -819,6 +919,63 @@
 			};
 			name = Release;
 		};
+		F11E50000000000000000010 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = PunktfunkFilesExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = F4H37KF6WC;
+				ENABLE_DEBUG_DYLIB = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PunktfunkFiles/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Punktfunk;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.9.1;
+				PRODUCT_BUNDLE_IDENTIFIER = io.unom.punktfunk.files;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		F11E50000000000000000011 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = PunktfunkFilesExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = F4H37KF6WC;
+				ENABLE_DEBUG_DYLIB = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PunktfunkFiles/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Punktfunk;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.9.1;
+				PRODUCT_BUNDLE_IDENTIFIER = io.unom.punktfunk.files;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -867,6 +1024,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		F11E50000000000000000009 /* Build configuration list for PBXNativeTarget "PunktfunkFilesExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F11E50000000000000000010 /* Debug */,
+				F11E50000000000000000011 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -906,6 +1072,10 @@
 			productName = SwiftUINavigationTransitions;
 		};
 		E2CAFE000000000000000002 /* PunktfunkShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PunktfunkShared;
+		};
+		F11E50000000000000000013 /* PunktfunkShared */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = PunktfunkShared;
 		};

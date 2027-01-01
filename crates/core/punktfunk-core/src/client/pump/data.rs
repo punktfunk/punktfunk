@@ -6,13 +6,12 @@
 //! [`FLAG_PROBE`] filler never enters the decoder. The ABR window is
 //! assembled by [`crate::abr::feed::Feed`]: [`abr_feed`] reads what it hears
 //! and sends what it asks for. Toward a host that decides the rate there is no such feed, and
-//! [`loss_window`] counts the loss alone. [`recovery_asks`] asks for what a short frame lost.
+//! [`LossWindow`](crate::client::LossWindow) counts the loss alone. [`recovery_asks`] asks for what a short frame lost.
 
 use super::super::*;
 use super::*;
 
 mod abr_feed;
-mod loss_window;
 mod recovery_asks;
 
 /// Data-plane pump on a blocking thread. A lagging embedder's standing backlog
@@ -85,6 +84,9 @@ const ARMED_WAIT: Duration = Duration::from_millis(1);
 /// arming a timer ([`ClientShared::wake_pump`]). What comes due meanwhile on the pump's own
 /// clock is the 750 ms report window and the 100 ms socket sample.
 const IDLE_WAIT: Duration = Duration::from_millis(8);
+/// The wait while the host sends no video: nothing is timed then, and the end of the pause wakes
+/// the pump.
+const PAUSED_WAIT: Duration = Duration::from_millis(100);
 
 /// What one pump run carries from iteration to iteration.
 struct PumpLoop {
@@ -92,7 +94,7 @@ struct PumpLoop {
     /// the host decides the rate: no controller, no ramp and no ask exist then.
     feed: Option<crate::abr::feed::Feed>,
     /// What closes the report windows without a feed.
-    loss: loss_window::LossWindow,
+    loss: LossWindow,
     jump: JumpToLive,
     /// Loss-free OWD elevation the jump detectors tolerate (< QUEUE_HIGH,
     /// < FLUSH_LATENCY). Otherwise it reads as permanent extra latency.
@@ -108,6 +110,8 @@ struct PumpLoop {
     /// That keyframe has not arrived: the decoder holds none of the pictures the frames
     /// before it reference, and a hardware decoder fed one can die.
     awaiting_idr: bool,
+    /// The host was asked for no video, and not yet for more ([`DataPump::follow_pause`]).
+    paused: bool,
     /// Epoch of the last frame handed on; a new one may move the mode ([`super::anchor`]).
     last_epoch: Option<u8>,
     /// When the socket's drop count was last read.
@@ -216,9 +220,12 @@ impl DataPump {
             if let Some(memory) = self.shared.au_memory.lock().unwrap().take() {
                 self.session.set_au_memory(memory);
             }
+            self.follow_pause(&mut lp);
             self.session.set_partial_hold(self.shared.frames.held());
             let polled = self.session.poll_frame();
-            self.ask_for_short_tails();
+            if !lp.paused {
+                self.ask_for_short_tails();
+            }
             for arrival in self.session.take_arrivals() {
                 self.shared.report(Entry::Frame(arrival));
             }
@@ -227,6 +234,19 @@ impl DataPump {
             }
             let now = Instant::now();
             self.shared.report_overdue(now);
+            if lp.paused {
+                // What still comes left before the host heard of the pause.
+                match polled {
+                    Ok(_) => {}
+                    Err(PunktfunkError::NoFrame) => {
+                        if self.session.wait_packets(PAUSED_WAIT).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+                continue;
+            }
             let resend = self.shared.feedback.lock().unwrap().resend(now);
             if let Some(fb) = resend {
                 self.shared.send_feedback(&fb);
@@ -279,11 +299,48 @@ impl DataPump {
         self.shared.screens.close();
     }
 
+    /// Follow the embedder's wish for no video ([`NativeClient::set_video_paused`]): tell the
+    /// host once per change, and turn what this side keeps of the video with it. A full control
+    /// queue leaves both for the next pass.
+    ///
+    /// A pause drops every queued frame. Afterwards the decoder starts on a keyframe, as after a
+    /// late start, and nothing before that keyframe counts as lost. A host that decides the rate
+    /// sends an opening train first, so a train is measured again.
+    fn follow_pause(&mut self, lp: &mut PumpLoop) {
+        let want = self.shared.video_paused.load(Ordering::Acquire);
+        if want == lp.paused
+            || self
+                .ctrl_tx
+                .try_send(CtrlRequest::VideoPause(want))
+                .is_err()
+        {
+            return;
+        }
+        lp.paused = want;
+        lp.rx_gap.restart();
+        lp.jump.idle();
+        if let Some(demux) = self.shared.demux.lock().unwrap().as_ref() {
+            demux.expect_quiet(want);
+        }
+        if want {
+            self.shared.frames.clear();
+            self.held.clear();
+            self.held_since = None;
+            self.partial_wait.clear();
+        } else {
+            lp.awaiting_idr = self.negotiated_codec != crate::quic::Codec::PyroWave;
+            lp.last_index = None;
+            self.shared.recovery.lock().unwrap().restart();
+            self.session.set_measure_train(self.shared.host_decides());
+        }
+        tracing::info!(paused = want, "video pause");
+    }
+
     /// What the loop starts from: a feed only where this client decides the rate.
     fn start_loop(&self) -> PumpLoop {
         PumpLoop {
             feed: (!self.shared.host_decides()).then(|| self.feed(Instant::now())),
-            loss: loss_window::LossWindow::new(Instant::now()),
+            loss: LossWindow::new(Instant::now()),
             jump: JumpToLive::new(),
             standing_lat: StandingLatency::new(),
             rx_gap: super::rx_gap::RxGap::new(Instant::now()),
@@ -291,6 +348,7 @@ impl DataPump {
             last_index: None,
             unconsumed_aus: 0,
             awaiting_idr: false,
+            paused: false,
             last_epoch: None,
             sock_read: Instant::now(),
             perf: std::env::var("PUNKTFUNK_PERF")
@@ -376,6 +434,7 @@ impl DataPump {
         // detector are per-AU; parts would bias OWD low and reset the staleness run.
         let is_au = frame.complete;
         if is_au {
+            self.shared.frame_arrived.store(true, Ordering::Relaxed);
             self.on_anchors = frame.flags & crate::packet::USER_FLAG_RECOVERY_ANCHOR != 0;
             // Repeats are the host's idle keepalive, not new content.
             if let Some(feed) = &mut lp.feed {
@@ -386,7 +445,7 @@ impl DataPump {
                 perf.note_au(Instant::now());
             }
         }
-        // No decoder yet (a console launch hold delays it up to 15 s). Hold the
+        // No decoder yet (a console launch hold keeps it away). Hold the
         // opening GOP so a prompt decoder starts on the stream's own IDR; past
         // PREROLL_AUS drop it, ask for one keyframe once something pops and hand
         // on nothing before it. A queue nobody drains is not link distress, so
@@ -412,6 +471,10 @@ impl DataPump {
         }
         if lp.awaiting_idr {
             if frame.flags & u32::from(crate::packet::FLAG_SOF) == 0 {
+                // No ask is open: the keyframe was lost, or the ask for it was.
+                if !self.shared.feedback.lock().unwrap().asking() {
+                    self.shared.ask_starved_keyframe();
+                }
                 lp.jump.idle();
                 return;
             }
@@ -770,6 +833,61 @@ mod tests {
         }
     }
 
+    /// Two wired ends are no measured link: this client's own controller reports the floor.
+    #[test]
+    fn two_known_ports_leave_the_link_unmeasured() {
+        let (_host_tp, session) = idle_client_session(0);
+        let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
+        let port = crate::quic::LinkFacts {
+            kind: crate::transport::IFACE_KIND_ETHERNET,
+            mbps: 1_000,
+        };
+        *shared.client_link.lock().unwrap() = port;
+        let mut host = shared.host_link.lock().unwrap();
+        (host.iface_kind, host.link_mbps) = (port.kind, port.mbps);
+        drop(host);
+        let (mut pump, _ctrl, _fb) = test_pump(session, shared, crate::quic::Codec::H265);
+        let mut lp = pump.start_loop();
+        let (_, tick) = pump.feed_driver(&mut lp, 0);
+        let told = tick.actions.iter().find_map(|a| match a {
+            crate::abr::Action::LinkRate(kbps) => Some(*kbps),
+            _ => None,
+        });
+        assert_eq!(told, Some(800_000));
+    }
+
+    /// An Automatic session that opened above 70 % of this device's own wired port steps down
+    /// to it. A radio's rate and an unknown port bound nothing.
+    #[test]
+    fn automatic_keeps_under_this_devices_own_wired_port() {
+        use crate::transport::{IFACE_KIND_ETHERNET, IFACE_KIND_OTHER, IFACE_KIND_WIFI};
+        let asked = |kind, mbps| {
+            let (_host_tp, session) = idle_client_session(0);
+            let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
+            *shared.client_link.lock().unwrap() = crate::quic::LinkFacts { kind, mbps };
+            let (mut pump, _ctrl, _fb) = test_pump(session, shared, crate::quic::Codec::H265);
+            (pump.bitrate_kbps, pump.resolved_bitrate_kbps) = (0, 90_000);
+            let base = Instant::now();
+            let mut driver = pump.feed(base).driver;
+            let mut st = crate::stats::Stats::default();
+            (0..3_000u64).find_map(|ms| {
+                st.packets_received += 1;
+                st.bytes_received += 1_400;
+                driver.on_stats(&st);
+                let tick = driver.tick(base + Duration::from_millis(ms));
+                tick.actions.into_iter().find_map(|a| match a {
+                    crate::abr::Action::SetBitrate(kbps) => Some(kbps),
+                    _ => None,
+                })
+            })
+        };
+        assert_eq!(asked(IFACE_KIND_ETHERNET, 100), Some(70_000));
+        assert_eq!(asked(IFACE_KIND_ETHERNET, 1_000), None);
+        assert_eq!(asked(IFACE_KIND_ETHERNET, 0), None);
+        assert_eq!(asked(IFACE_KIND_WIFI, 100), None);
+        assert_eq!(asked(IFACE_KIND_OTHER, 100), None);
+    }
+
     /// An idle pump takes the long wait; each timer it serves keeps the 1 ms one. Not built
     /// here: a ramp and a parked partial, which need a ramping host and a lossy frame.
     #[test]
@@ -878,6 +996,103 @@ mod tests {
             assert_eq!(f.epoch, epoch);
             assert!(shared.anchor.lock().unwrap().ready(epoch), "epoch {epoch}");
         }
+        shared.shutdown.store(true, Ordering::SeqCst);
+        pump_thread.join().unwrap();
+    }
+
+    /// The next control request, skipping none: the pump sends no other here.
+    fn next_ctrl(rx: &mut tokio::sync::mpsc::Receiver<CtrlRequest>) -> CtrlRequest {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match rx.try_recv() {
+                Ok(req) => return req,
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(1)),
+                Err(_) => panic!("no control request"),
+            }
+        }
+    }
+
+    /// A pause tells the host once, drops what still comes, and neither reports nor asks for
+    /// anything while no video is due. After it a train is measured again, and the decoder's
+    /// first frame is a keyframe: a delta frame ahead of it is dropped and asks for one, and the
+    /// frames the pause skipped are not lost.
+    #[test]
+    fn a_pause_is_silent_and_ends_on_a_keyframe() {
+        use crate::packet::{FLAG_PIC, FLAG_SOF};
+        use crate::quic::v2::dgram::{self, Dgram};
+        use crate::quic::v2::registry::{FEATURE_FRAME_REPORT, FEATURE_HOST_DECIDES};
+        let origin = crate::quic::wall_clock_ns();
+        let (host_tp, mut session) = idle_client_session(origin);
+        session.set_note_arrivals(true);
+        let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
+        {
+            let mut caps = shared.host_caps.lock().unwrap();
+            caps.features = caps.features.with(FEATURE_FRAME_REPORT);
+            caps.features = caps.features.with(FEATURE_HOST_DECIDES);
+        }
+        let (tx, trains) = std::sync::mpsc::channel();
+        let _ = shared.frame_report_tx.set(Box::new(move |datagram| {
+            let Some(Dgram::FrameReport(p)) = dgram::decode(&datagram) else {
+                panic!("not a report")
+            };
+            let entries = crate::quic::v2::report::decode(p).unwrap();
+            if entries.iter().any(|e| matches!(e, Entry::Train(_))) {
+                let _ = tx.send(());
+            }
+        }));
+        let _ = shared.frames.pop(Duration::ZERO); // a decoder is attached
+        let (pump, mut ctrl, fb) = test_pump(session, shared.clone(), crate::quic::Codec::H265);
+        let pump_thread = std::thread::spawn(move || pump.run());
+        let mut host = Session::new(
+            loopback_config(crate::config::Role::Host),
+            loopback_media(origin),
+            Box::new(host_tp),
+        )
+        .unwrap();
+        let send = |host: &mut Session, flags: u8| {
+            let pts = crate::quic::wall_clock_ns();
+            host.submit_frame(&[9u8; 512], pts, flags.into()).unwrap();
+        };
+        let (idr, p) = (FLAG_PIC | FLAG_SOF, FLAG_PIC);
+        let (soon, never) = (Duration::from_secs(5), Duration::from_millis(100));
+        send(&mut host, idr);
+        assert!(matches!(shared.frames.pop(soon), FramePop::Frame(_)));
+
+        shared.video_paused.store(true, Ordering::Release);
+        let told = next_ctrl(&mut ctrl);
+        assert!(matches!(told, CtrlRequest::VideoPause(true)));
+        for _ in 0..3 {
+            send(&mut host, p);
+        }
+        assert!(matches!(shared.frames.pop(never), FramePop::Timeout));
+        while fb.try_recv().is_ok() {}
+        std::thread::sleep(2 * crate::abr::WINDOW);
+        assert!(fb.try_recv().is_err(), "no window and no ask in a pause");
+
+        shared.video_paused.store(false, Ordering::Release);
+        let told = next_ctrl(&mut ctrl);
+        assert!(matches!(told, CtrlRequest::VideoPause(false)));
+        std::thread::sleep(never);
+        host.submit_train(crate::quic::wall_clock_ns()).unwrap();
+        assert!(trains.recv_timeout(soon).is_ok(), "a second train");
+        send(&mut host, p);
+        assert!(matches!(shared.frames.pop(never), FramePop::Timeout));
+        let asked = std::iter::from_fn(|| fb.recv_timeout(soon).ok()).find(|f| f.ask != 0);
+        assert!(asked.is_some_and(|f| f.keyframe), "asked by the delta");
+        send(&mut host, idr);
+        let FramePop::Frame(f) = shared.frames.pop(soon) else {
+            panic!("no frame after the pause");
+        };
+        assert_ne!(f.flags & u32::from(FLAG_SOF), 0);
+        let arrived = crate::client::RecoveryEvent::Arrived {
+            index: f.frame_index,
+            complete: true,
+            decode_order: 1,
+        };
+        let step = shared.recovery_step(arrived, true);
+        assert_eq!((step.gap, step.hold), (0, false), "the pause lost nothing");
+        assert!(ctrl.try_recv().is_err(), "told once per change");
+
         shared.shutdown.store(true, Ordering::SeqCst);
         pump_thread.join().unwrap();
     }
@@ -995,11 +1210,13 @@ mod tests {
             }
         };
         let (idr, p) = (FLAG_PIC | FLAG_SOF, FLAG_PIC);
+        assert!(!shared.frame_arrived.load(Ordering::Relaxed));
         send(idr);
         for _ in 0..super::super::frame_channel::PREROLL_AUS + 4 {
             send(p);
         }
         std::thread::sleep(Duration::from_millis(200));
+        assert!(shared.frame_arrived.load(Ordering::Relaxed));
         // The decoder attaches with the opening GOP already dropped.
         assert!(matches!(
             shared.frames.pop(Duration::ZERO),
@@ -1442,6 +1659,7 @@ mod tests {
                 shared: Arc::new(ClientShared::new(mode)),
                 events: pump.events_tx.clone(),
                 clip_event_tx: planes.clip_event,
+                file_event_tx: planes.file_event,
                 cursor_shape_tx: planes.cursor_shape,
                 access_tx: planes.access,
                 follows_caps: false,

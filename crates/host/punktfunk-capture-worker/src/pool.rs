@@ -208,8 +208,8 @@ impl FrameSource for Pool {
         self.event.as_raw_handle()
     }
 
-    fn has_full(&self) -> bool {
-        !lock(&self.state).full.is_empty()
+    fn queued(&self) -> usize {
+        lock(&self.state).full.len()
     }
 
     fn drop_one(&self) -> u64 {

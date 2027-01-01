@@ -44,7 +44,7 @@ when the client asks for lossless audio, and the client's microphone comes back.
 
 | | Linux | Windows | macOS |
 |---|---|---|---|
-| Virtual display | The compositor's own: KWin, Mutter, Hyprland, niri, Umbriel, mango, wlroots, gamescope | The `pf-vdisplay` IddCx driver | `CGVirtualDisplay` where macOS has it, else a mirror of the main display |
+| Virtual display | The compositor's own: KWin, Mutter, Hyprland, niri, Umbriel, mango, Aqueous, wlroots, gamescope | The `pf-vdisplay` IddCx driver | `CGVirtualDisplay` where macOS has it, else a mirror of the main display |
 | Capture | dmabufs over `ext-image-copy-capture-v1`, else PipeWire | The driver pushes frames; Windows Graphics Capture for a mirrored or shared screen | ScreenCaptureKit |
 | Encode | NVENC, Vulkan Video, VAAPI, PyroWave, software openh264 | NVENC, AMF, QSV, Media Foundation, PyroWave, inside the driver's process (the capture worker's for a mirrored screen) | VideoToolbox |
 | Input | A uinput mouse, plus libei, KWin fake input, or the wlroots virtual pointer and keyboard; controllers over uinput, uhid or USB/IP | A UMDF HID mouse and keyboard, `SendInput` for text; UMDF controllers | CoreGraphics events; controllers as `IOHIDUserDevice` |

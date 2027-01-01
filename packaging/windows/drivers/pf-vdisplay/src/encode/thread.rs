@@ -235,6 +235,8 @@ fn run(stop: HANDLE, ctx: ThreadCtx, live: Arc<AtomicBool>, left: Sender<()>) {
     // declines before it ever accepts one still reads back as the rate that is encoding.
     let opened_kbps = reply.applied_bitrate_kbps;
     section.store_u32(offset_of!(AuHeader, applied_bitrate_kbps), opened_kbps);
+    let min_qp = au::min_qp_word(enc.min_qp());
+    section.store_u32(offset_of!(AuHeader, min_qp), min_qp);
     // The host counts a first frame by this sequence moving, and a queued frame is one.
     if let Some(seq) = first {
         section.store_u64(offset_of!(AuHeader, source_seq), seq);

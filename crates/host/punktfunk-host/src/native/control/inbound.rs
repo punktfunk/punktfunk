@@ -17,6 +17,8 @@ impl ControlTask {
             self.on_pad_identity(id)
         } else if let Ok(req) = decode::<v2msg::Screens>(ty, &body) {
             self.on_screens(req)
+        } else if let Ok(req) = decode::<v2msg::VideoPause>(ty, &body) {
+            self.on_video_pause(req)
         } else if let Ok(req) = decode::<SetBitrate>(ty, &body) {
             self.on_set_bitrate(req).await
         } else if let Ok(ack) = decode::<punktfunk_core::quic::ShardPayloadAck>(ty, &body) {
@@ -31,6 +33,10 @@ impl ControlTask {
             self.on_clip_control(ctl).await
         } else if let Ok(offer) = decode::<ClipOffer>(ty, &body) {
             self.on_clip_offer(offer)
+        } else if let Ok(ask) = decode::<punktfunk_core::quic::DragAsk>(ty, &body) {
+            self.on_drag_ask(ask).await
+        } else if let Ok(end) = decode::<punktfunk_core::quic::DragEnd>(ty, &body) {
+            self.on_drag_end(end).await
         } else if punktfunk_core::quic::v2::dgram::RetiredFeedback::reads(ty) {
             self.on_retired_feedback(ty, &body)
         } else {
@@ -40,7 +46,11 @@ impl ControlTask {
     }
 
     /// A key edge off the control stream, into the datagram plane's queue ([`offer_edge`]).
+    /// A button's release first settles an open ask about a drag.
     async fn on_input_edge(&mut self, ev: InputEvent) -> Step {
+        if ev.kind == InputKind::MouseButtonUp {
+            self.on_drag_release().await?;
+        }
         let task = &self.task;
         offer_edge(
             ev,
@@ -154,7 +164,7 @@ impl ControlTask {
         let too_soon = self
             .last_accepted_switch
             .is_some_and(|t| now.duration_since(t) < MIN_SWITCH_INTERVAL);
-        let (resizes, exact) = self.task.gates.on(self.compositor);
+        let (resizes, exact) = self.task.gates.on(self.compositor, self.mode_fixed);
         let req = Reconfigure {
             mode: crate::native::handshake::deliverable_rate(req.mode, exact),
             ..req
@@ -181,7 +191,7 @@ impl ControlTask {
         self.send(&ack).await?;
         if let Some(asked) = accepted {
             let sizes = crate::native::wiring::SizesOnGlass {
-                picture: req.display_mm.held(),
+                picture: (req.display_mm.held()).map(|mm| self.task.conn.picture_mm(mm)),
                 monitor: req.monitor_mm.held(),
             };
             if sizes != Default::default() {
@@ -216,6 +226,19 @@ impl ControlTask {
         {
             tracing::debug!("screens ask ignored: this session has no screen set");
         }
+        Ok(())
+    }
+
+    /// The client shows no video, or shows it again. The loop of each screen follows it
+    /// ([`Pause`](crate::native::wiring::Pause)). Ignored in a session that did not agree on the
+    /// feature, such as a headset's.
+    fn on_video_pause(&mut self, req: v2msg::VideoPause) -> Step {
+        if !self.task.takes_pause {
+            tracing::debug!(paused = req.paused, "video pause ignored: not agreed");
+            return Ok(());
+        }
+        tracing::info!(paused = req.paused, "client video pause");
+        self.task.shared.screens.pause.set(req.paused);
         Ok(())
     }
 
@@ -379,7 +402,7 @@ impl ControlTask {
             & punktfunk_core::quic::GRANT_CLIPBOARD
             != 0;
         let (enabled, resolved_policy, reason) = resolve_clip_control(
-            pf_clipboard::policy(),
+            session_clip_policy(pf_clipboard::policy(), self.task.conn.is_web()),
             granted,
             *self.task.clip.available.borrow(),
             ctl,
@@ -389,7 +412,8 @@ impl ControlTask {
         // nothing to drop, and the next one still gets that copy. Inert handle: a dropped send
         // is fine.
         if reason != punktfunk_core::quic::CLIP_REASON_BACKEND_UNAVAILABLE {
-            let files = ctl.flags & punktfunk_core::quic::CLIP_FLAG_FILES != 0;
+            let files = resolved_policy & punktfunk_core::quic::CLIP_POLICY_FILES != 0
+                && ctl.flags & punktfunk_core::quic::CLIP_FLAG_FILES != 0;
             let clip = &self.task.clip.cmd_tx;
             let _ = clip.send(ClipCoordCmd::WantsFiles(files));
             let _ = clip.send(ClipCoordCmd::SetEnabled(enabled));
@@ -675,7 +699,7 @@ pub(crate) mod tests {
             row("a fraction where the display runs one stays", viewed, req(exact, None),
                 (true, true), Some((exact, Some((1920, 1080)))), (exact, Some((1920, 1080))),
                 Wanted),
-            row("no live reconfigure (gamescope, a mirror, a held join): refused, nothing held \
+            row("no live reconfigure (a fixed gamescope, a mirror, a held join): refused, nothing held \
                  moves", viewed, req(uhd120, None), (false, false), None, viewed, Wanted),
             row("a size no encoder takes: refused", viewed, req(mode(3841, 2160, 60), None), on,
                 None, viewed, Wanted),

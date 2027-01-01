@@ -87,7 +87,7 @@ ndk = { version = "0.9", features = ["media", "audio", "nativewindow", "api-leve
 # creates no import. Reaching it needs the codec's raw pointer, which is why the workspace pins
 # `ndk` to the vendored copy whose patch set makes `MediaCodec::as_ptr` public (vendor/ndk, wired
 # in the root Cargo.toml).
-ndk-sys = { version = "0.6", features = ["media"] }
+ndk-sys = { version = "0.6", features = ["audio", "media"] }
 # setpriority/gettid to raise the decode thread toward URGENT_DISPLAY (see decode::boost_thread_priority).
 libc = "0.2"
 # Tier-A pad audio (WP9). Android's audio framework denylists the DualSense's output by VID/PID,
@@ -116,7 +116,9 @@ usbfs-iso = { git = "https://github.com/unom-io/usbfs-iso", rev = "cb838399ad63c
 # multi-minute source build, and every ABI's log must show `DOWNLOAD AND INSTALL SUCCEEDED`.
 # (Continues the `cfg(target_os = "android")` table above — TOML allows a table header once.)
 pf-console-ui = { path = "../../../crates/client/pf-console-ui", default-features = false }
-pf-client-core = { path = "../../../crates/client/pf-client-core", default-features = false }
+pf-client-core = { path = "../../../crates/client/pf-client-core", default-features = false, features = [
+    "menu-sounds",
+] }
 # AV1 render_size off each keyframe (`decode/async_loop.rs`): MediaCodec may show the coded rows.
 pf-bitstream = { path = "../../../crates/codec/pf-bitstream" }
 pf-client-video = { path = "../../../crates/client/pf-client-video", default-features = false, features = [

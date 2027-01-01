@@ -50,11 +50,13 @@ pub(crate) fn register_all(reg: &Diagnostics, door: bool) {
     device(ids::PAD_AUDIO, pad_audio);
     device(ids::PAD_DRIVER, pad_driver);
     device(ids::ENCODER_SHARING, encoder_sharing);
+    device(ids::OUTGOING_PACKETS, outgoing_packets);
     device(ids::GPU_FIRMWARE, gpu_firmware);
     device(ids::SESSION_GPU, session_gpu);
     device(ids::SCREEN_RECORDING, screen_recording);
     device(ids::INPUT_CONTROL, input_control);
     device(ids::VIRTUAL_CONTROLLERS, virtual_controllers);
+    reg.register(local_network);
     let no_plugins = (
         "diag_plugin_sandbox_door_summary",
         "Plugins run in your own session, which isn't running right now.",
@@ -608,6 +610,94 @@ fn encoder_sharing() -> HostCheck {
     )
 }
 
+/// Turns the throttle [`network_throttled`] reads off. Windows applies it at the next start.
+const THROTTLE_OFF: &str = r#"reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" /v NetworkThrottlingIndex /t REG_DWORD /d 0xffffffff /f"#;
+
+/// Whether Windows took what the streams sent. The throttle is on in every stock Windows and
+/// most hosts stream fine with it, so only packets Windows really refused make this warn.
+fn outgoing_packets() -> HostCheck {
+    if cfg!(windows) {
+        return outgoing_packets_verdict(crate::send_pacing::most_refused(), network_throttled());
+    }
+    HostCheck::inapplicable(ids::OUTGOING_PACKETS, "This check runs only on Windows.").worded(
+        "diag_pad_audio_na_windows_only",
+        None,
+        None,
+    )
+}
+
+/// Whether Windows slows network traffic down while sound or video plays. `0xffffffff` is off;
+/// no value means the default, which is on.
+#[cfg(windows)]
+fn network_throttled() -> bool {
+    use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile")
+        .and_then(|k| k.get_value::<u32, _>("NetworkThrottlingIndex"))
+        .map_or(true, |index| index != u32::MAX)
+}
+
+#[cfg(not(windows))]
+fn network_throttled() -> bool {
+    false
+}
+
+/// `refused` is the most packets one stream lost to Windows' send queue, `throttled` whether the
+/// throttle is on.
+fn outgoing_packets_verdict(refused: u64, throttled: bool) -> HostCheck {
+    let id = ids::OUTGOING_PACKETS;
+    if refused < crate::send_pacing::REFUSED_WARN {
+        return HostCheck::ok(id, "Windows sends the streams without trouble.").worded(
+            "diag_outgoing_packets_ok_summary",
+            None,
+            None,
+        );
+    }
+    let (text, remedy_id, command) = if throttled {
+        (
+            "Windows slows network traffic down while sound plays, which can cause this. Turn that \
+             off with this command as administrator, then restart the host computer.",
+            "diag_outgoing_packets_throttle_remedy",
+            Some(THROTTLE_OFF.to_string()),
+        )
+    } else {
+        (
+            "Update the network adapter's driver. If that doesn't help, lower the bitrate in the \
+             app.",
+            "diag_outgoing_packets_driver_remedy",
+            None,
+        )
+    };
+    HostCheck::problem(
+        id,
+        CheckStatus::Warn,
+        Severity::Warning,
+        "Windows refused to send part of a stream",
+        "Some of the picture never left the host computer, so the stream stuttered.",
+    )
+    .with_remedy(Remedy {
+        text: text.to_string(),
+        command,
+        relogin_required: false,
+    })
+    .worded(
+        "diag_outgoing_packets_summary",
+        Some("diag_outgoing_packets_impact"),
+        Some(remedy_id),
+    )
+}
+
+/// Show the `outgoing_packets` warning the moment a stream crosses its limit, and leave what a
+/// report needs in the log.
+pub(crate) fn push_outgoing_packets() {
+    tracing::warn!(
+        refused = crate::send_pacing::most_refused(),
+        network_throttled = network_throttled(),
+        "Windows refused part of a stream's packets"
+    );
+    crate::diagnostics::registry().set(outgoing_packets());
+}
+
 /// How to update the firmware a graphics card loads.
 const GPU_FIRMWARE_DOCS: &str = "https://docs.punktfunk.unom.io/docs/gpu-firmware";
 
@@ -914,6 +1004,34 @@ const VIRTUAL_CONTROLLERS: MacGrant = MacGrant {
     ),
 };
 
+/// Multicast on the LAN. Without it the mDNS advert reaches no device.
+const LOCAL_NETWORK: MacGrant = MacGrant {
+    id: ids::LOCAL_NETWORK,
+    severity: Severity::Warning,
+    na: (
+        "diag_local_network_na_not_macos",
+        "Local Network permission is a macOS feature.",
+    ),
+    ok: (
+        "diag_local_network_ok_summary",
+        "Punktfunk Host may use the local network.",
+    ),
+    summary: (
+        "diag_local_network_summary",
+        "Punktfunk Host isn't allowed to use the local network",
+    ),
+    impact: (
+        "diag_local_network_impact",
+        "Devices on your network can't find this host.",
+    ),
+    remedy: (
+        "diag_local_network_remedy",
+        "In System Settings, open Privacy & Security, turn on Punktfunk Host under Local \
+         Network, then restart Punktfunk Host. If the switch is already on, turn it off and on \
+         again.",
+    ),
+};
+
 /// `granted` is `None` off macOS.
 fn mac_grant(row: &MacGrant, granted: Option<bool>) -> HostCheck {
     match granted {
@@ -947,6 +1065,9 @@ mod mac_probe {
     pub(super) fn virtual_controllers() -> Option<bool> {
         Some(crate::inject::hid_device_probe() == crate::inject::HidDeviceVerdict::Ready)
     }
+    pub(super) fn local_network() -> Option<bool> {
+        Some(!crate::discovery::local_network_refused())
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -958,6 +1079,9 @@ mod mac_probe {
         None
     }
     pub(super) fn virtual_controllers() -> Option<bool> {
+        None
+    }
+    pub(super) fn local_network() -> Option<bool> {
         None
     }
 }
@@ -972,6 +1096,22 @@ fn input_control() -> HostCheck {
 
 fn virtual_controllers() -> HostCheck {
     mac_grant(&VIRTUAL_CONTROLLERS, mac_probe::virtual_controllers())
+}
+
+fn local_network() -> HostCheck {
+    mac_grant(&LOCAL_NETWORK, mac_probe::local_network())
+}
+
+/// Show the `local_network` verdict the moment macOS starts or stops refusing the advert.
+#[cfg(target_os = "macos")]
+pub(crate) fn push_local_network() {
+    let check = local_network();
+    if check.status.needs_attention() {
+        tracing::warn!("mDNS advert refused by macOS");
+    } else {
+        tracing::info!("mDNS advert allowed by macOS");
+    }
+    crate::diagnostics::registry().set(check);
 }
 
 /// The Windows virtual-display driver answers, or the host has no video at all. A driver whose
@@ -1771,6 +1911,23 @@ mod tests {
         }
     }
 
+    /// The stock throttle alone is no problem. Refused packets are, and the command to turn the
+    /// throttle off comes only while it is on.
+    #[test]
+    fn only_refused_packets_warn_about_the_network_throttle() {
+        let limit = crate::send_pacing::REFUSED_WARN;
+        assert_eq!(outgoing_packets_verdict(0, true).status, CheckStatus::Ok);
+        assert_eq!(
+            outgoing_packets_verdict(limit - 1, true).status,
+            CheckStatus::Ok
+        );
+        for (throttled, command) in [(true, Some(THROTTLE_OFF)), (false, None)] {
+            let row = outgoing_packets_verdict(limit, throttled);
+            assert_eq!(row.status, CheckStatus::Warn);
+            assert_eq!(row.remedy.unwrap().command.as_deref(), command);
+        }
+    }
+
     /// A door probes only the box's own checks; every other row says why it doesn't apply.
     #[test]
     fn the_door_probes_only_the_box_s_checks() {
@@ -1781,6 +1938,7 @@ mod tests {
             ids::SERVER_CONFLICT,
             ids::OMARCHY_UPDATES,
             ids::RESTART_PENDING,
+            ids::LOCAL_NETWORK,
         ];
         for check in reg.report().checks {
             if probed.contains(&check.id.as_str()) {
@@ -1886,7 +2044,12 @@ mod tests {
     /// A missing grant fails and names its fix; a held one is fine; off macOS the row says why.
     #[test]
     fn a_missing_mac_grant_fails_with_its_remedy() {
-        for row in [&SCREEN_RECORDING, &INPUT_CONTROL, &VIRTUAL_CONTROLLERS] {
+        for row in [
+            &SCREEN_RECORDING,
+            &INPUT_CONTROL,
+            &VIRTUAL_CONTROLLERS,
+            &LOCAL_NETWORK,
+        ] {
             let missing = mac_grant(row, Some(false));
             assert_eq!(missing.status, CheckStatus::Fail, "{}", row.id);
             assert_eq!(missing.remedy_id.as_deref(), Some(row.remedy.0));

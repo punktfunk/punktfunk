@@ -42,8 +42,15 @@ pub(crate) enum CtrlRequest {
     PadIdentity(crate::quic::PadIdentity),
     /// A pad session's ask for the host's sound, or for none.
     AudioWanted(bool),
+    /// Send no video, or send it again. Only the pump sends it, so that what it keeps of the
+    /// video ([`crate::client::NativeClient::set_video_paused`]) turns with it.
+    VideoPause(bool),
     /// The screens the embedder shows now, screen 0 first.
     Screens(Vec<crate::quic::v2::msg::Screen>),
+    /// The pointer left the stream with a button held: what is dragged there.
+    DragAsk(crate::quic::DragAsk),
+    /// What the embedder did with that drag.
+    DragEnd(crate::quic::DragEnd),
 }
 
 /// Handshake snapshot the worker reports to [`NativeClient::connect`]: the host's offer as sent,

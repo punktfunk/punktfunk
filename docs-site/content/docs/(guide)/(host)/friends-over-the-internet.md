@@ -31,7 +31,8 @@ asks to join, and its menu has **Invite a friend**.
 
 1. They open the link. On an iPhone, iPad, Mac or Android device with the app, it opens the app.
    Anywhere else it opens a page: **Open in Punktfunk** starts the app, and **Install Punktfunk** is
-   for a friend without it. After installing, they open the link again.
+   for a friend without it. After installing, they open the link again. They can also paste the
+   link into the app, as the address under **Add host**.
 2. They choose **Join**. The app names your host first, and says that the invite server learns their
    device's internet address.
 3. They send you the code the app shows, with **Copy code** or **Share code**.
@@ -82,10 +83,14 @@ Click **Change** while you make the invite:
 
 With **A screen of their own**, the host's [display settings](/docs/virtual-displays) decide what
 your friend sees, as for any device. Under the **Default** preset that can turn your monitors off.
-On a host with seats, a seat that somebody already uses tells your friend it is busy.
+A [seat](/docs/profiles#what-a-seat-can-do) has only one screen. When somebody already plays there,
+your friend joins if **A second device connects** is **Shares the screen**, and otherwise is told that
+someone is already playing. A friend never takes a profile over
+([When another device is playing](/docs/profiles#when-another-device-is-playing)).
 
 **My screen** is saved in the device's **Display settings…** when you first let it in, and stays for
-later visits until you change it there. A device that already has display settings keeps them.
+later visits until you change it there or approve the device through an invite with **A screen of
+their own**. A device that already has display settings keeps them.
 
 In step 2 you can pick **Set up your own server** instead and enter the address of
 [an invite server you run](/docs/run-an-invite-server). **Copy link** then copies a link that only
@@ -103,7 +108,8 @@ later in **Host** → **Network**. Your host contacts no invite server until you
 - **Ending it early.** In **Devices**, **Close** on the invite's row stops the link at once. Friends
   who are playing stay connected and can't rejoin. To end their stream too, use **End stream** on
   **Home**.
-- **Next time.** Send a new invite. A device whose access outlasts the old one joins without asking.
+- **Next time.** Send a new invite and approve your friend's device again. What the new invite gives
+  replaces what the old one gave.
 
 ## When an invite doesn't work
 

@@ -42,9 +42,8 @@ use crate::services::store::{self, shared};
 pub use workers::Pairings;
 use workers::{ArtReceiver, Swept};
 
-/// How often every row is re-probed for its presence pip. Ten seconds is the desktop's
-/// cadence; a console probes sequentially on one thread rather than in parallel, so the sweep
-/// itself is the slow part, not the interval.
+/// How often every row is re-probed for its presence pip. Ten seconds is about the desktop's
+/// cadence.
 const SWEEP_EVERY: Duration = Duration::from_secs(10);
 
 /// How often [`Service::tick`] does its work. The desktop's service loop runs at this cadence on
@@ -305,7 +304,8 @@ impl Service {
                 mgmt,
                 fp_hex,
                 req,
-            } => self.fetch_library(&addr, port, mgmt, &fp_hex, req),
+                profile,
+            } => self.fetch_library(&addr, port, mgmt, (&fp_hex, profile), req),
             ConsoleCmd::Pair {
                 addr,
                 port,
@@ -319,7 +319,7 @@ impl Service {
                         addr,
                         port,
                         (&id.0, &id.1),
-                        store::pq_offer(),
+                        Some(store::pq_offer()),
                         &pin,
                         &device_name,
                         budget::PAIR,
@@ -327,8 +327,8 @@ impl Service {
                 });
             }
             // The host parks this console until its operator approves it or a `CancelPair` under
-            // `req` withdraws it, held to the advertised fingerprint. Never streams. The console
-            // offers a request only for a row with one.
+            // `req` withdraws it, held to its record's ML-DSA-87 pin or, with no record, to its
+            // advert's. Never streams. The shell offers a request only for a row with a pin.
             ConsoleCmd::RequestAccess {
                 addr,
                 port,
@@ -337,6 +337,11 @@ impl Service {
                 req,
             } => {
                 let pin = shared::parse_fp(&fp_hex);
+                let held = pin.and_then(|name| {
+                    let named = self.store.with(|s| s.named(&name).map(|h| h.pq()));
+                    named.unwrap_or_else(|| self.advertised_pq(&fp_hex).map(PqPin::Pending))
+                });
+                let console = self.handles.console.clone();
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.pair_cancel = Some((req.clone(), cancel.clone()));
                 let wording = trust::access_error_message;
@@ -346,11 +351,12 @@ impl Service {
                         addr,
                         port,
                         (&id.0, &id.1),
-                        store::pq_offer(),
+                        Some(&store::pq_trust(held)),
                         pin,
                         &device_name,
                         budget::HOST_WAIT,
                         Some(cancel),
+                        Some(&|code| console.set_device_code(code)),
                     )
                 });
             }
@@ -486,8 +492,9 @@ impl Service {
                 ..
             } => self.set_screen(addr, mgmt, fp_hex, Pick { screen, topology }, label),
             // Nothing to do: no status client (Resume badges stay off), no clipboard, no prompt
-            // here, no title is endable or installable (`rows::to_model`), no shelf hides a
-            // title, no card offers a Keep address row, no row is `local`, and no updater runs.
+            // here, no title is endable or offers an install (both need `/status`), no shelf hides a
+            // title, no card offers a Keep address row, no row is `local`, no updater runs, and the
+            // device's own power is not offered.
             ConsoleCmd::RefreshRunning { .. }
             | ConsoleCmd::SetClipboard { .. }
             | ConsoleCmd::PromptAnswer { .. }
@@ -499,7 +506,8 @@ impl Service {
             | ConsoleCmd::LaunchLocal { .. }
             | ConsoleCmd::PadSession { .. }
             | ConsoleCmd::LeavePadSession { .. }
-            | ConsoleCmd::AppUpdate(_) => {}
+            | ConsoleCmd::AppUpdate(_)
+            | ConsoleCmd::DevicePower { .. } => {}
         }
     }
 
@@ -511,7 +519,7 @@ impl Service {
     /// pin its record holds ([`store::mgmt_certs`]).
     fn mgmt_certs(&self, name: [u8; 32]) -> ((String, String), [u8; 32]) {
         let held = self.store.with(|s| s.pq_of(&name));
-        let (identity, pin) = store::mgmt_certs(&self.identity, name, held);
+        let (identity, pin) = store::mgmt_certs(name, held);
         (identity.clone(), pin)
     }
 

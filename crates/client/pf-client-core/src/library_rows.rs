@@ -379,6 +379,8 @@ mod tests {
             developer: None,
             release_year: None,
             genres: Vec::new(),
+            description: None,
+            players: None,
             age_ratings: Vec::new(),
             role: None,
             icon: None,
@@ -388,6 +390,7 @@ mod tests {
                 last_run_ms: 0,
                 launch_count: 1,
             }),
+            first_seen_unix_ms: None,
         }
     }
 

@@ -164,17 +164,24 @@ fn h264_picture_type(poc: i32) -> vk::native::StdVideoH264PictureType {
     }
 }
 
-/// What the driver needs to know of the `poc`th picture since its IDR, held in DPB slot `slot`.
-fn h264_reference(poc: i32, slot: usize) -> vk::native::StdVideoEncodeH264ReferenceInfo {
+/// What the driver needs to know of the `poc`th picture since its IDR, held in DPB slot `slot`:
+/// as a long-term picture under that index, or as the client's only reference.
+fn h264_reference(
+    poc: i32,
+    slot: usize,
+    long_term: bool,
+) -> vk::native::StdVideoEncodeH264ReferenceInfo {
     let (frame_num, order) = h264_numbers(poc);
     // SAFETY: a plain C struct of integers and bitfields; all-zero is its empty value.
     let mut info: vk::native::StdVideoEncodeH264ReferenceInfo = unsafe { std::mem::zeroed() };
-    info.flags.set_used_for_long_term_reference(1);
     info.primary_pic_type = h264_picture_type(poc);
     info.FrameNum = frame_num;
     info.PicOrderCnt = order;
-    info.long_term_pic_num = slot as u16;
-    info.long_term_frame_idx = slot as u16;
+    if long_term {
+        info.flags.set_used_for_long_term_reference(1);
+        info.long_term_pic_num = slot as u16;
+        info.long_term_frame_idx = slot as u16;
+    }
     info
 }
 
@@ -801,7 +808,7 @@ impl VulkanVideoEncoder {
         let direct_planes = self.frames[slot].direct_planes;
         // A reframed session converts the scaled crop; the cursor went in at source size, and
         // the reframe is what read a LINEAR source's words.
-        let idle = self.words.idle();
+        let light = self.words.light();
         let (cursor_pc, rgb_view, lin) = match &self.reframe {
             Some(r) => (
                 [0; 4],
@@ -814,19 +821,13 @@ impl VulkanVideoEncoder {
                     self.frames[slot].cursor.img.view,
                     csc.cursor_pc,
                     csc.lin,
-                    idle,
+                    light,
                 ),
                 None,
             ),
             None => (csc.cursor_pc, csc.rgb_view, csc.lin),
         };
-        bind_rgb(
-            dev,
-            self.sampler,
-            csc_set,
-            rgb_view,
-            lin.map_or(idle, |l| l.buffer),
-        );
+        bind_rgb(dev, self.sampler, csc_set, rgb_view, lin, light);
 
         // GENERAL for the CSC's targets, prior contents discarded: the picture itself when its
         // planes are written directly, else Y/UV scratch plus the picture as the copies' dst.
@@ -1402,6 +1403,8 @@ impl VulkanVideoEncoder {
     /// P whose list names the known-good slot ([`h264_reference_ops`]). An IDR's
     /// `long_term_reference_flag` keeps it as index 0. Every P sets the flag too: the header has
     /// no place for it there, and RADV on VCN 5 reads it as the kind of the picture being coded.
+    /// A one-reference session has only short-term pictures and says nothing of either: the list
+    /// starts at the picture before, and the client drops the one before that.
     /// Consecutive IDRs must differ in `idr_pic_id`.
     unsafe fn record_coding_h264(
         &self,
@@ -1418,27 +1421,34 @@ impl VulkanVideoEncoder {
             wire,
             ..
         } = plan;
+        let long_term = !self.spec.single_reference;
         let (order, marking) = h264_reference_ops(ref_slot, setup_idx, self.slots.wire.len());
         let mut lists: h::StdVideoEncodeH264ReferenceListsInfo = std::mem::zeroed();
-        lists.flags.set_ref_pic_list_modification_flag_l0(1);
         lists.RefPicList0 = [0xff; 32];
         lists.RefPicList1 = [0xff; 32];
         lists.RefPicList0[0] = ref_slot as u8;
-        lists.refList0ModOpCount = order.len() as u8;
-        lists.pRefList0ModOperations = order.as_ptr();
-        lists.refPicMarkingOpCount = marking.len() as u8;
-        lists.pRefPicMarkingOperations = marking.as_ptr();
+        if long_term {
+            lists.flags.set_ref_pic_list_modification_flag_l0(1);
+            lists.refList0ModOpCount = order.len() as u8;
+            lists.pRefList0ModOperations = order.as_ptr();
+            lists.refPicMarkingOpCount = marking.len() as u8;
+            lists.pRefPicMarkingOperations = marking.as_ptr();
+        }
 
         let mut std_pic: h::StdVideoEncodeH264PictureInfo = std::mem::zeroed();
         std_pic.flags.set_is_reference(1);
-        std_pic.flags.set_long_term_reference_flag(1);
+        std_pic
+            .flags
+            .set_long_term_reference_flag(u32::from(long_term));
         (std_pic.frame_num, std_pic.PicOrderCnt) = h264_numbers(poc);
         std_pic.primary_pic_type = h264_picture_type(poc);
         if is_idr {
             std_pic.flags.set_IdrPicFlag(1);
             std_pic.idr_pic_id = wire as u16;
         } else {
-            std_pic.flags.set_adaptive_ref_pic_marking_mode_flag(1);
+            std_pic
+                .flags
+                .set_adaptive_ref_pic_marking_mode_flag(u32::from(long_term));
             std_pic.pRefLists = &lists;
         }
 
@@ -1475,9 +1485,9 @@ impl VulkanVideoEncoder {
             .nalu_slice_entries(&slices)
             .std_picture_info(&std_pic);
 
-        let setup_std = h264_reference(poc, setup_idx);
+        let setup_std = h264_reference(poc, setup_idx, long_term);
         let setup = vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&setup_std);
-        let ref_std = h264_reference(self.slots.poc[ref_slot].max(0), ref_slot);
+        let ref_std = h264_reference(self.slots.poc[ref_slot].max(0), ref_slot, long_term);
         let reference = vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&ref_std);
 
         let h264_rc = vk::VideoEncodeH264RateControlInfoKHR::default()
@@ -1486,8 +1496,12 @@ impl VulkanVideoEncoder {
             .idr_period(u32::MAX)
             .consecutive_b_frame_count(0)
             .temporal_layer_count(1);
-        // No QP bounds: the driver's rate control alone.
-        let h264_rc_layer = vk::VideoEncodeH264RateControlLayerInfoKHR::default();
+        let mut h264_rc_layer = vk::VideoEncodeH264RateControlLayerInfoKHR::default();
+        if let Some(qp) = self.least_qp() {
+            let min = vk::VideoEncodeH264QpKHR::default();
+            let min = min.qp_i(qp).qp_p(qp).qp_b(qp);
+            h264_rc_layer = h264_rc_layer.use_min_qp(true).min_qp(min);
+        }
         self.record_coding_common(
             slot,
             src,
@@ -1605,8 +1619,12 @@ impl VulkanVideoEncoder {
             .idr_period(u32::MAX)
             .consecutive_b_frame_count(0)
             .sub_layer_count(1);
-        // No QP bounds: the driver's rate control alone.
-        let h265_rc_layer = vk::VideoEncodeH265RateControlLayerInfoKHR::default();
+        let mut h265_rc_layer = vk::VideoEncodeH265RateControlLayerInfoKHR::default();
+        if let Some(qp) = self.least_qp() {
+            let min = vk::VideoEncodeH265QpKHR::default();
+            let min = min.qp_i(qp).qp_p(qp).qp_b(qp);
+            h265_rc_layer = h265_rc_layer.use_min_qp(true).min_qp(min);
+        }
         self.record_coding_common(
             slot,
             src,

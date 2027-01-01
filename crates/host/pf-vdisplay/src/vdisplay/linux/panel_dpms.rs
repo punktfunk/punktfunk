@@ -1,30 +1,31 @@
 //! DPMS dispatcher that honors [`Topology::Exclusive`](crate::policy::Topology::Exclusive)
 //! for a gamescope session: darken the box's own physical panels.
 //!
-//! Gamescope is its own compositor. A desktop output-config with zero enabled outputs is
-//! refused, and the session has no virtual output to leave enabled. DPMS darkens without
-//! topology churn; stream input never wakes the panels (it is injected into gamescope's
-//! EIS socket).
+//! Gamescope is its own compositor, so the desktop has no output of ours to leave enabled, and a
+//! desktop refuses zero enabled outputs. DPMS darkens without topology churn; stream input goes
+//! to gamescope's EIS socket and never wakes the panels. The desk's own input wakes KWin's, so
+//! there a stand-in output takes the desktop ([`crate::kwin::stand_in`]) and DPMS is the fallback.
 //!
-//! Each arm self-gates: KDE in-process `org_kde_kwin_dpms` then `kscreen-doctor`; sway /
-//! Hyprland / Umbriel / mango / niri via native IPC; DRM CRTCs when no compositor holds master.
-//! GNOME cannot be served (Mutter exposes no client DPMS and holds DRM master); [`darken`]
-//! logs that at `warn!`.
+//! Each arm self-gates: KDE; sway / Hyprland / Umbriel / mango / niri via native IPC; DRM CRTCs
+//! when no compositor holds master. GNOME cannot be served (Mutter exposes no client DPMS and
+//! holds DRM master); [`darken`] logs that at `warn!`.
 //!
-//! The hold is refcounted here, not floated through the registry's per-group restore —
-//! every gamescope spawn is its own display group, so group restore would re-light under
-//! a second still-streaming session. [`acquire_stream_darken`] on 0→1,
-//! [`release_stream_darken`] as per-display topology restore on 1→0. KWin and niri wake a
-//! blanked panel on input; sway, Hyprland, Umbriel and mango do not, so their heads are journaled
-//! as `EnableHeads` before they go dark, and the next host wakes them when this one dies.
+//! The hold is refcounted here ([`acquire_stream_darken`], [`release_stream_darken`]), not
+//! floated through the registry's per-group restore: every gamescope spawn is its own display
+//! group. A KWin desktop stream takes the stand-in over ([`take_stand_in`]) and leaves
+//! the monitors to the hold when it ends ([`inherit`]). niri wakes a blanked panel on input;
+//! sway, Hyprland, Umbriel and mango do not, so their heads are journaled as `EnableHeads`
+//! before they go dark, and the next host wakes them when this one dies.
 //!
 //! [`wake_head`] is the reverse for a mirror stream and the room screen: it lights the one head
 //! the stream captures, which a dark panel never paints.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::kwin::stand_in::StandIn;
 use crate::topology_journal as journal;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_output::{self, WlOutput};
@@ -366,9 +367,77 @@ impl Session {
     }
 }
 
+/// The monitors in `mode`, by global: those DPMS can switch, without our own outputs and the ones
+/// in `keep`, which the operator keeps on.
+fn heads_in(mode: u32, state: &State, keep: &[String]) -> Vec<u32> {
+    let left_alone = |name: &String| {
+        name.starts_with(crate::kwin::MANAGED_PREFIX)
+            || keep.iter().any(|k| k.eq_ignore_ascii_case(name))
+    };
+    let ours_to_switch = |o: &OutputState| {
+        o.supported == Some(true)
+            && o.mode == Some(mode)
+            && !o.connector.as_ref().is_some_and(left_alone)
+    };
+    (state.outputs.iter())
+        .filter(|(_, o)| ours_to_switch(o))
+        .map(|(global, _)| *global)
+        .collect()
+}
+
+/// Ends its [`watch_asleep`] when it is dropped.
+struct Asleep(std::sync::Arc<AtomicBool>);
+
+impl Drop for Asleep {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// KWin's monitors all sleep, and the first local input lights them: wait for that, and darken
+/// them for the hold as [`darken`] does with lit ones.
+fn watch_asleep(keep: Vec<String>) -> Option<Darkened> {
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let ended = stop.clone();
+    let watch = move || {
+        let Ok(mut s) = Session::open("watch") else {
+            return;
+        };
+        let (conn, queue, state) = (&s.conn, &mut s.queue, &mut s.state);
+        let woken = |st: &State| !heads_in(DPMS_MODE_ON, st, &keep).is_empty();
+        let pumped = crate::wl_pump::pump_until(conn, queue, state, None, Some(&ended), woken);
+        if !matches!(pumped, Ok(crate::wl_pump::Pumped::Done)) {
+            return;
+        }
+        let mut h = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+        // Set under the lock: the hold ended, or another darken took this one's place.
+        if !ended.load(Ordering::Relaxed) {
+            tracing::info!("KWin: local input lit the monitors during a game stream");
+            let d = darken();
+            h.record(d);
+        }
+    };
+    let thread = std::thread::Builder::new().name("vdisplay-asleep".into());
+    match thread.spawn(watch) {
+        Ok(_) => Some(Darkened::Asleep(Asleep(stop))),
+        Err(e) => {
+            tracing::warn!(error = %e, "KWin: no thread to watch the sleeping monitors");
+            None
+        }
+    }
+}
+
 /// What the 0→1 darken achieved; the 1→0 re-light undoes it. Which arm
 /// did the work selects the undo path.
 enum Darkened {
+    /// KWin's monitors are disabled under an output of ours.
+    StandIn(StandIn),
+    /// Another stream decides over KWin's monitors now: a desktop stream took the stand-in's
+    /// place and brings them back when it ends, or a stream shows one that slept.
+    HandedOver,
+    /// KWin's monitors sleep. Dropping it ends the watch for the input that lights them.
+    #[allow(dead_code)]
+    Asleep(Asleep),
     /// In-process path; `(wl_output global, connector)`. Globals are stable
     /// for the compositor's lifetime. A KWin restart in between matches
     /// nothing — the correct no-op, because a fresh KWin comes up lit.
@@ -492,12 +561,99 @@ pub fn acquire_stream_darken() {
     }
 }
 
+/// [`acquire_stream_darken`] on a headless KWin, whose heads have no DPMS to tell they are on.
+#[cfg(test)]
+pub(crate) fn acquire_on_headless_kwin(lit: bool) {
+    let mut h = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    if h.acquire_edge() {
+        let raise = || crate::kwin::stand_in::raise(Vec::new(), &mut Vec::new());
+        let raised = lit
+            .then(raise)
+            .and_then(|up| up.map_err(|e| println!("  {e:#}")).ok());
+        h.record(raised.map(Darkened::StandIn));
+    }
+}
+
 /// Drop one hold; the last one out re-lights whatever the first darken achieved.
 pub fn release_stream_darken() {
     let mut h = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(d) = h.release_edge() {
         relight(d);
     }
+}
+
+/// Whether a running hold keeps KWin's monitors off, and its stand-in, for the desktop stream
+/// that takes its place. An earlier desktop stream can have the stand-in already.
+pub(crate) fn take_stand_in() -> (bool, Option<StandIn>) {
+    let mut h = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    match h.darkened.take() {
+        Some(Darkened::StandIn(up)) => {
+            h.darkened = Some(Darkened::HandedOver);
+            (true, Some(up))
+        }
+        other => {
+            let kept_off = matches!(other, Some(Darkened::HandedOver));
+            h.darkened = other;
+            (kept_off, None)
+        }
+    }
+}
+
+/// Turn on the monitors a hold has off with its stand-in, for good: a desk without one lit has
+/// nothing to show. `false` when no stand-in is up.
+pub(crate) fn give_monitors_back() -> bool {
+    let mut h = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    match h.darkened.take() {
+        Some(Darkened::StandIn(up)) => {
+            up.lower();
+            true
+        }
+        other => {
+            h.darkened = other;
+            false
+        }
+    }
+}
+
+/// The journal seqs an ending `backend` display must still run, before its outputs in `leaving`
+/// drop. A running hold takes KWin's onto a stand-in, and those outputs with them, so the
+/// monitors stay off for its game stream. If that fails the monitors are on again.
+pub(crate) fn inherit(
+    backend: &str,
+    mut seqs: Vec<u64>,
+    leaving: &mut Vec<Box<dyn Send>>,
+) -> Vec<u64> {
+    if seqs.is_empty() || !crate::kwin::stand_in::holds_for(backend) {
+        return seqs;
+    }
+    let mut h = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    if h.count == 0 {
+        return seqs;
+    }
+    match h.darkened.take() {
+        None | Some(Darkened::HandedOver | Darkened::Asleep(_)) => {}
+        // It is up for a monitor plugged in under the desktop stream: one takes both over.
+        Some(Darkened::StandIn(up)) => {
+            let (held, output) = up.hand_over();
+            seqs.extend(held);
+            leaving.push(Box::new(output));
+        }
+        other => {
+            h.darkened = other;
+            return seqs;
+        }
+    }
+    match crate::kwin::stand_in::raise(seqs, leaving) {
+        Ok(up) => {
+            tracing::info!("KWin: the monitors stay off for the game stream still running");
+            h.record(Some(Darkened::StandIn(up)));
+        }
+        Err(e) => tracing::warn!(
+            error = %format!("{e:#}"),
+            "KWin: no stand-in output — the monitors come on under a running game stream"
+        ),
+    }
+    Vec::new()
 }
 
 /// Non-KDE desktops, preference order. Each self-gates on its IPC
@@ -547,12 +703,34 @@ fn non_kde_desktop_darken() -> Option<Darkened> {
     None
 }
 
-/// 0→1 darken: in-process KWin DPMS, then `kscreen-doctor`, then other
-/// desktops, then DRM. `None` means nothing darkened, so nothing to restore.
+/// 0→1 darken: KWin's stand-in, in-process DPMS, then `kscreen-doctor`, then other
+/// desktops, then DRM. `None` means nothing darkened, so nothing to restore. KWin's monitors
+/// that all sleep already are watched ([`watch_asleep`]): a new output would light every one.
 fn darken() -> Option<Darkened> {
-    match Session::open("darken") {
+    let keep = crate::policy::prefs().get().keep_monitors;
+    let mut opened = Session::open("darken");
+    if let Ok(s) = &opened {
+        if !heads_in(DPMS_MODE_ON, &s.state, &keep).is_empty() {
+            match crate::kwin::stand_in::raise(Vec::new(), &mut Vec::new()) {
+                Ok(up) => {
+                    tracing::info!("KWin: monitors off for the exclusive gamescope stream");
+                    return Some(Darkened::StandIn(up));
+                }
+                Err(e) => tracing::warn!(
+                    error = %format!("{e:#}"),
+                    "KWin: no stand-in output — asking DPMS, which local input undoes"
+                ),
+            }
+            // KWin can list its monitors anew after that attempt.
+            opened = Session::open("darken");
+        } else if !heads_in(DPMS_MODE_OFF, &s.state, &keep).is_empty() {
+            return watch_asleep(keep);
+        }
+    }
+    match opened {
         Ok(mut s) => {
-            let touched = s.set_mode(DPMS_MODE_OFF, None);
+            let on = heads_in(DPMS_MODE_ON, &s.state, &keep);
+            let touched = s.set_mode(DPMS_MODE_OFF, Some(&on));
             if touched.is_empty() {
                 tracing::debug!(
                     "KWin DPMS: no output to darken (none supported, or all already off)"
@@ -626,6 +804,11 @@ fn darken() -> Option<Darkened> {
 /// KWin or niri panel; a sway, Hyprland, Umbriel or mango head stays journaled until it is back.
 fn relight(d: Darkened) {
     match d {
+        Darkened::StandIn(up) => {
+            up.lower();
+            tracing::info!("KWin: monitors back on after the exclusive gamescope stream");
+        }
+        Darkened::HandedOver | Darkened::Asleep(_) => {}
         Darkened::Wayland(outputs) => {
             let globals: Vec<u32> = outputs.iter().map(|(g, _)| *g).collect();
             match Session::open("re-light") {
@@ -746,10 +929,15 @@ pub(crate) fn wake_head(compositor: crate::Compositor, connector: &str) -> anyho
         Compositor::Mango => wake_if_dark(crate::mango::desktop::head_powered(connector), || {
             crate::mango::desktop::set_dpms(connector, true)
         }),
-        Compositor::Kwin => Ok(wake_kwin_head(connector)),
+        Compositor::Kwin => {
+            leave_awake();
+            Ok(wake_kwin_head(connector))
+        }
         Compositor::Niri | Compositor::Mutter | Compositor::Gamescope | Compositor::Windows => {
             Ok(false)
         }
+        // Aqueous has no power command on either socket.
+        Compositor::Aqueous => Ok(false),
     }
 }
 
@@ -763,6 +951,34 @@ fn wake_if_dark(
         wake()
     } else {
         Ok(false)
+    }
+}
+
+/// Enable the monitor `connector`, which a stand-in has off, for a stream that shows it.
+/// `Ok(false)` when none has.
+pub(crate) fn enable_held(connector: &str) -> anyhow::Result<bool> {
+    let h = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    match &h.darkened {
+        Some(Darkened::StandIn(up)) => up.light(connector),
+        _ => Ok(false),
+    }
+}
+
+/// The desk's main monitor while a stand-in has it off.
+pub(crate) fn held_main() -> Option<String> {
+    let h = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    match &h.darkened {
+        Some(Darkened::StandIn(up)) => up.main().map(str::to_string),
+        _ => None,
+    }
+}
+
+/// Stop watching KWin's sleeping monitors ([`watch_asleep`]): a stream wakes one to show it, and
+/// the hold must not turn that off.
+fn leave_awake() {
+    let mut h = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    if matches!(h.darkened, Some(Darkened::Asleep(_))) {
+        h.darkened = Some(Darkened::HandedOver);
     }
 }
 

@@ -34,8 +34,8 @@ pub(crate) fn List(
     /// The rows run on under the shell's trays, at the top and at the bottom of the screen.
     #[props(default)]
     under: bool,
-    /// The list stands in a card that somebody else draws: its rows are as wide as that, and
-    /// have no outline of their own.
+    /// The list stands in a card or a sheet that somebody else draws: its rows are as wide as that
+    /// and stand close, without an outline of their own, and focus lies on a row's own edge.
     #[props(default)]
     card: bool,
     /// The list takes the place of another one on its screen, and its rows arrive as those did.
@@ -73,6 +73,11 @@ pub(crate) fn List(
     onfocus: Option<EventHandler<usize>>,
 ) -> Element {
     let dots = dot_gutter(&rows, 1.0);
+    let gap = if card {
+        space::LIST_ROW_GAP
+    } else {
+        space::ROW_GAP
+    };
     let keys: Vec<_> = (0..rows.len()).map(|i| key(&rows, i)).collect();
     let nodes = rows.into_iter().zip(keys).enumerate();
     let nodes = nodes.flat_map(|(i, (mut row, id))| {
@@ -84,7 +89,7 @@ pub(crate) fn List(
             rsx! {
                 paint {
                     key: "{id} heading",
-                    painter: Painted::new(Heading(words)),
+                    painter: Painted::new(Heading { words, gap }),
                     enter,
                 }
             }
@@ -122,7 +127,7 @@ pub(crate) fn List(
             column {
                 fill: true,
                 max_width: (!card).then_some(ROW_MAX_W),
-                gap: space::ROW_GAP,
+                gap,
                 group: Group::Column,
                 recoil: Recoil::Each(Axis::Vertical),
                 {nodes}
@@ -165,7 +170,8 @@ fn Line(
     rsx! {
         paint {
             id,
-            focusable: corner::BLOCK,
+            focusable: if card { corner::SHEET_ROW } else { corner::BLOCK },
+            flush: card,
             autofocus: at,
             current,
             label: row.spoken(),
@@ -213,7 +219,7 @@ fn Line(
 
 /// What finds row `i` again: its id, and for one with the id of a row above it how many there
 /// are, or its place.
-fn key(rows: &[RowSpec], i: usize) -> String {
+pub(super) fn key(rows: &[RowSpec], i: usize) -> String {
     match row_key(rows, i) {
         (Some(id), 0) => id,
         (id, n) => format!("{}#{n}", id.unwrap_or_default()),

@@ -723,7 +723,7 @@ pub(crate) mod tests {
             tenure.offers_screens(),
             tenure.follows_content(hold),
         );
-        let resize = crate::native::stream::reconfig_allowed(compositor, false, tenure.mirrors());
+        let resize = crate::native::stream::reconfig_allowed(false, false, tenure.mirrors());
         let os = OsAnswers {
             resize: resize && !held,
             codec: tenure.may_change_format() && !held,

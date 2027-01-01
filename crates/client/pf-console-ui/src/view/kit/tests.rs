@@ -8,20 +8,25 @@ use crate::render::Event as Did;
 use crate::screens::{Ctx, Outbox, ScreenState, ScreenView};
 use crate::testbed::Testbed;
 use crate::textprobe::Run;
-use crate::theme::{space, Frame};
+use crate::theme::{size, space, Frame};
 use crate::view::{prelude::*, Drawn, Host, Hosted};
 use crate::widgets::{Control, RowSpec, HEADER_H, PLATE_AIR, ROW_H, ROW_MAX_W, SOFT_EDGE};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Color4f, Point, Rect};
 use MenuDir::{Down, Left, Right, Up};
 
-pub(crate) mod blurb;
-mod foot;
+mod card;
+mod cards;
+mod coverflow;
 mod key_tray;
 mod over;
+pub(crate) mod pictures;
+mod pieces;
 mod pill;
 mod prose;
-pub(crate) mod tabs;
+mod rows;
+pub(crate) mod shapes;
+mod tabs;
 mod typing;
 
 /// What a list told its screen.
@@ -349,7 +354,7 @@ fn the_reduced_interface_drops_the_plates_shadow() {
 #[test]
 fn the_last_rows_shadow_falls_past_the_list() {
     for shown in [3.0, 2.0] {
-        let mut bed = bed_at(values(&["AV1"; 3]), Some(2), true);
+        let mut bed = bed_at(values(&["AV1"; 3]), Some(2), false);
         let tall = shown * (ROW_H + space::ROW_GAP) - space::ROW_GAP;
         bed.rect = Rect::from_xywh(0.0, 20.0, 900.0, tall as f32);
         bed.settle();
@@ -617,8 +622,8 @@ fn a_press_on_a_sliders_track_seeks() {
     }
 }
 
-/// A switch's knob crosses its track when the row flips and the track takes the accent. A
-/// slider's fill follows its place. A mark stands before the label.
+/// A switch's knob crosses its track when the row flips, and the track is filled with ink, on which
+/// the knob is dark. A slider's fill follows its place. A mark stands before the label.
 #[test]
 fn switches_sliders_and_marks_draw_what_they_are_set_to() {
     let mut bed = bed(vec![
@@ -633,26 +638,23 @@ fn switches_sliders_and_marks_draw_what_they_are_set_to() {
     bed.ui = violet();
     bed.settle();
     let (row, rate) = (bed.place("HDR"), bed.place("rate"));
-    let (off_seat, on_seat) = (row.right - 16.0 - 26.0, row.right - 16.0 - 10.0);
+    // The track's end, the knob's place while it is off, and its place while it is on.
+    let seats = [36.5, 26.0, 11.0].map(|x| row.right - 16.0 - x);
     let white = |px: [u8; 4]| px.iter().all(|c| *c > 200);
     let off = Shot::of(&mut bed);
-    let knobs = |s: &Shot| [off_seat, on_seat].map(|x| white(s.at(x, row.center_y())));
-    assert_eq!(knobs(&off), [true, false]);
+    let track = |s: &Shot| seats.map(|x| white(s.at(x, row.center_y())));
+    assert_eq!(track(&off), [false, true, false]);
 
     bed.pad(MenuEvent::Confirm);
     bed.screen.state_mut().rows[1].control = Control::Slider(0.75);
     let on_way = Shot::of(&mut bed);
-    assert_eq!(
-        knobs(&on_way),
-        [true, false],
-        "the knob sets out from there"
-    );
+    assert!(track(&on_way)[1], "the knob sets out from there");
+    let there = on_way.at(seats[2], row.center_y())[1];
+    assert!(there > 60 && there < 200, "and is not here yet: {there}");
     assert!(bed.screen.moves());
     bed.settle();
     let on = Shot::of(&mut bed);
-    assert_eq!(knobs(&on), [false, true]);
-    let seat = on.at(off_seat, row.center_y());
-    assert!(seat[0] > seat[1] + 20, "the accent's blue leads: {seat:?}");
+    assert_eq!(track(&on), [true, true, false]);
 
     let middle = rate.right - 16.0 - 18.0 - 60.0;
     let [quarter, most] = [&off, &on].map(|s| s.at(middle, rate.center_y())[0]);
@@ -680,8 +682,8 @@ fn reduce_motion_drops_travel_but_not_state() {
     let rest = words(&mut bed);
     bed.pad(MenuEvent::Confirm);
     let (row, shot) = (bed.place("HDR"), Shot::of(&mut bed));
-    let knob = shot.at(row.right - 16.0 - 10.0, row.center_y());
-    assert!(knob.iter().all(|c| *c > 200), "the knob is there: {knob:?}");
+    let track = shot.at(row.right - 16.0 - 36.5, row.center_y());
+    assert!(track.iter().all(|c| *c > 200), "it is filled: {track:?}");
     assert!(refused(bed.go(Up)));
     assert_eq!(words(&mut bed), rest, "no row is pushed");
 

@@ -20,6 +20,7 @@ import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.library.AgeRating
 import io.unom.punktfunk.kit.library.Artwork
 import io.unom.punktfunk.kit.library.GameEntry
+import io.unom.punktfunk.kit.say
 import io.unom.punktfunk.kit.security.ClientIdentity
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -66,6 +67,23 @@ class LibraryHideTest {
         compose.onNodeWithContentDescription(text(R.string.lib_title_more)).performClick()
         compose.onNodeWithText(text(R.string.lib_customize)).assertExists()
         compose.onNodeWithText("Hidden for", substring = true).assertDoesNotExist()
+    }
+
+    /** A host that has to be paired again: its line names it, and the pairing is one tap away. */
+    @Test
+    fun a_shelf_whose_host_must_be_paired_again_offers_that() {
+        var pairs by mutableStateOf(true)
+        var asked = 0
+        compose.setContent {
+            val state = LibState.Message(say(R.string.reject_pair_again), pairs)
+            TouchLibrary(state, false, {}, { _, _ -> }, { _, _ -> }, onPair = { asked++ })
+        }
+        compose.onNodeWithText(text(R.string.reject_pair_again)).assertExists()
+        compose.onNodeWithText(text(R.string.lib_pair_again)).performClick()
+        assertEquals(1, asked)
+        pairs = false
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.lib_pair_again)).assertDoesNotExist()
     }
 
     /** Add to favorites lands the title in the Favorites row; the title menu then takes it back. */

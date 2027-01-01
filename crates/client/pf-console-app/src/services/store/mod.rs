@@ -24,8 +24,8 @@ pub use crate::core::model::{
 pub use crate::core::settings::ConsoleSettings;
 pub use crate::services::paths::app_dir;
 pub use identity::{
-    load_or_create_identity, load_or_create_pq_identity, mgmt_certs, pq_identity_loaded,
-    pq_identity_or_log, pq_offer,
+    load_or_create_identity, load_or_create_pq_identity, mgmt_certs, pq_identity, pq_offer,
+    pq_trust,
 };
 pub use pf_client_core::trust::Settings;
 pub use writer::StateWriter;

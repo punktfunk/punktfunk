@@ -9,6 +9,7 @@
 //! component and is no screen, as the panel of stats over a stream. [`kit`] is what the screens'
 //! components are made of.
 
+pub(crate) mod curve;
 mod dx;
 mod hosted;
 pub(crate) mod kit;

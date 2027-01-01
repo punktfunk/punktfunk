@@ -31,7 +31,7 @@ use super::nvenc_session::{
     DoneTx, EncodeInput, NvSession, OpenTarget, RetrieveDone, RetrieveJob, POOL,
 };
 use super::nvenc_status;
-use super::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps};
+use super::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, MinQp, Widened};
 use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use std::collections::HashMap;
@@ -525,6 +525,17 @@ impl NvencD3d11Encoder {
         self.s.full_range = full;
     }
 
+    /// Keep one reference picture, for a client whose decoder keeps one. Call before the session
+    /// opens; a re-init keeps it.
+    pub fn set_single_reference(&mut self, single: bool) {
+        self.s.single_reference = single;
+    }
+
+    /// The session's minimum QP. Call before the session opens.
+    pub fn set_min_qp(&mut self, min_qp: MinQp) {
+        self.s.min_qp = min_qp;
+    }
+
     /// Build the encode session now, so [`caps`](Encoder::caps) describes the hardware.
     ///
     /// [`submit`](Encoder::submit) calls this on its own, but a caller that reads caps before
@@ -786,6 +797,10 @@ impl Encoder for NvencD3d11Encoder {
         self.s.reconfigure_bitrate(bps)
     }
 
+    fn widen(&mut self) -> Widened {
+        self.s.widen()
+    }
+
     fn set_send_spread_us(&mut self, us: u32) {
         self.s.send_spread_us = us;
     }
@@ -793,6 +808,10 @@ impl Encoder for NvencD3d11Encoder {
     fn applied_bitrate_bps(&self) -> Option<u64> {
         // Post-clamp: both open and reconfigure write what the session targets.
         Some(self.s.bitrate_bps)
+    }
+
+    fn min_qp(&self) -> Option<u8> {
+        Some(self.s.least_qp())
     }
 
     fn flush(&mut self) -> Result<()> {

@@ -7,13 +7,17 @@ use jni::objects::{JByteArray, JObject, JString};
 use jni::sys::jint;
 use jni::EnvUnowned;
 use punktfunk_core::client::mgmt;
+use punktfunk_core::error::PunktfunkError;
+use punktfunk_core::reject::RejectReason;
 use std::time::Duration;
 
 /// `NativeBridge.nativeMgmtRequest(host, port, certPem, keyPem, pinHex, method, path,
 /// contentType, body, timeoutMs): ByteArray?` — `method path` with `body` over the stream port
-/// as this device, refusing any host but `pinHex`. An empty `contentType` sends none. The reply
-/// as two bytes of big-endian status, then its body; null when the port carried nothing, so
-/// HTTPS may. Blocking — Kotlin runs it off the main thread.
+/// as this device, refusing any host but `pinHex`: the ML-DSA-87 identity, and the host's saved
+/// ML-DSA-87 pin, else its P-256 one. An empty `contentType` sends none. The reply as two bytes
+/// of big-endian status, then its body; `[0, 1]` for a host with no ML-DSA-87 certificate, which
+/// needs an update; null when the port carried nothing, so HTTPS may. Blocking — Kotlin runs it
+/// off the main thread.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeMgmtRequest<'local>(
@@ -41,9 +45,9 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeMgmtRequest
 
 /// `NativeBridge.nativeHttpsRequest(…)`, [`Java_io_unom_punktfunk_kit_NativeBridge_nativeMgmtRequest`]'s
 /// arguments — the same request over HTTPS to the management port, on the stream port's pinned
-/// TLS. A host whose pin is ML-DSA-87 needs this device's ML-DSA-87 identity. At most four
-/// requests to one host run at once; more wait. The reply in the same form; two zero bytes when
-/// the host is not the pinned one; null when it did not answer.
+/// TLS. At most four requests to one host run at once; more wait. The reply in the same form;
+/// `[0, 0]` when the host is not the pinned one, or moved to ML-DSA-87 while only its P-256 pin
+/// was saved; null when it did not answer.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeHttpsRequest<'local>(
@@ -79,7 +83,6 @@ fn stream_port(
     dial: Duration,
     req: &mgmt::Request,
 ) -> punktfunk_core::error::Result<mgmt::MgmtReply> {
-    use punktfunk_core::error::PunktfunkError;
     mgmt::request(host, port, identity, Some(pin), dial, req).map_err(|e| match e {
         PunktfunkError::Crypto => PunktfunkError::Closed,
         e => e,
@@ -140,8 +143,9 @@ fn call<'local>(
                 out.extend_from_slice(&r.body);
                 env.byte_array_from_slice(&out)
             }
-            Err(punktfunk_core::error::PunktfunkError::Crypto) => {
-                env.byte_array_from_slice(&[0, 0])
+            Err(PunktfunkError::Crypto) => env.byte_array_from_slice(&[0, 0]),
+            Err(PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, _)) => {
+                env.byte_array_from_slice(&[0, 1])
             }
             Err(e) => {
                 log::debug!("management request: {e}");

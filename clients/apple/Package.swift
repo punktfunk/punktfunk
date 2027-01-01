@@ -60,6 +60,8 @@ let package = Package(
                 .linkedFramework("Security"),
                 .linkedFramework("SystemConfiguration"),
                 .linkedLibrary("resolv"),
+                // The console's menu sounds.
+                .linkedFramework("AudioToolbox"),
                 // Skia, for the console (clients/apple/native).
                 .linkedLibrary("c++"),
                 .linkedFramework("Metal"),

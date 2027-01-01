@@ -140,6 +140,11 @@ const PadRow: FC<{
 								{pad.name}
 							</span>
 						)}
+						{pad.bluetooth && (
+							<span className="shrink-0 text-xs font-normal text-muted-foreground">
+								Bluetooth
+							</span>
+						)}
 						{tell && (
 							<span className="shrink-0 text-xs font-normal text-muted-foreground">
 								{tell}

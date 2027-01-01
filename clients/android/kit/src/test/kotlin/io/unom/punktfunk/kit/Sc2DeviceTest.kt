@@ -40,6 +40,15 @@ class Sc2DeviceTest {
     }
 
     @Test
+    fun `only a pad of its own kind reads the raw reports`() {
+        val rows = shared("reads_raw")
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            assertEquals("$row", row.getBoolean("raw"), readsRaw(row.getInt("own"), row.getInt("declared")))
+        }
+    }
+
+    @Test
     fun `every mapped bit at once, and nothing else`() {
         val allSc2 = expected.fold(0) { acc, (sc2, _) -> acc or sc2 }
         val allWire = expected.fold(0) { acc, (_, wire) -> acc or wire }

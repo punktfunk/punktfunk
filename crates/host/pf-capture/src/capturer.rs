@@ -391,6 +391,8 @@ pub struct SessionFacts {
     /// The most the session's rate can climb to without a re-open: it sizes the AU heap.
     pub peak_bitrate_bps: u64,
     pub slices: u32,
+    pub single_reference: bool,
+    pub min_qp: pf_encode_core::MinQp,
     /// Slice-chunk target in bytes; `None` sends whole access units.
     pub wire_chunk: Option<usize>,
     pub wire_seq_base: u32,
@@ -427,6 +429,11 @@ pub struct DriverEncodeParams {
     /// H.264/HEVC slices per frame the client takes:
     /// [`pf_driver_proto::encode::SetEncodeRequest::slices`].
     pub slices: u32,
+    /// The client's decoder keeps one reference picture:
+    /// [`pf_driver_proto::encode::SET_ENCODE_FLAG_SINGLE_REFERENCE`].
+    pub single_reference: bool,
+    /// The minimum QP: [`pf_driver_proto::encode::EncodeKnobs::min_qp`].
+    pub min_qp: u8,
     /// Slice-chunk target; `0` = whole access units.
     pub wire_chunk_bytes: u32,
     /// Ordered preference, 0-terminated, as `pf_driver_proto::encode::backend` numbers it.
@@ -491,6 +498,8 @@ impl DriverEncodeParams {
             sdr_fp16: !facts.hdr && facts.colour.sdr_fp16,
             full_range: facts.full_range,
             slices: facts.slices,
+            single_reference: facts.single_reference,
+            min_qp: facts.min_qp.to_wire(),
             wire_chunk_bytes: facts.wire_chunk.unwrap_or(0) as u32,
             backends: [backend, fallback, 0, 0],
             wire_seq_base: facts.wire_seq_base,
@@ -574,9 +583,20 @@ mod tests {
             bitrate_bps: 20_000_000,
             peak_bitrate_bps: 0,
             slices: 1,
+            single_reference: false,
+            min_qp: pf_encode_core::MinQp::Off,
             wire_chunk: None,
             wire_seq_base: 7,
         }
+    }
+
+    #[test]
+    fn the_minimum_qp_goes_to_the_driver() {
+        let f = SessionFacts {
+            min_qp: pf_encode_core::MinQp::At(18),
+            ..facts(Codec::H265, Some(be::NVENC), false, 8)
+        };
+        assert_eq!(DriverEncodeParams::for_session(f).unwrap().min_qp, 18);
     }
 
     /// The heap's rate is the session's peak, and never under the rate it opens at.

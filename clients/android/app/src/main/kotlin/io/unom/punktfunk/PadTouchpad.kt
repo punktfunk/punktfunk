@@ -48,10 +48,49 @@ internal fun View.grabForContacts() {
     }
 }
 
-/** Grabs the pointer while an input test runs and a controller with a touchpad is connected: only
- *  then does Android report its contacts and its click as the controller's. */
-internal fun View.grabForPadTest(on: Boolean) {
-    if (!on) releasePointerCapture() else if (Gamepad.pads().any(Gamepad::hasTouchpad)) grabForContacts()
+/** Whether [ev] ends a pointer's stay instead of moving or pressing it, as Android sends when a
+ *  grab goes. */
+internal fun endsPointer(ev: MotionEvent): Boolean =
+    ev.actionMasked == MotionEvent.ACTION_HOVER_EXIT || ev.actionMasked == MotionEvent.ACTION_CANCEL
+
+/**
+ * Keeps a controller's touchpad from moving a cursor over the menus. Android makes a mouse of it
+ * unless a window has grabbed the pointer, so [view]'s window grabs while [active] and while a
+ * controller with a touchpad is connected. A mouse that moves takes the pointer, and the next
+ * touch on the controller takes the grab back. A stream has its own grab ([MouseForwarder]).
+ */
+internal class MenuPointer(
+    private val view: View,
+    private val padConnected: () -> Boolean = { Gamepad.pads().any(Gamepad::hasTouchpad) },
+    private val active: () -> Boolean,
+) {
+    private var mouseHasIt = false
+
+    /** Takes or releases the grab as things stand now. Call when a device, the focus, the stream
+     *  or the grab changed. */
+    fun sync() {
+        if (!active()) return
+        val want = !mouseHasIt && padConnected()
+        if (want == view.hasPointerCapture()) return
+        if (want) view.grabForContacts() else view.releasePointerCapture()
+    }
+
+    /** Reads [ev] first; true = no menu gets it. A grabbed touchpad's contacts pass, for the
+     *  input test. */
+    fun takes(ev: MotionEvent, fromPad: Boolean = ev.device?.let(Gamepad::hasTouchpad) == true): Boolean {
+        if (!active()) return false
+        val touchpad = ev.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+        if (!touchpad && !ev.isFromSource(InputDevice.SOURCE_MOUSE) &&
+            !ev.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
+        ) {
+            return false
+        }
+        val passes = if (view.hasPointerCapture()) fromPad && touchpad else !fromPad
+        if (passes || endsPointer(ev)) return false
+        mouseHasIt = !fromPad
+        sync()
+        return true
+    }
 }
 
 /**

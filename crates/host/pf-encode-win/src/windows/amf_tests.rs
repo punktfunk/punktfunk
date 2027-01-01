@@ -1105,6 +1105,40 @@ fn amf_ltr_anchor_soak() {
     });
 }
 
+/// A client whose decoder keeps one reference gets a stream that states one and never names an
+/// older picture; the usual stream is written beside it.
+#[test]
+#[ignore = "needs an AMD GPU with AMF"]
+fn amf_reference_count_live() {
+    use crate::{smoke_d3d11::nv12_scroll_frame, smoke_pattern::reference_count_stream};
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    try_factory().expect("AMF runtime");
+    let device = amd_d3d11_device().expect("an AMD adapter");
+    let (w, h) = (1920, 1080);
+    for codec in [Codec::H264, Codec::H265] {
+        for single in [false, true] {
+            let mut enc = AmfEncoder::open(
+                codec,
+                PixelFormat::Nv12,
+                w,
+                h,
+                60,
+                20_000_000,
+                8,
+                ChromaFormat::Yuv420,
+                false,
+                None,
+            )
+            .expect("AMF open");
+            enc.set_single_reference(single);
+            enc.prepare(&device).expect("prepare");
+            reference_count_stream(&mut enc, "amf", codec, single, |i| {
+                nv12_scroll_frame(&device, w, h, i, BIND_SR)
+            });
+        }
+    }
+}
+
 /// Live `applied_bitrate_bps`: None before lazy open, open rate after submit, new rate after
 /// retarget. Skips without AMD.
 #[test]

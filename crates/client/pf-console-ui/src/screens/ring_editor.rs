@@ -1,8 +1,8 @@
 //! Settings → Input → Quick actions: the ring over a stream, and what its slots hold.
 //!
 //! The stick or the D-pad goes round the slots. OK opens a picker of what a slot can hold. Y lifts
-//! what is in one, and OK on another swaps the two; a pointer carries it there. Under the ring, or
-//! beside it where the screen is low, a row for each key combination opens
+//! what is in one, and OK on another swaps the two; a pointer carries it there. Beside the ring, or
+//! under it where the screen is not wide, a row for each key combination opens
 //! [`super::key_combo_editor::KeyComboEditorScreen`]. [`view`] is what it looks like.
 //!
 //! Writes go through a [`Scope`]: the device's settings, or a preset's. The page reads the ring from
@@ -316,6 +316,10 @@ impl ScreenState for RingEditorScreen {
 
     fn title(&self) -> String {
         c::ring_editor_title().into()
+    }
+
+    fn title_icon(&self) -> Option<&'static str> {
+        Some("ellipsis")
     }
 
     fn hints(&self, _: &Ctx) -> Vec<Hint> {

@@ -16,9 +16,11 @@
 
 #[allow(dead_code)] // The console asks a screen that has a text field.
 mod field;
+mod flight;
 mod focus;
 mod input;
 mod motion;
+mod move_children;
 mod paint;
 pub(crate) mod places;
 mod scope;
@@ -30,10 +32,13 @@ mod window;
 
 #[allow(unused_imports)] // A component names what it needs.
 pub(crate) use field::{Field, Input};
+pub(crate) use flight::Lends;
 #[cfg(test)]
 pub(crate) use focus::{cut_plates, drawn, frame_begins};
-pub(crate) use focus::{score, OUTSET as PLATE_OUTSET, SHADOW_REACH as PLATE_SHADOW_REACH};
-pub(crate) use focus::{Group, Plate};
+pub(crate) use focus::{
+    plate_on, score, OUTSET as PLATE_OUTSET, SHADOW_REACH as PLATE_SHADOW_REACH,
+};
+pub(crate) use focus::{Form, Group, Plate};
 #[allow(unused_imports)] // As above.
 pub(crate) use motion::{Absent, Enter, Moves, Numbers, Recoil, Speed, To};
 pub(crate) use places::Id;
@@ -43,13 +48,13 @@ pub(crate) use scroll::Axis;
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.
-pub(crate) use tree::{Align, Attr, Follow, Kind, Most, Page, Pin, Tight, Tree};
+pub(crate) use tree::{Align, Attr, Follow, Kind, Most, Page, Pin, RunsOn, Tight, Tree};
 pub(crate) use window::Span;
 
-use crate::anim::{EntranceAt, Spring};
+use crate::anim::{Entrance, EntranceAt, Spring};
 use crate::input::Key;
 use crate::pointer::PointerKind;
-use crate::theme::{Fonts, Frame};
+use crate::theme::{Fonts, Frame, W};
 use pf_client_core::menu_nav::MenuDir;
 use punktfunk_core::quic::v2::msg::Zeroizing;
 use skia_safe::{Canvas, Rect};
@@ -90,12 +95,19 @@ pub(crate) enum Event {
     /// So much of its height, from its top down, stands above the lower end of its scroll, design
     /// units, and it was more or less before. What it then shows is in the same frame.
     Shows(f64),
+    /// It is a scroll that goes sideways, and so much of what it holds is past its left side, design
+    /// units, where it was more or less before. What it then shows is in the same frame.
+    Scrolled(f64),
     /// The pad's second verb, on what has focus.
     Secondary,
     /// The pad's third verb, on what has focus.
     Tertiary,
     /// ☰, on what has focus.
     Menu,
+    /// ⧉, on what has focus.
+    View,
+    /// A trigger, on what has focus: −1 the left one, 1 the right.
+    Page(isize),
     Back,
     /// The stick is held toward this sixth of a circle, from the top on clockwise, or it is let go.
     /// Who listens hears it wherever focus is, also from behind a modal node: a stick that went out
@@ -126,9 +138,12 @@ impl Event {
             Event::Range(_) => "range",
             Event::Room(_) => "room",
             Event::Shows(_) => "shows",
+            Event::Scrolled(_) => "scrolled",
             Event::Secondary => "secondary",
             Event::Tertiary => "tertiary",
             Event::Menu => "menu",
+            Event::View => "view",
+            Event::Page(_) => "page",
             Event::Back => "back",
             Event::Sector(_) => "sector",
             Event::Key(_) => "key",
@@ -186,9 +201,13 @@ pub(crate) struct Look<'a> {
     pub(crate) on: bool,
     /// How much is left of a press on it, 1–0. It fades, also under Reduce Motion.
     pub(crate) pressed: f64,
-    /// How far it, or a node around it, has arrived ([`Enter::Row`], [`Enter::Cell`],
-    /// [`Enter::Drawn`]).
+    /// How far it, or a node around it, has arrived ([`Enter::Row`], [`Enter::Drawn`]).
     pub(crate) arrived: EntranceAt,
+    /// [`Self::arrives`]
+    pub(crate) line: Option<(Entrance, f64)>,
+    /// How strong it stands, 0–1, with all around it. A painter draws as if whole, and what it draws
+    /// fades as a layer, unless it [`Painter::fades`].
+    pub(crate) strength: f32,
     /// How far the recoil of a refused move has it along the axis of the move, px
     /// ([`Recoil::Each`]).
     pub(crate) recoil: f64,
@@ -197,7 +216,12 @@ pub(crate) struct Look<'a> {
     pub(crate) number: Option<f64>,
     /// Its own numbers, in the order of their goals ([`Numbers`]).
     pub(crate) numbers: &'a [Spring],
+    /// What of it is on its way from page to page, so that it leaves that out ([`Lends`]).
+    pub(crate) lent: [bool; 3],
     pub(crate) swap: Option<Swap<'a>>,
+    /// How far under it the next sheet starts, px, for what is lifted out of its place to stand over
+    /// that ([`Attr::Lifts`]).
+    pub(crate) to_sheet: Option<f32>,
     /// The time, seconds ([`Tree::clock`]), and how long the node has been there: 0 in its first
     /// frame. Both stay 0 for a painter that does not say it reads them ([`Painter::reads_clock`]).
     pub(crate) t: f64,
@@ -223,13 +247,28 @@ impl Look<'_> {
         on: false,
         pressed: 0.0,
         arrived: EntranceAt::SETTLED,
+        line: None,
+        strength: 1.0,
         recoil: 0.0,
         number: None,
         numbers: &[],
+        lent: [false; 3],
         swap: None,
+        to_sheet: None,
         t: 0.0,
         age: 0.0,
     };
+
+    /// How far a card has arrived that is `steps` from the first one of its row ([`Enter::Line`]).
+    pub(crate) fn arrives(&self, steps: usize) -> EntranceAt {
+        self.line
+            .map_or(EntranceAt::SETTLED, |(all, age)| all.at(steps, age))
+    }
+
+    /// `ui` as strong as it stands, for a painter that [`Painter::fades`]. `None` where it is whole.
+    pub(crate) fn faded(&self, ui: &Frame) -> Option<Frame> {
+        (self.strength < 1.0).then(|| ui.dim(self.strength))
+    }
 }
 
 /// Measures and draws one node from data it owns. It holds no state between frames, and
@@ -245,6 +284,41 @@ pub(crate) trait Painter {
         false
     }
 
+    /// It draws itself as strong as [`Look::strength`] has it. It then fades without a layer, which a page
+    /// full of covers cannot have one each of.
+    fn fades(&self) -> bool {
+        false
+    }
+
+    /// It is words, or a logo in their place: it draws the same wherever it has room. So on its way from
+    /// page to page ([`Attr::FliesAs`]) what both pages have alike is drawn once.
+    fn is_words(&self) -> bool {
+        false
+    }
+
+    /// What such words or such a logo say in a place `high` design units high, where that is one line, and
+    /// how heavy the words are set: what is the same on both pages goes as one drawing, whatever its size on
+    /// each. The same words in another weight turn into that all the way.
+    fn says(&self, _high: f64) -> Option<(String, Option<W>)> {
+        None
+    }
+
+    /// Draws it in `rect` on its way from page to page. In its page it is `own` large, px: words whose
+    /// size differs on the two pages grow or shrink with `rect`.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_aloft(
+        &self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        rect: Rect,
+        _own: (f32, f32),
+        k: f64,
+        look: &Look,
+    ) {
+        self.paint(canvas, ui, fonts, rect, k, look);
+    }
+
     /// What a press on it tells apart, as the keys in a row of hints: a rectangle each, design units
     /// from its corner, where it is `size` large and stands as `look` has it. Where two lie over each
     /// other the last one counts, as on the canvas. Asked only of a node that listens for a pointer
@@ -258,6 +332,11 @@ pub(crate) trait Painter {
     fn lies(&self, rect: Rect, _k: f64, _look: &Look) -> Rect {
         rect
     }
+
+    /// Draws what it stands on, before [`Self::paint`]: glass of its own, or a blur of what lies there. As
+    /// one painter makes way for the next, only what the two paint fades in layers, which a blur cannot
+    /// see through.
+    fn ground(&self, _: &Canvas, _: &Frame, _rect: Rect, _k: f64, _: &Look) {}
 
     /// Draws it in `rect`, device pixels.
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look);

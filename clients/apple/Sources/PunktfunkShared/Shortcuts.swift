@@ -533,19 +533,17 @@ extension Shortcuts.Action {
 }
 
 extension SlotId {
-    /// Whether this kind of device runs the slot at all. The dial dims the rest, and a shortcut
-    /// to one stays out of the engine, so its buttons reach the game.
-    public var runsHere: Bool {
+    /// Whether this kind of device runs the slot at all. The dial dims the rest, the menu leaves
+    /// them out, and a shortcut to one stays out of the engine, so its buttons reach the game.
+    public var runsHere: Bool { runs(on: .current) }
+
+    public func runs(on device: RingDevice) -> Bool {
         switch self {
-        case .sendText, .streamMute, .swapScreens: return false
-        #if os(macOS)
-        case .touchMode, .pad, .keyboard: return false
-        #else
-        case .mouseMode, .fullscreen, .minimize: return false
-        #endif
-        #if os(tvOS)
-        case .touchMode, .pad, .keyboard, .mic, .releaseInput, .clipboard: return false
-        #endif
+        case .swapScreens: return false
+        case .sendText: return device == .phone
+        case .touchMode, .pad, .keyboard: return device == .phone || device == .vision
+        case .mouseMode, .fullscreen, .minimize: return device == .mac
+        case .mic, .releaseInput, .clipboard: return device != .tv
         default: return true
         }
     }
