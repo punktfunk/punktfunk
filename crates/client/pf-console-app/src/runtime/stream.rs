@@ -33,7 +33,7 @@ use super::rich::RichPads;
 use super::rumble::Rumble;
 use super::stats::Stats;
 use super::testrun::Scenario;
-use super::touch::{Screen, TouchRouter};
+use super::touch::{OverlayFinger, Screen, TouchRouter};
 use super::typing::{system_types, Typist};
 use super::{App, StreamOutcome};
 use crate::core::model::{ConnectTarget, GamepadType};
@@ -61,8 +61,11 @@ enum ToInput {
     DialOpened,
     DialClosed,
     ReleaseAll,
-    /// The output's new size, after a dock change.
-    Output((u32, u32)),
+    /// The new sizes, after a dock change: the output's, and that of the canvas over the stream.
+    Output {
+        output: (u32, u32),
+        canvas: (u32, u32),
+    },
     /// The dial's Controller type: every pad plugs in again as this kind.
     PadType(GamepadType),
     /// The dial's Guide or Quick Access: a tap of this wire bit on `pad`, else the first pad.
@@ -89,6 +92,7 @@ struct InputStart {
     input: InputSender,
     kind: GamepadType,
     output: (u32, u32),
+    canvas: (u32, u32),
     rumble: Rumble,
     uplink: Arc<Uplink>,
 }
@@ -131,12 +135,14 @@ fn input_loop(
         input,
         mut kind,
         mut output,
+        mut canvas,
         mut rumble,
         uplink,
     } = start;
     let input = &input;
     let mut motion = MotionRouter::default();
     let mut touch = TouchRouter::default();
+    let mut finger = OverlayFinger::default();
     let mut coils = Coils::default();
     let mut rich_pads = RichPads::default();
     let mut batch: Vec<PadSample> = Vec::new();
@@ -170,9 +176,13 @@ fn input_loop(
                     router.release_all(&mut wire, &mut routed);
                     keys.let_go(&mut wire);
                     touch.release_all(&mut wire);
+                    routed.extend(finger.step(&fingers, false, canvas).map(Routed::Finger));
                     motion.still_all(&mut rich);
                 }
-                ToInput::Output(size) => output = size,
+                ToInput::Output {
+                    output: size,
+                    canvas: over,
+                } => (output, canvas) = (size, over),
                 ToInput::PadType(next) => {
                     kind = next;
                     router.replug_all(kind, &mut wire);
@@ -211,6 +221,8 @@ fn input_loop(
         }
         rumble.follow(pads.as_mut(), switch_pros(&batch, kind, input.client()));
         let reaches = motion_reaches(&batch, kind, input.client());
+        pads.touches(&mut fingers);
+        routed.extend(finger.step(&fingers, dial_open, canvas).map(Routed::Finger));
         if !dial_open {
             let client = input.client();
             for pad in 0..SLOTS as u8 {
@@ -228,7 +240,6 @@ fn input_loop(
                 }
                 rich.extend(motion.step(pad, Some(sample)));
             }
-            pads.touches(&mut fingers);
             let mode = client.mode();
             let screen = Screen {
                 output,
@@ -597,6 +608,7 @@ fn stream(
             input: connected.input(),
             kind: pad_type,
             output: app.display.size(),
+            canvas: app.display.ui_size(),
             rumble: Rumble::new(settings.pad_rumble),
             uplink: perf.uplink.clone(),
         },
@@ -690,7 +702,10 @@ fn stream(
             fitted = app.display.size();
             (width, height) = app.display.ui_size();
             scale = chrome_scale(height, size);
-            let _ = input.to.send(ToInput::Output(fitted));
+            let _ = input.to.send(ToInput::Output {
+                output: fitted,
+                canvas: (width, height),
+            });
             facts.native_mode = (fitted.0, fitted.1, app.display.refresh().hz());
             follow_output(app, connected, settings, target);
         }
@@ -1013,6 +1028,12 @@ fn route(
             ui.press(ev);
         }
         Routed::Release(ev) => ui.release(ev),
+        // The ring is the pad's alone.
+        Routed::Finger(p) => {
+            if ui.typing() {
+                ui.pointer(p);
+            }
+        }
         Routed::Command(cmd) => {
             tracing::info!(?cmd, "shortcut fired");
             return Some(cmd);
@@ -1585,5 +1606,72 @@ mod tests {
         assert!(!ui.typing() && !ui.ring.open());
         assert_eq!(press(&mut ui, chord(1), true), (Vec::new(), Some(1)));
         assert!(ui.ring.open());
+    }
+
+    /// A finger on the console's screen types on the keyboard over the stream: a tap on a key, one held
+    /// on Delete for as long as it stays, and one beside the keys puts them away. The ring has none.
+    #[test]
+    fn a_finger_types_into_the_host() {
+        const SIZE: (u32, u32) = (1280, 720);
+        let (mut ui, mut opener, mut typist) = (StreamUi::default(), None, Typist::default());
+        let (mut finger, mut now) = (OverlayFinger::default(), Instant::now());
+        let (fonts, look) = (
+            theme::build_fonts().expect("fonts"),
+            theme::Frame::default(),
+        );
+        let mut canvas = skia_safe::surfaces::raster_n32_premul((1280, 720)).expect("a canvas");
+        // A second of the stream's loop.
+        let mut runs = |ui: &mut StreamUi| {
+            for _ in 0..60 {
+                now += Duration::from_millis(17);
+                if ui.set(&StreamFacts::new(SIZE, 1.0, now), None, &look, &fonts) {
+                    ui.frame(canvas.canvas(), None, &look, &fonts);
+                }
+            }
+        };
+        let mut touches = |ui: &mut StreamUi, at: Option<(f32, f32)>| {
+            let fingers = at.map(|(x, y)| TouchPoint { id: 1, x, y });
+            let routed = finger.step(fingers.as_slice(), true, SIZE);
+            let routed = Routed::Finger(routed.expect("it lands or lifts"));
+            assert_eq!(route(routed, ui, &mut opener, SIZE), None);
+        };
+        let mut sent = |ui: &mut StreamUi| {
+            let mut sent = Vec::new();
+            assert!(typist.type_keys(ui, true, |ev| sent.push((ev.kind, ev.code))));
+            sent
+        };
+
+        ui.keyboard(true);
+        runs(&mut ui);
+        // The keys stand on 602 by 266 px in the middle of the foot. A place there, in tenths of the one
+        // and rows of the other.
+        let place = |across: f32, row: f32| {
+            let x = 640.0 + 602.0 * (across / 10.0 - 0.5);
+            let y = 720.0 - 266.0 + 266.0 * (row + 0.5) / 5.0;
+            Some((x / 1280.0, y / 720.0))
+        };
+        touches(&mut ui, place(2.5, 1.0));
+        assert!(sent(&mut ui).is_empty(), "it types as it lifts");
+        touches(&mut ui, None);
+        assert_eq!(sent(&mut ui), [(InputKind::TextInput, u32::from('e'))]);
+
+        touches(&mut ui, place(8.5, 4.0));
+        runs(&mut ui);
+        assert_eq!(sent(&mut ui), [(InputKind::KeyDown, 0x08)], "held");
+        touches(&mut ui, None);
+        assert_eq!(sent(&mut ui), [(InputKind::KeyUp, 0x08)]);
+
+        touches(&mut ui, Some((0.5, 0.1)));
+        assert!(ui.typing());
+        touches(&mut ui, None);
+        assert!(!ui.typing() && sent(&mut ui).is_empty());
+
+        ui.ring.input(RingInput::Toggle { x: 640.0, y: 360.0 });
+        runs(&mut ui);
+        for at in [Some((0.02, 0.02)), None] {
+            touches(&mut ui, at);
+        }
+        runs(&mut ui);
+        assert!(ui.ring.open(), "the ring is the pad's");
     }
 }

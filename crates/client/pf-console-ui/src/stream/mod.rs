@@ -317,10 +317,13 @@ impl StreamUi {
         let since = self.clock.map_or(now, |clock| clock.0);
         let secs = now.saturating_duration_since(since).as_secs_f64();
         self.clock = Some((since, secs));
-        // The ring takes no long press.
+        // The ring takes no long press. Where neither is up, a finger has no gesture left: a button may
+        // have put the keyboard away under it.
         if self.typing() {
             let keys = &mut self.keys;
             self.touch.tick(secs, |p| keys.pointer(p));
+        } else if !self.ring.open() {
+            self.let_go();
         }
         let stays = |until: Instant| until.saturating_duration_since(now) > TAIL;
         let said = facts.notice.or(facts.hint);

@@ -8,6 +8,7 @@
 
 use std::time::Instant;
 
+use pf_client_core::console::PointerInput;
 use pf_client_core::menu_nav::{ring_sector, MenuEvent, MenuNav, MenuSample};
 use pf_client_core::overlay_actions::{OverlayConfig, Shortcut, SlotId};
 use pf_client_core::ring::RingCommand;
@@ -68,6 +69,8 @@ pub enum Routed {
     /// The same of a button that says when it comes up, and that it did.
     Press(MenuEvent),
     Release(MenuEvent),
+    /// The finger on the console's screen while the dial is open, in the pixels of its canvas.
+    Finger(PointerInput),
     /// A shortcut fired this quick action.
     Command(RingCommand),
 }

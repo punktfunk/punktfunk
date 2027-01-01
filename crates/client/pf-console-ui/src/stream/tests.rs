@@ -766,6 +766,39 @@ fn a_pointer_holds_a_key_of_the_host() {
     assert!(rig.stream.typing());
 }
 
+/// A button puts the keyboard away under a finger. The next time it comes up that finger is not on it:
+/// it holds no key down, and the next finger is its own.
+#[test]
+fn a_finger_goes_with_the_keyboard() {
+    use pf_client_core::console::PointerButton::Primary;
+    let mut rig = Rig::new();
+    let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+    rig.stream.keyboard(true);
+    while rig.step(&quiet).is_some() {}
+    let [enter, e] = [(4, 8), (1, 2)].map(|(r, c)| key(&rig.stream, r, c).center());
+    let down = |rig: &mut Rig, at: skia_safe::Point| {
+        rig.stream.pointer(PointerInput::Down {
+            x: at.x,
+            y: at.y,
+            button: Primary,
+            touch: true,
+        })
+    };
+    down(&mut rig, enter);
+    rig.stream.menu(MenuEvent::Back);
+    rig.step(&quiet);
+    rig.stream.keyboard(true);
+    (0..60).for_each(|_| _ = rig.step(&quiet));
+    assert!(typed(&mut rig.stream).is_empty());
+    down(&mut rig, e);
+    rig.stream.pointer(PointerInput::Up {
+        x: e.x,
+        y: e.y,
+        button: Primary,
+    });
+    assert_eq!(typed(&mut rig.stream), [KeyMsg::Type('e')]);
+}
+
 /// The keyboard asks for frames while it moves and for none at rest, names what it draws on, and its
 /// last frame clears it.
 #[test]
