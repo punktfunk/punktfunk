@@ -18754,6 +18754,8 @@
           "platform",
           "code",
           "state",
+          "grants",
+          "shares_screen",
           "first_unix"
         ],
         "properties": {
@@ -18767,6 +18769,12 @@
             "format": "int64",
             "description": "When it first knocked, in host unix seconds."
           },
+          "grants": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The `GRANT_*` mask it has once you approve: the invite's, or its own when it was paired by\nhand.",
+            "minimum": 0
+          },
           "id": {
             "type": "string",
             "description": "The host's name for this request. It stays while the device keeps knocking.",
@@ -18778,6 +18786,10 @@
           "platform": {
             "type": "string",
             "example": "ios"
+          },
+          "shares_screen": {
+            "type": "boolean",
+            "description": "Whether it then shares your screen, by the same rule."
           },
           "state": {
             "$ref": "#/components/schemas/KnockState"
