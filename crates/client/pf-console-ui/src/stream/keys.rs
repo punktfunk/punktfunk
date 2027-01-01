@@ -18,18 +18,27 @@ use skia_safe::{Canvas, IRect, Rect};
 use std::cell::Ref;
 use std::collections::VecDeque;
 
+/// What struck a key. Keys that it has go down on the host stay down until it lets go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum By {
+    /// The button of a controller or a remote that is this press.
+    Button(MenuEvent),
+    /// The mouse or a finger.
+    Pointer,
+}
+
 /// Whether the keyboard is up, and what was typed on it that the host has yet to take.
 #[derive(Default)]
 struct State {
     up: bool,
     typed: VecDeque<KeyMsg>,
-    /// Keys are down on the host, as far as `typed` goes.
-    down: bool,
+    /// What holds the keys that are down on the host, as far as `typed` goes.
+    down: Option<By>,
 }
 
 impl State {
     /// What was picked goes to the host. The pulse is that of a struck key, or of a keyboard put away.
-    fn step(&mut self, typed: Typed, fx: &mut Outbox) -> Option<MenuPulse> {
+    fn step(&mut self, by: By, typed: Typed, fx: &mut Outbox) -> Option<MenuPulse> {
         match typed {
             Typed::Key(c) => {
                 self.lift();
@@ -38,7 +47,7 @@ impl State {
             Typed::Chord(chord) => {
                 self.lift();
                 self.typed.push_back(KeyMsg::Down(chord));
-                self.down = true;
+                self.down = Some(by);
             }
             Typed::Modifier | Typed::Delete | Typed::Text(_) => {}
             Typed::Go(key) => {
@@ -56,7 +65,7 @@ impl State {
 
     /// The keys that are down come up.
     fn lift(&mut self) {
-        if std::mem::take(&mut self.down) {
+        if self.down.take().is_some() {
             self.typed.push_back(KeyMsg::Up);
         }
     }
@@ -111,44 +120,74 @@ impl Keys {
 
     /// A press that is over at once: the keys it has go down come up again.
     pub(super) fn menu(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
+        let pulse = self.press(ev);
+        self.release(By::Button(ev));
+        pulse
+    }
+
+    /// A press that [`Self::release`] ends.
+    pub(super) fn press(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
         // Y puts the keyboard away as Back does.
         let ev = match ev {
             MenuEvent::Secondary => MenuEvent::Back,
             ev => ev,
         };
+        let by = By::Button(ev);
         let (props, state, mut fx) = (self.props(), &mut self.state, Outbox::default());
-        let step = |typed, fx: &mut Outbox| state.step(typed, fx);
+        let step = |typed, fx: &mut Outbox| state.step(by, typed, fx);
         let pulse = self.host.menu(props, ev, &mut fx, step);
-        self.follow(fx);
-        self.state.lift();
+        self.follow(by, fx);
         pulse
     }
 
-    /// Everything is for the keyboard, bar the drags and long presses that it has no use for: a press
-    /// beside it puts it away.
+    /// `by` lets go: what it had go down comes up. Another one's stays.
+    pub(super) fn release(&mut self, by: By) {
+        if self.state.down == Some(by) {
+            self.state.lift();
+        }
+    }
+
+    /// Everything is for the keyboard, bar the drags that it has no use for, and the long presses of a
+    /// key that types text: a press beside it puts it away.
     pub(super) fn pointer(&mut self, p: Pointer) -> bool {
         match p.kind {
-            PointerKind::PanStart { .. }
-            | PointerKind::Pan { .. }
-            | PointerKind::Fling { .. }
-            | PointerKind::LongPress => return false,
-            PointerKind::Back => drop(self.menu(MenuEvent::Back)),
-            _ => {
-                let (props, state, mut fx) = (self.props(), &mut self.state, Outbox::default());
-                let step = |typed, fx: &mut Outbox| state.step(typed, fx);
-                self.host.pointer(props, p, &mut fx, step);
-                self.follow(fx);
-                self.state.lift();
+            PointerKind::PanStart { .. } | PointerKind::Pan { .. } | PointerKind::Fling { .. } => {
+                return false
             }
+            PointerKind::Back => drop(self.menu(MenuEvent::Back)),
+            PointerKind::LongPress => {
+                let taken = self.point(p);
+                if taken {
+                    self.point(Pointer {
+                        kind: PointerKind::Press,
+                        ..p
+                    });
+                }
+                return taken;
+            }
+            PointerKind::Release | PointerKind::Cancel => {
+                self.point(p);
+                self.release(By::Pointer);
+            }
+            _ => drop(self.point(p)),
         }
         true
     }
 
+    /// Hands `p` to what lies under it. Answers whether that took it.
+    fn point(&mut self, p: Pointer) -> bool {
+        let (props, state, mut fx) = (self.props(), &mut self.state, Outbox::default());
+        let step = |typed, fx: &mut Outbox| state.step(By::Pointer, typed, fx);
+        let taken = self.host.pointer(props, p, &mut fx, step);
+        self.follow(By::Pointer, fx);
+        taken
+    }
+
     /// Focus goes to the key that the keyboard asks for.
-    fn follow(&mut self, mut fx: Outbox) {
+    fn follow(&mut self, by: By, mut fx: Outbox) {
         if let Some(Focus::On(key)) = fx.focus.take() {
             let state = &mut self.state;
-            let step = |typed, fx: &mut Outbox| state.step(typed, fx);
+            let step = |typed, fx: &mut Outbox| state.step(by, typed, fx);
             self.host.focus(&key, &mut fx, step);
         }
     }
@@ -183,7 +222,7 @@ impl Keys {
         }
         let props = self.props();
         let step = |keys: &mut Keys, typed| {
-            keys.state.step(typed, &mut Outbox::default());
+            keys.state.step(By::Pointer, typed, &mut Outbox::default());
             keys.props()
         };
         Host::frame(

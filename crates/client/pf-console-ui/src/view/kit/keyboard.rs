@@ -337,6 +337,15 @@ pub(crate) fn Keyboard(
                             label: key.says(shift),
                             painter: Painted::new(Face { key, shift, layer, lit: now.lights(key) }),
                             onfocus: move |_| last.set(Some((r, c))),
+                            // A finger that stays holds a key of the host down. On any other key its
+                            // lift is a tap.
+                            onpointer: move |e: Event<Touched>| {
+                                let held = e.data().kind == PointerKind::LongPress;
+                                let mut next = now;
+                                if held && matches!(next.strike(key, pc), Typed::Chord(_)) {
+                                    e.prevent_default();
+                                }
+                            },
                             onactivate: move |_| {
                                 let mut next = now;
                                 let asks = next.strike(key, pc);

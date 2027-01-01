@@ -7,7 +7,8 @@
 //! it never lands in the game.
 //!
 //! A, B, X and Y here are labels (`face`): the wire bits stay positional, the dial reads like
-//! the menus do. X is Backspace on the stream keyboard; `pf_console_ui::Ring::menu` ignores it.
+//! the menus do. X is Backspace on the stream keyboard; `pf_console_ui::Ring::menu` ignores it. A
+//! and X have a release there too, which ends the key they hold down on the host.
 
 use std::time::{Duration, Instant};
 
@@ -105,6 +106,23 @@ impl PadDial {
             self.sent &= !bit;
         }
         PadRoute::Forward
+    }
+
+    /// `bit` comes up, or a shortcut takes its release: the press of it that the dial took, where the
+    /// keyboard over the stream holds a key down for as long as that lasts.
+    pub fn let_go(&mut self, bit: u32) -> Option<MenuEvent> {
+        let holds = |ev: &MenuEvent| matches!(ev, MenuEvent::Confirm | MenuEvent::Tertiary);
+        let ev = self.menu_for(bit).filter(holds)?;
+        (self.owned & bit != 0).then(|| {
+            self.owned &= !bit;
+            ev
+        })
+    }
+
+    /// The same for all of them, where the pad is gone.
+    pub fn let_go_all(&mut self) -> impl Iterator<Item = MenuEvent> + '_ {
+        let face = self.face;
+        face.into_iter().filter_map(|bit| self.let_go(bit))
     }
 
     /// The engine lifts `bit` on the host: whether the host held it.
@@ -284,6 +302,27 @@ mod tests {
             d.button(BTN_X, true, true),
             PadRoute::Menu(MenuEvent::Tertiary)
         );
+    }
+
+    /// A and X alone: a key that one of them holds down comes up with it, once.
+    #[test]
+    fn the_dials_a_and_x_say_when_they_come_up() {
+        let mut d = PadDial::default();
+        for (bit, ev) in [(BTN_A, MenuEvent::Confirm), (BTN_X, MenuEvent::Tertiary)] {
+            assert_eq!(d.let_go(bit), None, "it is not down");
+            assert_eq!(d.button(bit, true, true), PadRoute::Menu(ev));
+            assert_eq!(d.let_go(bit), Some(ev));
+            assert_eq!(d.let_go(bit), None);
+            d.button(bit, true, false);
+            assert_eq!(d.let_go(bit), None, "the game's");
+        }
+        for bit in [BTN_A, BTN_B, BTN_X] {
+            d.button(bit, true, true);
+        }
+        assert_eq!(d.let_go(BTN_B), None);
+        assert_eq!(d.button(BTN_B, false, true), PadRoute::Drop);
+        let all: Vec<_> = d.let_go_all().collect();
+        assert_eq!(all, [MenuEvent::Confirm, MenuEvent::Tertiary]);
     }
 
     #[test]

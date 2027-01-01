@@ -661,6 +661,111 @@ fn a_pointer_types_on_the_keyboard() {
     assert!(!rig.stream.typing() && rig.stream.ring.open());
 }
 
+/// A key of the host is down from the press of a button to the release of that one, for the host to
+/// repeat. It comes up before another key goes down, and when the keyboard goes.
+#[test]
+fn a_held_button_holds_a_key_of_the_host() {
+    use MenuEvent::{Back, Confirm, Secondary, Tertiary};
+    let mut rig = Rig::new();
+    let stream = &mut rig.stream;
+    stream.keyboard(true);
+    let [down, up] = tap(named("backspace"));
+    assert!(stream.press(Tertiary).is_some());
+    assert_eq!(typed(stream), [down]);
+    stream.release(Confirm);
+    assert!(typed(stream).is_empty(), "another button");
+    stream.release(Tertiary);
+    stream.release(Tertiary);
+    assert_eq!(typed(stream), [up], "once");
+
+    stream.press(Confirm);
+    stream.release(Confirm);
+    assert_eq!(typed(stream), [KeyMsg::Type('q')], "a text is no key");
+    stream.press(Tertiary);
+    stream.press(Confirm);
+    stream.release(Tertiary);
+    assert_eq!(typed(stream), [down, up, KeyMsg::Type('q')]);
+
+    for away in [Some(Back), Some(Secondary), None] {
+        stream.press(Tertiary);
+        match away {
+            Some(ev) => _ = stream.menu(ev),
+            None => stream.keyboard(false),
+        }
+        assert!(!stream.typing());
+        stream.release(Tertiary);
+        assert_eq!(typed(stream), [down, up], "{away:?}");
+        stream.keyboard(true);
+    }
+    stream.press(Tertiary);
+    stream.end();
+    assert!(typed(stream).is_empty(), "the host has let go of all");
+}
+
+/// The mouse holds a key of the host from its press to its release, and so does a finger that stays on
+/// one. A finger's tap is over at once. On a key that types text, or that only changes the keyboard, a
+/// finger acts as it lifts, however long it stayed.
+#[test]
+fn a_pointer_holds_a_key_of_the_host() {
+    use pf_client_core::console::PointerButton::Primary;
+    let mut rig = Rig::new();
+    let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+    rig.stream.keyboard(true);
+    while rig.step(&quiet).is_some() {}
+    let [enter, e, ctrl] = [(4, 8), (1, 2), (4, 3)].map(|(r, c)| key(&rig.stream, r, c).center());
+    let down = |rig: &mut Rig, at: skia_safe::Point, touch| {
+        let (x, y, button) = (at.x, at.y, Primary);
+        let down = PointerInput::Down {
+            x,
+            y,
+            button,
+            touch,
+        };
+        rig.stream.pointer(down)
+    };
+    let lift = |rig: &mut Rig, at: skia_safe::Point| {
+        let (x, y, button) = (at.x, at.y, Primary);
+        rig.stream.pointer(PointerInput::Up { x, y, button })
+    };
+    let stays = |rig: &mut Rig| (0..40).for_each(|_| _ = rig.step(&quiet));
+    let [pressed, up] = tap(named("enter"));
+
+    down(&mut rig, enter, false);
+    stays(&mut rig);
+    assert_eq!(typed(&mut rig.stream), [pressed], "the mouse");
+    lift(&mut rig, enter);
+    assert_eq!(typed(&mut rig.stream), [up]);
+
+    down(&mut rig, enter, true);
+    assert!(typed(&mut rig.stream).is_empty());
+    lift(&mut rig, enter);
+    assert_eq!(typed(&mut rig.stream), [pressed, up], "a tap");
+
+    down(&mut rig, enter, true);
+    stays(&mut rig);
+    assert_eq!(typed(&mut rig.stream), [pressed], "a finger that stays");
+    lift(&mut rig, enter);
+    assert_eq!(typed(&mut rig.stream), [up]);
+    for cancels in [true, false] {
+        down(&mut rig, enter, true);
+        stays(&mut rig);
+        match cancels {
+            true => _ = rig.stream.pointer(PointerInput::Cancel),
+            false => rig.stream.let_go(),
+        }
+        assert_eq!(typed(&mut rig.stream), [pressed, up]);
+    }
+
+    for (at, says) in [(e, Some(KeyMsg::Type('e'))), (ctrl, None)] {
+        down(&mut rig, at, true);
+        stays(&mut rig);
+        assert!(typed(&mut rig.stream).is_empty(), "not yet");
+        lift(&mut rig, at);
+        assert_eq!(typed(&mut rig.stream), Vec::from_iter(says));
+    }
+    assert!(rig.stream.typing());
+}
+
 /// The keyboard asks for frames while it moves and for none at rest, names what it draws on, and its
 /// last frame clears it.
 #[test]

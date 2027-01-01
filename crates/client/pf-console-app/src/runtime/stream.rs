@@ -167,7 +167,7 @@ fn input_loop(
                     router.dial_closed();
                 }
                 ToInput::ReleaseAll => {
-                    router.release_all(&mut wire);
+                    router.release_all(&mut wire, &mut routed);
                     keys.let_go(&mut wire);
                     touch.release_all(&mut wire);
                     motion.still_all(&mut rich);
@@ -258,7 +258,7 @@ fn input_loop(
         }
     }
     wire.clear();
-    router.release_all(&mut wire);
+    router.release_all(&mut wire, &mut routed);
     touch.release_all(&mut wire);
     for ev in &wire {
         input.send(ev);
@@ -1009,6 +1009,10 @@ fn route(
         Routed::Dial(ev) => {
             ui.menu(ev);
         }
+        Routed::Press(ev) => {
+            ui.press(ev);
+        }
+        Routed::Release(ev) => ui.release(ev),
         Routed::Command(cmd) => {
             tracing::info!(?cmd, "shortcut fired");
             return Some(cmd);
@@ -1572,6 +1576,9 @@ mod tests {
         let q = tap(u32::from(b'Q'));
         assert_eq!(press(&mut ui, Routed::Dial(Confirm), false).0, q);
         assert_eq!(press(&mut ui, Routed::Dial(Tertiary), false).0, tap(BACK));
+        let (down, up) = (Routed::Press(Tertiary), Routed::Release(Tertiary));
+        assert_eq!(press(&mut ui, down, true).0, tap(BACK)[..1], "held");
+        assert_eq!(press(&mut ui, up, true).0, tap(BACK)[1..]);
 
         let chord = |pad| Routed::ToggleDial(Some(pad));
         assert_eq!(press(&mut ui, chord(1), true), (Vec::new(), None));

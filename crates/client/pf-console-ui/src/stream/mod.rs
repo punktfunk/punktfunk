@@ -21,7 +21,7 @@ use crate::screens::map::Map;
 use crate::theme::{fade, Fonts, Frame};
 use crate::widgets::KeyMsg;
 use chrome::{Hud, HudView};
-use keys::Keys;
+use keys::{By, Keys};
 use pf_client_core::console::PointerInput;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::ring::{RingFacts, RingInput};
@@ -167,6 +167,8 @@ pub struct StreamUi {
     pub ring: Ring,
     keys: Keys,
     touch: Touch,
+    /// The first [`StreamFacts::now`], and the seconds from there to the last one: the finger's clock.
+    clock: Option<(Instant, f64)>,
     chrome: HudView,
     players: Roster,
     /// When the line that says how to leave the stream is gone.
@@ -188,6 +190,7 @@ impl Default for StreamUi {
             ring: Ring::new(),
             keys: Keys::new(),
             touch: Touch::default(),
+            clock: None,
             chrome: HudView::new(),
             players: Roster::default(),
             exit_until: None,
@@ -254,12 +257,27 @@ impl StreamUi {
     }
 
     /// A press on a controller, a remote or the arrows of a keyboard: the console's keyboard takes it
-    /// while that is up, else the ring while it is open.
+    /// while that is up, else the ring while it is open. It is over at once, for a source that does not
+    /// say when a button comes up.
     pub fn menu(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
         match self.typing() {
             true => self.keys.menu(ev),
             false => self.ring.menu(ev),
         }
+    }
+
+    /// The same from a source that does say it, with [`Self::release`]. A key of the console's keyboard
+    /// stays down on the host until then, and the host repeats it.
+    pub fn press(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
+        match self.typing() {
+            true => self.keys.press(ev),
+            false => self.ring.menu(ev),
+        }
+    }
+
+    /// The button of that [`Self::press`] comes up.
+    pub fn release(&mut self, ev: MenuEvent) {
+        self.keys.release(By::Button(ev));
     }
 
     /// A mouse or a finger, in the pixels of the stream's room. The console's keyboard or the ring
@@ -270,9 +288,9 @@ impl StreamUi {
             self.let_go();
             return false;
         }
-        // Neither takes pans or long presses, so the finger needs no clock.
         let (ring, keys, k) = (&mut self.ring, &mut self.keys, f64::from(self.scale));
-        self.touch.feed(input, k, 0.0, |p| match typing {
+        let now = self.clock.map_or(0.0, |clock| clock.1);
+        self.touch.feed(input, k, now, |p| match typing {
             true => keys.pointer(p),
             false => ring.pointer(p),
         })
@@ -282,6 +300,7 @@ impl StreamUi {
     /// gesture goes on after that.
     pub(crate) fn let_go(&mut self) {
         self.touch.reset();
+        self.keys.release(By::Pointer);
     }
 
     /// Brings the picture to `facts`, with `map` over all of it, in the look `ui`. Answers whether it
@@ -295,6 +314,14 @@ impl StreamUi {
         fonts: &Fonts,
     ) -> bool {
         let now = facts.now;
+        let since = self.clock.map_or(now, |clock| clock.0);
+        let secs = now.saturating_duration_since(since).as_secs_f64();
+        self.clock = Some((since, secs));
+        // The ring takes no long press.
+        if self.typing() {
+            let keys = &mut self.keys;
+            self.touch.tick(secs, |p| keys.pointer(p));
+        }
         let stays = |until: Instant| until.saturating_duration_since(now) > TAIL;
         let said = facts.notice.or(facts.hint);
         // What has its place while it would fade ends it: it does not come back half faded.

@@ -34,7 +34,8 @@ pub struct Pointer {
 pub enum PointerKind {
     /// Primary button down, or a finger's tap (sent at its lift) — the acting edge.
     Press,
-    /// Primary button or finger up. Only the ring's drag reads it (to close a drag).
+    /// Primary button or finger up. The ring's drag reads it, to close a drag, and the keyboard over a
+    /// stream, whose key it lets go.
     Release,
     /// Motion, with or without a button held.
     Move,
@@ -52,7 +53,8 @@ pub enum PointerKind {
     /// A panning finger lifted, moving this fast (px/s, locked axis). Zero is a plain
     /// release; every taken drag ends in one.
     Fling { vx: f64, vy: f64 },
-    /// A finger held still for [`LONG_PRESS_S`], at the anchor. Consumed, its lift is no tap.
+    /// A finger held still for [`LONG_PRESS_S`], at the anchor. Consumed, its lift is no tap but a
+    /// `Release` alone.
     LongPress,
 }
 
@@ -89,7 +91,7 @@ pub(crate) struct Touch {
 enum Gesture {
     /// Finger down at `t`, still within slop.
     Armed { x: f64, y: f64, t: f64 },
-    /// A long press was taken: the lift acts on nothing.
+    /// A long press was taken: the lift ends it, and is no tap.
     Held,
     /// Slop exceeded. Axis-locked from the first exit so diagonal jitter cannot
     /// alternate a carousel with a list.
@@ -185,8 +187,16 @@ impl Touch {
                     });
                     return true;
                 }
-                // Ticks already fired; a held press already acted.
-                Some(Gesture::Drag { .. } | Gesture::Held) => return true,
+                Some(Gesture::Held) => {
+                    deliver(Pointer {
+                        x: f64::from(x),
+                        y: f64::from(y),
+                        kind: PointerKind::Release,
+                    });
+                    return true;
+                }
+                // Ticks already fired.
+                Some(Gesture::Drag { .. }) => return true,
                 None => (x, y, PointerKind::Release),
             },
             PointerInput::Up { .. } => return true,
@@ -223,7 +233,7 @@ impl Touch {
     }
 
     /// Once a frame: a finger armed for [`LONG_PRESS_S`] becomes a long press. Taken,
-    /// its lift is nothing; declined, the finger stays armed and can still tap or drag.
+    /// its lift only ends it; declined, the finger stays armed and can still tap or drag.
     pub(crate) fn tick(&mut self, now: f64, mut deliver: impl FnMut(Pointer) -> bool) {
         let Some(Gesture::Armed { x, y, t }) = self.gesture else {
             return;
@@ -487,7 +497,7 @@ mod tests {
             got.push(p.kind);
             true
         });
-        assert_eq!(got, [PointerKind::LongPress]);
+        assert_eq!(got, [PointerKind::LongPress, PointerKind::Release]);
     }
 
     #[test]
