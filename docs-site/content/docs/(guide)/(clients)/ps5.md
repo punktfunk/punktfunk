@@ -55,8 +55,8 @@ The console keeps the Create and PS buttons for itself, so the last two rows tak
 change the first two under **Settings → Input → Shortcuts**. For a few seconds after a stream starts,
 a line over the picture names them.
 
-To type, or to move the mouse pointer with the controller, open quick actions and choose **Keyboard**
-or **Controller mouse**.
+To type or to move the pointer, connect a USB or Bluetooth keyboard and mouse to the console. With
+only the controller, open quick actions and choose **Keyboard** or **Controller mouse**.
 
 ## What works and what doesn't
 
@@ -67,15 +67,15 @@ or **Controller mouse**.
 | HDR | Yes, when the TV shows HDR and [the host sends it](/docs/hdr) |
 | VRR | Yes, when it's on in the console's own settings |
 | Sound | Stereo, 5.1 and 7.1 |
-| Controllers | One DualSense for each signed-in user, with rumble, haptics, adaptive triggers, light bar, touchpad and motion |
+| Controllers | One DualSense for each signed-in user, with rumble, haptics, adaptive triggers, light bar, touchpad, motion and the [sound a game sends to its speaker](/docs/controller-audio) |
+| Keyboard and mouse | USB or Bluetooth, for the first signed-in user |
 
 - **At 4K and 120 Hz**, the console's HEVC decoder keeps up to about 60 Mbit/s. Leave **Bitrate** on
   **Automatic**, and Punktfunk stays below that.
 - **PyroWave** sends far more data than HEVC. Use it only with a fast wired connection.
 - **After you change HDR in the console's settings**, close Punktfunk and open it again.
 
-These don't work on a PS5: the microphone, the shared clipboard, game sound on the controller's
-speaker, and a USB keyboard or mouse.
+The microphone and the shared clipboard don't work on a PS5.
 
 ## Update
 

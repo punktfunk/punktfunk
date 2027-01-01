@@ -17,6 +17,7 @@ what this page lists, start a stream and play.
   | Android 12 to 14, 16 QPR2, 17 and newer | USB or [Bluetooth](#over-bluetooth) |
   | Other Android versions | USB |
   | Mac | USB, one controller at a time |
+  | PS5 | As usual, paired with the console |
   | iPhone, iPad, Apple TV | Not available |
 
 - **A Linux or Windows host.** A Mac host sends neither.
@@ -34,7 +35,8 @@ what this page lists, start a stream and play.
 | App on Linux, Windows, Android | **Controller speaker** | On |
 | App on Android, for a controller on USB | **DualSense over USB** | On |
 
-On a Mac there is no separate setting. Turning off **Controller rumble** stops the haptics too.
+On a Mac and a PS5 there is no separate setting. Turning off **Controller rumble** stops the haptics
+too.
 
 To make one controller's speaker quieter, open the **Controllers** tab of the [controller
 interface](/docs/clients#the-controller-interface) and set **Speaker volume** below the
