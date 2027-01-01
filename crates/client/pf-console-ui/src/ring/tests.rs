@@ -359,6 +359,21 @@ fn the_keyboard_row_has_the_looks_of_the_ring() {
     assert!(!r.row()[4].armed && r.take_cmds().len() == 1 && !r.open());
 }
 
+/// The ring calls each action what the editors call it, a host's too where this one does not offer it.
+#[test]
+fn a_slot_is_called_as_the_editors_call_it() {
+    use pf_client_core::overlay_actions::{catalogue, describe};
+    let slots = Slots::new();
+    let groups = catalogue(&slots.cfg, RingPlatform::Desktop).into_iter();
+    for entry in groups.flat_map(|group| group.entries) {
+        let Some(slot) = SlotId::parse(&entry.id) else {
+            continue;
+        };
+        let (name, _) = describe(&slots.cfg, RingPlatform::Desktop, &slot);
+        assert_eq!(slots.spec(&slot).label, name, "{}", entry.id);
+    }
+}
+
 /// A modifier that a key combination has itself goes down once.
 #[test]
 fn a_key_combination_goes_out_with_the_modifiers_that_wait() {

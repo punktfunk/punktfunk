@@ -1,7 +1,7 @@
 //! What each slot of the ring is called, how it looks and what stands in its way, from what the
 //! stream says of itself ([`RingFacts`]). The ring over a stream and the ring's editor both go by it.
 
-use pf_client_core::host_actions::ActionInfo;
+use pf_client_core::host_actions::{known_label, ActionInfo};
 use pf_client_core::overlay_actions::{
     chord_chip, key_vk, pad_type_label, OverlayConfig, RingPlatform, SlotId,
 };
@@ -302,6 +302,9 @@ impl Slots {
             },
             SlotId::Host(id) => {
                 let act = self.actions().into_iter().find(|a| &a.id == id);
+                // Where the host does not offer it, this client's own words name it.
+                let name = act.as_ref().map(ActionInfo::label);
+                let name = name.or_else(|| known_label(id)).unwrap_or(id);
                 Spec {
                     enabled: act.as_ref().is_some_and(|a| a.available),
                     reason: act
@@ -309,11 +312,7 @@ impl Slots {
                         .and_then(|a| a.unavailable_reason.clone())
                         .unwrap_or_else(|| c::ring_host_not_offered().into()),
                     armed: act.as_ref().is_none_or(|a| a.danger),
-                    ..plain(
-                        &format!("host:{id}"),
-                        act.as_ref().map_or(id.as_str(), |a| a.label()),
-                        c::ring_host_short(),
-                    )
+                    ..plain(&format!("host:{id}"), name, c::ring_host_short())
                 }
             }
             SlotId::Shortcut(id) => {
