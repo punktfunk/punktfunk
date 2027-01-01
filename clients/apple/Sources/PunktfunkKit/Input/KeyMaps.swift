@@ -109,6 +109,8 @@ extension InputCapture {
         m[0x39] = 0x14 // caps lock
         // F1..F12: HID 0x3A..0x45 → VK 0x70..0x7B.
         for i in 0..<12 { m[0x3A + i] = UInt32(0x70 + i) }
+        // F13..F24: HID 0x68..0x73 → VK 0x7C..0x87.
+        for i in 0..<12 { m[0x68 + i] = UInt32(0x7C + i) }
         m[0x46] = 0x2C; m[0x47] = 0x91; m[0x48] = 0x13 // printscreen scrolllock pause
         m[0x4F] = 0x27; m[0x50] = 0x25; m[0x51] = 0x28; m[0x52] = 0x26 // arrows R L D U
         m[0x49] = 0x2D; m[0x4A] = 0x24; m[0x4B] = 0x21 // insert home pageup
@@ -140,7 +142,7 @@ extension InputCapture {
     /// already produces for each physical key (A→0x41, Return→0x0D, KeypadEnter→0x6C, …), so
     /// the host's vk_to_evdev (keymap.rs) accepts both with zero change. Modifier keys come
     /// via flagsChanged (handleFlagsChanged), not keyDown, so they're absent here. Keys with
-    /// no host evdev arm (F16–F20, KeypadEquals, the Fn key) are omitted → nil → swallowed.
+    /// no host evdev arm (KeypadEquals, the Fn key) are omitted → nil → swallowed.
     nonisolated static let keyCodeToVK: [UInt16: UInt32] = {
         var m: [UInt16: UInt32] = [:]
         // Letters — kVK_ANSI_A..Z (scattered keycodes) → VK 'A'..'Z'.
@@ -178,6 +180,7 @@ extension InputCapture {
         // F13 F14 F15 are where macOS puts a PC keyboard's Print Screen, Scroll Lock and Pause,
         // and a Mac host maps them back. 0x6E is a PC keyboard's Menu key.
         m[0x69] = 0x2C; m[0x6B] = 0x91; m[0x71] = 0x13; m[0x6E] = 0x5D
+        m[0x6A] = 0x7F; m[0x40] = 0x80; m[0x4F] = 0x81; m[0x50] = 0x82; m[0x5A] = 0x83 // F16–F20
         // Arrows.
         m[0x7B] = 0x25; m[0x7C] = 0x27; m[0x7D] = 0x28; m[0x7E] = 0x26 // left right down up
         // Nav cluster (Apple keycodes; Help sits where Insert is).
