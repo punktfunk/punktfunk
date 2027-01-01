@@ -33,6 +33,7 @@ import {
 } from "./plugins.js";
 import { discoverUnits } from "./discover.js";
 import { runner, runnerExitStatus, runOneUnit } from "./runner.js";
+import { stopWithLauncher } from "./runner-windows.js";
 import { redirectUiServe, redirectUiServeToChannel } from "./ui-forward.js";
 
 const arg = (flag: string): string | undefined => {
@@ -273,6 +274,8 @@ const shutdown = (signal: string) => {
 };
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
+// Windows has no signal for a launcher that ends alone.
+if (process.platform === "win32") stopWithLauncher(process.ppid, () => shutdown("launcher gone"));
 
 const ended = await Effect.runPromise(Fiber.await(fiber));
 await shipper.flush(); // every unit ended on its own — don't leave their last lines unsent
