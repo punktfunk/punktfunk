@@ -12,6 +12,7 @@ use crate::screens::bind_preset::BindPreset;
 use crate::screens::feel::FeelScreen;
 use crate::screens::home::HomeScreen;
 use crate::screens::key_combo_editor::KeyComboEditorScreen;
+use crate::screens::key_row_editor;
 use crate::screens::licenses::LicensesScreen;
 use crate::screens::pin_hosts::PinHosts;
 use crate::screens::preset::{self, Scope};
@@ -89,6 +90,11 @@ const PAGES: &[Page] = &[
             Screen::KeyComboEditor(Hosted::of(screen))
         },
         &[],
+    ),
+    (
+        "key-row-editor",
+        |_| Screen::KeyRowEditor(Hosted::of(key_row_editor::tests::long())),
+        &[DOWN],
     ),
     (
         "shortcuts",

@@ -2785,6 +2785,7 @@ fn variant(s: &Screen) -> &'static str {
         Screen::Players(_) => "Players",
         Screen::RingEditor(_) => "RingEditor",
         Screen::KeyComboEditor(_) => "KeyComboEditor",
+        Screen::KeyRowEditor(_) => "KeyRowEditor",
         Screen::CardMenu(_) => "CardMenu",
         Screen::SpeedTest(_) => "SpeedTest",
         Screen::Title(_) => "Title",
@@ -2872,6 +2873,9 @@ fn one_of_each() -> (Vec<Screen>, crate::library::LibraryGame) {
             None,
             Default::default(),
         ))),
+        Screen::KeyRowEditor(Hosted::of(sc::key_row_editor::KeyRowEditorScreen::new(
+            Default::default(),
+        ))),
         Screen::CardMenu(Hosted::of(sc::card_menu::CardMenu::connect_with(&host))),
         sc::speed_test::SpeedTest::open(&host, &mut fx),
         sc::title::TitlePage::screen(&host, &game, Default::default()),
@@ -2926,7 +2930,7 @@ fn one_of_each() -> (Vec<Screen>, crate::library::LibraryGame) {
         ))),
     ];
     let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
-    assert_eq!(names.len(), 31, "one of each variant");
+    assert_eq!(names.len(), 32, "one of each variant");
     (screens, game)
 }
 

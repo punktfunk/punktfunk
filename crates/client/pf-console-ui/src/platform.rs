@@ -161,6 +161,9 @@ pub(crate) struct PlatformFacts {
     pub cursor_shell: bool,
     /// Its players have a keyboard at hand, so a settings hint may name a key chord.
     pub keyboard_at_hand: bool,
+    /// The console's own keyboard types into a stream, unless the device's has to for its language.
+    /// The player's keyboard row stands on it, and Quick actions edits that.
+    pub keyboard_row: bool,
     /// What a fresh install stores other than the shared defaults.
     pub fresh: fn(&mut Settings),
     /// A system keyboard here is Steam's, raised by `STEAM + X`.
@@ -241,6 +244,7 @@ const DESKTOP: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: true,
+    keyboard_row: false,
     fresh: |_| {},
     // The one desktop session whose own keyboard types is a Steam Deck's.
     steam_keyboard: true,
@@ -286,6 +290,7 @@ const ANDROID: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
+    keyboard_row: false,
     fresh: |s| s.mouse_mode = "desktop".into(),
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -334,6 +339,7 @@ const WEBOS: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: true,
     keyboard_at_hand: false,
+    keyboard_row: false,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -373,6 +379,7 @@ const WEB: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: true,
+    keyboard_row: false,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -419,6 +426,7 @@ const APPLE: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: MAC,
+    keyboard_row: false,
     fresh: |s| s.vsync = false,
     steam_keyboard: false,
     // Only a TV has the Siri Remote: a Vision Pro, a phone or a Mac with no pad has nothing
@@ -466,6 +474,7 @@ const TIZEN: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
+    keyboard_row: false,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -506,6 +515,7 @@ const PS5: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
+    keyboard_row: true,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -547,6 +557,7 @@ const SWITCH: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
+    keyboard_row: true,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -587,6 +598,7 @@ const KODI: PlatformFacts = PlatformFacts {
     cpu_drawn: true,
     cursor_shell: false,
     keyboard_at_hand: false,
+    keyboard_row: true,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),

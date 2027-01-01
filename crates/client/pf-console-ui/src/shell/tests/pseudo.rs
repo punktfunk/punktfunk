@@ -948,6 +948,12 @@ fn pushed(g: &mut Gate) {
             ))),
         ),
         (
+            "keyboard row editor",
+            Screen::KeyRowEditor(Hosted::of(
+                crate::screens::key_row_editor::KeyRowEditorScreen::new(Default::default()),
+            )),
+        ),
+        (
             "preset menu",
             Screen::PresetMenu(Hosted::of(PresetMenu::new(
                 "p1".into(),

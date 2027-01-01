@@ -322,6 +322,14 @@ fn every_platform_answers_as_pinned() {
             };
             yes(rows_for(&pads[0], &ctx).contains(&Row::TurnOff))
         }),
+        row(
+            "keyboard row",
+            in_ctx(|ctx| {
+                let page = crate::screens::ring_editor::RingEditorScreen::new(Scope::Global);
+                let rows = crate::view::Drawn::props(&page, ctx).rows;
+                yes(rows.iter().any(|row| row.id.as_deref() == Some("key row")))
+            }),
+        ),
         row("steam chord", |platform| {
             let device = Device {
                 platform,
@@ -387,6 +395,7 @@ fn every_platform_answers_as_pinned() {
          controllers settings"
             .into(),
         "turn off row: yes yes no no yes no no no no".into(),
+        "keyboard row: no no no no no no yes yes yes".into(),
         "steam chord: yes no no no no no no no no".into(),
     ];
     assert_eq!(got.join("\n"), want.join("\n"));

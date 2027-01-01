@@ -3,12 +3,15 @@
 //! The stick or the D-pad goes round the slots. OK opens a picker of what a slot can hold. Y lifts
 //! what is in one, and OK on another swaps the two; a pointer carries it there. Beside the ring, or
 //! under it where the screen is not wide, a row for each key combination opens
-//! [`super::key_combo_editor::KeyComboEditorScreen`]. [`view`] is what it looks like.
+//! [`super::key_combo_editor::KeyComboEditorScreen`]. Where the console's own keyboard types into a
+//! stream, one more row opens [`super::key_row_editor::KeyRowEditorScreen`]. [`view`] is what it
+//! looks like.
 //!
 //! Writes go through a [`Scope`]: the device's settings, or a preset's. The page reads the ring from
 //! there each frame, so a save in the editor of a combination shows when that pops.
 
 use super::key_combo_editor::KeyComboEditorScreen;
+use super::key_row_editor::KeyRowEditorScreen;
 use super::preset::Scope;
 use crate::glyphs::{Hint, HintKey};
 use crate::screens::{Ctx, Focus, Outbox, Screen, ScreenState};
@@ -43,6 +46,8 @@ enum Line {
     /// The key combination with this id.
     Combo(String),
     Add,
+    /// The keyboard row.
+    KeyRow,
     Reset,
 }
 
@@ -51,14 +56,19 @@ impl Line {
         match self {
             Line::Combo(id) => id,
             Line::Add => "add",
+            Line::KeyRow => "key row",
             Line::Reset => "reset",
         }
     }
 }
 
-fn lines(cfg: &OverlayConfig) -> Vec<Line> {
+/// The rows from the top, on a platform with a keyboard row or without.
+fn lines(cfg: &OverlayConfig, key_row: bool) -> Vec<Line> {
     let combos = cfg.shortcuts.iter().map(|s| Line::Combo(s.id.clone()));
-    combos.chain([Line::Add, Line::Reset]).collect()
+    let key_row = key_row.then_some(Line::KeyRow);
+    (combos.chain([Line::Add]).chain(key_row))
+        .chain([Line::Reset])
+        .collect()
 }
 
 /// What a pointer has taken out of a slot, where it took it and how far it has it, design units.
@@ -146,6 +156,10 @@ impl RingEditorScreen {
         ring_config(blob, ctx.device.platform)
     }
 
+    fn lines(&self, ctx: &Ctx) -> Vec<Line> {
+        lines(&self.cfg(ctx), ctx.device.facts().keyboard_row)
+    }
+
     fn carries(&self) -> bool {
         self.lifted.is_some() || self.carried.is_some()
     }
@@ -165,7 +179,7 @@ impl RingEditorScreen {
 
     /// From the lowest slot on to the first row.
     fn descend(&self, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        let first = lines(&self.cfg(ctx)).swap_remove(0);
+        let first = self.lines(ctx).swap_remove(0);
         fx.focus = Some(Focus::On(first.id().into()));
         Some(MenuPulse::Move)
     }
@@ -202,6 +216,7 @@ impl RingEditorScreen {
         })
     }
 
+    /// OK on a row. Reset takes a second one; each other row opens an editor.
     fn choose(&mut self, line: Line, ctx: &mut Ctx, fx: &mut Outbox) -> MenuPulse {
         let armed = std::mem::take(&mut self.reset_armed);
         let cfg = self.cfg(ctx);
@@ -216,6 +231,11 @@ impl RingEditorScreen {
             Line::Reset => {
                 self.reset_armed = true;
                 return MenuPulse::Boundary;
+            }
+            Line::KeyRow => {
+                let editor = KeyRowEditorScreen::new(self.scope.clone());
+                fx.push(Screen::KeyRowEditor(Hosted::of(editor)));
+                return MenuPulse::Confirm;
             }
             Line::Combo(id) => cfg.shortcut(id),
             Line::Add => None,
@@ -282,12 +302,12 @@ impl ScreenState for RingEditorScreen {
                 return None;
             }
             Msg::On(row) => {
-                self.on = row.map(|i| lines(&self.cfg(ctx)).swap_remove(i));
+                self.on = row.map(|i| self.lines(ctx).swap_remove(i));
                 self.reset_armed = false;
                 return Some(MenuPulse::Move);
             }
             Msg::Choose(i) => {
-                let line = lines(&self.cfg(ctx)).swap_remove(i);
+                let line = self.lines(ctx).swap_remove(i);
                 return Some(self.choose(line, ctx, fx));
             }
             Msg::Leave(_) if swallowed => return None,
@@ -345,7 +365,7 @@ impl ScreenState for RingEditorScreen {
                 lift(con::console_hint_lift()),
                 leave,
             ],
-            Some(Line::Combo(_)) => vec![confirm(common::common_edit()), leave],
+            Some(Line::Combo(_) | Line::KeyRow) => vec![confirm(common::common_edit()), leave],
             Some(Line::Add) => vec![confirm(common::common_add()), leave],
             Some(Line::Reset) => vec![confirm(common::common_reset()), leave],
         }
