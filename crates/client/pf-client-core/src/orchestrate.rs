@@ -1665,6 +1665,10 @@ mod tests {
             drop(child.child.lock().unwrap().as_mut().unwrap().stdin.take());
         }
         assert!(child.control(r#"{"mute":true}"#).is_err());
+        // On Windows `terminate` writes a quit line, and the end of the pipe is a second one.
+        if cfg!(windows) {
+            assert_eq!(next(), SessionEvent::Ended("Quit".into()));
+        }
         assert_eq!(next(), SessionEvent::Ended("Quit".into()));
         assert_eq!(next(), SessionEvent::Exited(0));
     }
