@@ -1229,6 +1229,40 @@ fn a_text_wraps_where_its_parent_ends() {
     assert!(tree.node(after).rect.top > 1.5 * line, "a larger style");
 }
 
+/// A row that wraps goes on in the next line, and what stands under it starts under its last one. One
+/// that is wider than a line gives way in it.
+#[test]
+fn a_row_wraps_its_children_onto_lines() {
+    let mut tree = Tree::default();
+    let row = tree.create(Kind::Row);
+    for set in [Attr::Fill(true), Attr::Wraps(true), Attr::Gap(Some(10.0))] {
+        tree.set(row, set);
+    }
+    let children = [150.0, 150.0, 150.0, 500.0].map(|width| {
+        let child = block(&mut tree, 20.0);
+        tree.set(child, Attr::Width(Some(width)));
+        tree.set(child, Attr::Least(Some(0.0)));
+        tree.append(row, child);
+        child
+    });
+    tree.append(tree.root(), row);
+    let after = block(&mut tree, 20.0);
+    tree.append(tree.root(), after);
+    frame(&mut tree);
+    let at = |n| {
+        let r = tree.node(n).rect;
+        (r.left, r.top, r.width())
+    };
+    let lines = [
+        (0.0, 0.0, 150.0),
+        (160.0, 0.0, 150.0),
+        (0.0, 30.0, 150.0),
+        (0.0, 60.0, 400.0),
+    ];
+    assert_eq!(children.map(at), lines);
+    assert_eq!(at(after).1, 80.0);
+}
+
 /// A host hands over a face for a script that Geist lacks while the console runs.
 #[test]
 fn a_face_added_later_measures_the_words_again() {
