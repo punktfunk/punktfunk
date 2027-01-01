@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use pf_driver_proto::encode::FrameToken;
 use pf_driver_proto::encode::au::{self, AuHeader, AuSlot, HeapRing};
-use pf_encode_win::{AuChunk, Encoder, TerminalEncoderError};
+use pf_encode_win::{AuChunk, Encoder, TerminalEncoderError, Widened};
 use pf_frame::CapturedFrame;
 use pf_frame::pace::{FrameCredit, GapChange, Restamp};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
@@ -123,6 +123,14 @@ fn stop_signalled(stop: HANDLE) -> bool {
     unsafe { WaitForSingleObject(stop, 0) == WAIT_OBJECT_0 }
 }
 
+/// The encoder's idle engine ([`Encoder::widen`]): not wanted, wanted, or asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    Idle,
+    Due,
+    Asked,
+}
+
 /// The stream's frame rate and the refresh the source composes at, both in millihertz.
 pub struct Rates {
     pub fps_mhz: u32,
@@ -199,6 +207,9 @@ impl<'a> Drive<'a> {
             ready_latch: false,
             timer: None,
             report: Report::new(qpc_hz, frame_us),
+            behind: 0,
+            behind_line: ((fps_mhz / 3000) as u32).max(20),
+            widen: Ask::Idle,
             applied_kbps: opened_kbps,
             state: au::ENCODER_OPEN,
             stop: HANDLE(stop),
@@ -323,6 +334,12 @@ pub struct Drive<'a> {
     /// The one timed wake ([`Drive::park`]); built on first use, `None` if the OS refused one.
     timer: Option<OwnedHandle>,
     report: Report,
+    /// Access units that took longer than a frame period, net of those that did not.
+    behind: u32,
+    /// [`Self::behind`] at which the encoder's idle engine is due: a third of a second of
+    /// frames, 20 at the least, as the host's cadence step counts an encoder behind.
+    behind_line: u32,
+    widen: Ask,
     /// Rate the backend is encoding at, kbps. Seeded from the open and stamped into the header
     /// by every drained bitrate ctl, including a declined one — the host reads it back rather
     /// than assuming the ask landed.
@@ -367,6 +384,9 @@ impl Drive<'_> {
                 break;
             }
             self.drain_ctl();
+            if self.widen == Ask::Due {
+                self.ask_widen();
+            }
             // The next submit would block with a finished AU in hand: for a whole encode, or
             // until the encoder's input has room.
             if !self.inflight.is_empty()
@@ -376,8 +396,10 @@ impl Drive<'_> {
                 continue;
             }
             // Room and a frame: submit it. Publishing comes second so a burst keeps the encoder
-            // fed, and the AU of the frame before it is retrieved on the very next turn.
+            // fed, and the AU of the frame before it is retrieved on the very next turn. An
+            // encoder that owes its answer about the idle engine gets no frame until it gave it.
             if self.inflight.len() < MAX_INFLIGHT
+                && self.widen != Ask::Due
                 && self.reset_pause().is_none()
                 && let Some(next) = self.take_next()
             {
@@ -403,6 +425,36 @@ impl Drive<'_> {
                 self.pool.release(owed.slot);
             }
             self.pool.set_live(false);
+        }
+    }
+
+    /// Ask the encoder for its idle engine, once its access units outlast the frame period
+    /// ([`Self::note_behind`]). One with a frame in flight is asked again each turn, and
+    /// [`Self::run`] submits nothing until it answered.
+    fn ask_widen(&mut self) {
+        match self.enc.widen() {
+            Widened::NotYet if !self.inflight.is_empty() => return,
+            Widened::Yes => tracing::info!(
+                "encode: access units outlasted the frame period — the encoder's idle engine \
+                 took part of each frame"
+            ),
+            Widened::NotYet | Widened::No => {}
+        }
+        self.widen = Ask::Asked;
+    }
+
+    /// Count one access unit against the frame period. The idle engine is due once the units
+    /// over the period outnumber the rest by [`Self::behind_line`].
+    fn note_behind(&mut self, over: bool) {
+        if self.widen != Ask::Idle {
+            return;
+        }
+        self.behind = match over {
+            true => self.behind + 1,
+            false => self.behind.saturating_sub(1),
+        };
+        if self.behind >= self.behind_line {
+            self.widen = Ask::Due;
         }
     }
 
@@ -720,19 +772,26 @@ impl Drive<'_> {
         if let Some(pause) = self.reset_pause() {
             return Some(pause);
         }
-        let credit = (self.inflight.len() < MAX_INFLIGHT && self.pool.queued() > 0)
+        // No frame of any kind is submitted while the idle engine's answer is owed.
+        let submits = self.widen != Ask::Due;
+        let credit = (submits && self.inflight.len() < MAX_INFLIGHT && self.pool.queued() > 0)
             .then(|| Duration::from_nanos(qpc_to_ns(self.credit.wait(), self.qpc_hz)));
-        let cursor = self.pool.cursor_pending().then(|| {
+        let cursor = (submits && self.pool.cursor_pending()).then(|| {
             self.last_frame
                 .map(|t| self.frame_interval.saturating_sub(t.elapsed()))
                 .unwrap_or_default()
         });
         let poll = (!self.inflight.is_empty() && self.enc.ready_event().is_none())
             .then_some(NO_EVENT_POLL);
-        [credit, cursor, self.republish_held(), poll]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            credit,
+            cursor,
+            self.republish_held().filter(|_| submits),
+            poll,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Arm the timer for `due`. `false` if the OS refused one: the park then runs on its handles
@@ -881,7 +940,8 @@ impl Drive<'_> {
                 }
             }
             // Stamped before the release: that release is what ends a bypass hold.
-            self.report.note_encoded(owed.submitted, qpc_now());
+            let over = self.report.note_encoded(owed.submitted, qpc_now());
+            self.note_behind(over);
             if owed.composed {
                 self.report.note_stamps(owed.qpc, owed.qpc_pts);
             }
@@ -1013,13 +1073,16 @@ impl Report {
         self.gap_change.note(raw, pts);
     }
 
-    /// One whole access unit, submitted at `submitted` and out at `now`.
-    fn note_encoded(&mut self, submitted: u64, now: u64) {
+    /// One whole access unit, submitted at `submitted` and out at `now`. Whether it took longer
+    /// than a frame period.
+    fn note_encoded(&mut self, submitted: u64, now: u64) -> bool {
         let us = now.saturating_sub(submitted) * 1_000_000 / self.hz;
+        let over = us > self.period_us;
         self.enc_n += 1;
         self.enc_sum_us += us;
         self.enc_max_us = self.enc_max_us.max(us);
-        self.enc_over += u64::from(us > self.period_us);
+        self.enc_over += u64::from(over);
+        over
     }
 
     /// One published chunk, stamped `qpc` at compose and `now` at publish.

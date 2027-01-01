@@ -1141,7 +1141,8 @@ impl StreamState {
             && p.may_escalate(now)
         {
             // An idle engine costs no latency, and the queue below ends sub-frame chunks too.
-            if !std::mem::replace(&mut p.widen_asked, true) && self.live.enc.widen() {
+            let asked = std::mem::replace(&mut p.widen_asked, true);
+            if !asked && self.live.enc.widen() == crate::encode::Widened::Yes {
                 tracing::info!(
                     "encode can't hold cadence — the encoder's idle engine took part of each \
                      frame; re-monitoring cadence"
@@ -1689,8 +1690,11 @@ pub(super) mod tests {
         fn set_pipelined(&mut self, on: bool) -> bool {
             on
         }
-        fn widen(&mut self) -> bool {
-            !self.0.swap(true, Ordering::Relaxed)
+        fn widen(&mut self) -> crate::encode::Widened {
+            match self.0.swap(true, Ordering::Relaxed) {
+                false => crate::encode::Widened::Yes,
+                true => crate::encode::Widened::No,
+            }
         }
     }
 

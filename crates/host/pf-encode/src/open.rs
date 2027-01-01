@@ -122,7 +122,7 @@ impl Encoder for TrackedEncoder {
     fn set_pipelined(&mut self, on: bool) -> bool {
         self.inner.set_pipelined(on)
     }
-    fn widen(&mut self) -> bool {
+    fn widen(&mut self) -> crate::Widened {
         self.inner.widen()
     }
     fn hold_to_one(&mut self, on: bool) {

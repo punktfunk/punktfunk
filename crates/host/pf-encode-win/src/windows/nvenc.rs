@@ -31,7 +31,7 @@ use super::nvenc_session::{
     DoneTx, EncodeInput, NvSession, OpenTarget, RetrieveDone, RetrieveJob, POOL,
 };
 use super::nvenc_status;
-use super::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, MinQp};
+use super::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, MinQp, Widened};
 use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use std::collections::HashMap;
@@ -795,6 +795,10 @@ impl Encoder for NvencD3d11Encoder {
 
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
         self.s.reconfigure_bitrate(bps)
+    }
+
+    fn widen(&mut self) -> Widened {
+        self.s.widen()
     }
 
     fn set_send_spread_us(&mut self, us: u32) {

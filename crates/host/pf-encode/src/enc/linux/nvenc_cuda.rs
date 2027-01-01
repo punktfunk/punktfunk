@@ -2460,7 +2460,7 @@ impl Encoder for NvencCudaEncoder {
         }
     }
 
-    fn widen(&mut self) -> bool {
+    fn widen(&mut self) -> super::Widened {
         self.s.widen()
     }
 
