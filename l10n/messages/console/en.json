@@ -46,6 +46,7 @@
 	"console_key_accents_a11y": "Accents",
 	"console_key_function_a11y": "Function keys",
 	"console_key_caps_lock_a11y": "Caps lock",
+	"console_key_flip_a11y": "Move keyboard",
 	"console_home_title": "Select a host",
 	"console_home_first_body": "A host is the computer your games run on. Hosts on this network show up here by themselves.",
 	"console_home_first_hint": "Nothing here? Install the Punktfunk host on that computer and keep both on the same network.",

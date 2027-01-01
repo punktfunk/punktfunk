@@ -791,8 +791,58 @@ fn the_keyboard_asks_for_frames_only_while_it_moves() {
     assert!(!rig.stream.shows() && rig.strength() == 0);
 }
 
+/// The key for it has the keyboard stand at the head of the picture, clear of what a game has at the
+/// foot, and back. It types nothing, and keeps focus. The keyboard stays there until the stream ends.
+#[test]
+fn the_keyboard_moves_to_the_other_edge() {
+    let mut rig = Rig::new();
+    let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+    // Where it drew, from the top.
+    let stands = |rig: &mut Rig| {
+        rig.stream.keyboard(true);
+        let on = std::iter::from_fn(|| rig.step(&quiet)).last();
+        let on = on
+            .into_iter()
+            .flatten()
+            .reduce(|all, r| IRect::join(&all, &r));
+        let on = on.expect("the tray");
+        (on.top.max(0), on.bottom.min(SIZE.1 as i32))
+    };
+    let press = |rig: &mut Rig| _ = rig.stream.menu(MenuEvent::Confirm);
+    let (top, bottom) = stands(&mut rig);
+    assert!(top > 360 && bottom == 720, "{top} {bottom}");
+    go(&mut rig.stream, (1, 0), (4, 0));
+    (0..2).for_each(|_| press(&mut rig));
+    go(&mut rig.stream, (4, 0), (2, 8));
+    press(&mut rig);
+    let (top, bottom) = stands(&mut rig);
+    assert!(top == 0 && bottom < 360, "{top} {bottom}");
+    let focused = rig.stream.keys.tree().focused().expect("on a key").0;
+    assert_eq!(focused, "key 2 8");
+    assert!(typed(&mut rig.stream).is_empty());
+    go(&mut rig.stream, (2, 8), (2, 0));
+    press(&mut rig);
+    assert_eq!(typed(&mut rig.stream), tap(named("escape")));
+
+    rig.stream.keyboard(false);
+    while rig.step(&quiet).is_some() {}
+    assert_eq!(rig.strength(), 0);
+    assert_eq!(stands(&mut rig).0, 0, "it comes back where it stood");
+    go(&mut rig.stream, (2, 0), (2, 8));
+    press(&mut rig);
+    assert_eq!(stands(&mut rig).1, 720);
+    press(&mut rig);
+    rig.stream.end();
+    assert_eq!(
+        stands(&mut rig).1,
+        720,
+        "the next stream has it at the foot"
+    );
+}
+
 /// The tray comes from under the picture and goes back there, the plate goes from key to key, and each
-/// turns round on its way, by the rules of motion and under Reduce Motion too.
+/// turns round on its way, by the rules of motion and under Reduce Motion too. So it does as the tray
+/// goes to the other edge.
 #[test]
 fn the_keyboard_moves_by_the_rules() {
     use crate::motionprobe::{Rules, DT};
@@ -820,22 +870,37 @@ fn the_keyboard_moves_by_the_rules() {
             let mut rig = Rig::new();
             rig.ui.reduce_motion = reduced;
             let mut rules = Rules::new(f64::from(k), reduced, 0.5);
-            let act = |rig: &mut Rig, rules: &mut Rules, up: bool, ev: Option<MenuDir>| {
+            let act = |rig: &mut Rig, rules: &mut Rules, up: bool, ev: Option<MenuEvent>| {
                 rules.acted();
                 match ev {
-                    Some(dir) => _ = rig.stream.menu(MenuEvent::Move(dir)),
+                    Some(ev) => _ = rig.stream.menu(ev),
                     None => rig.stream.keyboard(up),
                 }
                 (0..ms).for_each(|_| _ = step(rig, rules, k));
             };
             act(&mut rig, &mut rules, true, None);
             for dir in [Right, Down, Down, Left, Down, Right, Up] {
-                act(&mut rig, &mut rules, true, Some(dir));
+                act(&mut rig, &mut rules, true, Some(MenuEvent::Move(dir)));
             }
-            for up in [false, true, false, true] {
+            for up in [false, true, false, true, false] {
                 act(&mut rig, &mut rules, up, None);
             }
             while step(&mut rig, &mut rules, k) {}
+            // It comes up again on the key for the other edge, and goes there and back and there.
+            rig.stream.keyboard(true);
+            go(&mut rig.stream, (3, 1), (4, 0));
+            (0..2).for_each(|_| _ = rig.stream.menu(MenuEvent::Confirm));
+            go(&mut rig.stream, (4, 0), (2, 8));
+            act(&mut rig, &mut rules, true, None);
+            // As it sets out it can go by one pixel more: a side is rounded anew at each edge.
+            rules.jolt = 1.0;
+            for _ in 0..3 {
+                act(&mut rig, &mut rules, true, Some(MenuEvent::Confirm));
+            }
+            for up in [false, true] {
+                act(&mut rig, &mut rules, up, None);
+                while step(&mut rig, &mut rules, k) {}
+            }
             let broken = rules.rest(|n| !n.starts_with("plate"));
             assert!(broken.is_empty(), "{broken:?}");
         }

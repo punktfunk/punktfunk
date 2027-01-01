@@ -729,7 +729,7 @@ pub(crate) mod dioxus_elements {
         row {
             width max_width height max_high fill grow least gap padding center edge focusable
             outset flush outlined autofocus aims group line input label id at whole
-            shift_x shift_y scale opacity number enter exit shown recoil carousel moves_children
+            shift_x shift_y scale opacity number enter exit shown recoil glides carousel moves_children
         }
         window { count extent gap moves_children }
         scroll {

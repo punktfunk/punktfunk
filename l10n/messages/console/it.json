@@ -46,6 +46,7 @@
 	"console_key_accents_a11y": "Accenti",
 	"console_key_function_a11y": "Tasti funzione",
 	"console_key_caps_lock_a11y": "Blocco maiuscole",
+	"console_key_flip_a11y": "Sposta la tastiera",
 	"console_home_title": "Seleziona un host",
 	"console_home_first_body": "Un host è il computer su cui girano i tuoi giochi. Gli host di questa rete compaiono qui da soli.",
 	"console_home_first_hint": "Non c’è nulla? Installa l’host Punktfunk su quel computer e tieni entrambi sulla stessa rete.",

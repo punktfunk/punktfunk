@@ -74,6 +74,8 @@ pub(crate) enum Key {
     Enter,
     /// A key that `punktfunk_core::input::key_vk` knows by this name.
     Named(&'static str),
+    /// Has the keyboard stand at the other edge of the screen.
+    Flip,
 }
 
 /// What Shift does to the next letter.
@@ -115,7 +117,7 @@ impl Layer {
     fn halves(self, key: Key, pc: bool) -> Option<f64> {
         match key {
             _ if self == Layer::Pad => None,
-            Key::Char(_) | Key::Named(_) => None,
+            Key::Char(_) | Key::Named(_) | Key::Flip => None,
             Key::Space if self == Layer::Symbols && !pc => Some(7.0),
             Key::Space | Key::Done => Some(4.0),
             _ => Some(if pc { 2.0 } else { 3.0 }),
@@ -180,7 +182,10 @@ pub(crate) fn key_rows(layer: Layer, pc: bool) -> &'static [Vec<Key>] {
     static ROWS: [OnceLock<Vec<Vec<Key>>>; 10] = [const { OnceLock::new() }; 10];
     ROWS[2 * layer as usize + usize::from(pc)].get_or_init(|| {
         let chars = |s: &str| s.chars().map(Key::Char).collect::<Vec<_>>();
-        let named = |names: &[&'static str]| names.iter().copied().map(Key::Named).collect();
+        let named = |names: &[&'static str]| {
+            let keys = names.iter().copied().map(Key::Named);
+            keys.collect::<Vec<_>>()
+        };
         let [a, b, c] = match layer {
             Layer::Letters => ["qwertyuiop", "asdfghjkl-", "zxcvbnm._:"].map(chars),
             Layer::Symbols => ["!@#$%^&*()", "`~-_=+[]{}\\", "|;:'\",.<>/?"].map(chars),
@@ -189,9 +194,13 @@ pub(crate) fn key_rows(layer: Layer, pc: bool) -> &'static [Vec<Key>] {
                 named(&[
                     "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
                 ]),
-                named(&[
-                    "escape", "tab", "insert", "delete", "home", "end", "pageup", "pagedown",
-                ]),
+                [
+                    named(&[
+                        "escape", "tab", "insert", "delete", "home", "end", "pageup", "pagedown",
+                    ]),
+                    vec![Key::Flip],
+                ]
+                .concat(),
                 named(&["left", "up", "down", "right"]),
             ],
             Layer::Pad => {
@@ -296,6 +305,7 @@ impl Key {
             Key::Win => key_legend("win"),
             Key::Enter => key_legend("enter"),
             Key::Named(name) => key_legend(name),
+            Key::Flip => m::console_key_flip_a11y().into(),
         }
     }
 }
@@ -344,9 +354,12 @@ pub(crate) fn draw_key(
         Key::Shift => draw_shift_icon(canvas, cx, cy, k, ink, shift == Shift::Locked),
         Key::Space => draw_space_icon(canvas, cx, cy, k, ink),
         Key::Backspace => draw_backspace_icon(canvas, cx, cy, k, ink),
-        Key::Enter => {
+        Key::Enter | Key::Flip => {
+            let sign = Icon(match key {
+                Key::Enter => pf_client_core::lucide::CORNER_DOWN_LEFT,
+                _ => pf_client_core::lucide::ARROW_UP_DOWN,
+            });
             let (at, side) = ((cx as f32, cy as f32), (SIGN * k) as f32);
-            let sign = Icon(pf_client_core::lucide::CORNER_DOWN_LEFT);
             draw_icon(canvas, sign, at.0, at.1, side, k as f32, ink);
         }
         Key::Done => {
@@ -560,7 +573,7 @@ mod tests {
     #[test]
     fn a_field_never_shows_a_key_of_a_pc() {
         let of_pc = |key: &Key| match key {
-            Key::Ctrl | Key::Alt | Key::Win | Key::Enter | Key::Named(_) => true,
+            Key::Ctrl | Key::Alt | Key::Win | Key::Enter | Key::Named(_) | Key::Flip => true,
             Key::Layer(to) => *to == Layer::Keys,
             _ => false,
         };

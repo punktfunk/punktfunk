@@ -36,6 +36,8 @@ pub(crate) enum Typed {
     Modifier,
     /// Keys for the host of a stream.
     Chord(Chord),
+    /// The keyboard of a stream goes to the other edge of the screen.
+    Flip,
     /// Text from a keyboard of the platform, or a whole word from an input method.
     Text(Zeroizing<String>),
     Delete,
@@ -144,7 +146,7 @@ impl Typing {
                 type_text(text, &typed, admits);
                 (Entry::Stay, None)
             }
-            Typed::Chord(_) => (Entry::Stay, None),
+            Typed::Chord(_) | Typed::Flip => (Entry::Stay, None),
             Typed::Delete => struck(text.pop().is_some()),
             Typed::Done => (Entry::Done, Some(MenuPulse::Confirm)),
             Typed::Close | Typed::Return => (Entry::Close, Some(MenuPulse::Back)),

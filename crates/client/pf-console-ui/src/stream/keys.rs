@@ -3,7 +3,7 @@
 //! What a person picks on it goes to the stream's host: a character as text, all else as keys that go
 //! down and come up again. It stands without a field, for the host has that, and it stays until the
 //! person puts it away. The last key, the layer and Shift stay the keyboard's own while it is down,
-//! and the next time it comes up it has them.
+//! and the next time it comes up it has them. The edge it stands at it keeps until the stream ends.
 
 use crate::pointer::{Pointer, PointerKind};
 use crate::render::Tree;
@@ -34,6 +34,8 @@ struct State {
     typed: VecDeque<KeyMsg>,
     /// What holds the keys that are down on the host, as far as `typed` goes.
     down: Option<By>,
+    /// It stands at the head of the screen, off what a game has at the foot.
+    head: bool,
 }
 
 impl State {
@@ -49,6 +51,7 @@ impl State {
                 self.typed.push_back(KeyMsg::Down(chord));
                 self.down = Some(by);
             }
+            Typed::Flip => self.head = !self.head,
             Typed::Modifier | Typed::Delete | Typed::Text(_) => {}
             Typed::Go(key) => {
                 fx.focus = Some(Focus::On(key));
@@ -115,7 +118,11 @@ impl Keys {
     }
 
     fn props(&self) -> ViewProps {
-        ViewProps { up: self.up() }
+        let head = self.state.head;
+        ViewProps {
+            up: self.up(),
+            head,
+        }
     }
 
     /// A press that is over at once: the keys it has go down come up again.
@@ -255,9 +262,11 @@ fn room((width, height): (u32, u32)) -> Rect {
 }
 
 #[component]
-fn View(up: bool) -> Element {
+fn View(up: bool, head: bool) -> Element {
+    let typing = up.then(Typing::host);
     rsx! {
-        column { grow: true }
-        Keyboard { rows: Vec::new(), typing: up.then(Typing::host), ontyped: |typed: Typed| send(typed) }
+        column { grow: !head }
+        Keyboard { rows: Vec::new(), typing, head, ontyped: |typed: Typed| send(typed) }
+        column { grow: head }
     }
 }

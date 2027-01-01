@@ -46,6 +46,7 @@
 	"console_key_accents_a11y": "Accents",
 	"console_key_function_a11y": "Touches de fonction",
 	"console_key_caps_lock_a11y": "Verrouillage des majuscules",
+	"console_key_flip_a11y": "Déplacer le clavier",
 	"console_home_title": "Choisir un hôte",
 	"console_home_first_body": "Un hôte est l’ordinateur sur lequel vos jeux tournent. Les hôtes de ce réseau apparaissent ici d’eux-mêmes.",
 	"console_home_first_hint": "Rien ici ? Installez l’hôte Punktfunk sur cet ordinateur et gardez les deux sur le même réseau.",

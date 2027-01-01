@@ -117,6 +117,7 @@ impl Keyed {
             Key::Backspace => self.chord(ChordKey::Named("backspace")),
             Key::Enter => self.chord(ChordKey::Named("enter")),
             Key::Named(name) => self.chord(ChordKey::Named(name)),
+            Key::Flip => Typed::Flip,
         }
     }
 
@@ -262,6 +263,9 @@ pub(crate) fn Keyboard(
     /// It is a card of its page's column, as wide as its keys, and comes and goes with that.
     #[props(default)]
     card: bool,
+    /// Over a stream: it stands at the head of the screen, where its column has it.
+    #[props(default)]
+    head: bool,
     ontyped: EventHandler<Typed>,
     /// How high the children are, design units. They stand on the tray over the keys.
     over: Option<f64>,
@@ -294,8 +298,8 @@ pub(crate) fn Keyboard(
     };
     // `peek`: a step from key to key runs no component.
     let on = last.peek().unwrap_or(first);
-    let head = over.map_or(0.0, |high| high + gap);
-    let high = |key: f64| keys_h(layer, pc, key) + head;
+    let over = over.map_or(0.0, |high| high + gap);
+    let high = |key: f64| keys_h(layer, pc, key) + over;
     rsx! {
         if let Some(row) = row {
             Lifted { row, width, dots }
@@ -306,6 +310,7 @@ pub(crate) fn Keyboard(
             width,
             gap,
             place,
+            head,
             ondelete: move |_| {
                 ontyped.call(match pc {
                     true => keyed.write().strike(Key::Backspace, pc),
@@ -396,8 +401,9 @@ pub(super) enum Where {
     Page,
 }
 
-/// A tray at the foot of its screen, which rises from under it and goes back there. It is `height`
-/// high, and where that is too much down to `least`. The keys stand in rows on it, `gap` apart.
+/// A tray at the foot of its screen, which rises from under it and goes back there, or at the `head`,
+/// where it comes from over it. Over a stream it glides from the one to the other. It is `height` high,
+/// and where that is too much down to `least`. The keys stand in rows on it, `gap` apart.
 #[component]
 pub(super) fn Tray(
     height: f64,
@@ -405,6 +411,7 @@ pub(super) fn Tray(
     width: f64,
     gap: f64,
     place: Where,
+    #[props(default)] head: bool,
     /// The pad's Delete, Done and Back. A press outside of the tray is a Back too.
     ondelete: Option<EventHandler<()>>,
     ondone: EventHandler<()>,
@@ -417,13 +424,18 @@ pub(super) fn Tray(
     let under = match page {
         true => Absent::FADED,
         false => Absent {
-            y: height + UNDER,
+            y: (height + UNDER) * if head { -1.0 } else { 1.0 },
             opacity: 1.0,
             ..Absent::FADED
         },
     };
     rsx! {
-        row { fill: true, height, least, gap: if page { 0.0 } else { TRAY_SIDE },
+        row {
+            fill: true,
+            height,
+            least,
+            gap: if page { 0.0 } else { TRAY_SIDE },
+            glides: place == Where::Stream,
             column {}
             column { grow: true, least: 0.0, center: !page,
                 column {
