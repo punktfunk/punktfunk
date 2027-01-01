@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use pf_driver_proto::encode::{self, au, EncodeCtlRequest, SetEncodeRequest};
 use pf_driver_proto::section::SectionView;
-use pf_encode_core::{AuChunk, EncodedFrame, Encoder, EncoderCaps};
+use pf_encode_core::{AuChunk, EncodedFrame, Encoder, EncoderCaps, Widened};
 use pf_frame::CapturedFrame;
 
 use super::au_assembly::{AuAssembly, AuDump, Clocks};
@@ -636,6 +636,11 @@ impl Encoder for EncoderProxy {
     fn set_pipelined(&mut self, _on: bool) -> bool {
         // The driver's encode thread retrieves: there is no host-side wait to pipeline.
         false
+    }
+
+    fn widen(&mut self) -> Widened {
+        // The driver's encode loop watches its own cadence and takes the idle engine itself.
+        Widened::No
     }
 
     fn hold_to_one(&mut self, _on: bool) {
