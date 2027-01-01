@@ -1008,8 +1008,9 @@ fn nvenc_bgra_writes_the_range_it_signals() {
 }
 
 /// The shipped mode on one engine takes its idle engine between two frames, in place and with
-/// no IDR, and answers `NotYet` while a frame is in flight. Prints the time a frame took before
-/// and after.
+/// no IDR, and answers `NotYet` while a frame is in flight. Prints the median wait for a frame
+/// in each sixty-frame window before and after: a slow start of the second engine shows as first
+/// windows unlike the rest.
 #[test]
 #[ignore = "requires an NVIDIA GPU with two encode engines and async encode"]
 fn nvenc_events_session_widens_in_place() {
@@ -1018,9 +1019,15 @@ fn nvenc_events_session_widens_in_place() {
     const H: u32 = 1440;
     let two = nv::NV_ENC_SPLIT_ENCODE_MODE::NV_ENC_SPLIT_TWO_FORCED_MODE as u32;
     let device = nvidia_device();
-    let frame = |i: usize| {
-        crate::smoke_d3d11::nv12_scroll_frame(&device, W, H, i, D3D11_BIND_RENDER_TARGET.0 as u32)
-    };
+    // Eight textures in turn, as a swapchain hands them over: a new one per frame costs more
+    // than the encode this test times.
+    let ring: Vec<_> = (0..8)
+        .map(|i| {
+            let bind = D3D11_BIND_RENDER_TARGET.0 as u32;
+            crate::smoke_d3d11::nv12_scroll_frame(&device, W, H, i, bind)
+        })
+        .collect();
+    let frame = |i: usize| &ring[i % ring.len()];
     let mut enc = NvencD3d11Encoder::open(
         Codec::H265,
         PixelFormat::Nv12,
@@ -1051,7 +1058,7 @@ fn nvenc_events_session_widens_in_place() {
     let run = |enc: &mut NvencD3d11Encoder, frames: std::ops::Range<usize>| {
         let (mut keys, mut waits) = (Vec::new(), Vec::new());
         for i in frames {
-            enc.submit(&frame(i)).expect("submit");
+            enc.submit(frame(i)).expect("submit");
             let (key, wait) = retrieve(enc);
             keys.push(key);
             waits.push(wait);
@@ -1060,7 +1067,19 @@ fn nvenc_events_session_widens_in_place() {
         (keys, waits[waits.len() / 2])
     };
 
-    let (keys, one_engine) = run(&mut enc, 0..60);
+    let windows = |enc: &mut NvencD3d11Encoder, from: usize, n: usize| {
+        let mut keys = Vec::new();
+        let medians: Vec<Duration> = (0..n)
+            .map(|w| {
+                let (window, median) = run(enc, from + w * 60..from + (w + 1) * 60);
+                keys.extend(window);
+                median
+            })
+            .collect();
+        (keys, medians)
+    };
+
+    let (keys, one_engine) = windows(&mut enc, 0, 5);
     assert!(
         keys[0] && keys[1..].iter().all(|k| !k),
         "one IDR, the first"
@@ -1073,18 +1092,18 @@ fn nvenc_events_session_widens_in_place() {
     assert_ne!(enc.s.split_mode, two, "opened split: nothing to widen");
     let (session, opened) = (enc.s.handle(), enc.s.split_mode);
 
-    enc.submit(&frame(60)).expect("submit");
+    enc.submit(frame(300)).expect("submit");
     assert_eq!(enc.widen(), Widened::NotYet, "a frame in flight");
     assert!(!retrieve(&mut enc).0);
     assert_eq!(enc.widen(), Widened::Yes);
     assert_eq!((enc.s.split_mode, enc.s.handle()), (two, session));
     assert_eq!(enc.widen(), Widened::No, "already split");
 
-    let (keys, two_engines) = run(&mut enc, 61..121);
+    let (keys, two_engines) = windows(&mut enc, 301, 10);
     assert!(keys.iter().all(|k| !k), "IDR after the split");
-    println!(
-        "{W}x{H} HEVC, split_mode {opened} -> {two}: median wait {one_engine:?} -> {two_engines:?}"
-    );
+    println!("{W}x{H} HEVC, split_mode {opened} -> {two}, median wait per 60 frames");
+    println!("one engine:  {one_engine:?}");
+    println!("two engines: {two_engines:?}");
 }
 
 /// The shipped mode: completion events, two frames in flight, a new texture per frame. Runs it
