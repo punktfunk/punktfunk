@@ -746,6 +746,49 @@ mod tests {
         assert_eq!(r.fetch(new.seq).await, (CLIP_FETCH_OK, b"desk".to_vec()));
     }
 
+    /// A Windows app's copy reaches the device: handed over at once, promised as OLE apps do, and
+    /// made after the device's own copy took the clipboard.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "writes the clipboard of the session it runs in"]
+    async fn a_windows_copy_reaches_the_device() {
+        let copy = |words: &str, kept: bool| {
+            let script = format!(
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 $d = New-Object Windows.Forms.DataObject; $d.SetText('{words}'); \
+                 [Windows.Forms.Clipboard]::SetDataObject($d, ${kept}); \
+                 1..80 | % {{ [Windows.Forms.Application]::DoEvents(); Start-Sleep -m 50 }}"
+            );
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-STA", "-Command", &script])
+                .spawn()
+                .expect("powershell runs")
+        };
+        let mut r = rig(ClipTarget::Session).await;
+        r.enable(true);
+        for (words, kept, after_device) in [
+            ("handed over", true, false),
+            ("promised", false, false),
+            ("after the device", false, true),
+        ] {
+            if after_device {
+                r.copy_on_client(7, WIRE_TEXT);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let mut app = copy(words, kept);
+            // Windows can announce one copy twice, so an offer may still be the last one's.
+            let want = (CLIP_FETCH_OK, words.as_bytes().to_vec());
+            loop {
+                let offer = r.offered().await;
+                let got = r.fetch(offer.seq).await;
+                if got == want {
+                    break;
+                }
+            }
+            app.wait().expect("powershell ends");
+        }
+    }
+
     /// The old compositor answers nothing as it goes: the next one's clipboard opens all the
     /// same, on a move and after the backend closed by itself.
     #[tokio::test]
