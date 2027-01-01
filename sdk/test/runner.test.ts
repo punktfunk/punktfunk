@@ -22,7 +22,13 @@ import {
 	superviseUnit,
 } from "../src/runner.js";
 import { adoptNestedState, writePluginToken } from "../src/runner-linux.js";
-import { containerEnv, ownProcessEnv, pipeName } from "../src/runner-windows.js";
+import {
+	containerEnv,
+	isRunning,
+	ownProcessEnv,
+	pipeName,
+	stopWithLauncher,
+} from "../src/runner-windows.js";
 
 const TOKEN = "runner-token";
 // Fixtures live under sdk/ so the generated plugin files can resolve "effect" and the SDK.
@@ -1126,5 +1132,26 @@ describe("a Windows plugin child's way to the host", () => {
 		expect(env.PUNKTFUNK_MGMT_URL).toBe("http://punktfunk.host");
 		expect(env.PUNKTFUNK_UI_CHANNEL).toBe("steam");
 		expect(containerEnv(unit, {}, () => false).PUNKTFUNK_MGMT_UNIX).toBeUndefined();
+	});
+});
+
+describe("a Windows runner whose launcher is gone", () => {
+	test("this process runs, a pid nobody has does not", () => {
+		expect(isRunning(process.pid)).toBe(true);
+		expect(isRunning(0x7ffffffe)).toBe(false);
+	});
+
+	test("it stops once, at the first look that finds no launcher", async () => {
+		const looks: number[] = [];
+		let up = 2;
+		let stops = 0;
+		const running = (pid: number) => {
+			looks.push(pid);
+			return up-- > 0;
+		};
+		stopWithLauncher(4242, () => stops++, running, 5);
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		expect(stops).toBe(1);
+		expect(looks).toEqual([4242, 4242, 4242]);
 	});
 });

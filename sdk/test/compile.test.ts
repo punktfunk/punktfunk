@@ -23,6 +23,7 @@ import {
 	installProgram,
 	isRunnerFile,
 	isStreaming,
+	lacksUnit,
 	lockFor,
 	markerFor,
 	openProgram,
@@ -432,6 +433,16 @@ describe("decisions", () => {
 		expect(unmappable('error: "/p/x.aot" is not a program file, or a part of it is missing')).toBe(false);
 	});
 
+	test("a program without its own plugin goes, one that misses another file stays", () => {
+		const own = "C:\\plugins\\node_modules\\@punktfunk\\plugin-x\\dist\\index.js";
+		const missing = (file: string) =>
+			`[x] failed: Cannot load '${file}': it isn't in this executable, which only runs code that was compiled into it.`;
+		expect(lacksUnit(missing(own), own)).toBe(true);
+		expect(lacksUnit(`[x] starting\n${missing(own)}\n`, own)).toBe(true);
+		expect(lacksUnit(missing("C:\\plugins\\other.js"), own)).toBe(false);
+		expect(lacksUnit(`[x] failed: Cannot find module '${own}'`, own)).toBe(false);
+	});
+
 	test("a Bun that can't map a program leaves a marker, a cut-short file compiles again", () => {
 		const { plugins, unit } = installed("fallback");
 		const compiled = new CompiledPlugins(plugins, write(path.join(ROOT, "fallback", "r.js"), "// r"));
@@ -451,6 +462,10 @@ describe("decisions", () => {
 		expect(fs.existsSync(file)).toBe(true);
 		// A cut-short file goes, and the next runner start compiles it again.
 		expect(start('error: "x.aot" is not a program file')).toBe(true);
+		expect(fs.existsSync(file)).toBe(false);
+		expect(compiled.waits(unit)).toBe(true);
+		// A program without the plugin in it goes too.
+		expect(start(`[x] failed: Cannot load '${unit.file}': it isn't in this executable`)).toBe(true);
 		expect(fs.existsSync(file)).toBe(false);
 		expect(compiled.waits(unit)).toBe(true);
 		// A Bun that maps no program: the file goes, the marker stays, no compile again.
