@@ -1845,8 +1845,9 @@ final class SessionModel: ObservableObject {
     #if !os(tvOS)
     /// Create + start the session's clipboard bridge and route its host acks into the published
     /// UI state. `ClipboardSync.start()` sends the enable; each `.state` answer of the host sets
-    /// `clipboardEnabled`, the unasked ones too, while the bridge runs on. Its stop disables sync on the wire and, on iOS,
-    /// pulls an unpasted host offer down to bytes, so it joins before the connection closes.
+    /// `clipboardEnabled`, the unasked ones too, while the bridge runs on. Its stop disables sync on
+    /// the wire and, on iOS, waits for a host copy still on its way, so it joins before the
+    /// connection closes.
     private func startClipboardSync(_ conn: PunktfunkConnection) {
         let sync = ClipboardSync(connection: conn, host: activeHost?.displayName ?? "")
         sync.hold(!clipboardShared)

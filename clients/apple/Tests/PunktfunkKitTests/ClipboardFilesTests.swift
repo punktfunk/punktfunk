@@ -83,13 +83,12 @@ final class ClipboardFilesTests: XCTestCase {
             changeCount += 1
             return changeCount
         }
-        func installResolved(_ items: [(uti: String, data: Data)]) -> Int { changeCount }
         func clear() -> Int {
             clears += 1
             changeCount += 1
             return changeCount
         }
-        let resolvesPendingOfferOnTeardown = false
+        let takesPromises = true
         func startObserving(onActivate: @escaping () -> Void) {}
         func stopObserving() {}
     }

@@ -20,9 +20,8 @@ final class ClipboardPasteboardTests: XCTestCase {
             return Data(content.utf8)
         }
         func installLazy(utis: [String], fetch: @escaping ClipboardFetch) -> Int { changeCount }
-        func installResolved(_ items: [(uti: String, data: Data)]) -> Int { changeCount }
         func clear() -> Int { changeCount }
-        var resolvesPendingOfferOnTeardown: Bool { false }
+        let takesPromises = true
         func startObserving(onActivate: @escaping () -> Void) {}
         func stopObserving() {}
     }
@@ -122,11 +121,8 @@ final class ClipboardPasteboardTests: XCTestCase {
         ) -> Int {
             land(inner.installFiles(urls, utis: utis, fetch: fetch), files: urls.count)
         }
-        func installResolved(_ items: [(uti: String, data: Data)]) -> Int {
-            land(inner.installResolved(items))
-        }
         func clear() -> Int { land(inner.clear()) }
-        var resolvesPendingOfferOnTeardown: Bool { inner.resolvesPendingOfferOnTeardown }
+        var takesPromises: Bool { inner.takesPromises }
         func startObserving(onActivate: @escaping () -> Void) {
             inner.startObserving(onActivate: onActivate)
         }
