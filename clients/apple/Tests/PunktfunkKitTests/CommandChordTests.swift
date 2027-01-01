@@ -169,6 +169,16 @@ final class CommandChordTests: XCTestCase {
         }
     }
 
+    /// F16–F20 on a Mac send the VKs an iPad sends for the same keys: kVK_F16... → HID usage.
+    func testTheHighFunctionKeysMapLikeTheHIDPath() {
+        let kvkToHID: [UInt16: Int] = [0x6A: 0x6B, 0x40: 0x6C, 0x4F: 0x6D, 0x50: 0x6E, 0x5A: 0x6F]
+        for (kvk, hid) in kvkToHID {
+            XCTAssertEqual(InputCapture.keyCodeToVK[kvk], InputCapture.hidToVK[hid], "kVK \(kvk)")
+        }
+        XCTAssertEqual(InputCapture.hidToVK[0x6B], 0x7F) // F16
+        XCTAssertEqual(InputCapture.hidToVK[0x73], 0x87) // F24
+    }
+
     /// What the two ISO keys type says whether the keyboard reports them reversed, and the
     /// answer holds until a key says otherwise.
     func testAReversedISOKeyboardIsToldByWhatItTypes() throws {

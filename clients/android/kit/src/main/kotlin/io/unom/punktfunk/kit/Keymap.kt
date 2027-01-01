@@ -81,6 +81,7 @@ object Keymap {
         in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> 0x41 + (keyCode - KeyEvent.KEYCODE_A) // A–Z
         in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> 0x30 + (keyCode - KeyEvent.KEYCODE_0) // 0–9 row
         in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> 0x70 + (keyCode - KeyEvent.KEYCODE_F1) // F1–F12
+        in KeyEvent.KEYCODE_F13..KeyEvent.KEYCODE_F24 -> 0x7C + (keyCode - KeyEvent.KEYCODE_F13) // Android 16+
         in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 ->
             0x60 + (keyCode - KeyEvent.KEYCODE_NUMPAD_0) // numpad 0–9
 

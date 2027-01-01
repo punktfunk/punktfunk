@@ -741,7 +741,7 @@ fn modifier(code: u16) -> Option<u64> {
 /// Wire VK (US-positional, as [`crate::vk_to_evdev`] reads it) → macOS key code (`kVK_*`,
 /// ANSI-positional). A PC key a Mac keyboard lacks takes the code macOS gives a PC keyboard's:
 /// Print Screen, Scroll Lock and Pause are F13–F15, Insert is Help, Num Lock is keypad Clear.
-/// Media keys and the Japanese conversion keys have no key code.
+/// Media keys, the Japanese conversion keys and F21–F24 have no key code.
 pub(crate) fn mac_key(vk: u8) -> Option<u16> {
     Some(match vk {
         0x08 => 0x33,        // VK_BACK      -> kVK_Delete
@@ -840,6 +840,14 @@ pub(crate) fn mac_key(vk: u8) -> Option<u16> {
         0x79 => 0x6D, // F10
         0x7A => 0x67, // F11
         0x7B => 0x6F, // F12
+        0x7C => 0x69, // F13
+        0x7D => 0x6B, // F14
+        0x7E => 0x71, // F15
+        0x7F => 0x6A, // F16
+        0x80 => 0x40, // F17
+        0x81 => 0x4F, // F18
+        0x82 => 0x50, // F19
+        0x83 => 0x5A, // F20
 
         0x90 => 0x47, // VK_NUMLOCK -> kVK_ANSI_KeypadClear
         0x91 => 0x6B, // VK_SCROLL  -> kVK_F14
@@ -987,8 +995,10 @@ mod tests {
 
     /// The Mac table knows every key the Linux one does, but for keys a Mac has no code for.
     #[test]
-    fn every_wire_key_reaches_a_mac_key_but_media_and_conversion() {
-        let no_mac_key = [0xB0, 0xB1, 0xB2, 0xB3, 0x1C, 0x1D, 0xF2];
+    fn every_wire_key_reaches_a_mac_key_but_media_conversion_and_f21_up() {
+        let no_mac_key = [
+            0xB0, 0xB1, 0xB2, 0xB3, 0x1C, 0x1D, 0xF2, 0x84, 0x85, 0x86, 0x87,
+        ];
         for vk in 0..=255u8 {
             let want = crate::vk_to_evdev(vk).is_some() && !no_mac_key.contains(&vk);
             assert_eq!(mac_key(vk).is_some(), want, "vk {vk:#04x}");
@@ -1013,10 +1023,18 @@ mod tests {
     }
 
     /// Two VKs share a Mac key only where one names the other: a generic modifier and its left
-    /// side, and the JIS 半角/全角 on the grave position.
+    /// side, the JIS 半角/全角 on the grave position, and F13–F15 with the PC keys macOS puts there.
     #[test]
     fn no_two_wire_keys_share_a_mac_key_by_accident() {
-        let shared = [(0x10, 0xA0), (0x11, 0xA2), (0x12, 0xA4), (0xC0, 0xF3)];
+        let shared = [
+            (0x10, 0xA0),
+            (0x11, 0xA2),
+            (0x12, 0xA4),
+            (0xC0, 0xF3),
+            (0x2C, 0x7C),
+            (0x7D, 0x91),
+            (0x13, 0x7E),
+        ];
         let mut seen = std::collections::HashMap::new();
         for vk in 0..=255u8 {
             if let Some(first) = mac_key(vk).and_then(|code| seen.insert(code, vk)) {

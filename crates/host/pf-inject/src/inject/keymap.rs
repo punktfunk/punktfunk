@@ -127,6 +127,7 @@ pub fn vk_to_evdev(vk: u8) -> Option<u16> {
         0x79 => Some(68),
         0x7A => Some(87),
         0x7B => Some(88),
+        0x7C..=0x87 => Some(183 + (vk - 0x7C) as u16), // F13..F24 -> KEY_F13..KEY_F24
 
         0x90 => Some(69), // VK_NUMLOCK -> KEY_NUMLOCK
         0x91 => Some(70), // VK_SCROLL  -> KEY_SCROLLLOCK
@@ -327,6 +328,9 @@ pub(crate) fn evdev_to_hid_usage(code: u16) -> Option<u8> {
         125 => (0x5B, true),  // KEY_LEFTMETA
         126 => (0x5C, true),  // KEY_RIGHTMETA
         127 => (0x5D, true),  // KEY_COMPOSE
+
+        183..=193 => (0x64 + (code - 183), false), // KEY_F13..KEY_F23
+        194 => (0x76, false),                      // KEY_F24
         _ => return None,
     };
     scan_to_hid_usage(scan, extended)
@@ -461,6 +465,8 @@ mod tests {
             (0x2C, 0x46), // Print Screen
             (0xE2, 0x64), // the ISO key left of Z
             (0xE1, 0x89), // JIS ¥
+            (0x7C, 0x68), // F13
+            (0x87, 0x73), // F24
         ] {
             assert_eq!(usage(vk), Some(want), "vk {vk:#04x}");
         }
