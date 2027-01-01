@@ -13,6 +13,11 @@ use punktfunk_core::quic::{
     encode_cursor_state_datagram, CursorShape, CursorState, CURSOR_RELATIVE_HINT,
     CURSOR_SHAPE_MAX_SIDE, CURSOR_VISIBLE,
 };
+use std::time::{Duration, Instant};
+
+/// The least time between two log lines on the state the client is told. Windows hides the
+/// pointer at a key press and shows it at the next move.
+const STATE_LOG_EVERY: Duration = Duration::from_secs(30);
 
 /// Owned by the encode loop — the thread that binds frames.
 pub(super) struct CursorForwarder {
@@ -22,6 +27,12 @@ pub(super) struct CursorForwarder {
     /// Hotspot in encoded-frame px. Survives hide so a hidden tick still names
     /// the last visible point.
     last_pos: (i32, i32),
+    /// The flags of the last tick.
+    told: Option<u8>,
+    /// The flags the last log line named, and when it was written.
+    logged: Option<(u8, Instant)>,
+    /// Changes of the flags since that line.
+    changes: u32,
 }
 
 impl CursorForwarder {
@@ -30,7 +41,26 @@ impl CursorForwarder {
             sent_serial: None,
             sent_reframe: None,
             last_pos: (0, 0),
+            told: None,
+            logged: None,
+            changes: 0,
         }
+    }
+
+    /// Whether this tick owes a log line, as the count of changes the line reports: the first
+    /// tick, then a state other than the one the last line named, once [`STATE_LOG_EVERY`]
+    /// has passed. A state that came and went inside that time shows only in the count.
+    fn state_line(&mut self, flags: u8, now: Instant) -> Option<u32> {
+        if self.told.replace(flags) != Some(flags) {
+            self.changes += 1;
+        }
+        let due = self.logged.is_none_or(|(named, at)| {
+            named != flags && now.saturating_duration_since(at) >= STATE_LOG_EVERY
+        });
+        due.then(|| {
+            self.logged = Some((flags, now));
+            std::mem::take(&mut self.changes)
+        })
     }
 
     /// Send `0xD0` every encode tick (lossy, latest-wins; no refresh timer).
@@ -63,6 +93,14 @@ impl CursorForwarder {
             Some(_) => CURSOR_RELATIVE_HINT,
             None => 0,
         };
+        if let Some(changes) = self.state_line(flags, Instant::now()) {
+            let state = match flags {
+                CURSOR_VISIBLE => "visible",
+                CURSOR_RELATIVE_HINT => "hidden",
+                _ => "unknown",
+            };
+            tracing::info!(state, changes, "pointer state told to the client changed");
+        }
         let state = CursorState {
             serial: self.sent_serial.unwrap_or(0) as u32,
             flags,
@@ -174,6 +212,23 @@ mod tests {
         assert_eq!(s.rgba.len(), 16 * 16 * 4);
         let full = punktfunk_core::video_fit::Reframe::full((3840, 2160));
         assert_eq!(reframe_scale(&full), 1.0);
+    }
+
+    /// The first state is logged at once. After it, a change waits out the rest of
+    /// [`STATE_LOG_EVERY`], and one that reverted in that time is only counted.
+    #[test]
+    fn a_state_change_is_logged_at_most_once_per_interval() {
+        let mut fwd = CursorForwarder::new();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!(fwd.state_line(CURSOR_VISIBLE, at(0)), Some(1));
+        assert_eq!(fwd.state_line(CURSOR_VISIBLE, at(1)), None);
+        assert_eq!(fwd.state_line(CURSOR_RELATIVE_HINT, at(2)), None);
+        assert_eq!(fwd.state_line(CURSOR_VISIBLE, at(3)), None);
+        assert_eq!(fwd.state_line(CURSOR_VISIBLE, at(60)), None);
+        assert_eq!(fwd.state_line(CURSOR_RELATIVE_HINT, at(61)), Some(3));
+        assert_eq!(fwd.state_line(CURSOR_VISIBLE, at(62)), None);
+        assert_eq!(fwd.state_line(CURSOR_VISIBLE, at(91)), Some(1));
     }
 
     #[test]
