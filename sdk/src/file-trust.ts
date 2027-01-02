@@ -160,11 +160,16 @@ const windowsPowershellEnv = (): Record<string, string | undefined> => {
 };
 
 // Prints the process SID, then one line per path: its SDDL, or an empty line when the ACL won't
-// read. `-ErrorAction Stop` makes a missing file throw, so no path ever prints zero lines.
+// read. The paths arrive one per line. Only .NET calls, no cmdlet: PowerShell loads a module for
+// a cmdlet's first use, and that load can outlast the whole limit.
 const ACL_SCRIPT =
 	"[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value;" +
-	"foreach ($p in (ConvertFrom-Json $env:PUNKTFUNK_ACL_PATHS)) {" +
-	" try { [string](Get-Acl -LiteralPath $p -ErrorAction Stop).Sddl } catch { '' } }";
+	"foreach ($p in $env:PUNKTFUNK_ACL_PATHS.Split([char]10)) {" +
+	" try { [string][System.IO.File]::GetAccessControl($p).GetSecurityDescriptorSddlForm('All') }" +
+	" catch { '' } }";
+
+// A read that is cut off refuses every unit until the runner starts again, so the limit is long.
+const ACL_READ_MS = 60_000;
 
 /**
  * [`ACL_SCRIPT`]'s output as the process SID plus one SDDL per path, by line index (exported for
@@ -191,10 +196,15 @@ export const parseAclBatch = (
 	return { sid: undefined, sddls: paths.map(() => "") };
 };
 
-/** One PowerShell reads every file's SDDL; each is then judged by [`windowsSddlUnsafeReason`]. */
-const windowsFilesAreSafe = (files: readonly string[], log: LogSink): boolean[] => {
-	// Windows has no file name with a line break, and a line break would shift the answers.
-	const sent = files.filter((f) => !/[\r\n]/.test(f));
+/**
+ * Every file's SDDL from one PowerShell, with the SID that PowerShell ran as (exported for
+ * tests). A file whose ACL did not read has `""`. A run that gave no answer says why in the log
+ * and leaves every SDDL `""`.
+ */
+export const readAcls = (
+	files: readonly string[],
+	log: LogSink,
+): { sid: string | undefined; sddls: string[] } => {
 	const res = spawnAgainIfKilled(() =>
 		spawnSync(
 			windowsPowershell(),
@@ -202,12 +212,24 @@ const windowsFilesAreSafe = (files: readonly string[], log: LogSink): boolean[] 
 			{
 				encoding: "utf8",
 				windowsHide: true,
-				timeout: 15_000,
-				env: { ...windowsPowershellEnv(), PUNKTFUNK_ACL_PATHS: JSON.stringify(sent) },
+				timeout: ACL_READ_MS,
+				env: { ...windowsPowershellEnv(), PUNKTFUNK_ACL_PATHS: files.join("\n") },
 			},
 		),
 	);
-	const { sid, sddls } = parseAclBatch(res.status === 0 ? (res.stdout ?? "") : "", sent);
+	if (res.status !== 0) {
+		const stderr = (res.stderr ?? "").trim().split("\n")[0];
+		const why = res.error?.message ?? `exit ${res.status}: ${stderr}`;
+		log(`[runner] the ACL read gave no answer: ${why}`, "error");
+	}
+	return parseAclBatch(res.status === 0 ? (res.stdout ?? "") : "", files);
+};
+
+/** Each file judged by [`windowsSddlUnsafeReason`] over the SDDL [`readAcls`] returns. */
+const windowsFilesAreSafe = (files: readonly string[], log: LogSink): boolean[] => {
+	// Windows has no file name with a line break, and a line break would shift the answers.
+	const sent = files.filter((f) => !/[\r\n]/.test(f));
+	const { sid, sddls } = readAcls(sent, log);
 	const sddlOf = new Map(sent.map((f, i) => [f, sddls[i] ?? ""]));
 	return files.map((file) => {
 		const sddl = sddlOf.get(file);

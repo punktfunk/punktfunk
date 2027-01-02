@@ -10,6 +10,7 @@ import * as fileTrust from "../src/file-trust.js";
 import {
 	filesAreSafe,
 	parseAclBatch,
+	readAcls,
 	spawnAgainIfKilled,
 	windowsSddlUnsafeReason,
 } from "../src/file-trust.js";
@@ -364,6 +365,21 @@ describe("spawnAgainIfKilled (the ACL read's guard against a misfired timeout)",
 describe("filesAreSafe", () => {
 	test("an empty list answers empty", () => {
 		expect(filesAreSafe([], () => {})).toEqual([]);
+	});
+});
+
+describe("readAcls (Windows: one PowerShell for every file)", () => {
+	test.skipIf(process.platform !== "win32")("a file answers with its SDDL, a missing one with none", () => {
+		const dir = fs.mkdtempSync(path.join(process.env.TEMP ?? ".", "pf-acl-"));
+		const file = path.join(dir, "unit \u00fc.js");
+		fs.writeFileSync(file, "");
+		const said: string[] = [];
+		const { sid, sddls } = readAcls([file, path.join(dir, "missing.js")], (line) => said.push(line));
+		fs.rmSync(dir, { recursive: true });
+		expect(sid).toMatch(/^S-1-/);
+		expect(sddls[0]).toMatch(/^O:.*D:/);
+		expect(sddls[1]).toBe("");
+		expect(said).toEqual([]);
 	});
 });
 
