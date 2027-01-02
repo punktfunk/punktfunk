@@ -67,7 +67,7 @@ mod pad_uplink;
 use input::ClientInput;
 
 mod handshake;
-pub(crate) use handshake::{redirect, rollover};
+pub(crate) use handshake::redirect;
 /// `PUNKTFUNK_WIRE_MTU`, the control-connection path-MTU watch, and the per-peer shard clamp.
 mod wire_mtu;
 
@@ -125,7 +125,7 @@ use gate::{
 pub(crate) use gate::{park_knock, slot_while_connected, wait_for_approval};
 
 mod admit;
-use admit::{admit_here, hold_offered_pin, proven_offer, Admitted};
+use admit::{admit_here, Admitted};
 
 mod seat_dial;
 #[cfg(test)]
@@ -1040,7 +1040,7 @@ async fn serve_session(
         // SPAKE2 binds the certificate this dial was served, and the device saw only that one.
         let served = match conn.on_mldsa87() {
             true => (&host.host_pq, pairing::Tells::Name(&host.host_fp)),
-            false => (&host.host_fp, pairing::Tells::Pin(&host.host_pq)),
+            false => (&host.host_fp, pairing::Tells::Nothing),
         };
         return serve_pairing(&conn, wire, req, served, np, &accepting.pairing_clocks).await;
     }
@@ -1091,24 +1091,8 @@ async fn serve_session(
             np.note_mldsa87(&conn, &hex::encode(fp));
         }
         if !authorized {
-            // A certificate its record's pin retired proves nothing. A device that offers that pin
-            // lost its copy of the host's and dials with it. One that offers another pairs again.
-            // One that offers none is an older build. Runs only while the host admits P-256,
-            // which `REFUSE_P256` ends.
-            if let Some(retired) = conn.presented_fingerprint().filter(|_| fp.is_none()) {
-                use punktfunk_core::reject::RejectReason;
-                let reason = match first.rollover.as_ref().map(|o| o.pin) {
-                    Some(pin) if np.pinned_to(&retired, &pin) => {
-                        rollover(&conn, &mut send, &host.host_pq).await;
-                        RejectReason::WireVersionMismatch
-                    }
-                    Some(_) => RejectReason::PairAgain,
-                    None => RejectReason::WireVersionMismatch,
-                };
-                close_rejected(&conn, reason).await;
-                anyhow::bail!("a device's retired P-256 certificate refused");
-            }
-            // Anonymous: no identity to approve. PIN ceremony is the way in.
+            // No identity to approve: no certificate, or one that its record's pin retired. The PIN
+            // ceremony is the way in.
             let Some(fp) = fp else {
                 close_rejected(
                     &conn,
@@ -1177,12 +1161,6 @@ async fn serve_session(
         }
     }
     if access_only {
-        // A request for access moves a device to its ML-DSA-87 certificate without a stream: the
-        // answer comes first, the grant on the dial that follows it. Runs only while the host
-        // admits P-256, which `REFUSE_P256` ends.
-        if let Some(host_pq) = hold_offered_pin(np, &host.host_pq, &conn, &first) {
-            rollover(&conn, &mut send, &host_pq).await;
-        }
         conn.refuse(
             punktfunk_core::reject::ACCESS_GRANTED_CLOSE_CODE,
             "access granted",

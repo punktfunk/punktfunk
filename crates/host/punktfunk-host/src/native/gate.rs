@@ -122,9 +122,6 @@ pub(crate) async fn wait_for_approval(
         conn.via(),
         first.profile.as_deref(),
     );
-    if let Some((_, pin)) = proven_offer(conn, first) {
-        np.note_offer(fp_hex, knock_seq, pin);
-    }
     let wait = np.wait_for_decision(fp_hex, knock_seq, PENDING_APPROVAL_WAIT);
     tokio::pin!(wait);
     // The console shows the code of `fp_hex`, so the device shows that one too.

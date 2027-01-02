@@ -230,7 +230,7 @@ async fn serve(
         screen: None,
         picture: None,
         role: None,
-        rollover: who.rollover,
+        rollover: None,
         vr: None,
     };
     let greeted = async {

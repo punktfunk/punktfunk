@@ -50,7 +50,6 @@ pub(super) async fn negotiate_session(
         expires_in_secs: who.expires_in_secs,
         resolved,
         knobs: who.knobs,
-        rollover: who.rollover,
         vr: host.vr.as_ref(),
         mgmt_port: host.mgmt_port,
     };

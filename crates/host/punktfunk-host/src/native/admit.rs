@@ -1,5 +1,5 @@
 //! Admission of one connect: the trust record's grants, the profile, its lock and its
-//! placement, and the device's offered pin.
+//! placement.
 
 use super::*;
 
@@ -23,42 +23,6 @@ pub(super) struct Admitted {
     /// Session totals for the summary. The input, audio and encode paths all outlive the
     /// guard that reads them, so they bump a shared block rather than hand a figure over.
     pub(super) counters: Arc<crate::session_status::SessionCounters>,
-    /// The host's ML-DSA-87 fingerprint when it now holds the device's offered pin
-    /// ([`hold_offered_pin`]): the `ServerHello`'s answer.
-    pub(super) rollover: Option<[u8; 32]>,
-}
-
-/// The device's name and the pin `first` offers for it. Only a device that presented its name
-/// as a certificate is heard, and only with the offered key's signature naming it. A browser's
-/// key moves by its token.
-pub(super) fn proven_offer(
-    conn: &link::SessionLink,
-    first: &ClientHello,
-) -> Option<([u8; 32], [u8; 32])> {
-    let offer = first.rollover.as_ref().filter(|_| !conn.is_web())?;
-    let name = conn.peer_fingerprint()?;
-    let proven = punktfunk_core::tls::verify_device_rollover(&offer.cert, &offer.sig, &name)
-        .is_ok_and(|pin| pin == offer.pin);
-    (proven && conn.presented_fingerprint() == Some(name)).then_some((name, offer.pin))
-}
-
-/// The host's ML-DSA-87 fingerprint when it now holds the pin `first` offers for this device
-/// ([`proven_offer`]): the answer `ServerHello`, `Redirect` or `Rollover` carries. Only a paired
-/// device's offer is held. It holds one only while the host admits P-256, which
-/// [`REFUSE_P256`](crate::native_pairing) ends: an app offers its pin on that certificate alone.
-pub(super) fn hold_offered_pin(
-    np: &NativePairing,
-    host_pq: &[u8; 32],
-    conn: &link::SessionLink,
-    first: &ClientHello,
-) -> Option<[u8; 32]> {
-    first.rollover.as_ref()?;
-    let heard = proven_offer(conn, first).is_some_and(|(name, pin)| np.hold_pin(&name, &pin));
-    if !heard {
-        let device = conn.peer_fingerprint().map(hex::encode).unwrap_or_default();
-        tracing::debug!(%device, "offered ML-DSA-87 pin not held");
-    }
-    heard.then_some(*host_pq)
 }
 
 /// The trust record, the profile and its placement, a person's own account unlocked first.
@@ -81,7 +45,6 @@ pub(super) async fn admit_here(
         at_unix,
         session,
     } = admit(host, fp_hex.as_deref(), conn, first).await?;
-    let rollover = hold_offered_pin(&host.np, &host.host_pq, conn, first);
     admission.mark("admitted");
     // Before anything is built for it: an unknown profile closes with no display touched.
     let resolved = match host
@@ -112,7 +75,7 @@ pub(super) async fn admit_here(
         conn,
         (send, recv),
         fp_hex.clone(),
-        (first, rollover),
+        first,
         (&resolved, unlocked),
         host,
         pad,
@@ -148,7 +111,6 @@ pub(super) async fn admit_here(
         knobs: SessionKnobs::read(),
         bringup: crate::bringup::Trace::start("bringup", Arc::new(AtomicU32::new(0))),
         counters: Arc::new(crate::session_status::SessionCounters::default()),
-        rollover,
     };
     Ok(Some((who, resolved)))
 }

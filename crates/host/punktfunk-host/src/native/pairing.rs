@@ -74,10 +74,6 @@ where
 #[derive(Clone, Copy)]
 pub(crate) enum Tells<'a> {
     Nothing,
-    /// The host's ML-DSA-87 fingerprint, to a device that offered a pin:
-    /// [`PairRequest::rollover`]. Pairing holds no pin; the device offers it again, with proof,
-    /// on an access-only dial ([`PairResult::prove`]).
-    Pin(&'a [u8; 32]),
     /// The host's name, to a device that paired on ML-DSA-87 and saw no certificate that
     /// names the host.
     Name(&'a [u8; 32]),
@@ -168,10 +164,7 @@ where
             Tells::Name(name) if ok => Some(*name),
             _ => None,
         },
-        prove: match tells {
-            Tells::Pin(host_pq) if ok && req.rollover.is_some() => Some(*host_pq),
-            _ => None,
-        },
+        prove: None,
     };
     // Same flow-control trap as the challenge write.
     tokio::time::timeout(PAIRING_TIMEOUT, wire.send_result(&result))

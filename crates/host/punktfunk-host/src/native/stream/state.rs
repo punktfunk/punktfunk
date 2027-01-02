@@ -2556,7 +2556,6 @@ mod tests {
                 knobs: crate::native::SessionKnobs::read(),
                 bringup: crate::bringup::Trace::start("launch-test", Arc::default()),
                 counters: Default::default(),
-                rollover: None,
             }
         }
 

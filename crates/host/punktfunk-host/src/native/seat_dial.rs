@@ -19,7 +19,7 @@ pub(crate) async fn place_profile(
     conn: &link::SessionLink,
     (send, recv): (&mut link::CtlSend, &mut link::CtlReader),
     fp: Option<String>,
-    (first, rollover): (&ClientHello, Option<[u8; 32]>),
+    first: &ClientHello,
     (resolved, unlocked): (&crate::profiles::Resolved, bool),
     host: &SessionHost,
     pad: bool,
@@ -148,8 +148,7 @@ pub(crate) async fn place_profile(
     .await
     .context("placement task")?;
     match placed {
-        Placement::Redirect(mut to) => {
-            to.rollover = rollover.map(hex::encode).unwrap_or_default();
+        Placement::Redirect(to) => {
             tracing::info!(profile = %resolved.id, seat = %to.seat_name, port = to.port,
                 "redirected to the profile's seat");
             let sent = redirect(conn, send, &to).await;

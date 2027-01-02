@@ -3497,8 +3497,7 @@ fn launch_refused_without_grant_but_session_admitted() {
 }
 
 /// The record named `name`, once the device showed its ML-DSA-87 certificate and the host
-/// made that the record's pin. The connect that offered the pin shows the certificate on a
-/// dial of its own, which may land after the connect returns.
+/// made that the record's pin.
 fn moved_record(np: &NativePairing, name: &str) -> crate::native_pairing::PairedClient {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -3652,253 +3651,24 @@ fn a_device_pin_rolls_over_to_ml_dsa_87() {
     let _ = std::fs::remove_file(&store);
 }
 
-/// A device the host has never seen knocks from an app of 0.49, for a session or for access
-/// alone, and offers its ML-DSA-87 pin. The approval admits that dial, whose answer names the
-/// host's pin, and the device's next dial moves it to ML-DSA-87.
+/// The host reads an offered pin and ignores it. A paired device that proves another ML-DSA-87
+/// certificate in its hello is answered as if it offered none, and its record holds no next pin.
 #[test]
-fn an_approved_knock_leaves_the_device_on_ml_dsa_87() {
+fn an_offered_pin_is_ignored() {
     let _registry = crate::session_status::tests::registry_lock();
     let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    use punktfunk_core::quic::v2::hello::ServerHello;
-    use punktfunk_core::quic::v2::{io as v2io, msg};
     use punktfunk_core::reject::ACCESS_GRANTED_CLOSE_CODE;
-    const PORT: u16 = 19817;
 
-    let store = access_store_path("knock-rollover");
+    let store = access_store_path("offer-ignored");
     let _ = std::fs::remove_file(&store);
     let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
-    np.admit_p256(true);
-    let identity = crate::identity::ephemeral().unwrap();
-    let host_pq = endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem).unwrap();
-    // Completed handshakes: each knock, and the dial that shows the certificate.
-    let host = spawn_logged_host(PORT, 4, np.clone(), test_profiles(), None, None, identity);
-    let host = up(PORT, host);
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    for access_only in [false, true] {
-        let p256 = endpoint::generate_identity().unwrap();
-        let pq = endpoint::generate_identity_mldsa87().unwrap();
-        let name = hex::encode(endpoint::fingerprint_of_pem(&p256.0).unwrap());
-        let told = rt.block_on(async {
-            let (conn, mut send, mut recv, _media) = raw_dial(PORT, (&p256.0, &p256.1)).await;
-            let mut hello = plain_hello(None, Default::default());
-            hello.access_only = access_only;
-            hello.rollover = Some(rollover_offer(&p256, &pq));
-            v2io::send(&mut send, &hello).await.expect("ClientHello");
-            let told = loop {
-                let heard = tokio::time::timeout(HANG, recv.read_frame()).await;
-                let (ty, body) = heard.expect("the host answers").expect("an open stream");
-                match ty {
-                    msg::Pending::TYPE => {
-                        let listed = msg::decode::<msg::Pending>(ty, &body).unwrap().device;
-                        assert_eq!(listed.map(hex::encode).as_ref(), Some(&name));
-                        let parked = np.pending().into_iter().find(|p| p.fingerprint == name);
-                        // The approval may cross with one more `Pending`.
-                        if let Some(p) = parked {
-                            let approved = np.approve_pending(p.id, Some("Desk"), None);
-                            approved.unwrap().paired().expect("the knock approves");
-                        }
-                    }
-                    msg::Rollover::TYPE => {
-                        break msg::decode::<msg::Rollover>(ty, &body).unwrap().pin
-                    }
-                    _ => {
-                        let answer = msg::decode::<ServerHello>(ty, &body).expect("an answer");
-                        break answer.rollover.expect("the host answers the offer");
-                    }
-                }
-            };
-            conn.close(0u32.into(), b"done");
-            told
-        });
-        assert_eq!(told, host_pq);
-        let shows = old_app_asks(PORT, &pq, None);
-        assert_eq!(shows, (None, ACCESS_GRANTED_CLOSE_CODE));
-        let pin = endpoint::fingerprint_of_pem(&pq.0).unwrap();
-        assert_eq!(moved_record(&np, &name).pin, Some(hex::encode(pin)));
-    }
-    host.join().unwrap().unwrap();
-    let _ = std::fs::remove_file(&store);
-}
-
-/// An approval that comes after the device left still holds the pin its knock offered, so the
-/// host knows the device by its ML-DSA-87 certificate before any stream. An offer its key did not
-/// sign is not held.
-#[test]
-fn an_approval_after_the_device_left_holds_the_offered_pin() {
-    let _registry = crate::session_status::tests::registry_lock();
-    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    use punktfunk_core::quic::endpoint;
-    use punktfunk_core::quic::v2::{io as v2io, registry::MSG_PENDING};
-
-    let store = access_store_path("late-approval");
-    let _ = std::fs::remove_file(&store);
-    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
-    np.admit_p256(true);
-    let host = up(19878, spawn_access_host(19878, 2, np.clone()));
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    for signed in [true, false] {
-        let p256 = endpoint::generate_identity().unwrap();
-        let pq = endpoint::generate_identity_mldsa87().unwrap();
-        let name = endpoint::fingerprint_of_pem(&p256.0).unwrap();
-        let pin = endpoint::fingerprint_of_pem(&pq.0).unwrap();
-        let mut offer = rollover_offer(&p256, &pq);
-        if !signed {
-            offer.sig.clear();
-        }
-        rt.block_on(async {
-            let (conn, mut send, mut recv, _media) =
-                raw_dial(19878, (p256.0.as_str(), p256.1.as_str())).await;
-            let mut hello = plain_hello(None, Default::default());
-            hello.rollover = Some(offer);
-            v2io::send(&mut send, &hello).await.expect("ClientHello");
-            let heard = tokio::time::timeout(HANG, recv.read_frame()).await;
-            assert_eq!(heard.unwrap().unwrap().0, MSG_PENDING);
-            conn.close(0u32.into(), b"gave up");
-        });
-        let (name, pin) = (hex::encode(name), hex::encode(pin));
-        let knock = np.pending().into_iter().find(|p| p.fingerprint == name);
-        let approved = np.approve_pending(knock.expect("the knock stays listed").id, None, None);
-        let record = approved.unwrap().paired().expect("the knock approves");
-        assert_eq!(record.next_pin, signed.then(|| pin.clone()));
-        let known_as = np.device_hex(&pin, None).unwrap();
-        assert_eq!(known_as, if signed { name } else { pin });
-    }
-    host.join().unwrap().unwrap();
-    let _ = std::fs::remove_file(&store);
-}
-
-/// A PIN pairing of an app of 0.49 holds no offered pin: the result names the host's pin under
-/// `prove`, never `rollover`. The device offers again, with proof, on a dial for access, which
-/// moves it to its ML-DSA-87 certificate.
-#[test]
-fn a_pin_pairing_holds_no_offered_pin() {
-    let _registry = crate::session_status::tests::registry_lock();
-    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    use punktfunk_core::quic::v2::{io as v2io, msg::decode};
-    use punktfunk_core::quic::{endpoint, pake, PairChallenge, PairProof, PairRequest, PairResult};
-
-    let store = access_store_path("pair-holds-none");
-    let _ = std::fs::remove_file(&store);
-    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
-    np.admit_p256(true);
-    let host = up(19877, spawn_access_host(19877, 3, np.clone()));
-    let pin = np.arm(std::time::Duration::from_secs(60));
-    let p256 = endpoint::generate_identity().unwrap();
-    let pq = endpoint::generate_identity_mldsa87().unwrap();
-    let client_fp = endpoint::fingerprint_of_pem(&p256.0).unwrap();
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let result = rt.block_on(async {
-        let (conn, mut send, mut recv, _media) =
-            raw_dial(19877, (p256.0.as_str(), p256.1.as_str())).await;
-        let host_fp = endpoint::peer_fingerprint(&conn).expect("the host's certificate");
-        let (spake, spake_a) = pake::start(true, &pin, &client_fp, &host_fp);
-        let req = PairRequest {
-            name: "Deck".into(),
-            spake_a,
-            device_key: Vec::new(),
-            rollover: Some(endpoint::fingerprint_of_pem(&pq.0).unwrap()),
-            device_sig: Vec::new(),
-        };
-        v2io::send(&mut send, &req).await.unwrap();
-        let (ty, body) = recv.read_frame().await.unwrap();
-        let challenge = decode::<PairChallenge>(ty, &body).unwrap();
-        let confirms = spake.finish(&challenge.spake_b).unwrap();
-        let proof = PairProof {
-            confirm: confirms.client,
-        };
-        v2io::send(&mut send, &proof).await.unwrap();
-        let (ty, body) = recv.read_frame().await.unwrap();
-        conn.close(0u32.into(), b"pair done");
-        decode::<PairResult>(ty, &body).unwrap()
-    });
-    assert!(result.ok, "the right PIN pairs");
-    assert_eq!(
-        result.rollover, None,
-        "an older client would confirm a pin nobody holds"
-    );
-    let host_pq = result
-        .prove
-        .expect("the device is asked to prove its offer");
-    let record = np
-        .list()
-        .into_iter()
-        .find(|c| c.fingerprint == hex::encode(client_fp));
-    assert_eq!(
-        record.expect("the ceremony files the device").next_pin,
-        None
-    );
-    let offer = Some(rollover_offer(&p256, &pq));
-    assert_eq!(old_app_asks(19877, &p256, offer).0, Some(host_pq));
-    old_app_asks(19877, &pq, None);
-    moved_record(&np, &hex::encode(client_fp));
-    host.join().unwrap().unwrap();
-    let _ = std::fs::remove_file(&store);
-}
-
-/// An offered pin is held only with its key's signature naming the device that offers it. A
-/// paired device can't squat another device's pin, bare or signed by a key of its own.
-#[test]
-fn an_unproven_offer_is_not_held() {
-    let _registry = crate::session_status::tests::registry_lock();
-    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    use punktfunk_core::quic::endpoint;
-    use punktfunk_core::quic::v2::hello::RolloverOffer;
-    use punktfunk_core::quic::v2::{io as v2io, msg::Rollover};
-
-    let store = access_store_path("squat");
-    let _ = std::fs::remove_file(&store);
-    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
-    np.admit_p256(true);
-    let squatter = endpoint::generate_identity().unwrap();
-    let name = endpoint::fingerprint_of_pem(&squatter.0).unwrap();
-    np.add_with_access("Squatter", &hex::encode(name), None)
-        .unwrap();
-    let victim = endpoint::generate_identity_mldsa87().unwrap();
-    let pin = endpoint::fingerprint_of_pem(&victim.0).unwrap();
-    let own = endpoint::generate_identity_mldsa87().unwrap();
-    let (cert, sig) = punktfunk_core::tls::sign_device_rollover((&own.0, &own.1), &name).unwrap();
-    let offers = [
-        RolloverOffer {
-            pin,
-            ..RolloverOffer::default()
-        },
-        RolloverOffer { pin, cert, sig },
-    ];
-    let host = up(19876, spawn_access_host(19876, 2, np.clone()));
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    rt.block_on(async {
-        for offer in offers {
-            let (conn, mut send, mut recv, _media) =
-                raw_dial(19876, (squatter.0.as_str(), squatter.1.as_str())).await;
-            let mut hello = plain_hello(None, Default::default());
-            hello.access_only = true;
-            hello.rollover = Some(offer);
-            v2io::send(&mut send, &hello).await.expect("ClientHello");
-            // A held offer is answered with `Rollover`; an access-only dial otherwise ends.
-            while let Ok(Ok((ty, _))) = tokio::time::timeout(HANG, recv.read_frame()).await {
-                assert_ne!(ty, Rollover::TYPE, "an unproven offer must not be held");
-            }
-            conn.close(0u32.into(), b"done");
-        }
-    });
-    let record = np
-        .list()
-        .into_iter()
-        .find(|c| c.fingerprint == hex::encode(name));
-    assert_eq!(record.expect("the squatter stays paired").next_pin, None);
+    let [own, other] = [(); 2].map(|()| endpoint::generate_identity_mldsa87().unwrap());
+    let name = hex::encode(endpoint::fingerprint_of_pem(&own.0).unwrap());
+    np.add_with_access("Deck", &name, None).unwrap();
+    let host = up(19879, spawn_access_host(19879, 1, np.clone()));
+    let told = old_app_asks(19879, &own, Some(rollover_offer(&own, &other)));
+    assert_eq!(told, (None, ACCESS_GRANTED_CLOSE_CODE));
+    assert_eq!(np.list()[0].next_pin, None);
     host.join().unwrap().unwrap();
     let _ = std::fs::remove_file(&store);
 }

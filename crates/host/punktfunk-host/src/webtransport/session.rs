@@ -1619,7 +1619,7 @@ mod tests {
                 &link,
                 (&mut admitted.tx, &mut admitted.rx),
                 fp.map(hex::encode),
-                (&admitted.first, None),
+                &admitted.first,
                 (&profile, false),
                 &s.host,
                 false,

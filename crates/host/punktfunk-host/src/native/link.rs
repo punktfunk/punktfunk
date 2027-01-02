@@ -490,7 +490,7 @@ impl SessionLink {
     }
 
     /// The fingerprint of the certificate the client presented on this connection: the record's
-    /// name or its pin. Pairing binds to it, and the rollover reads it.
+    /// name or its pin. Pairing binds to it.
     pub(crate) fn presented_fingerprint(&self) -> Option<[u8; 32]> {
         match self {
             SessionLink::QuicV2(c, _) => punktfunk_core::quic::endpoint::peer_fingerprint(c),
