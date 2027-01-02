@@ -180,6 +180,34 @@ fn a_knock_with_another_key_or_from_elsewhere_is_dropped() {
     assert!(asking(&invites, &invite).is_empty());
 }
 
+/// The invite server holds every sealed knock it forwarded and can send one again.
+#[test]
+fn a_knock_sent_again_by_the_server_is_dropped() {
+    let (invites, _, invite) = host(GRANT);
+    let token = let_in(&invites, &invite, FRIEND);
+    let (there, here) = (at("9.9.9.9:4000"), at("1.1.1.1:4000"));
+    let keys = invite.keys();
+    let proof = keys.rejoin_proof(&token, &FRIEND, &there);
+    let back = knock(FRIEND, there, Some(proof));
+    let ids = (invite.wire_id(), [7; 16]);
+    let sealed = keys.seal_knock(&ids.1, &back);
+    let take = |sealed: &[u8], from| {
+        let mut state = invites.state();
+        state.replies.clear();
+        invites.knocked(&mut state, ids, from, sealed, Instant::now());
+        state.replies.pop().map(|r| r.answer)
+    };
+    // A copy from elsewhere that comes first does not use the knock up.
+    assert_eq!(take(&sealed, here), None);
+    assert_eq!(take(&sealed, there).map(go), Some(token));
+    assert_eq!(take(&sealed, there), None);
+    // The device's own repeat is sealed anew.
+    assert_eq!(
+        take(&keys.seal_knock(&ids.1, &back), there).map(go),
+        Some(token)
+    );
+}
+
 #[test]
 fn a_ninth_device_waits_for_no_answer() {
     let (invites, _, invite) = host(GRANT);

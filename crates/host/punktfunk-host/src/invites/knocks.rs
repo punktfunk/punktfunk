@@ -11,11 +11,11 @@ use crate::seats::hosts::{Answer as HostAnswer, Forwarded, Seats, Target};
 use crate::seats::Caller;
 use crate::vdisplay::policy::{ClientOverlay, DisplayPolicy, ModeConflict, Topology};
 use anyhow::Context;
-use pf_invite::seal::{Answer, Denial};
+use pf_invite::seal::{self, Answer, Denial};
 use pf_invite::{Addrs, InviteId};
 use punktfunk_core::provenance::{is_cgnat, is_public_v4};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +31,8 @@ const MAX_WAITING: usize = 8;
 /// holds: twice the 2 s between the supervisor's copies.
 const COPY_WAIT: Duration = Duration::from_secs(4);
 const COPY_POLL: Duration = Duration::from_millis(100);
+/// Knocks an invite remembers, 12 bytes each. A join sends a few, a long wait for the operator 40.
+const MAX_HEARD: usize = 4096;
 
 /// A device this host let in through an invite.
 #[derive(Clone, Serialize, Deserialize)]
@@ -83,6 +85,26 @@ impl Standing {
             Standing::Waiting => None,
             Standing::Approved { rejoin, .. } | Standing::Paired { rejoin } => Some(rejoin),
         }
+    }
+}
+
+/// The nonces of the knocks an invite took, oldest first, while the host runs. The invite server
+/// can keep a sealed knock and send it again later. Taken twice, it would have this host punch to
+/// that address whenever the server likes.
+#[derive(Clone, Default)]
+pub(super) struct Heard(VecDeque<[u8; 12]>);
+
+impl Heard {
+    /// Remembers `nonce`. `false` when it was there already.
+    fn first_time(&mut self, nonce: [u8; 12]) -> bool {
+        if self.0.contains(&nonce) {
+            return false;
+        }
+        if self.0.len() == MAX_HEARD {
+            self.0.pop_front();
+        }
+        self.0.push_back(nonce);
+        true
     }
 }
 
@@ -282,6 +304,10 @@ impl Invites {
             return;
         }
         let invite = &mut state.invites[at];
+        if !seal::nonce(sealed).is_some_and(|nonce| invite.heard.first_time(nonce)) {
+            tracing::debug!("invite knock that was taken before");
+            return;
+        }
         invite.tidy(now);
         // Answers go by the knock's id, so one id names one device.
         let of_another = |k: &Knocker| k.id == knock_id && k.fingerprint != knock.fingerprint;
