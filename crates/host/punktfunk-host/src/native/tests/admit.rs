@@ -660,3 +660,163 @@ fn a_failed_handshake_puts_the_desk_lock_back() {
         asked()
     );
 }
+
+/// [`Rig::host`] that logs to `lines`.
+fn logged(rig: &Rig, sessions: u32, lines: &Lines) -> std::thread::JoinHandle<Result<()>> {
+    let (np, profiles) = (rig.np.clone(), rig.profiles.clone());
+    let logs = Some(lines.logger(tracing::Level::WARN));
+    let identity = crate::identity::ephemeral().unwrap();
+    let host = spawn_logged_host(rig.port, sessions, np, profiles, logs, None, identity);
+    up(rig.port, host)
+}
+
+/// A supervisor that holds its answer to each command until the test sends, or 30 s pass.
+fn held(
+    seat: pf_seats::Seat,
+    answer: impl Fn(&Command) -> CommandResult + Send + Sync + 'static,
+) -> (Arc<Fake>, std::sync::mpsc::Sender<()>) {
+    let (release, held) = std::sync::mpsc::channel();
+    let held = std::sync::Mutex::new(held);
+    let sup = Fake::new(vec![seat], move |command| {
+        let _ = held
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(30));
+        Ok(answer(command))
+    });
+    (Arc::new(sup), release)
+}
+
+/// The kid's profile dialled and left at the host's first `Pending`.
+fn leaves_while_held(rig: &Rig, sends: Sends) {
+    let rt = runtime();
+    let dialled = dial_until_held(
+        rig.port,
+        rig.identity(),
+        (KID_PROFILE, None),
+        offers(true),
+        sends,
+    );
+    let heard = rt.block_on(async { tokio::time::timeout(HANG, dialled).await });
+    assert_eq!(heard.expect("the host answers the dial"), (1, Heard::Held));
+}
+
+/// Waits `within` seconds for `done`, and fails with `what` otherwise.
+fn waited(within: u64, what: &str, done: impl Fn() -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(within);
+    while !done() {
+        assert!(std::time::Instant::now() < until, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Under the next `Pending`, which is 10 s away: only the arm that hears the close is that fast.
+const NOTICED: u64 = 5;
+
+/// The start itself goes through the host's own wake, so the connect's supervisor hears nothing.
+#[test]
+fn a_device_that_leaves_while_its_seat_starts_is_not_waited_for() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let seat_id = "29".repeat(16);
+    let rig = rig(21220, vec![owner(), kid(&seat_id)], pin_lock(vec![]));
+    let mut seat = made(&seat_id, rig.port);
+    seat.fingerprint = None;
+    seat.runtime.state = pf_seats::RuntimeState::Stopped;
+    let sup = supervisor(vec![seat]);
+    let _armed = fake::arm(&rig.fp, sup.clone());
+    let lines = Lines::default();
+    let host = logged(&rig, 1, &lines);
+    leaves_while_held(&rig, Sends::Unlock(password("2468", false, None)));
+    waited(
+        NOTICED,
+        "the host still waits for the seat to start",
+        || lines.text().contains("client left while its seat started"),
+    );
+    waited(10, "the host did not end", || host.is_finished());
+    host.join().unwrap().unwrap();
+    assert!(sup.asked().is_empty(), "{:?}", sup.asked());
+}
+
+/// The restart already asked for runs on. No `Left` follows.
+#[cfg(not(windows))]
+#[test]
+fn a_device_that_leaves_while_its_seat_restarts_is_not_waited_for() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let seat_id = "2a".repeat(16);
+    let rig = rig(21221, vec![owner(), kid(&seat_id)], Value::Null);
+    let seat = made(&seat_id, rig.port);
+    let row = seat.clone();
+    let (sup, release) = held(seat, move |_| CommandResult::Started { seat: row.clone() });
+    let _armed = fake::arm(&rig.fp, sup.clone());
+    let _host = plane_fake::arm_host(&seat_id, |_| None);
+    let lines = Lines::default();
+    let host = logged(&rig, 1, &lines);
+    leaves_while_held(&rig, Sends::Nothing);
+    waited(NOTICED, "the host still waits for the restart", || {
+        lines
+            .text()
+            .contains("client left while its seat's host restarted")
+    });
+    release.send(()).unwrap();
+    waited(10, "the host did not end", || host.is_finished());
+    host.join().unwrap().unwrap();
+    let asked = sup.asked();
+    assert!(matches!(asked[..], [Command::Start { .. }]), "{asked:?}");
+}
+
+/// The unlock runs on, and the seat it opens is watched: a `Left` follows for the gone device.
+#[test]
+fn a_device_that_leaves_while_its_unlock_runs_is_reported_left() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let seat_id = "2b".repeat(16);
+    let rig = rig(21222, vec![owner(), kid(&seat_id)], Value::Null);
+    let seat = fake::person(&seat_id, rig.port + 1000);
+    let row = seat.clone();
+    let (sup, release) = held(seat, move |command| match command {
+        Command::Unlock { .. } => CommandResult::Unlocked {
+            seat: row.clone(),
+            started: false,
+        },
+        _ => CommandResult::Left,
+    });
+    let _armed = fake::arm(&rig.fp, sup.clone());
+    let _host = empty_host(&seat_id);
+    let lines = Lines::default();
+    // A second connect keeps the host, and the seat watch it spawns, alive.
+    let host = logged(&rig, 2, &lines);
+    leaves_while_held(&rig, Sends::Nothing);
+    waited(NOTICED, "the host still waits for the unlock", || {
+        lines
+            .text()
+            .contains("client left while its profile unlocked")
+    });
+    // One send for the unlock, one for the `Left`.
+    release.send(()).unwrap();
+    release.send(()).unwrap();
+    waited(30, "no `Left` followed the unlock", || {
+        sup.asked().len() > 1
+    });
+    let asked = sup.asked();
+    assert!(
+        matches!(asked[..], [Command::Unlock { .. }, Command::Left { .. }]),
+        "{asked:?}"
+    );
+    rig_ends(&rig, host);
+}
+
+/// The host's last connect: a profile it doesn't have.
+fn rig_ends(rig: &Rig, host: std::thread::JoinHandle<Result<()>>) {
+    let rt = runtime();
+    rt.block_on(async {
+        let (conn, mut send, _recv, _media) = raw_dial(rig.port, rig.identity()).await;
+        let hello = plain_hello(Some(&"0".repeat(32)), offers(true));
+        v2io::send(&mut send, &hello).await.unwrap();
+        ended(&conn).await;
+        conn.close(0u32.into(), b"");
+    });
+    waited(10, "the host did not end", || host.is_finished());
+    host.join().unwrap().unwrap();
+}
