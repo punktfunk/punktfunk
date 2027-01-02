@@ -191,6 +191,8 @@ fn paired(np: &NativePairing, name: &str) -> Device {
 /// A connect the host let in. It streams until this drops.
 struct Playing {
     conn: quinn::Connection,
+    /// The size the host's Welcome gave it.
+    size: (u32, u32),
     _control: (
         quinn::SendStream,
         v2io::FrameReader<quinn::RecvStream>,
@@ -219,29 +221,35 @@ async fn dial(
     features: FeatureSet,
     take_over: bool,
 ) -> Result<Playing, Close> {
-    let identity = (of.identity.0.as_str(), of.identity.1.as_str());
-    let (conn, mut send, mut recv, media) = raw_dial(port, identity).await;
     let hello = ClientHello {
         take_over,
         ..plain_hello(None, features)
     };
+    dial_as(port, of, hello).await
+}
+
+/// [`dial`] with a hello of the caller's own.
+async fn dial_as(port: u16, of: &Device, hello: ClientHello) -> Result<Playing, Close> {
+    let identity = (of.identity.0.as_str(), of.identity.1.as_str());
+    let (conn, mut send, mut recv, media) = raw_dial(port, identity).await;
     v2io::send(&mut send, &hello).await.expect("ClientHello");
-    loop {
+    let mode = loop {
         match tokio::time::timeout(HANG, recv.read_frame())
             .await
             .expect("an answer")
         {
             Ok((ty, _)) if ty == msg::Pending::TYPE => {}
-            Ok((ty, _)) => {
-                assert_eq!(ty, ServerHello::TYPE);
-                break;
+            Ok((ty, body)) => {
+                let answer = msg::decode::<ServerHello>(ty, &body).expect("ServerHello");
+                break answer.welcome.mode;
             }
             Err(_) => return Err(close_of(&conn).await),
         }
-    }
+    };
     v2io::send(&mut send, &Ready {}).await.expect("Ready");
     Ok(Playing {
         conn,
+        size: (mode.width, mode.height),
         _control: (send, recv, media),
     })
 }
@@ -253,6 +261,18 @@ fn serving(
     sessions: u32,
     np: Arc<NativePairing>,
     profiles: crate::profiles::Profiles,
+) -> std::thread::JoinHandle<Result<()>> {
+    let bringup = std::time::Duration::from_millis(50);
+    serving_after(port, sessions, np, profiles, bringup)
+}
+
+/// [`serving`] with sessions that take `bringup` to start, and are listed only then.
+fn serving_after(
+    port: u16,
+    sessions: u32,
+    np: Arc<NativePairing>,
+    profiles: crate::profiles::Profiles,
+    bringup: std::time::Duration,
 ) -> std::thread::JoinHandle<Result<()>> {
     let spawned = std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -267,7 +287,7 @@ fn serving(
                 recovery: std::time::Duration::ZERO,
                 answer: KeyframeAnswer::Idr,
                 idr_pct: 200,
-                bringup: std::time::Duration::from_millis(50),
+                bringup,
                 serve_ramp: false,
             }),
             seconds: 0,
@@ -448,6 +468,163 @@ fn the_owner_s_host_gives_a_second_screen_to_a_device_that_asks_to_take_over() {
         assert!(on_tv.conn.close_reason().is_none(), "the TV plays on");
         on_tablet.conn.close(QUIT_CODE.into(), b"");
         on_tv.conn.close(QUIT_CODE.into(), b"");
+    });
+    host.join().unwrap().unwrap();
+}
+
+/// The host of the kid's seat in `trust`, which a second device joins and the device `takes`
+/// takes over.
+fn kid_s_seat(trust: &std::path::Path, takes: &str) -> crate::profiles::Profiles {
+    let write = |name: &str, body: serde_json::Value| {
+        std::fs::write(trust.join(name), body.to_string()).unwrap();
+    };
+    let seat = "5ea7".repeat(8);
+    write(
+        "profiles.json",
+        json!({"version": 1, "profiles": [
+            {"id": OWNER_PROFILE, "display_name": "Enrico", "os_account": {"kind": "operator"}},
+            {"id": KID_PROFILE, "display_name": "Kid", "os_account": {"kind": "seat", "seat": seat}},
+        ]}),
+    );
+    let mut boxed = DisplayPolicy {
+        mode_conflict: ModeConflict::Join,
+        ..DisplayPolicy::default()
+    };
+    let mut steals = ClientOverlay::default();
+    steals.mode_conflict = Some(ModeConflict::Steal);
+    boxed.clients.insert(takes.to_string(), steals);
+    write(
+        "display-settings.json",
+        serde_json::to_value(boxed).unwrap(),
+    );
+    crate::profiles::Profiles::load_box(trust.join("profiles.json"), Some(seat))
+}
+
+/// A device that joined the shared screen loses it with its owner: both read who took the
+/// profile over.
+#[test]
+fn a_take_over_ends_the_device_that_joined_as_well_as_the_owner() {
+    const TEST: &str = "a_take_over_ends_the_device_that_joined_as_well_as_the_owner";
+    const PORT: u16 = 21300;
+    let trust = tempfile::tempdir().unwrap();
+    let on_a_seat = [
+        ("PUNKTFUNK_SEAT_SESSION", "1"),
+        ("PUNKTFUNK_TRUST_DIR", trust.path().to_str().unwrap()),
+    ];
+    if !in_scratch_child_with(module_path!(), TEST, &on_a_seat) {
+        return;
+    }
+    let trust = pf_paths::seat::trust_dir().expect("a seat's host has one");
+    let np =
+        Arc::new(NativePairing::load_with(Some(trust.join("paired.json")), None, false).unwrap());
+    let tv = paired(&np, "Living room TV");
+    let phone = paired(&np, "Phone");
+    let desk = paired(&np, "Desk PC");
+    let profiles = kid_s_seat(&trust, &desk.fp);
+    let host = serving(PORT, 3, np, profiles);
+    run(async {
+        let new = FeatureSet::default().with(FEATURE_TAKEN_OVER);
+        let on_tv = dial(PORT, &tv, new, false).await.expect("a free seat");
+        listed_streams(1).await;
+        let mut bigger = plain_hello(None, new);
+        (bigger.hello.mode.width, bigger.hello.mode.height) = (1920, 1080);
+        let on_phone = dial_as(PORT, &phone, bigger).await.expect("it joins");
+        assert_eq!(on_phone.size, (1280, 720), "the TV's screen, not its own");
+        listed_streams(2).await;
+        let on_desk = dial(PORT, &desk, new, false).await.expect("Takes over");
+        for lost in [&on_tv, &on_phone] {
+            let by_name = "Desk PC took over this profile.".to_string();
+            assert_eq!(close_of(&lost.conn).await, (0x77, by_name));
+            let said = refusal_frame(&lost.conn).await.expect("the close's words");
+            assert_eq!(said.reason_id, "close_taken_over_by");
+            let device = ("device".to_string(), "Desk PC".to_string());
+            assert_eq!(said.reason_params, [device]);
+        }
+        on_desk.conn.close(QUIT_CODE.into(), b"");
+    });
+    host.join().unwrap().unwrap();
+}
+
+/// A session that is still starting is not listed yet. Another device takes its display, and
+/// it reads the plain end of a stream: no name and no words.
+#[test]
+fn a_device_taken_over_while_it_starts_is_not_told_who_took_over() {
+    const TEST: &str = "a_device_taken_over_while_it_starts_is_not_told_who_took_over";
+    const PORT: u16 = 21310;
+    let trust = tempfile::tempdir().unwrap();
+    let on_a_seat = [
+        ("PUNKTFUNK_SEAT_SESSION", "1"),
+        ("PUNKTFUNK_TRUST_DIR", trust.path().to_str().unwrap()),
+    ];
+    if !in_scratch_child_with(module_path!(), TEST, &on_a_seat) {
+        return;
+    }
+    let trust = pf_paths::seat::trust_dir().expect("a seat's host has one");
+    let np =
+        Arc::new(NativePairing::load_with(Some(trust.join("paired.json")), None, false).unwrap());
+    let (tv, desk) = (paired(&np, "Living room TV"), paired(&np, "Desk PC"));
+    let profiles = kid_s_seat(&trust, &desk.fp);
+    // Longer than the test waits for anything, and a stop cuts it short.
+    let host = serving_after(PORT, 2, np, profiles, HANG * 2);
+    run(async {
+        let new = FeatureSet::default().with(FEATURE_TAKEN_OVER);
+        let on_tv = dial(PORT, &tv, new, false).await.expect("a free seat");
+        assert!(crate::session_status::snapshot().is_empty(), "starting");
+        let on_desk = dial(PORT, &desk, new, false).await.expect("Takes over");
+        assert_eq!(close_of(&on_tv.conn).await, (0, "done".to_string()));
+        assert!(refusal_frame(&on_tv.conn).await.is_none());
+        on_desk.conn.close(QUIT_CODE.into(), b"");
+    });
+    host.join().unwrap().unwrap();
+}
+
+/// A game asked for on a screen that is the owner's game is refused in words, and the device
+/// streams on. The owner is a row in the admission table: a test source starts no gamescope.
+#[test]
+fn a_game_asked_for_on_a_shared_screen_is_refused_in_words() {
+    const TEST: &str = "a_game_asked_for_on_a_shared_screen_is_refused_in_words";
+    const PORT: u16 = 21320;
+    if !in_scratch_child_with(module_path!(), TEST, &[]) {
+        return;
+    }
+    box_rule(ModeConflict::Join);
+    let np = crate::test_support::scratch().join("paired.json");
+    let np = Arc::new(NativePairing::load_with(Some(np), None, false).unwrap());
+    let phone = paired(&np, "Phone");
+    let game_mode = crate::vdisplay::admission::LiveDisplay {
+        compositor: Some(crate::vdisplay::Compositor::Gamescope),
+        ..Default::default()
+    };
+    let _owner = crate::vdisplay::admission::register(
+        Some([7; 32]),
+        (1280, 720, 60),
+        Default::default(),
+        "owner".into(),
+        game_mode,
+        None,
+    );
+    let profiles = crate::profiles::Profiles::load_with(None, None);
+    let host = serving(PORT, 1, np, profiles);
+    run(async {
+        let mut hello = plain_hello(None, FeatureSet::default());
+        hello.hello.launch = Some("pf-test:a-game".into());
+        let mut on_phone = dial_as(PORT, &phone, hello).await.expect("it joins");
+        let reader = &mut on_phone._control.1;
+        let said = async {
+            loop {
+                let (ty, body) = reader.read_frame().await.expect("the control stream");
+                if ty == punktfunk_core::quic::LaunchOutcome::TYPE {
+                    break msg::decode::<punktfunk_core::quic::LaunchOutcome>(ty, &body).unwrap();
+                }
+            }
+        };
+        let said = tokio::time::timeout(HANG, said).await;
+        let said = said.expect("the launch's verdict");
+        assert_eq!(said.kind, punktfunk_core::quic::LaunchOutcomeKind::Refused);
+        assert_eq!(said.message_id, "launch_shared_screen");
+        assert!(said.message.contains("this screen is shared"), "{said:?}");
+        assert!(on_phone.conn.close_reason().is_none(), "it streams on");
+        on_phone.conn.close(QUIT_CODE.into(), b"");
     });
     host.join().unwrap().unwrap();
 }
