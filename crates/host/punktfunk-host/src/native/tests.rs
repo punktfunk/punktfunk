@@ -5,6 +5,8 @@ mod gate;
 #[cfg(target_os = "linux")]
 mod invite;
 mod invite_seat;
+#[cfg(target_os = "linux")]
+mod negotiate;
 mod pad;
 // Windows restarts no seat host for a dial.
 #[cfg(not(windows))]
