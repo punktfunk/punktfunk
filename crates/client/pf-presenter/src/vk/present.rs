@@ -271,6 +271,9 @@ impl Presenter {
         } else {
             Input::RealFrame
         };
+        #[cfg(windows)]
+        self.replace_lost_hold(window)
+            .context(PresentError::Window)?;
         // Minimized, or a redraw the lane shows: not Stale (Stale recreates).
         let entered = self.reconfigure(entry, window);
         if entered.context(PresentError::Window)? == Applied::Dropped {

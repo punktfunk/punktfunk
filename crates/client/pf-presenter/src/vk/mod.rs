@@ -323,6 +323,8 @@ pub struct Presenter {
     cmd_buf: vk::CommandBuffer,
     /// Who presents into the window. Only `Presenter::decide` writes it.
     owner: crate::reconfig_model::Owner,
+    /// A rebuild met a surface with no size. Only `Presenter::decide` writes it.
+    rebuild_owed: bool,
     /// The submit in flight, the held image.
     state: crate::swapchain_state::SwapchainState,
     /// The glass instruments, their lifecycle with the swapchain, the present ids.
@@ -330,6 +332,13 @@ pub struct Presenter {
     /// Exclusive fullscreen, opt-in: the swapchain owns the monitor's flips.
     #[cfg(windows)]
     fse: Option<FullScreenExclusive>,
+    /// Intel's Windows driver: an HDR10 swapchain that loses the display is replaced
+    /// (`replace_lost_hold`).
+    #[cfg(windows)]
+    watch_hold: bool,
+    /// The driver held the display at the last present of the standing swapchain.
+    #[cfg(windows)]
+    display_held: bool,
     /// Wayland lane that hands a dma-buf to the compositor as the window's own buffer.
     #[cfg(target_os = "linux")]
     native: Option<crate::wl_native::NativeLane>,
