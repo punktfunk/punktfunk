@@ -109,6 +109,12 @@ session up. A **cycle** is one keeper and its session.
 
 ## Sessions
 
+**Carrier**: what a device's control stream arrives on: QUIC from an app, WebTransport from a
+browser.
+
+**Pairing gate**: the check a hello passes before anything is made for it. It lets a paired
+device in, lists an unpaired one for the operator, or refuses.
+
 **Typed close**: the reason a host names when it closes or refuses a session, such as an expired
 grant or a locked profile, with an optional sentence of its own.
 
