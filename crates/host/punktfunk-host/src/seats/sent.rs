@@ -242,6 +242,25 @@ mod tests {
     const FP: &str = "aa11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff00112233";
     const SEAT: &str = "fedcba9876543210fedcba9876543210";
 
+    /// The hold on a redirected device asks who streams or is a controller there, so a device
+    /// that is only a controller is still on its seat.
+    #[test]
+    fn a_controller_alone_still_holds_its_redirect() {
+        let seat: pf_seats::Seat = serde_json::from_value(serde_json::json!({
+            "id": "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8", "name": "Jane", "account": "jdoe",
+            "display_slot": 12, "native_port": 9780, "mgmt_port": 47995,
+            "runtime": { "state": "running" },
+        }))
+        .unwrap();
+        let client = FP[..12].to_owned();
+        let _host = crate::seats::placement::plane_fake::arm_host(seat.id.as_str(), move |_| {
+            Some(serde_json::json!({"sessions": [], "controllers": [{"client": client}]}))
+        });
+        let seats = std::slice::from_ref(&seat);
+        let here = crate::seats::on_seat(seats, seat.id.as_str(), FP, crate::seats::devices_on);
+        assert_eq!(here, Some(true));
+    }
+
     /// The records read back as they were written; a missing file reads as no file at all.
     #[test]
     fn the_records_read_back_as_written() {

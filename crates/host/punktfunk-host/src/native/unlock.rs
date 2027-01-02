@@ -884,6 +884,25 @@ mod tests {
         assert_eq!(at(None, true, 0, 600, 61), Some(false), "a seat that hangs");
     }
 
+    /// A device that is only a controller on the seat reads as gone: the watch asks who streams.
+    /// So its claim is let go once its time to show up on the seat is over.
+    #[test]
+    fn a_controller_alone_is_let_go_once_its_time_to_show_up_is_over() {
+        let seat = super::fake::person(&"c7".repeat(16), 9780);
+        let fp = "aa".repeat(32);
+        let client = fp[..12].to_owned();
+        let _host = crate::seats::placement::plane_fake::arm_host(seat.id.as_str(), move |_| {
+            Some(serde_json::json!({"sessions": [], "controllers": [{"client": client}]}))
+        });
+        let sup = Fake::new(vec![seat.clone()], |_| Ok(CommandResult::Left));
+        let here = on_seat(&sup, &seat.id, &fp);
+        assert_eq!(here, Some(false));
+        let show_up = super::super::SEAT_LANDING;
+        let at = |waited| settle(here, false, 2, waited, Duration::ZERO);
+        assert_eq!(at(show_up), None);
+        assert_eq!(at(show_up + Duration::from_secs(1)), Some(true));
+    }
+
     /// Only the last of a device's claims on a seat tells the supervisor it left; another
     /// device's or another seat's claim changes nothing.
     #[test]
