@@ -694,6 +694,51 @@ fn probed(encoder: Arc<crate::encode::Resolved>) -> Arc<crate::encode::Resolved>
     encoder
 }
 
+/// Whether this connect starts a gamescope, so the guess at its encoder asks gamescope's GPU and
+/// not the desktop's. `replaces_game_mode` is asked only for a session the host routes.
+#[cfg(any(target_os = "linux", test))]
+fn guess_starts_gamescope(
+    routed: bool,
+    own: OwnGamescope,
+    replaces_game_mode: impl FnOnce(OwnGamescope) -> bool,
+) -> bool {
+    let spawns = own == OwnGamescope::Always;
+    spawns || (routed && replaces_game_mode(own))
+}
+
+/// Whether the GPU of the session's route, which encodes `routed_caps`, takes over from the GPU
+/// that offered `codec`. Without that codec it does not, and each frame is copied across.
+#[cfg(any(target_os = "linux", test))]
+fn route_gpu_encodes(codec: crate::encode::Codec, routed_caps: u8) -> bool {
+    let encodes = routed_caps & codec.bit() != 0;
+    if !encodes {
+        tracing::warn!(
+            ?codec,
+            "the session's GPU can't encode the codec picked; the GPU that offered it encodes"
+        );
+    }
+    encodes
+}
+
+/// The session's codec on the GPU of its settled screen, which offers `offered`: `codec`, or the
+/// Hello's next pick where that GPU lacks it, with the bitrate settled again. `fits` is that
+/// GPU's own size check, for the codec and the Hello's mode.
+#[cfg(any(target_os = "windows", test))]
+fn codec_on_screen_gpu(
+    hello: &mut Hello,
+    mut codec: crate::encode::Codec,
+    offered: u8,
+    pinned: u8,
+    fits: impl FnOnce(crate::encode::Codec, u32, u32) -> Result<()>,
+) -> Result<crate::encode::Codec> {
+    if offered & codec.bit() == 0 {
+        codec = pick_codec(hello, offered, pinned)?;
+        settle_bitrate(hello, codec);
+    }
+    fits(codec, hello.mode.width, hello.mode.height).context("session mode on the screen's GPU")?;
+    Ok(codec)
+}
+
 /// `ClientHello` → `ServerHello` → `Ready`. Borrows the control streams; the caller keeps them
 /// for mid-stream renegotiation. A joiner that can't stream the owner's HDR display, or the
 /// format of a capture it shares, is refused before `ServerHello`.
@@ -715,8 +760,11 @@ pub(super) async fn negotiate(
         tokio::task::spawn_blocking(move || {
             use crate::session_gpu::{encoder_on, observe_live, replaces_game_mode};
             observe_live();
-            let spawns = own == OwnGamescope::Always;
-            probed(encoder_on(spawns || (routed && replaces_game_mode(own))))
+            probed(encoder_on(guess_starts_gamescope(
+                routed,
+                own,
+                replaces_game_mode,
+            )))
         })
         .await
         .context("session GPU task")?
@@ -783,7 +831,6 @@ pub(super) async fn negotiate(
         compositor = d.compositor;
         gamescope_route = d.route.clone();
     }
-    // The route's GPU encodes when it can encode the codec picked; else the guard copies.
     #[cfg(target_os = "linux")]
     if compositor.is_some() {
         let route = gamescope_route.clone();
@@ -792,13 +839,8 @@ pub(super) async fn negotiate(
         })
         .await
         .context("session GPU task")?;
-        if routed.wire_caps() & codec.bit() != 0 {
+        if route_gpu_encodes(codec, routed.wire_caps()) {
             encoder = routed;
-        } else {
-            tracing::warn!(
-                ?codec,
-                "the session's GPU can't encode the codec picked; the GPU that offered it encodes"
-            );
         }
     }
     // A joiner of a monitor streams that monitor beside the owner, not the owner's display.
@@ -820,13 +862,13 @@ pub(super) async fn negotiate(
     #[cfg(target_os = "windows")]
     if joined.is_some() || screen.is_some() {
         encoder = screen_encoder(&n, shares_display, hello.mode, screen.as_ref()).await?;
-        if offered(&encoder) & codec.bit() == 0 {
-            codec = pick_codec(&hello, offered(&encoder), encoder.pinned_codec())?;
-            settle_bitrate(&mut hello, codec);
-        }
-        encoder
-            .validate_dimensions(codec, hello.mode.width, hello.mode.height)
-            .context("session mode on the screen's GPU")?;
+        codec = codec_on_screen_gpu(
+            &mut hello,
+            codec,
+            offered(&encoder),
+            encoder.pinned_codec(),
+            |codec, width, height| encoder.validate_dimensions(codec, width, height),
+        )?;
     }
     let fit = punktfunk_core::video_fit::VideoFit::from_wire(hello.video_fit);
     let sharing = joined.as_ref().filter(|_| shares_display);
@@ -3462,6 +3504,99 @@ pub(crate) mod tests {
         let refused = pick_codec(&hello, 0, 0).expect_err("no codec to pick");
         let said = crate::native::setup_failed_sentence(&refused).expect("it has words");
         assert_eq!(said.id, "close_gpu_no_encoder");
+    }
+
+    /// The guess at a connect's GPU is gamescope's only where the connect starts a gamescope: one
+    /// of its own, or the one that replaces the Game Mode the box shows.
+    #[test]
+    fn the_guessed_gpu_is_gamescope_s_only_where_the_connect_starts_one() {
+        use OwnGamescope::{Always, Never, NotWithSteam};
+        let unasked = |_| -> bool { panic!("asked whether Game Mode is replaced") };
+        assert!(!guess_starts_gamescope(false, Never, unasked), "no display");
+        assert!(guess_starts_gamescope(true, Always, unasked));
+        for own in [Never, NotWithSteam] {
+            for replaces in [false, true] {
+                let answer = |asked| {
+                    assert_eq!(asked, own);
+                    replaces
+                };
+                assert_eq!(guess_starts_gamescope(true, own, answer), replaces);
+            }
+        }
+    }
+
+    /// The GPU of the session's route encodes only a codec it has. Without it the GPU that
+    /// offered the codec keeps encoding.
+    #[test]
+    fn the_route_s_gpu_encodes_only_a_codec_it_has() {
+        use crate::encode::Codec::{Av1, H265};
+        use punktfunk_core::quic::{CODEC_H264, CODEC_HEVC};
+        assert!(route_gpu_encodes(H265, CODEC_HEVC | CODEC_H264));
+        assert!(!route_gpu_encodes(Av1, CODEC_HEVC | CODEC_H264));
+        assert!(!route_gpu_encodes(H265, 0), "no encoder at all");
+    }
+
+    /// A client that stored a rate for PyroWave and was offered that codec.
+    fn on_pyrowave() -> Hello {
+        use punktfunk_core::quic::{CODEC_HEVC, CODEC_PYROWAVE};
+        Hello {
+            bitrate_kbps: 80_000,
+            video_codecs: CODEC_HEVC | CODEC_PYROWAVE,
+            preferred_codec: CodecPreference::Known(crate::encode::Codec::PyroWave),
+            ..hello_at(mode(1920, 1080, 60))
+        }
+    }
+
+    /// The codec picked from the first GPU's offer stays where the settled screen's GPU has it,
+    /// with the rate. Where it lacks it, the codec is picked again from that GPU's offer, and a
+    /// rate stored for the codec that went is Automatic.
+    #[test]
+    fn a_screen_on_another_gpu_gets_a_codec_that_gpu_has() {
+        use crate::encode::Codec::{PyroWave, H265};
+        use punktfunk_core::quic::{CODEC_HEVC, CODEC_PYROWAVE};
+        for (offered, codec, kbps) in [
+            (CODEC_HEVC | CODEC_PYROWAVE, PyroWave, 80_000),
+            (CODEC_HEVC, H265, 0),
+        ] {
+            let mut hello = on_pyrowave();
+            let fits = |checked, width, height| {
+                assert_eq!((checked, width, height), (codec, 1920, 1080));
+                Ok(())
+            };
+            let picked = codec_on_screen_gpu(&mut hello, PyroWave, offered, 0, fits).unwrap();
+            assert_eq!((picked, hello.bitrate_kbps), (codec, kbps));
+        }
+    }
+
+    /// A screen whose GPU shares no codec with the client refuses the connect, before any size
+    /// check: in words where that GPU has no encoder, else with the client's own for a setup
+    /// that failed.
+    #[test]
+    fn a_screen_whose_gpu_shares_no_codec_refuses_the_connect() {
+        use crate::encode::Codec::PyroWave;
+        use crate::native::setup_failed_sentence;
+        for (offered, words) in [
+            (0, Some("close_gpu_no_encoder")),
+            (punktfunk_core::quic::CODEC_AV1, None),
+        ] {
+            let fits = |_, _, _| panic!("a size checked for no codec");
+            let refused = codec_on_screen_gpu(&mut on_pyrowave(), PyroWave, offered, 0, fits);
+            let said = setup_failed_sentence(&refused.expect_err("no codec to pick"));
+            assert_eq!(said.map(|said| said.id).as_deref(), words);
+        }
+    }
+
+    /// A screen whose GPU can't encode the session's size refuses the connect. The client words
+    /// it itself, as a setup that failed.
+    #[test]
+    fn a_screen_whose_gpu_can_t_take_the_size_refuses_the_connect() {
+        let offered = punktfunk_core::quic::CODEC_PYROWAVE;
+        let too_big = |_, _, _| Err(anyhow!("this GPU encodes up to 1280x720"));
+        let codec = crate::encode::Codec::PyroWave;
+        let refused = codec_on_screen_gpu(&mut on_pyrowave(), codec, offered, 0, too_big)
+            .expect_err("the size is refused");
+        assert_eq!(refused.to_string(), "session mode on the screen's GPU");
+        assert_eq!(crate::native::setup_failed_sentence(&refused), None);
     }
 
     /// The chroma and depth of a 4:4:4 client's SDR stream on this host, for each thing that closes
