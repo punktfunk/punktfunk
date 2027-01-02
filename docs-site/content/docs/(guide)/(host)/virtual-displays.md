@@ -249,9 +249,12 @@ DDC/CI are skipped. If a monitor stays dark, press its power button, then turn t
 
 ### Disable monitor devices (PnP)
 
-On by default. The host disables your monitors in Windows' device list while a device streams, so
-that a monitor or TV in standby can't wake up mid-stream. Turn it off if a monitor doesn't come back
-after a stream. To bring that monitor back now, enable it in Device Manager.
+On by default. When a device is the **Only screen**, the host also disables the monitors it turned
+off in Windows' device list until the stream ends, so that a monitor or TV in standby can't wake up
+mid-stream. As **Main screen** or **Second screen** it leaves the monitors you were using alone. A
+connected monitor you weren't using before the stream is disabled either way. Turn the setting off
+if a monitor doesn't come back after a stream. To bring that monitor back now, enable it in Device
+Manager.
 
 ### Hold monitor identity (EDID)
 
