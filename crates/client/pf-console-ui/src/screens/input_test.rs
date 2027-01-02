@@ -8,7 +8,7 @@
 //! button instead of backing out. Holding B for [`HOLD_TO_LEAVE`] leaves, on the controller
 //! under test or on one that drives the console; a remote or keyboard Back leaves at once.
 
-use crate::glyphs::{button_name, GlyphStyle, Hint, HintKey};
+use crate::glyphs::{east_name, GlyphStyle, Hint, HintKey};
 use crate::model::PadTestState;
 use crate::screens::{Ctx, Outbox, ScreenState};
 use crate::widgets::Tag;
@@ -115,7 +115,7 @@ impl ScreenState for InputTestScreen {
     fn title_line(&self, _: &Ctx) -> Option<String> {
         use pf_l10n::console as c;
         let style = GlyphStyle::from_pref(Some(self.drawn_as()));
-        let ends = c::console_pad_test_finish_hold(button_name(HintKey::Back, style));
+        let ends = c::console_pad_test_finish_hold(east_name(style));
         Some(format!("{} {ends}", c::console_pad_test_blurb()))
     }
 

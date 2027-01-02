@@ -269,6 +269,8 @@ fun SkiaConsoleShell(
                     else -> -1
                 }
                 if (bit >= 0) {
+                    // The console reads the press by the letters of the pad that made it.
+                    padState.kind = ev.device?.let { Gamepad.legendPref(it) } ?: -1
                     padState.button(bit, down)
                     padState.push(handle)
                     // ☰ rides the sample and changes nothing else; the system still gets it.
@@ -688,6 +690,9 @@ private fun sc2Extras(activity: MainActivity?): List<ConsoleJson.ExtraPad> {
 /** The raw pad as one `MenuSample`, pushed whenever any part of it changes. */
 private class PadState {
     var deviceId = -1
+
+    /** The family of the pad that pressed last, as [Gamepad.legendPref] numbers it; -1 unknown. */
+    var kind = -1
     private var buttons = 0
     private var dpad = 0
     private var lx = 0
@@ -725,9 +730,9 @@ private class PadState {
     }
 
     fun push(handle: Long) {
-        val now = intArrayOf(buttons, lx, ly, dpad, lt, rt)
+        val now = intArrayOf(buttons, lx, ly, dpad, lt, rt, kind)
         if (last?.contentEquals(now) == true) return
         last = now
-        NativeBridge.nativeConsolePadSample(handle, buttons, lx, ly, dpad, lt, rt)
+        NativeBridge.nativeConsolePadSample(handle, buttons, lx, ly, dpad, lt, rt, kind)
     }
 }
