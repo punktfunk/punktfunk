@@ -1,6 +1,7 @@
 use super::*;
 use punktfunk_core::quic::v2::msg::V2Message;
 
+mod gate;
 #[cfg(target_os = "linux")]
 mod invite;
 mod invite_seat;
