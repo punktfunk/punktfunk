@@ -12,6 +12,7 @@
 //! `wtransport` hands out the `quinn::Connection` underneath ([`SessionLink::quic`]), so they
 //! have one answer for both.
 
+pub(crate) use super::refusal::refuse_native;
 use punktfunk_core::quic::v2::clock::SessionClock;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -522,32 +523,6 @@ impl SessionLink {
             stated
         }
     }
-}
-
-/// [`SessionLink::refuse_said`] on a native connection.
-pub(crate) async fn refuse_native(conn: &quinn::Connection, code: u32, said: &super::Said) {
-    if said.says_more(code) {
-        say_refusal(conn, &said.refused(code)).await;
-    }
-    conn.close(code.into(), said.text.as_bytes());
-}
-
-/// Sends `refused` on a [`STREAM_REFUSAL`] stream, then waits until the client's transport has
-/// acknowledged it, 300 ms at most: the close that follows carries no retransmit. A client
-/// that never accepts the stream still acknowledges it.
-///
-/// [`STREAM_REFUSAL`]: punktfunk_core::quic::v2::registry::STREAM_REFUSAL
-async fn say_refusal(conn: &quinn::Connection, refused: &punktfunk_core::quic::Refused) {
-    use punktfunk_core::quic::v2::{io, msg::V2Message, registry};
-    let said = async {
-        let mut uni = conn.open_uni().await?;
-        io::write_stream_type(&mut uni, registry::STREAM_REFUSAL).await?;
-        tokio::io::AsyncWriteExt::write_all(&mut uni, &refused.encode_v2()).await?;
-        uni.finish()?;
-        let _ = uni.stopped().await;
-        anyhow::Ok(())
-    };
-    let _ = tokio::time::timeout(std::time::Duration::from_millis(300), said).await;
 }
 
 /// What became of one datagram.

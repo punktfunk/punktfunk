@@ -12,6 +12,32 @@ pub(super) async fn close_rejected(
     conn.refuse_said(reason.close_code(), &said).await;
 }
 
+/// [`SessionLink::refuse_said`] on a native connection.
+pub(crate) async fn refuse_native(conn: &quinn::Connection, code: u32, said: &super::Said) {
+    if said.says_more(code) {
+        say_refusal(conn, &said.refused(code)).await;
+    }
+    conn.close(code.into(), said.text.as_bytes());
+}
+
+/// Sends `refused` on a [`STREAM_REFUSAL`] stream, then waits until the client's transport has
+/// acknowledged it, 300 ms at most: the close that follows carries no retransmit. A client
+/// that never accepts the stream still acknowledges it.
+///
+/// [`STREAM_REFUSAL`]: punktfunk_core::quic::v2::registry::STREAM_REFUSAL
+async fn say_refusal(conn: &quinn::Connection, refused: &punktfunk_core::quic::Refused) {
+    use punktfunk_core::quic::v2::{io, msg::V2Message, registry};
+    let said = async {
+        let mut uni = conn.open_uni().await?;
+        io::write_stream_type(&mut uni, registry::STREAM_REFUSAL).await?;
+        tokio::io::AsyncWriteExt::write_all(&mut uni, &refused.encode_v2()).await?;
+        uni.finish()?;
+        let _ = uni.stopped().await;
+        anyhow::Ok(())
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(300), said).await;
+}
+
 /// A close reason a person reads: its English, the host message it is (`close_*`,
 /// `reject_*`, `apierr_*`; empty for none), and that message's placeholder values. The close
 /// carries the English alone; the `Refused` frame before it carries all three.
