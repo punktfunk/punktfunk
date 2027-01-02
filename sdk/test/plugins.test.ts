@@ -13,6 +13,7 @@ import {
 	resolvePackage,
 	stripGroupWrite,
 } from "../src/plugins.js";
+import { SDK_VERSION } from "../src/version.js";
 
 const ROOT = path.join(import.meta.dir, "..", `.plugins-fixtures-${process.pid}`);
 fs.mkdirSync(ROOT, { recursive: true });
@@ -24,12 +25,17 @@ const tmp = (name: string): string => {
 	return dir;
 };
 
-const writePkg = (dir: string, name: string, version: string) => {
+const writePkg = (
+	dir: string,
+	name: string,
+	version: string,
+	dependencies: Record<string, string> = {},
+) => {
 	const pkgDir = path.join(dir, "node_modules", name);
 	fs.mkdirSync(pkgDir, { recursive: true });
 	fs.writeFileSync(
 		path.join(pkgDir, "package.json"),
-		JSON.stringify({ name, version }),
+		JSON.stringify({ name, version, dependencies }),
 	);
 };
 
@@ -53,6 +59,25 @@ describe("reconcileSharedSdk", () => {
 			path.join(dir, "package.json"),
 			JSON.stringify({ dependencies: { missing: "file:./still-not-there" } }),
 		);
+		reconcileSharedSdk(dir, (l) => lines.push(l));
+		expect(lines.some((l) => l.includes("refreshing"))).toBe(true);
+	});
+
+	test("a plugin whose range excludes this SDK holds the refresh back", () => {
+		const dir = tmp("sdk-held-back");
+		writePkg(dir, "@punktfunk/host", "0.0.1");
+		writePkg(dir, "plugin", "1.0.0", { "@punktfunk/host": "^0.0.1" });
+		fs.writeFileSync(
+			path.join(dir, "package.json"),
+			JSON.stringify({ dependencies: { plugin: "file:./not-there" } }),
+		);
+		const lines: string[] = [];
+		reconcileSharedSdk(dir, (l) => lines.push(l));
+		expect(lines).toEqual([]);
+		// Nothing is written either: no marker, no copy of the packages.
+		expect(fs.readdirSync(dir).sort()).toEqual(["node_modules", "package.json"]);
+		// A range that takes this SDK lets the refresh run.
+		writePkg(dir, "plugin", "1.0.0", { "@punktfunk/host": `^0.0.1 || ${SDK_VERSION}` });
 		reconcileSharedSdk(dir, (l) => lines.push(l));
 		expect(lines.some((l) => l.includes("refreshing"))).toBe(true);
 	});
