@@ -107,6 +107,23 @@ macOS, `%ProgramData%\punktfunk` on Windows):
 `D:\\roms`. Every option is in
 [the plugin's repository](https://git.unom.io/unom/punktfunk-plugin-rom-manager).
 
+## RetroDECK
+
+The RetroDECK plugin puts your [RetroDECK](https://retrodeck.net) games in the library, with the names
+and covers they have there. Each game starts in the emulator RetroDECK uses for it, with your settings
+and saves.
+
+1. Install RetroDECK 0.10 or newer from Flathub and open it once, so that it sets itself up.
+2. In the console, install **RetroDECK** under **Plugins**.
+3. If RetroDECK isn't in `~/retrodeck`, for example on an SD card, allow its folders when the console
+   asks.
+
+Games you hide in RetroDECK stay out of the library. To list only your favorites, turn on **Favorites
+only** in the plugin's settings. For covers that RetroDECK hasn't downloaded, install the **Libretro** or
+**SteamGridDB** plugin.
+
+If ROM Manager lists the same folder, every game is there twice. Use one of the two plugins for it.
+
 ## Playnite
 
 This plugin shows your [Playnite](https://playnite.link) library, and Playnite starts the games. It has
