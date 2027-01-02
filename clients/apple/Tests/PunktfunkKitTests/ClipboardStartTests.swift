@@ -92,5 +92,28 @@ final class ClipboardStartTests: XCTestCase {
         })
         XCTAssertEqual(after, "the PC's")
     }
+
+    /// The person copies on the Mac, then starts a stream to paste on the host.
+    func testACopyFromBeforeTheStreamPastesOnTheHost() {
+        let host = Host("the PC's")
+        let after = afterAStream(from: "the Mac's", with: host) {
+            host.paste(1)
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTAssertEqual(host.offered, [1])
+        XCTAssertEqual(host.pasted, ["the Mac's"])
+        XCTAssertEqual(after, "the Mac's", "the Mac keeps its own copy")
+    }
+
+    /// A copy made on the host during the stream is the newest, whatever the Mac held.
+    func testACopyDuringTheStreamReplacesTheMacs() {
+        let host = Host("the PC's")
+        let after = afterAStream(from: "the Mac's", with: host) {
+            Thread.sleep(forTimeInterval: 0.9)
+            host.copies("newer")
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTAssertEqual(after, "newer")
+    }
 }
 #endif

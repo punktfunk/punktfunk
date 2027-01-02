@@ -57,6 +57,8 @@ is more to know:
 - **Mac, iPhone and iPad:** what you copied on the host stays on your clipboard when you end the
   stream, for example because you leave the app. You can then paste it in another app. Copied files
   don't stay.
+- **Mac, iPhone and iPad:** what you copied on your device before the stream is ready to paste on the
+  host once the stream starts. It replaces what the host's clipboard held.
 
 On the host, Windows and macOS always have a clipboard to share. A Linux host shares the one of KDE
 Plasma, GNOME, Sway, Hyprland, niri, Umbriel and other wlroots desktops. A

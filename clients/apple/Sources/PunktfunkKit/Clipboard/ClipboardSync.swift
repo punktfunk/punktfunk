@@ -99,6 +99,9 @@ public final class ClipboardSync: NSObject, @unchecked Sendable {
     private static let serveChunk = 4 << 20
     /// Announce poll interval — how stale a local copy may be before the host hears about it.
     private static let announceInterval: TimeInterval = 0.5
+    /// A host that starts to share offers what its clipboard already held, right behind its answer.
+    /// An offer within this of the answer is that one: nobody copies on the host so soon.
+    private static let hostStart: TimeInterval = 1
     /// Hard ceiling on ANY single transfer, either direction. Without it an inbound transfer
     /// would grow a `Data` for whatever the host streamed, bounded only by the fetch deadline, and
     /// an outbound serve would read the whole pasteboard however large it was. `pull` holds all
@@ -115,6 +118,10 @@ public final class ClipboardSync: NSObject, @unchecked Sendable {
     private let copies: (any CopyShow)?
     /// The host's last answer. Drain thread only.
     private var wish = ClipboardWish()
+    /// When the host last said that it shares (system uptime). Drain thread only.
+    private var sharedAt = -TimeInterval.infinity
+    /// The last copy made on this device holds something the host can paste. Drain thread only.
+    private var copiedHere = false
 
     /// Host `.state` updates, delivered on the main queue — drives the toggle/footnote UI.
     public var onState: ((_ enabled: Bool, _ policy: UInt8, _ reason: UInt8) -> Void)?
@@ -250,8 +257,9 @@ public final class ClipboardSync: NSObject, @unchecked Sendable {
         }
         guard fresh else { return }
         ask()
-        // Baseline: whatever is on the pasteboard when sync starts is announced immediately — the
-        // "copy first, then connect and paste" flow must work.
+        // Baseline: whatever is on the pasteboard when sync starts is announced immediately, and
+        // wins over what the host's clipboard holds (`isFromBefore`) — the "copy first, then
+        // connect and paste" flow must work.
         stateLock.lock()
         lastSeenChangeCount = -1
         stateLock.unlock()
@@ -328,6 +336,8 @@ public final class ClipboardSync: NSObject, @unchecked Sendable {
 
     private func drain() {
         var lastAnnounceCheck = -Double.infinity // monotonic: a clock step can't stall the poll
+        // Ahead of the host's answer, which brings its own copy.
+        if !held.withLock({ $0 }) { announceIfChanged() }
         while !stopped.isRaised {
             placeShownFiles()
             // Drain events (bounded burst so a chatty host can't starve the announce poll).
@@ -377,10 +387,12 @@ public final class ClipboardSync: NSObject, @unchecked Sendable {
         stateLock.unlock()
         guard count != Self.hostWrite.withLock({ $0 }) else { return }
 
+        copiedHere = false
         guard let kinds = pasteboard.offerKinds else { return } // concealed — never announced
-        guard pasteboard.offersFiles, connection.fileRefusal == nil,
-            pasteboard.typeIdentifiers.contains(ClipboardFormats.fileURL)
-        else {
+        let files = pasteboard.offersFiles && connection.fileRefusal == nil
+            && pasteboard.typeIdentifiers.contains(ClipboardFormats.fileURL)
+        copiedHere = files || !kinds.isEmpty
+        guard files else {
             offer(kinds, files: [], of: count)
             return
         }
@@ -396,11 +408,13 @@ public final class ClipboardSync: NSObject, @unchecked Sendable {
     /// Tell the host of the copy at change count `count`, unless a newer one was seen. Its
     /// `files` are named to the core first, so it can answer for them once the host hears of
     /// the offer. No `kinds` and no `files` means the pasteboard holds nothing we sync, and
-    /// clears the host side. One lock spans both sends: a file read can end as the drain offers.
+    /// clears the host side: the first offer has nothing there to clear. One lock spans both
+    /// sends: a file read can end as the drain offers.
     private func offer(_ kinds: [PunktfunkConnection.ClipKind], files: [URL], of count: Int) {
         stateLock.lock()
         defer { stateLock.unlock() }
-        guard count == lastSeenChangeCount else { return }
+        guard count == lastSeenChangeCount, offerSeq != 0 || !kinds.isEmpty || !files.isEmpty
+        else { return }
         offerSeq &+= 1
         var kinds = kinds
         if !files.isEmpty, connection.clipFiles(seq: offerSeq, paths: files.map(\.path)) {
@@ -415,6 +429,7 @@ public final class ClipboardSync: NSObject, @unchecked Sendable {
     private func handle(_ ev: PunktfunkConnection.ClipEvent) {
         switch ev {
         case let .state(enabled, policy, reason):
+            if enabled { sharedAt = ProcessInfo.processInfo.systemUptime }
             if wish.answered(enabled: enabled) {
                 stateLock.lock()
                 lastSeenChangeCount = -1
@@ -424,7 +439,9 @@ public final class ClipboardSync: NSObject, @unchecked Sendable {
                 DispatchQueue.main.async { onState(enabled, policy, reason) }
             }
         case let .remoteOffer(seq, kinds):
-            if !held.withLock({ $0 }) { installRemoteOffer(seq: seq, kinds: kinds) }
+            if !held.withLock({ $0 }), !isFromBefore() {
+                installRemoteOffer(seq: seq, kinds: kinds)
+            }
         case let .fetchRequest(reqId, seq, _, mime):
             serves.async { [weak self] in self?.serveFetch(reqId: reqId, seq: seq, mime: mime) }
         case let .data(xferId, chunk, last):
@@ -451,6 +468,14 @@ public final class ClipboardSync: NSObject, @unchecked Sendable {
     }
 
     // MARK: - Host copy → local (lazy placement + paste-time fetch)
+
+    /// Whether the offer that just came is what the host's clipboard held before it shared, while
+    /// this device holds a copy of its own. That copy stays: the host's apps paste it, and the
+    /// host lets go of the older one.
+    private func isFromBefore() -> Bool {
+        ProcessInfo.processInfo.systemUptime - sharedAt < Self.hostStart && copiedHere
+            && stateLock.withLock { pasteboard.changeCount } != Self.hostWrite.withLock { $0 }
+    }
 
     /// Place the host's offer. Copied files follow once the system shows them; until then a paste
     /// gets the offer's other formats.
