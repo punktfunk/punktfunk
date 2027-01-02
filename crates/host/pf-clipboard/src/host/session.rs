@@ -409,7 +409,7 @@ impl Session {
             b.backend.set_offer(&mimes)
         };
         if let Err(e) = res {
-            tracing::debug!(error = %e, "clipboard apply remote offer failed");
+            tracing::warn!(error = %format!("{e:#}"), "client copy not offered to host apps");
         }
     }
 
@@ -525,7 +525,8 @@ async fn serve_fetch(
             }
         }
         // Clipboard moved or the read failed: decline UNAVAILABLE, not STALE (seq still matched).
-        Err(_) => {
+        Err(e) => {
+            tracing::warn!(mime = ?req.mime, error = %format!("{e:#}"), "host copy not read");
             crate::write_decline(&mut send, CLIP_FETCH_UNAVAILABLE).await;
         }
     }
@@ -569,6 +570,9 @@ async fn fetch_into_pipe(
     .flatten()
     .filter(|_| permitted());
 
+    if fetched.is_none() {
+        tracing::warn!(mime = ?req.mime, "client sent no content for a paste on the host");
+    }
     responder.respond(fetched.unwrap_or_default()).await;
 }
 

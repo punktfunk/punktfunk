@@ -125,7 +125,7 @@ final class ClipboardFilesTests: XCTestCase {
         let sync = ClipboardSync(wire: host, pasteboard: pasteboard)
         sync.start()
         let deadline = Date(timeIntervalSinceNow: 5)
-        // The first look at the pasteboard comes between the first poll and the second.
+        // The first look at the pasteboard comes before the first poll.
         while host.polled < 3 || !enough(host.said), Date() < deadline {
             Thread.sleep(forTimeInterval: 0.005)
         }

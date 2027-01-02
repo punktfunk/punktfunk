@@ -68,6 +68,15 @@ final class AppKitPasteboard: ClipboardPasteboard {
         return pb.changeCount
     }
 
+    func installResolved(_ items: [(uti: String, data: Data)]) -> Int {
+        let item = NSPasteboardItem()
+        for (uti, data) in items { item.setData(data, forType: NSPasteboard.PasteboardType(uti)) }
+        pb.clearContents()
+        pb.writeObjects([item])
+        provider = nil
+        return pb.changeCount
+    }
+
     func clear() -> Int {
         pb.clearContents()
         provider = nil

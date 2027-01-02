@@ -45,8 +45,8 @@ protocol ClipboardPasteboard: AnyObject {
     func read(wire: String) -> Data?
 
     /// Whether a write may promise bytes that cross only once something pastes: `installLazy` and
-    /// `installFiles`. Without it the sync pulls a host copy when it is made, and places it with
-    /// `installResolved`.
+    /// `installFiles`. Without it the sync pulls a host copy when it is made. Either way the bytes
+    /// that outlive the stream are placed with `installResolved`.
     var takesPromises: Bool { get }
 
     /// Replace the pasteboard with a single item advertising `utis`, each backed by `fetch` — the

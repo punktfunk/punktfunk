@@ -144,6 +144,7 @@ final class SessionModel: ObservableObject {
 
     /// App quit: end each live session as a deliberate quit, before the process goes.
     static func quitAll() {
+        ClipboardSync.stopAll()
         for conn in liveConnections.values {
             conn.disconnectQuit()
             conn.close()
@@ -1846,8 +1847,7 @@ final class SessionModel: ObservableObject {
     /// Create + start the session's clipboard bridge and route its host acks into the published
     /// UI state. `ClipboardSync.start()` sends the enable; each `.state` answer of the host sets
     /// `clipboardEnabled`, the unasked ones too, while the bridge runs on. Its stop disables sync on
-    /// the wire and, on iOS, waits for a host copy still on its way, so it joins before the
-    /// connection closes.
+    /// the wire and waits for the newest host copy, so it joins before the connection closes.
     private func startClipboardSync(_ conn: PunktfunkConnection) {
         let sync = ClipboardSync(connection: conn, host: activeHost?.displayName ?? "")
         sync.hold(!clipboardShared)
