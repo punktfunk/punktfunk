@@ -118,6 +118,8 @@ pub(crate) struct Invite {
     #[serde(skip)]
     knocks: Vec<knocks::Knocker>,
     #[serde(skip)]
+    heard: knocks::Heard,
+    #[serde(skip)]
     contact: Contact,
 }
 
@@ -421,6 +423,7 @@ impl Invites {
             grant,
             denied: Vec::new(),
             knocks: Vec::new(),
+            heard: knocks::Heard::default(),
             contact: Contact::default(),
         };
         state.invites.push(invite.clone());
