@@ -20,8 +20,8 @@ use ::windows::Win32::Foundation::{
 };
 use ::windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
-    GetClipboardOwner, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
-    SetClipboardData,
+    GetClipboardOwner, GetOpenClipboardWindow, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use ::windows::Win32::System::Memory::{
@@ -30,9 +30,10 @@ use ::windows::Win32::System::Memory::{
 use ::windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
-    SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, MSG, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_DESTROY, WM_RENDERFORMAT, WM_TIMER, WNDCLASSW,
+    GetWindowLongPtrW, GetWindowThreadProcessId, KillTimer, PostMessageW, PostQuitMessage,
+    RegisterClassW, SetTimer, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, HWND_MESSAGE,
+    MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_DESTROY, WM_RENDERFORMAT,
+    WM_TIMER, WNDCLASSW,
 };
 
 use punktfunk_core::clipboard::CLIP_FETCH_CAP;
@@ -195,16 +196,20 @@ impl WinClip {
             self.clear(hwnd);
             return;
         }
-        let Ok(_open) = open_clipboard_retry(hwnd) else {
-            tracing::debug!(retries, "clipboard: OpenClipboard for set_offer failed");
-            if retries > 0 {
+        let _open = match open_clipboard_retry(hwnd) {
+            Ok(open) => open,
+            Err(e) if retries == 0 => {
+                tracing::warn!(error = %format!("{e:#}"), "client copy not offered to Windows apps");
+                return;
+            }
+            Err(_) => {
                 *self.pending_offer.borrow_mut() = Some((wire.to_vec(), retries - 1));
                 // SAFETY: our own live window; the timer posts WM_TIMER to this thread.
                 unsafe {
                     SetTimer(Some(hwnd), OFFER_RETRY_TIMER, OFFER_RETRY_MS, None);
                 }
+                return;
             }
-            return;
         };
         // SAFETY: the clipboard is open until `_open` drops; EmptyClipboard makes us the owner,
         // then each SetClipboardData(_, None) registers a delayed-render promise for that format.
@@ -540,16 +545,27 @@ fn publish(fmt: u32, bytes: &[u8]) -> anyhow::Result<()> {
     }
 }
 
-/// Open the clipboard as `hwnd`, retrying while another application holds it.
+/// Open the clipboard as `hwnd`, retrying while another application holds it. The error names the
+/// process that holds it: 0 when Windows names none.
 fn open_clipboard_retry(hwnd: HWND) -> anyhow::Result<ClipboardGuard> {
-    for _ in 0..OPEN_RETRIES {
+    let mut tries = 1;
+    let refused = loop {
         // SAFETY: OpenClipboard with our window as owner; the guard closes it.
-        if unsafe { OpenClipboard(Some(hwnd)) }.is_ok() {
-            return Ok(ClipboardGuard);
+        match unsafe { OpenClipboard(Some(hwnd)) } {
+            Ok(()) => return Ok(ClipboardGuard),
+            Err(e) if tries == OPEN_RETRIES => break e,
+            Err(_) => tries += 1,
         }
         std::thread::sleep(OPEN_RETRY_DELAY);
+    };
+    let mut holder = 0;
+    // SAFETY: GetOpenClipboardWindow has no preconditions. The second call takes any handle and
+    // leaves `holder` alone for one that is null or gone.
+    unsafe {
+        let window = GetOpenClipboardWindow().unwrap_or_default();
+        GetWindowThreadProcessId(window, Some(&mut holder));
     }
-    anyhow::bail!("open the clipboard: still held after {OPEN_RETRIES} tries")
+    Err(refused).with_context(|| format!("open the clipboard, held by process {holder}"))
 }
 
 /// `fmt`'s bytes from the open clipboard. `dib` caps a bitmap by what its decode can hold: raw,
@@ -780,6 +796,16 @@ mod tests {
     #[test]
     fn a_block_the_clipboard_refuses_is_an_error() {
         assert!(publish(CF_UNICODETEXT.0 as u32, b"x").is_err());
+    }
+
+    #[test]
+    #[ignore = "holds the clipboard of the session it runs in"]
+    fn a_held_clipboard_names_its_holder() {
+        let (held, other) = (create_window().unwrap(), create_window().unwrap());
+        let _open = open_clipboard_retry(held).unwrap();
+        let refused = open_clipboard_retry(other).map(|_| ()).unwrap_err();
+        let holder = format!("held by process {}", std::process::id());
+        assert!(format!("{refused:#}").contains(&holder), "{refused:#}");
     }
 
     #[test]
