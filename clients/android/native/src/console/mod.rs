@@ -26,6 +26,7 @@ use pf_client_core::haptics::Feel;
 use pf_client_core::menu_nav::MenuSample;
 use pf_console_ui::bridge::{self, CreateOptions, MenuCode, Push, Routed};
 use pf_console_ui::{Insets, Platform};
+use punktfunk_core::config::GamepadPref;
 use punktfunk_core::quic::v2::msg::UNLOCK_PASSWORD;
 
 static CONSOLES: HandleTable<ConsoleHost> = HandleTable::new(0x2000_0000_0000_0001);
@@ -88,7 +89,6 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadMark<'lo
     _this: JObject<'local>,
     pref: jint,
 ) -> JString<'local> {
-    use punktfunk_core::config::GamepadPref;
     let pref = GamepadPref::from_u8(pref.clamp(0, u8::MAX as jint) as u8);
     let path = match pref {
         GamepadPref::Auto => "",
@@ -213,11 +213,13 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleSetV
     })
 }
 
-/// `NativeBridge.nativeConsolePadSample(handle, buttons, lx, ly, dpad, lt, rt)` — the raw pad,
-/// whenever it changes: `buttons` bit i = a, b, x, y, l1, r1, ☰, ⧉ held; `lx`/`ly` the left stick
+/// `NativeBridge.nativeConsolePadSample(handle, buttons, lx, ly, dpad, lt, rt, kind)` — the raw
+/// pad, whenever it changes: `buttons` bit i = a, b, x, y, l1, r1, ☰, ⧉ held; `lx`/`ly` the left stick
 /// in wire units (±32767, +y = down); `dpad` bit i = up, down, left, right held; `lt`/`rt` how far
 /// down L2 and R2 are (0..32767). The shared `MenuNav` turns it into menu events with the same
-/// dead zone, repeat cadence and hysteresis as the desktop.
+/// dead zone, repeat cadence and hysteresis as the desktop. `kind` is the `GamepadPref` wire
+/// byte of the pad that pressed last, by whose letters the console reads the buttons; -1
+/// while unknown.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePadSample(
     _env: EnvUnowned,
@@ -229,11 +231,13 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePadS
     dpad: jint,
     lt: jint,
     rt: jint,
+    kind: jint,
 ) {
     jni_guard((), || {
         if let Some(h) = CONSOLES.get(handle) {
             let bit = |v: jint, i: u32| v & (1 << i) != 0;
-            h.shared.send(Cmd::PadSample(MenuSample {
+            let kind = u8::try_from(kind).ok().map(GamepadPref::from_u8);
+            let sample = MenuSample {
                 buttons: [
                     bit(buttons, 0),
                     bit(buttons, 1),
@@ -248,7 +252,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePadS
                 lx: lx.clamp(-32767, 32767) as i16,
                 ly: ly.clamp(-32767, 32767) as i16,
                 dpad: [bit(dpad, 0), bit(dpad, 1), bit(dpad, 2), bit(dpad, 3)],
-            }));
+            };
+            h.shared.send(Cmd::PadSample(sample, kind));
         }
     })
 }

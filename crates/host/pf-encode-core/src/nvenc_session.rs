@@ -22,7 +22,9 @@ use super::nvenc_core::{
 };
 use super::nvenc_status;
 use super::parameter_sets::slice_count;
-use super::{resolve_split_mode, widest_split, AuChunk, Codec, EncodedFrame, EncoderApi, MinQp};
+use super::{
+    resolve_split_mode, widest_split, AuChunk, Codec, EncodedFrame, EncoderApi, MinQp, Widened,
+};
 use crate::rfi::{
     plan_frame, FramePlan, FrameRef, MidWave, Pending, Recovery, RecoveryPolicy, Wave, WaveMark,
 };
@@ -1280,13 +1282,49 @@ impl NvSession {
             tracing::warn!(
                 from = prev_mode,
                 to = mode,
-                "NVENC split arbitration: driver refused the in-place split change — staying put"
+                "NVENC: driver refused the in-place split change — staying put"
             );
             self.split_mode = prev_mode;
             self.subframe_on = prev_sub;
             self.subframe_chunks = prev_chunks;
             false
         }
+    }
+
+    /// Split the live session across the engines the client takes, for a caller whose encode is
+    /// behind ([`crate::Encoder::widen`]). `No` under an operator pin or a running arbiter, for
+    /// a single-slice client, on H.264, with one engine, and on a session that splits already.
+    /// The next session of this config opens split ([`open_split_mode`]).
+    pub fn widen(&mut self) -> Widened {
+        let widest = widest_split(self.codec, self.encoder_engines, self.client_slices);
+        let auto = nv::NV_ENC_SPLIT_ENCODE_MODE::NV_ENC_SPLIT_AUTO_MODE as u32;
+        if !self.inited
+            || crate::knobs::get().split_encode != 0
+            || self.arbiter.is_some()
+            || self.client_slices <= 1
+            || self.codec == Codec::H264
+            || self.encoder_engines < 2
+            || widest == DISABLE
+            || !(self.split_mode == DISABLE || self.split_mode == auto)
+        {
+            return Widened::No;
+        }
+        if !self.pending.is_empty() || self.chunk.is_some() {
+            return Widened::NotYet;
+        }
+        let from = self.split_mode;
+        if !self.apply_split_mode(widest) {
+            return Widened::No;
+        }
+        store_split_verdict(self.split_key(), widest);
+        tracing::info!(
+            from,
+            split_mode = widest,
+            engines = self.encoder_engines,
+            "NVENC: one engine was behind cadence — the session now splits each frame across \
+             its engines (no IDR)"
+        );
+        Widened::Yes
     }
 
     /// Feed the arbiter the submit→AU time of the AU just retrieved.
@@ -3516,6 +3554,74 @@ mod recovery_tests {
         assert_eq!(challenger(Codec::H265, 2), Some(crate::SPLIT_TWO_FORCED));
         assert_eq!(challenger(Codec::H265, 3), Some(crate::SPLIT_THREE_FORCED));
         assert_eq!(challenger(Codec::Av1, 2), Some(crate::SPLIT_THREE_FORCED));
+    }
+
+    /// A session on one engine splits in place where a second engine is idle, once, and the
+    /// next session of its config opens split. One engine, a single-slice client, H.264, a frame
+    /// in flight and a driver that refuses keep it whole.
+    #[test]
+    fn a_session_widens_to_its_idle_engine() {
+        let session = |gpu, codec, engines, client| {
+            let mut s = NvSession::new(&API, codec, 3440, 1440, 175, 20_000_000, client);
+            (s.gpu, s.encoder_engines, s.bit_depth) = (gpu, engines, 10);
+            s.encoder = std::ptr::NonNull::dangling().as_ptr();
+            s.bitstreams = vec![std::ptr::null_mut(); POOL];
+            s.split_mode = s.resolve_shape();
+            s.inited = true;
+            s
+        };
+        let two = crate::SPLIT_TWO_FORCED;
+        RATES.set((u64::MAX, 0));
+
+        let mut s = session(0x71_01, Codec::H265, 2, 4);
+        assert_eq!(
+            s.split_mode, DISABLE,
+            "10-bit HEVC under the pixel-rate bar"
+        );
+        assert_eq!(s.widen(), Widened::Yes);
+        assert_eq!(
+            (s.split_mode, s.subframe_on, RATES.get().1),
+            (two, false, 1)
+        );
+        assert_eq!(s.widen(), Widened::No, "already split");
+        assert_eq!(session(0x71_01, Codec::H265, 2, 4).split_mode, two);
+
+        assert_eq!(
+            session(0x71_02, Codec::H265, 1, 4).widen(),
+            Widened::No,
+            "one engine"
+        );
+        assert_eq!(
+            session(0x71_03, Codec::H265, 2, 1).widen(),
+            Widened::No,
+            "one slice"
+        );
+        assert_eq!(
+            session(0x71_04, Codec::Av1, 2, 1).widen(),
+            Widened::No,
+            "one slice, AV1"
+        );
+        assert_eq!(
+            session(0x71_05, Codec::H264, 2, 4).widen(),
+            Widened::No,
+            "H.264"
+        );
+        assert_eq!(
+            session(0x71_06, Codec::Av1, 2, 4).widen(),
+            Widened::Yes,
+            "AV1 cuts tiles"
+        );
+
+        let mut s = session(0x71_07, Codec::H265, 2, 4);
+        encode(&mut s).expect("the stub driver accepts every picture");
+        assert_eq!(s.widen(), Widened::NotYet, "a frame in flight");
+
+        let mut s = session(0x71_08, Codec::H265, 2, 4);
+        RATES.set((0, 0));
+        assert_eq!(s.widen(), Widened::No, "the driver refused");
+        assert_eq!(s.split_mode, DISABLE);
+        assert_eq!(cached_split_verdict(&s.split_key()), None);
+        RATES.set((u64::MAX, 0));
     }
 
     /// A three-way split measured for a four-slice client serves the next one, and not a client

@@ -293,6 +293,13 @@ fun App(forceGamepadUi: Boolean = false) {
     // loss starts a new one, which frees the old.
     var redialBudget by remember { mutableStateOf<RedialBudget?>(null) }
     DisposableEffect(Unit) { onDispose { redialBudget?.close() } }
+    // One dial at a time: a join takes over from the redial.
+    LaunchedEffect(joinFlow.stage != null) {
+        if (joinFlow.stage != null) {
+            redialing?.second?.cancel()
+            redialing = null
+        }
+    }
     val redialServices = remember { HostServices(KnownHostStore(context), JniHostNative(context)) }
     var redialUnlock by remember { mutableStateOf<PasswordAsk?>(null) }
     suspend fun redialOnce(spec: DialSpec, name: String): HostServices.Dialed {
@@ -347,7 +354,7 @@ fun App(forceGamepadUi: Boolean = false) {
                         }
                         break
                     }
-                    is HostServices.Failed -> if (!dialed.unreachable) {
+                    is HostServices.Failed -> if (!dialed.passing) {
                         Toast.makeText(
                             context,
                             dialed.said.ifEmpty {
@@ -507,6 +514,7 @@ fun App(forceGamepadUi: Boolean = false) {
                         onSettingsChange = { settings = it; settingsStore.save(it) },
                         deepLink = shellLink,
                         onDeepLinkHandled = { activity?.pendingDeepLink = null },
+                        onLinkTyped = { activity?.pendingDeepLink = it },
                         // A card's Browse library: the Library tab, on that card's shelf.
                         onOpenLibrary = { kh, pinId -> showShelf(kh.id, pinId) },
                         lnpGranted = lnpGranted,

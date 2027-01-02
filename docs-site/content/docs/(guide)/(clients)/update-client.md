@@ -22,6 +22,7 @@ newer, so update an older host first: [Update the host](/docs/updating).
 | Samsung TV | In Apps2Samsung, open **On the TV** and click **Update** beside **punktfunk** ([Samsung TV](/docs/samsung-tv#update)) |
 | PlayStation 5 | Close Punktfunk, then upload the newer folder over the old one ([PlayStation 5](/docs/ps5#update)) |
 | Nintendo Switch | Replace `punktfunk.nro` on the SD card ([Nintendo Switch](/docs/nintendo-switch#update)) |
+| Kodi | Kodi updates the add-on by itself |
 | Xbox | The Microsoft Store |
 | Browser client | On the machine that runs the page, in the folder with `compose.yaml`: `docker compose pull`, then `docker compose up -d` |
 

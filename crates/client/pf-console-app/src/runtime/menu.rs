@@ -380,12 +380,13 @@ fn shown_kind(stored: GamepadType, batch: &[PadSample]) -> GamepadType {
         .map_or(stored, |s| resolve_kind(stored, s.kind))
 }
 
-/// The legend's pad family. The shell's Nintendo legend puts confirm on south; a Switch's A
-/// confirms on east, so the letters legend is the one that names the engraved buttons.
+/// The legend's pad family. This app sends a pad's buttons by their labels already, so a
+/// family whose A is east shows the letters legend: the shell reads that one as sent, and
+/// would trade the buttons of the other again.
 fn legend_pref(pref: GamepadPref) -> GamepadPref {
-    match pf_console_ui::glyphs::GlyphStyle::from_pref(Some(pref)) {
-        pf_console_ui::glyphs::GlyphStyle::Nintendo => GamepadPref::XboxOne,
-        _ => pref,
+    match pf_console_ui::glyphs::GlyphStyle::from_pref(Some(pref)).a_is_east() {
+        true => GamepadPref::XboxOne,
+        false => pref,
     }
 }
 

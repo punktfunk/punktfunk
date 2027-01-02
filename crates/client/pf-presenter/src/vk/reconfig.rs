@@ -77,6 +77,7 @@ impl Presenter {
             present_mode: self.present_mode,
             extent: (self.targets.extent.width, self.targets.extent.height),
             standing: self.targets.swapchain != vk::SwapchainKHR::null(),
+            owed: self.rebuild_owed,
         }
     }
 
@@ -97,6 +98,7 @@ impl Presenter {
             ..self.pref
         };
         self.present_mode = r.present_mode;
+        self.rebuild_owed = r.owed;
         self.targets.extent = vk::Extent2D {
             width: r.extent.0,
             height: r.extent.1,
@@ -197,8 +199,27 @@ impl Presenter {
         self.apply(plan, window).map(drop)
     }
 
+    /// Replace an HDR10 swapchain the moment it loses the display. Intel's Windows driver
+    /// takes a covering window's display by itself and sets it to the swapchain's colour
+    /// space only at the first take: a second take for the same swapchain shows PQ as SDR.
+    /// A fresh swapchain makes the next take a first one. Called before every present.
+    #[cfg(windows)]
+    pub(super) fn replace_lost_hold(&mut self, window: &sdl3::video::Window) -> Result<()> {
+        if !self.watch_hold {
+            return Ok(());
+        }
+        let held = crate::win32::exclusive_ownership();
+        let lost = self.display_held && !held;
+        self.display_held = held;
+        if lost && self.hdr_active {
+            self.renew_swapchain(window, "display lost")?;
+        }
+        Ok(())
+    }
+
     /// `Rebuild`: new targets at the window's current size, swapped in whole. A zero-size
-    /// (minimized) window keeps the old targets, if any, and the frame that asked drops.
+    /// (minimized) window keeps the old targets, if any; the frame that asked drops, and the
+    /// rebuild stays owed to the next frame.
     ///
     /// The order is the contract: quiesce our submit, retire the acquired image, idle the
     /// queue, retire the swapchain from the glass clock; then the create retires the old
@@ -210,7 +231,8 @@ impl Presenter {
         self.quiesce_own()?;
         let (caps, extent) = self.surface_extent(window)?;
         if extent.width == 0 || extent.height == 0 {
-            // Minimized: presents land back here until the window has a size.
+            // Minimized: the model sends each frame back here until the window has a size.
+            self.decide(Input::Unsized);
             return Ok(Applied::Dropped);
         }
         self.drain_targets("swapchain recreate")?;
@@ -236,6 +258,11 @@ impl Presenter {
             )
         };
         // The create retired the old swapchain either way: the old targets go on a failure too.
+        // Whatever held the display held it for the old swapchain.
+        #[cfg(windows)]
+        {
+            self.display_held = false;
+        }
         let (old, failed) = match built {
             Ok(new) => {
                 #[cfg(windows)]

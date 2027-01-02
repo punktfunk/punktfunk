@@ -72,6 +72,8 @@ const knock = (more: Partial<InviteKnock> = {}): InviteKnock => ({
 	platform: "linux",
 	code: "4F2A 91C3 07BE D512",
 	state: "waiting",
+	grants: PRESET_CONTROLLER,
+	shares_screen: true,
 	first_unix: NOW,
 	...more,
 });
@@ -468,6 +470,10 @@ test("the request shows each device, its code and what it gets", () => {
 		"Later</button>",
 	])
 		expect(one).toContain(text);
+	// A device paired by hand keeps what it has, whatever the invite gives.
+	const own = view([knock({ grants: PRESET_VIEW, shares_screen: false })]);
+	expect(own).toContain("View only");
+	expect(own).toContain("Gets a separate screen");
 	const two = view([knock(), knock({ id: "c0de", name: "iPad" })], "9b2c");
 	expect(two).toContain("2 devices ask to join");
 	expect(two.match(/Approve<\/button>/g)).toHaveLength(2);

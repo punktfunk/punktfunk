@@ -305,9 +305,13 @@ pub fn approval_dialog(
     dialog.present(Some(&parent));
 }
 
+/// The widget name of an open [`join_dialog`].
+const JOIN_DIALOG: &str = "pf-join";
+
 /// The screen an invite link opens, before anything is sent: what joining does, who learns
 /// this device's address, and Join, which connects. The host's name is the link's text, which
-/// the dialog shows as written: it reads no markup unless told to.
+/// the dialog shows as written: it reads no markup unless told to. It takes the place of the
+/// question another invite left open.
 pub fn join_dialog(
     window: &adw::ApplicationWindow,
     sender: &ComponentSender<AppModel>,
@@ -318,7 +322,11 @@ pub fn join_dialog(
     };
     let words = invite.join_words(&req.host.name);
     let body = format!("{}\n\n{}", words.approval, words.address);
+    if let Some(open) = (window.visible_dialog()).filter(|d| d.widget_name() == JOIN_DIALOG) {
+        open.force_close();
+    }
     let dialog = adw::AlertDialog::new(Some(&words.title), Some(&body));
+    dialog.set_widget_name(JOIN_DIALOG);
     if let Some(label) = words.privacy_policy {
         let link = gtk::LinkButton::with_label(trust::PRIVACY_POLICY_URL, label);
         dialog.set_extra_child(Some(&link));

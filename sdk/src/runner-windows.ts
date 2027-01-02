@@ -105,3 +105,33 @@ export const containerEnv = (
 			: {}),
 	};
 };
+
+/** Whether process `pid` runs. `EPERM` means it runs under another account. */
+export const isRunning = (pid: number): boolean => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code === "EPERM";
+	}
+};
+
+/**
+ * Call `stop` once process `launcher` is gone, looking every second. Windows sends the runner no
+ * signal when its launcher `scripting-run.cmd` ends alone, and the task then counts as stopped. A
+ * runner left running keeps its plugins up beside the next runner's and holds the log.
+ * `running` and `everyMs` are test seams.
+ */
+export const stopWithLauncher = (
+	launcher: number,
+	stop: () => void,
+	running: (pid: number) => boolean = isRunning,
+	everyMs = 1000,
+): void => {
+	const timer = setInterval(() => {
+		if (running(launcher)) return;
+		clearInterval(timer);
+		stop();
+	}, everyMs);
+	timer.unref();
+};

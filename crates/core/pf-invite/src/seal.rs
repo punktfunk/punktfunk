@@ -149,6 +149,12 @@ impl Keys {
     }
 }
 
+/// The nonce of a `sealed` part. Every sealing makes a new one, so a nonce that comes twice is a
+/// copy.
+pub fn nonce(sealed: &[u8]) -> Option<[u8; 12]> {
+    sealed.first_chunk().copied()
+}
+
 /// HKDF-Expand (RFC 5869) with SHA-256, one block, so `N` is at most 32.
 fn expand<const N: usize>(prk: &[u8; 32], label: &[u8], context: &[u8]) -> [u8; N] {
     const { assert!(N <= 32) };

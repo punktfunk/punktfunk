@@ -338,6 +338,8 @@ pub fn evdev_to_vk(evdev: u16) -> Option<u8> {
         87 => 0x7A, // F11
         88 => 0x7B, // F12
 
+        183..=194 => 0x7C + (evdev - 183) as u8, // F13..F24
+
         69 => 0x90, // KEY_NUMLOCK    -> VK_NUMLOCK
         70 => 0x91, // KEY_SCROLLLOCK -> VK_SCROLL
 
@@ -1171,6 +1173,8 @@ mod tests {
             (0x69, 73),
             (0x70, 59),
             (0x7B, 88),
+            (0x7C, 183),
+            (0x87, 194),
             (0x90, 69),
             (0xA0, 42),
             (0xA5, 100),

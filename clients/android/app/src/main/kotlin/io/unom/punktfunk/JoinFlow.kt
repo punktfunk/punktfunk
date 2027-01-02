@@ -70,9 +70,13 @@ class JoinFlow(
     var stage by mutableStateOf<Stage?>(null)
         private set
 
-    /** A link's join is under way: what an activity the system restores must take up again. */
+    /** A link's join is under way. */
     val dialingLink: Boolean
         get() = stage.let { (it is Stage.Connecting || it is Stage.Waiting) && it.ask.invite != null }
+
+    /** A link's join screen is up, and Join was not pressed yet. */
+    val askingLink: Boolean
+        get() = stage.let { it is Stage.Asking && it.ask.invite != null }
 
     private var ticket: HostServices.Ticket? = null
     private var job: Job? = null
@@ -98,11 +102,14 @@ class JoinFlow(
         stage = Stage.Asking(JoinAsk(link.name ?: invite.pq.take(8), invite))
     }
 
-    /** An invite link whose join the system ended with the process. The friend said Join before. */
-    fun resume(link: DeepLink) {
+    /**
+     * An invite link the system ended with the process: its join screen, or its join when the
+     * friend had [joined] before.
+     */
+    fun resume(link: DeepLink, joined: Boolean) {
         if (stage != null) return
         ask(link)
-        join()
+        if (joined) join()
     }
 
     /** Join on the join screen, and Retry after a failure. */

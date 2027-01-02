@@ -155,18 +155,75 @@ unsafe extern "system" {
     fn D3DKMTCheckExclusiveOwnership() -> u8;
 }
 
+/// Whether a Direct3D device holds a display exclusively now. A Vulkan driver that takes a
+/// covering window's monitor holds it this way.
+pub(crate) fn exclusive_ownership() -> bool {
+    // SAFETY: no arguments; the thunk only asks the kernel.
+    unsafe { D3DKMTCheckExclusiveOwnership() != 0 }
+}
+
 /// Log when exclusive display ownership comes or goes. AMD's Vulkan driver takes a covering
 /// window's monitor this way; the line shows when it holds it and when it stops.
 pub(crate) fn note_exclusive_ownership() {
     use std::sync::atomic::{AtomicU8, Ordering};
     /// 0 unread, 1 not held, 2 held.
     static LAST: AtomicU8 = AtomicU8::new(0);
-    // SAFETY: no arguments; the thunk only asks the kernel.
-    let held = unsafe { D3DKMTCheckExclusiveOwnership() } != 0;
+    let held = exclusive_ownership();
     let now = 1 + u8::from(held);
     if LAST.swap(now, Ordering::Relaxed) != now {
         tracing::info!(exclusive = held, "exclusive display ownership");
     }
+}
+
+/// Whether `value`, the flags of `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2`, says the user's
+/// HDR switch is on: HDR supported (bit 4) and switched on (bit 5), not limited by policy
+/// (bit 3). "Active" (bit 1) is left out: it drops while a swapchain holds the display in SDR.
+fn hdr_switch(value: u32) -> bool {
+    value & 0x38 == 0x30
+}
+
+/// Whether the user's HDR switch is on for the monitor the window is on. False before
+/// Windows 11 24H2, which has no such reading.
+pub(crate) fn hdr_switched_on(window: &sdl3::video::Window) -> bool {
+    use windows_sys::Win32::Devices::Display::{
+        DisplayConfigGetDeviceInfo, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    };
+    /// `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2` (wingdi.h), absent from the bindings.
+    #[repr(C)]
+    #[derive(Default)]
+    struct AdvancedColorInfo2 {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        value: u32,
+        color_encoding: u32,
+        bits_per_color_channel: u32,
+        active_color_mode: u32,
+    }
+    /// `DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2`.
+    const GET_ADVANCED_COLOR_INFO_2: i32 = 15;
+    let Some(hwnd) = window_hwnd(window) else {
+        return false;
+    };
+    // SAFETY: `hwnd` is SDL's live handle; the call only reads it and returns a monitor handle.
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let Some(path) = monitor_path(monitor) else {
+        return false;
+    };
+    let mut info = AdvancedColorInfo2::default();
+    info.header.r#type = GET_ADVANCED_COLOR_INFO_2;
+    info.header.size = std::mem::size_of::<AdvancedColorInfo2>() as u32;
+    info.header.adapterId = path.targetInfo.adapterId;
+    info.header.id = path.targetInfo.id;
+    // SAFETY: the header states the packet's own type and size, and `info` outlives the call.
+    // A Windows that does not know the type fails the call and writes nothing.
+    let read = unsafe { DisplayConfigGetDeviceInfo(&mut info.header) } == 0;
+    let on = read && hdr_switch(info.value);
+    tracing::info!(
+        read,
+        value = info.value,
+        on,
+        "HDR switch of the window's monitor"
+    );
+    on
 }
 
 /// The EDID of the monitor the window is on: [`monitor_edid`].
@@ -361,5 +418,20 @@ pub(crate) fn stamp_window_icon(window: &sdl3::video::Window) {
                 SendMessageW(hwnd, WM_SETICON, which as WPARAM, icon as LPARAM);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hdr_switch;
+
+    /// Flags as read on Windows 11 with an Intel display, HDR switched on.
+    #[test]
+    fn the_hdr_switch_outlasts_an_sdr_hold() {
+        assert!(hdr_switch(0x73), "HDR active on the desktop");
+        assert!(hdr_switch(0x71), "an SDR swapchain holds the display");
+        assert!(!hdr_switch(0x51), "the user's switch is off");
+        assert!(!hdr_switch(0x79), "limited by policy");
+        assert!(!hdr_switch(0x21), "no HDR support");
     }
 }

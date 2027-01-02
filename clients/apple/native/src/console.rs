@@ -568,7 +568,13 @@ pub unsafe extern "C" fn punktfunk_console_menu(
         let Some(mut shell) = c.shell() else {
             return true;
         };
-        if let (Some(map), MenuCode::Menu(ev)) = (shell.compact.as_mut(), code) {
+        // The map takes a pad's event before the console, read by the pad's letters too.
+        let for_map = match (code, source) {
+            (MenuCode::Menu(ev), InputSource::Pad) => Some(shell.console.by_letters(ev)),
+            (MenuCode::Menu(ev), InputSource::Keys) => Some(ev),
+            (MenuCode::Ok(_), _) => None,
+        };
+        if let (Some(map), Some(ev)) = (shell.compact.as_mut(), for_map) {
             shell.compact_answer = map.menu(ev).or(shell.compact_answer);
             return true;
         }

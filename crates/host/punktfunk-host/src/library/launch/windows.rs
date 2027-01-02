@@ -704,14 +704,15 @@ fn player_handler_exe(scheme: &str, default: &str, exe: &str) -> Option<std::pat
         .find(|p| p.is_file())
 }
 
-/// Hydra's exe for the session's player. Hydra registers `hydralauncher://` for its user on
-/// every start, wherever it is installed.
+/// Hydra's exe for the session's player, Hydra 5's ("Hydra Neo") before Hydra 4's. Hydra registers
+/// `hydralauncher://` for its user on every start, wherever it is installed.
 fn hydra_exe() -> Option<std::path::PathBuf> {
-    player_handler_exe(
-        "hydralauncher",
-        r"AppData\Local\Programs\hydralauncher",
-        "Hydra.exe",
-    )
+    [
+        (r"AppData\Local\Programs\Hydra Neo", "Hydra Neo.exe"),
+        (r"AppData\Local\Programs\hydralauncher", "Hydra.exe"),
+    ]
+    .into_iter()
+    .find_map(|(default, exe)| player_handler_exe("hydralauncher", default, exe))
 }
 
 /// `InstallLocation` from Playnite-looking uninstall entries under `root\path`, on a local disk.
@@ -1062,7 +1063,9 @@ mod tests {
         }
         if let Some(r) = ui("hydra-big-picture") {
             assert!(
-                r.cmdline.ends_with("Hydra.exe\" --big-picture"),
+                [r"\Hydra Neo.exe", r"\Hydra.exe"]
+                    .iter()
+                    .any(|exe| r.cmdline.ends_with(&format!("{exe}\" --big-picture"))),
                 "{}",
                 r.cmdline
             );

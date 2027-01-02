@@ -972,8 +972,9 @@ pub(in crate::game) fn spawn(
                 out.started_at = Some(std::time::Instant::now());
                 out.now = true;
                 out.workspace = spawned.workspace.take();
-                if spawned.steam_forwarder {
-                    // Reaped here, never leased: it may be the Steam client itself.
+                if spawned.steam_forwarder || crate::library::hands_link_to_launcher(cmd, &t.detect)
+                {
+                    // Reaped here, never leased: it may be the launcher itself.
                     let mut child = spawned.child;
                     std::thread::spawn(move || {
                         let _ = child.wait();
@@ -1555,6 +1556,67 @@ mod tests {
         assert!(finds());
         crate::vdisplay::registry::release(None);
         assert!(!finds(), "gone");
+    }
+
+    /// A link starts a closed launcher as the launch's own process, and the launcher stays open
+    /// after its game. The game's end still ends the session, and the launcher runs on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launcher_its_link_started_does_not_hold_the_session() {
+        // Ending the game credits play time to the config dir: no test that snapshots a scratch
+        // config dir may run meanwhile.
+        let _config = crate::identity::CONFIG_DIR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let td = tempfile::tempdir().expect("tempdir");
+        let path = |name: &str| td.path().join(name);
+        std::fs::create_dir(path("game")).unwrap();
+        // Long enough to outlive the shim window.
+        std::fs::write(path("game/run.sh"), "sleep 7\n:\n").unwrap();
+        let launcher =
+            "cd \"$(dirname \"$0\")\"\necho $$ > pid\nsh \"$PWD/game/run.sh\" &\nsleep 90\n:\n";
+        std::fs::write(path("launcher.sh"), launcher).unwrap();
+
+        let (fp, id) = ("fp-link-launcher", "custom:link-launcher");
+        let mut target = target(id);
+        target.command = Some(format!(
+            "sh '{}' 'hydralauncher://run?shop=steam&objectId=1'",
+            path("launcher.sh").display()
+        ));
+        target.detect = crate::library::DetectSpec::dir(path("game").canonicalize().unwrap());
+        let owner = owner(fp);
+        let claim =
+            crate::launchreg::claim(Some(fp), Some(id), false, crate::gamelease::launch_clock());
+        let at = SpawnAt::desk(crate::vdisplay::Compositor::Wlroots);
+        let spawned = spawn(Some(&target), &owner, Some(&claim), at);
+        assert!(spawned.now, "the launcher was started");
+        let exits = Arc::new(AtomicUsize::new(0));
+        let seen = exits.clone();
+        let lease = lease(
+            &target,
+            &owner,
+            claim.stamp(),
+            Some(&claim),
+            spawned,
+            LeaseWatch::default(),
+            Box::new(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        let deadline = Instant::now() + Duration::from_secs(20) + SLOW_DISK;
+        while Instant::now() < deadline && exits.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let pid: i32 = (std::fs::read_to_string(path("pid")).unwrap().trim())
+            .parse()
+            .unwrap();
+        // SAFETY: signal 0 sends nothing, and the pid leads the group this launch made.
+        let launcher_up = unsafe { libc::kill(pid, 0) == 0 };
+        // SAFETY: as above; the group holds the stand-in launcher alone.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        assert_eq!(exits.load(Ordering::SeqCst), 1, "the game's end was missed");
+        assert!(launcher_up, "the launcher went down with its game");
+        assert_eq!(lease.shared().state(), GameState::Exited);
     }
 
     /// A reconnect adopts the running launch and spawns nothing, so its lease gets no pid

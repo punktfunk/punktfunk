@@ -24,8 +24,8 @@ pub enum GlyphStyle {
     Letters,
     /// DualSense / DualShock 4.
     Shapes,
-    /// Switch: south is B, east is A. Without this the legend says "A Select"
-    /// over the engraved B.
+    /// Switch: A is the east button and B the south one. Its A confirms, so the legend
+    /// names the east button for it.
     Nintendo,
     /// Switch 2 GameCube controller: named as [`Self::Nintendo`], but it has no −, so
     /// [`HintKey::View`] resolves to `None`.
@@ -37,6 +37,12 @@ pub enum GlyphStyle {
 }
 
 impl GlyphStyle {
+    /// Whether the pad's A is its east button and its X its north one, as Nintendo prints
+    /// them. The console reads such a pad by its letters: A confirms and B goes back.
+    pub fn a_is_east(self) -> bool {
+        matches!(self, GlyphStyle::Nintendo | GlyphStyle::GameCube)
+    }
+
     /// Pad family from [`PadInfo::pref`](pf_client_core::menu_nav::PadInfo), every family
     /// named so a new one picks its letters. `None` is Keyboard. Keyboard vs Remote is the
     /// shell (platform).
@@ -505,11 +511,14 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
             HintKey::Key(t) => Some(Resolved::Key(t)),
         };
     }
+    // A face is a place on the pad, named as the wire names it. Where A is east, each pair
+    // of letters sits across from the wire's.
+    let face = |own, across| Resolved::Badge(if style.a_is_east() { across } else { own });
     Some(match key {
-        HintKey::Confirm => Resolved::Badge(Face::A),
-        HintKey::Back => Resolved::Badge(Face::B),
-        HintKey::Tertiary => Resolved::Badge(Face::X),
-        HintKey::Secondary => Resolved::Badge(Face::Y),
+        HintKey::Confirm => face(Face::A, Face::B),
+        HintKey::Back => face(Face::B, Face::A),
+        HintKey::Tertiary => face(Face::X, Face::Y),
+        HintKey::Secondary => face(Face::Y, Face::X),
         HintKey::Shoulders => Resolved::Pair(["L1", "R1"]),
         HintKey::Triggers => Resolved::Pair(["L2", "R2"]),
         HintKey::Adjust => Resolved::Adjust,
@@ -526,10 +535,9 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
     })
 }
 
-/// Nintendo swaps both pairs (south is B, east is A).
+/// The letter printed at `face`. Nintendo prints B south and A east, Y west and X north.
 fn face_letter(face: Face, style: GlyphStyle) -> &'static str {
-    let swaps = matches!(style, GlyphStyle::Nintendo | GlyphStyle::GameCube);
-    match (face, swaps) {
+    match (face, style.a_is_east()) {
         (Face::A, false) | (Face::B, true) => "A",
         (Face::B, false) | (Face::A, true) => "B",
         (Face::X, false) | (Face::Y, true) => "X",
@@ -558,6 +566,12 @@ pub fn button_name(key: HintKey, style: GlyphStyle) -> &'static str {
         )
         | None => "",
     }
+}
+
+/// What `style` calls a pad's east button, which is B on the wire.
+pub(crate) fn east_name(style: GlyphStyle) -> &'static str {
+    let east = [HintKey::Back, HintKey::Confirm][usize::from(style.a_is_east())];
+    button_name(east, style)
 }
 
 /// A badge holding a mark, left edge at `x`, centred on `cy`: the remote's Back, the pad's Menu.
@@ -1167,7 +1181,9 @@ mod tests {
         for pref in families {
             let art = crate::widgets::pad::art_for(Some(pref));
             let style = GlyphStyle::from_pref(Some(pref));
-            for (key, wire) in [(HintKey::Confirm, "A"), (HintKey::Back, "B")] {
+            // Where A is east, Confirm is the wire's B.
+            let wires = [["A", "B"], ["B", "A"]][usize::from(style.a_is_east())];
+            for (key, wire) in [HintKey::Confirm, HintKey::Back].into_iter().zip(wires) {
                 let drawn = art.parts.iter().find_map(|part| match part {
                     Part::Label { on, text, .. } if *on == wire => Some(*text),
                     _ => None,
@@ -1188,6 +1204,30 @@ mod tests {
         assert_eq!(face_letter(Face::X, GlyphStyle::Nintendo), "Y");
         assert_eq!(face_letter(Face::Y, GlyphStyle::Nintendo), "X");
         assert_eq!(face_letter(Face::A, GlyphStyle::Letters), "A");
+    }
+
+    /// A confirms and B goes back on every pad with letters; on a Nintendo pad those are the
+    /// east and the south button.
+    #[test]
+    fn a_confirms_on_a_nintendo_pad_as_on_any_other() {
+        for style in [
+            GlyphStyle::Nintendo,
+            GlyphStyle::GameCube,
+            GlyphStyle::Letters,
+        ] {
+            let names = [
+                HintKey::Confirm,
+                HintKey::Back,
+                HintKey::Tertiary,
+                HintKey::Secondary,
+            ];
+            assert_eq!(
+                names.map(|key| button_name(key, style)),
+                ["A", "B", "X", "Y"]
+            );
+        }
+        assert_eq!(east_name(GlyphStyle::Nintendo), "A");
+        assert_eq!(east_name(GlyphStyle::Letters), "B");
     }
 
     /// ⧉ is drawn and named as the pad in hand has it.

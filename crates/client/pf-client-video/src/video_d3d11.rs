@@ -1710,11 +1710,20 @@ pub fn adapter_driver_version(luid: [u8; 8]) -> Option<[u16; 4]> {
 
 /// The HDR volume (`IDXGIOutput6::GetDesc1`) of the output driving `monitor`, the session
 /// window's `HMONITOR`, for Hello `display_hdr`, so the host EDID matches this panel. No
-/// `monitor` or no match uses the output at the desktop origin. `None` when advanced color
-/// is off — claiming HDR for an SDR desktop would steer host tone-mapping wrong.
+/// `monitor` or no match uses the output at the desktop origin.
+///
+/// `None` for an output that presents SDR with `switched_on` false: claiming HDR for an SDR
+/// desktop would steer host tone-mapping wrong. `switched_on` says the user's HDR switch is
+/// on for that monitor. A swapchain that holds the display exclusively sets its colour mode,
+/// so under a fullscreen SDR window the output reads SDR while the switch stays on, and the
+/// luminances keep their HDR values.
+///
 /// `PUNKTFUNK_CLIENT_PEAK_NITS` still overrides; see
 /// `punktfunk_core::client::display_hdr_env_override`.
-pub fn display_hdr_volume(monitor: Option<isize>) -> Option<punktfunk_core::quic::HdrMeta> {
+pub fn display_hdr_volume(
+    monitor: Option<isize>,
+    switched_on: bool,
+) -> Option<punktfunk_core::quic::HdrMeta> {
     use windows::Win32::dxgi::{IDXGIOutput6, DXGI_OUTPUT_DESC1};
     // SAFETY: plain DXGI factory creation — no arguments to get wrong; the returned
     // interface is owned by this scope and dropped with it.
@@ -1742,7 +1751,7 @@ pub fn display_hdr_volume(monitor: Option<isize>) -> Option<punktfunk_core::quic
                 continue;
             }
             if monitor == Some(desc.Monitor as isize) {
-                return hdr_meta_from_output(&desc);
+                return hdr_meta_from_output(&desc, switched_on);
             }
             let r = desc.DesktopCoordinates;
             let at_origin = r.left <= 0 && 0 < r.right && r.top <= 0 && 0 < r.bottom;
@@ -1751,15 +1760,17 @@ pub fn display_hdr_volume(monitor: Option<isize>) -> Option<punktfunk_core::quic
             }
         }
     }
-    hdr_meta_from_output(&fallback?)
+    hdr_meta_from_output(&fallback?, switched_on)
 }
 
-/// The ST.2086 shape of one output's colour facts; `None` for an SDR colorspace.
+/// The ST.2086 shape of one output's colour facts; `None` for an SDR colorspace, unless the
+/// user's HDR switch is on for it.
 fn hdr_meta_from_output(
     d: &windows::Win32::dxgi::DXGI_OUTPUT_DESC1,
+    switched_on: bool,
 ) -> Option<punktfunk_core::quic::HdrMeta> {
     use windows::Win32::dxgi::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-    if d.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 {
+    if d.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 && !switched_on {
         return None;
     }
     // Chromaticity → 1/50000 units; luminance → 0.0001 cd/m² units (the HdrMeta contract).

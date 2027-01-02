@@ -52,6 +52,7 @@ pub struct DetectSpec {
     /// shader job; [`crate::gamelease`] waits a window.
     pub steam_appid: Option<u32>,
     pub env_marker: Option<EnvMarker>,
+    /// The game's program, or the file its program opens, such as a ROM.
     pub exe: Option<PathBuf>,
     /// Image path or Proton/Wine command line under this dir belongs to the game.
     pub install_dir: Option<PathBuf>,

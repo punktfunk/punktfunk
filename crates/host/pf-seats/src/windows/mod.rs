@@ -57,3 +57,5 @@ pub use backend::{
     account_profile, account_sid_profile, delete_made_accounts, seats_enabled, server_edition,
     session_wrapper, turn_off, WindowsBackend,
 };
+#[cfg(windows)]
+pub use process::process_command_line;

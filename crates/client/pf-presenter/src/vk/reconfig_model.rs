@@ -68,6 +68,8 @@ pub(crate) struct Reconfig<F, M> {
     /// A swapchain stands. Not under the lane, nor after a failed build: the create retired
     /// the old swapchain whether or not it made a new one.
     pub(crate) standing: bool,
+    /// A rebuild met a surface with no size and built nothing. The next frame asks again.
+    pub(crate) owed: bool,
 }
 
 impl<F, M> Reconfig<F, M> {
@@ -105,6 +107,8 @@ pub(crate) enum Input<F, M> {
     Rebuilt {
         ok: bool,
     },
+    /// A rebuild met a surface with no size: minimized, which SDL's size may not show.
+    Unsized,
     /// A frame that needs the swapchain.
     RealFrame,
     Redraw {
@@ -222,10 +226,15 @@ pub(crate) fn step<F: Copy, M: Copy + PartialEq>(
         }
         // It would paint over the lane's picture.
         Input::Redraw { .. } if lane => Plan::Drop,
-        Input::RealFrame | Input::Redraw { .. } if !s.standing => Plan::Rebuild,
+        Input::RealFrame | Input::Redraw { .. } if !s.standing || s.owed => Plan::Rebuild,
         Input::RealFrame | Input::Redraw { .. } => Plan::Skip,
         Input::Rebuilt { ok } => {
             n.standing = ok;
+            n.owed = false;
+            Plan::Skip
+        }
+        Input::Unsized => {
+            n.owed = true;
             Plan::Skip
         }
         Input::LaneTakes => Plan::Suspend,
@@ -292,6 +301,7 @@ mod tests {
             present_mode: "mailbox",
             extent: (1920, 1080),
             standing: true,
+            owed: false,
         }
     }
 
@@ -386,6 +396,36 @@ mod tests {
                 Input::Renew,
                 Plan::Rebuild,
                 with(down),
+            ),
+            (
+                "a rebuild on a surface with no size is owed",
+                base(),
+                Input::Unsized,
+                Plan::Skip,
+                with(|r| r.owed = true),
+            ),
+            (
+                "the next frame asks for an owed rebuild again",
+                with(|r| r.owed = true),
+                Input::RealFrame,
+                Plan::Rebuild,
+                with(|r| r.owed = true),
+            ),
+            (
+                "a redraw asks for an owed rebuild again",
+                with(|r| r.owed = true),
+                Input::Redraw {
+                    overlay_blocked: false,
+                },
+                Plan::Rebuild,
+                with(|r| r.owed = true),
+            ),
+            (
+                "a rebuild that built settles what was owed",
+                with(|r| r.owed = true),
+                Input::Rebuilt { ok: true },
+                Plan::Skip,
+                base(),
             ),
             (
                 "a renewal while minimized waits for the restore",

@@ -542,8 +542,8 @@ MANIFEST (crate version — SPDX license — source)
   x509-parser 0.18.1 — MIT OR Apache-2.0 — https://github.com/rusticata/x509-parser.git
   xattr 1.7.0 — MIT OR Apache-2.0 — https://github.com/Stebalien/xattr
   yasna 0.6.0 — MIT OR Apache-2.0 — https://github.com/qnighy/yasna.rs
-  zbus 5.19.2 — MIT — https://github.com/z-galaxy/zbus/
-  zbus_macros 5.19.2 — MIT — https://github.com/z-galaxy/zbus/
+  zbus 5.19.3 — MIT — https://github.com/z-galaxy/zbus/
+  zbus_macros 5.19.3 — MIT — https://github.com/z-galaxy/zbus/
   zbus_names 4.3.5 — MIT — https://github.com/z-galaxy/zbus/
   zcheapstr 1.4.0 — MIT — https://github.com/z-galaxy/zcheapstr/
   zerocopy 0.7.35 — BSD-2-Clause OR Apache-2.0 OR MIT — https://github.com/google/zerocopy
@@ -14018,7 +14018,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE) applies to: zbus 5.19.2, zbus_macros 5.19.2, zbus_names 4.3.5, zvariant 5.15.2, zvariant_derive 5.15.1
+The following license (LICENSE) applies to: zbus 5.19.3, zbus_macros 5.19.3, zbus_names 4.3.5, zvariant 5.15.2, zvariant_derive 5.15.1
 ----------------------------------------------------------------------------
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 

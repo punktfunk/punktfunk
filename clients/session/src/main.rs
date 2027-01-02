@@ -156,6 +156,7 @@ fn preload_without_steam_overlay(preload: &std::ffi::OsStr) -> Option<std::ffi::
 
 #[cfg(any(target_os = "linux", windows))]
 mod session_main {
+    use pf_client_core::connect::HostTarget;
     use pf_client_core::gamepad::GamepadService;
     use pf_client_core::orchestrate::{self, emit, exit, ResolvedSpec, SessionLine};
     use pf_client_core::session::{Dial, Join, Probes, SessionParams};
@@ -1446,13 +1447,18 @@ mod session_main {
         let known = trust::KnownHosts::load();
         let known_host = known.resolve(fp_arg.as_deref(), &addr, port);
 
-        // A shell that sent the invite saves what a join leaves. Without one the saved host's
-        // invite is used, and this process saves it.
+        // A shell that sent the invite saves what a join leaves, unless it was closed during the
+        // wait: then this process saves it, as it does for a saved host's own invite.
         let join = match from_shell {
             Some(invite) => {
-                let told = |end: Result<&Joined, InviteError>| {
-                    if let Ok(joined) = end {
-                        emit(SessionLine::Joined(joined));
+                let held = Box::new(invite.clone());
+                let told = move |end: Result<&Joined, InviteError>| {
+                    let Ok(joined) = end else { return };
+                    if !orchestrate::delivered(SessionLine::Joined(joined)) {
+                        let mut host = HostTarget::default();
+                        host.name = joined.host_name.clone();
+                        host.invite = Some(held.clone());
+                        trust::end_join(&host, end);
                     }
                 };
                 Some(Join::new(invite, Arc::new(told)))

@@ -18,14 +18,14 @@ use pf_driver_proto::encode::SetEncodeRequest;
 use pf_driver_proto::encode::au::{self, AuHeader, AuSlot};
 use pf_encode_core::fake::FakeEncoder;
 use pf_encode_core::rfi::{MidWave, RecoveryPolicy};
-use pf_encode_core::{EncodedFrame, Encoder};
+use pf_encode_core::{EncodedFrame, Encoder, Widened};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 use windows::core::PCWSTR;
 
 use super::{
-    Drive, FrameSource, MAX_RESETS, REPUBLISH_EVERY, RESET_PAUSE, Rates, Slot, WEDGE_AFTER,
+    Ask, Drive, FrameSource, MAX_RESETS, REPUBLISH_EVERY, RESET_PAUSE, Rates, Slot, WEDGE_AFTER,
 };
 use crate::section::{AuSection, Ctl, EncodeSession, SectionView};
 use crate::{Fail, lock};
@@ -335,8 +335,8 @@ fn by_hand<'a>(
     )
 }
 
-/// A [`FakeEncoder`] that logs its submits, polls and resets as `s`, `p` and `r`, and misbehaves
-/// as told.
+/// A [`FakeEncoder`] that logs its submits, polls, resets and widen asks as `s`, `p`, `r` and
+/// `w`, and misbehaves as told.
 struct Scripted {
     inner: FakeEncoder,
     log: Arc<Mutex<String>>,
@@ -349,6 +349,10 @@ struct Scripted {
     silent: bool,
     at_submit: bool,
     full: bool,
+    /// Has an idle engine to add, between two frames.
+    widens: bool,
+    /// Frames submitted whose access unit is not out.
+    owed: u32,
 }
 
 fn scripted() -> (Scripted, Arc<Mutex<String>>) {
@@ -362,6 +366,8 @@ fn scripted() -> (Scripted, Arc<Mutex<String>>) {
         silent: false,
         at_submit: false,
         full: false,
+        widens: false,
+        owed: 0,
     };
     (enc, log)
 }
@@ -373,7 +379,17 @@ impl Encoder for Scripted {
 
     fn submit_indexed(&mut self, frame: &CapturedFrame, wire_index: u32) -> anyhow::Result<()> {
         lock(&self.log).push('s');
+        self.owed += 1;
         self.inner.submit_indexed(frame, wire_index)
+    }
+
+    fn widen(&mut self) -> Widened {
+        lock(&self.log).push('w');
+        match (self.widens, self.owed) {
+            (false, _) => Widened::No,
+            (true, 0) => Widened::Yes,
+            (true, _) => Widened::NotYet,
+        }
     }
 
     fn can_submit(&self) -> bool {
@@ -396,6 +412,7 @@ impl Encoder for Scripted {
             return Ok(None);
         }
         let mut au = self.inner.poll()?;
+        self.owed -= u32::from(au.is_some());
         if let Some(au) = &mut au
             && self.polls == self.huge_poll
         {
@@ -709,6 +726,37 @@ fn a_submit_that_blocks_waits_for_the_publish() {
         (enc.at_submit, enc.full) = (at_submit, full);
         run(&mem, &session, enc, frames(2), true);
         assert_eq!(*lock(&log), calls, "at submit: {at_submit}, full: {full}");
+    }
+}
+
+/// Access units that outlast the frame period, net of the rest, make the encoder's idle engine
+/// due. An encoder with one gets no frame until its owed units are out and it took the engine.
+/// One without is asked once and kept fed.
+#[test]
+fn a_slow_encoder_is_asked_for_its_idle_engine_between_frames() {
+    for (widens, calls) in [(true, "sswpwpwsspp"), (false, "sswpspspp")] {
+        let mem = Mem::new();
+        let session = session(&mem, 100);
+        let pool = ScriptedPool::new(&mem, &session, frames(4), true);
+        let live = AtomicBool::new(true);
+        let (mut enc, log) = scripted();
+        enc.widens = widens;
+        let mut drive = by_hand(enc, &pool, &live);
+        for _ in 0..2 {
+            let frame = drive.take_next().expect("a scripted frame");
+            assert!(drive.submit_one(frame));
+        }
+        for _ in 0..drive.behind_line * 3 {
+            drive.note_behind(true);
+            drive.note_behind(false);
+        }
+        assert!(drive.widen == Ask::Idle, "as many on time as late");
+        for _ in 0..drive.behind_line {
+            drive.note_behind(true);
+        }
+        assert!(drive.widen == Ask::Due);
+        drive.run();
+        assert_eq!(*lock(&log), calls, "widens: {widens}");
     }
 }
 

@@ -20,9 +20,8 @@ final class ClipboardPasteboardTests: XCTestCase {
             return Data(content.utf8)
         }
         func installLazy(utis: [String], fetch: @escaping ClipboardFetch) -> Int { changeCount }
-        func installResolved(_ items: [(uti: String, data: Data)]) -> Int { changeCount }
         func clear() -> Int { changeCount }
-        var resolvesPendingOfferOnTeardown: Bool { false }
+        let takesPromises = true
         func startObserving(onActivate: @escaping () -> Void) {}
         func stopObserving() {}
     }
@@ -50,6 +49,7 @@ final class ClipboardPasteboardTests: XCTestCase {
         private var cancels: [UInt32] = []
         private var offers = 0
         private var answers: [String: Data] = [:]
+        private var gone = false
 
         /// The format of each fetch it got. Fetches are numbered from 1.
         var fetched: [String] { lock.withLock { fetches } }
@@ -76,8 +76,11 @@ final class ClipboardPasteboardTests: XCTestCase {
         func clipOffer(seq: UInt32, kinds: [PunktfunkConnection.ClipKind]) {
             lock.withLock { offers += kinds.isEmpty ? 0 : 1 }
         }
+        /// Takes no fetch from now on, as a closed connection.
+        func hangUp() { lock.withLock { gone = true } }
         func clipFetch(seq: UInt32, mime: String, fileIndex: UInt32) -> UInt32? {
             lock.withLock {
+                guard !gone else { return nil }
                 fetches.append(mime)
                 let id = UInt32(fetches.count)
                 if let answer = answers[mime] {
@@ -126,7 +129,7 @@ final class ClipboardPasteboardTests: XCTestCase {
             land(inner.installResolved(items))
         }
         func clear() -> Int { land(inner.clear()) }
-        var resolvesPendingOfferOnTeardown: Bool { inner.resolvesPendingOfferOnTeardown }
+        var takesPromises: Bool { inner.takesPromises }
         func startObserving(onActivate: @escaping () -> Void) {
             inner.startObserving(onActivate: onActivate)
         }
@@ -160,7 +163,10 @@ final class ClipboardPasteboardTests: XCTestCase {
         self.watched = watched
         let sync = ClipboardSync(wire: host, pasteboard: watched, copies: Showing(files))
         sync.start()
-        defer { sync.stop() }
+        defer {
+            host.hangUp()
+            sync.stop()
+        }
         let mimes = [Self.text, Self.rtf] + (files.isEmpty ? [] : [ClipboardFormats.files])
         host.send(.remoteOffer(seq: 1, kinds: mimes.map { .init(mime: $0) }))
         poll { watched.landed.count != 0 && watched.landed.files == files.count }

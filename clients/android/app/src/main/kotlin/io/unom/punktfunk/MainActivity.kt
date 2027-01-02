@@ -58,8 +58,6 @@ import io.unom.punktfunk.kit.ringNavForKey
 import io.unom.punktfunk.kit.discovery.HostDiscovery
 import io.unom.punktfunk.kit.link.DeepLinkResult
 import io.unom.punktfunk.kit.link.DeepLinks
-import io.unom.punktfunk.kit.link.HostResolution
-import io.unom.punktfunk.kit.security.KnownHostStore
 import kotlin.concurrent.thread
 
 /** Broadcast action for the menu-time SC2 USB-permission grant (see [MainActivity.startSc2MenuNav]). */
@@ -70,6 +68,7 @@ private const val REQ_BLUETOOTH = 0x5C2B
 
 /** The saved-state key of [MainActivity.onSaveInstanceState]. */
 private const val JOINING_LINK = "joining_link"
+private const val ASKING_LINK = "asking_link"
 
 /** Never ours, however modal the thing on screen is: the box's own volume and power. */
 private val SYSTEM_KEYS = intArrayOf(
@@ -318,7 +317,7 @@ class MainActivity : FragmentActivity() {
      * A `punktfunk://` URL waiting to be routed — set from the VIEW intent that started (or
      * re-entered) this activity, cleared by whoever handles it. Compose observes it.
      *
-     * Read in both [onCreate] and [onNewIntent]: `launchMode` is `singleTop`, so a link to the
+     * Read in both [onCreate] and [onNewIntent]: `launchMode` is `singleTask`, so a link to the
      * running app arrives as a new intent on this instance. A link arriving while an earlier one
      * is still unhandled replaces it — the user's latest intent is the live one.
      */
@@ -388,31 +387,19 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         CrashLog.install(applicationContext)
         super.onCreate(savedInstanceState)
-        // A URL may never preempt a live session (design/client-deep-links.md §3.2). App refuses
-        // one that reaches the streaming activity. A caller that starts this activity inside its
-        // own task gets a second instance instead, refused here before it resumes: finishing now
-        // leaves the streaming task untouched. A recreated activity already handled its intent.
+        // A recreated activity already handled its intent. App refuses a link during a session.
         val link = if (savedInstanceState == null) deepLinkFrom(intent) else null
-        val live = SessionGate.live
-        if (live != null && link != null) {
-            // Pointing at the host already being streamed is the one exception, and its right
-            // answer is to do nothing: the intent has already brought the app forward, which is
-            // what "focus it" means here. A pad session streams no host.
-            if (live.padOnly || !targetsHost(link, live)) {
-                Toast.makeText(this, sessionRunningLine(this, live.hostId, live.padOnly), Toast.LENGTH_LONG).show()
-            }
-            finish()
-            return
-        }
         StreamKeepAliveService.renameChannel(this)
         readVendorKeysAtStart()
         testSurroundAtStart()
         pendingDeepLink = link
-        // The friend was sending the device's code when the system ended the app: wait again.
+        // The friend was reading the join screen or sending the device's code when the system
+        // ended the app: ask or wait again.
         val joining = savedInstanceState?.getString(JOINING_LINK)
-        (joining?.let(DeepLinks::parse) as? DeepLinkResult.Parsed)
-            ?.let { JoinFlow.shared(this).resume(it.link) }
-        lastLink = joining ?: link
+        val invite = joining ?: savedInstanceState?.getString(ASKING_LINK)
+        (invite?.let(DeepLinks::parse) as? DeepLinkResult.Parsed)
+            ?.let { JoinFlow.shared(this).resume(it.link, joined = joining != null) }
+        lastLink = invite ?: link
         resolveHighRefreshMode()
         setConsoleHighRefreshRate(true) // the console UI wants max refresh; streaming manages its own
         // Dark, transparent system bars regardless of the system theme — our UI is always dark, so
@@ -480,13 +467,15 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * The link of a join under way. The system restores an activity with the intent that started
+     * The link of a join under way, or of its join screen. The system restores an activity with the intent that started
      * it, never one [onNewIntent] took. The link is a secret, and saved state lives where the
      * intent does: in the system server's memory.
      */
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (JoinFlow.shared(this).dialingLink) outState.putString(JOINING_LINK, lastLink)
+        val join = JoinFlow.shared(this)
+        if (join.dialingLink) outState.putString(JOINING_LINK, lastLink)
+        if (join.askingLink) outState.putString(ASKING_LINK, lastLink)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -503,10 +492,12 @@ class MainActivity : FragmentActivity() {
      * The link of a VIEW intent, or null: a `punktfunk://` URL, an invite's web address, or the
      * launcher file a frontend hands over as `content://` (read now, while its grant holds). Only
      * VIEW: the launcher's MAIN intent carries no data, and nothing else may inject a URL into the
-     * router.
+     * router. An app started from the list of recent apps gets the intent of its first start
+     * again, whose link has had its answer.
      */
     private fun deepLinkFrom(intent: Intent?): String? {
         val data = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return null
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
         if (data.scheme != ContentResolver.SCHEME_CONTENT) return data.toString()
         return linkFromLauncherFile(this, data) ?: run {
             Toast.makeText(this, getString(R.string.android_link_file_unreadable), Toast.LENGTH_LONG)
@@ -1293,12 +1284,5 @@ class MainActivity : FragmentActivity() {
         KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
         -> true
         else -> KeyEvent.isGamepadButton(kc)
-    }
-
-    /** Does [url] resolve to the host [live] is already streaming? */
-    private fun targetsHost(url: String, live: SessionGate.Live): Boolean {
-        val parsed = DeepLinks.parse(url) as? DeepLinkResult.Parsed ?: return false
-        val target = DeepLinks.resolveHost(parsed.link, KnownHostStore(this).all())
-        return target is HostResolution.Record && target.host.id == live.hostId
     }
 }

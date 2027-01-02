@@ -144,6 +144,7 @@ final class SessionModel: ObservableObject {
 
     /// App quit: end each live session as a deliberate quit, before the process goes.
     static func quitAll() {
+        ClipboardSync.stopAll()
         for conn in liveConnections.values {
             conn.disconnectQuit()
             conn.close()
@@ -191,6 +192,16 @@ final class SessionModel: ObservableObject {
     /// phase plus host id is not enough, because cancelling a dial and re-dialling the same host
     /// satisfies both and the abandoned attempt can land first.
     private var connectSeq = 0
+    /// Ends the dial on its way, so a host's operator is not asked about a device that has left.
+    private var dialCancel = ConnectCancel()
+
+    /// The next dial's number and its cancel. The dial it replaces ends.
+    private func nextDial() -> (Int, ConnectCancel) {
+        dialCancel.cancel()
+        dialCancel = ConnectCancel()
+        connectSeq += 1
+        return (connectSeq, dialCancel)
+    }
     /// The dial now going out replaces one whose address is silent (`leaveForAnswer`). `phase`
     /// stays `.connecting` across the two, so nothing that hears it ends the connect.
     private var leavesDial = false
@@ -576,8 +587,7 @@ final class SessionModel: ObservableObject {
             errorMessage = L10n.appleDialAlreadyStreamingHere(host: host.displayName)
             return
         }
-        connectSeq += 1
-        let attempt = connectSeq
+        let (attempt, cancel) = nextDial()
         lastDial = Redial(
             host: host, stated: stated, effective: effective, gamepad: gamepad,
             overrides: overrides, launchID: launchID, profileID: profileID, shelf: shelf,
@@ -687,7 +697,7 @@ final class SessionModel: ObservableObject {
             let used = Result {
                 host.invite == nil ? nil : try InviteStore.forDial(host, link: invite)
             }
-            let result = Result {
+            var result = Result {
                 let (dial, joining) = (try dial.get(), try used.get())
                 return try PunktfunkConnection(
                 host: host.address, port: host.port,
@@ -712,11 +722,17 @@ final class SessionModel: ObservableObject {
                         // An unlock's wait is the host checking it and starting the desktop.
                         if unlocking { onUnlockPending?() } else { self.onAwaitingApproval?(host, code) }
                     }
-                }) }
+                },
+                cancel: cancel) }
             if case .failure(PunktfunkClientError.connectFailed) = result, await moved?.value == true {
                 return
             }
-            await MainActor.run { [weak self] in
+            // The server knows no host behind the invite, yet the host is up: the invite is over.
+            if case .failure(PunktfunkClientError.invite(.gone)) = result,
+               await HostStore.answersWithoutInvite(host) {
+                result = .failure(PunktfunkClientError.invite(.ended))
+            }
+            await MainActor.run { [weak self, result] in
                 guard let self else { return }
                 // The user may have abandoned this attempt (window closed, another host
                 // clicked) while the handshake was in flight — don't resurrect a session
@@ -813,8 +829,7 @@ final class SessionModel: ObservableObject {
             errorMessage = String(localized: L10n.linkSessionRunning)
             return
         }
-        connectSeq += 1
-        let attempt = connectSeq
+        let (attempt, cancel) = nextDial()
         // No dial to repeat: every redial and `resumeLeft` start from `lastDial`.
         lastDial = nil
         redial = nil
@@ -849,7 +864,8 @@ final class SessionModel: ObservableObject {
                                 self.onAwaitingApproval?(host, code)
                             }
                         }
-                    })
+                    },
+                    cancel: cancel)
             }
             if case .failure(PunktfunkClientError.connectFailed) = result, await moved?.value == true {
                 return
@@ -1418,6 +1434,7 @@ final class SessionModel: ObservableObject {
     /// leave the linger intact. `closed` runs off-main once the close has gone out.
     func disconnect(deliberate: Bool = true, closed: (@Sendable () -> Void)? = nil) {
         if deliberate { redial = nil }
+        dialCancel.cancel()
         let conn = connection ?? padConnection
         if conn != nil {
             let line = "disconnect \(activeHost?.displayName ?? "-") deliberate=\(deliberate) phase=\(phase)"
@@ -1829,8 +1846,8 @@ final class SessionModel: ObservableObject {
     #if !os(tvOS)
     /// Create + start the session's clipboard bridge and route its host acks into the published
     /// UI state. `ClipboardSync.start()` sends the enable; each `.state` answer of the host sets
-    /// `clipboardEnabled`, the unasked ones too, while the bridge runs on. Its stop disables sync on the wire and, on iOS,
-    /// pulls an unpasted host offer down to bytes, so it joins before the connection closes.
+    /// `clipboardEnabled`, the unasked ones too, while the bridge runs on. Its stop disables sync on
+    /// the wire and waits for the newest host copy, so it joins before the connection closes.
     private func startClipboardSync(_ conn: PunktfunkConnection) {
         let sync = ClipboardSync(connection: conn, host: activeHost?.displayName ?? "")
         sync.hold(!clipboardShared)

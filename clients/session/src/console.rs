@@ -26,7 +26,9 @@ use pf_client_core::library::ShelfStep;
 use pf_client_core::orchestrate::{self, emit, exit, SessionLine, WakeOutcome};
 use pf_client_core::session::Join;
 use pf_client_core::sides::SideId;
-use pf_client_core::{discovery, hide, host_list, library, presets, profiles, start, trust};
+use pf_client_core::{
+    discovery, hide, host_list, library, presets, profiles, session_control, start, trust,
+};
 use pf_console_ui::{
     ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, ConsoleShared, HiddenAnswer,
     HideAnswer, HostRow, LibraryGame, LibraryPhase, LibraryShared, PadSessionPhase, PadTestState,
@@ -367,10 +369,18 @@ pub fn run(target: Option<&str>) -> u8 {
     // `--json-status`: a shell parent is reading stdout (the WinUI shell hides itself on
     // `ready` and restores on exit). A plain CLI or gamescope run writes no status.
     let json_status = arg_flag("--json-status");
+    let reject = |r: session_control::Rejected| emit(SessionLine::Rejected(&r));
+    // Without the thread the console runs on, and its shell refuses a link while it is up.
+    let control = arg_flag(session_control::STDIN_ARG)
+        .then(|| session_control::listen(std::io::stdin(), reject).ok())
+        .flatten();
     if json_status {
         emit(SessionLine::Hello {
             version: crate::version::get(),
-            commands: &[],
+            commands: match control {
+                Some(_) => session_control::CONSOLE_COMMANDS,
+                None => &[],
+            },
         });
     }
     // Seeds the window only. Every launch re-resolves settings and the preset binding, and the
@@ -394,7 +404,7 @@ pub fn run(target: Option<&str>) -> u8 {
         allow_vrr: settings_at_start.allow_vrr,
         upscale: settings_at_start.upscale,
         json_status,
-        control: None,
+        control,
         on_connected: Some(Box::new(note_connected)),
         overlay: Some(Box::new(overlay)),
         window_size: crate::session_main::window_size(&settings_at_start),

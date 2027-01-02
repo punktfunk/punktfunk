@@ -246,6 +246,7 @@ impl Shell {
         }
         self.glyphs = glyph_style(self.input_source, pad_pref, self.device.platform);
         self.ui.glyphs = self.glyphs;
+        self.pad_kind = pad_pref;
         // The chip names the connected pad, rebuilt only when it changes; with none there
         // is nothing to say. `PadInfo` has no `PartialEq` in its crate.
         if self.chip.as_deref() != pad {

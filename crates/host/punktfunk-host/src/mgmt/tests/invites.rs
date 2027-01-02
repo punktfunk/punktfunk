@@ -197,6 +197,8 @@ async fn a_device_that_knocks_is_let_in_through_the_route() {
     assert_eq!(knocks[0]["platform"], "ios");
     assert_eq!(knocks[0]["code"], "0101 0101 0101 0101");
     assert_eq!(knocks[0]["state"], "waiting");
+    assert_eq!(knocks[0]["grants"], b["invites"][0]["grants"]);
+    assert_eq!(knocks[0]["shares_screen"], true);
     assert_eq!(b["invites"][0]["devices"], serde_json::json!([]));
 
     // The tray's token is any local account's: it learns that two ask, and not who.

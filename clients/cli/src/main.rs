@@ -3201,6 +3201,8 @@ from the config directory for a true factory reset."
                 format!("punktfunk://invite/0123456789abcdefghjkmnpqrstvwxyz?server=a.example&pq={pq}&name=Desk");
             assert_eq!(kind(&link), Ok("Desk".into()));
             assert_eq!(kind(&link[..link.len() - 40]), Err("incomplete-invite"));
+            let web = link.replace("punktfunk://invite/", "https://punktfunk.unom.io/invite#");
+            assert_eq!(kind(&web), Ok("Desk".into()));
             assert_eq!(kind("punktfunk://connect/desk"), Err("not-an-invite"));
         }
 

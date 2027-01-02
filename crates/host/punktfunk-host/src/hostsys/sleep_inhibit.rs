@@ -2,7 +2,7 @@
 //!
 //! Every host but the door holds a ScreenSaver inhibit while any session lives
 //! ([`hold_screensaver_inhibit`]). Steam's Game Mode counts it as activity, so its idle sleep
-//! never starts.
+//! never starts. The inhibit outlives the streams on a kept session logind won't suspend.
 //!
 //! The desktop is asked too: the Inhibit portal's `Suspend | Idle` vetoes its idle suspend and
 //! blanking whether or not client input reaches the desktop (a headless gamescope's never does).
@@ -406,12 +406,21 @@ fn desk_uid() -> Option<u32> {
     })
 }
 
+/// Whether Steam's idle sleep would fail here, from logind's answer to a suspend. A sleep Steam
+/// starts and logind does not run leaves Steam on its suspend screen, and the next stream
+/// shows that as a black picture. A logind that doesn't answer changes nothing.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux only"))]
+fn idle_sleep_fails(sleep: &Result<(), pf_power::Cause>) -> bool {
+    !matches!(sleep, Ok(()) | Err(pf_power::Cause::NoLogind(_)))
+}
+
 /// Keep an `org.freedesktop.ScreenSaver` inhibit on that name's owner until the last share ends.
 /// In Game Mode the owner is Steam, which counts an inhibitor from any process but a game as
-/// activity, so its idle sleep never starts. A sleep Steam starts and logind refuses
-/// leaves Steam on its suspend screen. Steam can take the name after the stream starts, or
-/// restart, so each tick inhibits a new owner again. Steam drops the inhibit when this
-/// connection closes; a desktop that owns the name reads an idle inhibit.
+/// activity, so its idle sleep never starts. The inhibit stays past the last share while the
+/// host keeps its own gamescope session and [`idle_sleep_fails`]: a machine that sleeps keeps
+/// its idle sleep. Steam can take the name after the stream starts, or restart, so each tick
+/// inhibits a new owner again. Steam drops the inhibit when this connection closes; a desktop
+/// that owns the name reads an idle inhibit.
 #[cfg(target_os = "linux")]
 fn hold_screensaver_inhibit() {
     use ashpd::zbus::{Connection, Result};
@@ -452,10 +461,28 @@ fn hold_screensaver_inhibit() {
     rt.block_on(async {
         let mut conn = None;
         let mut held: Option<(String, u32)> = None; // owner, cookie
+        // logind's answer to a suspend, asked once per spell without a stream.
+        let mut sleep = None;
         loop {
+            let streaming = state().lock().unwrap_or_else(|e| e.into_inner()).count > 0;
+            // Outside the lock: the logind call must not hold up `hold`.
+            let keep = !streaming
+                && crate::vdisplay::held_managed_session().is_some_and(|h| h.mode.is_some())
+                && {
+                    let first = sleep.is_none();
+                    let sleep = sleep.get_or_insert_with(|| pf_power::probe(pf_power::Verb::Sleep));
+                    let fails = idle_sleep_fails(sleep);
+                    if let (true, true, Err(cause)) = (first, fails, &*sleep) {
+                        tracing::info!(%cause, "screensaver inhibit kept for a session nobody watches");
+                    }
+                    fails
+                };
+            if streaming {
+                sleep = None;
+            }
             {
                 let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
-                if st.count == 0 {
+                if st.count == 0 && !keep {
                     st.screensaver = false;
                     break;
                 }
@@ -605,6 +632,22 @@ mod tests {
         // The clock starts at zero, so an unstamped stream looks infinitely quiet.
         // `hold` seeds it so a connect never vetoes before anyone could have pressed.
         assert!(quiet_for(0, quiet_ms), "an unseeded clock reads as quiet");
+    }
+
+    #[test]
+    fn steams_idle_sleep_fails_only_where_logind_would_not_run_it() {
+        use pf_power::Cause;
+        let no = Cause::Other("logind answered \"no\"".into());
+        let gone = Cause::NoLogind("gone".into());
+        for (sleep, fails, why) in [
+            (Err(no), true, "a masked sleep target"),
+            (Err(Cause::NotSupported), true, "no sleep state at all"),
+            (Err(Cause::Challenge), true, "Steam can't answer a prompt"),
+            (Ok(()), false, "a machine that sleeps keeps its idle sleep"),
+            (Err(gone), false, "no answer changes nothing"),
+        ] {
+            assert_eq!(idle_sleep_fails(&sleep), fails, "{why}");
+        }
     }
 
     #[test]

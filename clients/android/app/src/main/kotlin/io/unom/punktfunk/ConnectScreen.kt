@@ -72,6 +72,8 @@ fun ConnectScreen(
     // link must go through all of them, not around them.
     deepLink: String? = null,
     onDeepLinkHandled: () -> Unit = {},
+    // A link pasted into the Add host sheet. App takes it, since an invite's join is above this screen.
+    onLinkTyped: (String) -> Unit = {},
     // Whether ACCESS_LOCAL_NETWORK is held. App asks on entry and re-checks on resume, since the
     // console shell needs the grant too; this screen gates on it and re-asks from its banner.
     lnpGranted: Boolean,
@@ -532,6 +534,10 @@ fun ConnectScreen(
             modeLabel = "$w×$h@$hz",
             onDismiss = { showManualSheet = false },
             onConnect = { h2, p, n -> ctl.connect(h2, p, manualName = n) },
+            onLink = {
+                host = ""
+                onLinkTyped(it)
+            },
         )
     }
 

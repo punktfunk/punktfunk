@@ -289,33 +289,42 @@ impl Dev {
         u8::try_from(unsafe { (*info).interface_number }).unwrap_or(0)
     }
 
-    /// SET one feature query, then GET until the reply echoes its command: a Puck stalls the
-    /// GET until its pad answers over the radio, so the newer pad gets a second. The 2015 pad
-    /// gets 200 ms: its three queries must end inside the host's one-second wait. A raised
-    /// `stop` ends the wait.
+    /// SET one feature query, then GET until the reply echoes its command ([`ask`]): a Puck
+    /// stalls the GET until its pad answers over the radio, so the newer pad gets a second. The
+    /// 2015 pad gets 200 ms: its three queries must end inside the host's one-second wait. A
+    /// raised `stop` ends the wait.
     fn exchange(&self, request: &[u8], model: Model, stop: &AtomicBool) -> Option<Vec<u8>> {
         if stop.load(Ordering::Relaxed) {
             return None;
         }
-        let (sent, tries) = match model {
-            Model::Triton { .. } => {
-                let mut frame = [0u8; 64];
-                frame[..request.len()].copy_from_slice(request);
-                (self.send_feature(&frame), 50)
-            }
-            Model::Classic => (self.send_classic_feature(request), 10),
+        let tries = match model {
+            Model::Triton { .. } => 50,
+            Model::Classic => 10,
             Model::ClassicBle => return self.exchange_ble(request, stop),
         };
-        if sent < 0 {
-            return None;
-        }
-        poll_until(tries, Duration::from_millis(20), stop, || {
-            let mut buf = [0u8; 65];
-            buf[0] = request[0];
-            // SAFETY: `self.0` is open and used only on this thread; `buf` is writable.
-            let n = unsafe { hid::SDL_hid_get_feature_report(self.0, buf.as_mut_ptr(), buf.len()) };
-            (n > 1 && buf[1] == request[1]).then(|| buf[..n as usize].to_vec())
-        })
+        let set = || {
+            if model == Model::Classic {
+                return self.send_classic_feature(request) >= 0;
+            }
+            let mut frame = [0u8; 64];
+            frame[..request.len()].copy_from_slice(request);
+            self.send_feature(&frame) >= 0
+        };
+        ask(
+            request[1],
+            tries,
+            Duration::from_millis(20),
+            stop,
+            set,
+            || {
+                let mut buf = [0u8; 65];
+                buf[0] = request[0];
+                // SAFETY: `self.0` is open and used only on this thread; `buf` is writable.
+                let n =
+                    unsafe { hid::SDL_hid_get_feature_report(self.0, buf.as_mut_ptr(), buf.len()) };
+                (n > 1).then(|| buf[..n as usize].to_vec())
+            },
+        )
     }
 
     /// [`Self::exchange`] for a 2015 pad on Bluetooth: the reply comes one segment per GET.
@@ -419,6 +428,39 @@ fn poll_until<T>(
         }
     }
     None
+}
+
+/// GETs without a reply before [`ask`] asks again: 100 ms, and a Puck's pad answers in about 40.
+const SILENT_GETS: u32 = 5;
+
+/// `set` a query, then `get` until a reply echoes `cmd`. The pad holds one reply for every
+/// program and handle, and SDL's driver writes a setting right after it opens the pad, so a
+/// query can be overwritten before its reply is read. A reply to another command, or
+/// [`SILENT_GETS`] without one, sets it again.
+fn ask(
+    cmd: u8,
+    tries: u32,
+    period: Duration,
+    stop: &AtomicBool,
+    mut set: impl FnMut() -> bool,
+    mut get: impl FnMut() -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    if !set() {
+        return None;
+    }
+    let mut silent = 0;
+    poll_until(tries, period, stop, || {
+        let reply = get();
+        if reply.as_ref().is_some_and(|r| r.get(1) == Some(&cmd)) {
+            return reply;
+        }
+        silent += 1;
+        if reply.is_some() || silent == SILENT_GETS {
+            silent = 0;
+            set();
+        }
+        None
+    })
 }
 
 /// Read the pad's replies to core's feature queries and send them with its serial, so the host
@@ -551,6 +593,38 @@ mod tests {
             Some(7)
         });
         assert_eq!((reply, calls), (None, 0), "a stopped wait never asks");
+    }
+
+    /// SDL's lizard-mode write lands between a query and its GET. A wired pad then answers the
+    /// write; a pad that answers nothing at all is asked again as well.
+    #[test]
+    fn an_overwritten_query_is_asked_again() {
+        use std::cell::Cell;
+        let stop = AtomicBool::new(false);
+        for overwritten in [Some(0x87), None] {
+            let (sets, held) = (Cell::new(0), Cell::new(None));
+            let set = || {
+                sets.set(sets.get() + 1);
+                held.set(if sets.get() == 1 {
+                    overwritten
+                } else {
+                    Some(0x83)
+                });
+                true
+            };
+            let get = || held.get().map(|cmd| vec![1, cmd]);
+            let reply = ask(0x83, 50, Duration::ZERO, &stop, set, get);
+            assert_eq!((reply, sets.get()), (Some(vec![1, 0x83]), 2));
+        }
+        let refused = ask(
+            0x83,
+            50,
+            Duration::ZERO,
+            &stop,
+            || false,
+            || Some(vec![1, 0x83]),
+        );
+        assert_eq!(refused, None, "a refused query is not read");
     }
 
     #[test]

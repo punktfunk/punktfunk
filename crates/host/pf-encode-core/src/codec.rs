@@ -315,6 +315,11 @@ pub trait Encoder: Send {
     fn set_pipelined(&mut self, _on: bool) -> bool {
         false
     }
+    /// Put an idle second encode engine to work on the open session, with no keyframe, for a
+    /// caller whose encode is behind. Default: it has none to add.
+    fn widen(&mut self) -> Widened {
+        Widened::No
+    }
     /// Hold a pipelined retrieve to one frame in flight (`on`), as sync retrieve does, or let it
     /// queue again. It changes no session. The default leaves pipelined retrieve instead, for a
     /// backend whose switch is a flag.
@@ -483,6 +488,17 @@ pub trait Encoder: Send {
     /// is gone, so flushed AUs have nowhere to go. Used by `spike` and the
     /// `#[ignore]`d hardware smoke tests.
     fn flush(&mut self) -> Result<()>;
+}
+
+/// What [`Encoder::widen`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Widened {
+    /// The session now encodes on more engines.
+    Yes,
+    /// A frame is in flight: ask again once every access unit is out.
+    NotYet,
+    /// The encoder has no engine to add, or may not use it.
+    No,
 }
 
 /// Pixel rate (luma samples/s) at or above which NVENC split-frame encoding

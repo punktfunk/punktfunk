@@ -13,6 +13,7 @@ year after the year it came out.
 
 | Released in | Security fixes until at least |
 |---|---|
+| 2027 | December 2032 |
 | 2026 | December 2031 |
 
 A fix goes into the newest release, not into older ones, so an install stays covered by staying

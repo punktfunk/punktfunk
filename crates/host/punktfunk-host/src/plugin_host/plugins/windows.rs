@@ -159,6 +159,8 @@ pub(super) fn converge_runner_acls(status: &RuntimeStatus) {
 /// grant-file replacements stay readable; protected credential rewrites reapply a direct ACE.
 /// The ingest inbox opens to `BUILTIN\Users` and is closed to seat accounts. Warnings stay ASCII:
 /// `plugins enable` prints them on a console whose codepage drops an em dash.
+/// Locking a folder drops every ACE on it, a plugin's container ACE included, so the last step
+/// places those again: a plugin without the ACE on its own code can't start.
 fn grant_runner_secret_reads() {
     let cfg = pf_paths::config_dir();
     for name in RUNNER_INPUT_DIRS {
@@ -251,6 +253,8 @@ fn grant_runner_secret_reads() {
             );
         }
     }
+    verify_next();
+    super::converge_runner_roots();
 }
 
 /// Deny the seats group ([`pf_seats::windows::SEATS_GROUP`]) on the ingest inbox and on

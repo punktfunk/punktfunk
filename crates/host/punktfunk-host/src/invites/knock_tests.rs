@@ -180,6 +180,34 @@ fn a_knock_with_another_key_or_from_elsewhere_is_dropped() {
     assert!(asking(&invites, &invite).is_empty());
 }
 
+/// The invite server holds every sealed knock it forwarded and can send one again.
+#[test]
+fn a_knock_sent_again_by_the_server_is_dropped() {
+    let (invites, _, invite) = host(GRANT);
+    let token = let_in(&invites, &invite, FRIEND);
+    let (there, here) = (at("9.9.9.9:4000"), at("1.1.1.1:4000"));
+    let keys = invite.keys();
+    let proof = keys.rejoin_proof(&token, &FRIEND, &there);
+    let back = knock(FRIEND, there, Some(proof));
+    let ids = (invite.wire_id(), [7; 16]);
+    let sealed = keys.seal_knock(&ids.1, &back);
+    let take = |sealed: &[u8], from| {
+        let mut state = invites.state();
+        state.replies.clear();
+        invites.knocked(&mut state, ids, from, sealed, Instant::now());
+        state.replies.pop().map(|r| r.answer)
+    };
+    // A copy from elsewhere that comes first does not use the knock up.
+    assert_eq!(take(&sealed, here), None);
+    assert_eq!(take(&sealed, there).map(go), Some(token));
+    assert_eq!(take(&sealed, there), None);
+    // The device's own repeat is sealed anew.
+    assert_eq!(
+        take(&keys.seal_knock(&ids.1, &back), there).map(go),
+        Some(token)
+    );
+}
+
 #[test]
 fn a_ninth_device_waits_for_no_answer() {
     let (invites, _, invite) = host(GRANT);
@@ -436,14 +464,59 @@ fn a_friend_who_comes_back_keeps_the_display_settings_the_operator_changed() {
     assert_eq!(shown(&invites), kept);
 }
 
-/// Takes `joins_desk` out of the friend's row, and gives the row `max_mode`.
-fn without_joins_desk(invites: &Invites, max_mode: Option<&str>) -> ClientOverlay {
-    let mut row = ClientOverlay::default();
+/// The console shows the terms of the invite it approves, so those hold from then on, also for a
+/// friend whose access from an earlier invite still runs. A device paired by hand keeps its own.
+#[test]
+fn a_second_invites_terms_replace_the_first_ones() {
+    let fp = hex::encode(FRIEND);
+    let ends = |np: &NativePairing| {
+        let all = np.list();
+        all.iter()
+            .find(|c| c.fingerprint == fp)
+            .unwrap()
+            .expires_unix
+    };
+    for by_hand in [false, true] {
+        let (invites, np, first) = host(GRANT);
+        if by_hand {
+            np.add("Desk", &fp).unwrap();
+        } else {
+            let_in(&invites, &first, FRIEND);
+        }
+        let before = ends(&np);
+        let longer = Grant {
+            secs: Some(7200),
+            shares_screen: true,
+            ..GRANT
+        };
+        let next = invites.create(in_an_hour(), longer).unwrap();
+        ask(&invites, &next, FRIEND);
+        let listed = invites
+            .list()
+            .into_iter()
+            .find(|i| i.id == next.id)
+            .unwrap();
+        let said = invites.terms(&listed, listed.asking().next().unwrap());
+        assert!(invites.approve(&next.id, &entry(&invites, &next, FRIEND)));
+        assert!(admit(&invites, &FRIEND, &FRIEND, true));
+        assert_eq!(ends(&np) == before, by_hand);
+        assert_eq!(invites.displays.configured().is_some(), !by_hand);
+        // What the console said before the approval.
+        assert_eq!((said.1, said.0 == GRANT.grants), (!by_hand, !by_hand));
+    }
+}
+
+/// Gives the friend the row `whole` without `joins_desk`, and with `max_mode`.
+fn without_joins_desk(
+    invites: &Invites,
+    whole: &ClientOverlay,
+    max_mode: Option<&str>,
+) -> ClientOverlay {
+    let mut row = whole.clone();
+    row.joins_desk = None;
+    row.max_mode = max_mode.map(String::from);
     let taken = invites.displays.update(|p| {
-        let stored = p.clients.get_mut(&hex::encode(FRIEND)).unwrap();
-        stored.joins_desk = None;
-        stored.max_mode = max_mode.map(String::from);
-        row = stored.clone();
+        p.clients.insert(hex::encode(FRIEND), row.clone());
         true
     });
     assert!(taken.unwrap());
@@ -460,12 +533,35 @@ fn an_approval_completes_an_invites_row_alone() {
         let (invites, np, invite) = host(Grant::DEFAULT);
         let_in(&invites, &invite, FRIEND);
         let whole = friends_row(&invites);
-        let row = without_joins_desk(&invites, max_mode);
+        let row = without_joins_desk(&invites, &whole, max_mode);
         end(&invites, &np, &invite);
         let next = invites.create(in_an_hour(), Grant::DEFAULT).unwrap();
         let_in(&invites, &next, FRIEND);
         let expected = if completed { whole } else { row };
         assert_eq!(friends_row(&invites), expected);
+    }
+}
+
+/// An earlier invite's "My screen" ends with an invite that gives a screen of the friend's own.
+/// Display settings the operator changed stay.
+#[test]
+fn an_own_screen_takes_back_what_an_invite_stored() {
+    for max_mode in [None, Some("1920x1080@60")] {
+        let (invites, np, invite) = host(Grant::DEFAULT);
+        let_in(&invites, &invite, FRIEND);
+        if let Some(mode) = max_mode {
+            let set = invites.displays.update(|p| {
+                let row = p.clients.get_mut(&hex::encode(FRIEND)).unwrap();
+                row.max_mode = Some(mode.into());
+                true
+            });
+            assert!(set.unwrap());
+        }
+        end(&invites, &np, &invite);
+        let next = invites.create(in_an_hour(), GRANT).unwrap();
+        let_in(&invites, &next, FRIEND);
+        let kept = (invites.displays.get().clients).contains_key(&hex::encode(FRIEND));
+        assert_eq!(kept, max_mode.is_some());
     }
 }
 
@@ -493,7 +589,7 @@ fn a_start_completes_the_rows_of_the_devices_that_share_the_screen() {
         end(&invites, &np, &invite);
         let next = invites.create(in_an_hour(), grant).unwrap();
         let_in(&invites, &next, FRIEND);
-        let row = without_joins_desk(&invites, max_mode);
+        let row = without_joins_desk(&invites, &whole, max_mode);
         if invite_ends {
             end(&invites, &np, &next);
             invites.keep(&invites.state());
@@ -714,6 +810,20 @@ async fn an_approved_device_is_punched_to_for_five_seconds() {
     assert!(friend.punches(Duration::from_secs(1)).len() > 5);
 }
 
+/// The friend's phone changes from Wi-Fi to mobile data right after the approval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_punch_follows_the_device_to_its_new_address() {
+    let (_server, _host, _invite, mut friend) = approved().await;
+    assert!(!friend.punches(Duration::from_millis(300)).is_empty());
+    let moved = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    moved
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    friend.socket = moved;
+    friend.knock();
+    assert!(friend.punches(Duration::from_secs(1)).len() > 5);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_punch_from_the_device_ends_the_repeated_answers() {
     let (_server, host, _invite, friend) = approved().await;
@@ -906,7 +1016,11 @@ mod door {
                     *row = serde_json::from_slice(&call.body).unwrap();
                     OwnerAnswer::Reply(200, json, b"{}".to_vec())
                 }
-                ("PUT", Some(code)) => OwnerAnswer::Reply(code, json, Vec::new()),
+                ("DELETE", Some(200)) => {
+                    *row = ClientOverlay::default();
+                    OwnerAnswer::Reply(200, json, b"{}".to_vec())
+                }
+                ("PUT" | "DELETE", Some(code)) => OwnerAnswer::Reply(code, json, Vec::new()),
                 _ => OwnerAnswer::Reply(200, json, serde_json::to_vec(&*row).unwrap()),
             }
         }
@@ -1035,6 +1149,27 @@ mod door {
         assert!(invites.admit(&FRIEND, &FRIEND, false).await);
         assert!(owner.asked.lock().unwrap().is_empty());
         assert_eq!(owner.np.list().len(), 1);
+    }
+
+    /// The row an earlier invite left on the owner's host goes, or the friend waits outside.
+    #[tokio::test(start_paused = true)]
+    async fn a_door_has_the_owner_s_host_clear_an_invite_s_row() {
+        let row = serde_json::json!({
+            "topology": "extend",
+            "mode_conflict": "join",
+            "joins_desk": true,
+        });
+        let row: ClientOverlay = serde_json::from_value(row).unwrap();
+        // As the owner's host stores what it is sent.
+        let row = row.console_write(None);
+        for takes in [Some(200), Some(500), None] {
+            let (invites, owner, _, copy) = door(GRANT, takes);
+            *owner.row.lock().unwrap() = row.clone();
+            copied(&copy, row.clone());
+            let cleared = takes == Some(200);
+            assert_eq!(invites.admit(&FRIEND, &FRIEND, false).await, cleared);
+            assert_eq!(owner.row.lock().unwrap().is_empty(), cleared);
+        }
     }
 }
 

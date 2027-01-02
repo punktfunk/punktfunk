@@ -778,12 +778,13 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
     let stream = match &mut mode {
         ModeCtl::Single(build) => {
             let force_software = Arc::new(AtomicBool::new(false));
+            let vulkan = sh.presenter.vulkan_decode();
             let params = build(
                 &sh.gamepad,
                 sh.native,
-                window_display_hdr(&sh.window),
+                window_display_hdr(&sh.window, vulkan.as_ref().map(|v| v.vendor_id)),
                 force_software.clone(),
-                sh.presenter.vulkan_decode(),
+                vulkan,
             );
             let picture = (params.view).unwrap_or((params.mode.width, params.mode.height));
             let asked = sh.size_to_stream(picture, params.match_window);
@@ -895,7 +896,11 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                 for side in sides.iter_mut() {
                     sh.ring_tick(side);
                 }
-                if let ControlFlow::Break(outcome) = sh.control_tick(&mut sides) {
+                let told = match &mode {
+                    ModeCtl::Browse(_) => sh.console_tick(&mut sides),
+                    _ => sh.control_tick(&mut sides),
+                };
+                if let ControlFlow::Break(outcome) = told {
                     return Ok(ControlFlow::Break(outcome));
                 }
                 sh.overlay_tick(&mut sides)?;
@@ -1052,12 +1057,22 @@ fn native_mode(w: i32, h: i32, pixel_density: f32, refresh_rate: f32) -> Mode {
 
 /// The HDR volume of the display the window is on now, read per launch, so a console
 /// moved to a TV asks for the TV's HDR. `None` for an SDR display, and off Windows.
-fn window_display_hdr(window: &sdl3::video::Window) -> Option<HdrMeta> {
+///
+/// A fullscreen window's own SDR swapchain can hold the display in SDR. The user's HDR
+/// switch then counts too on Intel (`vendor_id` 0x8086, the Vulkan presenter's card), where
+/// an HDR10 swapchain reaches the screen as HDR while the driver holds the display. The log
+/// says who holds the display.
+fn window_display_hdr(window: &sdl3::video::Window, vendor_id: Option<u32>) -> Option<HdrMeta> {
     #[cfg(windows)]
-    return pf_client_core::video_d3d11::display_hdr_volume(crate::win32::window_monitor(window));
+    crate::win32::note_exclusive_ownership();
+    #[cfg(windows)]
+    return pf_client_core::video_d3d11::display_hdr_volume(
+        crate::win32::window_monitor(window),
+        vendor_id == Some(0x8086) && crate::win32::hdr_switched_on(window),
+    );
     #[cfg(not(windows))]
     {
-        let _ = window;
+        let _ = (window, vendor_id);
         None
     }
 }

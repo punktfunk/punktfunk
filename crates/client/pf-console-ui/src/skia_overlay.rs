@@ -354,7 +354,9 @@ impl Side {
         if event == MenuEvent::Menu {
             return None;
         }
-        // menu_rx is pad-only (keyboard goes through `key`): every event here is a pad's.
+        // menu_rx is pad-only (keyboard goes through `key`): every event here is a pad's,
+        // sent by place and read by the pad's letters.
+        let event = (self.shell.as_ref()).map_or(event, |s| s.by_letters(event));
         if let Some(shell) = (self.shell.as_mut()).filter(|s| s.map_open().is_some()) {
             return shell.pad_menu(event);
         }

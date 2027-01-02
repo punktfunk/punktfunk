@@ -228,6 +228,10 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
     data class Failed(val token: String, val said: String = "") : Opened, Dialed {
         /** Nothing typed came back: the host may be asleep or off the path. */
         val unreachable: Boolean get() = token == "timeout" || token == "io" || token.isEmpty()
+
+        /** A lost network looks like this too, so a redial goes on. */
+        val passing: Boolean
+            get() = unreachable || token == INVITE_GONE || token == "invite-server-unreachable" || token == "invite-no-path"
     }
 
     data object Cancelled : Opened, Dialed
@@ -301,7 +305,10 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
         while (!(over() && native.cancelDial())) delay(PENDING_POLL_MS)
     }
 
-    /** [open] through [invite], for which its pin is the whole identity of the host. */
+    /**
+     * [open] through [invite], for which its pin is the whole identity of the host. An invite its
+     * server knows no host behind has ended when the host answers at the address it was paired at.
+     */
     private suspend fun join(spec: DialSpec, invite: HostInvite, ticket: Ticket?): Opened {
         val joining = spec.copy(invite = invite, pqPin = invite.pq, pqConfirmed = true, promptsUnlock = false)
         val handle = connect(joining, ticket, null)
@@ -312,9 +319,13 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
         // NonCancellable: a session this drops would stay open with nobody to close it.
         return withContext(Dispatchers.IO + NonCancellable) {
             if (handle == 0L) {
-                val token = native.lastError()
-                if (token == INVITE_ENDED) store.inviteEnded(invite)
-                Failed(token, native.lastSaid())
+                val over = when (native.lastError()) {
+                    INVITE_ENDED -> true
+                    INVITE_GONE -> store.pairedBeside(invite)?.let(::locate) != null
+                    else -> false
+                }
+                if (over) store.inviteEnded(invite)
+                Failed(if (over) INVITE_ENDED else native.lastError(), native.lastSaid())
             } else {
                 val (rejoin, hostName) = native.joined(handle) ?: ("" to "")
                 Open(handle, joined = store.joined(invite, spec.inviteName, rejoin, hostName))
@@ -647,5 +658,8 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
 
         /** The one failure that says an invite is over; every other leaves it as it was. */
         const val INVITE_ENDED = "invite-ended"
+
+        /** The invite's server knows no host behind it: the invite is over, or the host is off. */
+        const val INVITE_GONE = "invite-gone"
     }
 }

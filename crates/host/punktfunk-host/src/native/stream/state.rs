@@ -109,14 +109,16 @@ impl AuClock {
     }
 }
 
-/// The escalation `adapt_to_cadence` makes when encode cannot hold cadence: the encoder's
-/// pipelined retrieve, wound back after a clean run. Where its queue delivers no more frames,
-/// it is held to one frame in flight until then.
+/// The escalation `adapt_to_cadence` makes when encode cannot hold cadence: the encoder's idle
+/// engine first, then its pipelined retrieve, wound back after a clean run. Where its queue
+/// delivers no more frames, it is held to one frame in flight until then.
 pub(super) struct Pipelining {
     /// `PUNKTFUNK_IDD_ADAPTIVE`: off, `adapt_to_cadence` runs the headroom alone.
     pub(super) adaptive: bool,
     pub(super) behind_score: u32,
     pub(super) depth_frames: u64,
+    /// This encoder was asked for its idle engine ([`crate::encode::Encoder::widen`]).
+    pub(super) widen_asked: bool,
     pub(super) pipeline_asked: bool,
     pub(super) pipelined_active: bool,
     pub(super) deescalating: bool,
@@ -167,6 +169,7 @@ impl Pipelining {
             adaptive,
             behind_score: 0,
             depth_frames: 0,
+            widen_asked: false,
             pipeline_asked: false,
             pipelined_active: false,
             deescalating: false,
@@ -1610,7 +1613,7 @@ fn register_session(
         bit_depth,
         chroma: plan.chroma,
         counters: facts.counters.clone(),
-        peer: Some(facts.conn.remote_address().ip()),
+        peer: Some(facts.conn.path_ip()),
     })
 }
 

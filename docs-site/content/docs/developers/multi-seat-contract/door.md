@@ -118,9 +118,11 @@ From a seat to the door:
 
 From the door to the owner's host:
 
-- The door posts its own events (`pairing.*`, `access.*`, `host.*`, `action.*`, `update.*`) to
-  `POST /events/relay` on the owner's host. That host's hooks run on them, in the owner's session. The
-  door runs no hooks.
+- The door posts its own events (`pairing.*`, `access.*`, `invite.*`, `host.*`, `action.*`,
+  `update.*`) to `POST /events/relay` on the owner's host. That host's hooks run on them, in the
+  owner's session. The door runs no hooks.
+- While friends wait at an invite, the door also posts their number there every three seconds as
+  `invite_knocks`, for the owner's status icon.
 - When Punktfunk came from a distribution package or a system extension, the owner's host applies its
   updates. There the `update.*` events come from the owner's row, and the door sends none.
 - When a device asks for access (`pairing.pending`), the door starts a stopped owner's session, and

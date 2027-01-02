@@ -145,9 +145,8 @@ private final class StubPasteboard: ClipboardPasteboard {
     var typeIdentifiers: [String] { types }
     func read(wire: String) -> Data? { nil }
     func installLazy(utis: [String], fetch: @escaping ClipboardFetch) -> Int { 0 }
-    func installResolved(_ items: [(uti: String, data: Data)]) -> Int { 0 }
     func clear() -> Int { 0 }
-    let resolvesPendingOfferOnTeardown = false
+    let takesPromises = true
     func startObserving(onActivate: @escaping () -> Void) {}
     func stopObserving() {}
 }

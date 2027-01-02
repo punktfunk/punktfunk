@@ -68,7 +68,8 @@ pub(crate) fn spawn_session(
 /// Spawn the session binary in `--browse` mode: the console home, in the session window —
 /// launches run as streams in that same window. The same stdout contract as a connect:
 /// `ready` when the console window presents, `error` on a failed start, EOF on quit.
-/// `until_no_pads` quits it once the last controller is gone.
+/// `until_no_pads` quits it once the last controller is gone. A link asks it for the screen
+/// ([`orchestrate::HeldLink`]).
 pub(crate) fn spawn_browse(
     fullscreen: bool,
     until_no_pads: bool,
@@ -76,7 +77,7 @@ pub(crate) fn spawn_browse(
     on_event: impl FnMut(SpawnEvent) + Send + 'static,
 ) -> Result<(), String> {
     let cmd = orchestrate::browse_command(fullscreen, until_no_pads);
-    spawn(cmd, None, "console", slot, Secrets::default(), on_event)
+    spawn(cmd, None, "console", slot, Secrets::console(), on_event)
         .map_err(|_| pf_l10n::client::dial_console_not_started().to_string())
 }
 

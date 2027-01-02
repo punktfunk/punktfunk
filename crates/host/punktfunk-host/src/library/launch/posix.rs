@@ -110,6 +110,22 @@ const STEAM_LINK: &str = "steam";
 #[cfg(target_os = "macos")]
 const STEAM_LINK: &str = "/usr/bin/open";
 
+/// Whether `cmd` gives a launcher its link (`xdg-open heroic://…`) for an entry whose `detect`
+/// names the game by more than that command. A closed launcher then starts as the launch's own
+/// process and outlives the game, so that process must not stand for the game.
+#[cfg(any(target_os = "linux", test))]
+pub fn hands_link_to_launcher(cmd: &str, detect: &super::DetectSpec) -> bool {
+    let is_link = |word: &str| {
+        let word = word.trim_start_matches(['\'', '"']);
+        word.split_once("://").is_some_and(|(scheme, _)| {
+            scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && (scheme.chars()).all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+                && !["http", "https", "file"].contains(&scheme)
+        })
+    };
+    cmd.split_whitespace().any(is_link) && *detect != super::spec_from_command(cmd)
+}
+
 /// Map from [`LaunchSpec`] to a shell command; it spawns nothing. `exec` and `emulator` are
 /// absent: [`exec_recipe`] builds them first.
 fn command_for(spec: &LaunchSpec) -> Option<String> {
@@ -477,6 +493,39 @@ fn user_manager_up() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cold-started launcher outlives its game, so it must not stand for it. An entry that
+    /// names nothing beyond its command keeps the process it starts.
+    #[test]
+    fn a_link_for_a_launcher_is_told_apart_from_a_program() {
+        use super::super::DetectSpec;
+        let game = DetectSpec::dir("/games/hades");
+        for cmd in [
+            "xdg-open 'hydralauncher://run?shop=steam&objectId=1145360'",
+            "hydra-neo \"hydralauncher://run?shop=steam&objectId=1145360\"",
+            "flatpak run com.heroicgameslauncher.hgl --no-gui 'heroic://launch?appName=Min'",
+        ] {
+            assert!(hands_link_to_launcher(cmd, &game), "{cmd}");
+            assert!(
+                !hands_link_to_launcher(cmd, &DetectSpec::default()),
+                "{cmd}"
+            );
+        }
+        for cmd in [
+            "dolphin-emu --batch --exec /roms/zelda.iso",
+            "chromium --app=https://example.com",
+            "mpv 'https://example.com/a.mkv'",
+            "vlc file:///films/a.mkv",
+        ] {
+            assert!(!hands_link_to_launcher(cmd, &game), "{cmd}");
+        }
+        let me = std::env::current_exe().expect("current exe");
+        let typed = format!("'{}' x://y", me.display());
+        assert!(!hands_link_to_launcher(
+            &typed,
+            &super::super::spec_from_command(&typed)
+        ));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

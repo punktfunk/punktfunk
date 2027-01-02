@@ -16,7 +16,7 @@ short; the version-bump commit retitles it. Older sections stay as they are.
 
 ## v1.0.0
 
-3,672 commits since v0.49.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 118**. The
+3,716 commits since v0.49.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 119**. The
 break of #2664: a host refuses every P-256 device credential and an app offers none, so both ends
 need 0.49.0 or later. New on the wire: friend invites, sessions that carry only controllers, file
 transfer and drag, VR, a pause for the video, taking over a profile, and a bitrate the host decides.
@@ -28,7 +28,7 @@ Deep dive: `git log v0.49.0..v1.0.0`
 | | v0.49.0 | v1.0.0 | Notes |
 |---|---|---|---|
 | Wire protocol | punktfunk/2 | **punktfunk/2** | ALPN unchanged. ClientHello 40 monitor size in millimetres, 41 the headset, 42 frame reports, 43 the ask to take a profile over; ServerHello 33 the VR answer. Reconfigure 6 monitor size, 7 HDR ask; Reconfigured 5. Messages `PAD_HELLO` 0x09, `HOST_LOAD` 0x2A, `START_STATUS` 0x3C, `SESSION_CAPS` 0x3D, `RATE_LINE` 0x3E, `AUDIO_WANTED` 0x3F, `FILE_*` and `DRAG_*` 0x45 to 0x4C, `VIDEO_PAUSE` 0x60. Features 61 video pause, 62 taken-over close, 63 device code. Close 0x77 is taken over. `ROLLOVER` is no longer read. Pad arrival flag bit 10 is a placed pad. A refusal reaches a native client on a one-way stream. Invite packets share the host's QUIC socket. Each is behind a feature bit; an older peer never sees it |
-| C ABI | 85 | **118** | 86 monitor size; 87 `punktfunk_redial_*`, `punktfunk_end_class`; 88 refusal texts; 89 `PUNKTFUNK_COMPOSITOR_MANGO`; 90 `PUNKTFUNK_TAP_RELEASE` and start status; 92 prefixed names; 93 placed pads; 94 VR and the Sense controllers; 95 `punktfunk_connection_host_offers_vr`; 96 `set_input_masked`; 98 PS VR2 hands and the Razer Kishi kinds; 100 `punktfunk_connection_caps_seq`; 101 `PUNKTFUNK_KEY_BY_CHARACTER`; 102 `report_picture_out` and hands without a file; 104 `next_pad_pcm`; 105 invites and the PyroWave-only 4:4:4 bit; 106 gaze time; 108 picture shape; 109 `hud_panel`, `hud_battery` and pad sessions; 110 file sending; 111 `clipboard_files*`, `request_audio`; 113 `drag_ask`, `drag_end`; 114 `punktfunk_connection_set_video_paused`; 115 `take_over` in the connect options, `PUNKTFUNK_STATUS_REJECTED_TAKEN_OVER`; 116 the device code in `on_pending`, no P-256-only pairing; 117 `PUNKTFUNK_COMPOSITOR_AQUEOUS`; 118 `punktfunk_connection_mode_refusals` |
+| C ABI | 85 | **119** | 86 monitor size; 87 `punktfunk_redial_*`, `punktfunk_end_class`; 88 refusal texts; 89 `PUNKTFUNK_COMPOSITOR_MANGO`; 90 `PUNKTFUNK_TAP_RELEASE` and start status; 92 prefixed names; 93 placed pads; 94 VR and the Sense controllers; 95 `punktfunk_connection_host_offers_vr`; 96 `set_input_masked`; 98 PS VR2 hands and the Razer Kishi kinds; 100 `punktfunk_connection_caps_seq`; 101 `PUNKTFUNK_KEY_BY_CHARACTER`; 102 `report_picture_out` and hands without a file; 104 `next_pad_pcm`; 105 invites and the PyroWave-only 4:4:4 bit; 106 gaze time; 108 picture shape; 109 `hud_panel`, `hud_battery` and pad sessions; 110 file sending; 111 `clipboard_files*`, `request_audio`; 113 `drag_ask`, `drag_end`; 114 `punktfunk_connection_set_video_paused`; 115 `take_over` in the connect options, `PUNKTFUNK_STATUS_REJECTED_TAKEN_OVER`; 116 the device code in `on_pending`, no P-256-only pairing; 117 `PUNKTFUNK_COMPOSITOR_AQUEOUS`; 118 `punktfunk_connection_mode_refusals`; 119 `punktfunk_connect_cancel*` and `cancel` in the connect options |
 | Rust edition / MSRV | 2024 / 1.85 | **2024 / 1.85** | unchanged |
 | Workspace crate dirs | 47 | **60** | `pf-vr`, `pf-vr-proto`, `pf-psvr2`, `pf-invite`, `pf-filemount`, `pf-bluetooth`, `pf-console-app`, `pf-amcodec`, `pf-video-codec`, `pf-installer-fetch` and vendored crates |
 | Virtual-display driver protocol | 11 | **11** | unchanged, floor stays 9 |
@@ -45,7 +45,7 @@ Deep dive: `git log v0.49.0..v1.0.0`
 - **P-256 device credentials.** A 1.0.0 host closes an app that offers one with
   `WireVersionMismatch`, and management calls answer `client_update_required`. A browser whose
   device key is P-256 pairs again. An embedder pairs and connects with the ML-DSA-87 identity.
-- **C ABI 118.** Re-pin and rebuild against the new header.
+- **C ABI 119.** Re-pin and rebuild against the new header.
 - **Pairing calls, ABI 116.** `punktfunk_pair` and `punktfunk_request_access` are gone. Call
   `punktfunk_pair_pq` and `punktfunk_request_access_pq` with both identities in a
   `PunktfunkPairIdentity`. `on_pending` takes the device code: show that one, never your own.

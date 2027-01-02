@@ -853,7 +853,7 @@ impl NativeClient {
         let join_time = params
             .invite
             .as_ref()
-            .map_or(Duration::ZERO, |_| join::LONGEST + timeout);
+            .map_or(Duration::ZERO, |_| join::LONGEST + APPROVAL_WAIT + timeout);
         let asked_444 = params.video_caps & crate::quic::VIDEO_CAP_444 != 0;
         // RED is core-decided; HIRES is not. See `advertised_client_caps`.
         params.client_caps =

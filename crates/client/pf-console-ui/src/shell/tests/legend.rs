@@ -37,7 +37,7 @@ fn drawn(glyphs: GlyphStyle, draw: impl FnOnce(&Canvas, Rect, &Fonts, &mut Ctx))
         .collect()
 }
 
-/// The test ends on the wire's B: a Switch Pro pad engraves it A, a DualSense draws a circle.
+/// The test ends on the east button: a Switch Pro pad engraves it A, a DualSense draws a circle.
 #[test]
 fn the_input_test_names_the_button_it_ends_on() {
     use crate::screens::ScreenState;
@@ -89,7 +89,7 @@ fn a_settings_hint_names_the_confirm_button_in_the_legend() {
     use crate::screens::settings::rows::{detail, RowId};
     for (glyphs, name) in [
         (GlyphStyle::Shapes, "Cross"),
-        (GlyphStyle::Nintendo, "B"),
+        (GlyphStyle::Nintendo, "A"),
         (GlyphStyle::Keyboard, "Enter"),
         (GlyphStyle::Remote, "OK"),
         (GlyphStyle::Letters, "A"),
@@ -107,7 +107,7 @@ fn a_settings_hint_names_the_confirm_button_in_the_legend() {
 #[test]
 fn the_ring_editor_names_its_buttons_in_the_legend() {
     for (glyphs, confirm, lift) in [
-        (GlyphStyle::Nintendo, "B", "X"),
+        (GlyphStyle::Nintendo, "A", "Y"),
         (GlyphStyle::Shapes, "Cross", "Triangle"),
         (GlyphStyle::Letters, "A", "Y"),
     ] {
@@ -144,4 +144,55 @@ fn a_page_ends_over_back_on_a_phone() {
     };
     assert_eq!(foot(false), BOTTOM_BAND);
     assert_eq!(foot(true), crate::theme::EDGE_INSET);
+}
+
+/// A pad sends its buttons by their place. A Nintendo pad's A is its east button, which an
+/// Xbox pad calls B: the console confirms on it, and goes back on the south one.
+#[test]
+fn a_nintendo_pad_is_read_by_its_letters() {
+    use MenuEvent::{Back, Confirm, JumpBack, Secondary, Tertiary};
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let sent = [Confirm, Back, Secondary, Tertiary, JumpBack];
+    for (kind, read) in [
+        (
+            GamepadPref::SwitchPro,
+            [Back, Confirm, Tertiary, Secondary, JumpBack],
+        ),
+        (
+            GamepadPref::Switch2GameCube,
+            [Back, Confirm, Tertiary, Secondary, JumpBack],
+        ),
+        (GamepadPref::XboxOne, sent),
+        (GamepadPref::DualSense, sent),
+    ] {
+        s.pad_kind = Some(kind);
+        assert_eq!(sent.map(|ev| s.by_letters(ev)), read, "{kind:?}");
+    }
+    s.pad_kind = None;
+    assert_eq!(sent.map(|ev| s.by_letters(ev)), sent, "no pad");
+}
+
+/// The legend and the reading come from the one family: the button the legend names for
+/// Confirm is the one that confirms.
+#[test]
+fn the_console_confirms_on_the_button_its_legend_names() {
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let d = Dump::blind((1280, 800), Some(1.0));
+    let mut surface = d.surface();
+    let fonts = crate::theme::test_fonts(&[]);
+    let kind = Some(GamepadPref::SwitchPro);
+    s.note_input_source(crate::console::InputSource::Pad);
+    s.render_in(
+        surface.canvas(),
+        &d.viewport(),
+        &fonts,
+        Some("Pad"),
+        kind,
+        &[],
+    );
+    assert_eq!(s.glyphs, GlyphStyle::Nintendo);
+    let named = crate::glyphs::button_name(crate::glyphs::HintKey::Confirm, s.glyphs);
+    assert_eq!(named, "A");
+    // The pad's A is east, and sends Back.
+    assert_eq!(s.by_letters(MenuEvent::Back), MenuEvent::Confirm);
 }

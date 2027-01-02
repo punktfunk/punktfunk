@@ -45,6 +45,20 @@ final class InviteJoinTests: XCTestCase {
 
     // MARK: - The link
 
+    /// The Add host form tells a pasted link from an address. A cut invite is still a link.
+    func testATypedLinkIsNoAddress() {
+        let code = String(repeating: "A", count: 32)
+        for link in [
+            "punktfunk://invite/\(code)?server=x:443", "https://punktfunk.unom.io/invite#\(code)",
+            "punktfunk://connect/desk",
+        ] {
+            XCTAssertEqual(DeepLink.typed(" \(link)\n")?.absoluteString, link)
+        }
+        for address in ["", "desk.lan", "192.168.1.50:9777", "[fd00::1]:9777", "https://example.com/"] {
+            XCTAssertNil(DeepLink.typed(address), address)
+        }
+    }
+
     func testAnInviteLinkAsksWithItsOnePin() throws {
         guard case .join(let host, let invite) = resolve(try deepLink()) else { return XCTFail() }
         XCTAssertEqual(invite, link)
@@ -450,7 +464,15 @@ final class InviteJoinTests: XCTestCase {
         let denied = InviteJoin.ending(PunktfunkClientError.rejected(.denied))
         XCTAssertEqual(denied.sentence, HostRejection.denied.userMessage)
         XCTAssertFalse(denied.retry)
-        XCTAssertTrue(InviteJoin.ending(PunktfunkClientError.rejected(.approvalTimeout)).retry)
+        // An invited device has no pairing to make again, whichever way the change shows.
+        let changed = String(localized: L10n.joinIdentityChanged)
+        for other in [PunktfunkClientError.invite(.identityChanged), .rejected(.pairAgain)] {
+            XCTAssertEqual(InviteJoin.ending(other).sentence, changed)
+            XCTAssertFalse(InviteJoin.ending(other).retry)
+        }
+        let late = InviteJoin.ending(PunktfunkClientError.rejected(.approvalTimeout))
+        XCTAssertEqual(late.sentence, String(localized: L10n.joinNotApproved))
+        XCTAssertTrue(late.retry)
     }
 
     /// A lost stream's redial goes on while the network is away, and stops at a verdict.
@@ -463,6 +485,7 @@ final class InviteJoinTests: XCTestCase {
         XCTAssertNil(message(.serverUnreachable))
         XCTAssertNil(message(.noPath))
         XCTAssertEqual(message(.ended), String(localized: L10n.joinEnded))
+        XCTAssertEqual(message(.identityChanged), String(localized: L10n.joinIdentityChanged))
     }
 
     /// The operator compares the code the host lists, so the wait shows the one the host's answer

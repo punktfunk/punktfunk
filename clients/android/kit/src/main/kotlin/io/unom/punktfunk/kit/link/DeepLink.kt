@@ -50,6 +50,14 @@ object DeepLinks {
     fun parse(url: String): DeepLinkResult =
         NativeBridge.nativeParseLink(url)?.let(::read) ?: DeepLinkResult.Refused(LinkError.BAD_ESCAPE)
 
+    /**
+     * The link in what somebody typed or pasted as a host's address, or null for an address. A
+     * broken link counts, so whoever opens it says what is wrong with it.
+     */
+    fun typedLink(text: String): String? = text.trim().takeIf {
+        "://" in it && (parse(it) as? DeepLinkResult.Refused)?.error != LinkError.NOT_OUR_SCHEME
+    }
+
     /** What Rust made of a link: its fields, or `error` and the part that failed. */
     internal fun read(json: String): DeepLinkResult {
         val o = JSONObject(json)

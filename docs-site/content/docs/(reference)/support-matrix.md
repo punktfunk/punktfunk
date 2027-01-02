@@ -244,6 +244,7 @@ Only Linux and Windows can also decode in software. No app or host contains FFmp
 | [Samsung TV](/docs/samsung-tv) | The TV's decoder, up to 1080p at 60 Hz | H.264, HEVC | ❌ | ❌ |
 | [PlayStation 5](/docs/ps5) | The console's decoder and graphics chip, up to 4K at 120 Hz ¹² | H.264, HEVC, PyroWave | ⚠️ ⁷ | ❌ |
 | [Nintendo Switch](/docs/nintendo-switch) | The console's decoder and graphics chip, up to 1080p at 60 Hz ¹² | H.264, HEVC, PyroWave | ❌ | ❌ |
+| [Kodi](/docs/kodi) on CoreELEC | The box's Amlogic decoder, up to 1080p at 60 Hz | H.264, HEVC | ❌ | ❌ |
 | [Browser](/docs/browser-client) | The browser's decoder | H.264, HEVC, AV1 ¹⁴ | ⚠️ ¹⁴ | ❌ |
 | [Moonlight](/docs/moonlight) | Your Moonlight app's | What it and the host agree on | ⚠️ ¹¹ | ⚠️ ¹³ |
 
@@ -462,6 +463,7 @@ These need something from the host and from the app. If one doesn't work, check 
 | **[LG TV](/docs/lg-tv) app** | Released, through the Homebrew Channel. |
 | **[Nintendo Switch](/docs/nintendo-switch) app** | Released, for a console that runs homebrew. |
 | **[PlayStation 5](/docs/ps5) app** | An early release, for a console that runs homebrew. |
+| **[Kodi](/docs/kodi) add-on** | Released, from Punktfunk's own Kodi repository, for TV boxes on CoreELEC. |
 | **[Samsung TV](/docs/samsung-tv) app**, **[Browser client](/docs/browser-client)** | Previews. |
 | **Web console** | Released with the host. It has no speed test and no bitrate setting: those are in the apps. |
 | **Plugins** | Plugins for launchers, emulators and USB devices, installed from the web console. See [Plugins](/docs/plugins). |

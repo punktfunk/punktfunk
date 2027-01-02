@@ -911,6 +911,53 @@ pub struct PunktfunkConnectOpts {
     pub take_over: u8,
     /// Zero.
     pub reserved11: [u8; 7],
+    /// Ends this connect from another thread ([`punktfunk_connect_cancel`]): it withdraws what
+    /// the host's operator was asked, and fails. Null, which a shorter prefix defaults to,
+    /// waits the connect out.
+    pub cancel: *const PunktfunkConnectCancel,
+}
+
+/// What ends a connect early: [`PunktfunkConnectOpts::cancel`].
+#[cfg(feature = "quic")]
+pub struct PunktfunkConnectCancel {
+    inner: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// A cancel for one connect. Free it with [`punktfunk_connect_cancel_free`].
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub extern "C" fn punktfunk_connect_cancel_new() -> *mut PunktfunkConnectCancel {
+    Box::into_raw(Box::new(PunktfunkConnectCancel {
+        inner: Default::default(),
+    }))
+}
+
+/// End the connect `c` was passed to, now or as soon as it starts. A connect that returned
+/// keeps its connection. Null is a no-op.
+///
+/// # Safety
+/// `c` is null or came from [`punktfunk_connect_cancel_new`] and is not freed yet.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connect_cancel(c: *const PunktfunkConnectCancel) {
+    // SAFETY: null or live, under this fn's contract; only the shared flag is written.
+    if let Some(c) = unsafe { c.as_ref() } {
+        c.inner.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Free a cancel. Null is a no-op.
+///
+/// # Safety
+/// `c` is null or came from [`punktfunk_connect_cancel_new`], no call that takes it is running,
+/// and it is not used after this call.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connect_cancel_free(c: *mut PunktfunkConnectCancel) {
+    if !c.is_null() {
+        // SAFETY: a live handle from `punktfunk_connect_cancel_new`, freed once (contract).
+        drop(unsafe { Box::from_raw(c) });
+    }
 }
 
 /// [`PunktfunkProfileUnlock::kind`]: the account password as typed.
@@ -1104,7 +1151,7 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     #[cfg(target_pointer_width = "64")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 400
+        size_of::<PunktfunkConnectOpts>() == 408
             && offset_of!(PunktfunkConnectOpts, video_fit) == 100
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 121
             && offset_of!(PunktfunkConnectOpts, profile_id) == 128
@@ -1129,11 +1176,12 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, invite_server) == 360
             && offset_of!(PunktfunkConnectOpts, vr_strongest_shape) == 384
             && offset_of!(PunktfunkConnectOpts, take_over) == 392
+            && offset_of!(PunktfunkConnectOpts, cancel) == 400
             && size_of::<PunktfunkProfileUnlock>() == 40
     );
     #[cfg(target_pointer_width = "32")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 308
+        size_of::<PunktfunkConnectOpts>() == 312
             && offset_of!(PunktfunkConnectOpts, video_fit) == 72
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 85
             && offset_of!(PunktfunkConnectOpts, profile_id) == 92
@@ -1158,6 +1206,7 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, invite_server) == 280
             && offset_of!(PunktfunkConnectOpts, vr_strongest_shape) == 292
             && offset_of!(PunktfunkConnectOpts, take_over) == 300
+            && offset_of!(PunktfunkConnectOpts, cancel) == 308
             && size_of::<PunktfunkProfileUnlock>() == 24
     );
 };
@@ -1239,6 +1288,7 @@ impl Default for PunktfunkConnectOpts {
             vr_strongest_shape: [0.0; 2],
             take_over: 0,
             reserved11: [0; 7],
+            cancel: ptr::null(),
         }
     }
 }
@@ -1653,8 +1703,10 @@ unsafe fn connect_params(
                 std::sync::Arc::new(move |code| hook.call(code));
             told
         }),
+        // SAFETY: null or a live cancel, under this fn's contract.
+        cancel: unsafe { o.cancel.as_ref() }.map(|c| c.inner.clone()),
         // The rest stays default: Legacy coupling (embedders decode what the host answers),
-        // no display volume, whole AUs (`PunktfunkFrame` cannot tell a part), no abort.
+        // no display volume, whole AUs (`PunktfunkFrame` cannot tell a part).
         ..punktfunk_core::client::ConnectParams::new(
             host,
             o.port,
@@ -2459,6 +2511,32 @@ mod tests {
         o.profile_id = std::ptr::null();
         // SAFETY: as above.
         assert_eq!(unsafe { connect_params(&o) }.unwrap().profile, None);
+    }
+
+    /// A cancel reaches the dial, fired before or after the connect starts, and outlives its
+    /// handle there. A caller that names none waits the connect out.
+    #[test]
+    fn connect_opts_carry_the_cancel() {
+        let cancel = punktfunk_connect_cancel_new();
+        let mut o = PunktfunkConnectOpts {
+            host: c"127.0.0.1".as_ptr(),
+            cancel,
+            ..Default::default()
+        };
+        // SAFETY: every pointer field is null, a live C-string literal or the live cancel.
+        let flag = unsafe { connect_params(&o) }.unwrap().cancel.unwrap();
+        assert!(!flag.load(std::sync::atomic::Ordering::SeqCst));
+        // SAFETY: the live cancel, fired and then freed once; null is a no-op for both.
+        unsafe {
+            punktfunk_connect_cancel(cancel);
+            punktfunk_connect_cancel_free(cancel);
+            punktfunk_connect_cancel(std::ptr::null());
+            punktfunk_connect_cancel_free(std::ptr::null_mut());
+        }
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
+        o.cancel = std::ptr::null();
+        // SAFETY: as above, with no cancel.
+        assert!(unsafe { connect_params(&o) }.unwrap().cancel.is_none());
     }
 
     /// `on_pending` reaches the dial, and calling it hands the caller its context back and the

@@ -100,7 +100,7 @@ public final class ShownCopies: CopyShow, @unchecked Sendable {
         }
     }
 
-    /// Removes this process's copies as it quits, which runs no `stop`. Waits for macOS, but not
+    /// Removes this process's copies as it quits. Waits for macOS, which `stop` does not, but not
     /// for long: the next launch removes what is left.
     static func quit() {
         let gone = DispatchSemaphore(value: 0)

@@ -157,6 +157,7 @@ Each of these has its own page, with what it can show and which buttons it uses:
 - [Samsung TV](/docs/samsung-tv)
 - [PlayStation 5](/docs/ps5)
 - [Nintendo Switch](/docs/nintendo-switch)
+- [Kodi](/docs/kodi)
 - [Browser client](/docs/browser-client)
 
 On Xbox Series X and S, there is [Duett](https://duett.tinyoverflow.me), a community app by

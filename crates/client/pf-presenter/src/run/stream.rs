@@ -1281,14 +1281,15 @@ impl Shell {
                 }
                 action => {
                     let force_software = Arc::new(AtomicBool::new(false));
+                    let vulkan = self.presenter.vulkan_decode();
                     match on_action(
                         id,
                         action,
                         &self.gamepad,
                         self.native,
-                        window_display_hdr(&self.window),
+                        window_display_hdr(&self.window, vulkan.as_ref().map(|v| v.vendor_id)),
                         force_software.clone(),
-                        self.presenter.vulkan_decode(),
+                        vulkan,
                     ) {
                         ActionOutcome::Handled => {}
                         ActionOutcome::Refused => {

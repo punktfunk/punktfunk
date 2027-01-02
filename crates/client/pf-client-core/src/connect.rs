@@ -690,6 +690,14 @@ impl Connect {
         }
         let msg = match (route, outcome) {
             (ExitRoute::Repair(_), _) => pf_l10n::client::join_identity_changed().into(),
+            // A friend has no web console to approve this device in.
+            (
+                _,
+                ConnectOutcome::Refused {
+                    reason: punktfunk_core::reject::RejectReason::ApprovalTimeout,
+                    ..
+                },
+            ) => pf_l10n::client::join_not_approved().into(),
             // The host lists its profiles only at an address: no second look, no prompt.
             (ExitRoute::RedialProfile { msg, .. }, _) => return ExitRoute::ForgetProfileThen(msg),
             (ExitRoute::Unlock { .. }, ConnectOutcome::Refused { msg, .. }) => msg.clone(),
@@ -1054,9 +1062,14 @@ impl ConnectOutcome {
                 why,
                 InviteError::Ended | InviteError::AppOutdated | InviteError::ServerOutdated
             ),
+            // A host remembers for the whole invite that it declined this device.
             ConnectOutcome::Refused { reason, .. } => !matches!(
                 reason,
-                R::WireVersionMismatch | R::HostNeedsUpdate | R::AccessExpired | R::PairAgain
+                R::Denied
+                    | R::WireVersionMismatch
+                    | R::HostNeedsUpdate
+                    | R::AccessExpired
+                    | R::PairAgain
             ),
             ConnectOutcome::TrustRejected(_) => false,
             _ => true,
@@ -2089,13 +2102,18 @@ pub(crate) mod tests {
             msg: pf_l10n::client::join_identity_changed().into(),
             again: false,
         };
+        let late = NotJoined {
+            msg: pf_l10n::client::join_not_approved().into(),
+            again: true,
+        };
         let over = ConnectOutcome::Ended(Some("no".into()));
         for (ready, outcome, want) in [
             (false, joined(InviteError::Gone), not_joined(true)),
             (false, joined(InviteError::NoPath), not_joined(true)),
             (false, joined(InviteError::Ended), not_joined(false)),
             (false, joined(InviteError::AppOutdated), not_joined(false)),
-            (false, refused(R::Denied), not_joined(true)),
+            (false, refused(R::Denied), not_joined(false)),
+            (false, refused(R::ApprovalTimeout), late),
             (false, refused(R::WireVersionMismatch), not_joined(false)),
             (false, refused(R::PairAgain), moved.clone()),
             (false, ConnectOutcome::TrustRejected("no".into()), moved),

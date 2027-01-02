@@ -7,28 +7,32 @@
 //! These devices never enter the queue of devices that knock over QUIC.
 
 use super::{Invite, Invites, Reply, State};
-use crate::seats::hosts::{Answer as HostAnswer, Forwarded, Target};
+use crate::seats::hosts::{Answer as HostAnswer, Forwarded, Seats, Target};
 use crate::seats::Caller;
 use crate::vdisplay::policy::{ClientOverlay, DisplayPolicy, ModeConflict, Topology};
 use anyhow::Context;
-use pf_invite::seal::{Answer, Denial};
+use pf_invite::seal::{self, Answer, Denial};
 use pf_invite::{Addrs, InviteId};
 use punktfunk_core::provenance::{is_cgnat, is_public_v4};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
 /// How long a device stays listed after its last knock, and how long an approval waits for the
 /// device's handshake. A phone knocks no more while its user is in the chat to send the code.
 pub(super) const KEPT: Duration = Duration::from_secs(600);
-/// Devices that wait for the operator at one invite, as many as the invite server forwards.
+/// Devices that wait for the operator at one invite. The invite server forwards more, so that the
+/// next one hears why it can't.
 const MAX_WAITING: usize = 8;
 /// How long a door waits for its copy of the display settings to show a row the owner's host
 /// holds: twice the 2 s between the supervisor's copies.
 const COPY_WAIT: Duration = Duration::from_secs(4);
 const COPY_POLL: Duration = Duration::from_millis(100);
+/// Knocks an invite remembers, 12 bytes each. A join sends a few, a long wait for the operator 40.
+const MAX_HEARD: usize = 4096;
 
 /// A device this host let in through an invite.
 #[derive(Clone, Serialize, Deserialize)]
@@ -84,6 +88,26 @@ impl Standing {
     }
 }
 
+/// The nonces of the knocks an invite took, oldest first, while the host runs. The invite server
+/// can keep a sealed knock and send it again later. Taken twice, it would have this host punch to
+/// that address whenever the server likes.
+#[derive(Clone, Default)]
+pub(super) struct Heard(VecDeque<[u8; 12]>);
+
+impl Heard {
+    /// Remembers `nonce`. `false` when it was there already.
+    fn first_time(&mut self, nonce: [u8; 12]) -> bool {
+        if self.0.contains(&nonce) {
+            return false;
+        }
+        if self.0.len() == MAX_HEARD {
+            self.0.pop_front();
+        }
+        self.0.push_back(nonce);
+        true
+    }
+}
+
 /// What a seat's host is asked for a device that came through an invite, so that the routers
 /// between them let the two reach each other: the body of `POST invites/path`.
 #[derive(Serialize)]
@@ -116,6 +140,32 @@ fn complete_row(policy: &mut DisplayPolicy, record: &str) -> bool {
     };
     row.joins_desk = Some(true);
     true
+}
+
+/// The route of the display settings of the device `record`.
+fn display_route(record: &str) -> String {
+    format!("display/clients/{record}")
+}
+
+/// `call` on the owner's host behind a door. Wakes no one: a device that isn't let in yet starts
+/// nobody's session.
+async fn ask_owner(seats: &Arc<dyn Seats>, call: Forwarded) -> HostAnswer {
+    crate::mgmt::owner::call_seat(seats.clone(), Target::Owner, Caller::Admin, call).await
+}
+
+/// The display settings the owner's host holds for the device `record`, empty without a row.
+async fn owners_row(seats: &Arc<dyn Seats>, record: &str) -> anyhow::Result<ClientOverlay> {
+    let stored = body_of(ask_owner(seats, Forwarded::get(display_route(record))).await)
+        .context("read the device's display settings on the owner's host")?;
+    Ok(serde_json::from_slice(&stored)?)
+}
+
+/// Whether `row` is what an invite writes, and so holds no choice of the operator's.
+fn from_invite(row: &ClientOverlay) -> bool {
+    let whole = shared_screen_row().console_write(None);
+    let mut row = row.clone();
+    row.joins_desk = row.joins_desk.or(whole.joins_desk);
+    row == whole
 }
 
 /// Whether `ip` is an address on the internet. A test's device is on this machine.
@@ -254,6 +304,10 @@ impl Invites {
             return;
         }
         let invite = &mut state.invites[at];
+        if !seal::nonce(sealed).is_some_and(|nonce| invite.heard.first_time(nonce)) {
+            tracing::debug!("invite knock that was taken before");
+            return;
+        }
         invite.tidy(now);
         // Answers go by the knock's id, so one id names one device.
         let of_another = |k: &Knocker| k.id == knock_id && k.fingerprint != knock.fingerprint;
@@ -440,8 +494,9 @@ impl Invites {
     /// Whether the device of a completed QUIC handshake may in: `authorized` by its pairing
     /// record, or by a live approval of `proven`, the fingerprint of the certificate it proved.
     /// An approval writes the record `record` names, once, with the access of its invite, and
-    /// the display settings that go with it. Without those the device stays out, and its approval
-    /// stands.
+    /// sets the display settings the invite stands for. While those can't be set the device stays
+    /// out, and its approval stands. A device `authorized` through another invite gets the new one's; one paired by hand
+    /// keeps its own.
     pub(crate) async fn admit(
         &self,
         proven: &[u8; 32],
@@ -451,18 +506,27 @@ impl Invites {
         if self.unavailable().is_some() {
             return authorized;
         }
+        let record = hex::encode(record);
         let approved_at = {
             let state = self.state();
             let approved = state.approved(proven).map(|(at, ..)| &state.invites[at]);
-            approved.map(|i| (i.id.clone(), i.grant.shares_screen))
+            let proven = hex::encode(proven);
+            approved.map(|i| {
+                let same = |d: &Device| d.fingerprint == proven && d.invite == i.id;
+                let renews = self.np.by_invite(&record) && !state.devices.iter().any(same);
+                (i.id.clone(), i.grant.shares_screen, !authorized || renews)
+            })
         };
-        let Some((id, shares_screen)) = approved_at else {
+        let Some((id, shares_screen, writes)) = approved_at else {
             return authorized;
         };
-        let record = hex::encode(record);
         // First, so no device plays without them.
-        if shares_screen && !authorized {
-            if let Err(e) = self.share_screen(&record).await {
+        if writes {
+            let set = match shares_screen {
+                true => self.share_screen(&record).await,
+                false => self.own_screen(&record).await,
+            };
+            if let Err(e) = set {
                 tracing::warn!(error = %format!("{e:#}"), "invited device's display settings not saved");
                 return false;
             }
@@ -476,7 +540,7 @@ impl Invites {
             return authorized || self.in_force(&hex::encode(proven));
         };
         let invite = &mut state.invites[at];
-        if !authorized {
+        if writes {
             let unix = crate::clock::unix_secs();
             let access = invite.grant.access(unix, invite.expires_unix);
             let ends_with = invite.grant.with_invite.then_some(invite.id.as_str());
@@ -514,8 +578,8 @@ impl Invites {
     /// Lets the device `record` join the stream that is live, and the desk while none is: it
     /// streams the host's monitor, or gets a screen of its own beside the monitors, which stay on.
     /// A device that has display settings of its own keeps them ([`complete_row`]).
-    /// On a door the owner's host writes them, and the wait ends once the door's copy shows them,
-    /// so placement and the seats read the same. A copy slower than [`COPY_WAIT`] is no failure.
+    /// On a door the owner's host writes them, and the wait ends once the door's copy shows them
+    /// ([`Self::copied`]), so placement and the seats read the same.
     async fn share_screen(&self, record: &str) -> anyhow::Result<()> {
         let row = shared_screen_row();
         let Some(seats) = &self.door else {
@@ -529,30 +593,78 @@ impl Invites {
             })?;
             return Ok(());
         };
-        let route = format!("display/clients/{record}");
-        // Wakes no one: a device that isn't let in yet starts nobody's session.
-        let ask =
-            |call| crate::mgmt::owner::call_seat(seats.clone(), Target::Owner, Caller::Admin, call);
-        let stored = body_of(ask(Forwarded::get(route.clone())).await)
-            .context("read the device's display settings on the owner's host")?;
         // A device without a row reads as an empty one.
-        if serde_json::from_slice::<ClientOverlay>(&stored)?.is_empty() {
+        if owners_row(seats, record).await?.is_empty() {
             let write = Forwarded {
                 method: "PUT".into(),
                 content_type: Some("application/json".into()),
                 body: serde_json::to_vec(&row)?,
-                ..Forwarded::get(route)
+                ..Forwarded::get(display_route(record))
             };
-            body_of(ask(write).await)
+            body_of(ask_owner(seats, write).await)
                 .context("write the device's display settings on the owner's host")?;
         }
+        self.copied(record, true).await;
+        Ok(())
+    }
+
+    /// Takes back what [`Self::share_screen`] stored for the device `record`, whose new invite
+    /// gives a screen of its own. Display settings the operator changed stay ([`from_invite`]).
+    /// On a door the owner's host is asked only when the door's copy shows such a row.
+    async fn own_screen(&self, record: &str) -> anyhow::Result<()> {
+        if !self
+            .displays
+            .get()
+            .clients
+            .get(record)
+            .is_some_and(from_invite)
+        {
+            return Ok(());
+        }
+        let Some(seats) = &self.door else {
+            self.displays.update(|policy| {
+                let shared = policy.clients.get(record).is_some_and(from_invite);
+                shared && policy.clients.remove(record).is_some()
+            })?;
+            return Ok(());
+        };
+        if from_invite(&owners_row(seats, record).await?) {
+            let clear = Forwarded {
+                method: "DELETE".into(),
+                ..Forwarded::get(display_route(record))
+            };
+            body_of(ask_owner(seats, clear).await)
+                .context("clear the device's display settings on the owner's host")?;
+        }
+        self.copied(record, false).await;
+        Ok(())
+    }
+
+    /// Waits until the door's copy shows the device `record` with a row, or without one. A copy
+    /// slower than [`COPY_WAIT`] is no failure.
+    async fn copied(&self, record: &str, with_row: bool) {
+        let shows = || self.displays.get().clients.contains_key(record) == with_row;
         let copied = async {
-            while self.displays.get().overlay_for(Some(record)).is_none() {
+            while !shows() {
                 tokio::time::sleep(COPY_POLL).await;
             }
         };
         let _ = tokio::time::timeout(COPY_WAIT, copied).await;
-        Ok(())
+    }
+
+    /// What the device of `knock` has once it is let in through `invite`: its permissions, and
+    /// whether it shares the operator's screen. One paired by hand keeps its own ([`Self::admit`]).
+    pub(crate) fn terms(&self, invite: &Invite, knock: &Knocker) -> (u32, bool) {
+        let given = (invite.grant.grants, invite.grant.shares_screen);
+        let record = self.np.paired_as(&hex::encode(knock.fingerprint));
+        let by_hand = record.filter(|record| !self.np.by_invite(record));
+        let Some(record) = by_hand else { return given };
+        let Some(grants) = self.np.admits(&record, crate::clock::unix_secs()) else {
+            return given;
+        };
+        let displays = self.displays.get();
+        let row = displays.clients.get(&record);
+        (grants, row.and_then(|r| r.joins_desk) == Some(true))
     }
 
     /// [`complete_row`] for every device let in to share the screen. An invite can end before the

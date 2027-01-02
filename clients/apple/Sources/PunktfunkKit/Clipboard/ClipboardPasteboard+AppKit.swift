@@ -24,6 +24,7 @@ final class AppKitPasteboard: ClipboardPasteboard {
     var typeIdentifiers: [String] { (pb.types ?? []).map(\.rawValue) }
 
     let offersFiles = true
+    let takesPromises = true
 
     /// Reading the URL is what opens the sandbox for a file, so its path alone is no use.
     var fileURLs: [URL] {
@@ -67,13 +68,9 @@ final class AppKitPasteboard: ClipboardPasteboard {
         return pb.changeCount
     }
 
-    /// Unused on macOS — a promise here outlives any paste that might come, so there is never
-    /// cause to resolve one early. Implemented anyway so the seam has no platform-shaped hole.
     func installResolved(_ items: [(uti: String, data: Data)]) -> Int {
         let item = NSPasteboardItem()
-        for (uti, data) in items {
-            item.setData(data, forType: NSPasteboard.PasteboardType(uti))
-        }
+        for (uti, data) in items { item.setData(data, forType: NSPasteboard.PasteboardType(uti)) }
         pb.clearContents()
         pb.writeObjects([item])
         provider = nil
@@ -85,11 +82,6 @@ final class AppKitPasteboard: ClipboardPasteboard {
         provider = nil
         return pb.changeCount
     }
-
-    /// A Mac keeps running after a session ends, but the promise dies with the sync regardless, so
-    /// there is nothing to be gained by spending a round-trip on it at teardown — clearing leaves
-    /// the user exactly where they were.
-    let resolvesPendingOfferOnTeardown = false
 
     func startObserving(onActivate: @escaping () -> Void) {
         activationObserver = NotificationCenter.default.addObserver(

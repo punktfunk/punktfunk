@@ -2460,6 +2460,10 @@ impl Encoder for NvencCudaEncoder {
         }
     }
 
+    fn widen(&mut self) -> super::Widened {
+        self.s.widen()
+    }
+
     /// `poll` waits the in-flight encodes out. `PUNKTFUNK_NVENC_ASYNC=1` refuses it, as it does
     /// the wind-back.
     fn hold_to_one(&mut self, on: bool) {
