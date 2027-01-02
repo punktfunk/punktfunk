@@ -2255,6 +2255,46 @@ mod tests {
         assert_eq!(unknown, Some(other));
     }
 
+    /// A paired-devices file of a host that moved apps off their P-256 certificates loads whole. An
+    /// app whose new pin is held is known by its ML-DSA-87 certificate, whose first proof makes it
+    /// the record's pin; one that had moved stays moved. Each keeps its name and its access.
+    #[test]
+    fn a_store_that_still_holds_a_held_pin_loads() {
+        let (_temp, p) = temp();
+        let file = r#"{"clients":[
+            {"name":"Deck","fingerprint":"aa11","grants":3,"grants_rev":1,
+             "next_pin":"bb22","next_pin_proven":true},
+            {"name":"Phone","fingerprint":"cc33","pin":"dd44","key_algorithm":"mldsa87"},
+            {"name":"Couch","fingerprint":"ee55","next_pin":"ff66"}]}"#;
+        std::fs::write(&p, file).unwrap();
+        let np = NativePairing::load_with(Some(p.clone()), None, false).unwrap();
+        let listed = |np: &NativePairing| {
+            let records = np.list().into_iter();
+            records.map(|c| (c.fingerprint, c.pin)).collect::<Vec<_>>()
+        };
+        let record = |name: &str, pin: Option<&str>| (name.to_string(), pin.map(str::to_string));
+        assert_eq!(
+            listed(&np),
+            [
+                record("aa11", None),
+                record("cc33", Some("dd44")),
+                record("ee55", None),
+            ]
+        );
+
+        let mldsa87 = Some(crate::https::KeyAlgorithm::MlDsa87);
+        for (shown, name) in [("bb22", "aa11"), ("dd44", "cc33")] {
+            assert_eq!(np.device_hex(shown, mldsa87).as_deref(), Some(name));
+            assert_eq!(np.device_hex(name, mldsa87), None, "the old key is retired");
+        }
+        let now = crate::clock::unix_secs();
+        assert_eq!(np.admits("aa11", now), Some(3));
+        assert_eq!(np.admits("cc33", now), Some(GRANT_ALL));
+        assert!(np.listed("ee55"), "an unproven offer costs no record");
+        let reopened = NativePairing::load_with(Some(p), None, false).unwrap();
+        assert_eq!(listed(&reopened)[0], record("aa11", Some("bb22")));
+    }
+
     /// A box file that is missing or garbled says nothing: the seat's sessions stay until the
     /// box's list reads again, and an empty list is an answer.
     #[test]
