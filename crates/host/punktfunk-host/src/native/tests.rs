@@ -3564,11 +3564,9 @@ fn old_app_asks(
     })
 }
 
-/// An app of 0.49 moves a paired device to its ML-DSA-87 certificate: its P-256 dial offers the
-/// pin, the host answers with its own, and the next dial shows the host the certificate. From
-/// then the P-256 certificate is told to update, and one that offers the pin the record moved to
-/// is sent to ML-DSA-87. An app of 1.0.0 connects on the pin the older one saved, and the host
-/// keeps its P-256 name.
+/// A paired device whose ML-DSA-87 pin the host holds moves to it on the first dial that shows
+/// that certificate. Its P-256 certificate is told to update. An app of 1.0.0 connects on the pin
+/// an older one saved, and the host keeps its P-256 name.
 #[test]
 fn a_device_pin_rolls_over_to_ml_dsa_87() {
     let _registry = crate::session_status::tests::registry_lock();
@@ -3585,18 +3583,16 @@ fn a_device_pin_rolls_over_to_ml_dsa_87() {
     let name = hex::encode(endpoint::fingerprint_of_pem(&p256.0).unwrap());
     let pq_fp = endpoint::fingerprint_of_pem(&pq.0).unwrap();
     np.add_with_access("Desk", &name, None).unwrap();
-    np.admit_p256(true);
+    assert!(np.hold_pin(&endpoint::fingerprint_of_pem(&p256.0).unwrap(), &pq_fp));
     let identity = crate::identity::ephemeral().unwrap();
     let host_name = endpoint::fingerprint_of_pem(&identity.cert_pem).unwrap();
-    // Completed handshakes: 2 + 1 + 1 + 1 + 2 + 3. A connect that wants another certificate than
-    // the host shows completes none.
-    let host = spawn_logged_host(PORT, 10, np.clone(), test_profiles(), None, None, identity);
+    let host_pq = endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem).unwrap();
+    // Completed handshakes: 1 + 1 + 2 + 2. A connect that wants another certificate than the
+    // host shows completes none.
+    let host = spawn_logged_host(PORT, 6, np.clone(), test_profiles(), None, None, identity);
     let host = up(PORT, host);
-    let offer = Some(rollover_offer(&p256, &pq));
 
-    // 1: the offer is held and answered, and the certificate makes it the record's pin.
-    let (told, _) = old_app_asks(PORT, &p256, offer.clone());
-    let host_pq = told.expect("the host answers the offer");
+    // 1: the certificate makes the held pin the record's pin.
     assert_ne!(host_pq, host_name);
     let shows = old_app_asks(PORT, &pq, None);
     assert_eq!(shows, (None, ACCESS_GRANTED_CLOSE_CODE));
@@ -3604,24 +3600,11 @@ fn a_device_pin_rolls_over_to_ml_dsa_87() {
     assert_eq!(record.pin, Some(hex::encode(pq_fp)));
     assert_eq!(record.next_pin, None);
 
-    // 2: the P-256 certificate admits nothing now; a build that offers none is told to update.
+    // 2: the P-256 certificate admits nothing; its app is told to update.
     let update = RejectReason::WireVersionMismatch.close_code();
     assert_eq!(old_app_asks(PORT, &p256, None), (None, update));
 
-    // One whose ML-DSA-87 key is not the one the record moved to pairs again.
-    let other = endpoint::generate_identity_mldsa87().unwrap();
-    let other = Some(rollover_offer(&p256, &other));
-    let again = RejectReason::PairAgain.close_code();
-    assert_eq!(old_app_asks(PORT, &p256, other), (None, again));
-
-    // 3: a device that lost the host's pin offers its own again, and gets the host's.
-    assert_eq!(
-        old_app_asks(PORT, &p256, offer.clone()).0,
-        Some(host_pq),
-        "the offered pin heals the dial"
-    );
-
-    // 4: an app of 1.0.0 runs on the saved pin, whether a connect confirmed it or not. The host
+    // 3: an app of 1.0.0 runs on the saved pin, whether a connect confirmed it or not. The host
     // keeps the name it was saved under.
     let mode = punktfunk_core::Mode {
         width: 1280,
@@ -3656,15 +3639,15 @@ fn a_device_pin_rolls_over_to_ml_dsa_87() {
     };
     assert_eq!(refused(None), RejectReason::PairAgain);
 
-    // 5: a host that started the record over no longer knows the ML-DSA-87 certificate. It sends
-    // the older app back to P-256, which moves the device again. The newer one never shows that
-    // certificate: with a pin this host confirmed before, it says to pair again.
+    // 4: a host that started the record over no longer knows the ML-DSA-87 certificate. While it
+    // admits P-256 it turns that certificate away unlisted. The newer app, with a pin this host
+    // confirmed before, says to pair again.
+    np.admit_p256(true);
     np.add_with_access("Desk", &name, None).unwrap();
     let reason = refused(Some(PqPin::Confirmed(host_pq)));
     assert_eq!(reason, RejectReason::PairAgain);
     let not_armed = RejectReason::PairingNotArmed.close_code();
     assert_eq!(old_app_asks(PORT, &pq, None), (None, not_armed));
-    assert_eq!(old_app_asks(PORT, &p256, offer).0, Some(host_pq));
     host.join().unwrap().unwrap();
     let _ = std::fs::remove_file(&store);
 }
@@ -4010,11 +3993,12 @@ fn a_refused_p256_client_certificate_is_told_to_update() {
     let name = hex::encode(endpoint::fingerprint_of_pem(&p256.0).unwrap());
     np.add_with_access("Desk", &name, None).unwrap();
     np.admit_p256(true);
-    // Completed handshakes: the P-256 dial and the one that shows the ML-DSA-87 certificate,
-    // the refused dial, the ML-DSA-87 dial.
+    // Completed handshakes: the dial that shows the ML-DSA-87 certificate, the refused dial, the
+    // ML-DSA-87 dial.
     let identity = crate::identity::ephemeral().unwrap();
     let host_name = endpoint::fingerprint_of_pem(&identity.cert_pem).unwrap();
-    let host = spawn_logged_host(19823, 4, np.clone(), test_profiles(), None, None, identity);
+    let host_pq = endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem).unwrap();
+    let host = spawn_logged_host(19823, 3, np.clone(), test_profiles(), None, None, identity);
     let host = up(19823, host);
     let mode = punktfunk_core::Mode {
         width: 1280,
@@ -4034,9 +4018,9 @@ fn a_refused_p256_client_certificate_is_told_to_update() {
         })
     };
 
-    // Before the switch a P-256 dial learns the host's ML-DSA-87 pin, and the device moves to it.
-    let (told, _) = old_app_asks(19823, &p256, Some(rollover_offer(&p256, &pq)));
-    let host_pq = told.expect("the host answers the offer");
+    // Before the switch the record holds the device's ML-DSA-87 pin, and the device moves to it.
+    let [proven, pin] = [&p256.0, &pq.0].map(|c| endpoint::fingerprint_of_pem(c).unwrap());
+    assert!(np.hold_pin(&proven, &pin));
     old_app_asks(19823, &pq, None);
     moved_record(&np, &name);
 
