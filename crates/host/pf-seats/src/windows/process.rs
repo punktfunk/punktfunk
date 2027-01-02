@@ -457,8 +457,9 @@ fn runs(process: HANDLE, image: &Path) -> bool {
             .eq_ignore_ascii_case(&image.to_string_lossy())
 }
 
-/// `process`'s command line as it was started.
-fn process_command_line(process: HANDLE) -> WinResult<String> {
+/// The command line `process` was started with. The handle needs
+/// `PROCESS_QUERY_LIMITED_INFORMATION`.
+pub fn process_command_line(process: HANDLE) -> WinResult<String> {
     // A UNICODE_STRING and the text it points at, at most 64 KiB; `usize` keeps it aligned.
     let mut buffer = vec![0_usize; (65_536 + 64) / std::mem::size_of::<usize>()];
     let mut length = 0;

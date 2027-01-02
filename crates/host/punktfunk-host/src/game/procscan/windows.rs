@@ -9,7 +9,8 @@
 //!   process's environment via `NtQueryInformationProcess` — the layout is
 //!   undocumented. Match on image path: the game's executable, or any executable
 //!   under its install directory. Every Windows store reports one or both
-//!   ([`crate::library::DetectSpec`]).
+//!   ([`crate::library::DetectSpec`]). An `exe` that is no program, such as a ROM, is
+//!   matched on the command line of the process that opens it.
 
 use super::{ProcRef, START_SLACK_SECS};
 use crate::library::DetectSpec;
@@ -68,6 +69,12 @@ impl Scanner {
             false => p.to_path_buf(),
         };
         let exe = spec.exe.as_deref().map(real);
+        // The launcher's own spelling too: a command line is never resolved.
+        let opened: Vec<String> = [spec.exe.as_deref(), exe.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter_map(opened_file)
+            .collect();
         let dir = spec.install_dir.as_deref().map(real);
 
         let mut out = Vec::new();
@@ -90,7 +97,10 @@ impl Scanner {
                 || spec
                     .process_name
                     .as_deref()
-                    .is_some_and(|w| same_name(&image, w));
+                    .is_some_and(|w| same_name(&image, w))
+                || !opened.is_empty()
+                    && command_line(pid)
+                        .is_some_and(|line| opened.iter().any(|f| names_file(&line, f)));
             // The hints come from a plugin and the ladder kills as SYSTEM: only a process in
             // our session counts, the rule a plugin-reported pid already meets.
             if hit && crate::game_term::in_our_session(pid) {
@@ -243,6 +253,33 @@ fn process_start_and_image(pid: u32) -> Option<(u64, PathBuf)> {
     }
 }
 
+/// The command line of a live process; `None` if unopenable or exited.
+fn command_line(pid: u32) -> Option<String> {
+    // SAFETY: `OpenProcess` yields an owned handle only on `Ok`, and `Owned` closes it.
+    let process =
+        unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?) };
+    pf_seats::windows::process_command_line(*process).ok()
+}
+
+/// `exe` as [`names_file`] compares it, when another program opens it. `None` for a program,
+/// which its image path names.
+fn opened_file(exe: &Path) -> Option<String> {
+    let program = exe
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    (!program).then(|| wide_lower(exe).replace('/', "\\"))
+}
+
+/// Whether the command line `line` has the path `file` ([`opened_file`]) as an argument, whole:
+/// `C:\ROMs\Zelda.iso` is not in `C:\ROMs\Zelda.iso.bak`.
+fn names_file(line: &str, file: &str) -> bool {
+    let line = line.to_lowercase().replace('/', "\\");
+    let edge = |c: Option<char>| c.is_none_or(|c| c == '"' || c == '=' || c.is_whitespace());
+    line.match_indices(file).any(|(at, _)| {
+        edge(line[..at].chars().next_back()) && edge(line[at + file.len()..].chars().next())
+    })
+}
+
 /// Case-insensitive equality: canonicalized store path vs live image path.
 fn same_path(image: &Path, want: &Path) -> bool {
     eq_ignore_case(image, want)
@@ -335,6 +372,43 @@ mod tests {
             .find(&spec, None)
             .iter()
             .any(|p| p.pid == std::process::id()));
+    }
+
+    /// An emulator's image says nothing about which ROM it runs. Its command line does.
+    #[test]
+    fn a_rom_matches_the_command_line_that_opens_it() {
+        let rom = opened_file(Path::new(r"C:\ROMs\Zelda (USA).iso")).expect("not a program");
+        assert!(names_file(
+            r#""C:\Emu\Dolphin.exe" --batch --exec "c:\roms\zelda (usa).ISO""#,
+            &rom
+        ));
+        assert!(names_file(r#"Dolphin.exe "C:/ROMs/Zelda (USA).iso""#, &rom));
+        assert!(!names_file(
+            r#"Dolphin.exe "C:\ROMs\Zelda (USA).iso.bak""#,
+            &rom
+        ));
+        assert!(!names_file(
+            r#"Dolphin.exe "D:\C:\ROMs\Zelda (USA).iso""#,
+            &rom
+        ));
+        assert_eq!(opened_file(Path::new(r"C:\Games\Hades\Hades.EXE")), None);
+
+        // The live scan reads a real command line.
+        let td = tempfile::tempdir().expect("tempdir");
+        let rom = td.path().join("My Game.rom");
+        std::fs::write(&rom, b"").unwrap();
+        // `cmd /k` stays until its input closes, and `rem` ignores the path.
+        let mut emulator = std::process::Command::new("cmd")
+            .args(["/k", "rem"])
+            .arg(&rom)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the stand-in");
+        let found = Scanner::system().find(&DetectSpec::exe(&rom), None);
+        let _ = emulator.kill();
+        let _ = emulator.wait();
+        assert!(found.iter().any(|p| p.pid == emulator.id()), "{found:?}");
     }
 
     #[test]
