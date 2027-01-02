@@ -373,3 +373,20 @@ fn the_editor_moves_by_the_rules() {
     }
     crate::textprobe::set_bare(false);
 }
+
+/// A ring nobody edited has Keyboard on it where the console's own keyboard types into a stream, in the
+/// place of Send text, which no console has.
+#[test]
+fn a_console_starts_with_the_keyboard_on_its_ring() {
+    use crate::platform::Platform;
+    for platform in Platform::ALL {
+        let last = ring_config("", platform).ring[5].clone();
+        let console = matches!(platform, Platform::Ps5 | Platform::Switch | Platform::Kodi);
+        let want = match (console, ring_platform(platform)) {
+            (true, _) => SlotId::Keyboard,
+            (false, RingPlatform::Touch) => SlotId::Pad,
+            (false, _) => SlotId::SendText,
+        };
+        assert_eq!(last, Some(want), "{platform:?}");
+    }
+}

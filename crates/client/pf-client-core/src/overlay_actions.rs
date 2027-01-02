@@ -357,11 +357,13 @@ impl Default for PadConfig {
 }
 
 /// Touch rings include keyboard and pad; desktop rings include linger and
-/// send-text.
+/// send-text. A console's ring is the desktop's with Keyboard where Send text
+/// is: its own keyboard types over a stream, and it sends no text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RingPlatform {
     Touch,
     Desktop,
+    Console,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -410,6 +412,14 @@ impl OverlayConfig {
                 Some(SlotId::Stats),
                 Some(SlotId::Mic),
                 Some(SlotId::SendText),
+            ],
+            RingPlatform::Console => [
+                Some(SlotId::EndStream),
+                Some(SlotId::DisconnectLinger),
+                Some(SlotId::TouchMode),
+                Some(SlotId::Stats),
+                Some(SlotId::Mic),
+                Some(SlotId::Keyboard),
             ],
         };
         OverlayConfig {
@@ -565,7 +575,7 @@ pub fn catalogue(cfg: &OverlayConfig, platform: RingPlatform) -> Vec<CatalogueGr
         note: note.into(),
     };
     let group = |id, title, entries| CatalogueGroup { id, title, entries };
-    let desktop = platform == RingPlatform::Desktop;
+    let desktop = platform != RingPlatform::Touch;
     let host = c::ring_host_note();
     let windowed = if desktop { "" } else { c::ring_no_window() };
     let mut g = vec![
@@ -807,6 +817,21 @@ pub fn pad_type_label(pref: GamepadPref) -> (&'static str, &'static str) {
 mod tests {
     use super::*;
 
+    /// A console's default ring is a desktop's with Keyboard where Send text is, and its catalogue has a
+    /// desktop's notes.
+    #[test]
+    fn a_console_starts_with_the_keyboard_on_its_ring() {
+        let [desktop, console] = [RingPlatform::Desktop, RingPlatform::Console];
+        let (mut was, now) = (
+            OverlayConfig::platform_default(desktop),
+            OverlayConfig::parse("", console),
+        );
+        assert_eq!(was.ring[5], Some(SlotId::SendText));
+        assert_eq!(now.ring[5], Some(SlotId::Keyboard));
+        was.ring[5] = Some(SlotId::Keyboard);
+        assert_eq!(was, now);
+        assert_eq!(catalogue(&now, console), catalogue(&now, desktop));
+    }
     #[test]
     fn the_catalogue_is_grouped_noted_per_platform_and_ends_with_empty() {
         let blob = r#"{"v":2,"ring":[],"shortcuts":[{"id":"s1","label":"Task Manager","keys":["ctrl","shift","escape"]},{"id":"s2","keys":["alt","f4"]}]}"#;

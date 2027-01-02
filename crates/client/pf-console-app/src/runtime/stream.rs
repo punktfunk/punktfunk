@@ -507,6 +507,12 @@ fn redial(
         .ok()
 }
 
+/// The quick actions a stream runs, from the stored settings. A ring nobody edited is a console's, with
+/// Keyboard on it: the console's own keyboard types into the stream.
+fn quick_actions(stored: &str) -> OverlayConfig {
+    OverlayConfig::parse(stored, RingPlatform::Console)
+}
+
 /// The wire pads a quick action acts on: `opener`, the pad that opened the ring last, else every
 /// live one.
 fn pads_of(opener: Option<u8>, client: &NativeClient) -> u16 {
@@ -581,7 +587,7 @@ fn stream(
         end = %hint(Action::Slot(SlotId::EndStream)),
         "pad shortcuts"
     );
-    let actions = OverlayConfig::parse(&settings.overlay_actions, RingPlatform::Desktop);
+    let actions = quick_actions(&settings.overlay_actions);
     let router = PadRouter::new(&shortcuts, &actions, app.title.face);
     let keys = KeyRouter::new(&shortcuts, &actions);
     pads.stream_starts(settings);
@@ -633,7 +639,8 @@ fn stream(
     let mut fitted = (output_w, output_h);
     let (mut width, mut height) = app.display.ui_size();
     let mut facts = RingFacts {
-        overlay_actions: settings.overlay_actions.clone(),
+        // Written out, so the ring reads this console's own default and not a desktop's.
+        overlay_actions: actions.to_json(),
         stats_tier: settings.stats_verbosity().label().into(),
         mode: (mode.width, mode.height, mode.refresh_hz),
         native_mode: (output_w, output_h, app.display.refresh().hz()),
@@ -1606,6 +1613,20 @@ mod tests {
         assert!(!ui.typing() && !ui.ring.open());
         assert_eq!(press(&mut ui, chord(1), true), (Vec::new(), Some(1)));
         assert!(ui.ring.open());
+    }
+
+    /// A ring nobody edited reaches the stream with Keyboard on a disc, and one that was edited as it is.
+    #[test]
+    fn an_unedited_ring_has_the_keyboard() {
+        let ring = |stored: &str| {
+            let ui = OverlayConfig::parse(&quick_actions(stored).to_json(), RingPlatform::Desktop);
+            ui.ring.map(|slot| slot.map(|slot| slot.id()))
+        };
+        assert_eq!(ring("")[5].as_deref(), Some("keyboard"));
+        let own = r#"{"v":2,"ring":["stats",null,null,null,null,"send_text"]}"#;
+        assert_eq!(ring(own)[0].as_deref(), Some("stats"));
+        assert_eq!(ring(own)[5].as_deref(), Some("send_text"));
+        assert_eq!(ring(own)[1], None);
     }
 
     /// A finger on the console's screen types on the keyboard over the stream: a tap on a key, one held

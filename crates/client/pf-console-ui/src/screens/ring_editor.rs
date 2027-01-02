@@ -23,7 +23,7 @@ use pf_l10n::{client as c, common, console as con};
 
 mod view;
 
-/// The default ring a console platform starts from: touch or desktop.
+/// The default ring a console platform starts from: a touch device's, a desktop's or a console's.
 pub(crate) fn ring_platform(platform: crate::platform::Platform) -> RingPlatform {
     platform.facts().ring
 }
@@ -157,7 +157,8 @@ impl RingEditorScreen {
     }
 
     fn lines(&self, ctx: &Ctx) -> Vec<Line> {
-        lines(&self.cfg(ctx), ctx.device.facts().keyboard_row)
+        let console = ring_platform(ctx.device.platform) == RingPlatform::Console;
+        lines(&self.cfg(ctx), console)
     }
 
     fn carries(&self) -> bool {

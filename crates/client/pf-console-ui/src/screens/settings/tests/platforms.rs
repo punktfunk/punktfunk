@@ -355,7 +355,7 @@ fn every_platform_answers_as_pinned() {
         "can quit: yes yes yes no no yes yes yes yes".into(),
         "window: yes no no yes yes yes no no no".into(),
         "window on a TV: yes no no yes no yes no no no".into(),
-        "ring: Desktop Touch Desktop Desktop Touch Desktop Desktop Desktop Desktop".into(),
+        "ring: Desktop Touch Desktop Desktop Touch Desktop Console Console Console".into(),
         format!("bindings: Desktop Android WebOS Web {mac} Tizen Ps5 Switch Kodi"),
         "keys: Keyboard Remote Remote Keyboard Remote Remote Remote Remote Remote".into(),
         "stats corner: TopLeft TopLeft TopRight TopRight TopRight TopRight TopLeft TopLeft TopLeft"

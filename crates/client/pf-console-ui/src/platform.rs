@@ -130,7 +130,8 @@ pub(crate) struct PlatformFacts {
     pub keys: GlyphStyle,
     /// The shortcuts' bindings family.
     pub client: Client,
-    /// The ring's default and its catalogue's notes.
+    /// The ring's default and its catalogue's notes. A console's: its own keyboard types into a
+    /// stream, unless the device's has to for its language, and Quick actions edits the keyboard row.
     pub ring: RingPlatform,
     /// The ring editor's preview: the stream sits in a desktop window (Fullscreen, Minimize).
     pub windowed: bool,
@@ -161,9 +162,6 @@ pub(crate) struct PlatformFacts {
     pub cursor_shell: bool,
     /// Its players have a keyboard at hand, so a settings hint may name a key chord.
     pub keyboard_at_hand: bool,
-    /// The console's own keyboard types into a stream, unless the device's has to for its language.
-    /// The player's keyboard row stands on it, and Quick actions edits that.
-    pub keyboard_row: bool,
     /// What a fresh install stores other than the shared defaults.
     pub fresh: fn(&mut Settings),
     /// A system keyboard here is Steam's, raised by `STEAM + X`.
@@ -244,7 +242,6 @@ const DESKTOP: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: true,
-    keyboard_row: false,
     fresh: |_| {},
     // The one desktop session whose own keyboard types is a Steam Deck's.
     steam_keyboard: true,
@@ -290,7 +287,6 @@ const ANDROID: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
-    keyboard_row: false,
     fresh: |s| s.mouse_mode = "desktop".into(),
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -339,7 +335,6 @@ const WEBOS: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: true,
     keyboard_at_hand: false,
-    keyboard_row: false,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -379,7 +374,6 @@ const WEB: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: true,
-    keyboard_row: false,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -426,7 +420,6 @@ const APPLE: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: MAC,
-    keyboard_row: false,
     fresh: |s| s.vsync = false,
     steam_keyboard: false,
     // Only a TV has the Siri Remote: a Vision Pro, a phone or a Mac with no pad has nothing
@@ -474,7 +467,6 @@ const TIZEN: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
-    keyboard_row: false,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -500,7 +492,7 @@ const PS5: PlatformFacts = PlatformFacts {
     can_quit: true,
     keys: GlyphStyle::Remote,
     client: Client::Ps5,
-    ring: RingPlatform::Desktop,
+    ring: RingPlatform::Console,
     windowed: false,
     captures_pointer: false,
     has_window: ByFlag::both(false),
@@ -515,7 +507,6 @@ const PS5: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
-    keyboard_row: true,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -542,7 +533,7 @@ const SWITCH: PlatformFacts = PlatformFacts {
     can_quit: true,
     keys: GlyphStyle::Remote,
     client: Client::Switch,
-    ring: RingPlatform::Desktop,
+    ring: RingPlatform::Console,
     windowed: false,
     captures_pointer: false,
     has_window: ByFlag::both(false),
@@ -557,7 +548,6 @@ const SWITCH: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
-    keyboard_row: true,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -583,7 +573,7 @@ const KODI: PlatformFacts = PlatformFacts {
     can_quit: true,
     keys: GlyphStyle::Remote,
     client: Client::Kodi,
-    ring: RingPlatform::Desktop,
+    ring: RingPlatform::Console,
     windowed: false,
     captures_pointer: false,
     has_window: ByFlag::both(false),
@@ -598,7 +588,6 @@ const KODI: PlatformFacts = PlatformFacts {
     cpu_drawn: true,
     cursor_shell: false,
     keyboard_at_hand: false,
-    keyboard_row: true,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
