@@ -23,10 +23,9 @@
 //! lock is back, so the unit's `ExecStopPost=` also locks behind a host that was killed.
 
 use crate::lifecycle::Lifecycle;
-use crate::native::{link::SessionLink, Said};
+use crate::native::{link::SessionLink, refuse, Refusal};
 use pf_seats::linux::{own_desk_login, set_lock, DeskLogin, DeskState};
 use punktfunk_core::quic::v2::hello::ClientHello;
-use punktfunk_core::reject::RejectReason;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -223,7 +222,7 @@ pub(crate) async fn open(
     });
     let (held, opened) = opened.await?;
     match opened {
-        Err(login) => Err(refuse(conn, login).await),
+        Err(login) => Err(refuse_login(conn, login).await),
         Ok(()) => Ok(Some(held)),
     }
 }
@@ -239,7 +238,7 @@ pub(crate) async fn check(conn: &SessionLink, asked: bool) -> anyhow::Result<()>
     let take_over = takes_over(conn, asked);
     let admitted = move || Some(desk()?.as_ref()?.admit(take_over).map(drop));
     match tokio::task::spawn_blocking(admitted).await? {
-        Some(Err(login)) => Err(refuse(conn, login).await),
+        Some(Err(login)) => Err(refuse_login(conn, login).await),
         _ => Ok(()),
     }
 }
@@ -251,14 +250,13 @@ fn takes_over(conn: &SessionLink, asked: bool) -> bool {
 }
 
 /// Closes `conn` with who is at the desk, `login` when anybody is.
-async fn refuse(conn: &SessionLink, login: Option<DeskLogin>) -> anyhow::Error {
-    let reason = RejectReason::SeatUnavailable;
-    let words = match &login {
-        Some(login) => at_the_desk(&login.account),
-        None => Said::new(&reason.message_id(), &reason.to_string()),
+async fn refuse_login(conn: &SessionLink, login: Option<DeskLogin>) -> anyhow::Error {
+    let refusal = match login {
+        Some(login) => Refusal::AtTheDesk(login.account),
+        None => Refusal::SeatUnavailable,
     };
-    conn.refuse_said(reason.close_code(), &words).await;
-    anyhow::anyhow!("the login at the desk is not this device's to open")
+    let refused = refuse(conn, refusal).await;
+    refused.because("the login at the desk is not this device's to open")
 }
 
 /// Puts the lock screen back if no stream is left. Blocking: it waits for the desktop to lock.
@@ -343,23 +341,16 @@ fn over(left: &mut Instant, here: bool, now: Instant) -> bool {
 /// Who is at the desk, as the sessions here end for it: on a person's seat, the person who signed
 /// in there, and on the host of their login at the desk, once another user came in front of it.
 /// `None` on every other host, and when this one ends for another reason.
-pub(crate) async fn signed_in() -> Option<Said> {
+pub(crate) async fn signed_in() -> Option<Refusal> {
     if let Some(account) = BEHIND.get() {
-        return Some(at_the_desk(account));
+        return Some(Refusal::AtTheDesk(account.clone()));
     }
     let role = pf_paths::seat::role();
     if !role.runs_seat_session() || !pf_paths::seat::own_account() {
         return None;
     }
     let login = tokio::task::spawn_blocking(own_desk_login).await.ok()??;
-    Some(at_the_desk(&login.account))
-}
-
-fn at_the_desk(account: &str) -> Said {
-    let id = "apierr_account_at_desk";
-    let words =
-        format!("{account} is signed in at the host itself. Try again once they have signed out.");
-    Said::new(id, &words).param("account", account)
+    Some(Refusal::AtTheDesk(login.account))
 }
 
 #[cfg(test)]
@@ -620,7 +611,7 @@ mod tests {
     fn the_refusal_is_its_message() {
         let messages = include_str!("../../../../../l10n/messages/host/en.json");
         let messages: serde_json::Value = serde_json::from_str(messages).unwrap();
-        let said = at_the_desk("ben");
+        let said = Refusal::AtTheDesk("ben".into()).said();
         let message = messages[&said.id].as_str().unwrap();
         assert_eq!(message.replace("{account}", "ben"), said.text);
         assert_eq!(said.params, [("account".to_owned(), "ben".to_owned())]);

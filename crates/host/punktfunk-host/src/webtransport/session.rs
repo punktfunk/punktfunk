@@ -16,7 +16,7 @@
 use super::{Serving, WebTransportPlane};
 use crate::https::{sha256, DeviceKey, KeyAlgorithm};
 use crate::native::link::{CtlReader, CtlRecv, CtlSend, SessionLink, V2Session};
-use crate::native::{DataPlane, Served};
+use crate::native::{DataPlane, Refusal, Served};
 use crate::native_pairing::Via;
 use anyhow::{Context, Result};
 use punktfunk_core::quic::v2::hello::ClientHello;
@@ -25,37 +25,9 @@ use punktfunk_core::quic::v2::msg::decode;
 use punktfunk_core::quic::{
     auth_signed_message, pair_signed_message, AuthChallenge, AuthResponse, PairRequest,
 };
-use punktfunk_core::reject::RejectReason;
 use rand::Rng;
 use std::sync::Arc;
 use wtransport::Connection;
-
-/// A refusal with the close code the native plane would use for it. Anything that is not one
-/// of these closes as [`punktfunk_core::reject::SETUP_FAILED_CLOSE_CODE`].
-#[derive(Debug)]
-pub(crate) struct Refusal {
-    pub(crate) code: u32,
-    pub(crate) what: String,
-}
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.what)
-    }
-}
-
-impl std::error::Error for Refusal {}
-
-fn refused(code: u32, what: impl Into<String>) -> anyhow::Error {
-    anyhow::Error::new(Refusal {
-        code,
-        what: what.into(),
-    })
-}
-
-fn rejected(reason: RejectReason) -> anyhow::Error {
-    refused(reason.close_code(), reason.to_string())
-}
 
 /// Admit the browser, then run the native session on its connection.
 ///
@@ -98,7 +70,7 @@ pub(crate) async fn run(
             &first,
         )
         .await?
-        .map_err(rejected)?;
+        .map_err(Refusal::untold)?;
     }
     anyhow::ensure!(
         unadmitted.admit(),
@@ -194,15 +166,13 @@ async fn admit_session(
             .context("AuthResponse: handshake timeout")?
             .context("read AuthResponse")?;
         let auth = decode::<AuthResponse>(ty, &body).map_err(|_| {
-            refused(
-                punktfunk_core::reject::PAIR_NO_IDENTITY_CLOSE_CODE,
-                "this host requires pairing — no device signature",
-            )
+            let refused = Refusal::IdentityRequired.untold();
+            refused.because("this host requires pairing — no device signature")
         })?;
         let (key, alg) = verify(&auth, &nonce, serving)?;
         if serving.plane.pairing.refuses(Some(alg)) {
             serving.plane.pairing.note_refused(&hex::encode(key));
-            return Err(rejected(RejectReason::IdentityRequired));
+            return Err(Refusal::IdentityRequired.untold().into());
         }
         // The session is keyed by the record's name, whichever key of the device signed. A key
         // the device moved away from opens nothing; the browser pairs again.
@@ -211,7 +181,7 @@ async fn admit_session(
             .pairing
             .device_hex(&hex::encode(key), Some(alg))
         else {
-            return Err(rejected(RejectReason::IdentityRequired));
+            return Err(Refusal::IdentityRequired.untold().into());
         };
         let fp = <[u8; 32] as hex::FromHex>::from_hex(&fp_hex)
             .context("a paired device's name is not 32 hex bytes")?;
@@ -290,31 +260,27 @@ async fn pair(
     // A key this host admits nowhere is not paired: the PIN would be spent on a record that
     // opens nothing. The page is an older one.
     if serving.plane.pairing.refuses(Some(alg)) {
-        return Err(rejected(RejectReason::WireVersionMismatch));
+        return Err(Refusal::WireVersionMismatch.untold().into());
     }
     // The class picks the clock and tells the peer nothing. The charge comes before arming is
     // consulted, on every outcome: otherwise this plane answers "is pairing armed?" for free, to
     // anyone. A stranger's attempts hold only the strict clock.
     let source = via.classify(Some(conn.remote_address().ip()));
     if !serving.pairing_clocks.charge(source) {
-        return Err(refused(
-            punktfunk_core::reject::PAIR_RATE_LIMITED_CLOSE_CODE,
-            "pairing rate-limited — retry shortly",
-        ));
+        let refused = Refusal::PairingRateLimited.untold();
+        return Err(refused.because("pairing rate-limited — retry shortly"));
     }
     let client_fp = sha256(&req.device_key);
     // Anyone can name a paired browser's public key, so only a signature over this request
     // pairs its record again. An unsigned request still pairs a new browser.
     let signed = pair_signed_message(&serving.cert_hash, &req.spake_a, &req.name);
     if !req.device_sig.is_empty() && !key.verifies(&signed, &req.device_sig) {
-        return Err(refused(
-            punktfunk_core::reject::PAIR_DENIED_CLOSE_CODE,
-            "the device key's signature over the pairing request does not verify",
-        ));
+        let why = "the device key's signature over the pairing request does not verify";
+        return Err(Refusal::Denied.untold().because(why));
     }
     let pairing = &serving.plane.pairing;
     if req.device_sig.is_empty() && pairing.paired_as(&hex::encode(client_fp)).is_some() {
-        return Err(rejected(RejectReason::WireVersionMismatch));
+        return Err(Refusal::WireVersionMismatch.untold().into());
     }
     let pin = match serving
         .plane
@@ -323,24 +289,18 @@ async fn pair(
     {
         crate::native_pairing::PinAttempt::Pin(pin) => pin,
         crate::native_pairing::PinAttempt::Disarmed => {
-            return Err(refused(
-                punktfunk_core::reject::PAIR_NOT_ARMED_CLOSE_CODE,
-                "pairing is not armed — arm it in the console, then retry",
-            ))
+            let why = "pairing is not armed — arm it in the console, then retry";
+            return Err(Refusal::PairingNotArmed.untold().because(why));
         }
         crate::native_pairing::PinAttempt::BoundToOther => {
-            return Err(refused(
-                punktfunk_core::reject::PAIR_BOUND_OTHER_CLOSE_CODE,
-                "pairing is armed for a different device",
-            ))
+            let refused = Refusal::PairingBoundToOtherDevice.untold();
+            return Err(refused.because("pairing is armed for a different device"));
         }
         // Same rule as the native plane: an open window is for the device in the operator's
         // hands, so a browser knocking from the internet reads as not armed.
         crate::native_pairing::PinAttempt::UnboundForWan => {
-            return Err(refused(
-                punktfunk_core::reject::PAIR_NOT_ARMED_CLOSE_CODE,
-                "pairing is not armed for this device — arm a PIN bound to its fingerprint",
-            ))
+            let why = "pairing is not armed for this device — arm a PIN bound to its fingerprint";
+            return Err(Refusal::PairingNotArmed.untold().because(why));
         }
     };
     crate::native::pair_ceremony(
@@ -375,6 +335,7 @@ mod tests {
     use punktfunk_core::quic::v2::hello::ClientHello;
     use punktfunk_core::quic::v2::msg::V2Message;
     use punktfunk_core::quic::{Hello, Refused};
+    use punktfunk_core::reject::RejectReason;
     use rcgen::{KeyPair, PublicKeyData as _, SigningKey as _, PKCS_ECDSA_P384_SHA384};
 
     fn store(tag: &str) -> Arc<crate::native_pairing::NativePairing> {
@@ -643,7 +604,8 @@ mod tests {
             let Err(e) = admit_session(&conn, s, &via).await else {
                 panic!("refused");
             };
-            e.downcast_ref::<Refusal>().expect("a typed refusal").code
+            let refused = e.downcast_ref::<crate::native::RefusedConnect>();
+            refused.expect("a typed refusal").refusal.code()
         };
         tokio::join!(browser, host).1
     }
@@ -813,7 +775,8 @@ mod tests {
             let Err(e) = admit_session(&conn, &s, &Arc::new(Via::DIRECT)).await else {
                 panic!("a P-256 key must be refused");
             };
-            e.downcast_ref::<Refusal>().expect("a typed refusal").code
+            let refused = e.downcast_ref::<crate::native::RefusedConnect>();
+            refused.expect("a typed refusal").refusal.code()
         };
         let code = tokio::join!(browser, host).1;
         assert_eq!(code, RejectReason::IdentityRequired.close_code());

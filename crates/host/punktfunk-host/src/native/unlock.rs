@@ -10,9 +10,9 @@
 //! the page server that relays one reads what it carries: [`refuse_relayed_hello`] ends a relayed
 //! dial before the page sends the password.
 
-use super::{link, Said};
+use super::{link, refuse, Refusal, Said};
 use crate::seats::hosts::Seats;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use pf_seats::ipc::{
     ApiError, Command, CommandResult, Device, ErrorCode, KeyAlg, Proof, UnlockKey,
 };
@@ -31,19 +31,19 @@ const PROOF_WAIT: Duration = Duration::from_secs(5);
 /// A refusal's message id and its English.
 type Words = (&'static str, &'static str);
 
-const RELAYED: Words = (
+pub(super) const RELAYED: Words = (
     "close_unlock_needs_direct",
     "This profile opens only over a direct connection to the host, or in the Punktfunk app.",
 );
-const UPDATE: Words = (
+pub(super) const UPDATE: Words = (
     "close_unlock_update_app",
     "This profile needs its account password, and this version of Punktfunk can't send it. Update Punktfunk on this device.",
 );
-const UNREADABLE: Words = (
+pub(super) const UNREADABLE: Words = (
     "close_unlock_unreadable",
     "Couldn't read the password this device sent. Try again.",
 );
-const SILENT: Words = (
+pub(super) const SILENT: Words = (
     "close_unlock_silent",
     "The host couldn't reach the service that opens this profile. Try again in a moment.",
 );
@@ -108,9 +108,8 @@ fn on_own_linux_account() -> bool {
 /// reads the stream and could take over the unlocked session.
 async fn refuse_relayed_browser(conn: &link::SessionLink) -> Result<()> {
     if conn.is_web() && conn.via().relay.is_relayed() {
-        let reason = RejectReason::SeatUnavailable;
-        conn.refuse_said(reason.close_code(), &said(RELAYED)).await;
-        bail!("a relayed browser asked for a person's own account");
+        let refused = refuse(conn, Refusal::UnlockNeedsDirect).await;
+        return Err(refused.because("a relayed browser asked for a person's own account"));
     }
     Ok(())
 }
@@ -137,12 +136,11 @@ pub(crate) async fn refuse_relayed_hello(
     if !conn.is_web() || !conn.via().relay.is_relayed() {
         return Ok(());
     }
-    let Some(words) = relayed_refusal(first, profiles).await else {
+    let Some(refusal) = relayed_refusal(first, profiles).await else {
         return Ok(());
     };
-    let reason = RejectReason::SeatUnavailable;
-    conn.refuse_said(reason.close_code(), &said(words)).await;
-    bail!("a relayed browser's hello could bring an account password")
+    let why = "a relayed browser's hello could bring an account password";
+    Err(refuse(conn, refusal).await.because(why))
 }
 
 /// Why `first`, a relayed browser's hello, is refused before the challenge, `None` when it isn't.
@@ -154,9 +152,9 @@ pub(crate) async fn refuse_relayed_hello(
 async fn relayed_refusal(
     first: &ClientHello,
     profiles: &crate::profiles::Profiles,
-) -> Option<Words> {
+) -> Option<Refusal> {
     if on_own_linux_account() {
-        return Some(RELAYED);
+        return Some(Refusal::UnlockNeedsDirect);
     }
     let unsure = first.unlock_follows();
     let picked = first
@@ -164,7 +162,7 @@ async fn relayed_refusal(
         .as_deref()
         .map(|id| profiles.pick(None, Some(id)));
     let Some(Ok(profile)) = picked else {
-        return unsure.then_some(RELAYED);
+        return unsure.then_some(Refusal::UnlockNeedsDirect);
     };
     let account = profile.os_account;
     if crate::seats::placement::here(&account) {
@@ -177,9 +175,12 @@ async fn relayed_refusal(
         .unwrap_or_default();
     let row = snap.row_of(&account)?;
     match snap.seat(row) {
-        Some((seat, _)) => seat.kind.starts_on_proof().then_some(RELAYED),
+        Some((seat, _)) => seat
+            .kind
+            .starts_on_proof()
+            .then_some(Refusal::UnlockNeedsDirect),
         // Windows has no Linux account to protect, whatever its supervisor lists.
-        None => (unsure && !cfg!(windows)).then_some(SILENT),
+        None => (unsure && !cfg!(windows)).then_some(Refusal::UnlockSilent),
     }
 }
 
@@ -208,8 +209,8 @@ pub(super) async fn unlock(
 ) -> Result<(Seat, Claim, bool)> {
     refuse_relayed_browser(conn).await?;
     let Some(device) = device else {
-        super::close_rejected(conn, RejectReason::IdentityRequired).await;
-        bail!("an anonymous client asked for a person's own account");
+        let refused = refuse(conn, Refusal::IdentityRequired).await;
+        return Err(refused.because("an anonymous client asked for a person's own account"));
     };
     let offered = first.features.has(FEATURE_PROFILE_UNLOCK);
     let proof = if first.unlock_follows() {
@@ -222,9 +223,12 @@ pub(super) async fn unlock(
         {
             Some(proof) => proof,
             None => {
-                let (reason, words) = locked(offered, said(UNREADABLE));
-                conn.refuse_said(reason.close_code(), &words).await;
-                bail!("the profile unlock the hello announced didn't arrive whole");
+                let refusal = match offered {
+                    true => Refusal::UnlockUnreadable,
+                    false => Refusal::UnlockUpdateApp,
+                };
+                let why = "the profile unlock the hello announced didn't arrive whole";
+                return Err(refuse(conn, refusal).await.because(why));
             }
         }
     } else {
@@ -256,9 +260,8 @@ pub(super) async fn unlock(
     };
     let code = code_of(&error);
     tracing::info!(seat = %row.id, outcome = %code, "profile unlock answered");
-    let (reason, words) = refusal(&error, offered);
-    conn.refuse_said(reason.close_code(), &words).await;
-    bail!("profile unlock refused: {code}")
+    let refused = refuse(conn, Refusal::UnlockAnswer(error, offered)).await;
+    Err(refused.because(format!("profile unlock refused: {code}")))
 }
 
 type Unlocking = tokio::task::JoinHandle<(Claim, Result<CommandResult, ApiError>)>;
@@ -339,7 +342,7 @@ fn locked(offered: bool, words: Said) -> (RejectReason, Said) {
 /// ([`PROOF_CODES`]), else the supervisor's sentence. A supervisor that didn't answer, or a seat
 /// that didn't start, is `SeatUnavailable` with a plain sentence: the supervisor's other messages
 /// are the operator's.
-fn refusal(error: &ApiError, offered: bool) -> (RejectReason, Said) {
+pub(super) fn refusal(error: &ApiError, offered: bool) -> (RejectReason, Said) {
     let backend = |sentence: &str| Said {
         text: sentence.to_string(),
         id: error

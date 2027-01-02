@@ -7,10 +7,10 @@
 //! the profile's message; the box's own host checks it. A refusal never tells a device that may
 //! not see the profile whether it has a PIN, and nothing logged or answered holds the PIN.
 
-use super::{link, Said, SessionHost};
+use super::{link, Refusal, RefusedConnect, Said, SessionHost};
 use crate::profiles::locks::{PinAnswer, Presence};
 use crate::profiles::{Opens, Resolved};
-use anyhow::{bail, Result};
+use anyhow::Result;
 use pf_seats::ipc::{KeyAlg, UnlockKey};
 use punktfunk_core::quic::v2::hello::ClientHello;
 use punktfunk_core::quic::v2::msg::{self as v2msg, ProfileUnlock};
@@ -24,24 +24,24 @@ const PROOF_WAIT: Duration = Duration::from_secs(5);
 /// A refusal's message id and its English.
 type Words = (&'static str, &'static str);
 
-const NOT_ALLOWED: Words = (
+pub(super) const NOT_ALLOWED: Words = (
     "close_lock_not_allowed",
     "This device can't open this profile. Ask the host's owner to add it.",
 );
-const PIN_UPDATE: Words = (
+pub(super) const PIN_UPDATE: Words = (
     "close_lock_pin_update",
     "This profile needs a PIN, and this version of Punktfunk can't send one. Update Punktfunk on this device.",
 );
-const PIN_WRONG: Words = ("close_lock_pin_wrong", "That isn't this profile's PIN.");
-const PIN_UNREADABLE: Words = (
+pub(super) const PIN_WRONG: Words = ("close_lock_pin_wrong", "That isn't this profile's PIN.");
+pub(super) const PIN_UNREADABLE: Words = (
     "close_lock_pin_unreadable",
     "Couldn't read the PIN this device sent. Try again.",
 );
-const FULL: Words = (
+pub(super) const FULL: Words = (
     "close_lock_full",
     "This profile has all the devices it can take. Ask the host's owner to sign one out.",
 );
-const NOT_SAVED: Words = (
+pub(super) const NOT_SAVED: Words = (
     "close_lock_not_saved",
     "Couldn't sign this device in to this profile. Try again in a moment.",
 );
@@ -49,14 +49,10 @@ pub(super) const SIGNED_OUT: Words = (
     "close_lock_signed_out",
     "This device was signed out of this profile.",
 );
-const KEY_FAILED: Words = (
+pub(super) const KEY_FAILED: Words = (
     "close_lock_key_failed",
     "Couldn't confirm it's you on this device. Type this profile's PIN.",
 );
-
-fn said((id, text): Words) -> Said {
-    Said::new(id, text)
-}
 
 /// Whether device `fp` may open `resolved` here, with the PIN or key proof the hello announced
 /// when it needs one: its hold on the profile's list when it is on one, and `true` when that
@@ -77,20 +73,23 @@ pub(super) async fn admit(
         (Opens::Yes, fp) => return Ok((fp.and_then(|fp| Presence::join(profiles, id, fp)), false)),
         (Opens::Pin | Opens::Key, Some(fp)) => fp,
         _ => {
-            refuse(conn, RejectReason::SeatUnavailable, said(NOT_ALLOWED)).await;
-            bail!("profile {id} is locked to other devices")
+            let refused = refuse(conn, Refusal::LockNotAllowed).await;
+            return Err(refused.because(format!("profile {id} is locked to other devices")));
         }
     };
     let offered = first.features.has(FEATURE_PROFILE_UNLOCK);
     if !offered || !first.unlock_follows() {
-        let (reason, words) = locked(offered, Said::default());
-        refuse(conn, reason, words).await;
-        bail!("profile {id} needs its PIN")
+        let refusal = match offered {
+            true => Refusal::LockPinNeeded,
+            false => Refusal::LockPinUpdate,
+        };
+        let refused = refuse(conn, refusal).await;
+        return Err(refused.because(format!("profile {id} needs its PIN")));
     }
     let deadline = tokio::time::Instant::now() + PROOF_WAIT;
     let Ok(unlock) = recv.read_profile_unlock(deadline).await else {
-        refuse(conn, RejectReason::ProfileLocked, said(PIN_UNREADABLE)).await;
-        bail!("the PIN the hello announced didn't arrive whole")
+        let refused = refuse(conn, Refusal::LockPinUnreadable).await;
+        return Err(refused.because("the PIN the hello announced didn't arrive whole"));
     };
     // The check is slow by design: the client hears the host is still deciding.
     let pending = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
@@ -111,20 +110,18 @@ pub(super) async fn admit(
     // A device the list holds a key for, on a profile with no PIN to fall back on.
     let holder = profiles.lock_holder(id);
     let key_only = opens == Opens::Key && profiles.locks().get(&holder).pin.is_none();
-    let (reason, words) = match answer {
+    let refusal = match answer {
         PinAnswer::Opened => return Ok((Presence::join(profiles, id, fp), true)),
-        PinAnswer::NoPin | PinAnswer::KeyFailed if key_only => {
-            (RejectReason::SeatUnavailable, said(NOT_ALLOWED))
-        }
-        PinAnswer::Wrong => (RejectReason::ProfileLocked, said(PIN_WRONG)),
-        PinAnswer::Wait(wait) => (RejectReason::ProfileLocked, wait_words(wait)),
-        PinAnswer::NoPin => (RejectReason::ProfileLocked, Said::default()),
-        PinAnswer::KeyFailed => (RejectReason::ProfileLocked, said(KEY_FAILED)),
-        PinAnswer::Full => (RejectReason::ProfileLocked, said(FULL)),
-        PinAnswer::NotSaved => (RejectReason::SeatUnavailable, said(NOT_SAVED)),
+        PinAnswer::NoPin | PinAnswer::KeyFailed if key_only => Refusal::LockNotAllowed,
+        PinAnswer::Wrong => Refusal::LockPinWrong,
+        PinAnswer::Wait(wait) => Refusal::LockPinWait(wait),
+        PinAnswer::NoPin => Refusal::LockPinNeeded,
+        PinAnswer::KeyFailed => Refusal::LockKeyFailed,
+        PinAnswer::Full => Refusal::LockFull,
+        PinAnswer::NotSaved => Refusal::LockNotSaved,
     };
-    refuse(conn, reason, words).await;
-    bail!("profile {id}'s unlock didn't open it: {answer:?}")
+    let why = format!("profile {id}'s unlock didn't open it: {answer:?}");
+    Err(refuse(conn, refusal).await.because(why))
 }
 
 /// `unlock` for `id`'s lock ([`crate::profiles::Profiles::lock_holder`]): kind 1 its secret as
@@ -164,7 +161,7 @@ fn enrolled(unlock: &ProfileUnlock) -> Option<UnlockKey> {
 
 /// The refusal for wrong PINs that lasts `wait`: seconds under a minute, minutes up to two
 /// hours, else hours, each rounded up. A wait grows to a day ([`pf_seats::profile_locks::PIN_WINDOW_MAX`]).
-fn wait_words(wait: Duration) -> Said {
+pub(super) fn wait_words(wait: Duration) -> Said {
     let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
     let (id, count, unit) = if seconds < 60 {
         ("close_lock_pin_wait_seconds", seconds.max(1), "second")
@@ -182,19 +179,11 @@ fn wait_words(wait: Duration) -> Said {
     Said::new(id, &text).param("count", count)
 }
 
-/// A refusal at the prompt: `ProfileLocked` with `words`, none to show the prompt, for a client
-/// that offered the unlock; the update sentence for one that can't send it.
-fn locked(offered: bool, words: Said) -> (RejectReason, Said) {
-    if offered {
-        (RejectReason::ProfileLocked, words)
-    } else {
-        (RejectReason::SeatUnavailable, said(PIN_UPDATE))
-    }
-}
-
-async fn refuse(conn: &link::SessionLink, reason: RejectReason, words: Said) {
-    tracing::info!(reason = %reason, said = %words.id, "locked profile refused");
-    conn.refuse_said(reason.close_code(), &words).await;
+/// [`super::refuse`], with the refusal in the host's log.
+async fn refuse(conn: &link::SessionLink, refusal: Refusal) -> RefusedConnect {
+    let reason = RejectReason::from_close_code(refusal.code()).map(tracing::field::display);
+    tracing::info!(reason, said = %refusal.said().id, "locked profile refused");
+    super::refuse(conn, refusal).await
 }
 
 /// Whether device `fp` still opens profile `id`: a sign-out, a lock or a PIN's day ending

@@ -19,7 +19,7 @@
 use super::audio::{audio_thread, PlaneArgs};
 use super::input::{self, ClientInput};
 use super::scope::SIDE_THREAD_JOIN_GRACE;
-use super::{handshake, link, Admitted, Said, Served, SessionHost, SessionScope};
+use super::{handshake, link, refuse, Admitted, Refusal, Served, SessionHost, SessionScope};
 use crate::events::SessionEndReason;
 use crate::lifecycle::{Lifecycle, Phase};
 use crate::session_status::{is_client, pads, session_client_label};
@@ -29,10 +29,6 @@ use punktfunk_core::quic::v2::{io as v2io, msg as v2msg, registry};
 use punktfunk_core::quic::{AccessUpdate, ClockEcho, ClockProbe, Welcome, GRANT_GAMEPAD};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
-
-/// What a device without the gamepad grant reads.
-const NOT_ALLOWED: &str = "This device isn't allowed to send a controller to this host. The \
-     host's owner can allow it on the Devices page of the host's web console.";
 
 /// How long a new pad session waits for the same device's earlier one to let its pads go. The
 /// earlier one joins its input thread within the scope's own bound, which is longer; past this
@@ -159,10 +155,8 @@ pub(super) async fn run(
     };
     who.grants &= GRANT_GAMEPAD;
     if who.grants == 0 {
-        let code = punktfunk_core::reject::RejectReason::Denied.close_code();
-        let said = Said::new("close_pad_not_allowed", NOT_ALLOWED);
-        conn.refuse_said(code, &said).await;
-        anyhow::bail!("a device without the gamepad grant asked for a pad session");
+        let refused = refuse(&conn, Refusal::PadNotAllowed).await;
+        return Err(refused.because("a device without the gamepad grant asked for a pad session"));
     }
     if let Some(fp) = &who.fp_hex {
         take_over(fp).await;

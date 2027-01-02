@@ -928,21 +928,14 @@ pub(super) async fn negotiate(
     {
         // Out of the table first, as `admit_mode`'s refusal.
         drop(reservation);
-        let said = super::Said::new(
-            "close_join_needs_hdr",
-            crate::vdisplay::admission::JOIN_NEEDS_HDR,
-        );
-        n.conn.refuse_said(REJECT_BUSY_CODE, &said).await;
-        anyhow::bail!("join refused: the shared display is HDR and this session can't be");
+        let why = "join refused: the shared display is HDR and this session can't be";
+        return Err(refuse(n.conn, Refusal::JoinNeedsHdr).await.because(why));
     }
     let resolved = (bit_depth, session_hdr, chroma);
     if let Some(Err(gap)) = facts.joined_format(codec, &encoder, resolved) {
         drop(reservation);
-        let (id, text) = gap.said();
-        n.conn
-            .refuse_said(REJECT_BUSY_CODE, &super::Said::new(id, text))
-            .await;
-        anyhow::bail!("join refused: this session can't take the shared capture's {gap:?}");
+        let why = format!("join refused: this session can't take the shared capture's {gap:?}");
+        return Err(refuse(n.conn, Refusal::JoinFormat(gap)).await.because(why));
     }
 
     // After depth + chroma: PyroWave Automatic is a ~bpp pin that scales with both, at the
@@ -1826,7 +1819,10 @@ async fn open_vr(
     let opened = tokio::task::block_in_place(|| host.open(headset, mode, clock, holder));
     let opened = match opened {
         // Another ask took the slot first.
-        Err(e) if e.is::<super::stream::vr::VrHeld>() => return Err(refuse_vr_busy(n).await),
+        Err(e) if e.is::<super::stream::vr::VrHeld>() => {
+            let refused = refuse(n.conn, Refusal::Busy).await;
+            return Err(refused.because(super::stream::vr::VrHeld));
+        }
         opened => opened?,
     };
     let Some(opened) = opened else {
@@ -1862,21 +1858,13 @@ async fn admit_vr(
             ?conflict,
             "vr asked while another client's vr session is live: busy"
         );
-        return Err(refuse_vr_busy(n).await);
+        let refused = refuse(n.conn, Refusal::Busy).await;
+        return Err(refused.because(super::stream::vr::VrHeld));
     }
     tracing::info!("mode-conflict: STEAL — preempting the live vr session");
     crate::session_status::taken(std::slice::from_ref(&live), fp.as_deref());
     host.steal(&live);
     Ok(())
-}
-
-/// Refuse this VR connect as busy, with the words: the driver's slot is another session's.
-async fn refuse_vr_busy(n: &Negotiation<'_>) -> anyhow::Error {
-    let busy = punktfunk_core::reject::RejectReason::Busy.message_id();
-    n.conn
-        .refuse_said(REJECT_BUSY_CODE, &super::Said::new(&busy, ""))
-        .await;
-    anyhow::Error::new(super::stream::vr::VrHeld)
 }
 
 /// Mode-conflict before Welcome, once [`preempt_own`] ran: join, steal or refuse a live session;
@@ -1965,14 +1953,9 @@ async fn admit_mode(
         Admission::Reject(reason) => {
             tracing::warn!("mode-conflict: REJECT — {reason}");
             // Out of the table before the refusal goes out, so a connect behind this one is
-            // not refused by it. BUSY with no reason bytes: the client reads `ApplicationClosed`
-            // and words `reject_busy`; the live mode stays in the log.
+            // not refused by it. The live mode stays in the log.
             drop(reservation);
-            let busy = punktfunk_core::reject::RejectReason::Busy.message_id();
-            n.conn
-                .refuse_said(REJECT_BUSY_CODE, &super::Said::new(&busy, ""))
-                .await;
-            anyhow::bail!("{reason}");
+            return Err(refuse(n.conn, Refusal::Busy).await.because(reason));
         }
     };
     Ok((joined, reservation))

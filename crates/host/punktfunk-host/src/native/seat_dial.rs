@@ -165,8 +165,19 @@ pub(crate) async fn place_profile(
             if let Some(claim) = claim {
                 unlock::watch_left(seats, claim, false);
             }
-            close_rejected(conn, reason).await;
-            anyhow::bail!("seat refused: {reason}");
+            use punktfunk_core::reject::RejectReason;
+            let refusal = match reason {
+                RejectReason::NoSeat => Refusal::NoSeat,
+                RejectReason::SeatOccupied => Refusal::SeatOccupied,
+                RejectReason::SeatUnavailable => Refusal::SeatUnavailable,
+                // Any other reason panics a debug build. A release build sends seat unavailable.
+                other => {
+                    debug_assert!(false, "placement refused with {other:?}");
+                    Refusal::SeatUnavailable
+                }
+            };
+            let why = format!("seat refused: {reason}");
+            return Err(refuse(conn, refusal).await.because(why));
         }
     }
 }
@@ -397,8 +408,8 @@ async fn restart_for_dial(
         }
     };
     if let Err(error) = restarted {
-        close_rejected(conn, punktfunk_core::reject::RejectReason::SeatUnavailable).await;
-        anyhow::bail!("the seat's silent host did not restart: {}", error.message);
+        let why = format!("the seat's silent host did not restart: {}", error.message);
+        return Err(refuse(conn, Refusal::SeatUnavailable).await.because(why));
     }
     let (seat, answers) = (seat.clone(), crate::seats::occupants);
     let (wait, ask, tell) = (RESTARTED_WAIT, SEAT_ASK_EVERY, PENDING_EVERY);

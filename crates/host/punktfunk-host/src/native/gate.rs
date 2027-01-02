@@ -3,15 +3,10 @@
 
 use super::*;
 
-/// Close as pairing not armed, in `said`'s words. A client too old to read them words the code.
-pub(super) async fn refuse_not_armed(conn: &link::SessionLink, said: Said) {
-    let code = punktfunk_core::reject::RejectReason::PairingNotArmed.close_code();
-    conn.refuse_said(code, &said).await;
-}
-
-/// Lists a device that asks for access from the internet, and says what it is told. Nobody can
-/// approve such a request, so it gets no wait: the console makes a PIN for the listed device.
-/// `None` for a device on the LAN, and on a seat, which lists nobody.
+/// Lists a device that asks for access from the internet, and says what it is told
+/// ([`Refusal::InternetListed`]). Nobody can approve such a request, so it gets no wait: the
+/// console makes a PIN for the listed device. `None` for a device on the LAN, and on a seat,
+/// which lists nobody.
 pub(super) fn list_internet_request(
     np: &NativePairing,
     label: &str,
@@ -24,20 +19,7 @@ pub(super) fn list_internet_request(
         return None;
     }
     np.note_pending(label, fp_hex, Some(peer), &Via::DIRECT, profile);
-    Some(Said::new(
-        "close_internet_listed",
-        "The host now lists this device. Get a PIN for it from the host's Devices page, then pair \
-         with that PIN.",
-    ))
-}
-
-/// A device on the internet tried a PIN that was not made for it.
-fn internet_pin() -> Said {
-    Said::new(
-        "close_internet_pin",
-        "Over the internet, this host only takes a PIN made for this device. Open the host's link \
-         on this device and request access first.",
-    )
+    Some(Refusal::InternetListed.said())
 }
 
 /// Park an unpaired knock for console Approve. QUIC keep-alive (under the idle timeout,
@@ -50,7 +32,7 @@ pub(super) const PENDING_EVERY: std::time::Duration = std::time::Duration::from_
 
 /// [`wait_for_approval`], then a session slot like any fresh client's (waits if busy).
 ///
-/// `Ok(Ok(_))` is an admission with its slot. `Ok(Err(reason))` is the refusal to send.
+/// `Ok(Ok(_))` is an admission with its slot. `Ok(Err(refusal))` is the refusal to send.
 /// `Err` means the client left before a decision.
 pub(crate) async fn park_knock(
     conn: &link::SessionLink,
@@ -60,9 +42,9 @@ pub(crate) async fn park_knock(
     fp_hex: &str,
     first: &ClientHello,
     sem: &Arc<tokio::sync::Semaphore>,
-) -> Result<Result<tokio::sync::OwnedSemaphorePermit, punktfunk_core::reject::RejectReason>> {
-    if let Err(reason) = wait_for_approval(conn, send, np, label, fp_hex, first).await? {
-        return Ok(Err(reason));
+) -> Result<Result<tokio::sync::OwnedSemaphorePermit, Refusal>> {
+    if let Err(refusal) = wait_for_approval(conn, send, np, label, fp_hex, first).await? {
+        return Ok(Err(refusal));
     }
     Ok(Ok(slot_while_connected(conn, sem).await?))
 }
@@ -89,7 +71,7 @@ pub(super) const TRUST_COPY_WAIT: std::time::Duration = std::time::Duration::fro
 /// parks nothing: it admits a device once the box's pairing reaches it, within
 /// [`TRUST_COPY_WAIT`], and refuses one the box never paired.
 ///
-/// `Ok(Ok(()))` is an admission. `Ok(Err(reason))` is the refusal to send. `Err` means the
+/// `Ok(Ok(()))` is an admission. `Ok(Err(refusal))` is the refusal to send. `Err` means the
 /// client left before a decision.
 pub(crate) async fn wait_for_approval(
     conn: &link::SessionLink,
@@ -98,8 +80,7 @@ pub(crate) async fn wait_for_approval(
     label: &str,
     fp_hex: &str,
     first: &ClientHello,
-) -> Result<Result<(), punktfunk_core::reject::RejectReason>> {
-    use punktfunk_core::reject::RejectReason;
+) -> Result<Result<(), Refusal>> {
     if np.pairing_refused() {
         if np.admits_within(fp_hex, TRUST_COPY_WAIT).await {
             tracing::info!(name = %label, fingerprint = %fp_hex,
@@ -108,7 +89,7 @@ pub(crate) async fn wait_for_approval(
         }
         tracing::info!(name = %label, fingerprint = %fp_hex,
             "unpaired device knocked on a seat — it pairs with the box");
-        return Ok(Err(RejectReason::PairingNotArmed));
+        return Ok(Err(Refusal::PairingNotArmed));
     }
     tracing::info!(name = %label, fingerprint = %fp_hex,
         "unpaired device knocked — parking connection for delegated approval in the console");
@@ -145,19 +126,19 @@ pub(crate) async fn wait_for_approval(
             }
         }
     };
-    let reason = match decision {
+    let refusal = match decision {
         PairingDecision::Approved => {
             tracing::info!(name = %label, fingerprint = %fp_hex,
                 "device approved in console — admitting session (no reconnect)");
             return Ok(Ok(()));
         }
-        PairingDecision::Denied => RejectReason::Denied,
+        PairingDecision::Denied => Refusal::Denied,
         // The device can knock again.
-        PairingDecision::TimedOut => RejectReason::ApprovalTimeout,
+        PairingDecision::TimedOut => Refusal::ApprovalTimeout,
         // Only the newest connection from a device is admitted on approval.
-        PairingDecision::Superseded => RejectReason::Superseded,
+        PairingDecision::Superseded => Refusal::Superseded,
     };
-    Ok(Err(reason))
+    Ok(Err(refusal))
 }
 
 /// A `PairRequest` on `conn`, answered by the address it came from. Pairing is its own
@@ -197,8 +178,8 @@ where
     // Fingerprint-bound PIN window: only this device may consume (or burn) it. Pairing binds the
     // certificate presented: a new record's name, or the pin of the record it pairs again.
     let Some(client_fp) = conn.presented_fingerprint() else {
-        close_rejected(conn, punktfunk_core::reject::RejectReason::IdentityRequired).await;
-        anyhow::bail!("pairing requires the client to present a certificate");
+        let refused = refuse(conn, Refusal::IdentityRequired).await;
+        return Err(refused.because("pairing requires the client to present a certificate"));
     };
     let client_fp_hex = hex::encode(client_fp);
     // The class is free to compute and tells the peer nothing, so it picks the clock. The charge
@@ -206,12 +187,8 @@ where
     // oracle. A spam of strict attempts holds only the strict clock.
     let source = crate::native_pairing::classify_source(Some(peer.ip()));
     if !pairing_clocks.charge(source) {
-        close_rejected(
-            conn,
-            punktfunk_core::reject::RejectReason::PairingRateLimited,
-        )
-        .await;
-        anyhow::bail!("pairing rate-limited — retry shortly");
+        let refused = refuse(conn, Refusal::PairingRateLimited).await;
+        return Err(refused.because("pairing rate-limited — retry shortly"));
     }
     // Live PIN per attempt so a lapsed window no longer pairs; honor fingerprint binding
     // and the address the knock came from.
@@ -219,33 +196,29 @@ where
         crate::native_pairing::PinAttempt::Pin(pin) => pin,
         crate::native_pairing::PinAttempt::Disarmed => {
             // The same words as `UnboundForWan`: a stranger must not learn whether a window is open.
-            if source == crate::native_pairing::KnockSource::Wan {
-                refuse_not_armed(conn, internet_pin()).await;
-            } else {
-                close_rejected(conn, punktfunk_core::reject::RejectReason::PairingNotArmed).await;
-            }
-            anyhow::bail!("pairing not armed (arm it in the console or with `ctl pair arm`)")
+            let refusal = match source {
+                crate::native_pairing::KnockSource::Wan => Refusal::InternetPin,
+                crate::native_pairing::KnockSource::Lan => Refusal::PairingNotArmed,
+            };
+            let why = "pairing not armed (arm it in the console or with `ctl pair arm`)";
+            return Err(refuse(conn, refusal).await.because(why));
         }
         // Armed for a different device: reject without the ceremony so this does not burn the window.
         crate::native_pairing::PinAttempt::BoundToOther => {
-            close_rejected(
-                conn,
-                punktfunk_core::reject::RejectReason::PairingBoundToOtherDevice,
-            )
-            .await;
-            anyhow::bail!(
-                "pairing is armed for a different device — this attempt does not consume the window"
-            )
+            let refused = refuse(conn, Refusal::PairingBoundToOtherDevice).await;
+            return Err(refused.because(
+                "pairing is armed for a different device — this attempt does not consume the window",
+            ));
         }
         // An open window is for the device in the operator's hands. This one is on the
         // internet, so it reads as not armed and the window survives for its owner.
         crate::native_pairing::PinAttempt::UnboundForWan => {
-            refuse_not_armed(conn, internet_pin()).await;
-            anyhow::bail!(
+            let refused = refuse(conn, Refusal::InternetPin).await;
+            return Err(refused.because(format!(
                 "a PIN for any device is refused from the internet — open this host's link on the \
                  device ({client_fp_hex}), request access there, then click Pair with PIN on its \
                  row on the console's Devices page"
-            )
+            )));
         }
     };
     pair_ceremony(conn, wire, req, &client_fp, host, np, &pin)
@@ -296,7 +269,6 @@ pub(super) async fn serve_pkf1(
             return;
         }
     }
-    let reason = punktfunk_core::reject::RejectReason::WireVersionMismatch;
-    conn.close(reason.close_code().into(), reason.to_string().as_bytes());
+    refuse_quic(&conn, &Refusal::WireVersionMismatch).await;
     tracing::info!(%peer, "punktfunk/1 client refused — it needs an update");
 }

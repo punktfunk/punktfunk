@@ -1,7 +1,7 @@
 //! Per-session access: the expiry clock, the T−5 m / T−1 m warnings, and the pairing watch that
 //! re-points the live grant mask or closes the session.
 
-use super::{close_rejected, link};
+use super::{link, refuse, Refusal};
 use punktfunk_core::quic::{AccessUpdate, GRANT_CLIPBOARD};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -107,7 +107,7 @@ pub(super) async fn access_lifecycle(
             );
             crate::events::emit(crate::events::EventKind::AccessExpired { device });
             life.end(operator);
-            close_rejected(&conn, punktfunk_core::reject::RejectReason::AccessExpired).await;
+            refuse(&conn, Refusal::AccessExpired).await;
             return;
         }
         if let Some(d) = access.deadline_unix {
@@ -138,7 +138,7 @@ pub(super) async fn access_lifecycle(
                         "device unpaired — closing its live session"
                     );
                     life.end(operator);
-                    close_rejected(&conn, punktfunk_core::reject::RejectReason::AccessExpired).await;
+                    refuse(&conn, Refusal::AccessExpired).await;
                     return;
                 }
                 // Live mask updates now; the datagram filter reads it on the next event, and the
@@ -166,16 +166,15 @@ pub(super) async fn access_lifecycle(
             changed = power_rx.changed() => {
                 if changed.is_ok() && *power_rx.borrow_and_update() {
                     #[cfg(target_os = "linux")]
-                    if let Some(words) = crate::hostsys::desk_lock::signed_in().await {
+                    if let Some(refusal) = crate::hostsys::desk_lock::signed_in().await {
                         // No input gets through while the words are on their way.
                         controls.grants.store(0, Ordering::Relaxed);
-                        let reason = punktfunk_core::reject::RejectReason::SeatUnavailable;
-                        conn.refuse_said(reason.close_code(), &words).await;
+                        refuse(&conn, refusal).await;
                         life.end(operator);
                         return;
                     }
                     life.end(operator);
-                    close_rejected(&conn, punktfunk_core::reject::RejectReason::HostPower).await;
+                    refuse(&conn, Refusal::HostPower).await;
                     return;
                 }
             }

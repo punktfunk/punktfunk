@@ -53,14 +53,13 @@ pub(super) async fn admit_here(
     {
         Ok(r) => r,
         Err(e) => {
-            use punktfunk_core::reject::RejectReason;
-            let reason = match e {
+            let refusal = match e {
                 crate::profiles::ProfileError::Unknown
-                | crate::profiles::ProfileError::NotThisSeat => RejectReason::ProfileUnknown,
-                crate::profiles::ProfileError::SessionUnavailable => RejectReason::SeatUnavailable,
+                | crate::profiles::ProfileError::NotThisSeat => Refusal::ProfileUnknown,
+                crate::profiles::ProfileError::SessionUnavailable => Refusal::SeatUnavailable,
             };
-            close_rejected(conn, reason).await;
-            anyhow::bail!("profile refused: {e:?}");
+            let why = format!("profile refused: {e:?}");
+            return Err(refuse(conn, refusal).await.because(why));
         }
     };
     admission.mark("profile");
@@ -151,8 +150,8 @@ async fn admit(
             }
             // Expired between the pairing gate and here: typed expiry, not a setup error.
             None if host.opts.require_pairing => {
-                close_rejected(conn, punktfunk_core::reject::RejectReason::AccessExpired).await;
-                anyhow::bail!("access expired between admission and session setup");
+                let refused = refuse(conn, Refusal::AccessExpired).await;
+                return Err(refused.because("access expired between admission and session setup"));
             }
             // `--open`: unpaired / expired identities keep full control.
             None => (GRANT_ALL, None, None),
@@ -169,12 +168,8 @@ async fn admit(
         host.np.note_session(fp_hex, platform);
     }
     if grants & GRANT_LAUNCH == 0 && first.hello.launch.is_some() {
-        close_rejected(
-            conn,
-            punktfunk_core::reject::RejectReason::LaunchNotPermitted,
-        )
-        .await;
-        anyhow::bail!("client requested a library launch without the LAUNCH grant");
+        let why = "client requested a library launch without the LAUNCH grant";
+        return Err(refuse(conn, Refusal::LaunchNotPermitted).await.because(why));
     }
     Ok(Admission {
         grants,

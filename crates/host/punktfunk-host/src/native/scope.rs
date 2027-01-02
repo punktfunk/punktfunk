@@ -17,7 +17,7 @@
 //! A scope dropped before [`Phase::Done`] (a panic, a cancelled session) ends `host_error`,
 //! closes `1 "error"` and runs 3–7 off the dropping task.
 
-use super::{link, planes::SessionPlanes};
+use super::{link, planes::SessionPlanes, refuse, Refusal};
 use crate::compositor_route::GamescopeHold;
 use crate::events::SessionEndReason;
 use crate::lifecycle::{Lifecycle, Phase};
@@ -129,9 +129,8 @@ impl SessionScope {
             e.downcast_ref::<super::stream::vr::VrRefusal>()
                 .filter(|_| !refused_by_plane)
         });
-        if let Some(refusal) = vr_end {
-            let code = punktfunk_core::reject::SETUP_FAILED_CLOSE_CODE;
-            self.conn.refuse_said(code, &refusal.words()).await;
+        if let Some(vr) = vr_end {
+            refuse(&self.conn, Refusal::SetupFailed(vr.words())).await;
         } else if !refused_by_plane {
             self.conn
                 .close(if ok { 0 } else { 1 }, if ok { b"done" } else { b"error" });

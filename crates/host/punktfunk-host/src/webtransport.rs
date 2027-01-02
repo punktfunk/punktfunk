@@ -776,18 +776,25 @@ async fn session(
             // The typed close the native plane would send, and the same code and sentence on a
             // stream first: WebKit hands a page nothing about an application close, so the
             // stream is the only way a Safari user reads why.
-            let code = e
-                .downcast_ref::<session::Refusal>()
-                .map_or(punktfunk_core::reject::SETUP_FAILED_CLOSE_CODE, |r| r.code);
+            let refusal = e
+                .downcast_ref::<crate::native::RefusedConnect>()
+                .filter(|refused| !refused.told)
+                .map(|refused| &refused.refusal);
             let detail = format!("{e:#}");
-            // A browser renders this text: the user sentence, or none and the refusal's own
-            // message. The chain stays in the log.
-            let said = crate::native::setup_failed_sentence(&e).unwrap_or_else(|| {
-                let id = punktfunk_core::reject::RejectReason::from_close_code(code)
-                    .map(|r| r.message_id())
-                    .unwrap_or_default();
-                crate::native::Said::new(&id, "")
-            });
+            // The chain stays in the log. A page words a message that comes with no English.
+            let (code, said) = match refusal {
+                Some(refusal) => {
+                    let mut said = refusal.said();
+                    said.text.clear();
+                    (refusal.code(), said)
+                }
+                None => {
+                    let failed = punktfunk_core::reject::RejectReason::SetupFailed;
+                    let said = crate::native::setup_failed_sentence(&e)
+                        .unwrap_or_else(|| crate::native::Said::new(&failed.message_id(), ""));
+                    (failed.close_code(), said)
+                }
+            };
             let refused = said.refused(code);
             let reason = refused.reason.clone();
             refuse(&connection, refused).await;

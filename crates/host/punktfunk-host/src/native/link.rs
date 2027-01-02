@@ -12,7 +12,6 @@
 //! `wtransport` hands out the `quinn::Connection` underneath ([`SessionLink::quic`]), so they
 //! have one answer for both.
 
-pub(crate) use super::refusal::refuse_native;
 use punktfunk_core::quic::v2::clock::SessionClock;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -362,25 +361,6 @@ impl SessionLink {
 
     pub(crate) fn close(&self, code: u32, reason: &[u8]) {
         self.quic().close(code.into(), reason);
-    }
-
-    /// Close with a typed code and its reason. A browser is never shown a close reason, so it
-    /// gets the same code and text on a stream first.
-    pub(crate) async fn refuse(&self, code: u32, reason: &str) {
-        self.refuse_said(code, &super::Said::new("", reason)).await;
-    }
-
-    /// [`Self::refuse`] with words a client also reads by their message id, from a `Refused`
-    /// frame sent before the close. A browser always gets one. A native client gets one when
-    /// the words say more than the code ([`super::Said::says_more`]).
-    pub(crate) async fn refuse_said(&self, code: u32, said: &super::Said) {
-        match self {
-            SessionLink::Web(c, ..) => {
-                crate::webtransport::refuse(c, said.refused(code)).await;
-                self.close(code, said.text.as_bytes());
-            }
-            SessionLink::QuicV2(c, _) => refuse_native(c, code, said).await,
-        }
     }
 
     /// Resolves when the peer is gone.

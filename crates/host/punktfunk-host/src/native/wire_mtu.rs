@@ -14,6 +14,7 @@
 //! Evidence: [`jumbo_session_start`]. The watch lives as long as the connection:
 //! a client that moves to a new address is re-measured.
 
+use super::{refuse, Refusal};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Mutex, OnceLock};
@@ -25,7 +26,6 @@ use punktfunk_core::config::{
     video_datagram_udp_ceiling,
 };
 use punktfunk_core::packet::WIRE_OVERHEAD;
-use punktfunk_core::quic::PATH_SHRANK_CLOSE_CODE;
 
 /// Mid-session re-key driver. `None` at [`spawn_watch`] observes and learns, and ends a
 /// session whose video does not fit the path. Built only when `Hello::max_shard_payload` is
@@ -321,7 +321,7 @@ fn grow_to(
 /// shrinks the live wire to fit or grows it (ack-gated). A client move that restarts quinn's
 /// discovery shrinks video to the restart floor at once; the next settle grows it back toward
 /// the session's start shard. A session without a driver whose video does not fit the path
-/// closes with [`PATH_SHRANK_CLOSE_CODE`], and the client redials at a size that fits.
+/// closes as [`Refusal::PathTooSmall`], and the client redials at a size that fits.
 pub(super) fn spawn_watch(
     conn: super::link::SessionLink,
     session_shard_payload: usize,
@@ -513,18 +513,11 @@ impl Watch {
             moved,
             "wire MTU: this session's video does not fit the client's path, and this session \
              cannot be re-keyed — ending it so the client reconnects at a size that fits");
-        let why = if moved {
-            super::Said::new(
-                "close_path_changed",
-                "The network changed, so the stream couldn't be resized.",
-            )
-        } else {
-            super::Said::new(
-                "close_path_too_small",
-                "The stream's packets are too large for this network.",
-            )
+        let refusal = match moved {
+            true => Refusal::PathChanged,
+            false => Refusal::PathTooSmall,
         };
-        self.conn.refuse_said(PATH_SHRANK_CLOSE_CODE, &why).await;
+        refuse(&self.conn, refusal).await;
         false
     }
 

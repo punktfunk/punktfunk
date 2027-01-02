@@ -112,15 +112,14 @@ mod lock;
 pub(crate) mod unlock;
 
 mod refusal;
-use refusal::close_rejected;
-pub(crate) use refusal::{setup_failed_sentence, NoEncoder, Said};
+use refusal::refuse_quic;
+pub(crate) use refusal::{refuse, setup_failed_sentence, NoEncoder, Refusal, RefusedConnect, Said};
 
 mod gate;
 #[cfg(test)]
 use gate::serve_pairing_from;
 use gate::{
-    list_internet_request, presented_key, refuse_not_armed, serve_pairing, serve_pkf1,
-    PENDING_EVERY, TRUST_COPY_WAIT,
+    list_internet_request, presented_key, serve_pairing, serve_pkf1, PENDING_EVERY, TRUST_COPY_WAIT,
 };
 pub(crate) use gate::{park_knock, slot_while_connected, wait_for_approval};
 
@@ -731,8 +730,7 @@ async fn serve_connection(
     let refused =
         endpoint::peer_fingerprint(&conn).filter(|_| host.np.refuses_cert(presented_key(&conn)));
     if let Some(fp) = refused {
-        let reason = punktfunk_core::reject::RejectReason::WireVersionMismatch;
-        conn.close(reason.close_code().into(), reason.to_string().as_bytes());
+        refuse_quic(&conn, &Refusal::WireVersionMismatch).await;
         // A device this host lists is logged by name, once.
         if !host.np.note_refused(&hex::encode(fp)) {
             tracing::info!(%peer, "P-256 client certificate refused — the app needs an update");
@@ -772,8 +770,7 @@ async fn serve_connection(
             // person reads the user sentence and its message; the chain stays in the log.
             let detail = format!("{e:#}");
             let said = setup_failed_sentence(&e).unwrap_or_default();
-            let code = punktfunk_core::reject::SETUP_FAILED_CLOSE_CODE;
-            link::refuse_native(&conn_err, code, &said).await;
+            refuse_quic(&conn_err, &Refusal::SetupFailed(said)).await;
             tracing::warn!(%peer, error = %detail, "session ended with error")
         }
     }
@@ -943,29 +940,24 @@ fn spawn_profile_watch(
     let mut removed = crate::profiles::removed();
     scope.task(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
-        let said = loop {
+        let refusal = loop {
             tokio::select! {
                 _ = conn.closed() => return,
                 id = removed.recv() => match id {
-                    Ok(id) if id == profile => break Said::new(
-                        "close_profile_removed",
-                        "Your profile was removed by the host's owner.",
-                    ),
+                    Ok(id) if id == profile => break Refusal::ProfileRemoved,
                     Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => return,
                 },
                 _ = tick.tick() => {
                     if !lock::still_opens(&profiles, &profile, fp.as_deref()) {
-                        let (id, text) = lock::SIGNED_OUT;
-                        break Said::new(id, text);
+                        break Refusal::SignedOut;
                     }
                 }
             }
         };
-        tracing::info!(%profile, why = %said.id, "profile closed to this device — ending its session");
+        tracing::info!(%profile, why = %refusal.said().id, "profile closed to this device — ending its session");
         life.end(crate::events::SessionEndReason::StoppedByOperator);
-        let reason = punktfunk_core::reject::RejectReason::SeatUnavailable;
-        conn.refuse_said(reason.close_code(), &said).await;
+        refuse(&conn, refusal).await;
     });
 }
 
@@ -1094,15 +1086,11 @@ async fn serve_session(
             // No identity to approve: no certificate, or one that its record's pin retired. The PIN
             // ceremony is the way in.
             let Some(fp) = fp else {
-                close_rejected(
-                    &conn,
-                    punktfunk_core::reject::RejectReason::IdentityRequired,
-                )
-                .await;
-                anyhow::bail!(
+                let refused = refuse(&conn, Refusal::IdentityRequired).await;
+                return Err(refused.because(
                     "unpaired anonymous client rejected (this host requires pairing — present a \
-                     client identity and approve it in the console, or run the PIN ceremony)"
-                );
+                     client identity and approve it in the console, or run the PIN ceremony)",
+                ));
             };
             let fp_hex = hex::encode(fp);
             // A host that admits P-256 names a record by that certificate, so an ML-DSA-87
@@ -1114,9 +1102,8 @@ async fn serve_session(
                 .features
                 .has(punktfunk_core::quic::v2::registry::FEATURE_DEVICE_CODE);
             if conn.on_mldsa87() && !np.listed(&fp_hex) && !(np.refuses(p256) && shows_code) {
-                let reason = punktfunk_core::reject::RejectReason::PairingNotArmed;
-                close_rejected(&conn, reason).await;
-                anyhow::bail!("an unknown ML-DSA-87 certificate refused");
+                let refused = refuse(&conn, Refusal::PairingNotArmed).await;
+                return Err(refused.because("an unknown ML-DSA-87 certificate refused"));
             }
             // Sanitize the wire name before log/console (escapes / bidi). Empty → fingerprint label.
             let label = crate::native_pairing::sanitize_device_name(
@@ -1126,12 +1113,12 @@ async fn serve_session(
             drop(permit);
             let asked = first.profile.as_deref();
             let peer = conn.remote_address().ip();
-            if let Some(said) = list_internet_request(np, &label, &fp_hex, peer, asked) {
-                refuse_not_armed(&conn, said).await;
-                anyhow::bail!(
+            if list_internet_request(np, &label, &fp_hex, peer, asked).is_some() {
+                let refused = refuse(&conn, Refusal::InternetListed).await;
+                return Err(refused.because(format!(
                     "a request from the internet needs a PIN — click Pair with PIN on the row of \
                      {label} ({fp_hex}) on the console's Devices page"
-                );
+                )));
             }
             let decision = if slotless {
                 wait_for_approval(&conn, Some(&mut send), np, &label, &fp_hex, &first)
@@ -1152,20 +1139,19 @@ async fn serve_session(
             };
             permit = match decision {
                 Ok(permit) => permit,
-                Err(reason) => {
-                    close_rejected(&conn, reason).await;
-                    anyhow::bail!("pairing request refused: {reason}");
+                Err(refusal) => {
+                    let why = format!("pairing request refused: {}", refusal.said().text);
+                    return Err(refuse(&conn, refusal).await.because(why));
                 }
             };
             np.note_mldsa87(&conn, &fp_hex);
         }
     }
     if access_only {
-        conn.refuse(
+        conn.close(
             punktfunk_core::reject::ACCESS_GRANTED_CLOSE_CODE,
-            "access granted",
-        )
-        .await;
+            b"access granted",
+        );
         return Ok(Served::Access);
     }
     // Admitted. From here the session is the same on every carrier.
@@ -1354,14 +1340,9 @@ pub(crate) async fn run_admitted(
 /// Closes a seat's session that device `by`, a fingerprint, took over, with that device's
 /// pairing name.
 async fn say_taken_over(conn: link::SessionLink, np: &NativePairing, by: Option<&str>) {
-    use punktfunk_core::reject::RejectReason::TakenOver;
     let by = by.and_then(|fp| np.list().into_iter().find(|c| c.fingerprint == fp));
-    let Some(device) = by.map(|c| c.name) else {
-        return close_rejected(&conn, TakenOver).await;
-    };
-    let text = format!("{device} took over this profile.");
-    let said = Said::new("close_taken_over_by", &text).param("device", device);
-    conn.refuse_said(TakenOver.close_code(), &said).await;
+    let refusal = by.map_or(Refusal::TakenOver, |c| Refusal::TakenOverBy(c.name));
+    refuse(&conn, refusal).await;
 }
 
 /// What the launch and the stream take of the session's lanes.
