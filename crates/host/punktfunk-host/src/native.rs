@@ -1559,9 +1559,9 @@ async fn serve_session(
     run_admitted(conn, send, recv, first, &host, data_plane, permit).await
 }
 
-/// A `PairRequest`: the PIN gate, then the ceremony. Pairing is its own connection; no session
-/// follows on it. `host` is the certificate this connection was served, and what the result
-/// tells the device beside its outcome.
+/// A `PairRequest` on `conn`, answered by the address it came from. Pairing is its own
+/// connection; no session follows on it. `host` is the certificate this connection was served,
+/// and what the result tells the device beside its outcome.
 async fn serve_pairing<W, R>(
     conn: &link::SessionLink,
     wire: pairing::PairWire<W, R>,
@@ -1575,6 +1575,24 @@ where
     R: tokio::io::AsyncRead + Unpin,
 {
     let peer = conn.remote_address();
+    serve_pairing_from(conn, wire, req, host, np, pairing_clocks, peer).await
+}
+
+/// The PIN gate, then the ceremony, for a device at `peer`. The address picks the rate clock and
+/// decides whether the device is on the internet.
+async fn serve_pairing_from<W, R>(
+    conn: &link::SessionLink,
+    wire: pairing::PairWire<W, R>,
+    req: PairRequest,
+    host: (&[u8; 32], pairing::Tells<'_>),
+    np: &NativePairing,
+    pairing_clocks: &PairingClocks,
+    peer: std::net::SocketAddr,
+) -> Result<Served>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+    R: tokio::io::AsyncRead + Unpin,
+{
     // Fingerprint-bound PIN window: only this device may consume (or burn) it. Pairing binds the
     // certificate presented: a new record's name, or the pin of the record it pairs again.
     let Some(client_fp) = conn.presented_fingerprint() else {
