@@ -1,7 +1,7 @@
-//! PnP monitor-devnode disable. Two selectors, both on by default:
-//! [`disable_connected_inactive`] (standby sinks; `pf_vdisplay::policy::standby_sink_neutralise`)
-//! and [`disable_for_deactivated`] (the displays the isolate switched off; the
-//! `pnp_disable_monitors` policy axis). `PUNKTFUNK_STANDBY_SINK_KEEP` vetoes both.
+//! PnP monitor-devnode disable. Two selectors: [`disable_connected_inactive`] (standby sinks)
+//! and [`disable_for_deactivated`] (the displays the isolate switched off). The
+//! `pnp_disable_monitors` policy axis, on by default, allows both;
+//! `PUNKTFUNK_STANDBY_SINK_KEEP` vetoes both.
 //!
 //! An `Exclusive` isolate removes physical monitors from the CCD topology, but their PnP nodes
 //! stay live, so a standby sink that wakes the link still drives PnP arrival/removal, CCD

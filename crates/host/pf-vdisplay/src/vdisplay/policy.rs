@@ -327,8 +327,8 @@ pub struct DisplayPolicy {
     #[serde(default)]
     pub ddc_power_off: bool,
     /// Windows: disable the PnP nodes of the physical monitors the isolate
-    /// switched off, for the stream; re-enabled at teardown. Persistent so a
-    /// re-HPD stays off. Inactive externals are [`standby_sink_neutralise`]'s.
+    /// switched off, and of those that were connected but dark before it, for
+    /// the stream; re-enabled at teardown. Persistent so a re-HPD stays off.
     /// A crash journal re-enables leftovers. Orthogonal to `preset`; default
     /// on, and a v1 file migrates to on.
     #[serde(default = "yes")]
@@ -1291,10 +1291,12 @@ impl DisplayPolicyStore {
         self.get().ddc_power_off
     }
 
-    /// PnP-disable the monitors the isolate switched off. Default on;
-    /// `PUNKTFUNK_STANDBY_SINK_KEEP` vetoes it with every other PnP disable.
+    /// Whether the host may PnP-disable physical monitors for a stream: those the isolate
+    /// switched off, and those that were dark before it. Default on;
+    /// `PUNKTFUNK_STANDBY_SINK_KEEP` vetoes it.
     pub fn pnp_disable_monitors(&self) -> bool {
-        self.get().pnp_disable_monitors && self.standby_sink_neutralise()
+        let keep = std::env::var("PUNKTFUNK_STANDBY_SINK_KEEP").ok();
+        self.get().pnp_disable_monitors && standby_sink_neutralise(keep.as_deref())
     }
 
     pub fn edid_lock(&self) -> bool {
@@ -1304,13 +1306,6 @@ impl DisplayPolicyStore {
     /// Host default for a launch's workspace ([`DisplayPolicy::launch_workspace`]).
     pub fn launch_workspace(&self) -> WorkspacePlacement {
         self.get().launch_workspace
-    }
-
-    /// Neutralise connected-but-inactive external sinks for the stream.
-    /// Default on ([`standby_sink_neutralise`]). Monitors the isolate switched
-    /// off are [`Self::pnp_disable_monitors`]'s, not this one's.
-    pub fn standby_sink_neutralise(&self) -> bool {
-        standby_sink_neutralise(std::env::var("PUNKTFUNK_STANDBY_SINK_KEEP").ok().as_deref())
     }
 
     /// Persist + adopt. Memory changes only after the disk write; the
@@ -1693,13 +1688,10 @@ pub fn load_custom_presets() -> Vec<CustomPreset> {
     }
 }
 
-/// Neutralise a connected-but-inactive external sink while streaming,
-/// unless `PUNKTFUNK_STANDBY_SINK_KEEP` is set (any value but `0`/`off`/empty).
-///
-/// Default-on: standby HPD/DDC on an unused TV stalls the virtual head.
-/// Operator displays are out of scope — this selector only sees external
-/// physicals in no topology (`monitor_devnode::disable_connected_inactive`).
-pub fn standby_sink_neutralise(opt_out: Option<&str>) -> bool {
+/// Whether `PUNKTFUNK_STANDBY_SINK_KEEP` leaves PnP disables allowed: any value but
+/// `0`/`off`/empty forbids them. Allowed by default, because standby HPD/DDC on an
+/// unused TV stalls the virtual head.
+fn standby_sink_neutralise(opt_out: Option<&str>) -> bool {
     !matches!(opt_out, Some(v) if !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("off"))
 }
 

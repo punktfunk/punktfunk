@@ -946,8 +946,7 @@ impl MgrInner {
         // the layout. Leased like the acquire's park, re-enabled at teardown. With no
         // baseline here, the park reaches every inactive monitor the isolate switched off,
         // which is the operator's `pnp_disable_monitors` to allow, as on the acquire pass.
-        let prefs = crate::policy::prefs();
-        if !prefs.standby_sink_neutralise() || !prefs.pnp_disable_monitors() {
+        if !crate::policy::prefs().pnp_disable_monitors() {
             return;
         }
         let parked = ccd.disable_connected_inactive(keep, &[], finished.generation);
@@ -1676,7 +1675,7 @@ impl VirtualDisplayManager {
         // Gate on an opened device: the version is 0 until the handshake ran, and the capture
         // layer must not create a section nobody will publish into.
         let hw_cursor = ask.hw_cursor && self.driver_proto.load(Ordering::Relaxed) != 0;
-        if r.first && crate::policy::prefs().standby_sink_neutralise() {
+        if r.first && crate::policy::prefs().pnp_disable_monitors() {
             r.baseline = standby_baseline();
         }
         step("baseline");
@@ -1864,9 +1863,7 @@ impl VirtualDisplayManager {
         }
         step("arranged");
         // No baseline ⇒ no pass: see `standby_baseline`.
-        if let (Some(baseline), Some(start), true) = (r.baseline, r.settle_start, out.is_ok())
-            && crate::policy::prefs().standby_sink_neutralise()
-        {
+        if let (Some(baseline), Some(start), true) = (r.baseline, r.settle_start, out.is_ok()) {
             let due = start + ladder::SETTLE;
             t.group.standby_owed = Some((baseline, due));
             self.pay_standby_at(due);
@@ -3974,10 +3971,8 @@ mod tests {
         }
         assert!(inner.group.pnp_disabled.is_empty());
 
-        // `PUNKTFUNK_STANDBY_SINK_KEEP` opts the park out, and a test sets no environment; so
-        // does the operator's `pnp_disable_monitors: false`.
-        let prefs = crate::policy::prefs();
-        let parks = prefs.standby_sink_neutralise() && prefs.pnp_disable_monitors();
+        // The policy and `PUNKTFUNK_STANDBY_SINK_KEEP` of the machine the test runs on.
+        let parks = crate::policy::prefs().pnp_disable_monitors();
         for _ in 0..2 {
             let switched_off = IsolateOutcome::Verified {
                 attempts: 1,
