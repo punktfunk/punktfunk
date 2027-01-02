@@ -755,41 +755,9 @@ async fn serve_connection(
         false => v2.keyed_by(&host.np),
     };
     let link = link::SessionLink::QuicV2(conn, Arc::new(v2));
-    let SessionHost {
-        opts,
-        audio_cap,
-        inj_tx,
-        mic_tx,
-        np,
-        profiles,
-        stats,
-        host_fp,
-        host_pq,
-        vr,
-        mgmt_port,
-        invites,
-        ..
-    } = host;
     // `serve_session` takes the slot once the peer has spoken: released while a knock is parked,
     // re-acquired on approval.
-    match serve_session(
-        link,
-        &opts,
-        &audio_cap,
-        inj_tx,
-        mic_tx,
-        &[host_fp, host_pq],
-        &np,
-        &profiles,
-        &at.pairing_clocks,
-        invites,
-        stats,
-        vr,
-        mgmt_port,
-        at.sem.clone(),
-    )
-    .await
-    {
+    match serve_session(link, &host, &at).await {
         Ok(Served::Session) => tracing::info!(%peer, "session complete"),
         Ok(Served::ProbeClose) => tracing::debug!(
             %peer,
@@ -1025,29 +993,16 @@ pub(crate) enum Served {
     Access,
 }
 
-/// Handshake → input/audio → data plane. RAII teardown. A first-message PairRequest is
-/// the pairing ceremony instead, and an access-only hello ends at the pairing gate.
-// One session's whole context, threaded down rather than bundled: every argument is owned by a
-// different part of the host and none of them share a lifetime.
-#[allow(clippy::too_many_arguments)]
+/// One accepted link, from its first message. A management or file connection is served as
+/// one, and a `PairRequest` runs the PIN ceremony. A hello passes the pairing gate, where an
+/// access-only one ends. An admitted device runs its session ([`run_admitted`], or
+/// [`pad_session`] for a pad hello).
 async fn serve_session(
     conn: link::SessionLink,
-    opts: &Arc<Punktfunk1Options>,
-    audio_cap: &AudioCapSlot,
-    inj_tx: crate::inject::InputSender,
-    mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
-    &[host_fp, host_pq]: &[[u8; 32]; 2],
-    np_arc: &Arc<NativePairing>,
-    profiles: &Arc<crate::profiles::Profiles>,
-    pairing_clocks: &PairingClocks,
-    invites: Option<Arc<crate::invites::Invites>>,
-    stats: Arc<StatsRecorder>,
-    vr: Option<Arc<stream::vr::VrHost>>,
-    mgmt_port: u16,
-    // The session slots. An unpaired knock releases its slot while parked, re-acquires on approval.
-    sem: Arc<tokio::sync::Semaphore>,
+    host: &SessionHost,
+    accepting: &Accepting,
 ) -> Result<Served> {
-    let np: &NativePairing = np_arc;
+    let np: &NativePairing = &host.np;
     let (mut send, mut recv) = match tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.accept_bi())
         .await
         .map_err(|_| anyhow!("control stream timeout"))??
@@ -1059,7 +1014,7 @@ async fn serve_session(
             let ip = conn
                 .local_ip()
                 .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
-            let local = std::net::SocketAddr::new(ip, opts.port);
+            let local = std::net::SocketAddr::new(ip, host.opts.port);
             // A paired device's connections count against it, not its address: a home LAN on
             // IPv6 is one /64.
             let device = conn
@@ -1083,11 +1038,11 @@ async fn serve_session(
     if let Ok(req) = v2msg::decode::<PairRequest>(ty, &body) {
         let wire = pairing::PairWire::V2 { send, recv };
         // SPAKE2 binds the certificate this dial was served, and the device saw only that one.
-        let host = match conn.on_mldsa87() {
-            true => (&host_pq, pairing::Tells::Name(&host_fp)),
-            false => (&host_fp, pairing::Tells::Pin(&host_pq)),
+        let served = match conn.on_mldsa87() {
+            true => (&host.host_pq, pairing::Tells::Name(&host.host_fp)),
+            false => (&host.host_fp, pairing::Tells::Pin(&host.host_pq)),
         };
-        return serve_pairing(&conn, wire, req, host, np, pairing_clocks).await;
+        return serve_pairing(&conn, wire, req, served, np, &accepting.pairing_clocks).await;
     }
     // A pad hello asks for a session with no picture ([`pad_session`]).
     let (first, pad) = match v2msg::decode::<PadHello>(ty, &body) {
@@ -1108,11 +1063,11 @@ async fn serve_session(
     let slotless = access_only || pad;
     let mut permit = match slotless {
         true => None,
-        false => Some(slot_while_connected(&conn, &sem).await?),
+        false => Some(slot_while_connected(&conn, &accepting.sem).await?),
     };
     // Pairing gate outside the handshake future: approval wait must not be bound by
     // HANDSHAKE_TIMEOUT, and the NVENC permit is released while parked.
-    if opts.require_pairing {
+    if host.opts.require_pairing {
         let gate_hello = &first.hello;
         let fp = conn.peer_fingerprint();
         // `admits`, not `is_paired`: an expired record is listed but not authorized, so it
@@ -1126,7 +1081,7 @@ async fn serve_session(
             .unwrap_or(false);
         // The operator may have approved this device's knock through an invite. That approval
         // names a certificate, and this handshake proved the one `presented_fingerprint` names.
-        let authorized = match (&invites, conn.presented_fingerprint(), &fp) {
+        let authorized = match (&host.invites, conn.presented_fingerprint(), &fp) {
             (Some(invites), Some(proven), Some(record)) => {
                 invites.admit(&proven, record, paired).await
             }
@@ -1144,7 +1099,7 @@ async fn serve_session(
                 use punktfunk_core::reject::RejectReason;
                 let reason = match first.rollover.as_ref().map(|o| o.pin) {
                     Some(pin) if np.pinned_to(&retired, &pin) => {
-                        rollover(&conn, &mut send, &host_pq).await;
+                        rollover(&conn, &mut send, &host.host_pq).await;
                         RejectReason::WireVersionMismatch
                     }
                     Some(_) => RejectReason::PairAgain,
@@ -1199,9 +1154,17 @@ async fn serve_session(
                     .await?
                     .map(|()| None)
             } else {
-                park_knock(&conn, Some(&mut send), np, &label, &fp_hex, &first, &sem)
-                    .await?
-                    .map(Some)
+                park_knock(
+                    &conn,
+                    Some(&mut send),
+                    np,
+                    &label,
+                    &fp_hex,
+                    &first,
+                    &accepting.sem,
+                )
+                .await?
+                .map(Some)
             };
             permit = match decision {
                 Ok(permit) => permit,
@@ -1217,7 +1180,7 @@ async fn serve_session(
         // A request for access moves a device to its ML-DSA-87 certificate without a stream: the
         // answer comes first, the grant on the dial that follows it. Runs only while the host
         // admits P-256, which `REFUSE_P256` ends.
-        if let Some(host_pq) = hold_offered_pin(np, &host_pq, &conn, &first) {
+        if let Some(host_pq) = hold_offered_pin(np, &host.host_pq, &conn, &first) {
             rollover(&conn, &mut send, &host_pq).await;
         }
         conn.refuse(
@@ -1228,21 +1191,6 @@ async fn serve_session(
         return Ok(Served::Access);
     }
     // Admitted. From here the session is the same on every carrier.
-    let host = SessionHost {
-        opts: Arc::clone(opts),
-        audio_cap: audio_cap.clone(),
-        inj_tx,
-        mic_tx,
-        np: np_arc.clone(),
-        profiles: profiles.clone(),
-        stats,
-        knobs: HostKnobs::get(),
-        host_fp,
-        host_pq,
-        vr,
-        mgmt_port,
-        invites,
-    };
     let Some(permit) = permit else {
         // A controller reaches a person's desk only where a stream would. As for a stream, only
         // a paired device's ask to take it over counts.
@@ -1252,14 +1200,14 @@ async fn serve_session(
             let asked = first.take_over && conn.peer_fingerprint().is_some_and(listed);
             crate::hostsys::desk_lock::check(&conn, asked).await?;
         }
-        return pad_session::run(conn, send, recv, first, &host).await;
+        return pad_session::run(conn, send, recv, first, host).await;
     };
     let data_plane = DataPlane::Shared(
         conn.v2()
             .context("the native plane admitted a link with no punktfunk/2 state")?
             .clone(),
     );
-    run_admitted(conn, send, recv, first, &host, data_plane, permit).await
+    run_admitted(conn, send, recv, first, host, data_plane, permit).await
 }
 
 /// Everything a session needs from the plane that admitted it. One value, cloned per session,
