@@ -169,6 +169,57 @@ pub(crate) fn note_exclusive_ownership() {
     }
 }
 
+/// Whether `value`, the flags of `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2`, says the user's
+/// HDR switch is on: HDR supported (bit 4) and switched on (bit 5), not limited by policy
+/// (bit 3). "Active" (bit 1) is left out: it drops while a swapchain holds the display in SDR.
+fn hdr_switch(value: u32) -> bool {
+    value & 0x38 == 0x30
+}
+
+/// Whether the user's HDR switch is on for the monitor the window is on. False before
+/// Windows 11 24H2, which has no such reading.
+pub(crate) fn hdr_switched_on(window: &sdl3::video::Window) -> bool {
+    use windows_sys::Win32::Devices::Display::{
+        DisplayConfigGetDeviceInfo, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    };
+    /// `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2` (wingdi.h), absent from the bindings.
+    #[repr(C)]
+    #[derive(Default)]
+    struct AdvancedColorInfo2 {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        value: u32,
+        color_encoding: u32,
+        bits_per_color_channel: u32,
+        active_color_mode: u32,
+    }
+    /// `DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2`.
+    const GET_ADVANCED_COLOR_INFO_2: i32 = 15;
+    let Some(hwnd) = window_hwnd(window) else {
+        return false;
+    };
+    // SAFETY: `hwnd` is SDL's live handle; the call only reads it and returns a monitor handle.
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let Some(path) = monitor_path(monitor) else {
+        return false;
+    };
+    let mut info = AdvancedColorInfo2::default();
+    info.header.r#type = GET_ADVANCED_COLOR_INFO_2;
+    info.header.size = std::mem::size_of::<AdvancedColorInfo2>() as u32;
+    info.header.adapterId = path.targetInfo.adapterId;
+    info.header.id = path.targetInfo.id;
+    // SAFETY: the header states the packet's own type and size, and `info` outlives the call.
+    // A Windows that does not know the type fails the call and writes nothing.
+    let read = unsafe { DisplayConfigGetDeviceInfo(&mut info.header) } == 0;
+    let on = read && hdr_switch(info.value);
+    tracing::info!(
+        read,
+        value = info.value,
+        on,
+        "HDR switch of the window's monitor"
+    );
+    on
+}
+
 /// The EDID of the monitor the window is on: [`monitor_edid`].
 pub(crate) fn window_edid(window: &sdl3::video::Window) -> Option<Vec<u8>> {
     // SAFETY: `hwnd` is SDL's live handle; the call only reads it and returns a monitor handle.
@@ -361,5 +412,20 @@ pub(crate) fn stamp_window_icon(window: &sdl3::video::Window) {
                 SendMessageW(hwnd, WM_SETICON, which as WPARAM, icon as LPARAM);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hdr_switch;
+
+    /// Flags as read on Windows 11 with an Intel display, HDR switched on.
+    #[test]
+    fn the_hdr_switch_outlasts_an_sdr_hold() {
+        assert!(hdr_switch(0x73), "HDR active on the desktop");
+        assert!(hdr_switch(0x71), "an SDR swapchain holds the display");
+        assert!(!hdr_switch(0x51), "the user's switch is off");
+        assert!(!hdr_switch(0x79), "limited by policy");
+        assert!(!hdr_switch(0x21), "no HDR support");
     }
 }
