@@ -1953,4 +1953,517 @@ mod tests {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), host_task3).await;
         }
     }
+
+    type PlaneServer = wtransport::Endpoint<wtransport::endpoint::endpoint_side::Server>;
+
+    /// A host endpoint on `port`, and a browser that dials `path` on it with `header`.
+    fn dialling(
+        port: u16,
+        path: &str,
+        header: Option<(&str, &str)>,
+    ) -> (
+        PlaneServer,
+        impl std::future::Future<Output = wtransport::Connection>,
+    ) {
+        let identity = wtransport::Identity::self_signed(["localhost"]).unwrap();
+        let cert = identity.certificate_chain().as_slice()[0].hash();
+        let server = wtransport::Endpoint::server(
+            wtransport::ServerConfig::builder()
+                .with_bind_address(([127, 0, 0, 1], port).into())
+                .with_identity(identity)
+                .build(),
+        )
+        .unwrap();
+        let mut to = wtransport::endpoint::ConnectOptions::builder(format!(
+            "https://127.0.0.1:{port}{path}"
+        ));
+        if let Some((name, value)) = header {
+            to = to.add_header(name, value);
+        }
+        let browser = async move {
+            wtransport::Endpoint::client(
+                wtransport::ClientConfig::builder()
+                    .with_bind_address(([127, 0, 0, 1], 0).into())
+                    .with_server_certificate_hashes([cert])
+                    .build(),
+            )
+            .unwrap()
+            .connect(to.build())
+            .await
+            .unwrap()
+        };
+        (server, browser)
+    }
+
+    /// The control stream a browser opens once its session is up.
+    async fn control(
+        conn: &wtransport::Connection,
+    ) -> (
+        wtransport::SendStream,
+        v2io::FrameReader<wtransport::RecvStream>,
+    ) {
+        let (mut tx, rx) = conn.open_bi().await.unwrap().await.unwrap();
+        v2io::write_stream_type(&mut tx, punktfunk_core::quic::v2::registry::STREAM_CONTROL)
+            .await
+            .unwrap();
+        (tx, v2io::FrameReader::new(rx))
+    }
+
+    /// The plane's own [`super::super::session`] for the next dial, on `sem` and `pool`.
+    async fn serve_one(
+        server: &PlaneServer,
+        s: &Arc<Serving>,
+        sem: Arc<tokio::sync::Semaphore>,
+        pool: &Arc<super::super::Unadmitted>,
+    ) {
+        let incoming = server.accept().await;
+        let (slot, _evicted) = pool.take(incoming.remote_address().ip()).unwrap();
+        let accept = pool.turns.off_workers(incoming);
+        super::super::session(accept, s, sem, slot).await.unwrap();
+    }
+
+    /// The close code the host ended `conn` with.
+    async fn close_code(conn: &wtransport::Connection) -> u32 {
+        match conn.closed().await {
+            wtransport::error::ConnectionError::ApplicationClosed(ac) => {
+                ac.code().into_inner() as u32
+            }
+            other => panic!("not the host's close: {other}"),
+        }
+    }
+
+    /// One dial the host must refuse: `first`, then `reply` to an `AuthChallenge`, through the
+    /// plane's own session. Whether the challenge was sent, and the `Refused` the browser read,
+    /// whose code the close carries too. An admission fails the test.
+    async fn refused_dial(
+        s: &Arc<Serving>,
+        port: u16,
+        header: Option<(&str, &str)>,
+        first: Vec<u8>,
+        reply: impl Fn([u8; 32]) -> Vec<u8>,
+    ) -> (bool, Refused) {
+        use punktfunk_core::quic::v2::hello::ServerHello;
+        let (server, dial) = dialling(port, "/pf2", header);
+        let browser = async {
+            let conn = dial.await;
+            let (mut tx, mut rx) = control(&conn).await;
+            tx.write_all(&first).await.unwrap();
+            let mut challenged = false;
+            let answer = async {
+                loop {
+                    tokio::select! {
+                        Ok((ty, body)) = rx.read_frame() => {
+                            assert_ne!(ty, ServerHello::TYPE, "admitted");
+                            if ty == AuthChallenge::TYPE {
+                                challenged = true;
+                                let nonce = decode::<AuthChallenge>(ty, &body).unwrap().nonce;
+                                tx.write_all(&reply(nonce)).await.unwrap();
+                            }
+                        }
+                        uni = conn.accept_uni() => {
+                            let (ty, body) =
+                                v2io::read_one_frame(&mut uni.unwrap()).await.unwrap();
+                            assert_eq!(ty, Refused::TYPE);
+                            break Refused::from_body(&body).unwrap();
+                        }
+                    }
+                }
+            };
+            let said = tokio::time::timeout(std::time::Duration::from_secs(20), answer)
+                .await
+                .expect("the host refuses");
+            assert_eq!(close_code(&conn).await, said.code);
+            (challenged, said)
+        };
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let pool = Arc::new(super::super::Unadmitted::default());
+        tokio::join!(browser, serve_one(&server, s, sem, &pool)).0
+    }
+
+    /// [`respond`] as the frame a browser sends.
+    fn signed_by<'a>(key: &'a KeyPair, s: &'a Serving) -> impl Fn([u8; 32]) -> Vec<u8> + 'a {
+        move |nonce| respond(key, &s.cert_hash, &nonce).encode_v2()
+    }
+
+    /// A refusal the browser reads as its code and message id, with no English of the host's.
+    fn assert_said(said: &Refused, reason: RejectReason) {
+        assert_eq!(said.code, reason.close_code());
+        assert_eq!(said.reason_id, reason.message_id());
+        assert_eq!(said.reason, "");
+    }
+
+    /// A page that dials anything but `/pf2` is told to update, in `punktfunk/1`'s framing.
+    #[tokio::test]
+    async fn a_page_on_another_path_is_told_to_update() {
+        use punktfunk_core::quic::pkf1;
+        let s = Arc::new(serving(store("older-page")));
+        let (server, dial) = dialling(21150, "/stream", None);
+        let code = RejectReason::WireVersionMismatch.close_code();
+        let browser = async {
+            let conn = dial.await;
+            let heard = async {
+                let mut uni = conn.accept_uni().await.unwrap();
+                let mut all = Vec::new();
+                tokio::io::AsyncReadExt::read_to_end(&mut uni, &mut all)
+                    .await
+                    .unwrap();
+                all
+            };
+            let all = tokio::time::timeout(std::time::Duration::from_secs(5), heard)
+                .await
+                .expect("the host says why");
+            let said = Refused {
+                code,
+                reason: "This page is older than the host. Reload it or update the app, then \
+                         try again."
+                    .into(),
+                ..Default::default()
+            };
+            assert_eq!(all, pkf1::frame(&said.encode_pkf1()));
+            assert_eq!(close_code(&conn).await, code);
+        };
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let pool = Arc::new(super::super::Unadmitted::default());
+        tokio::join!(browser, serve_one(&server, &s, sem, &pool));
+    }
+
+    /// Set on the child only.
+    #[cfg(target_os = "linux")]
+    const OWN_ACCOUNT_CHILD: &str = "PF_WT_OWN_ACCOUNT_TEST_CHILD";
+
+    /// The host of a person's own Linux account refuses a relayed browser before the challenge,
+    /// whatever its hello asks for. The marker is process environment, so the body runs in a
+    /// child of this test binary.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_relayed_browser_is_never_challenged_by_an_own_account_host() {
+        if std::env::var_os(OWN_ACCOUNT_CHILD).is_none() {
+            let module = module_path!().split_once("::").expect("crate::module").1;
+            let test =
+                format!("{module}::a_relayed_browser_is_never_challenged_by_an_own_account_host");
+            let config = crate::test_support::tempdir().unwrap();
+            let mut child =
+                std::process::Command::new(std::env::current_exe().expect("this test binary"));
+            child.args(["--exact", &test, "--nocapture"]);
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("PUNKTFUNK_") {
+                    child.env_remove(key);
+                }
+            }
+            let out = child
+                .env(OWN_ACCOUNT_CHILD, "1")
+                .env("PUNKTFUNK_CONFIG_DIR", config.path())
+                .env("PUNKTFUNK_SEAT_SESSION", "1")
+                .env("PUNKTFUNK_SEAT_ID", "0123456789abcdef0123456789abcdef")
+                .env("PUNKTFUNK_SEAT_OWN_ACCOUNT", "1")
+                .output()
+                .expect("run the child");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{stdout}{stderr}");
+            assert!(stdout.contains("1 passed"), "no test ran: {stdout}");
+            return;
+        }
+        let host = one_seat("7a11ce00b00a", true, true, nothing_asked);
+        for relayed in RELAYED {
+            let (challenged, end) = host.dial(relayed, None, None).await;
+            let said = end.expect_err("refused");
+            assert_eq!(said.code, RejectReason::SeatUnavailable.close_code());
+            assert_eq!(said.reason_id, NEEDS_DIRECT);
+            assert!(!challenged, "{relayed:?}");
+        }
+    }
+
+    /// A challenged browser that answers with anything but its signature is told the host
+    /// requires an identity.
+    #[tokio::test]
+    async fn a_browser_that_answers_the_challenge_with_no_signature_is_told_to_pair() {
+        let s = Arc::new(serving(store("no-signature")));
+        let first = hello("Safari on Mac", None);
+        let again = first.clone();
+        let (challenged, said) = refused_dial(&s, 21151, None, first, move |_| again.clone()).await;
+        assert!(challenged);
+        assert_said(&said, RejectReason::IdentityRequired);
+    }
+
+    /// A key its record moved off opens nothing and leaves no request for access: the browser
+    /// is told to pair again.
+    #[tokio::test]
+    async fn a_key_the_record_moved_off_is_told_to_pair() {
+        let np = store("moved-off");
+        let s = Arc::new(serving(np.clone()));
+        let old = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let next = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let name = sha256(&old.subject_public_key_info());
+        let next_fp = sha256(&next.subject_public_key_info());
+        np.add("Enrico's browser", &hex::encode(name)).unwrap();
+        assert!(np.hold_pin(&name, &next_fp));
+        // The next key shows up, and the record moves to it.
+        np.device_hex(&hex::encode(next_fp), Some(KeyAlgorithm::P384));
+        assert_eq!(
+            np.device_hex(&hex::encode(name), Some(KeyAlgorithm::P384)),
+            None
+        );
+
+        let first = hello("Safari on Mac", None);
+        let (challenged, said) = refused_dial(&s, 21152, None, first, signed_by(&old, &s)).await;
+        assert!(challenged);
+        assert_said(&said, RejectReason::IdentityRequired);
+        assert!(np.pending().is_empty());
+    }
+
+    /// A PIN armed for one device answers no other browser, and stays armed for its own.
+    #[tokio::test]
+    async fn a_pin_bound_to_another_device_is_refused_and_stays_armed() {
+        use crate::native_pairing::{KnockSource, PinAttempt};
+        let np = store("bound-other");
+        let s = Arc::new(serving(np.clone()));
+        let other = "ab".repeat(32);
+        let pin = np.arm_for(
+            std::time::Duration::from_secs(300),
+            Some(other.clone()),
+            None,
+        );
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let first = unsigned(&key).encode_v2();
+        let (_, said) = refused_dial(&s, 21153, None, first, |_| Vec::new()).await;
+        assert_said(&said, RejectReason::PairingBoundToOtherDevice);
+        assert!(matches!(
+            np.pin_for_attempt(&other, KnockSource::Lan),
+            PinAttempt::Pin(armed) if armed == pin
+        ));
+    }
+
+    /// An open PIN window does not answer a browser from the internet. It reads "not armed",
+    /// and the window stays open for a device at home.
+    #[tokio::test]
+    async fn a_pin_attempt_from_the_internet_reads_an_open_window_as_not_armed() {
+        use crate::native_pairing::{KnockSource, PinAttempt};
+        let np = store("wan-unbound");
+        let s = Arc::new(serving(np.clone()));
+        let pin = np.arm(std::time::Duration::from_secs(300));
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let first = unsigned(&key).encode_v2();
+        let relayed = (
+            punktfunk_core::provenance::CLIENT_ADDR_HEADER,
+            "198.51.100.7",
+        );
+        let (_, said) = refused_dial(&s, 21154, Some(relayed), first, |_| Vec::new()).await;
+        assert_said(&said, RejectReason::PairingNotArmed);
+        assert!(matches!(
+            np.pin_for_attempt("a-device-at-home", KnockSource::Lan),
+            PinAttempt::Pin(armed) if armed == pin
+        ));
+    }
+
+    /// The pending request for `fp_hex`, once the host lists it.
+    async fn listed_request(
+        np: &crate::native_pairing::NativePairing,
+        fp_hex: &str,
+    ) -> crate::native_pairing::PendingRequest {
+        let listed = async {
+            loop {
+                if let Some(p) = np.pending().into_iter().find(|p| p.fingerprint == fp_hex) {
+                    break p;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), listed)
+            .await
+            .expect("the knock is listed")
+    }
+
+    /// A browser whose request the operator denies is closed as denied, and no record is made.
+    #[tokio::test]
+    async fn a_denied_browser_knock_is_told_it_was_denied() {
+        let np = store("denied");
+        let s = Arc::new(serving(np.clone()));
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
+        let first = hello("Safari on Mac", None);
+        let console = async {
+            let pending = listed_request(&np, &fp_hex).await;
+            assert!(np.deny_pending(pending.id));
+        };
+        let dial = refused_dial(&s, 21155, None, first, signed_by(&key, &s));
+        let ((_, said), ()) = tokio::join!(dial, console);
+        assert_said(&said, RejectReason::Denied);
+        assert!(np.list().is_empty());
+    }
+
+    /// What a browser heard on its way to a session.
+    struct Welcomed {
+        challenged: bool,
+        grants: u32,
+    }
+
+    /// The browser's side up to `ServerHello`, signing with `key` if it is challenged.
+    async fn welcomed(
+        s: &Serving,
+        tx: &mut wtransport::SendStream,
+        rx: &mut v2io::FrameReader<wtransport::RecvStream>,
+        key: &KeyPair,
+    ) -> Welcomed {
+        use punktfunk_core::quic::v2::hello::ServerHello;
+        let mut challenged = false;
+        let answer = async {
+            loop {
+                let (ty, body) = rx.read_frame().await.expect("admitted, not closed");
+                if ty == ServerHello::TYPE {
+                    break ServerHello::from_body(&body).unwrap().welcome.grants;
+                }
+                if ty == AuthChallenge::TYPE {
+                    challenged = true;
+                    let nonce = decode::<AuthChallenge>(ty, &body).unwrap().nonce;
+                    v2io::send(tx, &respond(key, &s.cert_hash, &nonce))
+                        .await
+                        .unwrap();
+                }
+            }
+        };
+        let grants = tokio::time::timeout(std::time::Duration::from_secs(20), answer)
+            .await
+            .expect("a ServerHello");
+        Welcomed { challenged, grants }
+    }
+
+    /// The browser ends its session as a player who quits does.
+    fn quit(conn: &wtransport::Connection) {
+        let code = punktfunk_core::quic::QUIT_CLOSE_CODE;
+        conn.close(wtransport::VarInt::from_u32(code), b"");
+    }
+
+    /// An approval admits the connection that asked: it holds no session slot while it waits,
+    /// takes one once approved, and hears its `ServerHello`.
+    #[tokio::test]
+    async fn an_approved_browser_knock_becomes_a_session_on_the_same_connection() {
+        let np = store("approved");
+        let s = Arc::new(serving(np.clone()));
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
+        let (server, dial) = dialling(21156, "/pf2", None);
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let pool = Arc::new(super::super::Unadmitted::default());
+        let browser = async {
+            let conn = dial.await;
+            let (mut tx, mut rx) = control(&conn).await;
+            tx.write_all(&hello("Safari on Mac", None)).await.unwrap();
+            let console = async {
+                let pending = listed_request(&np, &fp_hex).await;
+                assert_eq!(pending.name, "Safari on Mac");
+                assert_eq!(sem.available_permits(), 1, "a parked knock holds no slot");
+                assert_eq!(pool.held(), 1);
+                np.approve_pending(pending.id, None, None).unwrap();
+            };
+            let (heard, ()) = tokio::join!(welcomed(&s, &mut tx, &mut rx, &key), console);
+            assert!(heard.challenged);
+            assert_eq!(heard.grants, punktfunk_core::quic::GRANT_ALL);
+            assert_eq!(sem.available_permits(), 0, "the session holds a slot");
+            assert_eq!(pool.held(), 0);
+            assert_eq!(np.list()[0].fingerprint, fp_hex);
+            quit(&conn);
+        };
+        let host = serve_one(&server, &s, sem.clone(), &pool);
+        tokio::join!(browser, host);
+    }
+
+    /// A request from a page the host does not know waits like any other, and the console's
+    /// one-click approval is refused: only a PIN bound to the device admits it.
+    #[tokio::test]
+    async fn a_strict_browser_knock_waits_and_cannot_be_approved() {
+        use crate::native_pairing::{ApproveOutcome, KnockSource};
+        let np = store("strict-parked");
+        let s = Arc::new(serving(np.clone()));
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
+        let (server, dial) = dialling(21157, "/pf2", Some(("origin", "https://evil.example")));
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let pool = Arc::new(super::super::Unadmitted::default());
+        let browser = async {
+            let conn = dial.await;
+            let (mut tx, mut rx) = control(&conn).await;
+            tx.write_all(&hello("Chrome on Mac", None)).await.unwrap();
+            let (ty, body) = rx.read_frame().await.unwrap();
+            let nonce = decode::<AuthChallenge>(ty, &body).unwrap().nonce;
+            v2io::send(&mut tx, &respond(&key, &s.cert_hash, &nonce))
+                .await
+                .unwrap();
+            let pending = listed_request(&np, &fp_hex).await;
+            assert_eq!(pending.source, KnockSource::Wan);
+            assert_eq!(pending.origin.as_deref(), Some("https://evil.example"));
+            // The browser hears that the host is still deciding.
+            let (ty, _) = rx.read_frame().await.unwrap();
+            assert_eq!(ty, punktfunk_core::quic::v2::msg::Pending::TYPE);
+
+            assert!(matches!(
+                np.approve_pending(pending.id, None, None).unwrap(),
+                ApproveOutcome::WanNeedsBoundPin {
+                    relayed: false,
+                    unfamiliar_origin: true,
+                }
+            ));
+            assert!(np.list().is_empty());
+            listed_request(&np, &fp_hex).await;
+            assert_eq!(pool.held(), 1, "still parked");
+            assert_eq!(sem.available_permits(), 1);
+            quit(&conn);
+        };
+        let host = serve_one(&server, &s, sem.clone(), &pool);
+        tokio::join!(browser, host);
+    }
+
+    /// With the pairing gate off a browser is asked to prove nothing: it streams with every
+    /// grant, and the host neither lists it nor keeps a record of it.
+    #[tokio::test]
+    async fn with_pairing_off_a_browser_is_anonymous_with_every_grant() {
+        let np = store("open");
+        let mut s = serving(np.clone());
+        s.plane.require_pairing = false;
+        Arc::get_mut(&mut s.host.opts).unwrap().require_pairing = false;
+        let s = Arc::new(s);
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let (server, dial) = dialling(21158, "/pf2", None);
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let pool = Arc::new(super::super::Unadmitted::default());
+        let browser = async {
+            let conn = dial.await;
+            let (mut tx, mut rx) = control(&conn).await;
+            tx.write_all(&hello("Safari on Mac", None)).await.unwrap();
+            let heard = welcomed(&s, &mut tx, &mut rx, &key).await;
+            assert!(!heard.challenged);
+            assert_eq!(heard.grants, punktfunk_core::quic::GRANT_ALL);
+            assert!(np.list().is_empty());
+            assert!(np.pending().is_empty());
+            quit(&conn);
+        };
+        let host = serve_one(&server, &s, sem, &pool);
+        tokio::join!(browser, host);
+    }
+
+    /// A browser's `access_only` is not read: its hello starts a session like any other.
+    #[tokio::test]
+    async fn a_browser_that_asks_for_access_only_gets_a_session() {
+        let np = store("access-only");
+        let s = Arc::new(serving(np.clone()));
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
+        np.add("Enrico's browser", &fp_hex).unwrap();
+        let (server, dial) = dialling(21159, "/pf2", None);
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let pool = Arc::new(super::super::Unadmitted::default());
+        let browser = async {
+            let conn = dial.await;
+            let (mut tx, mut rx) = control(&conn).await;
+            let mut first = client_hello("Safari on Mac", None);
+            first.access_only = true;
+            tx.write_all(&first.encode_v2()).await.unwrap();
+            let heard = welcomed(&s, &mut tx, &mut rx, &key).await;
+            assert!(heard.challenged);
+            assert_eq!(sem.available_permits(), 0, "a session, slot and all");
+            quit(&conn);
+        };
+        let host = serve_one(&server, &s, sem.clone(), &pool);
+        tokio::join!(browser, host);
+    }
 }
