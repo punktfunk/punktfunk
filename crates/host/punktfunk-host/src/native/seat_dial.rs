@@ -264,8 +264,8 @@ where
 const SEAT_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// What `fetch` finds at `seat`'s host, asked at once and then every `poll_every`, with `Pending`
-/// to the client every `pending_every` meanwhile. `None` when it found nothing within
-/// `wait_budget`. Errs once the client is gone.
+/// to the client every `pending_every` meanwhile, the first one period in. `None` when it found
+/// nothing within `wait_budget`. Errs once the client left or stopped reading.
 async fn await_seat_host<T, F>(
     conn: &link::SessionLink,
     send: &mut link::CtlSend,
@@ -287,28 +287,23 @@ where
     let mut poll = tokio::time::interval(poll_every);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        tokio::select! {
-            _ = conn.closed() => anyhow::bail!("client left while waiting for its seat's host"),
-            _ = pending.tick() => {
-                // Bounded: a peer that stops reading would hold the other arms with this one.
-                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
-                if !matches!(tokio::time::timeout(pending_every, sent).await, Ok(Ok(_))) {
-                    anyhow::bail!("client stopped reading while waiting for its seat's host");
-                }
+        match pending_while(conn, Some(&mut *send), None, &mut pending, poll.tick()).await {
+            Ok(_) => {}
+            Err(Gone::Left) => anyhow::bail!("client left while waiting for its seat's host"),
+            Err(Gone::StoppedReading) => {
+                anyhow::bail!("client stopped reading while waiting for its seat's host")
             }
-            _ = poll.tick() => {
-                let s = seat.clone();
-                let fetch = Arc::clone(&fetch);
-                let found = tokio::task::spawn_blocking(move || fetch(&s))
-                    .await
-                    .context("seat host poll task")?;
-                if found.is_some() {
-                    return Ok(found);
-                }
-                if tokio::time::Instant::now() >= deadline {
-                    return Ok(None);
-                }
-            }
+        }
+        let s = seat.clone();
+        let fetch = Arc::clone(&fetch);
+        let found = tokio::task::spawn_blocking(move || fetch(&s))
+            .await
+            .context("seat host poll task")?;
+        if found.is_some() {
+            return Ok(found);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(None);
         }
     }
 }
@@ -317,10 +312,10 @@ where
 const SEAT_START_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// The ledger once `account`'s made seat is up, started for this dial when it was down, with
-/// `Pending` to the client every [`PENDING_EVERY`] meanwhile. A seat already up, a person's own
-/// account, one that went down again and one still down after [`SEAT_START_WAIT`] come back as
+/// `Pending` to the client at once and then every [`PENDING_EVERY`]. A seat already up, a person's
+/// own account, one that went down again and one still down after [`SEAT_START_WAIT`] come back as
 /// they stand, and placement answers for them. The flag is whether this dial had to wait for the
-/// seat. `pq` is whether the dial is on ML-DSA-87.
+/// seat. `pq` is whether the dial is on ML-DSA-87. Errs once the client left or stopped reading.
 async fn start_for_dial(
     conn: &link::SessionLink,
     send: &mut link::CtlSend,
@@ -343,25 +338,20 @@ async fn start_for_dial(
     let mut pending = tokio::time::interval(PENDING_EVERY);
     let mut poll = tokio::time::interval(std::time::Duration::from_secs(1));
     loop {
-        tokio::select! {
-            _ = conn.closed() => anyhow::bail!("client left while its seat started"),
-            _ = pending.tick() => {
-                // Bounded: a peer that stops reading would hold the other arms with this one.
-                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
-                if !matches!(tokio::time::timeout(PENDING_EVERY, sent).await, Ok(Ok(_))) {
-                    anyhow::bail!("client stopped reading while its seat started");
-                }
+        match pending_while(conn, Some(&mut *send), None, &mut pending, poll.tick()).await {
+            Ok(_) => {}
+            Err(Gone::Left) => anyhow::bail!("client left while its seat started"),
+            Err(Gone::StoppedReading) => {
+                anyhow::bail!("client stopped reading while its seat started")
             }
-            _ = poll.tick() => {
-                let asked = Arc::clone(seats);
-                let now = tokio::task::spawn_blocking(move || asked.ledger())
-                    .await
-                    .context("seat ledger task")?;
-                let settled = start_settled(now.seat(&id).map(|(s, _)| s), pq, &mut moved);
-                if settled || tokio::time::Instant::now() >= deadline {
-                    return Ok((now, true));
-                }
-            }
+        }
+        let asked = Arc::clone(seats);
+        let now = tokio::task::spawn_blocking(move || asked.ledger())
+            .await
+            .context("seat ledger task")?;
+        let settled = start_settled(now.seat(&id).map(|(s, _)| s), pq, &mut moved);
+        if settled || tokio::time::Instant::now() >= deadline {
+            return Ok((now, true));
         }
     }
 }
@@ -374,7 +364,8 @@ const RESTARTED_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Has `seat`'s host restarted for this dial when it doesn't answer `/status`
 /// ([`crate::seats::wake::restart_silent`]), with `Pending` to the client at once and every
 /// [`PENDING_EVERY`] until the next host answers. `false` when the host answers: nothing is asked
-/// of the supervisor and nothing sent. A host that didn't restart refuses the dial.
+/// of the supervisor and nothing sent. A host that didn't restart refuses the dial. The restart
+/// runs on when the client left or stopped reading, and this errs.
 async fn restart_for_dial(
     conn: &link::SessionLink,
     send: &mut link::CtlSend,
@@ -390,21 +381,16 @@ async fn restart_for_dial(
     }
     tracing::info!(seat = %seat.id, "restarting a silent seat host for a dial");
     let (asked, of) = (Arc::clone(seats), seat.clone());
-    let mut restart = tokio::task::spawn_blocking(move || {
+    let restart = tokio::task::spawn_blocking(move || {
         crate::seats::wake::restart_silent(asked.as_ref(), &of)
     });
     let mut pending = tokio::time::interval(PENDING_EVERY);
-    let restarted = loop {
-        tokio::select! {
-            done = &mut restart => break done.context("seat restart task")?,
-            _ = conn.closed() => anyhow::bail!("client left while its seat's host restarted"),
-            _ = pending.tick() => {
-                // Bounded: a peer that stops reading would hold the other arms with this one.
-                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
-                if !matches!(tokio::time::timeout(PENDING_EVERY, sent).await, Ok(Ok(_))) {
-                    anyhow::bail!("client stopped reading while its seat's host restarted");
-                }
-            }
+    let waited = pending_while(conn, Some(&mut *send), None, &mut pending, restart).await;
+    let restarted = match waited {
+        Ok(done) => done.context("seat restart task")?,
+        Err(Gone::Left) => anyhow::bail!("client left while its seat's host restarted"),
+        Err(Gone::StoppedReading) => {
+            anyhow::bail!("client stopped reading while its seat's host restarted")
         }
     };
     if let Err(error) = restarted {

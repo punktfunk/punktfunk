@@ -10,7 +10,7 @@
 //! the page server that relays one reads what it carries: [`refuse_relayed_hello`] ends a relayed
 //! dial before the page sends the password.
 
-use super::{link, refuse, Refusal, Said};
+use super::{link, pending_while, refuse, Gone, Refusal, Said};
 use crate::seats::hosts::Seats;
 use anyhow::{anyhow, Context, Result};
 use pf_seats::ipc::{
@@ -266,8 +266,9 @@ pub(super) async fn unlock(
 
 type Unlocking = tokio::task::JoinHandle<(Claim, Result<CommandResult, ApiError>)>;
 
-/// `task`'s answer, with `Pending` to the client every [`super::PENDING_EVERY`] meanwhile. A
-/// client that goes first leaves an unlock it never hears to [`watch_left`].
+/// `task`'s answer, with `Pending` to the client at once and then every [`super::PENDING_EVERY`].
+/// The unlock of a client that leaves or stops reading first runs on, and [`watch_left`] watches
+/// the seat it opens.
 async fn answered(
     conn: &link::SessionLink,
     send: &mut link::CtlSend,
@@ -275,18 +276,10 @@ async fn answered(
     seats: &Arc<dyn Seats>,
 ) -> Result<(Claim, Result<CommandResult, ApiError>)> {
     let mut pending = tokio::time::interval(super::PENDING_EVERY);
-    let gone = loop {
-        tokio::select! {
-            joined = &mut task => return joined.context("profile unlock task"),
-            _ = conn.closed() => break "client left while its profile unlocked",
-            _ = pending.tick() => {
-                // Bounded: a peer that stops reading would hold the other arms with this one.
-                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
-                if !matches!(tokio::time::timeout(super::PENDING_EVERY, sent).await, Ok(Ok(_))) {
-                    break "client stopped reading while its profile unlocked";
-                }
-            }
-        }
+    let gone = match pending_while(conn, Some(send), None, &mut pending, &mut task).await {
+        Ok(joined) => return joined.context("profile unlock task"),
+        Err(Gone::Left) => "client left while its profile unlocked",
+        Err(Gone::StoppedReading) => "client stopped reading while its profile unlocked",
     };
     let seats = Arc::clone(seats);
     tokio::spawn(async move {

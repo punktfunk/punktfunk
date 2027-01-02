@@ -115,6 +115,9 @@ mod refusal;
 use refusal::refuse_quic;
 pub(crate) use refusal::{refuse, setup_failed_sentence, NoEncoder, Refusal, RefusedConnect, Said};
 
+mod wait;
+use wait::{pending_while, Gone};
+
 mod gate;
 #[cfg(test)]
 use gate::serve_pairing_from;

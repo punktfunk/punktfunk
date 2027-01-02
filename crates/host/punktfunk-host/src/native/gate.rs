@@ -66,16 +66,16 @@ pub(crate) async fn slot_while_connected(
 /// pairings. The supervisor copies them every 2 s; the box redirects at once.
 pub(super) const TRUST_COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Park an unpaired knock until the console decides, holding no session slot. A
-/// `punktfunk/2` client hears `Pending` on `v2` meanwhile, every [`PENDING_EVERY`]. A seat host
+/// Park an unpaired knock until the console decides, holding no session slot. The device hears
+/// `Pending` on `send` at once and then every [`PENDING_EVERY`] ([`pending_while`]). A seat host
 /// parks nothing: it admits a device once the box's pairing reaches it, within
 /// [`TRUST_COPY_WAIT`], and refuses one the box never paired.
 ///
 /// `Ok(Ok(()))` is an admission. `Ok(Err(refusal))` is the refusal to send. `Err` means the
-/// client left before a decision.
+/// client left, or stopped reading, before a decision.
 pub(crate) async fn wait_for_approval(
     conn: &link::SessionLink,
-    mut send: Option<&mut link::CtlSend>,
+    send: Option<&mut link::CtlSend>,
     np: &NativePairing,
     label: &str,
     fp_hex: &str,
@@ -104,26 +104,14 @@ pub(crate) async fn wait_for_approval(
         first.profile.as_deref(),
     );
     let wait = np.wait_for_decision(fp_hex, knock_seq, PENDING_APPROVAL_WAIT);
-    tokio::pin!(wait);
     // The console shows the code of `fp_hex`, so the device shows that one too.
-    let parked = v2msg::Pending {
-        device: punktfunk_core::fp::parse_hex32(fp_hex),
-    };
+    let device = punktfunk_core::fp::parse_hex32(fp_hex);
     let mut pending = tokio::time::interval(PENDING_EVERY);
-    let decision = loop {
-        tokio::select! {
-            d = &mut wait => break d,
-            _ = conn.closed() => anyhow::bail!("client disconnected before pairing approval"),
-            _ = pending.tick() => {
-                // Bounded: a peer that stops reading would hold this arm, and the decision and
-                // close arms with it, past every wait.
-                if let Some(w) = send.as_deref_mut() {
-                    let sent = punktfunk_core::quic::v2::io::send(w, &parked);
-                    if !matches!(tokio::time::timeout(PENDING_EVERY, sent).await, Ok(Ok(_))) {
-                        anyhow::bail!("client stopped reading while its pairing approval was pending");
-                    }
-                }
-            }
+    let decision = match pending_while(conn, send, device, &mut pending, wait).await {
+        Ok(decision) => decision,
+        Err(Gone::Left) => anyhow::bail!("client disconnected before pairing approval"),
+        Err(Gone::StoppedReading) => {
+            anyhow::bail!("client stopped reading while its pairing approval was pending")
         }
     };
     let refusal = match decision {
