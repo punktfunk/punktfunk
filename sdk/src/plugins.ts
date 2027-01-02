@@ -283,44 +283,64 @@ export const lockedPackages = (lock: string): [string, string][] | undefined => 
 	return undefined;
 };
 
+/** The names under `dependencies` in `dir`'s `package.json`: the installed plugins. */
+const rootDependencies = (dir: string): string[] => {
+	try {
+		const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+		return Object.keys(manifest.dependencies ?? {});
+	} catch {
+		return [];
+	}
+};
+
 /**
  * The root dependencies of `dir` whose pinned bytes moved from lock `before` to lock `after`:
  * gone from the lock, or locked at the same version with another integrity.
  */
-export const movedPins = (dir: string, before: string, after: string): string[] => {
-	let deps: string[] = [];
-	try {
-		const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
-		deps = Object.keys(manifest.dependencies ?? {});
-	} catch {}
-	return deps.filter((pkg) => {
+export const movedPins = (dir: string, before: string, after: string): string[] =>
+	rootDependencies(dir).filter((pkg) => {
 		const was = lockedEntry(before, pkg);
 		const now = lockedEntry(after, pkg);
 		return was !== undefined && (now === undefined || (now[0] === was[0] && now[1] !== was[1]));
 	});
-};
+
+/**
+ * Whether an installed plugin asks for the SDK in a range that excludes `version`. Bun keeps
+ * that plugin inside its range on every resolve, so the shared copy can't become `version`.
+ */
+export const sdkHeldBack = (dir: string, version = SDK_VERSION): boolean =>
+	rootDependencies(dir).some((pkg) => {
+		try {
+			const manifest = JSON.parse(
+				fs.readFileSync(path.join(dir, "node_modules", pkg, "package.json"), "utf8"),
+			);
+			const range = { ...manifest.peerDependencies, ...manifest.dependencies }["@punktfunk/host"];
+			return typeof range === "string" && !Bun.semver.satisfies(version, range);
+		} catch {
+			return false;
+		}
+	});
 
 /**
  * Bring the plugins tree's `@punktfunk/host` up to the version THIS runner was built from.
  *
- * **Why this exists.** The SDK is the seam every plugin registers through, but each plugin resolves
- * it from the plugins tree, and `bun.lock` pins it to an exact version with an integrity hash. No
- * user-facing flow re-resolves that pin: installing a plugin, reinstalling it, even updating it to a
- * newer release all leave the SDK where it is, because the plugin's range is already satisfied.
- * Only deleting the lockfile moves it, and a fix that needs an ssh session is not shipped.
+ * **Why this exists.** Each plugin resolves the SDK from the plugins tree, and `bun.lock` pins
+ * it to an exact version. Installing, reinstalling or updating a plugin leaves the SDK where it
+ * is while the plugin's range is satisfied, so only a re-resolve delivers an SDK fix.
  *
- * **Why the whole lockfile.** A targeted `bun add @punktfunk/host@<v>` at the root does NOT work
- * while a plugin declares the SDK in its own `dependencies`: bun honours that locked resolution
- * and gives the plugin a private nested copy, which then SHADOWS the root. A lockless resolve
- * hoists one copy for everyone.
+ * **Why the whole lockfile.** `bun add @punktfunk/host@<v>` at the root gives a plugin that
+ * declares the SDK a private nested copy, which shadows the root. A lockless resolve hoists
+ * one copy for everyone.
+ *
+ * **When it does nothing.** A plugin whose own range excludes this SDK holds the shared copy
+ * where it is ({@link sdkHeldBack}), so nothing is tried.
  *
  * Safety: a plugin installed with `exact` (the store always sets it) is pinned in the root
  * `package.json`, so a re-resolve cannot move its version, and its locked bytes must survive
- * too: the same version under another integrity is not the package the store checked, and
- * fails the refresh. Every other dependency floats within its declared range. A failed refresh
- * puts the lockfile and `node_modules` back from copies taken first, is logged and swallowed,
- * so working plugins still load, and is not retried until the SDK or the installed plugin set
- * changes.
+ * too: the same version under another integrity fails the refresh. Every other dependency
+ * floats within its declared range. A failed refresh puts the lockfile and `node_modules`
+ * back from copies taken first, is logged and swallowed, and is not retried until the SDK
+ * or the installed plugin set changes.
  */
 export const reconcileSharedSdk = (
 	dir = pluginsDirDefault(),
@@ -328,7 +348,7 @@ export const reconcileSharedSdk = (
 ): void => {
 	const have = installedSdkVersion(dir);
 	// Nothing installed = no plugins yet; the first `bun add` resolves the current SDK on its own.
-	if (have === undefined || have === SDK_VERSION) return;
+	if (have === undefined || have === SDK_VERSION || sdkHeldBack(dir)) return;
 	// A refresh that could not deliver this SDK is not repeated on every start: it runs a
 	// lockless network install while every plugin waits. A new SDK or a changed plugin set retries.
 	const marker = path.join(dir, REFRESH_FAILED);
