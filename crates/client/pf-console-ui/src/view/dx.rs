@@ -606,6 +606,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "grow" => Attr::Grow(on()),
         "least" => Attr::Least(length()),
         "gap" => Attr::Gap(length()),
+        "wraps" => Attr::Wraps(on()),
         "padding" => Attr::Padding(length()),
         "center" => Attr::Center(on()),
         "edge" => Attr::Edge(on()),
@@ -727,9 +728,9 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity enter exit shown held recoil glides moves_children fades_as fades_whole
         }
         row {
-            width max_width height max_high fill grow least gap padding center edge focusable
+            width max_width height max_high fill grow least gap wraps padding center edge focusable
             outset flush outlined autofocus aims group line input label id at whole
-            shift_x shift_y scale opacity number enter exit shown recoil carousel moves_children
+            shift_x shift_y scale opacity number enter exit shown recoil glides carousel moves_children
         }
         window { count extent gap moves_children }
         scroll {

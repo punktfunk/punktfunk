@@ -6,7 +6,8 @@
 //! what comes and goes, for how long, and what moves on the way is here.
 //!
 //! Four things lie over each other: the chrome ([`chrome::HudView`]), the ring and the console's
-//! keyboard ([`keys::Keys`]), each a tree of components, and the console's map.
+//! keyboard ([`keys::Keys`]), each a tree of components, and the console's map. The keyboard row's
+//! quick actions are the ring's, and what the ring has to say of them stands in the chrome's pill.
 
 pub(crate) mod chrome;
 mod keys;
@@ -21,7 +22,7 @@ use crate::screens::map::Map;
 use crate::theme::{fade, Fonts, Frame};
 use crate::widgets::KeyMsg;
 use chrome::{Hud, HudView};
-use keys::Keys;
+use keys::{By, Keys};
 use pf_client_core::console::PointerInput;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::ring::{RingFacts, RingInput};
@@ -57,8 +58,8 @@ pub struct StreamFacts<'a> {
     /// What just happened. It takes the place of `hint`. The host ends it, and it fades out where
     /// nothing else has its place then.
     pub notice: Option<&'a str>,
-    /// The air under the pill that has `exit`, `hint` or `notice`, in design units. A television cuts
-    /// off some of the picture's foot, so a host for one gives it more.
+    /// The least air under the pill that has `exit`, `hint` or `notice`, in design units. A television
+    /// cuts off some of the picture's foot, so a host for one gives it more.
     pub pill_air: f32,
     /// What this device may do here and for how long. `None` for all of it, for good.
     pub access: Option<&'a str>,
@@ -74,7 +75,7 @@ pub struct StreamFacts<'a> {
     pub split: bool,
     /// The stream takes another size, and the picture is stretched until it has it.
     pub resizing: bool,
-    /// Read only while the ring is up.
+    /// What the quick actions go by. Read only while the ring or the console's keyboard is up.
     pub ring: Option<&'a RingFacts>,
 }
 
@@ -167,6 +168,8 @@ pub struct StreamUi {
     pub ring: Ring,
     keys: Keys,
     touch: Touch,
+    /// The first [`StreamFacts::now`], and the seconds from there to the last one: the finger's clock.
+    clock: Option<(Instant, f64)>,
     chrome: HudView,
     players: Roster,
     /// When the line that says how to leave the stream is gone.
@@ -188,6 +191,7 @@ impl Default for StreamUi {
             ring: Ring::new(),
             keys: Keys::new(),
             touch: Touch::default(),
+            clock: None,
             chrome: HudView::new(),
             players: Roster::default(),
             exit_until: None,
@@ -246,19 +250,46 @@ impl StreamUi {
         self.keys.up()
     }
 
-    /// The next key that was typed on the console's keyboard, for the stream's host: a character,
-    /// Backspace, or `Done` for a Return, with which the keyboard went.
+    /// What was typed next on the console's keyboard, for the stream's host: a character, or keys that
+    /// go down or come up. After each [`KeyMsg::Down`] comes a [`KeyMsg::Up`], also when the keyboard
+    /// goes. Only [`Self::end`] drops one.
     pub fn take_key(&mut self) -> Option<KeyMsg> {
         self.keys.take()
     }
 
     /// A press on a controller, a remote or the arrows of a keyboard: the console's keyboard takes it
-    /// while that is up, else the ring while it is open.
+    /// while that is up, else the ring while it is open. It is over at once, for a source that does not
+    /// say when a button comes up.
     pub fn menu(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
-        match self.typing() {
-            true => self.keys.menu(ev),
-            false => self.ring.menu(ev),
+        if !self.typing() {
+            return self.ring.menu(ev);
         }
+        let pulse = self.keys.menu(ev);
+        self.run_picked();
+        pulse
+    }
+
+    /// The same from a source that does say it, with [`Self::release`]. A key of the console's keyboard
+    /// stays down on the host until then, and the host repeats it.
+    pub fn press(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
+        if !self.typing() {
+            return self.ring.menu(ev);
+        }
+        let pulse = self.keys.press(ev);
+        self.run_picked();
+        pulse
+    }
+
+    /// Runs the quick actions that were picked on the keyboard row, the way the ring runs its own.
+    fn run_picked(&mut self) {
+        while let Some((slot, with)) = self.keys.take_action() {
+            self.ring.fire(&slot, with.modifiers());
+        }
+    }
+
+    /// The button of that [`Self::press`] comes up.
+    pub fn release(&mut self, ev: MenuEvent) {
+        self.keys.release(By::Button(ev));
     }
 
     /// A mouse or a finger, in the pixels of the stream's room. The console's keyboard or the ring
@@ -269,23 +300,26 @@ impl StreamUi {
             self.let_go();
             return false;
         }
-        // Neither takes pans or long presses, so the finger needs no clock.
         let (ring, keys, k) = (&mut self.ring, &mut self.keys, f64::from(self.scale));
-        self.touch.feed(input, k, 0.0, |p| match typing {
+        let now = self.clock.map_or(0.0, |clock| clock.1);
+        let taken = self.touch.feed(input, k, now, |p| match typing {
             true => keys.pointer(p),
             false => ring.pointer(p),
-        })
+        });
+        self.run_picked();
+        taken
     }
 
     /// Drops the finger on the ring or the keyboard. Something else takes the pointer now, and no
     /// gesture goes on after that.
     pub(crate) fn let_go(&mut self) {
         self.touch.reset();
+        self.keys.release(By::Pointer);
     }
 
     /// Brings the picture to `facts`, with `map` over all of it, in the look `ui`. Answers whether it
     /// has to be drawn again: then a [`Self::frame`] follows with the same `map`, `ui` and `fonts`.
-    /// While nothing changed this copies no text, lays nothing out and draws nothing.
+    /// While nothing changed this lays nothing out and draws nothing.
     pub fn set(
         &mut self,
         facts: &StreamFacts,
@@ -294,8 +328,29 @@ impl StreamUi {
         fonts: &Fonts,
     ) -> bool {
         let now = facts.now;
+        let since = self.clock.map_or(now, |clock| clock.0);
+        let secs = now.saturating_duration_since(since).as_secs_f64();
+        self.clock = Some((since, secs));
+        // The ring takes no long press. Where neither is up, a finger has no gesture left: a button may
+        // have put the keyboard away under it.
+        if self.typing() {
+            let keys = &mut self.keys;
+            self.touch.tick(secs, |p| keys.pointer(p));
+        } else if !self.ring.open() {
+            self.let_go();
+        }
+        if let Some(facts) = facts.ring {
+            self.ring.set_facts(facts);
+        }
+        self.ring.tick_at(now);
+        // The ring has its own place for what it says, and only the keyboard row needs the pill.
+        let mut answer = None;
+        if self.typing() {
+            self.keys.buttons = self.ring.row();
+            answer = self.ring.says();
+        }
         let stays = |until: Instant| until.saturating_duration_since(now) > TAIL;
-        let said = facts.notice.or(facts.hint);
+        let said = answer.or(facts.notice).or(facts.hint);
         // What has its place while it would fade ends it: it does not come back half faded.
         let ends = |until: &Instant| now < *until && (said.is_none() || stays(*until));
         self.exit_until = self.exit_until.filter(ends);
@@ -309,10 +364,11 @@ impl StreamUi {
             true => self.players.shown(now),
             false => (&[][..], 0.0, false),
         };
-        if let Some(facts) = facts.ring {
-            self.ring.set_facts(facts);
-        }
-        self.ring.tick_at(now);
+        // What is said at the foot stands clear of the keyboard there.
+        let pill_air = match self.keys.over_foot() {
+            0.0 => facts.pill_air,
+            keys => facts.pill_air.max(keys + chrome::base::OSD_MARGIN),
+        };
         let hud = Hud {
             stats: facts.stats,
             stats_corner: facts.stats_corner,
@@ -322,7 +378,7 @@ impl StreamUi {
             access: facts.access,
             pill,
             pill_stays,
-            pill_air: facts.pill_air,
+            pill_air,
             held: facts.held,
             tags,
             tags_stay,

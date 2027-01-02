@@ -64,7 +64,7 @@ const PAGES: &[(&str, Page)] = &[
         page(on, (1010.0, 430.0), page_pages, &["key 3 2"])
     }),
     ("tray", |on| {
-        page(on, (760.0, 520.0), page_name, &["key 4 4", "key 1 2"])
+        page(on, (760.0, 520.0), page_name, &["key 4 5", "key 1 2"])
     }),
     ("names", |on| {
         page(on, (760.0, 420.0), page_named, &["key b"])
@@ -971,16 +971,19 @@ fn overlays(on: With) -> (f64, f64) {
     )
 }
 
-/// The keyboard's other layers: Shift armed, and the symbols, each with focus on the key that did it.
+/// The keyboard's other layers: Shift armed, the symbols and the accents, each with focus on the key
+/// that did it.
 fn layers((c, ui, fonts, k): With) -> (f64, f64) {
     fn board(_: ()) -> Element {
         rsx! { row { Keyboard { rows: Vec::new(), typing: Typing::default(), card: true, ontyped: |_: Typed| {} } } }
     }
     let (w, h) = (620.0, 330.0);
-    for (i, (name, key)) in [("Shift armed", "key 4 1"), ("Symbols", "key 4 0")]
-        .into_iter()
-        .enumerate()
-    {
+    let boards = [
+        ("Shift armed", "key 4 2"),
+        ("Symbols", "key 4 0"),
+        ("Accents", "key 4 1"),
+    ];
+    for (i, (name, key)) in boards.into_iter().enumerate() {
         let x = i as f64 * (w + 40.0);
         label(c, ui, fonts, name, x * k, 8.0 * k, k);
         let mut host = Host::new(board);
@@ -1000,5 +1003,5 @@ fn layers((c, ui, fonts, k): With) -> (f64, f64) {
         (0..90).for_each(|_| frame(&mut host, aside.canvas()));
         frame(&mut host, c);
     }
-    ((2.0 * w + 40.0) * k, (24.0 + h) * k)
+    ((3.0 * w + 80.0) * k, (24.0 + h) * k)
 }

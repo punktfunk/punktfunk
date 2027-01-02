@@ -463,6 +463,9 @@ up to six tabs. A tab with no tile is not there.
 
 **Dial**: the seven discs with the label under them, as the ring and its editor both show them.
 
+**Keyboard row**: the buttons a person chose for the keyboard over a stream, each a key or a quick
+action. They stand in one line over its keys.
+
 **Card state**: how a card stands: live, held for someone who is away, resting, or offered.
 
 **Shared slot**: a value that a client's service or the host leaves for a console to read. Some hold it

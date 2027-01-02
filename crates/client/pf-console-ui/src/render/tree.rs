@@ -24,7 +24,7 @@ use crate::widgets::{LIST_FLOOR, PLATE_AIR, SOFT_EDGE, TRAY_LEAD};
 use skia_safe::{IRect, Rect};
 use std::ops::{Deref, DerefMut, Range};
 use taffy::{
-    AlignItems, AvailableSpace, Dimension, Display, FlexDirection, LengthPercentage,
+    AlignItems, AvailableSpace, Dimension, Display, FlexDirection, FlexWrap, LengthPercentage,
     LengthPercentageAuto, NodeId, Overflow, Position, Size, Style, TaffyTree, TraversePartialTree,
 };
 
@@ -313,6 +313,9 @@ pub(crate) enum Attr {
     Least(Option<f32>),
     /// Between two children.
     Gap(Option<f32>),
+    /// A row goes on in a line under the first once its children are wider than it. The lines stand
+    /// [`Attr::Gap`] apart.
+    Wraps(bool),
     /// Between its sides and what it holds, the same at every side.
     Padding(Option<f32>),
     /// Children stand in the middle of the cross axis.
@@ -1370,6 +1373,12 @@ impl Tree {
             }
             Attr::Fill(on) => self.measured(node, |l| l.fill = on),
             Attr::Gap(v) => self.measured(node, |l| l.gap = v),
+            Attr::Wraps(on) => self.restyle(node, |s| {
+                s.flex_wrap = match on {
+                    true => FlexWrap::Wrap,
+                    false => FlexWrap::NoWrap,
+                }
+            }),
             Attr::Padding(v) => self.measured(node, |l| l.padding = v),
             Attr::Edge(on) => self.measured(node, |l| l.edge = on),
             Attr::Bleed(v) => self.measured(node, |l| l.bleed = v),

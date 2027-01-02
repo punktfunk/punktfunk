@@ -230,6 +230,49 @@ fn the_rows_open_an_editor_and_reset_on_a_second_press() {
     assert!(bed.fx.toast.is_some());
 }
 
+/// Where the console's keyboard types into a stream, a row between Add and Reset opens the editor of the
+/// keyboard row. With a key combination its button goes from that row too.
+#[test]
+fn the_keyboard_row_has_an_editor_and_loses_a_removed_combination() {
+    const ROW: &str = r#"{"v":2,"ring":[null,null,null,null,null,null],
+        "shortcuts":[{"id":"s1","label":"Desk","keys":["win","d"]}],
+        "row":["key:tab","shortcut:s1","mic"]}"#;
+    let mut bed = page(ROW);
+    bed.device.platform = crate::platform::Platform::Switch;
+    bed.settle();
+    all(&mut bed, &[Move(Down); 4]);
+    assert_eq!(bed.focus().as_deref(), Some("key row"));
+    assert_eq!(bed.spoken().as_deref(), Some("Keyboard row"));
+    bed.pad(Confirm);
+    let opened = |bed: &mut Bed| match bed.fx.nav.take() {
+        Some(Nav::Push(on)) => *on,
+        _ => panic!("nothing opened"),
+    };
+    assert!(matches!(opened(&mut bed), Screen::KeyRowEditor(_)));
+    bed.pad(Move(Down));
+    assert_eq!(bed.focus().as_deref(), Some("reset"));
+
+    all(&mut bed, &[Move(Up); 3]);
+    bed.pad(Confirm);
+    let Screen::KeyComboEditor(combo) = opened(&mut bed) else {
+        panic!("Desk opens its editor");
+    };
+    let mut combo = Testbed::new(combo, &[]);
+    combo.device = bed.device.clone();
+    combo.store = crate::store::SnapshotStore::new(bed.settings.clone(), Vec::new());
+    combo.settings = bed.settings.clone();
+    combo.settle();
+    for _ in 0..10 {
+        combo.go(Down);
+    }
+    assert_eq!(combo.spoken().as_deref(), Some("Remove key combination"));
+    combo.pad(Confirm);
+    let cfg = ring_config(&combo.settings.overlay_actions, combo.device.platform);
+    let row = cfg.row.expect("a row");
+    let row: Vec<_> = row.iter().map(|b| b.id()).collect();
+    assert_eq!(row, ["key:tab", "mic"]);
+}
+
 /// On a low screen the ring is smaller, and so is its label. The label's words are set at that size, so
 /// it stands on whole pixels as anywhere.
 #[test]
@@ -329,4 +372,21 @@ fn the_editor_moves_by_the_rules() {
         }
     }
     crate::textprobe::set_bare(false);
+}
+
+/// A ring nobody edited has Keyboard on it where the console's own keyboard types into a stream, in the
+/// place of Send text, which no console has.
+#[test]
+fn a_console_starts_with_the_keyboard_on_its_ring() {
+    use crate::platform::Platform;
+    for platform in Platform::ALL {
+        let last = ring_config("", platform).ring[5].clone();
+        let console = matches!(platform, Platform::Ps5 | Platform::Switch | Platform::Kodi);
+        let want = match (console, ring_platform(platform)) {
+            (true, _) => SlotId::Keyboard,
+            (false, RingPlatform::Touch) => SlotId::Pad,
+            (false, _) => SlotId::SendText,
+        };
+        assert_eq!(last, Some(want), "{platform:?}");
+    }
 }

@@ -7,7 +7,7 @@ use crate::platform::Platform;
 use crate::screens::Focus;
 use crate::theme::Type;
 use crate::view::kit::{Keyboard, Typed, Typing};
-use crate::widgets::{key_rows, permits, Charset, Entry, Key, Layer};
+use crate::widgets::{key_rows, permits, Charset, Does, Entry, Key, Layer, RowButton};
 
 #[derive(Debug)]
 enum Msg {
@@ -25,6 +25,7 @@ struct Form {
     line: bool,
     /// The open field's row has no caret.
     bare: bool,
+    buttons: Vec<RowButton>,
     saved: usize,
 }
 
@@ -104,7 +105,12 @@ impl ScreenState for Form {
 }
 
 #[component]
-fn Fields(rows: Vec<RowSpec>, typing: Option<Typing>, line: bool) -> Element {
+fn Fields(
+    rows: Vec<RowSpec>,
+    typing: Option<Typing>,
+    line: bool,
+    buttons: Vec<RowButton>,
+) -> Element {
     rsx! {
         if line {
             column { yields: true,
@@ -118,7 +124,7 @@ fn Fields(rows: Vec<RowSpec>, typing: Option<Typing>, line: bool) -> Element {
             onpick: |i| send(Msg::Pick(i)),
             ontyped: |typed| send(Msg::Typed(typed)),
         }
-        Keyboard { rows, typing, ontyped: |typed| send(Msg::Typed(typed)) }
+        Keyboard { rows, typing, buttons, ontyped: |typed| send(Msg::Typed(typed)) }
     }
 }
 
@@ -131,6 +137,7 @@ impl Drawn for Form {
             rows: self.rows(),
             typing: self.open.map(|(_, typing)| typing),
             line: self.line,
+            buttons: self.buttons.clone(),
         }
     }
 }
@@ -310,9 +317,9 @@ fn an_open_field_takes_ok_delete_done_and_back() {
     bed.ok();
     assert!(struck(bed.ok()));
     assert_eq!(bed.holds(ADDRESS), "q");
-    bed.to(4, 2);
+    bed.to(4, 3);
     assert!(refused(bed.ok()), "no space in an address");
-    bed.to(4, 4);
+    bed.to(4, 5);
     assert!(confirmed(bed.ok()));
     assert_eq!((bed.holds(ADDRESS), bed.screen.open), ("q", None));
 }
@@ -503,7 +510,7 @@ fn the_pad_types_every_printable_ascii_character() {
             _ => (Key::Char(ch.to_ascii_lowercase()), ch.is_ascii_uppercase()),
         };
         let place = |layer: Layer| {
-            let rows = key_rows(layer).iter().enumerate();
+            let rows = key_rows(layer, false).iter().enumerate();
             let mut keys = rows.flat_map(|(r, row)| row.iter().enumerate().map(move |k| (r, k)));
             keys.find_map(|(r, (c, k))| (*k == key).then_some((r, c)))
         };
@@ -519,7 +526,7 @@ fn the_pad_types_every_printable_ascii_character() {
             place(layer)
         });
         if shift {
-            bed.to(4, 1);
+            bed.to(4, 2);
             assert!(struck(bed.ok()));
         }
         let (row, col) = there.unwrap_or_else(|| panic!("no key types {ch:?}"));
@@ -529,8 +536,8 @@ fn the_pad_types_every_printable_ascii_character() {
     assert_eq!(bed.holds(NAME), all);
 }
 
-/// Shift arms one capital, which the next key spends, and a second press disarms it. The letters
-/// show it.
+/// Shift arms one capital, which the next key spends. A second press locks it until a third. The
+/// letters show it, and Shift shows which of the two it is.
 #[test]
 fn shift_types_one_capital() {
     let mut bed = open(NAME);
@@ -538,30 +545,71 @@ fn shift_types_one_capital() {
     bed.go(Down);
     bed.settle();
     let small = Shot::of(&mut bed);
-    bed.to(4, 1);
+    bed.to(4, 2);
     bed.ok();
     bed.to(2, 0);
     bed.settle();
-    assert!(!Shot::of(&mut bed).same(&small, q), "a capital on the key");
+    let armed = Shot::of(&mut bed);
+    assert!(!armed.same(&small, q), "a capital on the key");
     bed.ok();
     bed.ok();
     bed.settle();
     assert!(Shot::of(&mut bed).same(&small, q));
-    bed.to(4, 1);
+    bed.to(4, 2);
     bed.ok();
     bed.ok();
     bed.to(2, 0);
+    bed.settle();
+    let (locked, shift) = (Shot::of(&mut bed), bed.place("key 4 2"));
+    assert!(locked.same(&armed, q) && !locked.same(&armed, shift));
     bed.ok();
-    assert_eq!(bed.holds(NAME), "Aaa");
-    bed.to(4, 1);
+    bed.ok();
+    bed.to(4, 2);
+    bed.ok();
+    bed.to(2, 0);
+    bed.ok();
+    assert_eq!(bed.holds(NAME), "AaAAa");
+    bed.to(4, 2);
     bed.ok();
     bed.to(0, 6);
     bed.ok();
-    assert_eq!(bed.holds(NAME), "Aaa7", "a digit has no capital");
+    assert_eq!(bed.holds(NAME), "AaAAa7", "a digit has no capital");
 }
 
-/// A step up or down goes as far along the next row as it stood in its own, whatever their lengths
-/// are, and an edge refuses.
+/// An accented letter is two presses, and the plain letters are back after it. Focus stays on the key
+/// in its place, or goes to the last of its row where that one is shorter.
+#[test]
+fn an_accent_types_one_letter_and_the_plain_ones_are_back() {
+    let mut bed = open(NAME);
+    let accents = |bed: &mut Fields_| {
+        bed.to(4, 1);
+        assert!(struck(bed.ok()));
+        assert_eq!(bed.focus().as_deref(), Some("key 4 1"), "focus stays put");
+        bed.frames(1);
+    };
+    accents(&mut bed);
+    bed.to(2, 6);
+    assert!(struck(bed.ok()));
+    bed.frames(1);
+    assert_eq!(bed.focus().as_deref(), Some("key 2 6"));
+    assert!(struck(bed.ok()));
+    assert_eq!(bed.holds(NAME), "òj");
+    accents(&mut bed);
+    bed.to(1, 10);
+    assert!(struck(bed.ok()));
+    bed.frames(1);
+    assert_eq!(bed.focus().as_deref(), Some("key 1 9"));
+    bed.ok();
+    assert_eq!(bed.holds(NAME), "òjêp");
+    accents(&mut bed);
+    accents(&mut bed);
+    bed.to(1, 0);
+    bed.ok();
+    assert_eq!(bed.holds(NAME), "òjêpq", "a second press takes them away");
+}
+
+/// A step up or down goes to the key over or under the middle of the one it leaves, however long the
+/// two rows are, and an edge refuses.
 #[test]
 fn a_step_keeps_its_place_along_the_row() {
     let mut bed = open(NAME);
@@ -569,7 +617,7 @@ fn a_step_keeps_its_place_along_the_row() {
     bed.to(0, 9);
     assert!(refused(bed.go(Up)) && refused(bed.go(Right)));
     (0..4).for_each(|_| _ = bed.go(Down));
-    assert_eq!(bed.focus().as_deref(), Some("key 4 4"), "down to Done");
+    assert_eq!(bed.focus().as_deref(), Some("key 4 5"), "down to Done");
     assert!(refused(bed.go(Down)) && refused(bed.go(Right)));
     bed.go(Up);
     assert_eq!(
@@ -678,8 +726,34 @@ fn without_a_field_it_is_the_keys_alone() {
     };
     let (under, with) = keys(false);
     let (alone, without) = keys(true);
-    assert_eq!((alone.len(), without), (45, with - 1));
+    assert_eq!((alone.len(), without), (46, with - 1));
     assert_eq!(alone, under);
+}
+
+/// The keyboard row is for the host of a stream: a field shows none on any page, nor does a PIN.
+#[test]
+fn a_field_never_shows_the_keyboard_row() {
+    for (field, pages) in [(NAME, 3), (PIN, 1)] {
+        let mut bed = open(field);
+        let high = |bed: &mut Fields_| bed.place("key 0 0").top;
+        let was = high(&mut bed);
+        bed.screen.state_mut().buttons = vec![RowButton {
+            does: Does::Key(Key::Named("f5")),
+            name: "F5".into(),
+            sign: None,
+            off: false,
+            armed: false,
+        }];
+        for _ in 0..pages {
+            bed.settle();
+            assert!(bed.screen.tree().rect("button 0").is_none());
+            assert_eq!(high(&mut bed), was);
+            if pages > 1 {
+                bed.to(4, 0);
+                bed.ok();
+            }
+        }
+    }
 }
 
 /// The row leaves its cell for the place over the keys and goes back there, the tray comes from

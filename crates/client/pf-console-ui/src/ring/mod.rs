@@ -8,6 +8,9 @@
 //! [`state`] holds what the ring is doing and [`view`] is what it looks like. [`Ring`] is both to a
 //! host.
 //!
+//! The keyboard row over a stream runs the same quick actions with the ring closed
+//! ([`Ring::fire`]).
+//!
 //! Contract: nothing is drawn while closed; every pointer event but a pan or long-press
 //! offer is consumed while open (the scrim). Commands leave via [`Ring::take_command`];
 //! host actions via [`Ring::take_cmds`].
@@ -28,7 +31,9 @@ use crate::screens::Outbox;
 use crate::theme::{Fonts, Frame};
 use crate::view::kit::Place;
 use crate::view::Host;
+use crate::widgets::{Does, Key as Cap, RowButton};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
+use pf_client_core::overlay_actions::{key_legend, key_vk, RowSlot, SlotId};
 use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
 use skia_safe::{Canvas, IRect, Rect};
 pub(crate) use spec::Slots;
@@ -125,6 +130,51 @@ impl Ring {
     /// Split screen was picked: the host opens the map for the controller that opened the ring.
     pub fn take_map(&mut self) -> bool {
         std::mem::take(&mut self.state.map)
+    }
+
+    /// Runs the quick action `slot` as a press on its disc does ([`State::fire`]), whether the ring is
+    /// open or not. [`Self::says`] is what it has to say. A key combination goes out with the modifiers
+    /// `with` before its own keys, and nothing else has any.
+    pub(crate) fn fire(&mut self, slot: &SlotId, with: impl Iterator<Item = &'static str>) {
+        self.state.fire(slot);
+        if let Some(RingCommand::Shortcut(keys)) = self.state.pending.back_mut() {
+            let own: Vec<_> = keys.iter().map(|key| key_vk(key)).collect();
+            let more = with.filter(|name| !own.contains(&key_vk(name)));
+            keys.splice(0..0, more.map(String::from));
+        }
+    }
+
+    /// Why the last quick action can't run, that it waits for a second press, or what it switched to.
+    /// For two seconds.
+    pub(crate) fn says(&self) -> Option<&str> {
+        self.state.hint.as_deref()
+    }
+
+    /// The buttons of the keyboard row. An action looks as it does on the ring. A row that the person
+    /// never edited has none.
+    pub(crate) fn row(&self) -> Vec<RowButton> {
+        let State { slots, armed, .. } = &self.state;
+        let button = |slot: &RowSlot| match slot {
+            RowSlot::Key(name) => Some(RowButton {
+                does: Does::Key(Cap::of(name)?),
+                name: key_legend(name),
+                sign: None,
+                off: false,
+                armed: false,
+            }),
+            RowSlot::Action(slot) => {
+                let spec = slots.spec(slot);
+                Some(RowButton {
+                    does: Does::Action(slot.clone()),
+                    sign: view::sign(&spec),
+                    off: !spec.enabled,
+                    armed: armed.as_ref() == Some(&spec.id),
+                    name: spec.label,
+                })
+            }
+        };
+        let row = slots.cfg.row.as_deref().unwrap_or_default();
+        row.iter().filter_map(button).collect()
     }
 
     pub fn take_command(&mut self) -> Option<RingCommand> {

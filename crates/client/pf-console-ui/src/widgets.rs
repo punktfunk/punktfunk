@@ -24,4 +24,4 @@ pub use pill::*;
 pub use switch::*;
 pub use tabs::*;
 
-pub use crate::view::kit::{KeyMsg, Keyed as Keyboard};
+pub use crate::view::kit::{Chord, ChordKey, KeyMsg, Keyed as Keyboard};

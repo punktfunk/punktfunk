@@ -14,6 +14,7 @@ pub(crate) mod grants;
 pub(crate) mod home;
 pub(crate) mod input_test;
 pub(crate) mod key_combo_editor;
+pub(crate) mod key_row_editor;
 pub(crate) mod library;
 pub(crate) mod licenses;
 pub(crate) mod map;
@@ -628,6 +629,8 @@ screens! {
     /// What the slots of the in-stream ring hold. Raised by the Quick actions settings row.
     RingEditor(Hosted<ring_editor::RingEditorScreen>),
     KeyComboEditor(Hosted<key_combo_editor::KeyComboEditorScreen>),
+    /// The buttons at the top of the console's keyboard over a stream. Raised by the ring's editor.
+    KeyRowEditor(Hosted<key_row_editor::KeyRowEditorScreen>),
     /// A host's menu, and its details.
     CardMenu(Hosted<card_menu::CardMenu>),
     /// The network speed test of one host. Raised by a row of the host's page.

@@ -130,7 +130,8 @@ pub(crate) struct PlatformFacts {
     pub keys: GlyphStyle,
     /// The shortcuts' bindings family.
     pub client: Client,
-    /// The ring's default and its catalogue's notes.
+    /// The ring's default and its catalogue's notes. A console's: its own keyboard types into a
+    /// stream, unless the device's has to for its language, and Quick actions edits the keyboard row.
     pub ring: RingPlatform,
     /// The ring editor's preview: the stream sits in a desktop window (Fullscreen, Minimize).
     pub windowed: bool,
@@ -491,7 +492,7 @@ const PS5: PlatformFacts = PlatformFacts {
     can_quit: true,
     keys: GlyphStyle::Remote,
     client: Client::Ps5,
-    ring: RingPlatform::Desktop,
+    ring: RingPlatform::Console,
     windowed: false,
     captures_pointer: false,
     has_window: ByFlag::both(false),
@@ -532,7 +533,7 @@ const SWITCH: PlatformFacts = PlatformFacts {
     can_quit: true,
     keys: GlyphStyle::Remote,
     client: Client::Switch,
-    ring: RingPlatform::Desktop,
+    ring: RingPlatform::Console,
     windowed: false,
     captures_pointer: false,
     has_window: ByFlag::both(false),
@@ -572,7 +573,7 @@ const KODI: PlatformFacts = PlatformFacts {
     can_quit: true,
     keys: GlyphStyle::Remote,
     client: Client::Kodi,
-    ring: RingPlatform::Desktop,
+    ring: RingPlatform::Console,
     windowed: false,
     captures_pointer: false,
     has_window: ByFlag::both(false),

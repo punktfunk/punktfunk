@@ -541,11 +541,16 @@ pub(super) fn slot_icon(id: &str, muted: bool) -> Option<crate::icons::Icon> {
     crate::icons::by_name(pf_client_core::overlay_actions::slot_icon(id, muted)?)
 }
 
+/// The icon that stands for a slot by itself. A key combination and an action that only its host knows
+/// have none.
+pub(super) fn sign(spec: &Spec) -> Option<Icon> {
+    spec.glyph.or_else(|| slot_icon(&spec.id, spec.muted))
+}
+
 /// The icon of a slot's tile. A key combination has the keyboard's, and an action that only its host
 /// knows the one of a tool.
 pub(super) fn tile_icon(slot: &SlotId, spec: &Spec) -> Icon {
-    let own = spec.glyph.or_else(|| slot_icon(&spec.id, spec.muted));
-    own.unwrap_or(match slot {
+    sign(spec).unwrap_or(match slot {
         SlotId::Shortcut(_) => Icon(lucide::KEYBOARD),
         _ => Icon(lucide::WRENCH),
     })

@@ -8,6 +8,7 @@
 
 use std::time::Instant;
 
+use pf_client_core::console::PointerInput;
 use pf_client_core::menu_nav::{ring_sector, MenuEvent, MenuNav, MenuSample};
 use pf_client_core::overlay_actions::{OverlayConfig, Shortcut, SlotId};
 use pf_client_core::ring::RingCommand;
@@ -63,8 +64,13 @@ pub enum Routed {
     /// A shortcut opened or closed the dial, or the dial's Back closed it: on this pad, or on a
     /// keyboard or a remote.
     ToggleDial(Option<u8>),
-    /// A press the open dial takes.
+    /// A press the open dial takes. It is over at once.
     Dial(MenuEvent),
+    /// The same of a button that says when it comes up, and that it did.
+    Press(MenuEvent),
+    Release(MenuEvent),
+    /// The finger on the console's screen while the dial is open, in the pixels of its canvas.
+    Finger(PointerInput),
     /// A shortcut fired this quick action.
     Command(RingCommand),
 }
@@ -173,7 +179,7 @@ impl PadRouter {
             let Some(sample) = batch.iter().find(|s| usize::from(s.slot) == index) else {
                 if let Some(mut gone) = slot.take() {
                     wire.extend(self.taps.flush(Some(pad)));
-                    gone.let_go(pad, &self.keys, wire);
+                    gone.let_go(pad, &self.keys, wire, routed);
                     wire.push(remove_event(pad));
                 }
                 continue;
@@ -241,13 +247,13 @@ impl PadRouter {
         }
     }
 
-    /// Lets go of everything the host holds and forgets the pads, so the next step re-declares
-    /// them. For focus loss and every way out of a stream.
-    pub fn release_all(&mut self, wire: &mut Vec<InputEvent>) {
+    /// Lets go of everything the host and the dial hold and forgets the pads, so the next step
+    /// re-declares them. For focus loss and every way out of a stream.
+    pub fn release_all(&mut self, wire: &mut Vec<InputEvent>, routed: &mut Vec<Routed>) {
         wire.extend(self.taps.flush(None));
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if let Some(mut gone) = slot.take() {
-                gone.let_go(index as u8, &self.keys, wire);
+                gone.let_go(index as u8, &self.keys, wire, routed);
             }
         }
     }
@@ -355,7 +361,7 @@ impl Slot {
     }
 
     /// The engine's outputs: a forwarded edge goes to the host or the open dial, a lift
-    /// releases what the host holds, and a fired shortcut runs.
+    /// releases what the host or the dial holds, and a fired shortcut runs.
     fn apply(
         &mut self,
         pad: u8,
@@ -367,15 +373,31 @@ impl Slot {
     ) {
         for o in out {
             match o {
-                Out::Forward(bit, down) => match self.dial.button(bit, down, dial_open) {
-                    PadRoute::Forward => wire.push(bit_event(bit, down, pad)),
-                    PadRoute::Drop => {}
-                    PadRoute::Menu(MenuEvent::Back) => routed.push(Routed::ToggleDial(Some(pad))),
-                    PadRoute::Menu(ev) => routed.push(Routed::Dial(ev)),
-                },
+                Out::Forward(bit, down) => {
+                    let up = self.dial.let_go(bit);
+                    routed.extend(up.map(Routed::Release));
+                    // That release is the dial's alone.
+                    if up.is_some() && !down {
+                        continue;
+                    }
+                    match self.dial.button(bit, down, dial_open) {
+                        PadRoute::Forward => wire.push(bit_event(bit, down, pad)),
+                        PadRoute::Drop => {}
+                        PadRoute::Menu(MenuEvent::Back) => {
+                            routed.push(Routed::ToggleDial(Some(pad)));
+                        }
+                        PadRoute::Menu(ev @ (MenuEvent::Confirm | MenuEvent::Tertiary)) => {
+                            routed.push(Routed::Press(ev));
+                        }
+                        PadRoute::Menu(ev) => routed.push(Routed::Dial(ev)),
+                    }
+                }
                 Out::Lift(bits) => {
-                    for bit in bits.into_iter().filter(|&b| self.dial.lift(b)) {
-                        wire.push(bit_event(bit, false, pad));
+                    for bit in bits {
+                        routed.extend(self.dial.let_go(bit).map(Routed::Release));
+                        if self.dial.lift(bit) {
+                            wire.push(bit_event(bit, false, pad));
+                        }
                     }
                 }
                 Out::Fire(action, phase) => fire(Some(pad), &action, phase, keys, wire, routed),
@@ -384,8 +406,15 @@ impl Slot {
     }
 
     /// The pad is gone or the stream lets go: a held key combination comes up, and the host
-    /// lets go of every button and axis this slot holds there.
-    fn let_go(&mut self, pad: u8, keys: &[Shortcut], wire: &mut Vec<InputEvent>) {
+    /// lets go of every button and axis this slot holds there, and the dial of its presses.
+    fn let_go(
+        &mut self,
+        pad: u8,
+        keys: &[Shortcut],
+        wire: &mut Vec<InputEvent>,
+        routed: &mut Vec<Routed>,
+    ) {
+        routed.extend(self.dial.let_go_all().map(Routed::Release));
         let out = self.engine.flush();
         self.apply(pad, out, false, keys, wire, &mut Vec::new());
         release_into(pad, self.dial.take_sent(), &self.last, wire);
@@ -833,7 +862,7 @@ mod tests {
         r.tap(gamepad::BTN_MISC1, None, t, |_| false);
         step(&mut r, &[pad(0)], t, false);
         let mut wire = Vec::new();
-        r.release_all(&mut wire);
+        r.release_all(&mut wire, &mut Vec::new());
         assert_eq!(
             wire,
             [bit_event(gamepad::BTN_GUIDE, false, 0)],
@@ -970,6 +999,33 @@ mod tests {
         let (wire, routed) = step(&mut r, &[dualsense(gamepad::BTN_B)], t, true);
         assert!(wire.is_empty());
         assert_eq!(routed, [Routed::ToggleDial(Some(0))]);
+    }
+
+    /// A and X hold a key down on the keyboard over the stream, so they say when they come up: as they
+    /// lift, when the pad goes, and when the stream loses the input.
+    #[test]
+    fn a_and_x_on_the_open_dial_have_both_edges() {
+        use MenuEvent::{Confirm, Tertiary};
+        let mut r = ps5();
+        let t = Instant::now();
+        step(&mut r, &[dualsense(0)], t, true);
+        for (bit, ev) in [(gamepad::BTN_A, Confirm), (gamepad::BTN_X, Tertiary)] {
+            let (wire, routed) = step(&mut r, &[dualsense(bit)], t, true);
+            assert!(wire.is_empty());
+            assert_eq!(routed, [Routed::Press(ev)]);
+            let (_, routed) = step(&mut r, &[dualsense(bit)], t, true);
+            assert!(routed.is_empty(), "it stays down");
+            let (wire, routed) = step(&mut r, &[dualsense(0)], t, true);
+            assert!(wire.is_empty());
+            assert_eq!(routed, [Routed::Release(ev)]);
+        }
+        step(&mut r, &[dualsense(gamepad::BTN_A)], t, true);
+        let (_, routed) = step(&mut r, &[], t, true);
+        assert_eq!(routed, [Routed::Release(Confirm)], "the pad is gone");
+        step(&mut r, &[dualsense(gamepad::BTN_X)], t, true);
+        let (mut wire, mut routed) = (Vec::new(), Vec::new());
+        r.release_all(&mut wire, &mut routed);
+        assert_eq!(routed, [Routed::Release(Tertiary)], "focus is lost");
     }
 
     #[test]
@@ -1185,7 +1241,7 @@ mod tests {
         };
         step(&mut r, &[held], t, false);
         let mut wire = Vec::new();
-        r.release_all(&mut wire);
+        r.release_all(&mut wire, &mut Vec::new());
         assert!(wire.contains(&bit_event(gamepad::BTN_B, false, 0)));
         assert!(wire.contains(&axis_event(gamepad::AXIS_LS_X, 0, 0)));
         assert!(wire.contains(&axis_event(gamepad::AXIS_RT, 0, 0)));

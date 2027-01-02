@@ -4,12 +4,14 @@
 //! [`List`](super::List) and [`Keyboard`](super::Keyboard) to [`Typing::step`]. The text itself stays
 //! the screen's, and which keys show is the keyboard's.
 
+use super::keyboard::Chord;
 use crate::glyphs::Hint;
 use crate::input::Key as Hard;
 use crate::render::Input;
 use crate::screens::{Device, Focus, Outbox, TextEntry};
 use crate::widgets::{type_text, Entry, RowSpec};
 use pf_client_core::menu_nav::MenuPulse;
+use pf_client_core::overlay_actions::SlotId;
 use punktfunk_core::quic::v2::msg::Zeroizing;
 
 /// An open text field: what it takes, and who types into it.
@@ -17,6 +19,8 @@ use punktfunk_core::quic::v2::msg::Zeroizing;
 pub(crate) struct Typing {
     /// Its keyboard is a number pad.
     pub(super) pad: bool,
+    /// Its keyboard has the keys of a PC.
+    pub(super) pc: bool,
     /// The device's own keyboard types, and the console draws none.
     pub(super) system: bool,
     secret: bool,
@@ -28,8 +32,16 @@ pub(crate) struct Typing {
 pub(crate) enum Typed {
     /// OK or a press on the key of the drawn keyboard that types this.
     Key(char),
-    /// The same on Shift, or on the key that swaps the layers.
+    /// The same on a key that only changes the keyboard: Shift, a modifier, or one that swaps the
+    /// layers.
     Modifier,
+    /// Keys for the host of a stream.
+    Chord(Chord),
+    /// A quick action of the keyboard row, and the modifiers that a key combination goes out with besides
+    /// its own.
+    Action(SlotId, Chord),
+    /// The keyboard of a stream goes to the other edge of the screen.
+    Flip,
     /// Text from a keyboard of the platform, or a whole word from an input method.
     Text(Zeroizing<String>),
     Delete,
@@ -39,8 +51,8 @@ pub(crate) enum Typed {
     /// Return or Escape on a hardware keyboard. It closes the field too, and there a screen may send
     /// focus on to the row that acts, so that the next Return does.
     Return,
-    /// A step up or down goes to the key called this.
-    Go(String),
+    /// A step up or down goes to this key.
+    Go(Focus),
 }
 
 impl Typed {
@@ -97,6 +109,14 @@ impl Typing {
         }
     }
 
+    /// What a stream's host has open, on the keys of a PC.
+    pub(crate) fn host() -> Typing {
+        Typing {
+            pc: true,
+            ..Typing::default()
+        }
+    }
+
     /// The console's own keyboard types, on a tray at the foot of the screen.
     pub(crate) fn drawn(&self) -> bool {
         !self.system
@@ -130,11 +150,12 @@ impl Typing {
                 type_text(text, &typed, admits);
                 (Entry::Stay, None)
             }
+            Typed::Chord(_) | Typed::Action(..) | Typed::Flip => (Entry::Stay, None),
             Typed::Delete => struck(text.pop().is_some()),
             Typed::Done => (Entry::Done, Some(MenuPulse::Confirm)),
             Typed::Close | Typed::Return => (Entry::Close, Some(MenuPulse::Back)),
-            Typed::Go(key) => {
-                fx.focus = Some(Focus::On(key));
+            Typed::Go(to) => {
+                fx.focus = Some(to);
                 (Entry::Stay, Some(MenuPulse::Move))
             }
         }

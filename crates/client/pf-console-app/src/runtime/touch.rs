@@ -1,6 +1,8 @@
 //! The console's screen as a touch screen on the host: fingers in, `Touch*` events out, placed on
-//! the stream's picture. Pure: fingers in, events out.
+//! the stream's picture. Or, while the console draws something over the stream, one finger as the
+//! pointer there. Pure: fingers in, events out.
 
+use pf_client_core::console::{PointerButton, PointerInput};
 use punktfunk_core::input::{InputEvent, InputKind};
 use punktfunk_core::video_fit::{self, VideoFit};
 
@@ -84,6 +86,54 @@ impl TouchRouter {
     }
 }
 
+/// The finger on what the console draws over the stream.
+#[derive(Default)]
+pub struct OverlayFinger {
+    /// Its id, and where it was last handed on.
+    held: Option<(u32, (f32, f32))>,
+    /// Fingers that are down and not for the console: they were down while nothing took them here.
+    others: Vec<u32>,
+}
+
+impl OverlayFinger {
+    /// What the finger did since the last step, in the pixels of a canvas of `size`. The first one that
+    /// lands has it until it lifts, and another that is down counts from then on. Without `open` nothing
+    /// over the stream takes one: the finger lifts, and no finger that is down counts before it lands anew.
+    pub fn step(
+        &mut self,
+        fingers: &[TouchPoint],
+        open: bool,
+        size: (u32, u32),
+    ) -> Option<PointerInput> {
+        let button = PointerButton::Primary;
+        let down = |id: u32| fingers.iter().any(|f| f.id == id);
+        match open {
+            true => self.others.retain(|id| down(*id)),
+            false => {
+                self.others.clear();
+                self.others.extend(fingers.iter().map(|f| f.id));
+            }
+        }
+        let was = self.held.take();
+        let mut ours = fingers.iter().filter(|f| !self.others.contains(&f.id));
+        let on = ours.find(|f| was.is_none_or(|(id, _)| id == f.id));
+        self.held = on.map(|f| (f.id, (f.x * size.0 as f32, f.y * size.1 as f32)));
+        match (was, self.held) {
+            (None, Some((_, (x, y)))) => Some(PointerInput::Down {
+                x,
+                y,
+                button,
+                touch: true,
+            }),
+            (Some((_, at)), Some((_, (x, y)))) => {
+                (at != (x, y)).then_some(PointerInput::Move { x, y })
+            }
+            (Some((_, (x, y))), None) => Some(PointerInput::Up { x, y, button }),
+            (None, None) => None,
+        }
+    }
+}
+
 fn up(slot: u32) -> InputEvent {
     event(InputKind::TouchUp, slot, (0, 0), 0)
 }
@@ -120,6 +170,58 @@ mod tests {
             ]
         );
         assert_eq!(wire[0].flags, (1280 << 16) | 720);
+    }
+
+    const BUTTON: PointerButton = PointerButton::Primary;
+
+    fn lands(x: f32, y: f32) -> Option<PointerInput> {
+        let (button, touch) = (BUTTON, true);
+        Some(PointerInput::Down {
+            x,
+            y,
+            button,
+            touch,
+        })
+    }
+
+    fn lifts(x: f32, y: f32) -> Option<PointerInput> {
+        Some(PointerInput::Up {
+            x,
+            y,
+            button: BUTTON,
+        })
+    }
+
+    /// Over the stream the first finger is a pointer in the canvas's pixels, and only a change is one.
+    /// The next one waits for it to lift.
+    #[test]
+    fn a_finger_over_the_stream_is_a_pointer() {
+        let mut f = OverlayFinger::default();
+        let mut step = |fingers: &[TouchPoint]| f.step(fingers, true, (1280, 720));
+        let (first, second) = (finger(3, 0.5, 0.25), finger(8, 0.0, 1.0));
+        assert_eq!(step(&[first]), lands(640.0, 180.0));
+        assert_eq!(step(&[first]), None, "it rests");
+        assert_eq!(step(&[second, first]), None, "another one lands");
+        let moved = PointerInput::Move { x: 320.0, y: 180.0 };
+        assert_eq!(step(&[second, finger(3, 0.25, 0.25)]), Some(moved));
+        assert_eq!(step(&[second]), lifts(320.0, 180.0));
+        assert_eq!(step(&[second]), lands(0.0, 720.0));
+        assert_eq!(step(&[]), lifts(0.0, 720.0));
+        assert_eq!(step(&[]), None);
+    }
+
+    /// What covers the stream goes with a finger on it, and that one lifts. One that was on the stream
+    /// before is not for what comes over it.
+    #[test]
+    fn a_finger_counts_only_while_the_stream_is_covered() {
+        let mut f = OverlayFinger::default();
+        let (on, size) = ([finger(1, 0.5, 0.5)], (1280, 720));
+        assert_eq!(f.step(&on, false, size), None);
+        assert_eq!(f.step(&on, true, size), None, "it was on the stream");
+        assert_eq!(f.step(&[], true, size), None);
+        assert_eq!(f.step(&on, true, size), lands(640.0, 360.0));
+        assert_eq!(f.step(&on, false, size), lifts(640.0, 360.0));
+        assert_eq!(f.step(&on, false, size), None);
     }
 
     #[test]

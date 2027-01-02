@@ -17,13 +17,12 @@ use pf_client_core::overlay_actions::{OverlayConfig, RingPlatform, SlotId};
 use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
 use pf_client_core::shortcuts::{key_events, resolve, Action, Client, Device, Phase, Shortcuts};
 use pf_console_ui::theme;
-use pf_console_ui::widgets::KeyMsg;
 use pf_console_ui::{StreamFacts, StreamUi};
 use punktfunk_core::audio::pad_mix::set_speaker_volume;
 use punktfunk_core::client::{NativeClient, PunktfunkEndReason, Redial};
 use punktfunk_core::config::Mode;
 use punktfunk_core::hud::StatsVerbosity;
-use punktfunk_core::input::{InputEvent, InputKind, PadMouseMode};
+use punktfunk_core::input::{InputKind, PadMouseMode};
 use punktfunk_core::quic::v2::hello::{ScreenEcho, ScreenWish};
 
 use super::connect::{self, ConnectOutcome};
@@ -34,7 +33,8 @@ use super::rich::RichPads;
 use super::rumble::Rumble;
 use super::stats::Stats;
 use super::testrun::Scenario;
-use super::touch::{Screen, TouchRouter};
+use super::touch::{OverlayFinger, Screen, TouchRouter};
+use super::typing::{system_types, Typist};
 use super::{App, StreamOutcome};
 use crate::core::model::{ConnectTarget, GamepadType};
 use crate::core::perf::Uplink;
@@ -49,9 +49,6 @@ use crate::session::{Connected, InputSender};
 const INPUT_PERIOD: Duration = Duration::from_millis(4);
 /// Feedback events handled per input tick, so a flood cannot starve the pads.
 const FEEDBACK_BUDGET: usize = 32;
-/// Backspace and Return on the host's keyboard.
-const VK_BACK: u32 = 0x08;
-const VK_RETURN: u32 = 0x0D;
 /// With no picture arriving, a frame still goes out this often.
 const IDLE_REDRAW: Duration = Duration::from_millis(100);
 /// How long a notice stays up: the desktop client's notice time.
@@ -64,8 +61,11 @@ enum ToInput {
     DialOpened,
     DialClosed,
     ReleaseAll,
-    /// The output's new size, after a dock change.
-    Output((u32, u32)),
+    /// The new sizes, after a dock change: the output's, and that of the canvas over the stream.
+    Output {
+        output: (u32, u32),
+        canvas: (u32, u32),
+    },
     /// The dial's Controller type: every pad plugs in again as this kind.
     PadType(GamepadType),
     /// The dial's Guide or Quick Access: a tap of this wire bit on `pad`, else the first pad.
@@ -92,6 +92,7 @@ struct InputStart {
     input: InputSender,
     kind: GamepadType,
     output: (u32, u32),
+    canvas: (u32, u32),
     rumble: Rumble,
     uplink: Arc<Uplink>,
 }
@@ -134,12 +135,14 @@ fn input_loop(
         input,
         mut kind,
         mut output,
+        mut canvas,
         mut rumble,
         uplink,
     } = start;
     let input = &input;
     let mut motion = MotionRouter::default();
     let mut touch = TouchRouter::default();
+    let mut finger = OverlayFinger::default();
     let mut coils = Coils::default();
     let mut rich_pads = RichPads::default();
     let mut batch: Vec<PadSample> = Vec::new();
@@ -170,12 +173,16 @@ fn input_loop(
                     router.dial_closed();
                 }
                 ToInput::ReleaseAll => {
-                    router.release_all(&mut wire);
+                    router.release_all(&mut wire, &mut routed);
                     keys.let_go(&mut wire);
                     touch.release_all(&mut wire);
+                    routed.extend(finger.step(&fingers, false, canvas).map(Routed::Finger));
                     motion.still_all(&mut rich);
                 }
-                ToInput::Output(size) => output = size,
+                ToInput::Output {
+                    output: size,
+                    canvas: over,
+                } => (output, canvas) = (size, over),
                 ToInput::PadType(next) => {
                     kind = next;
                     router.replug_all(kind, &mut wire);
@@ -214,6 +221,8 @@ fn input_loop(
         }
         rumble.follow(pads.as_mut(), switch_pros(&batch, kind, input.client()));
         let reaches = motion_reaches(&batch, kind, input.client());
+        pads.touches(&mut fingers);
+        routed.extend(finger.step(&fingers, dial_open, canvas).map(Routed::Finger));
         if !dial_open {
             let client = input.client();
             for pad in 0..SLOTS as u8 {
@@ -231,7 +240,6 @@ fn input_loop(
                 }
                 rich.extend(motion.step(pad, Some(sample)));
             }
-            pads.touches(&mut fingers);
             let mode = client.mode();
             let screen = Screen {
                 output,
@@ -261,7 +269,7 @@ fn input_loop(
         }
     }
     wire.clear();
-    router.release_all(&mut wire);
+    router.release_all(&mut wire, &mut routed);
     touch.release_all(&mut wire);
     for ev in &wire {
         input.send(ev);
@@ -499,33 +507,16 @@ fn redial(
         .ok()
 }
 
+/// The quick actions a stream runs, from the stored settings. A ring nobody edited is a console's, with
+/// Keyboard on it: the console's own keyboard types into the stream.
+fn quick_actions(stored: &str) -> OverlayConfig {
+    OverlayConfig::parse(stored, RingPlatform::Console)
+}
+
 /// The wire pads a quick action acts on: `opener`, the pad that opened the ring last, else every
 /// live one.
 fn pads_of(opener: Option<u8>, client: &NativeClient) -> u16 {
     opener.map_or_else(|| client.live_pads(), |pad| 1 << pad)
-}
-
-/// Sends the host what the player typed on the keyboard over the stream: a character as text,
-/// where the host `takes_text`, and Backspace and Return as keys.
-fn type_keys(ui: &mut StreamUi, takes_text: bool, mut send: impl FnMut(&InputEvent)) {
-    let event = |kind, code| crate::core::input::event(kind, code, (0, 0), 0);
-    while let Some(key) = ui.take_key() {
-        let vk = match key {
-            KeyMsg::Type(ch) if takes_text => {
-                send(&event(InputKind::TextInput, u32::from(ch)));
-                continue;
-            }
-            KeyMsg::Type(_) => {
-                tracing::info!("keyboard: this host takes no typed text");
-                continue;
-            }
-            KeyMsg::Backspace => VK_BACK,
-            KeyMsg::Done => VK_RETURN,
-            KeyMsg::None => continue,
-        };
-        send(&event(InputKind::KeyDown, vk));
-        send(&event(InputKind::KeyUp, vk));
-    }
 }
 
 /// The stream chrome's scale on a screen `height` px tall: the console's size for the height
@@ -596,7 +587,7 @@ fn stream(
         end = %hint(Action::Slot(SlotId::EndStream)),
         "pad shortcuts"
     );
-    let actions = OverlayConfig::parse(&settings.overlay_actions, RingPlatform::Desktop);
+    let actions = quick_actions(&settings.overlay_actions);
     let router = PadRouter::new(&shortcuts, &actions, app.title.face);
     let keys = KeyRouter::new(&shortcuts, &actions);
     pads.stream_starts(settings);
@@ -623,6 +614,7 @@ fn stream(
             input: connected.input(),
             kind: pad_type,
             output: app.display.size(),
+            canvas: app.display.ui_size(),
             rumble: Rumble::new(settings.pad_rumble),
             uplink: perf.uplink.clone(),
         },
@@ -640,13 +632,15 @@ fn stream(
     let ink = theme::Ink::of(pf_console_ui::palette::palette(&settings.ui_palette));
     let mut look = theme::Frame::new(ink, settings.reduce_motion, true, 0.0);
     let mut ui = StreamUi::default();
+    let mut typist = Typist::default();
     let mode = connected.client().mode();
     let (output_w, output_h) = app.display.size();
     // The output size the overlay and the stream mode were last fitted to.
     let mut fitted = (output_w, output_h);
     let (mut width, mut height) = app.display.ui_size();
     let mut facts = RingFacts {
-        overlay_actions: settings.overlay_actions.clone(),
+        // Written out, so the ring reads this console's own default and not a desktop's.
+        overlay_actions: actions.to_json(),
         stats_tier: settings.stats_verbosity().label().into(),
         mode: (mode.width, mode.height, mode.refresh_hz),
         native_mode: (output_w, output_h, app.display.refresh().hz()),
@@ -715,11 +709,18 @@ fn stream(
             fitted = app.display.size();
             (width, height) = app.display.ui_size();
             scale = chrome_scale(height, size);
-            let _ = input.to.send(ToInput::Output(fitted));
+            let _ = input.to.send(ToInput::Output {
+                output: fitted,
+                canvas: (width, height),
+            });
             facts.native_mode = (fitted.0, fitted.1, app.display.refresh().hz());
             follow_output(app, connected, settings, target);
         }
-        let fired = take_routed(&input, &mut ui, &mut opener, connected, (width, height));
+        let fired = take_routed(&input, &mut ui, &mut opener, (width, height));
+        if !type_keys(&mut typist, &mut ui, connected) {
+            let line = pf_l10n::console::console_keyboard_cannot_type();
+            notice = Some((line.into(), Instant::now()));
+        }
         // What the ring shows follows what its slots changed.
         let tier = stats.tier.label();
         let kind = pad_type.to_core();
@@ -739,7 +740,7 @@ fn stream(
             keyboard: &mut keyboard,
             to_input: &input.to,
             own_pads: app.title.own_pads,
-            system_keyboard: app.lifecycle.has_keyboard(),
+            system_keyboard: system_types(app.lifecycle.has_keyboard(), &app.device.languages),
             native: super::menu::native_mode(app),
             target,
             ending: &mut ending,
@@ -985,22 +986,29 @@ fn follow_output(
     }
 }
 
-/// The input thread's hand-offs: the presses for what is over the stream, whose typing goes to the
-/// host, and the quick actions the shortcuts fired.
+/// The input thread's hand-offs: the presses for what is over the stream, and the quick actions the
+/// shortcuts fired.
 fn take_routed(
     input: &InputThread,
     ui: &mut StreamUi,
     opener: &mut Option<u8>,
-    connected: &Connected,
     size: (u32, u32),
 ) -> Vec<RingCommand> {
     let routed = input.from.try_iter();
-    let fired = routed.filter_map(|r| route(r, ui, opener, size)).collect();
+    routed.filter_map(|r| route(r, ui, opener, size)).collect()
+}
+
+/// Sends the host what was typed on the keyboard over the stream. Answers `false` when the host can't
+/// type some of it.
+fn type_keys(typist: &mut Typist, ui: &mut StreamUi, connected: &Connected) -> bool {
     let caps = connected.client().host_caps();
     let takes_text = caps & punktfunk_core::quic::HOST_CAP_TEXT_INPUT != 0;
     let keys = connected.input();
-    type_keys(ui, takes_text, |ev| keys.send(ev));
-    fired
+    let typed = typist.type_keys(ui, takes_text, |ev| keys.send(ev));
+    if !typed {
+        tracing::info!("keyboard: a character without a key, and this host takes no text");
+    }
+    typed
 }
 
 /// One hand-off, for a stream of `size` px. Answers with the quick action a shortcut fired.
@@ -1023,6 +1031,16 @@ fn route(
         Routed::Dial(ev) => {
             ui.menu(ev);
         }
+        Routed::Press(ev) => {
+            ui.press(ev);
+        }
+        Routed::Release(ev) => ui.release(ev),
+        // The ring is the pad's alone.
+        Routed::Finger(p) => {
+            if ui.typing() {
+                ui.pointer(p);
+            }
+        }
         Routed::Command(cmd) => {
             tracing::info!(?cmd, "shortcut fired");
             return Some(cmd);
@@ -1043,7 +1061,7 @@ struct Commands<'a> {
     to_input: &'a Sender<ToInput>,
     /// The console's own pad kinds, which the Controller type steps through first.
     own_pads: &'a [GamepadType],
-    /// The platform shows a system keyboard; without one the one over the stream types.
+    /// The stream types on the system's keyboard ([`system_types`]), and not on the console's own.
     system_keyboard: bool,
     /// The screen's own mode, whose rate may be a fraction of a hertz.
     native: Mode,
@@ -1566,29 +1584,136 @@ mod tests {
         );
     }
 
-    /// A pad types into the host on the keyboard over the stream: text only where the host takes it.
-    /// The chord that opens the ring puts that keyboard away first, and sends no Return.
+    /// A pad types into the host on the keyboard over the stream: as text, or as keys where the host
+    /// takes none. The chord that opens the ring puts that keyboard away first, and sends no Return.
     #[test]
     fn a_pad_types_into_the_host() {
         use pf_client_core::menu_nav::MenuEvent::{Confirm, Tertiary};
-        let (mut ui, mut opener) = (StreamUi::default(), None);
+        const BACK: u32 = 0x08;
+        let (mut ui, mut opener, mut typist) = (StreamUi::default(), None, Typist::default());
         let mut press = |ui: &mut StreamUi, routed, takes_text| {
             assert_eq!(route(routed, ui, &mut opener, (1280, 720)), None);
             let mut sent = Vec::new();
-            type_keys(ui, takes_text, |ev| sent.push((ev.kind, ev.code)));
+            assert!(typist.type_keys(ui, takes_text, |ev| sent.push((ev.kind, ev.code))));
             (sent, opener)
         };
+        let tap = |code| vec![(InputKind::KeyDown, code), (InputKind::KeyUp, code)];
         ui.keyboard(true);
         let text = vec![(InputKind::TextInput, u32::from('q'))];
         assert_eq!(press(&mut ui, Routed::Dial(Confirm), true).0, text);
-        assert_eq!(press(&mut ui, Routed::Dial(Confirm), false).0, []);
-        let back = vec![(InputKind::KeyDown, VK_BACK), (InputKind::KeyUp, VK_BACK)];
-        assert_eq!(press(&mut ui, Routed::Dial(Tertiary), false).0, back);
+        let q = tap(u32::from(b'Q'));
+        assert_eq!(press(&mut ui, Routed::Dial(Confirm), false).0, q);
+        assert_eq!(press(&mut ui, Routed::Dial(Tertiary), false).0, tap(BACK));
+        let (down, up) = (Routed::Press(Tertiary), Routed::Release(Tertiary));
+        assert_eq!(press(&mut ui, down, true).0, tap(BACK)[..1], "held");
+        assert_eq!(press(&mut ui, up, true).0, tap(BACK)[1..]);
 
         let chord = |pad| Routed::ToggleDial(Some(pad));
         assert_eq!(press(&mut ui, chord(1), true), (Vec::new(), None));
         assert!(!ui.typing() && !ui.ring.open());
         assert_eq!(press(&mut ui, chord(1), true), (Vec::new(), Some(1)));
         assert!(ui.ring.open());
+    }
+
+    /// A ring nobody edited reaches the stream with Keyboard on a disc, and one that was edited as it is.
+    #[test]
+    fn an_unedited_ring_has_the_keyboard() {
+        let ring = |stored: &str| {
+            let ui = OverlayConfig::parse(&quick_actions(stored).to_json(), RingPlatform::Desktop);
+            ui.ring.map(|slot| slot.map(|slot| slot.id()))
+        };
+        assert_eq!(ring("")[5].as_deref(), Some("keyboard"));
+        let own = r#"{"v":2,"ring":["stats",null,null,null,null,"send_text"]}"#;
+        assert_eq!(ring(own)[0].as_deref(), Some("stats"));
+        assert_eq!(ring(own)[5].as_deref(), Some("send_text"));
+        assert_eq!(ring(own)[1], None);
+    }
+
+    /// A finger on the console's screen types on the keyboard over the stream: a tap on a key, one held
+    /// on Delete for as long as it stays, and one beside the keys puts them away. A button of the keyboard
+    /// row is a key, or runs its quick action where a pick on the ring comes from. The ring has no finger.
+    #[test]
+    fn a_finger_types_into_the_host() {
+        const SIZE: (u32, u32) = (1280, 720);
+        let (mut ui, mut opener, mut typist) = (StreamUi::default(), None, Typist::default());
+        let (mut finger, mut now) = (OverlayFinger::default(), Instant::now());
+        let (fonts, look) = (
+            theme::build_fonts().expect("fonts"),
+            theme::Frame::default(),
+        );
+        let mut canvas = skia_safe::surfaces::raster_n32_premul((1280, 720)).expect("a canvas");
+        // A second of the stream's loop.
+        let mut runs = |ui: &mut StreamUi| {
+            for _ in 0..60 {
+                now += Duration::from_millis(17);
+                if ui.set(&StreamFacts::new(SIZE, 1.0, now), None, &look, &fonts) {
+                    ui.frame(canvas.canvas(), None, &look, &fonts);
+                }
+            }
+        };
+        let mut touches = |ui: &mut StreamUi, at: Option<(f32, f32)>| {
+            let fingers = at.map(|(x, y)| TouchPoint { id: 1, x, y });
+            let routed = finger.step(fingers.as_slice(), true, SIZE);
+            let routed = Routed::Finger(routed.expect("it lands or lifts"));
+            assert_eq!(route(routed, ui, &mut opener, SIZE), None);
+        };
+        let mut sent = |ui: &mut StreamUi| {
+            let mut sent = Vec::new();
+            assert!(typist.type_keys(ui, true, |ev| sent.push((ev.kind, ev.code))));
+            sent
+        };
+
+        ui.keyboard(true);
+        runs(&mut ui);
+        // The keys stand on 602 by 270 px in the middle of the foot. A place there, in tenths of the one
+        // and rows of the other.
+        let place = |across: f32, row: f32| {
+            let x = 640.0 + 602.0 * (across / 10.0 - 0.5);
+            let y = 720.0 - 270.0 + 270.0 * (row + 0.5) / 5.0;
+            Some((x / 1280.0, y / 720.0))
+        };
+        touches(&mut ui, place(2.5, 1.0));
+        assert!(sent(&mut ui).is_empty(), "it types as it lifts");
+        touches(&mut ui, None);
+        assert_eq!(sent(&mut ui), [(InputKind::TextInput, u32::from('e'))]);
+
+        touches(&mut ui, place(8.5, 4.0));
+        runs(&mut ui);
+        assert_eq!(sent(&mut ui), [(InputKind::KeyDown, 0x08)], "held");
+        touches(&mut ui, None);
+        assert_eq!(sent(&mut ui), [(InputKind::KeyUp, 0x08)]);
+
+        touches(&mut ui, Some((0.5, 0.1)));
+        assert!(ui.typing());
+        touches(&mut ui, None);
+        assert!(!ui.typing() && sent(&mut ui).is_empty());
+
+        ui.ring.set_facts(&RingFacts {
+            overlay_actions: r#"{"v":2,"row":["key:f5","end_stream"]}"#.into(),
+            ..RingFacts::default()
+        });
+        ui.keyboard(true);
+        runs(&mut ui);
+        // The row is as high as a key, over the digits. Its second button is as wide as one.
+        let button = |i: f32| Some(((374.0 + 59.0 * i) / 1280.0, 429.0 / 720.0));
+        touches(&mut ui, button(0.0));
+        touches(&mut ui, None);
+        let f5 = [InputKind::KeyDown, InputKind::KeyUp].map(|kind| (kind, 0x74));
+        assert_eq!(sent(&mut ui), f5);
+        for fires in [None, Some(RingCommand::EndStream)] {
+            touches(&mut ui, button(1.0));
+            touches(&mut ui, None);
+            assert_eq!(ui.ring.take_command(), fires);
+        }
+        assert!(ui.typing() && !ui.ring.open() && sent(&mut ui).is_empty());
+        ui.keyboard(false);
+
+        ui.ring.input(RingInput::Toggle { x: 640.0, y: 360.0 });
+        runs(&mut ui);
+        for at in [Some((0.02, 0.02)), None] {
+            touches(&mut ui, at);
+        }
+        runs(&mut ui);
+        assert!(ui.ring.open(), "the ring is the pad's");
     }
 }

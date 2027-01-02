@@ -1,7 +1,7 @@
 //! What the ring's editor looks like: the rows, and beside them the ring on a card as it stands over a
 //! stream. On a screen that is not wide the ring goes over the rows.
 
-use super::{lines, Line, Msg, RingEditorScreen, RING, SLOTS};
+use super::{Line, Msg, RingEditorScreen, RING, SLOTS};
 use crate::glyphs::{button_name, HintKey};
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
@@ -194,7 +194,7 @@ impl Drawn for RingEditorScreen {
     fn props(&self, ctx: &Ctx) -> ViewProps {
         let cfg = self.cfg(ctx);
         let name = |key| button_name(key, ctx.ui.glyphs);
-        let lines = lines(&cfg);
+        let lines = self.lines(ctx);
         let row = |line: &Line| RowSpec {
             id: Some(line.id().into()),
             header: (*line == lines[0]).then(c::ring_editor_shortcuts),
@@ -259,6 +259,7 @@ impl RingEditorScreen {
                 }
             }
             Line::Add => RowSpec::action(c::ring_shortcut_add(), true),
+            Line::KeyRow => RowSpec::action(c::ring_row_title(), true),
             Line::Reset if self.reset_armed => RowSpec::action(c::ring_reset_confirm(), true),
             Line::Reset => RowSpec::action(c::ring_reset(), true),
         }
