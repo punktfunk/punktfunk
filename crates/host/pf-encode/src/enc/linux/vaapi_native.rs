@@ -278,7 +278,7 @@ impl NativeVaapiEncoder {
     fn open_session(&mut self) -> Result<()> {
         let va = Libva::load().context("libva")?;
         let node = self.node.clone();
-        let display = Display::open_path(va, &node.to_string_lossy())
+        let display = open_display(va, &node)
             .with_context(|| format!("VAAPI display on {}", node.display()))?;
         let mut session =
             Session::new(display, self.params, self.codec).map_err(|e| anyhow!("{e:#}"))?;
@@ -639,6 +639,13 @@ struct OffLevel {
     want: u8,
 }
 
+/// A libva display on `node`. Opening one loads the GPU vendor's VA driver, so it runs under
+/// [`pf_zerocopy::cuda::driver_load`].
+fn open_display(va: Libva, node: &std::path::Path) -> Result<Display> {
+    let _loading = pf_zerocopy::cuda::driver_load();
+    Display::open_path(va, &node.to_string_lossy())
+}
+
 /// Import the painted probe again, convert it to full-range NV12 and return the first cell
 /// off its level; `None` when every cell reads as painted. One plane is packed RGB, two a
 /// producer's own NV12 or P010.
@@ -650,7 +657,7 @@ fn probe_read_back(
 ) -> Result<Option<OffLevel>> {
     use pf_vaapi::drm::VA_FOURCC_NV12;
     use pf_vaapi::vpp::VA_RT_FORMAT_YUV420;
-    let display = Display::open_path(Libva::load()?, &node.to_string_lossy())?;
+    let display = open_display(Libva::load()?, node)?;
     let converter = pf_libva::vpp::Vpp::new(&display, PROBE_DIM, PROBE_DIM, true)?;
     let mut surfaces = Vec::new();
     let found = (|| {
@@ -1008,8 +1015,7 @@ pub(crate) fn probe_entrypoint(
         },
         Codec::H264 | Codec::Av1 | Codec::PyroWave => return Some(false),
     };
-    let display = match Libva::load().and_then(|va| Display::open_path(va, &node.to_string_lossy()))
-    {
+    let display = match Libva::load().and_then(|va| open_display(va, node)) {
         Ok(d) => d,
         Err(e) => {
             // The resolution holds off asking again and warns once per entry, so this line
@@ -1029,9 +1035,7 @@ pub(crate) fn probe_entrypoint(
 /// colour ([`pf_libva::vpp::blends_pointer`]). `None` when no display opened to ask. A pass that
 /// fails is a no: the pointer is left to the compositor.
 pub(crate) fn blends_pointer(node: &std::path::Path, ten_bit: bool, hdr: bool) -> Option<bool> {
-    let display = Libva::load()
-        .and_then(|va| Display::open_path(va, &node.to_string_lossy()))
-        .ok()?;
+    let display = Libva::load().and_then(|va| open_display(va, node)).ok()?;
     let colour = if hdr { COLOUR_BT2020_PQ } else { COLOUR_BT709 };
     let blends = pf_libva::vpp::blends_pointer(&display, ten_bit, colour);
     if let Err(e) = &blends {

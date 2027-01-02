@@ -136,6 +136,19 @@ unsafe impl Sync for Context {}
 
 static CONTEXT: OnceLock<Context> = OnceLock::new();
 
+/// Held across a call that loads a GPU vendor's driver library: `cuInit` and the shared
+/// context's creation here, a libva display open in pf-encode. One such call runs at a time
+/// in the process.
+///
+/// NVIDIA's VA driver calls `cuInit` from its library constructor, inside the dynamic loader's
+/// lock. `cuInit` opens libraries while it holds CUDA's own lock. A thread in each call holds
+/// the lock the other waits for, and every later `dlopen` and thread-local registration in the
+/// process then waits on the loader's lock.
+pub fn driver_load() -> std::sync::MutexGuard<'static, ()> {
+    static LOADING: Mutex<()> = Mutex::new(());
+    LOADING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// CUDA device 0, the one every context here runs on. The Vulkan and EGL devices follow it
 /// ([`device_uuid`], [`device_pci_bus_id`]) so interop stays on one GPU.
 fn device0() -> Result<CUdevice> {
@@ -143,6 +156,7 @@ fn device0() -> Result<CUdevice> {
         bail!("libcuda.so.1 not available — no NVIDIA driver (CUDA zero-copy disabled)");
     }
     let mut dev: CUdevice = 0;
+    let _loading = driver_load();
     // SAFETY: `cuda_api()` is `Some` (checked above), so wrappers hit the live `libcuda` table.
     // `cuInit(0)`: flags 0 is the API-required value, and it is idempotent. `&mut dev` is a
     // live out-param that outlives the synchronous call.
@@ -184,6 +198,7 @@ pub fn context() -> Result<CUcontext> {
         return Ok(c.0);
     }
     let dev = device0()?;
+    let _loading = driver_load();
     // SAFETY: `device0` confirmed the live `libcuda` table and a valid device. `&mut ctx` is a
     // live out-param that outlives the synchronous call. `ck` bails unless `ctx` is valid.
     let ctx = unsafe {
