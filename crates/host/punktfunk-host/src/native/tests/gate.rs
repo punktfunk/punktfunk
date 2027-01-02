@@ -670,3 +670,64 @@ fn with_the_gate_off_a_stranger_takes_no_desk_over() {
     });
     assert!(!folder.join("asked").exists(), "no lock was touched");
 }
+
+/// One PIN attempt, answered as if the device dialled from a public address: what it hears, and
+/// the clocks the attempt was charged to.
+async fn from_the_internet(np: &NativePairing) -> (Close, PairingClocks) {
+    use crate::native_pairing::{classify_source, KnockSource};
+    let peer: std::net::SocketAddr = "203.0.113.7:40000".parse().unwrap();
+    assert_eq!(classify_source(Some(peer.ip())), KnockSource::Wan);
+    let server = endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let clocks = PairingClocks::default();
+    let device = Device::new();
+    let asking = async {
+        let mut dial = raw_dial(port, device.identity()).await;
+        ask_to_pair(&mut dial, &device.fp, "0000").await;
+        host_close(&dial.0).await
+    };
+    let answering = async {
+        let conn = server.accept().await.unwrap().await.expect("handshake");
+        let media = Arc::new(std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+        let v2 = link::V2Link::new(conn.clone(), media);
+        let conn = link::SessionLink::QuicV2(conn, Arc::new(v2));
+        let link::Accepted::Stream(send, recv) = conn.accept_bi().await.unwrap() else {
+            panic!("a control stream");
+        };
+        let mut recv = link::CtlReader::new(recv);
+        let (ty, body) = recv.read_frame().await.unwrap();
+        let req = msg::decode::<PairRequest>(ty, &body).expect("PairRequest");
+        let wire = pairing::PairWire::V2 { send, recv };
+        let host = (&[0; 32], pairing::Tells::Nothing);
+        let served = serve_pairing_from(&conn, wire, req, host, np, &clocks, peer).await;
+        assert!(served.is_err(), "the attempt is refused");
+    };
+    let (close, ()) = tokio::time::timeout(HANG, async { tokio::join!(asking, answering) })
+        .await
+        .expect("the attempt is answered");
+    (close, clocks)
+}
+
+/// A stranger on the internet can't learn whether a window is open: both answers are the same.
+#[test]
+fn a_pin_from_the_internet_hears_one_answer_with_or_without_a_window() {
+    let (np, _) = store("gate-internet-pin");
+    runtime().block_on(async {
+        let (shut, _) = from_the_internet(&np).await;
+        let pin = np.arm(std::time::Duration::from_secs(60));
+        let (open, _) = from_the_internet(&np).await;
+        assert_eq!(shut, open);
+        assert_eq!(open.0, RejectReason::PairingNotArmed.close_code());
+        assert_eq!(open.2, "close_internet_pin");
+        assert_eq!(np.current_pin(), Some(pin), "the window is its owner's");
+    });
+}
+
+#[test]
+fn a_pin_from_the_internet_costs_the_strict_clock_alone() {
+    use crate::native_pairing::KnockSource;
+    let (np, _) = store("gate-internet-clock");
+    let (_, clocks) = runtime().block_on(from_the_internet(&np));
+    assert!(clocks.charge(KnockSource::Lan), "the LAN clock is free");
+    assert!(!clocks.charge(KnockSource::Wan), "the strict clock runs");
+}
